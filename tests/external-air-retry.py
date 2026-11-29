@@ -25,6 +25,29 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         self.room = voice["Room"](voice["Session"](), ([(self.route, self.context, self.pin, "peer")], b"room fixture"))
         self.room.session.devices = Mock()
 
+    async def test_reconnect_commits_once_and_checks_the_room_before_audio(self):
+        preface=b"accepted-room"
+        for received in (preface,b"another-room!"):
+            with self.subTest(received=received):
+                reader=asyncio.StreamReader()
+                writer=Mock()
+                writer.get_extra_info.return_value.selected_alpn_protocol.return_value=voice["RoomChannels"].protocol
+                async def drain():
+                    pass
+                writer.drain=drain
+                writer.write.side_effect=lambda data: reader.feed_data(received+b"A") if data==b"C" else None
+                async def fresh():
+                    return reader,writer
+                channels=voice["RoomChannels"](None,False,reconnect=fresh,preface=preface)
+                channels.ever_connected=True
+                if received==preface:
+                    self.assertEqual(await channels.acquire(),(reader,writer))
+                else:
+                    with self.assertRaises(voice["VoiceError"]):
+                        await channels.acquire()
+                    writer.transport.abort.assert_called_once()
+                writer.write.assert_called_once_with(b"C")
+
     async def connect(self):
         await self.room.link(self.route, self.context, self.pin, "peer")
 

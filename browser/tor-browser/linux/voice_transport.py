@@ -146,7 +146,7 @@ class RoomDial:
         return min(4, max(1.1, 3*self.last_connect + .15))
 
 
-async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None):
+async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None, *, defer_preface=False):
     loop = asyncio.get_running_loop()
     server = route["mode"] == "listen"
     if server:
@@ -177,10 +177,10 @@ async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None):
                 sock.close()
                 raise
     return await authenticate_stream(sock,route,ctx,pinned,preface,
-                                     server=server,timing=timing,elapsed=None if server else elapsed)
+                                     server=server,timing=timing,elapsed=None if server else elapsed,defer_preface=defer_preface)
 
 
-async def authenticate_stream(sock,route,ctx,pinned,preface,*,server,timing=None,elapsed=None):
+async def authenticate_stream(sock,route,ctx,pinned,preface,*,server,timing=None,elapsed=None,defer_preface=False):
     loop=asyncio.get_running_loop()
     writer = None
     try:
@@ -200,8 +200,9 @@ async def authenticate_stream(sock,route,ctx,pinned,preface,*,server,timing=None
         # Both processes must have accepted the other's pin before opening either device.
         writer.write(preface)
         await writer.drain()
-        if await asyncio.wait_for(reader.readexactly(len(preface)), 4) != preface:
-            raise VoiceError("Несовместимый протокол голосовой связи.")
+        if server or not defer_preface or not RoomChannels.negotiated(writer):
+            if await asyncio.wait_for(reader.readexactly(len(preface)), 4) != preface:
+                raise VoiceError("Несовместимый протокол голосовой связи.")
         if timing and not server:
             timing.last_connect = elapsed
         return reader, writer
@@ -320,8 +321,10 @@ class RoomChannels:
     """Один тихий запасной TLS-поток на принятого собеседника в комнате."""
     protocol = "altnet-air-standby/1"
 
-    def __init__(self, dial, server, route=None, accept_cold=None):
+    def __init__(self, dial, server, route=None, accept_cold=None, reconnect=None, preface=None):
         self.accept_cold=accept_cold
+        self.reconnect=reconnect
+        self.preface=preface
         self.ever_connected=False
         self.route = route
         self.retry_after = 0
@@ -421,14 +424,18 @@ class RoomChannels:
                 try:
                     if self.accept_cold:
                         return await self.accept_cold()
+                    if self.ever_connected and self.reconnect:
+                        return await self.reconnect()
                     return await self.propose()
                 except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError) as exc:
                     if not (warm or self.ever_connected) or not self.recoverable(exc):
                         raise
                     await asyncio.sleep(.35)
         candidates = {asyncio.create_task(fresh())}
+        parked=None
         if warm:
-            candidates.add(asyncio.create_task(self.propose(warm)))
+            parked=asyncio.create_task(self.propose(warm))
+            candidates.add(parked)
         async def wake_on_echo():
             if not await wait_mesh_echo(self.route):
                 # Systems without ping sockets can still test a warm TLS stream
@@ -476,6 +483,11 @@ class RoomChannels:
                 await writer.drain()
                 if not self.server:
                     async def acknowledged():
+                        # Соединение уже проверено по ключу. Мы отправили C только
+                        # победителю. Проверяем комнату и ответ до включения звука.
+                        if self.ever_connected and self.reconnect and winner is not parked:
+                            if await reader.readexactly(len(self.preface)) != self.preface:
+                                raise VoiceError("Собеседник подтвердил другую комнату.")
                         for _ in range(3):
                             answer = await reader.readexactly(1)
                             if answer == b"A":
@@ -800,7 +812,9 @@ class Room:
             return routed_stream(route, context, pin, self.preface, timing)
         server=route.get("mode")=="listen"
         accept=(lambda:accept_committed_stream(route,context,pin,self.preface)) if server else None
-        channels = RoomChannels(dial,server,route,accept)
+        def reconnect():
+            return routed_stream(route,context,pin,self.preface,timing,defer_preface=True)
+        channels = RoomChannels(dial,server,route,accept,None if server else reconnect,self.preface)
         self.channels.add(channels)
         try:
             await self.media_loop(route, identity, channels)

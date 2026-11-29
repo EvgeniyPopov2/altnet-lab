@@ -1,7 +1,13 @@
 """Отдельный Tor для одного уже открытого onion-пира. Владение привязано к Unix-соединению."""
 import asyncio
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
+import hashlib
+import json
+import subprocess
+import tempfile
+
+from cryptography.fernet import Fernet, InvalidToken
 import ipaddress
 import os
 from pathlib import Path
@@ -33,6 +39,97 @@ def controller(root):
         with sock.makefile("rwb",buffering=0) as stream:
             command(stream,b"AUTHENTICATE "+(root/"control.authcookie").read_bytes().hex().encode())
             yield sock, stream
+
+
+TICKET_LIFETIME = 7 * 24 * 3600
+DEFAULTS = Path("/usr/share/tor/tor-service-defaults-torrc")
+DAEMON_ARGS = "/usr/bin/tor --defaults-torrc /usr/share/tor/tor-service-defaults-torrc -f /etc/tor/torrc --RunAsDaemon 0"
+
+
+def policy_digest(rows):
+    network = []
+    for row in rows:
+        if not row or row in ("config-text=", "OK"):
+            continue
+        name, sep, value = row.partition(" ")
+        if not sep or name not in {"Bridge", "ClientTransportPlugin", "UseBridges", "RunAsDaemon",
+                                    "HiddenServicePort", "HiddenServiceDir", "HiddenServiceVersion"}:
+            raise ValueError("Неизвестная политика Tor")
+        if name in ("Bridge", "ClientTransportPlugin", "UseBridges"):
+            network.append(row)
+    return hashlib.sha256("\n".join(network).encode()).hexdigest()
+
+
+def disk_policy():
+    # Сверяем параметры службы и разбор torrc самим Tor, включая %include.
+    # Пользовательские параметры транспорта из defaults требуют живого контроллера.
+    args = subprocess.check_output(["systemctl","show","--value","-p","ExecStart","tor@default"],
+                                   text=True,timeout=4)
+    if "argv[]="+DAEMON_ARGS+" ;" not in args:
+        raise ValueError("Неизвестные параметры службы Tor")
+    allowed = {"DataDirectory","PidFile","RunAsDaemon","User","Log","SocksPort","ControlSocket",
+               "ControlSocketsGroupWritable","CookieAuthentication","CookieAuthFile","CookieAuthFileGroupReadable"}
+    defaults = DEFAULTS.read_bytes()
+    for line in defaults.decode().splitlines():
+        parts = line.split("#",1)[0].split()
+        if parts and parts[0] not in allowed:
+            raise ValueError("Неизвестные настройки службы Tor")
+    output = subprocess.check_output(["/usr/bin/tor","--dump-config","short"],cwd="/",text=True,
+                                     stderr=subprocess.DEVNULL,timeout=5)
+    return [policy_digest(output.splitlines()), hashlib.sha256(defaults).hexdigest()]
+
+
+def ticket_cipher():
+    state = Path(os.environ["STATE_DIRECTORY"])
+    key = state / "ticket.key"
+    if not key.exists():
+        with tempfile.NamedTemporaryFile(dir=state) as tmp:
+            tmp.write(Fernet.generate_key())
+            tmp.flush()
+            try:
+                os.link(tmp.name,key)
+            except FileExistsError:
+                pass
+    return Fernet(key.read_bytes())
+
+
+def issue_ticket(uid, host, stream):
+    stamp = disk_policy()
+    if policy_digest(command(stream,b"GETINFO config-text").decode().splitlines()) != stamp[0]:
+        raise ValueError("Политика работающего Tor отличается от сохранённой")
+    options = policy(stream,host)
+    body = json.dumps([uid,host,stamp,options],separators=(",",":")).encode()
+    token = ticket_cipher().encrypt(body)
+    if len(token)>8192:
+        raise ValueError("Слишком большая политика Tor")
+    return token
+
+
+def restore_policy(uid, host, token):
+    owner, endpoint, stamp, options = json.loads(ticket_cipher().decrypt(token,ttl=TICKET_LIFETIME))
+    if (owner,endpoint)!=(uid,host) or disk_policy()!=stamp:
+        raise ValueError("Разрешение резерва устарело")
+    return stamp, options
+
+
+def live_policy(stamp):
+    try:
+        with controller(SYSTEM) as (_,stream):
+            return policy_digest(command(stream,b"GETINFO config-text").decode().splitlines()) == stamp[0]
+    except (FileNotFoundError,ConnectionRefusedError):
+        state=subprocess.check_output(["systemctl","show","--value","-p","ActiveState","tor@default"],
+                                      text=True,timeout=4).strip()
+        return state in ("inactive","failed")
+
+
+async def watch_policy(stamp):
+    while True:
+        await asyncio.sleep(3)
+        try:
+            if await asyncio.to_thread(disk_policy)!=stamp or not await asyncio.to_thread(live_policy,stamp):
+                return
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            return
 
 
 def policy(stream, host):
@@ -419,19 +516,43 @@ async def serve():
     master=socket.socket(fileno=os.dup(0))
     uid=struct.unpack("3i",master.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
     master.setblocking(False)
-    reader,writer=await asyncio.open_unix_connection(sock=master,limit=256)
+    reader,writer=await asyncio.open_unix_connection(sock=master,limit=9000)
     child=server=repairing=guard=None
     clients=set()
     waits=[]
     loop=asyncio.get_running_loop()
     root=Path(os.environ["RUNTIME_DIRECTORY"])
     try:
-        host=(await asyncio.wait_for(reader.readline(),4)).strip()
-        if not re.fullmatch(rb"[a-z2-7]{56}\.onion",host):
+        fields=(await asyncio.wait_for(reader.readline(),4)).strip().split()
+        if not fields or not re.fullmatch(rb"[a-z2-7]{56}\.onion",fields[0]):
             return
-        with controller(SYSTEM) as (sock,stream):
-            command(stream,b"SETEVENTS CONF_CHANGED")
-            options=policy(stream,host.decode("ascii"))
+        host=fields[0]
+        endpoint=host.decode("ascii")
+        with ExitStack() as stack:
+            if len(fields)==2 and fields[1]==b"remember":
+                _,stream=stack.enter_context(controller(SYSTEM))
+                writer.write(issue_ticket(uid,endpoint,stream)+b"\n")
+                await writer.drain()
+                return
+            loop=asyncio.get_running_loop()
+            if len(fields)==2 and re.fullmatch(rb"[A-Za-z0-9_=-]{80,8192}",fields[1]):
+                stamp,options=restore_policy(uid,endpoint,fields[1])
+                if not live_policy(stamp):
+                    return
+                revoked=asyncio.create_task(watch_policy(stamp))
+                waits.append(revoked)
+            elif len(fields)==1:
+                sock,stream=stack.enter_context(controller(SYSTEM))
+                command(stream,b"SETEVENTS CONF_CHANGED")
+                options=policy(stream,endpoint)
+                revoked=loop.create_future()
+                def changed():
+                    if not revoked.done():
+                        revoked.set_result(True)
+                loop.add_reader(sock.fileno(),changed)
+                stack.callback(loop.remove_reader,sock.fileno())
+            else:
+                return
             if not options[0].startswith("UseBridges"):
                 line=next(o for o in options if o.startswith("ReachableAddresses "))
                 match=re.fullmatch(r"ReachableAddresses accept ([0-9.]+:[0-9]+), reject \*:\*",line)
@@ -441,11 +562,6 @@ async def serve():
                 options.extend(await guard.start())
             prepare(root,options)
             event("bridge policy accepted" if options[0].startswith("UseBridges") else "guard policy accepted")
-            revoked=loop.create_future()
-            def changed():
-                if not revoked.done():
-                    revoked.set_result(True)
-            loop.add_reader(sock.fileno(),changed)
             try:
                 child=await asyncio.create_subprocess_exec("/usr/bin/tor","--defaults-torrc","/dev/null","-f",str(root/"torrc"),
                     stdin=asyncio.subprocess.DEVNULL,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
@@ -471,7 +587,7 @@ async def serve():
                     if message.result()==b"D":
                         repairing=asyncio.create_task(repair(root,guard,lambda:writer.write(b"R"),lambda:writer.write(b"T")))
             finally:
-                loop.remove_reader(sock.fileno())
+                writer.close()
     finally:
         if server:
             server.close()
@@ -495,6 +611,6 @@ async def serve():
 if __name__=="__main__":
     try:
         asyncio.run(serve())
-    except (OSError,ValueError,RuntimeError,asyncio.TimeoutError) as exc:
+    except (OSError,ValueError,RuntimeError,InvalidToken,subprocess.SubprocessError,asyncio.TimeoutError) as exc:
         # Emit the type only. Tor configuration can contain private bridge data.
         event("unavailable " + type(exc).__name__)

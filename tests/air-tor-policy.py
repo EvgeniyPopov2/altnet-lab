@@ -53,6 +53,40 @@ class Policy(unittest.TestCase):
         self.assertEqual(rows,["UseBridges 1","ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy",line])
 
 
+class SavedPolicy(unittest.TestCase):
+    def test_ticket_is_bound_to_owner_endpoint_policy_and_expiration(self):
+        from cryptography.fernet import Fernet, InvalidToken
+        cipher=Fernet(Fernet.generate_key())
+        stamp=[api["policy_digest"]([]),"defaults"]
+        rules=["EntryNodes $"+A]
+        globals_=api["restore_policy"].__globals__
+        with patch.dict(globals_,disk_policy=lambda:stamp.copy(),ticket_cipher=lambda:cipher,
+                        policy=lambda *args:rules, command=lambda *args:b"config-text=\nOK"):
+            token=api["issue_ticket"](42,HOST,None)
+            self.assertEqual(api["restore_policy"](42,HOST,token),(stamp,rules))
+            for uid,host in ((43,HOST),(42,"b"*56+".onion")):
+                with self.assertRaises(ValueError):
+                    api["restore_policy"](uid,host,token)
+            with self.assertRaises(InvalidToken):
+                api["restore_policy"](42,HOST,token[:-8])
+            with patch("time.time",return_value=time.time()+api["TICKET_LIFETIME"]+2):
+                with self.assertRaises(InvalidToken):
+                    api["restore_policy"](42,HOST,token)
+            stamp[1]="changed"
+            with self.assertRaises(ValueError):
+                api["restore_policy"](42,HOST,token)
+
+    def test_changed_or_unsupported_network_policy_rejects_saved_access(self):
+        direct=api["policy_digest"](["RunAsDaemon 0"])
+        self.assertNotEqual(api["policy_digest"](["UseBridges 1"]),direct)
+        with self.assertRaises(ValueError):
+            api["policy_digest"](["Socks5Proxy 127.0.0.1:1080"])
+        with patch.dict(api["issue_ticket"].__globals__, disk_policy=lambda:[direct,"defaults"],
+                        command=lambda *args:b"config-text=\nUseBridges 1\nOK"):
+            with self.assertRaises(ValueError):
+                api["issue_ticket"](42,HOST,None)
+
+
 class GuardTunnel(unittest.IsolatedAsyncioTestCase):
     async def test_exact_destination_and_authorization_before_outbound_tcp(self):
         async def echo(reader, writer):

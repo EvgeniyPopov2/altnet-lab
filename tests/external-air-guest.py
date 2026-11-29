@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "a88d2d5bd7317ce5245feb90d91aabe6d6dd7503afc699f978251131dd4b7afd"
+DIGEST = "cb61ed75ead328aad90fd947f3293b9723d832796dfceeed18f59e80ba2cf13b"
 
 
 def stage(name):
@@ -471,6 +471,13 @@ def call(cfg):
         ui("restart")
         assert ui("is_locked") and ui("browser_pid")!=first_pid
         wait(lambda:ui("air_workers"),lambda ids:original_worker not in ids,"previous voice process exited",6)
+        # Останавливаем только системный Tor одноразовой Ubuntu, пока профиль заблокирован.
+        run("sudo","-n","systemctl","stop","tor@default.service")
+        stack.callback(run,"sudo","-n","systemctl","start","tor@default.service")
+        def main_tor_down():
+            return run("systemctl","show","--value","-p","ActiveState","tor@default")=="inactive"
+        assert main_tor_down()
+        stage("System Tor stopped before unlocking saved profile on Actions")
         assert ui("unlock",password=password)==identity
         assert ui("network_storage")==membership
         ui("contact_home")
@@ -497,6 +504,10 @@ def call(cfg):
                       nativeProfileTransports=sum(1 for d in Path("/tmp").glob("altnet-invite-*") if d.is_dir()))))
             return route
         wait(after_restart,lambda route:all(route.values()),"restored authenticated route",300)
+        assert main_tor_down()
+        cold_counts=json.loads(run("sudo","-n","/usr/bin/python3","-IB",str(HERE/"external-air-route.py"),peer,"--counts"))
+        assert cold_counts["privateInstances"]==1 and cold_counts["torProcesses"]==1 and cold_counts["pinnedWorkers"]>=1
+        stage("Cold independent Tor rendezvous and authenticated Yggdrasil peer confirmed")
         exchange(cfg,"redial")
         # После полного перезапуска локальный пир может подняться раньше, чем построится
         # сквозной маршрут до службы звонков собеседника. Проверка не передаёт приглашение.
@@ -516,6 +527,7 @@ def call(cfg):
         exchange(cfg,"readyToRedial",True)
         ui("airclick",selector='[data-air-action="create"]')
         measured,verdict,new_socket=measure_call(ui,cfg,address,"2")
+        assert main_tor_down()
         assert len({new_socket,third_socket,second_socket,resumed_socket,first_socket})==5
         if ui("airview")["phase"]!="closed":
             ui("airclick",selector='[data-air-action="leave"]')
@@ -526,7 +538,7 @@ def call(cfg):
               "thirdAutomaticResume":third,"thirdOutage":third_outage,
               "initialAudio":{"node1_to_actions":first_rx,"actions_to_node1":first_tx},"outage":outage,
               "freshMediaSocket":True,"sameAccount":True,"sameMembership":True,"redialFromSavedContact":True,
-              "zeroInitialPeers":True,"desktopInvitation":True,"torRendezvous":True,
+              "coldIndependentTorWithSystemStopped":True,"zeroInitialPeers":True,"desktopInvitation":True,"torRendezvous":True,
               "pinnedYggdrasilPeer":True,"speakerIndicatorsAtBothEnds":True}
         rounds = (automatic,repeated,third)
         data["tenSecondTarget"] = {"met":sum(row["withinTenSeconds"] for row in rounds),"tested":len(rounds)}

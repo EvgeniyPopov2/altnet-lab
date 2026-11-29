@@ -106,6 +106,8 @@ class OnionProxy:
         self.standby = None
         self.standby_after = 0
         self.standby_hosts = set()
+        self.tickets = {}
+        self.cold_path = None
         self.standby_wake = None
         self.guard_reachable = asyncio.Event()
         self.lease = self.lease_writer = self.lease_host = None
@@ -131,16 +133,77 @@ class OnionProxy:
             self.pending[host] = task
         return task
 
+    async def remember(self, host):
+        if host not in self.allowed:
+            raise ValueError("Адрес отсутствует в приглашении")
+        reader,writer=await asyncio.open_unix_connection("/run/altnet-air-tor.sock",limit=9000)
+        try:
+            writer.write(host+b" remember\n")
+            await writer.drain()
+            token=(await asyncio.wait_for(reader.readline(),8)).strip()
+            if re.fullmatch(rb"[A-Za-z0-9_=-]{80,8192}",token):
+                return token.decode("ascii")
+        finally:
+            writer.close()
+
+    async def saved_path(self):
+        # Оставляем быстрому системному соединению время победить без запуска Tor.
+        await asyncio.sleep(3)
+        for host,token in self.tickets.items():
+            if host not in self.allowed:
+                continue
+            private=OnionProxy([])
+            private.allowed.add(host)
+            private.lease_host=host
+            private.lease=asyncio.create_task(private.open_lease(host,token))
+            keep=False
+            try:
+                if not await private.lease:
+                    continue
+                pair=await asyncio.wait_for(private.dial(host),90)
+                keep=True
+                return host,private,pair
+            except (OSError,asyncio.TimeoutError,asyncio.IncompleteReadError):
+                continue
+            finally:
+                if not keep:
+                    await private.close()
+        raise ConnectionError("Резервный Tor не подключился")
+
     async def ready(self):
         waiting = {self.prepare(host,cold_start=True) for host in self.allowed}
-        while waiting:
-            done, waiting = await asyncio.wait(waiting,return_when=asyncio.FIRST_COMPLETED)
-            if any(not task.cancelled() and task.exception() is None for task in done):
-                return
-        raise ConnectionError("Не удалось открыть ни одну точку входа через Tor.")
+        fallback=asyncio.create_task(self.saved_path()) if self.tickets else None
+        if fallback:
+            waiting.add(fallback)
+        try:
+            while waiting:
+                done, waiting = await asyncio.wait(waiting,return_when=asyncio.FIRST_COMPLETED)
+                if fallback in done and not fallback.cancelled() and fallback.exception() is None:
+                    host,self.cold_path,pair=fallback.result()
+                    old=self.pending[host]
+                    old.cancel()
+                    dropped,=await asyncio.gather(old,return_exceptions=True)
+                    if isinstance(dropped,tuple):
+                        dropped[1].close()
+                    chosen=asyncio.get_running_loop().create_future()
+                    chosen.set_result(pair)
+                    self.pending[host]=chosen
+                    return
+                if any(not t.cancelled() and t.exception() is None for t in done):
+                    return
+            raise ConnectionError("Не удалось открыть ни одну точку входа через Tor.")
+        finally:
+            if fallback:
+                fallback.cancel()
+                result,=await asyncio.gather(fallback,return_exceptions=True)
+                if isinstance(result,tuple) and result[1] is not self.cold_path:
+                    result[2][1].close()
+                    await result[1].close()
 
     async def dial(self, host, isolation=None):
         user = self.user if isolation is None else isolation
+        if self.cold_path and host==self.cold_path.lease_host:
+            return await self.cold_path.dial(host,user)
         if self.lease is not None:
             if host != self.lease_host:
                 raise ConnectionError("Адрес отсутствует в резерве комнаты.")
@@ -164,11 +227,11 @@ class OnionProxy:
         self.lease_host = host
         self.lease = asyncio.create_task(self.open_lease(host))
 
-    async def open_lease(self, host):
+    async def open_lease(self, host, ticket=None):
         writer = None
         try:
             reader, writer = await asyncio.open_unix_connection("/run/altnet-air-tor.sock")
-            writer.write(host+b"\n")
+            writer.write(host+(b" "+ticket.encode("ascii") if ticket else b"")+b"\n")
             await writer.drain()
             name = (await asyncio.wait_for(reader.readline(), 18)).strip()
             if not re.fullmatch(rb"altnet-air-[0-9a-f]{48}",name):
@@ -448,6 +511,9 @@ class OnionProxy:
                 self.last_receive.pop(current, None)
 
     async def close(self):
+        if self.cold_path:
+            await self.cold_path.close()
+            self.cold_path=None
         if self.lease is not None:
             self.lease.cancel()
             await asyncio.gather(self.lease,return_exceptions=True)

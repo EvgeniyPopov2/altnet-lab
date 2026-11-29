@@ -155,6 +155,7 @@ class Transport:
         self.call_retry_at = 0
         self.call_entry = 0
         self.worker_wake_seen = 0
+        self.tickets = {}
 
     def destination(self, uri, *, authenticated=False):
         peer(uri)
@@ -193,6 +194,7 @@ class Transport:
         if via_tor(entries[0]):
             proxy = runpy.run_path(str(Path(__file__).with_name("onion_proxy.py")))
             self.onion = proxy["OnionProxy"](entries)
+            self.onion.tickets = self.tickets
             self.proxy_port = await self.onion.start()
         worker_entries = [warm_entry] if warm_entry is not None else entries
         self.config = dict(IfName="none", Listen=[], Peers=[local, *(self.destination(e, authenticated=True) for e in worker_entries)], InterfacePeers={},
@@ -398,6 +400,11 @@ class CallRoutes:
         self.restoring_saved = False
         self.rearming_primary = False
 
+    async def remember(self, entry):
+        path=self.current.onion
+        if path and via_tor(entry) and entry in self.current.entries and not path.cold_path:
+            return await path.remember(urlsplit(entry).hostname.encode("ascii"))
+
     async def restore_saved(self):
         if not self.current.onion or not self.current.process:
             return False
@@ -443,6 +450,8 @@ class CallRoutes:
             self.warm_after = 0
             self.last_entry = None
             return
+        if self.current.onion.cold_path:
+            self.current.onion.cold_path.interruption(waiting)
         if not self.engaged:
             await self.current.recover_call(waiting)
         if self.reserve is None:

@@ -1,7 +1,6 @@
 [Unit]
 Description=Изолированный Tor принятой комнаты Эфира
 After=tor@default.service
-BindsTo=tor@default.service
 
 [Service]
 User=debian-tor
@@ -11,6 +10,8 @@ StandardOutput=null
 StandardError=journal
 RuntimeDirectory=altnet-air-tor-%i
 RuntimeDirectoryMode=0700
+StateDirectory=altnet-air-policy
+StateDirectoryMode=0700
 UMask=0077
 KillMode=control-group
 TimeoutStopSec=4

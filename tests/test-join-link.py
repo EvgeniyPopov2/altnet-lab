@@ -215,6 +215,28 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pair,[primary,alternate])
             self.assertEqual(transport["unpack_peers"](transport["pack_peers"](pair),onion=True),pair)
 
+    async def test_cold_reserved_stream_replaces_only_the_signed_pending_peer(self):
+        client,host,_=self.recovering_transport()
+        proxy=client.onion
+        proxy.tickets={host:"saved"}
+        private=Mock()
+        private.close=AsyncMock()
+        private.lease_host=host
+        private.dial=AsyncMock()
+        stream=asyncio.StreamReader(),Mock()
+        async def cold(*args,**kwargs):
+            await asyncio.Future()
+        proxy.dial_on_new_circuits=cold
+        proxy.saved_path=AsyncMock(return_value=(host,private,stream))
+        await proxy.ready()
+        self.assertIs(proxy.cold_path,private)
+        self.assertEqual(proxy.pending[host].result(),stream)
+        del proxy.dial
+        await proxy.dial(host)
+        private.dial.assert_awaited_once()
+        await proxy.close()
+        private.close.assert_awaited_once()
+
     async def test_saved_alias_opens_while_first_onion_is_unreachable(self):
         client, host, _ = self.recovering_transport()
         proxy = client.onion

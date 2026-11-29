@@ -88,13 +88,46 @@ class Links:
         self.server = self.job = None
         self.clients = set()
         self.transport = bootstrap["CallRoutes"]()
-        self.saved = tuple((self.mail.get(CACHE, "current") or {}).get("entries", ()))
+        stored=self.mail.get(CACHE,"current") or {}
+        self.saved=tuple(stored.get("entries",()))
+        self.ticket_check=0
+        self.load_tickets(stored)
         self.next_restore = 0
         self.check_peers_at = 0
         self.route_probe = ((), 0, False)
         self.next_try = 0
         self.retry_delay = 2
         self.key = serialization.load_pem_private_key((self.lobby.pair/"key").read_bytes(), password=None)
+
+    def load_tickets(self, stored):
+        from urllib.parse import urlsplit
+        tickets=stored.get("tickets",{})
+        self.transport.current.tickets={urlsplit(e).hostname.encode("ascii"):token
+            for e,token in tickets.items() if e in self.saved and bootstrap["via_tor"](e)
+            and isinstance(token,str) and re.fullmatch(r"[A-Za-z0-9_=-]{80,8192}",token)}
+
+    async def remember_routes(self, verified):
+        now=time.monotonic()
+        if now<self.ticket_check:
+            return
+        self.ticket_check=now+45
+        for entry in verified:
+            if entry not in self.saved or not bootstrap["via_tor"](entry):
+                continue
+            try:
+                token=await self.transport.remember(entry)
+            except (OSError,asyncio.TimeoutError):
+                continue
+            if token:
+                stored=self.mail.get(CACHE,"current") or {}
+                if entry not in stored.get("entries",[]):
+                    return
+                tickets={**stored.get("tickets",{}),entry:token}
+                stored=dict(stored,tickets=tickets,until=2**62)
+                self.save(CACHE,stored)
+                self.load_tickets(stored)
+                self.ticket_check=now+3600
+                return
 
     def save(self, slot, item):
         with self.mail.transaction():
@@ -137,7 +170,9 @@ class Links:
             if verified != stored.get("verified", []):
                 stored = dict(stored, verified=verified)
                 self.save(CACHE, dict(stored, until=2**62))
-        return stored
+        if known:
+            await self.remember_routes(known)
+        return self.mail.get(CACHE,"current") or stored
 
     async def restore_transport(self, *, pending_call=False):
         """Продвигаем сохранённое подключение и при закрытой панели контактов."""
@@ -151,6 +186,8 @@ class Links:
         try:
             await self.transport.update(list(self.saved))
             if await self.transport.restore_saved():
+                if now >= self.ticket_check and any(bootstrap["via_tor"](entry) for entry in self.saved):
+                    await self.remember_routes(await self.transport.connected())
                 self.next_restore = now + 8
                 return True
         except (OSError, ValueError):
@@ -343,6 +380,8 @@ class Links:
                     self.mail.put(GUEST,"","current",dict(joined=candidate["owner"],until=guest["until"]),guest["until"],1)
                 if guest.get("entries"):
                     self.saved = tuple(entries)
+                    self.ticket_check=0
+                    await self.remember_routes(verified)
                 await self.sync.refresh_directory()
                 status["joined"]=candidate["owner"]
             else:
