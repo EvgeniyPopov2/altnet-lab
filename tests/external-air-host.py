@@ -47,6 +47,7 @@ def check(e,slot,wait,provision,decode,mark):
     e.cmd("contact_home")
     slot("invite",None) # удаление ранее выданной ссылки контроллером стенда
     mark("Matched confirmation and approved request on node1")
+    wait(lambda:slot("controlReady"),bool,"independent QA mailbox before the call",380)
     initial=audio_round("",accept=True)
     room=e.cmd("air_room")
     worker,=e.cmd("air_workers")

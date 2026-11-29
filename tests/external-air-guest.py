@@ -319,6 +319,8 @@ def call(cfg):
         cfg["control_port"]=int(coordinator.stdout.readline())
         assert 0<cfg["control_port"]<=65535 and cfg["control_port"]!=9050
         cfg["coordinator"]=coordinator
+        exchange(cfg,"controlReady",True,timeout=150)
+        stage("Independent QA mailbox verified before initiating the call")
         ui("airclick",selector="[data-network-call]")
         first_rx,first_tx,first_socket=measure_call(ui,cfg,address,"")
         original_room=ui("air_room")
