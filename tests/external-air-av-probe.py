@@ -72,6 +72,11 @@ class Probe:
 
     def do(self,op,cmd):
         panel=self.ui.b.panel
+        if op=="av_camera_active":
+            return panel("""return win.document.querySelector('.air-media-tools button')?.getAttribute('aria-pressed')==='true';""")
+        if op=="av_reset_frames":
+            self.frames.clear()
+            return True
         if op=="av_camera":
             self.ui.dismiss_tips()
             self.media["tap"](self.ui.b,".air-media-tools button","Включить камеру" if cmd["on"] else "Выключить камеру")
@@ -91,8 +96,16 @@ class Probe:
         if op=="av_begin":
             preset=cmd["preset"]
             assert preset in ("off","strong")
-            assert panel("""const el=[...win.document.querySelectorAll('.air-media-tools select')].find(e=>e.querySelector('option[value=strong]'));
-                if(!el) return false; el.value=args[0]; el.dispatchEvent(new win.Event('change',{bubbles:true})); return el.value===args[0];""",preset)
+            selector=".air-media-tools label:last-child select"
+            self.ui.dismiss_tips()
+            self.media["tap"](self.ui.b,selector)
+            keys=["Home"]+(["Down","Down"] if preset=="strong" else [])+["Return"]
+            subprocess.run(["xdotool","key","--clearmodifiers",*keys],check=True)
+            def selected():
+                return panel("""const el=win.document.querySelector(args[0]);
+                   const saved=JSON.parse(win.localStorage.getItem('altnet.rtc.audio.v1.fast')||'{}');
+                   return el?.value===args[1] && saved.preset===args[1];""",selector,preset)
+            self.media["wait"](selected,"native noise preset and sealed profile readback",12)
             self.stop()
             noise=pcm(Path(__file__).with_name("qa-typing.wav"),48000,PERIOD)
             assert len(noise)==48000*PERIOD
@@ -103,10 +116,13 @@ class Probe:
             wave[72000:72000+len(words)]+=words
             source=self.root/"av-input.pcm"
             source.write_bytes(np.clip(wave,-32768,32767).astype("<i2").tobytes()*90)
-            self.output=self.root/("av-received-"+preset+".pcm")
+            self.preset=preset
+            self.processes.append(self.media["child"](self.stack,["pacat","--raw","--device=mic","--rate=48000","--channels=1","--format=s16le",str(source)]))
+            return True
+        if op=="av_listen":
+            self.output=self.root/("av-received-"+self.preset+".pcm")
             with self.output.open("wb") as out:
                 self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=speakers.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
-            self.processes.append(self.media["child"](self.stack,["pacat","--raw","--device=mic","--rate=48000","--channels=1","--format=s16le",str(source)]))
             self.since=time.monotonic()
             return True
         if op=="av_measure":

@@ -43,20 +43,29 @@ def limits(result):
 
 
 def measure(ui,wait,phase):
-    if phase=="video":
+    if phase in ("video","duplex"):
+        if phase=="duplex":
+            assert ui("av_measure")["phrases"]>=2
         return wait(lambda:ui("av_frame"),lambda v:v["distinct"]>=3,"three distinct remote camera frames",85)
     if phase=="finished":
         wait(lambda:ui("av_frame"),lambda v:v["distinct"]==0,"remote camera closed",35)
         assert ui("airview")["phase"]=="connected"
         return True
+    ui("av_listen")
     return wait(lambda:ui("av_measure"),lambda v:v["phrases"]>=2,"two independently received speech phrases",80)
 
 
 def begin(ui,phase):
-    if phase in ("video","finished"):
+    if phase=="duplex":
+        ui("av_reset_frames")
+        if not ui("av_camera_active"):
+            print("Video required fresh camera consent following peer loss",flush=True)
+            ui("av_camera",on=True)
+    elif phase in ("video","finished"):
         if phase=="finished":
             ui("av_stop")
-        ui("av_camera",on=phase=="video")
+        if phase=="video" or ui("av_camera_active"):
+            ui("av_camera",on=phase=="video")
     else:
         ui("av_begin",preset=phase)
 
@@ -65,7 +74,7 @@ def runner(ui,cfg):
     wait,exchange=guest["wait"],guest["exchange"]
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to node1",280)
     data={}
-    for phase in ("video","off","strong","finished"):
+    for phase in ("video","off","strong","duplex","finished"):
         begin(ui,phase)
         exchange(cfg,"avReady"+phase,True)
         exchange(cfg,"avGo"+phase)
@@ -87,7 +96,7 @@ def host(e,slot,wait,mark):
     ui("airclick",selector='[data-air-action="accept"]')
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to external participant")
     data={}
-    for phase in ("video","off","strong","finished"):
+    for phase in ("video","off","strong","duplex","finished"):
         begin(ui,phase)
         wait(lambda:slot("avReady"+phase),bool,phase+" remote ready",120)
         slot("avGo"+phase,True)
@@ -106,20 +115,13 @@ if __name__=="__main__":
         cfg=json.loads(os.environ.pop("QA_TRANSFER"))
         if sys.argv[1]=="install":
             install(cfg)
-        elif sys.argv[1]=="input-ready":
-            guest["call"](cfg,runner)
         else:
             with subprocess.Popen(["sh",str(HERE/"external-air-av-camera.sh"),"blue"],
                                   stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as cam:
                 try:
-                    if cam.stdout.readline().strip()=="ready":
-                        print("Camera input: kernel V4L2 loopback",flush=True)
-                        guest["call"](cfg,runner)
-                    else:
-                        cam.wait(timeout=12)
-                        print("Camera input: controlled frames at FFmpeg capture input in a private mount namespace",flush=True)
-                        env={**os.environ,"QA_TRANSFER":json.dumps(cfg)}
-                        subprocess.run(["sudo","-n","--preserve-env=QA_TRANSFER,GITHUB_STEP_SUMMARY","unshare","--mount","--propagation","private","/usr/bin/python3","-IBu",str(HERE/"external-air-av-input.py")],check=True,env=env)
+                    assert cam.stdout.readline().strip()=="ready","V4L2 kernel capture device unavailable"
+                    print("Camera input: kernel V4L2 loopback",flush=True)
+                    guest["call"](cfg,runner)
                 finally:
                     cam.stdin.close()
                     cam.wait(timeout=20)
