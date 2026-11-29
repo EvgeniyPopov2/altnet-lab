@@ -345,7 +345,12 @@ class GuardLink:
                 return
             source,remote=await self.connect(reader)
             self.links[remote]=time.monotonic()
-            if bound_guard_retries(remote.get_extra_info("socket")):
+            guard_socket=remote.get_extra_info("socket")
+            try:
+                guard_socket.setsockopt(socket.IPPROTO_TCP,getattr(socket,"TCP_THIN_LINEAR_TIMEOUTS",16),1)
+            except OSError:
+                pass
+            if bound_guard_retries(guard_socket):
                 self.bounded.add(remote)
             self.signal_tcp_return()
             writer.write(b"HTTP/1.0 200 Connection established\r\n\r\n")
@@ -389,9 +394,17 @@ class GuardLink:
                 continue
             # Linux UAPI tcp_info.tcpi_backoff: a live but quiet socket is
             # valuable. Drop a private OR only when its kernel is backing off.
-            if len(info)>=28 and info[4]>=3 and (remote not in self.bounded or struct.unpack_from("=I",info,24)[0]):
-                remote.transport.abort()
-                retired+=1
+            if len(info)<28 or info[4]<3:
+                continue
+            unacked=struct.unpack_from("=I",info,24)[0]
+            if not unacked:
+                # При нулевом окне backoff может расти и без потерянного
+                # пакета. Даём уже построенной цепочке передать данные.
+                if (remote in self.bounded or self.reachable_at is None or
+                        time.monotonic()-self.reachable_at<3):
+                    continue
+            remote.transport.abort()
+            retired+=1
         return bool(retired and retired==len(self.links))
 
     async def prepare_return(self, root):

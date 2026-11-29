@@ -315,14 +315,30 @@ class StandbyMedia(unittest.IsolatedAsyncioTestCase):
                     pairs[i][1].write(b"VOICE")
                     self.assertEqual(await pairs[1-i][0].readexactly(5),b"VOICE")
 
+    async def test_late_responder_keeps_tcp_quiet_until_fresh_peer_challenge(self):
+        channel=voice["RoomChannels"](None,False)
+        channel.late_waits_for_echo=True
+        channel.wake.set()
+        reader,writer=asyncio.StreamReader(),Mock()
+        writer.drain=AsyncMock()
+        nonce=bytes(range(16))
+        with patch.object(type(channel),"selected_protocol",return_value=channel.dual_protocol):
+            ready=asyncio.create_task(channel.propose((reader,writer)))
+            self.addCleanup(ready.cancel)
+            await asyncio.sleep(.02)
+            writer.write.assert_not_called()
+            reader.feed_data(b"P"+nonce+b"C\0\0")
+            self.assertEqual(await asyncio.wait_for(ready,1),(reader,writer))
+            writer.write.assert_called_once_with(b"R"+nonce+b"\0\0")
+
     async def test_wrong_readiness_frame_never_activates_parked_tls(self):
         channels=voice["RoomChannels"](None, True)
         channels.wake.set()
         reader,writer=asyncio.StreamReader(),Mock()
         writer.drain=AsyncMock()
         writer.write.side_effect=lambda packet: reader.feed_data(b"R"+packet[1:]+b"XX")
-        with patch.object(channels,"selected_protocol",return_value=channels.dual_protocol):
-            with self.assertRaises(voice["VoiceError"]):
+        with patch.object(type(channels),"selected_protocol",return_value=channels.dual_protocol):
+            with self.assertRaisesRegex(voice["VoiceError"],"готовность к звуку"):
                 await asyncio.wait_for(channels.propose((reader,writer)),1)
         self.assertFalse(channels.media_ready)
         writer.transport.abort.assert_called_once()

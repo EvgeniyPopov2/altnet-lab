@@ -60,6 +60,7 @@ class RecoveryAudio:
         import threading
         self.heard = None
         self.peer_heard = None
+        self.steady = None
         self.quiet_frames = 0
         self.longest_quiet_frames = 0
         own, other = (625, 1075) if name == "node1" else (1075, 625)
@@ -105,6 +106,9 @@ class RecoveryAudio:
                     hits += 1
                     if hits == 3 and self.heard is None:
                         self.heard = first
+                    # 25 последовательных окон по 40 мс на выходе динамика.
+                    if hits == 25 and self.steady is None:
+                        self.steady = first
                 else:
                     hits = 0
         self.threads = [threading.Thread(target=f, daemon=True) for f in (feed, listen)]

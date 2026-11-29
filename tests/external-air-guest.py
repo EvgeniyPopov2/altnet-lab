@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "4d6828299cbaaf3005768e76b324a8fe54f5fe780c1f0670f5e01b5b55bf996b"
+DIGEST = "88ace76e51ecdd7ec1bcce667ab7abbdf22eca15008a0b419db3c2f453eaad73"
 
 
 def stage(name):
@@ -427,7 +427,11 @@ def call(cfg):
                 "node1ClockAtRestore":round(restore["epoch"]+offset,4),
                 "clockError":round(clock_error+restore["uncertainty"]+.05,2),
                 "remoteAudioAcknowledgement":round(acknowledged-restore["epoch"],2)}))
-            remote_heard = exchange(cfg,"node1Heard"+suffix)
+            local_steady = wait(lambda:ui("recovery_steady"),bool,"one second of continuous remote PCM on runner",60)
+            remote_audio = exchange(cfg,"node1Heard"+suffix)
+            remote_heard = remote_audio["first"]
+            steady = {"node1_to_actions":round(local_steady-restore["epoch"],2),
+                      "actions_to_node1":round(remote_audio["steady"]-offset-restore["epoch"],2)}
             pcm = {"node1_to_actions":round(local_heard-restore["epoch"],2),
                    "actions_to_node1":round(remote_heard-offset-restore["epoch"],2)}
             previous_duplex = restored_at + max(pcm.values())
@@ -466,6 +470,9 @@ def call(cfg):
             error = round(clock_error+restore["uncertainty"]+.05,2)
             assert min(pcm.values()) >= -error
             exchange(cfg,"heardBoth"+suffix,True)
+            assert all(steady[key]>=pcm[key] for key in pcm)
+            stages["sustainedSpeakerPCM"]=steady
+            stages["sustainedWithinTenSeconds"]=max(steady["node1_to_actions"]+.1,steady["actions_to_node1"]+error)<=10
             stages.update(ui("recovery_audio_stop"))
             stage("Resumed speaker PCM "+json.dumps(dict(seconds=pcm,node1TimingError=error,stages=stages,ui=reconnect_seconds)))
             resumed_rx,resumed_tx,resumed_socket=measure_call(ui,cfg,address,"Resume"+suffix)
@@ -562,10 +569,11 @@ def call(cfg):
         reserve_ready = all(row["routeTiming"]["entryBeforeCut"]["pinnedWorkers"]==2
                             and row["routeTiming"]["entryBeforeCut"]["independentTor"]
                             and row["routeTiming"]["entryBeforeCut"]["privateGuardTunnels"]>=1 for row in rounds)
+        data["sustainedTenSecondTarget"] = sum(row["routeTiming"]["sustainedWithinTenSeconds"] for row in rounds)
         data["reserveReadyAtEveryCut"] = reserve_ready
         stage(json.dumps(data))
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
-            print("ten_seconds=" + str(reserve_ready and all(row["withinTenSeconds"] for row in rounds)).lower(), file=out)
+            print("ten_seconds=" + str(reserve_ready and all(row["withinTenSeconds"] and row["routeTiming"]["sustainedWithinTenSeconds"] for row in rounds)).lower(), file=out)
         with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
             print("| Обрыв, с | Звук на node1, с | Звук на Ubuntu, с | Проверенные пиры до обрыва | Использован запасной TLS | В пределах 10 с с учётом погрешности |",file=out)
             print("|---:|---:|---:|---:|:---:|:---:|",file=out)
@@ -573,6 +581,10 @@ def call(cfg):
                 audio=row["firstSpeakerPCM"]
                 print(f'| {fault["seconds"]} | {audio["actions_to_node1"]} | {audio["node1_to_actions"]} | {row["routeTiming"]["entryBeforeCut"]["pinnedWorkers"]} | {row["routeTiming"]["usedWarmMedia"]} | {row["withinTenSeconds"]} |',file=out)
             print("### AltNet · external Ubuntu 22.04\n\n```json\n"+json.dumps(data,indent=2)+"\n```",file=out)
+            print("\nНачало непрерывной секунды звука после восстановления сети (с):", file=out)
+            for row in rounds:
+                audible=row["routeTiming"]["sustainedSpeakerPCM"]
+                print(f'- node1 {audible["actions_to_node1"]}, Ubuntu {audible["node1_to_actions"]}',file=out)
         # The stricter timing gate runs as a separate workflow step so these
         # restart and speaker measurements are available even after a slow cut.
 

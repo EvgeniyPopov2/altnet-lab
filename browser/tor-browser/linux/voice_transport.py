@@ -512,15 +512,20 @@ class RoomChannels:
                     nonce=secrets.token_bytes(16) if confirmed and not responder else None
                     payload=b"!" if responder else b"P"+nonce if confirmed else b"?"
                     dual=self.selected_protocol(writer)==self.dual_protocol
-                    signal = asyncio.create_task(self.signal_route(writer,payload,trigger))
+                    # На позднем резерве обе стороны сохраняют чистую очередь
+                    # TCP до запроса выбирающего участника. Ранняя подсказка
+                    # имеет отдельный канал и не задержит ответ на позднем.
+                    if not (dual and responder and self.late_waits_for_echo and trigger is self.wake):
+                        signal = asyncio.create_task(self.signal_route(writer,payload,trigger))
                     if confirmed and responder:
                         if await reader.readexactly(1)!=b"P":
                             raise VoiceError("Отсутствует запрос проверки резервного канала.")
                         proof=await reader.readexactly(16)
                         # После R поток больше не содержит необязательных подсказок.
-                        signal.cancel()
-                        await asyncio.gather(signal,return_exceptions=True)
-                        signal=None
+                        if signal:
+                            signal.cancel()
+                            await asyncio.gather(signal,return_exceptions=True)
+                            signal=None
                         writer.write(b"R"+proof+(b"\0\0" if dual else b""))
                         await writer.drain()
                     elif confirmed:
