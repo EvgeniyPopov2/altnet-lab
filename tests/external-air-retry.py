@@ -86,7 +86,7 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
     async def test_committed_recovery_sends_empty_frame_before_audio_device_start(self):
         writer=Mock()
         writer.drain=AsyncMock()
-        channels=Mock(ever_connected=True)
+        channels=Mock(ever_connected=True,media_ready=False)
         reader=asyncio.StreamReader()
         channels.acquire=AsyncMock(return_value=(reader,writer))
         writer.write.side_effect=lambda _frame: reader.feed_data(b"\x00\x00")
@@ -103,7 +103,7 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         reader = asyncio.StreamReader()
         writer = Mock()
         writer.drain = AsyncMock()
-        channels = Mock(ever_connected=True)
+        channels = Mock(ever_connected=True,media_ready=False)
         channels.acquire = AsyncMock(return_value=(reader, writer))
         opened = asyncio.Event()
         def open_audio():
@@ -271,6 +271,50 @@ class StandbyMedia(unittest.IsolatedAsyncioTestCase):
                     for i in (0,1):
                         pairs[i][1].write(b"frame")
                         self.assertEqual(await pairs[1-i][0].readexactly(5),b"frame")
+
+    async def test_early_and_late_reserves_commit_one_socket_and_preserve_audio_framing(self):
+        protocol = voice["RoomChannels"].dual_protocol
+        for signal in ("early","late","both"):
+            originals, reverse = await self.pair(), await self.pair()
+            reverse_queues=[asyncio.Queue(), asyncio.Queue()]
+            with patch.object(voice["RoomChannels"],"selected_protocol",return_value=protocol):
+                for i, channel in enumerate(self.channels):
+                    channel.reverse=reverse_queues[i].get
+                    self.queues[i].put_nowait(originals[i])
+                    reverse_queues[i].put_nowait(reverse[i])
+                    channel.prepare(originals[i][1])
+                    await asyncio.gather(channel.spare,channel.early_spare)
+                tasks=[asyncio.create_task(ch.acquire()) for ch in self.channels]
+                for task in tasks:
+                    self.addCleanup(task.cancel)
+                await asyncio.sleep(.01)
+                self.assertFalse(any(task.done() for task in tasks))
+                if signal in ("early","both"):
+                    self.channels[1].mesh_hint.set()
+                if signal in ("late","both"):
+                    self.channels[1].wake.set()
+                pairs=await asyncio.wait_for(asyncio.gather(*tasks),2)
+                self.assertTrue(pairs==originals or pairs==reverse)
+                if signal!="both":
+                    self.assertEqual(pairs, reverse if signal=="early" else originals)
+                self.assertTrue(all(ch.media_ready for ch in self.channels))
+                losing = reverse if pairs==originals else originals
+                self.assertTrue(all(writer.is_closing() for _,writer in losing))
+                for i in (0,1):
+                    pairs[i][1].write(b"VOICE")
+                    self.assertEqual(await pairs[1-i][0].readexactly(5),b"VOICE")
+
+    async def test_wrong_readiness_frame_never_activates_parked_tls(self):
+        channels=voice["RoomChannels"](None, True)
+        channels.wake.set()
+        reader,writer=asyncio.StreamReader(),Mock()
+        writer.drain=AsyncMock()
+        writer.write.side_effect=lambda packet: reader.feed_data(b"R"+packet[1:]+b"XX")
+        with patch.object(channels,"selected_protocol",return_value=channels.dual_protocol):
+            with self.assertRaises(voice["VoiceError"]):
+                await asyncio.wait_for(channels.propose((reader,writer)),1)
+        self.assertFalse(channels.media_ready)
+        writer.transport.abort.assert_called_once()
 
     async def test_stale_challenge_never_commits_or_opens_audio(self):
         ch=voice["RoomChannels"](None,False)

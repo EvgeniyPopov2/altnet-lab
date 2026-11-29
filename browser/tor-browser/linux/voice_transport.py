@@ -260,6 +260,13 @@ async def authenticate_stream(sock,route,ctx,pinned,preface,*,server,timing=None
         # Проверяем сертификаты обеих сторон до открытия звуковых устройств.
         confirmed=RoomChannels.selected_protocol(writer) in RoomChannels.confirmed_protocols
         responder=RoomChannels.responds(server,writer)
+        if RoomChannels.selected_protocol(writer)==RoomChannels.dual_protocol:
+            # Редкий управляющий кадр на резерве не должен ждать повторной
+            # передачи так же долго, как очередь непрерывного потока.
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP,getattr(socket,"TCP_THIN_LINEAR_TIMEOUTS",16),1)
+            except OSError:
+                pass
         # В версии 3 ответ слушателя подтверждает сверку комнаты и сертификата
         # инициатора. Выбирать соединение для звука можно только после ответа.
         if not (confirmed and responder):
@@ -398,7 +405,8 @@ class RoomChannels:
     return_protocol = "altnet-air-return/2"
     resume_protocol = "altnet-air-resume/3"
     wake_protocol = "altnet-air-wake/4"
-    confirmed_protocols=(wake_protocol,resume_protocol)
+    dual_protocol = "altnet-air-dual/5"
+    confirmed_protocols=(dual_protocol,wake_protocol,resume_protocol)
     reverse_protocols=(*confirmed_protocols,return_protocol)
 
     @classmethod
@@ -406,11 +414,11 @@ class RoomChannels:
         # Встречный выбор разрешают обе стороны, когда только слушатель
         # видит возврат своего транспорта. В остальных случаях выбирает клиент.
         standard=[cls.resume_protocol,cls.return_protocol,cls.protocol]
-        return [cls.wake_protocol,*standard] if server==observes_route else standard
+        return [cls.dual_protocol,cls.wake_protocol,*standard] if server==observes_route else standard
 
     @classmethod
     def responds(cls,server,writer):
-        return server != (cls.selected_protocol(writer)==cls.wake_protocol)
+        return server != (cls.selected_protocol(writer) in (cls.dual_protocol,cls.wake_protocol))
 
     def __init__(self, dial, server, route=None, accept_cold=None, reconnect=None, preface=None, reverse=None):
         self.reverse=reverse
@@ -424,6 +432,9 @@ class RoomChannels:
         self.dial = dial
         self.server = server
         self.spare = None
+        self.early_spare = None
+        self.early_retry_after = 0
+        self.media_ready = False
         self.wake = asyncio.Event()
         self.mesh_hint = asyncio.Event()
         self.peer_return = asyncio.Event()
@@ -453,33 +464,42 @@ class RoomChannels:
                 result[1].transport.abort()
 
     async def close(self):
-        if self.spare is not None:
-            task, self.spare = self.spare, None
-            await self.discard([task])
+        slots = [task for task in (self.spare, self.early_spare) if task is not None]
+        self.spare = self.early_spare = None
+        await self.discard(slots)
 
     def prepare(self, writer):
-        self.reverse_negotiated=self.selected_protocol(writer) in self.reverse_protocols
+        protocol = self.selected_protocol(writer)
+        self.reverse_negotiated = protocol in self.reverse_protocols
         if self.negotiated(writer):
             self.spare = asyncio.create_task(self.dial())
+        if protocol == self.dual_protocol and self.reverse is not None:
+            self.early_spare = asyncio.create_task(self.reverse())
+
+    @staticmethod
+    def refresh_slot(task, retry_after, dial):
+        if not task or not task.done() or time.monotonic() < retry_after:
+            return task, retry_after
+        if not task.cancelled() and task.exception() is None:
+            reader, writer = task.result()
+            if not reader.at_eof() and not writer.is_closing():
+                return task, retry_after
+            writer.transport.abort()
+        return asyncio.create_task(dial()), time.monotonic() + 3
 
     def refresh(self):
-        if not self.spare or not self.spare.done() or time.monotonic() < self.retry_after:
-            return
-        if not self.spare.cancelled() and self.spare.exception() is None:
-            reader, writer = self.spare.result()
-            if not reader.at_eof() and not writer.is_closing():
-                return
-            writer.transport.abort()
-        self.retry_after = time.monotonic() + 3
-        self.spare = asyncio.create_task(self.dial())
+        self.spare, self.retry_after = self.refresh_slot(self.spare, self.retry_after, self.dial)
+        self.early_spare, self.early_retry_after = self.refresh_slot(self.early_spare, self.early_retry_after, self.reverse)
 
-    async def signal_route(self, writer, payload):
-        await self.wake.wait()
+    @staticmethod
+    async def signal_route(writer, payload, wake):
+        await wake.wait()
         writer.write(payload)
         await writer.drain()
 
-    async def propose(self, stream=None):
+    async def propose(self, stream=None, *, trigger=None):
         warm = stream is not None
+        trigger = self.wake if trigger is None else trigger
         reader, writer = stream if warm else await self.dial()
         signal = None
         keep = False
@@ -490,7 +510,8 @@ class RoomChannels:
                     confirmed=self.selected_protocol(writer) in self.confirmed_protocols
                     nonce=secrets.token_bytes(16) if confirmed and not responder else None
                     payload=b"!" if responder else b"P"+nonce if confirmed else b"?"
-                    signal = asyncio.create_task(self.signal_route(writer,payload))
+                    dual=self.selected_protocol(writer)==self.dual_protocol
+                    signal = asyncio.create_task(self.signal_route(writer,payload,trigger))
                     if confirmed and responder:
                         if await reader.readexactly(1)!=b"P":
                             raise VoiceError("Отсутствует запрос проверки резервного канала.")
@@ -499,18 +520,22 @@ class RoomChannels:
                         signal.cancel()
                         await asyncio.gather(signal,return_exceptions=True)
                         signal=None
-                        writer.write(b"R"+proof)
+                        writer.write(b"R"+proof+(b"\0\0" if dual else b""))
                         await writer.drain()
                     elif confirmed:
                         response=await reader.readexactly(1)
                         if response==b"!":
-                            self.wake.set()
+                            trigger.set()
                             response=await reader.readexactly(1)
                         if response!=b"R" or not hmac.compare_digest(await reader.readexactly(16),nonce):
                             raise VoiceError("Резервный канал не подтвердил текущий запрос.")
+                        if dual and await reader.readexactly(2) != b"\0\0":
+                            raise VoiceError("Собеседник не подтвердил готовность к звуку.")
                 if responder:
                     if warm:
                         await read_room_commit(reader,writer)
+                        if dual and await reader.readexactly(2) != b"\0\0":
+                            raise VoiceError("Собеседник не подтвердил готовность к звуку.")
                     else:
                         await asyncio.wait_for(read_room_commit(reader,writer),8)
                 elif warm and not confirmed:
@@ -530,13 +555,18 @@ class RoomChannels:
     async def acquire(self):
         # Только соединяющая сторона выбирает победителя. Слушающая принимает
         # C ровно на выбранном сокете. До A микрофон остаётся закрытым.
-        warm = None
-        if self.spare is not None:
-            if self.spare.done() and not self.spare.cancelled() and self.spare.exception() is None:
-                warm = self.spare.result()
-                self.spare = None
-            else:
-                await self.close()
+        def ready_slot(task):
+            if task and task.done() and not task.cancelled() and task.exception() is None:
+                reader, writer = task.result()
+                if not reader.at_eof() and not writer.is_closing():
+                    return reader, writer
+            return None
+
+        warm, early = ready_slot(self.spare), ready_slot(self.early_spare)
+        unused = [task for task, stream in ((self.spare, warm), (self.early_spare, early)) if task and stream is None]
+        self.spare = self.early_spare = None
+        self.media_ready = False
+        await self.discard(unused)
         self.wake.clear()
         self.mesh_hint.clear()
         self.peer_return.clear()
@@ -558,6 +588,11 @@ class RoomChannels:
         if warm:
             parked=asyncio.create_task(self.propose(warm))
             candidates.add(parked)
+        early_task=None
+        if early:
+            media_diagnostic(event="dualReadyAtLoss")
+            early_task=asyncio.create_task(self.propose(early,trigger=self.mesh_hint))
+            candidates.add(early_task)
         async def wake_on_echo():
             if not await wait_mesh_echo(self.route):
                 # Systems without ping sockets can still test a warm TLS stream
@@ -591,7 +626,7 @@ class RoomChannels:
                         await asyncio.sleep(.65)
             reverse_task=asyncio.create_task(reverse_candidate())
             candidates.add(reverse_task)
-        probe = asyncio.create_task(wake_on_echo()) if self.route and (warm or hedge or reverse_task) else None
+        probe = asyncio.create_task(wake_on_echo()) if self.route and (warm or early or hedge or reverse_task) else None
         pending = candidates.copy()
         winner = None
         writer = None
@@ -615,8 +650,12 @@ class RoomChannels:
             if self.negotiated(writer):
                 confirmed=self.selected_protocol(writer) in self.confirmed_protocols
                 responder=self.responds(self.server,writer)
+                # Для уже подготовленного v5 ответ на свежий запрос и выбор
+                # победителя сразу несут пустой кадр готовности этой комнаты.
+                self.media_ready = (self.selected_protocol(writer)==self.dual_protocol and
+                                    winner in (parked,early_task))
                 if not responder or not confirmed:
-                    writer.write(b"A" if responder else b"C")
+                    writer.write(b"A" if responder else (b"C\0\0" if self.media_ready else b"C"))
                     await writer.drain()
                 if not responder and not confirmed:
                     async def acknowledged():
@@ -634,7 +673,7 @@ class RoomChannels:
                         raise VoiceError("Собеседник не подтвердил канал Эфира.")
                     await asyncio.wait_for(acknowledged(), 5)
             if self.ever_connected:
-                media_diagnostic(event="reverseMedia" if winner is reverse_task else "parkedMedia" if winner is parked else "forwardMedia")
+                media_diagnostic(event="earlyMedia" if winner is early_task else "reverseMedia" if winner is reverse_task else "parkedMedia" if winner is parked else "forwardMedia")
             success = True
             self.ever_connected=True
             return reader, writer
@@ -646,8 +685,9 @@ class RoomChannels:
             if writer and not success:
                 writer.transport.abort()
             await self.discard(candidates - {winner})
-            if warm and (not success or writer is not warm[1]):
-                warm[1].transport.abort()
+            for stream in (warm,early):
+                if stream and (not success or writer is not stream[1]):
+                    stream[1].transport.abort()
 
 
 async def read_audio_packet(reader, header_timeout=6):
@@ -1024,7 +1064,7 @@ class Room:
                 first_packet = None
                 if recovering:
                     media_diagnostic(event="awaitingMedia")
-                    first_packet = await resume_audio(reader, writer)
+                    first_packet = b"" if channels.media_ready else await resume_audio(reader, writer)
                     media_diagnostic(event="mediaReady")
                 marker = media_diagnostic(writer)
                 output, codec = Pulse(), Opus()

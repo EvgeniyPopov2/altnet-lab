@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "a927afe1fa15b87ea05f8191cba69a832522c01f3a81b7e2382960024614d8db"
+DIGEST = "bcddf648f1aa06ae0dea6f0ac8dd164bebb7bf4e4662118c58bd7cc4ac15d89f"
 
 
 def stage(name):
@@ -158,7 +158,7 @@ def media_counters(address):
     return sockets
 
 
-def trace_route(address, peer, restored, workers, old_guards, old_peer_io, old_media, markers):
+def trace_route(address, peer, restored, workers, old_guards, old_peer_io, old_media, markers, blackout):
     results = {}
     finished = threading.Event()
     def sample(label, probe):
@@ -178,8 +178,10 @@ def trace_route(address, peer, restored, workers, old_guards, old_peer_io, old_m
             current={name for name in files if name.isdecimal()}
             for name in files:
                 event, _, timestamp=name.partition("-")
-                if event in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake","peerRedial","awaitingMedia","mediaReady") and timestamp.isdecimal():
+                if event in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake","peerRedial","awaitingMedia","mediaReady","earlyMedia","dualReadyAtLoss") and timestamp.isdecimal():
                     age=int(timestamp)/1e9-restored
+                    if event=="dualReadyAtLoss" and -blackout<=age<0:
+                        results["preconnectedReverseBeforeRestore"]=True
                     if age>=0:
                         results[event]=min(results.get(event,float("inf")),round(age,2))
             if previous!=current:
@@ -410,7 +412,7 @@ def call(cfg):
             restore = counters.restoration
             outage["seconds"] = restore["blackoutSeconds"]
             restored_at = restore["mono"]
-            stages, stop_trace = trace_route(address,peer,restored_at,peer_workers,old_guards,old_peer_io,old_media,Path(tmp)/"audio/active-media")
+            stages, stop_trace = trace_route(address,peer,restored_at,peer_workers,old_guards,old_peer_io,old_media,Path(tmp)/"audio/active-media",outage["seconds"])
             stage("Network restored; waiting for the existing room without user interaction")
             wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"automatic reconnection",120)
             reconnect_seconds=round(time.monotonic()-restored_at,1)

@@ -231,7 +231,10 @@ class VoiceTests(unittest.TestCase):
             for caller in (False,True):
                 offered=channels.protocols(False,caller)
                 selected=next(protocol for protocol in channels.protocols(True,listener) if protocol in offered)
-                self.assertEqual(selected==channels.wake_protocol,listener and not caller)
+                self.assertEqual(selected==channels.dual_protocol,listener and not caller)
+                previous=[protocol for protocol in offered if protocol!=channels.dual_protocol]
+                fallback=next(protocol for protocol in channels.protocols(True,listener) if protocol in previous)
+                self.assertEqual(fallback==channels.wake_protocol,listener and not caller)
 
     def test_resume_rejects_wrong_room_before_confirming_fresh_channel(self):
         async def check():
