@@ -609,6 +609,32 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         client.stop_worker.assert_not_awaited()
         stream.close.assert_called_once()
 
+    async def test_queued_invitation_reopens_saved_primary_and_wakes_delivery(self):
+        lobby_api=runpy.run_path(str(linux/"contact_air.py"))["Lobby"]
+        wake=asyncio.Event()
+        lobby=self.host
+        lobby.room="fresh-room"
+        lobby.last_connected_room=None
+        lobby.links=self.links
+        lobby.wakes={"contact":wake}
+        lobby.session=SimpleNamespace(room=None)
+        self.links.saved=("signed",)
+        self.links.transport=SimpleNamespace(update=AsyncMock(),restore_saved=AsyncMock(side_effect=[False,True]),
+                                              recover_call=AsyncMock())
+        await lobby_api.advance_call(lobby,"waiting")
+        self.assertFalse(wake.is_set())
+        self.links.next_restore=0
+        await lobby_api.advance_call(lobby,"waiting")
+        self.assertTrue(wake.is_set())
+        self.links.transport.update.assert_awaited_with(["signed"])
+        self.links.transport.recover_call.assert_awaited_with(False,connected=False)
+        self.assertEqual(self.links.transport.restore_saved.await_count,2)
+        lobby.last_connected_room=lobby.room
+        self.links.next_restore=0
+        await lobby_api.advance_call(lobby,"waiting")
+        self.links.transport.recover_call.assert_awaited_with(True,connected=False)
+        self.assertEqual(self.links.transport.restore_saved.await_count,2)
+
     async def test_saved_transport_repairs_an_offline_worker_without_an_open_room(self):
         routes = api["bootstrap"]["CallRoutes"]()
         primary,host,stream = self.recovering_transport()

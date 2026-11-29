@@ -139,10 +139,10 @@ class Links:
                 self.save(CACHE, dict(stored, until=2**62))
         return stored
 
-    async def restore_transport(self):
+    async def restore_transport(self, *, pending_call=False):
         """Продвигаем сохранённое подключение и при закрытой панели контактов."""
         now = time.monotonic()
-        if not self.saved or now < self.next_restore or self.lobby.room:
+        if not self.saved or now < self.next_restore or (self.lobby.room and not pending_call):
             return
         self.next_restore = now + .75
         guest = self.mail.get(GUEST, "current")
@@ -152,6 +152,7 @@ class Links:
             await self.transport.update(list(self.saved))
             if await self.transport.restore_saved():
                 self.next_restore = now + 8
+                return True
         except (OSError, ValueError):
             self.next_restore = now + 2
 

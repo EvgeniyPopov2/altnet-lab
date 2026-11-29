@@ -330,6 +330,8 @@ class Lobby:
             require(self.session.phase=="connected" and self.session.room)
             self.session.room.extend(routes)
         else:
+            if self.links:
+                self.links.next_restore=0
             self.session.dynamic=(routes,b"ALTNET-CONTACT-AIR\x02"+bytes.fromhex(room))
             self.session.join(False)
         self.room,self.host,self.roster=room,host,entries
@@ -460,6 +462,12 @@ class Lobby:
             self.last_connected_room = self.room
         if self.links:
             waiting = bool(self.room and self.room == self.last_connected_room and phase == "waiting")
+            if self.room and phase == "waiting" and not waiting:
+                # The invitation can be queued while the signed entry is down.
+                # Keep restoring the saved primary before the first acceptance.
+                if await self.links.restore_transport(pending_call=True):
+                    for wake in self.wakes.values():
+                        wake.set()
             await self.links.transport.recover_call(waiting, connected=bool(self.room and phase == "connected"))
             if self.session.room:
                 self.session.room.route_received(self.links.transport.last_incoming())
