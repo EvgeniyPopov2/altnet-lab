@@ -50,6 +50,7 @@ def check(e,slot,wait,provision,decode,mark):
     initial=audio_round("",accept=True)
     room=e.cmd("air_room")
     worker,=e.cmd("air_workers")
+    host_events={}
     def interrupt(suffix,previous):
         # The last audio-round acknowledgement already proves both sides were
         # ready. Observe the interruption even if the QA onion mailbox stalls.
@@ -64,6 +65,7 @@ def check(e,slot,wait,provision,decode,mark):
         assert e.cmd("air_room")==room and e.cmd("browser_pid")==pid
         wait(lambda:e.cmd("has_capture"),bool,"node1 microphone resumed",10)
         heard = wait(lambda:e.cmd("recovery_heard"),bool,"resumed PCM on node1",60)
+        host_events[suffix or "First"]=e.cmd("air_recovery_events")
         slot("node1Heard"+suffix,heard)
         mark("Node1 speaker timestamp "+str((suffix or "First", heard)))
         wait(lambda:slot("heardBoth"+suffix),bool,"resumed PCM on both endpoints",320)
@@ -100,6 +102,7 @@ def check(e,slot,wait,provision,decode,mark):
                 automaticResumeAudio={"node1_to_actions":resumed[1],"actions_to_node1":resumed[0]},
                 thirdAutomaticResumeAudio={"node1_to_actions":third[1],"actions_to_node1":third[0]},
                 secondAutomaticResumeAudio={"node1_to_actions":second[1],"actions_to_node1":second[0]},
+                hostRecoveryEvents=host_events,
                 hostResumedSameRoom=True,hostResumedSameProcess=True,hostResumedOnNewSocket=True,
                 initialAudio={"node1_to_actions":initial[1],"actions_to_node1":initial[0]},
                 hostLostPhase=lost["phase"],hostMicrophoneReleasedOffline=True,

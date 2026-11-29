@@ -633,7 +633,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
                 transport,host,_=self.recovering_transport()
                 proxy=transport.onion
                 proxy.lease_writer=Mock()
-                proxy.supports_standby=True
+                proxy.standby_hosts.add(host)
                 proxy.HEDGE_DELAY=.01
                 readers=[asyncio.StreamReader(),asyncio.StreamReader()]
                 writers=[Mock(),Mock()]
@@ -777,6 +777,18 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await proxy.dial_for_room(host), fresh)
         fresh[1].write.assert_called_once_with(runpy.run_path(str(linux/"onion_proxy.py"))["STANDBY"]+b"G")
         await proxy.close()
+
+    async def test_standby_handshake_is_negotiated_per_signed_entry(self):
+        transport, modern, _ = self.recovering_transport()
+        proxy=transport.onion
+        legacy=b"older.onion"
+        proxy.allowed.add(legacy)
+        proxy.standby_hosts.add(modern)
+        proxy.dial_on_new_circuits = AsyncMock()
+        await proxy.dial_for_room(legacy)
+        proxy.dial_on_new_circuits.assert_awaited_once_with(legacy, standby=None, confirm=False)
+        await proxy.dial_for_room(modern)
+        proxy.dial_on_new_circuits.assert_awaited_with(modern, standby=None, confirm=True)
 
     async def test_first_ready_onion_is_reused_and_lock_closes_unused_stream(self):
         transport = api["bootstrap"]

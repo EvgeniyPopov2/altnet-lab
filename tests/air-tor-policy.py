@@ -150,6 +150,40 @@ class GuardTunnel(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
 
+    async def test_returned_socket_wakes_an_existing_authorized_guard_request(self):
+        guard=api["GuardLink"]("192.0.2.1:443")
+        guard.recovering=True
+        started=asyncio.Event()
+        cancelled=asyncio.Event()
+        attempts=[]
+        fresh_reader,fresh_writer=asyncio.StreamReader(),Mock()
+        fresh_writer.is_closing.return_value=False
+        async def connect(*target,**kwargs):
+            self.assertEqual(target,guard.target)
+            attempts.append(True)
+            if len(attempts)==2:
+                return fresh_reader,fresh_writer
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+        with patch.object(asyncio,"open_connection",side_effect=connect):
+            request=asyncio.create_task(guard.connect(asyncio.StreamReader()))
+            await asyncio.wait_for(started.wait(),1)
+            warm=asyncio.create_task(guard.prepare_return(None))
+            try:
+                self.assertEqual(await asyncio.wait_for(request,.5),(fresh_reader,fresh_writer))
+                await asyncio.wait_for(cancelled.wait(),.5)
+                self.assertEqual(len(attempts),2)
+                self.assertIsNone(guard.prepared)
+                self.assertFalse(guard.prepared_ready.is_set())
+                fresh_writer.close.assert_not_called()
+            finally:
+                warm.cancel()
+                request.cancel()
+                await asyncio.gather(request,warm,return_exceptions=True)
+
     async def test_retries_only_pending_tor_request_after_outage(self):
         guard=api["GuardLink"]("192.0.2.1:443")
         owner=asyncio.StreamReader()

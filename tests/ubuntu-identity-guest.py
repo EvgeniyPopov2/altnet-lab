@@ -474,6 +474,15 @@ def serve(args, root, stack):
                 assert recovery is None
                 recovery = media["RecoveryAudio"](stack, args.name)
                 result = True
+            elif op == "air_recovery_events":
+                # Only owner-created event names and their clocks. No socket IDs or addresses.
+                now_mono,now_epoch=time.monotonic(),time.time()
+                events={}
+                for path in diag.iterdir():
+                    name,_,stamp=path.name.partition("-")
+                    if name in ("meshEcho","freshDial") and stamp.isdecimal():
+                        events.setdefault(name,[]).append(round(now_epoch-(now_mono-int(stamp)/1e9),3))
+                result={name:sorted(times) for name,times in events.items()}
             elif op == "recovery_heard":
                 result = recovery.heard
             elif op == "recovery_peer_heard":

@@ -105,7 +105,7 @@ class OnionProxy:
         self.pending = {}
         self.standby = None
         self.standby_after = 0
-        self.supports_standby = False
+        self.standby_hosts = set()
         self.lease = self.lease_writer = None
         self.lease_monitor=None
         self.guard_ready=asyncio.Event()
@@ -212,7 +212,7 @@ class OnionProxy:
             await writer.drain()
             if await reader.readexactly(1) != b"P":
                 raise ConnectionError("Точка входа не поддерживает резерв.")
-            self.supports_standby = True
+            self.standby_hosts.add(host)
             return reader, writer
         except BaseException:
             writer.close()
@@ -277,7 +277,7 @@ class OnionProxy:
         standby = self.take_standby(host)
         # Once the signed entry has acknowledged parking, both paths can use
         # the end-to-end check, including when the previous standby is spent.
-        return await self.dial_on_new_circuits(host, standby=standby, confirm=self.supports_standby)
+        return await self.dial_on_new_circuits(host, standby=standby, confirm=host in self.standby_hosts)
 
     async def dial_on_new_circuits(self, host, *, standby=None, confirm=False, first_delay=None):
         # Keep a request in flight while a second Tor rendezvous is being built.

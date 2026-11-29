@@ -104,11 +104,55 @@ class GuardLink:
         self.recovering=False
         self.notify=None
         self.prepared=None
+        self.prepared_ready=asyncio.Event()
 
     async def start(self):
         self.server=await asyncio.start_server(self.handle,"127.0.0.1",0,limit=2048,backlog=8)
         port=self.server.sockets[0].getsockname()[1]
         return [f"HTTPSProxy 127.0.0.1:{port}",f"HTTPSProxyAuthenticator {self.auth}"]
+
+    def take_prepared(self):
+        pair,self.prepared=self.prepared,None
+        self.prepared_ready.clear()
+        if pair is not None:
+            source,remote=pair
+            if not source.at_eof() and not remote.is_closing():
+                return pair
+            remote.close()
+        return None
+
+    async def connect_or_take(self, timeout):
+        dial=asyncio.create_task(asyncio.open_connection(*self.target,family=socket.AF_INET))
+        available=asyncio.create_task(self.prepared_ready.wait()) if self.recovering else None
+        tasks=[dial,available] if available else [dial]
+        winner=None
+        try:
+            end=time.monotonic()+timeout
+            while True:
+                done,_=await asyncio.wait(tasks,timeout=max(0,end-time.monotonic()),
+                                          return_when=asyncio.FIRST_COMPLETED)
+                if dial in done:
+                    if dial.exception() is not None:
+                        prepared=self.take_prepared()
+                        if prepared is not None:
+                            return prepared
+                    winner=dial
+                    return dial.result()
+                if available is None or available not in done:
+                    raise TimeoutError("Guard connection expired")
+                prepared=self.take_prepared()
+                if prepared is not None:
+                    return prepared
+                # A second authenticated CONNECT can claim the same notification.
+                available=asyncio.create_task(self.prepared_ready.wait())
+                tasks=[dial,available]
+        finally:
+            for task in tasks:
+                if task is not winner:
+                    task.cancel()
+            results=await asyncio.gather(*tasks,return_exceptions=True)
+            if winner is not dial and isinstance(results[0],tuple):
+                results[0][1].close()
 
     async def connect(self,reader):
         self.connecting+=1
@@ -117,18 +161,14 @@ class GuardLink:
             attempt=0
             async with self.dials:
                 while not reader.at_eof() and time.monotonic()<deadline:
-                    if self.prepared is not None:
-                        source, remote = self.prepared
-                        self.prepared = None
-                        if not source.at_eof() and not remote.is_closing():
-                            return source, remote
-                        remote.close()
+                    prepared=self.take_prepared()
+                    if prepared is not None:
+                        return prepared
                     attempt+=1
                     timeout=10 if not self.recovering else (5 if attempt%4==0 else 1.75)
                     started=time.monotonic()
                     try:
-                        return await asyncio.wait_for(asyncio.open_connection(
-                            *self.target,family=socket.AF_INET),timeout)
+                        return await self.connect_or_take(timeout)
                     except (OSError,asyncio.TimeoutError):
                         if not self.recovering:
                             raise
@@ -200,7 +240,7 @@ class GuardLink:
         # Один короткий TCP-запрос к тому же разрешённому guard. Полученный
         # сокет забирает только Tor после локальной проверки CONNECT.
         while self.recovering:
-            if self.connecting or any(time.monotonic()-t < 6 for t in self.links.values()):
+            if any(time.monotonic()-t < 6 for t in self.links.values()):
                 await asyncio.sleep(.5)
                 continue
             try:
@@ -211,6 +251,7 @@ class GuardLink:
                 continue
             try:
                 self.prepared = pair
+                self.prepared_ready.set()
                 if not self.connecting and not self.links:
                     try:
                         await asyncio.to_thread(guard_repair,root,True)
@@ -223,6 +264,7 @@ class GuardLink:
             finally:
                 if self.prepared is pair:
                     self.prepared = None
+                    self.prepared_ready.clear()
                     pair[1].close()
             if self.links:
                 return
