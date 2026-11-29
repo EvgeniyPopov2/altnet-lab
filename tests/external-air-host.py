@@ -53,8 +53,13 @@ def check(e,slot,wait,provision,decode,mark):
     worker,=e.cmd("air_workers")
     host_events={}
     def interrupt(suffix,previous):
-        # The last audio-round acknowledgement already proves both sides were
-        # ready. Observe the interruption even if the QA onion mailbox stalls.
+        # Готовность резервов может занять время. Отдельным обменом речью
+        # проверяем тот сокет, на котором действительно начнётся этот обрыв.
+        wait(lambda:slot("armed"+suffix),bool,"runner ready to confirm audio before the cut",470)
+        assert e.cmd("air_room")==room and e.cmd("browser_pid")==pid
+        baseline=audio_round("Before"+suffix,accept=False)
+        mark("Node1 media changed before the scheduled cut "+str(baseline[2]!=previous))
+        previous=baseline[2]
         lost=wait(lambda:e.cmd("airview"),lambda s:s["phase"]=="waiting" and len(s["people"])==1
                   and not s["people"][0]["speaking"],"node1 saw the caller go offline",360)
         wait(lambda:e.cmd("has_capture"),lambda active:not active,"node1 released capture during outage",12)

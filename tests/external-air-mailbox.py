@@ -15,6 +15,9 @@ INCOMING = {"ready", "controlReady", "claim", "recording", "result", "left", "ar
 OUTGOING = {"invite", "play", "done", "cut", "redial", "play2", "done2", "playResume", "doneResume", "clock", "node1Heard"}
 INCOMING.update(name+suffix for suffix in ("Again","Third") for name in ("armed","heardBoth","recordingResume","resultResume"))
 OUTGOING.update(name+suffix for suffix in ("Again","Third") for name in ("cut","node1Heard","playResume","doneResume"))
+for suffix in ("","Again","Third"):
+    INCOMING.update({"recordingBefore"+suffix,"resultBefore"+suffix})
+    OUTGOING.update({"playBefore"+suffix,"doneBefore"+suffix})
 state = {}
 lock = threading.Lock()
 token = secrets.token_urlsafe(32)

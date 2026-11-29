@@ -375,6 +375,13 @@ def call(cfg):
                         if re.fullmatch(r"AltNet-Air-Tor (?:bridge policy accepted|guard policy accepted|Tor exited -?\d+|unavailable [A-Za-z]{2,30})",reason):
                             stage(reason)
                     raise
+            # Оба устройства подтверждают текущий звук перед отключением.
+            # Естественную смену сокета во время подготовки отмечаем отдельно.
+            assert ui("browser_pid")==first_pid and ui("air_room")==original_room
+            exchange(cfg,"armed"+suffix,True)
+            _,_,pre_cut_socket=measure_call(ui,cfg,address,"Before"+suffix)
+            before_cut["mediaChangedDuringPreparation"]=pre_cut_socket!=prior_socket
+            prior_socket=pre_cut_socket
             peer_workers = private_peer_workers()
             assert 1 <= len(peer_workers) <= 2
             guards=json.loads(run("sudo","-n","/usr/bin/python3","-IB",str(HERE/"external-air-route.py"),peer,"--guards"))
