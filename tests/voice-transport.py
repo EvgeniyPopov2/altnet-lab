@@ -190,6 +190,39 @@ class VoiceTests(unittest.TestCase):
             until(lambda: side.cmd("status")["remoteSpeaking"])
         return a, b
 
+    def test_reverse_tcp_preserves_tls_roles_pins_and_one_room_commit(self):
+        async def check():
+            room=b"accepted reverse room"
+            async def blocked():
+                await asyncio.Future()
+            channels=[]
+            for who in ("bob","alice"):
+                route=self.fields(who)
+                ctx,pin=voice.credentials(route)
+                ctx.set_alpn_protocols([voice.RoomChannels.return_protocol])
+                server=route["mode"]=="listen"
+                def reverse(route=route,ctx=ctx,pin=pin,server=server):
+                    return voice.routed_stream(route,ctx,pin,room,defer_preface=not server,reverse_tcp=True)
+                ch=voice.RoomChannels(blocked,server,reconnect=None if server else blocked,preface=room,reverse=reverse)
+                ch.ever_connected=ch.reverse_negotiated=True
+                channels.append(ch)
+            jobs=[asyncio.create_task(ch.acquire()) for ch in channels]
+            await asyncio.sleep(.02)
+            self.assertFalse(any(job.done() for job in jobs))
+            channels[1].mesh_hint.set()
+            pairs=await asyncio.wait_for(asyncio.gather(*jobs),3)
+            try:
+                (rx,client),(remote,server)=pairs
+                self.assertEqual(client.get_extra_info("sockname")[1],self.port)
+                self.assertEqual(server.get_extra_info("peername")[1],self.port)
+                for writer,reader in ((client,remote),(server,rx)):
+                    writer.write(b"media")
+                    self.assertEqual(await reader.readexactly(5),b"media")
+            finally:
+                for _,writer in pairs:
+                    writer.transport.abort()
+        asyncio.run(check())
+
     def test_room_listener_accepts_while_earlier_tls_or_commit_is_stalled(self):
         async def check(stall_before_tls):
             alice, bob = self.fields("alice"), self.fields("bob")

@@ -146,10 +146,13 @@ class RoomDial:
         return min(4, max(1.1, 3*self.last_connect + .15))
 
 
-async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None, *, defer_preface=False):
+async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None, *, defer_preface=False, reverse_tcp=False):
     loop = asyncio.get_running_loop()
     server = route["mode"] == "listen"
-    if server:
+    # Роли TLS привязаны к участникам. При восстановлении TCP может открыть
+    # первым тот участник, который уже увидел возврат маршрута.
+    listening = server != reverse_tcp
+    if listening:
         with bound_socket(route, True) as listener:
             listener.listen(2)
             while True:
@@ -176,8 +179,12 @@ async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None, *, def
             except BaseException:
                 sock.close()
                 raise
-    return await authenticate_stream(sock,route,ctx,pinned,preface,
-                                     server=server,timing=timing,elapsed=None if server else elapsed,defer_preface=defer_preface)
+    reader,writer=await authenticate_stream(sock,route,ctx,pinned,preface,
+                                            server=server,timing=timing,elapsed=None if listening else elapsed,defer_preface=defer_preface)
+    if reverse_tcp and writer.get_extra_info("ssl_object").selected_alpn_protocol()!=RoomChannels.return_protocol:
+        writer.transport.abort()
+        raise ConnectionError("Собеседник не согласовал встречное подключение.")
+    return reader,writer
 
 
 async def authenticate_stream(sock,route,ctx,pinned,preface,*,server,timing=None,elapsed=None,defer_preface=False):
@@ -203,7 +210,7 @@ async def authenticate_stream(sock,route,ctx,pinned,preface,*,server,timing=None
         if server or not defer_preface or not RoomChannels.negotiated(writer):
             if await asyncio.wait_for(reader.readexactly(len(preface)), 4) != preface:
                 raise VoiceError("Несовместимый протокол голосовой связи.")
-        if timing and not server:
+        if timing and elapsed is not None:
             timing.last_connect = elapsed
         return reader, writer
     except BaseException:
@@ -298,7 +305,7 @@ async def wait_mesh_echo(route):
             while True:
                 sent = loop.time()
                 period = .5 if sent - started < 90 else 5
-                recent={proof:t for proof,t in recent.items() if sent-t<3}
+                recent={proof:t for proof,t in recent.items() if sent-t<8}
                 seq = (seq + 1) & 65535
                 proof = struct.pack("!H", seq) + secrets.token_bytes(16)
                 try:
@@ -307,7 +314,7 @@ async def wait_mesh_echo(route):
                     while (remaining:=sent+period-loop.time())>0:
                         reply = await asyncio.wait_for(loop.sock_recv(sock,128),remaining)
                         stamp=recent.get(reply[6:])
-                        if reply[:2]==b"\x81\0" and stamp is not None and loop.time()-stamp<3:
+                        if reply[:2]==b"\x81\0" and stamp is not None and loop.time()-stamp<8:
                             return True
                 except (OSError, asyncio.TimeoutError):
                     pass
@@ -320,8 +327,11 @@ async def wait_mesh_echo(route):
 class RoomChannels:
     """Один тихий запасной TLS-поток на принятого собеседника в комнате."""
     protocol = "altnet-air-standby/1"
+    return_protocol = "altnet-air-return/2"
 
-    def __init__(self, dial, server, route=None, accept_cold=None, reconnect=None, preface=None):
+    def __init__(self, dial, server, route=None, accept_cold=None, reconnect=None, preface=None, reverse=None):
+        self.reverse=reverse
+        self.reverse_negotiated=False
         self.accept_cold=accept_cold
         self.reconnect=reconnect
         self.preface=preface
@@ -341,9 +351,14 @@ class RoomChannels:
             isinstance(exc, OSError) and exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN,
                                                        errno.EHOSTDOWN, errno.ENODEV, errno.EADDRNOTAVAIL))
 
+    @staticmethod
+    def selected_protocol(writer):
+        tls=writer.get_extra_info("ssl_object")
+        return tls.selected_alpn_protocol() if tls else None
+
     @classmethod
     def negotiated(cls, writer):
-        return writer.get_extra_info("ssl_object").selected_alpn_protocol() == cls.protocol
+        return cls.selected_protocol(writer) in (cls.protocol,cls.return_protocol)
 
     @staticmethod
     async def discard(tasks):
@@ -359,6 +374,7 @@ class RoomChannels:
             await self.discard([task])
 
     def prepare(self, writer):
+        self.reverse_negotiated=self.selected_protocol(writer)==self.return_protocol
         if self.negotiated(writer):
             self.spare = asyncio.create_task(self.dial())
 
@@ -454,7 +470,29 @@ class RoomChannels:
                 media_diagnostic(event="freshDial")
                 return await fresh()
             candidates.add(asyncio.create_task(dial_after_return()))
-        probe = asyncio.create_task(wake_on_echo()) if self.route and (warm or hedge) else None
+        reverse_task=None
+        if self.ever_connected and self.reverse_negotiated and self.reverse:
+            async def reverse_candidate():
+                if self.server:
+                    await self.mesh_hint.wait()
+                    media_diagnostic(event="reverseDial")
+                while True:
+                    try:
+                        pair=await self.reverse()
+                        if self.server:
+                            try:
+                                await asyncio.wait_for(read_room_commit(*pair),8)
+                            except BaseException:
+                                pair[1].transport.abort()
+                                raise
+                        return pair
+                    except (OSError,asyncio.IncompleteReadError,asyncio.TimeoutError) as exc:
+                        if not self.recoverable(exc) and getattr(exc,"errno",None)!=errno.EADDRINUSE:
+                            raise
+                        await asyncio.sleep(.65)
+            reverse_task=asyncio.create_task(reverse_candidate())
+            candidates.add(reverse_task)
+        probe = asyncio.create_task(wake_on_echo()) if self.route and (warm or hedge or reverse_task) else None
         pending = candidates.copy()
         winner = None
         writer = None
@@ -496,6 +534,8 @@ class RoomChannels:
                                 break
                         raise VoiceError("Собеседник не подтвердил канал Эфира.")
                     await asyncio.wait_for(acknowledged(), 5)
+            if self.ever_connected:
+                media_diagnostic(event="reverseMedia" if winner is reverse_task else "parkedMedia" if winner is parked else "forwardMedia")
             success = True
             self.ever_connected=True
             return reader, writer
@@ -814,7 +854,9 @@ class Room:
         accept=(lambda:accept_committed_stream(route,context,pin,self.preface)) if server else None
         def reconnect():
             return routed_stream(route,context,pin,self.preface,timing,defer_preface=True)
-        channels = RoomChannels(dial,server,route,accept,None if server else reconnect,self.preface)
+        def reverse():
+            return routed_stream(route,context,pin,self.preface,timing,defer_preface=not server,reverse_tcp=True)
+        channels = RoomChannels(dial,server,route,accept,None if server else reconnect,self.preface,reverse)
         self.channels.add(channels)
         try:
             await self.media_loop(route, identity, channels)
@@ -826,6 +868,8 @@ class Room:
         for channel in self.channels:
             channel.refresh()
             if channel.waiting_since is not None and stamp > channel.waiting_since:
+                if not channel.mesh_hint.is_set():
+                    media_diagnostic(event="peerWake")
                 channel.mesh_hint.set()
                 # Слушатель уже владеет проверенным запасным TLS-соединением.
                 # Ответ по нему может дойти раньше отдельного ICMP-эха.
