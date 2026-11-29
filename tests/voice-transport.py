@@ -191,7 +191,7 @@ class VoiceTests(unittest.TestCase):
         return a, b
 
     def test_reverse_tcp_preserves_tls_roles_pins_and_one_room_commit(self):
-        async def check():
+        async def check(protocol):
             room=b"accepted reverse room"
             async def blocked():
                 await asyncio.Future()
@@ -199,7 +199,7 @@ class VoiceTests(unittest.TestCase):
             for who in ("bob","alice"):
                 route=self.fields(who)
                 ctx,pin=voice.credentials(route)
-                ctx.set_alpn_protocols([voice.RoomChannels.return_protocol])
+                ctx.set_alpn_protocols([protocol])
                 server=route["mode"]=="listen"
                 def reverse(route=route,ctx=ctx,pin=pin,server=server):
                     return voice.routed_stream(route,ctx,pin,room,defer_preface=not server,reverse_tcp=True)
@@ -221,7 +221,9 @@ class VoiceTests(unittest.TestCase):
             finally:
                 for _,writer in pairs:
                     writer.transport.abort()
-        asyncio.run(check())
+        for protocol in (voice.RoomChannels.return_protocol,voice.RoomChannels.resume_protocol):
+            with self.subTest(protocol=protocol):
+                asyncio.run(check(protocol))
 
     def test_room_listener_accepts_while_earlier_tls_or_commit_is_stalled(self):
         async def check(stall_before_tls):

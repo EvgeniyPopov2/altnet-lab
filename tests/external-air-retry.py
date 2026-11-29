@@ -160,6 +160,32 @@ class StandbyMedia(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(asyncio.gather(*tasks), 2), cold)
         self.assertTrue(all(writer.is_closing() for _, writer in warm))
 
+    async def test_current_challenge_selects_only_one_warm_stream_without_extra_ack(self):
+        protocol=voice["RoomChannels"].resume_protocol
+        with patch.object(voice["RoomChannels"],"selected_protocol",return_value=protocol):
+            for index in (0,1):
+                warm,tasks=await self.recovery()
+                self.channels[index].wake.set()
+                pairs=await asyncio.wait_for(asyncio.gather(*tasks),2)
+                self.assertEqual(pairs,warm)
+                for i in (0,1):
+                    pairs[i][1].write(b"frame")
+                    self.assertEqual(await pairs[1-i][0].readexactly(5),b"frame")
+
+    async def test_stale_challenge_never_commits_or_opens_audio(self):
+        ch=voice["RoomChannels"](None,False)
+        reader=asyncio.StreamReader()
+        writer=Mock()
+        async def drain():pass
+        writer.drain=drain
+        writer.write.side_effect=lambda data:reader.feed_data(b"R"+bytes(v^255 for v in data[1:]))
+        ch.wake.set()
+        with patch.object(ch,"selected_protocol",return_value=ch.resume_protocol):
+            with self.assertRaises(voice["VoiceError"]):
+                await asyncio.wait_for(ch.propose((reader,writer)),1)
+        self.assertEqual([c.args[0][:1] for c in writer.write.call_args_list],[b"P"])
+        self.assertTrue(writer.transport.abort.called)
+
     async def test_dead_idle_spare_is_rebuilt_during_healthy_audio(self):
         channel = self.channels[0]
         first, remote = await self.pair()

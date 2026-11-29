@@ -328,7 +328,7 @@ class Lobby:
             route={"interface":self.interface,"source":self.endpoint["address"],"peer":peer["address"],"port":MEDIA_PORT+i,
                    "selfName":self.me["name"],"peerName":peer["name"],"mode":"listen" if server else "connect"}
             context = tls(self.pair,server,[der])
-            context.set_alpn_protocols([self.voice.RoomChannels.return_protocol,self.voice.RoomChannels.protocol])
+            context.set_alpn_protocols([self.voice.RoomChannels.resume_protocol,self.voice.RoomChannels.return_protocol,self.voice.RoomChannels.protocol])
             routes.append((route,context,der,peer["id"]))
         if self.room:
             require(self.session.phase=="connected" and self.session.room)

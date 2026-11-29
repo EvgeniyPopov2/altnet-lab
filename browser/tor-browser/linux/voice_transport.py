@@ -167,6 +167,8 @@ async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None, *, def
             try:
                 sent = loop.time()
                 budget = timing.timeout(attempt, sent-started) if timing else 4
+                if reverse_tcp or (defer_preface and attempt%4==3):
+                    budget=10
                 await asyncio.wait_for(loop.sock_connect(sock, (route["peer"], route["port"])), budget)
                 elapsed = loop.time()-sent
                 break
@@ -180,36 +182,48 @@ async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None, *, def
                 sock.close()
                 raise
     reader,writer=await authenticate_stream(sock,route,ctx,pinned,preface,
-                                            server=server,timing=timing,elapsed=None if listening else elapsed,defer_preface=defer_preface)
-    if reverse_tcp and writer.get_extra_info("ssl_object").selected_alpn_protocol()!=RoomChannels.return_protocol:
+                                            server=server,timing=timing,elapsed=None if listening else elapsed,defer_preface=defer_preface,
+                                            handshake_timeout=8 if reverse_tcp or defer_preface else 4)
+    if reverse_tcp and RoomChannels.selected_protocol(writer) not in (RoomChannels.return_protocol,RoomChannels.resume_protocol):
         writer.transport.abort()
         raise ConnectionError("Собеседник не согласовал встречное подключение.")
     return reader,writer
 
 
-async def authenticate_stream(sock,route,ctx,pinned,preface,*,server,timing=None,elapsed=None,defer_preface=False):
+async def authenticate_stream(sock,route,ctx,pinned,preface,*,server,timing=None,elapsed=None,defer_preface=False,handshake_timeout=4):
     loop=asyncio.get_running_loop()
     writer = None
     try:
         if sock.getsockname()[0] != route["source"] or sock.getpeername()[0] != route["peer"]:
             raise VoiceError("Соединение вышло за пределы настроенного маршрута.")
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        media_diagnostic(event="mediaTcp")
         if server:
             reader = asyncio.StreamReader(limit=8192)
             protocol = asyncio.StreamReaderProtocol(reader)
-            transport, _ = await loop.connect_accepted_socket(lambda: protocol, sock, ssl=ctx, ssl_handshake_timeout=4)
+            transport, _ = await loop.connect_accepted_socket(lambda: protocol, sock, ssl=ctx, ssl_handshake_timeout=handshake_timeout)
             writer = asyncio.StreamWriter(transport, protocol, reader, loop)
         else:
-            reader, writer = await asyncio.open_connection(sock=sock, ssl=ctx, server_hostname="", ssl_handshake_timeout=4, limit=8192)
+            reader, writer = await asyncio.open_connection(sock=sock, ssl=ctx, server_hostname="", ssl_handshake_timeout=handshake_timeout, limit=8192)
         identity = writer.get_extra_info("ssl_object")
         if identity.version() != "TLSv1.3" or not hmac.compare_digest(identity.getpeercert(binary_form=True), pinned):
             raise VoiceError("Сертификат собеседника не совпадает.")
-        # Both processes must have accepted the other's pin before opening either device.
-        writer.write(preface)
-        await writer.drain()
-        if server or not defer_preface or not RoomChannels.negotiated(writer):
-            if await asyncio.wait_for(reader.readexactly(len(preface)), 4) != preface:
+        media_diagnostic(event="mediaTls")
+        # Проверяем сертификаты обеих сторон до открытия звуковых устройств.
+        confirmed=RoomChannels.selected_protocol(writer)==RoomChannels.resume_protocol
+        # В версии 3 ответ слушателя подтверждает сверку комнаты и сертификата
+        # инициатора. Выбирать соединение для звука можно только после ответа.
+        if not (confirmed and server):
+            writer.write(preface)
+            await writer.drain()
+        if confirmed or server or not defer_preface or not RoomChannels.negotiated(writer):
+            if await asyncio.wait_for(reader.readexactly(len(preface)), 8 if confirmed else 4) != preface:
                 raise VoiceError("Несовместимый протокол голосовой связи.")
+        if confirmed and server:
+            writer.write(preface)
+            await writer.drain()
+        if confirmed:
+            media_diagnostic(event="roomVerified")
         if timing and elapsed is not None:
             timing.last_connect = elapsed
         return reader, writer
@@ -230,11 +244,11 @@ async def read_room_commit(reader,writer):
         raise VoiceError("Неверное подтверждение канала Эфира.")
 
 
-async def accept_committed_stream(route,context,pin,preface):
+async def accept_committed_stream(route,context,pin,preface,*,recovering=False):
     """Keep listening while a slow candidate completes TLS and confirms the room."""
     loop=asyncio.get_running_loop()
     async def verified(sock):
-        reader,writer=await authenticate_stream(sock,route,context,pin,preface,server=True)
+        reader,writer=await authenticate_stream(sock,route,context,pin,preface,server=True,handshake_timeout=8 if recovering else 4)
         try:
             if RoomChannels.negotiated(writer):
                 await asyncio.wait_for(read_room_commit(reader,writer),8)
@@ -328,6 +342,7 @@ class RoomChannels:
     """Один тихий запасной TLS-поток на принятого собеседника в комнате."""
     protocol = "altnet-air-standby/1"
     return_protocol = "altnet-air-return/2"
+    resume_protocol = "altnet-air-resume/3"
 
     def __init__(self, dial, server, route=None, accept_cold=None, reconnect=None, preface=None, reverse=None):
         self.reverse=reverse
@@ -358,7 +373,7 @@ class RoomChannels:
 
     @classmethod
     def negotiated(cls, writer):
-        return cls.selected_protocol(writer) in (cls.protocol,cls.return_protocol)
+        return cls.selected_protocol(writer) in (cls.protocol,cls.return_protocol,cls.resume_protocol)
 
     @staticmethod
     async def discard(tasks):
@@ -374,7 +389,7 @@ class RoomChannels:
             await self.discard([task])
 
     def prepare(self, writer):
-        self.reverse_negotiated=self.selected_protocol(writer)==self.return_protocol
+        self.reverse_negotiated=self.selected_protocol(writer) in (self.return_protocol,self.resume_protocol)
         if self.negotiated(writer):
             self.spare = asyncio.create_task(self.dial())
 
@@ -389,9 +404,9 @@ class RoomChannels:
         self.retry_after = time.monotonic() + 3
         self.spare = asyncio.create_task(self.dial())
 
-    async def signal_route(self, writer):
+    async def signal_route(self, writer, payload):
         await self.wake.wait()
-        writer.write(b"!" if self.server else b"?")
+        writer.write(payload)
         await writer.drain()
 
     async def propose(self, stream=None):
@@ -402,13 +417,33 @@ class RoomChannels:
         try:
             if self.negotiated(writer):
                 if warm:
-                    signal = asyncio.create_task(self.signal_route(writer))
+                    confirmed=self.selected_protocol(writer)==self.resume_protocol
+                    nonce=secrets.token_bytes(16) if confirmed and not self.server else None
+                    payload=b"!" if self.server else b"P"+nonce if confirmed else b"?"
+                    signal = asyncio.create_task(self.signal_route(writer,payload))
+                    if confirmed and self.server:
+                        if await reader.readexactly(1)!=b"P":
+                            raise VoiceError("Отсутствует запрос проверки резервного канала.")
+                        proof=await reader.readexactly(16)
+                        # После R поток больше не содержит необязательных подсказок.
+                        signal.cancel()
+                        await asyncio.gather(signal,return_exceptions=True)
+                        signal=None
+                        writer.write(b"R"+proof)
+                        await writer.drain()
+                    elif confirmed:
+                        response=await reader.readexactly(1)
+                        if response==b"!":
+                            self.wake.set()
+                            response=await reader.readexactly(1)
+                        if response!=b"R" or not hmac.compare_digest(await reader.readexactly(16),nonce):
+                            raise VoiceError("Резервный канал не подтвердил текущий запрос.")
                 if self.server:
                     if warm:
                         await read_room_commit(reader,writer)
                     else:
                         await asyncio.wait_for(read_room_commit(reader,writer),8)
-                elif warm:
+                elif warm and not confirmed:
                     # Эхо от mesh-узла запускает пробу. Резерв может победить
                     # только после ответа на самом TLS-соединении.
                     if await reader.readexactly(1) != b"!":
@@ -514,12 +549,11 @@ class RoomChannels:
                 if winner:
                     break
             if self.negotiated(writer):
-                if self.server:
-                    writer.write(b"A")
-                else:
-                    writer.write(b"C")
-                await writer.drain()
-                if not self.server:
+                confirmed=self.selected_protocol(writer)==self.resume_protocol
+                if not self.server or not confirmed:
+                    writer.write(b"A" if self.server else b"C")
+                    await writer.drain()
+                if not self.server and not confirmed:
                     async def acknowledged():
                         # Соединение уже проверено по ключу. Мы отправили C только
                         # победителю. Проверяем комнату и ответ до включения звука.
@@ -851,12 +885,13 @@ class Room:
         def dial():
             return routed_stream(route, context, pin, self.preface, timing)
         server=route.get("mode")=="listen"
-        accept=(lambda:accept_committed_stream(route,context,pin,self.preface)) if server else None
+        def accept():
+            return accept_committed_stream(route,context,pin,self.preface,recovering=channels.ever_connected)
         def reconnect():
             return routed_stream(route,context,pin,self.preface,timing,defer_preface=True)
         def reverse():
             return routed_stream(route,context,pin,self.preface,timing,defer_preface=not server,reverse_tcp=True)
-        channels = RoomChannels(dial,server,route,accept,None if server else reconnect,self.preface,reverse)
+        channels = RoomChannels(dial,server,route,accept if server else None,None if server else reconnect,self.preface,reverse)
         self.channels.add(channels)
         try:
             await self.media_loop(route, identity, channels)
@@ -1057,6 +1092,7 @@ class Session:
     async def receive(self, reader, codec, meter=None, output=None):
         meter = meter or self.remote
         output = output or self.devices
+        first_frame=True
         while True:
             header = await asyncio.wait_for(reader.readexactly(2), 6)
             size, = struct.unpack("!H", header)
@@ -1069,6 +1105,9 @@ class Session:
             pcm = codec.decode(packet)
             meter.feed(pcm)
             await output.play(pcm)
+            if first_frame:
+                first_frame=False
+                media_diagnostic(event="firstDecoded")
 
     async def run(self):
         writer, codec, pumps = None, None, []
