@@ -53,6 +53,17 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(listener.peer_return.is_set())
         self.room.session.devices.read.assert_not_called()
 
+    async def test_intermediate_peer_leaves_late_stream_quiet_when_both_are_ready(self):
+        listener=voice["RoomChannels"](None,True)
+        listener.late_waits_for_echo=True
+        listener.reverse_negotiated=True
+        listener.waiting_since=10
+        self.room.channels={listener}
+        self.room.route_received(11,10.5)
+        self.assertTrue(listener.peer_return.is_set() and listener.mesh_hint.is_set())
+        self.assertFalse(listener.wake.is_set())
+        self.assertFalse(self.room.ready.is_set())
+
     async def test_returning_peer_can_reach_tls_while_old_syn_is_still_delayed(self):
         loop = asyncio.get_running_loop()
         notice = asyncio.Event()

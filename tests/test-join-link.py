@@ -1027,6 +1027,28 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         await proxy.dial_for_room(modern)
         proxy.dial_on_new_circuits.assert_awaited_with(modern, standby=None, confirm=True)
 
+    async def test_spare_worker_uses_private_parallel_rendezvous_without_restarting_tor(self):
+        bootstrap=api["bootstrap"]
+        client=bootstrap["Transport"]()
+        host=bootstrap["onion_host"](bytes([1])*32)
+        entry="onion://"+host+":17907?key="+"ab"*32
+        proxy=Mock()
+        proxy.start=AsyncMock(return_value=12345)
+        proxy.user=b"abc"
+        proxy.prepare.return_value=asyncio.get_running_loop().create_future()
+        proxy.close=AsyncMock()
+        loopback=Mock()
+        loopback.read_text.return_value="tls://127.0.0.1:17910?key="+"ca"*32
+        with patch.dict(client.update.__globals__,LOOPBACK=loopback), patch.object(runpy,"run_path",return_value={"OnionProxy":Mock(return_value=proxy)}):
+            try:
+                await client.update([entry],warm_entry=entry)
+                proxy.independent.assert_called_once_with(host.encode("ascii"))
+                proxy.prepare.assert_called_once_with(host.encode("ascii"),cold_start=True)
+                self.assertIs(client.priming,proxy.prepare.return_value)
+            finally:
+                await client.close()
+        self.assertTrue(proxy.prepare.return_value.cancelled())
+
     async def test_cold_rendezvous_can_outlast_multiple_hedge_intervals(self):
         client,host,writer=self.recovering_transport()
         proxy=client.onion

@@ -219,7 +219,9 @@ class Transport:
                 assert warm_entry in entries
                 host = urlsplit(warm_entry).hostname.encode("ascii")
                 self.onion.independent(host)
-                self.priming = self.onion.prepare(host)
+                # Загруженный резервный Tor может долго ждать отдельной точки
+                # встречи. Первую попытку сохраняем, вторую изолируем в том же Tor.
+                self.priming = self.onion.prepare(host, cold_start=True)
         else:
             await self.launch()
 

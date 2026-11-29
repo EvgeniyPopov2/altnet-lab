@@ -435,6 +435,7 @@ class RoomChannels:
         self.early_spare = None
         self.early_retry_after = 0
         self.media_ready = False
+        self.late_waits_for_echo = False
         self.wake = asyncio.Event()
         self.mesh_hint = asyncio.Event()
         self.peer_return = asyncio.Event()
@@ -566,6 +567,7 @@ class RoomChannels:
         unused = [task for task, stream in ((self.spare, warm), (self.early_spare, early)) if task and stream is None]
         self.spare = self.early_spare = None
         self.media_ready = False
+        self.late_waits_for_echo = bool(warm and early)
         await self.discard(unused)
         self.wake.clear()
         self.mesh_hint.clear()
@@ -597,7 +599,8 @@ class RoomChannels:
             if not await wait_mesh_echo(self.route):
                 # Systems without ping sockets can still test a warm TLS stream
                 # when the private mesh worker receives new data.
-                await self.mesh_hint.wait()
+                fallback = self.peer_return if self.late_waits_for_echo else self.mesh_hint
+                await fallback.wait()
             else:
                 media_diagnostic(event="meshEcho")
             self.wake.set()
@@ -1049,7 +1052,9 @@ class Room:
                 # Слушатель уже владеет проверенным запасным TLS-соединением.
                 # Ответ по нему может дойти раньше отдельного ICMP-эха.
                 # Инициатор по-прежнему выбирает единственный канал через C/A.
-                if channel.server:
+                # Когда подготовлены оба потока, поздний ждёт сквозного эха.
+                # Пакет промежуточного пира уже разбудил встречный поток.
+                if channel.server and not channel.late_waits_for_echo:
                     channel.wake.set()
 
     async def media_loop(self, route, identity, channels):
