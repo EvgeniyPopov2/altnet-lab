@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "85d13ebf3866a25baac9971040edc4db1185552e66bfda08bc7424b533f8f276"
+DIGEST = "86b5907639dace5894f1fd7b6c6e41565a3341b0cf31acf069a13f6f278f2985"
 
 
 def stage(name):
@@ -278,7 +278,7 @@ def measure_call(ui, cfg, address, suffix):
     return measured, verdict, routes["17911"]["inode"]
 
 
-def call(cfg):
+def call(cfg, av=None):
     with tempfile.TemporaryDirectory(prefix="alt-air-") as tmp, ExitStack() as stack:
         proc=subprocess.Popen(["dbus-run-session","--","xvfb-run","-a","-s","-screen 0 1440x1000x24 -nolisten tcp",
             "/usr/bin/python3","-Bu",str(HERE/"ubuntu-identity-guest.py"),"node2",tmp+"/audio","--browser",BROWSER],
@@ -346,6 +346,8 @@ def call(cfg):
         assert evidence==dict(torStream=True,rendezvous=True,pinnedYggdrasilPeer=True)
         stage("Admitted by node1; signed invitation, Tor rendezvous and live Yggdrasil peer verified")
         ui("airclick",selector="[data-network-call]")
+        if av is not None:
+            return av(ui,cfg)
         first_rx,first_tx,first_socket=measure_call(ui,cfg,address,"")
         original_room=ui("air_room")
         original_worker,=ui("air_workers")

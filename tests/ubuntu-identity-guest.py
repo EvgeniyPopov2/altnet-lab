@@ -394,6 +394,7 @@ def serve(args, root, stack):
         return Panel(profile.enter_context(native["session"](root,executable=args.browser,headless=False,require_tor_status=False)))
     ui = start()
     ui.home()
+    av_probe = None
     recorder, player, recovery = None, None, None
     print(json.dumps({"ready":args.name}),flush=True)
     for line in sys.stdin:
@@ -493,6 +494,11 @@ def serve(args, root, stack):
                 recovery.close()
                 result = {"longestToneGapSeconds":round(.04 * recovery.longest_quiet_frames, 2)}
                 recovery = None
+            elif op.startswith("av_"):
+                if av_probe is None:
+                    probe = runpy.run_path(str(Path(__file__).with_name("external-air-av-probe.py")))["Probe"]
+                    av_probe = probe(args.name,root,stack,ui,media)
+                result = av_probe.do(op,cmd)
             elif op == "record":
                 with (root/"received.raw").open("wb") as out:
                     recorder=media["child"](stack,["parec","--device=speakers.monitor","--raw","--rate=16000","--channels=1","--format=s16le"],stdout=out)

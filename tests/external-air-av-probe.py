@@ -1,0 +1,119 @@
+"""Observe only the native client's rendered pictures and private speaker sink."""
+import base64
+import hashlib
+import io
+from pathlib import Path
+import subprocess
+import time
+
+import numpy as np
+from PIL import Image
+
+RATE = 16000
+PERIOD = 4
+SPEECH = {"node1":"Front_Left", "node2":"Rear_Right"}
+
+
+def pcm(path, rate, seconds=None):
+    args = ["ffmpeg","-nostdin","-v","error","-i",str(path)]
+    if seconds:
+        args.extend(["-t",str(seconds)])
+    args.extend(["-ac","1","-ar",str(rate),"-f","s16le","-"])
+    return np.frombuffer(subprocess.check_output(args),dtype="<i2").astype(float)
+
+
+def clip(name, rate):
+    return pcm(Path("/usr/share/sounds/alsa") / (SPEECH[name]+".wav"),rate)
+
+
+def compare(raw, speech):
+    # Locate each distinct spoken phrase by matched filtering. Neighboring
+    # keyboard-only windows belong to that same received cycle.
+    length = 1 << (len(raw) + len(speech) - 2).bit_length()
+    correlation = np.fft.irfft(np.fft.rfft(raw,length) * np.fft.rfft(speech[::-1],length),length)
+    dots = correlation[len(speech)-1:len(raw)]
+    power = np.r_[0.,np.cumsum(raw*raw)]
+    norm = np.sqrt(np.maximum(1.,power[len(speech):]-power[:-len(speech)]) * np.dot(speech,speech))
+    scores = dots/norm
+    mask=RATE//2
+    scores[:mask]=0
+    scores[max(0,len(scores)-RATE):]=0
+    rows=[]
+    for _ in range(8):
+        k=int(np.argmax(scores))
+        score=float(scores[k])
+        if score<.5: break
+        gain=dots[k]/np.dot(speech,speech)
+        noise=raw[k-mask:k-RATE//10]
+        # Select the loudest 20 ms windows from the same part of each phrase cycle.
+        levels=np.mean(noise[:len(noise)//320*320].reshape(-1,320)**2,axis=1)
+        rows.append([score,20*np.log10(max(gain,.00001)),10*np.log10(max(1.,np.mean(np.sort(levels)[-5:])))])
+        scores[max(0,k-2*RATE):k+2*RATE]=0
+    if len(rows)<2:
+        return {"phrases":len(rows)}
+    corr,gain,noise=np.median(rows,axis=0)
+    return {"phrases":len(rows),"correlation":round(corr,3),"voiceGainDb":round(gain,2),"keyboardDb":round(noise,2)}
+
+
+class Probe:
+    def __init__(self,name,root,stack,ui,media):
+        self.name,self.root,self.ui,self.media,self.stack=name,root,ui,media,stack
+        self.other="node2" if name=="node1" else "node1"
+        self.processes=[]
+        self.frames=set()
+        self.reference=clip(self.other,RATE)
+
+    def stop(self):
+        for proc in self.processes:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+        self.processes.clear()
+
+    def do(self,op,cmd):
+        panel=self.ui.b.panel
+        if op=="av_camera":
+            self.ui.dismiss_tips()
+            self.media["tap"](self.ui.b,".air-media-tools button","Включить камеру" if cmd["on"] else "Выключить камеру")
+            return True
+        if op=="av_frame":
+            data=panel("""const im=[...win.document.querySelectorAll('figure img')].find(el=>el.alt===args[0]);
+                return im && im.getClientRects().length && im.complete && im.naturalWidth===320 && im.naturalHeight===180 ?
+                  im.currentSrc.split(',')[1] : null;""","Камера Эфир "+("Стриж" if self.name=="node1" else "Маяк"))
+            if not data: return {"distinct":0}
+            jpg=base64.b64decode(data,validate=True)
+            with Image.open(io.BytesIO(jpg)) as im:
+                r,g,b = im.convert("RGB").getpixel((20,20))
+            correct=b>r+90 and b>g+90 if self.name=="node1" else r>b+90 and r>g+90
+            if correct:
+                self.frames.add(hashlib.sha256(jpg).digest())
+            return {"distinct":len(self.frames),"markerOK":correct,"size":[320,180]}
+        if op=="av_begin":
+            preset=cmd["preset"]
+            assert preset in ("off","strong")
+            assert panel("""const el=[...win.document.querySelectorAll('.air-media-tools select')].find(e=>e.querySelector('option[value=strong]'));
+                if(!el) return false; el.value=args[0]; el.dispatchEvent(new win.Event('change',{bubbles:true})); return el.value===args[0];""",preset)
+            self.stop()
+            noise=pcm(Path(__file__).with_name("qa-typing.wav"),48000,PERIOD)
+            assert len(noise)==48000*PERIOD
+            # Rotate recording to put active typing before the spoken phrase.
+            noise=np.roll(noise, -int(np.argmax(np.convolve((noise.reshape(-1,480)**2).mean(axis=1),np.ones(35),'same'))*480)+48000)
+            wave=noise * (850/max(1,np.sqrt(np.mean(noise**2))))
+            words=clip(self.name,48000)
+            wave[72000:72000+len(words)]+=words
+            source=self.root/"av-input.pcm"
+            source.write_bytes(np.clip(wave,-32768,32767).astype("<i2").tobytes()*90)
+            self.output=self.root/("av-received-"+preset+".pcm")
+            with self.output.open("wb") as out:
+                self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=speakers.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
+            self.processes.append(self.media["child"](self.stack,["pacat","--raw","--device=mic","--rate=48000","--channels=1","--format=s16le",str(source)]))
+            self.since=time.monotonic()
+            return True
+        if op=="av_measure":
+            if time.monotonic()-self.since<14:return {"phrases":0}
+            raw=np.fromfile(self.output,dtype="<i2")[-RATE*45:].astype(float)
+            return compare(raw,self.reference) if len(raw)>RATE*9 else {"phrases":0}
+        if op=="av_stop":
+            self.stop()
+            return True
+        raise ValueError(op)

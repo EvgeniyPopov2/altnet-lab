@@ -1,0 +1,34 @@
+name: AltNet external video and speech
+on:
+  push:
+    branches: [qa/ubuntu-external-av-20261130]
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install exact Ubuntu build
+        env:
+          QA_TRANSFER: ${{ secrets.ALTNET_EXTERNAL_AV_QA_20261130 }}
+        run: /usr/bin/python3 -IBu tests/external-air-av.py install
+      - name: Prepare isolated audio, display and virtual camera
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=90 install -y --no-install-recommends xvfb xauth openbox xdotool pulseaudio espeak-ng dbus-x11 acl v4l-utils alsa-utils alsa-base python3-pil python3-numpy
+          if ! modinfo v4l2loopback >/dev/null 2>&1; then
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+          fi
+          if ! modinfo v4l2loopback >/dev/null 2>&1; then
+            sudo apt-get install -y "linux-headers-$(uname -r)" v4l2loopback-dkms
+          fi
+          curl --fail --silent --show-error --location --retry 2 --output tests/qa-typing.wav https://raw.githubusercontent.com/microsoft/MS-SNSD/master/noise_test/Typing_2.wav
+          echo 'd4907dea2f84cc04a440ad3f57374428c5b6b54a931017eda474b5e56bcb822c  tests/qa-typing.wav' | sha256sum --check
+      - name: Place video call and measure received speech and keyboard at both ends
+        env:
+          QA_TRANSFER: ${{ secrets.ALTNET_EXTERNAL_AV_QA_20261130 }}
+        run: /usr/bin/python3 -IBu tests/external-air-av.py call

@@ -4,7 +4,7 @@ import secrets
 import time
 
 
-def check(e,slot,wait,provision,decode,mark):
+def check(e,slot,wait,provision,decode,mark,av=None):
     def audio_round(suffix, *, accept):
         if accept:
             wait(lambda:e.cmd("airview"),lambda s:s["phase"]=="invited" and "Эфир Стриж" in s["text"],"remote incoming call",260)
@@ -48,6 +48,8 @@ def check(e,slot,wait,provision,decode,mark):
     slot("invite",None) # удаление ранее выданной ссылки контроллером стенда
     mark("Matched confirmation and approved request on node1")
     wait(lambda:slot("controlReady"),bool,"independent QA mailbox before the call",380)
+    if av is not None:
+        return av(e,slot,wait,mark)
     initial=audio_round("",accept=True)
     room=e.cmd("air_room")
     worker,=e.cmd("air_workers")

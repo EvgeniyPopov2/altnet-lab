@@ -18,6 +18,9 @@ OUTGOING.update(name+suffix for suffix in ("Again","Third") for name in ("cut","
 for suffix in ("","Again","Third"):
     INCOMING.update({"recordingBefore"+suffix,"resultBefore"+suffix})
     OUTGOING.update({"playBefore"+suffix,"doneBefore"+suffix})
+for phase in ("video","off","strong","finished"):
+    INCOMING.update({"avReady"+phase,"avDone"+phase})
+    OUTGOING.update({"avGo"+phase,"avAck"+phase})
 state = {}
 lock = threading.Lock()
 token = secrets.token_urlsafe(32)
