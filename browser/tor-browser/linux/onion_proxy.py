@@ -108,6 +108,7 @@ class OnionProxy:
         self.standby_hosts = set()
         self.tickets = {}
         self.cold_path = None
+        self.renew_cold = False
         self.standby_wake = None
         self.guard_reachable = asyncio.Event()
         self.lease = self.lease_writer = self.lease_host = None
@@ -207,6 +208,7 @@ class OnionProxy:
             if not path.lost_lease():
                 return await path.dial(host,user)
             # Служба могла отозвать разрешение после изменения настроек.
+            self.renew_cold=True
             self.cold_path=None
             await path.close()
         if self.lease is not None:

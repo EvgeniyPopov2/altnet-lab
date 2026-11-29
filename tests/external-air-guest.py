@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "21ae118ad04f0f7f17cf7abcfecec2cf39d19eb5991ee32d03e3ee9cc359e271"
+DIGEST = "1c2305da41d1f8afdbf068b1d77413b9ebd21bae0d797f62e00c33a222300c3f"
 
 
 def stage(name):
@@ -520,16 +520,9 @@ def call(cfg):
         assert cold_counts["privateInstances"]==1 and cold_counts["torProcesses"]==1 and cold_counts["pinnedWorkers"]>=1
         stage("Cold independent Tor rendezvous and authenticated Yggdrasil peer confirmed")
         exchange(cfg,"redial")
-        # После полного перезапуска локальный пир может подняться раньше, чем построится
-        # сквозной маршрут до службы звонков собеседника. Проверка не передаёт приглашение.
-        def signalling_ready():
-            try:
-                with socket.create_connection((address,17910),timeout=2):
-                    return True
-            except OSError:
-                return False
-        wait(signalling_ready,bool,"node1 signalling service after restarting both apps",200)
-        stage("Saved route reaches node1 signalling service after restart")
+        # The host verified its own contact listener. The user can immediately
+        # place this call. Its mutual TLS signalling and speaker PCM prove
+        # end-to-end reachability without a separate raw TCP prerequisite.
         ui("air_server")
         if saved_id not in ui("airview")["selected"]:
             ui("airclick",selector='[data-air-contact="'+saved_id+'"]')
@@ -538,6 +531,7 @@ def call(cfg):
         exchange(cfg,"readyToRedial",True)
         ui("airclick",selector='[data-air-action="create"]')
         measured,verdict,new_socket=measure_call(ui,cfg,address,"2")
+        stage("Saved contact call authenticated and both speakers measured with system Tor stopped")
         assert main_tor_down()
         assert len({new_socket,third_socket,second_socket,resumed_socket,first_socket})==5
         if ui("airview")["phase"]!="closed":

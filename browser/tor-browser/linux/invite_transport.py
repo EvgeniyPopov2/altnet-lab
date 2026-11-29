@@ -167,7 +167,14 @@ class Transport:
 
     async def update(self, entries, *, warm_entry=None):
         if self.process and self.process.returncode is None and self.entries == entries:
-            return
+            proxy=self.onion
+            if not proxy or not proxy.tickets or not (proxy.renew_cold or (proxy.cold_path and proxy.cold_path.lost_lease())):
+                return
+            if any(time.monotonic()-stamp<3 for stamp in proxy.last_receive.values()):
+                return
+            # Re-prime through the regular policy check if a service lease ended
+            # while the user remained unlocked and the worker lost its transport.
+
         if self.priming is not None and self.entries == entries:
             if not self.priming.done():
                 return
@@ -257,7 +264,8 @@ class Transport:
         if self.call_probe is None:
             if now < self.call_retry_at:
                 return
-            host = self.onion.lease_host or urlsplit(self.entries[self.call_entry % len(self.entries)]).hostname.encode("ascii")
+            private=self.onion.cold_path or self.onion
+            host = private.lease_host or urlsplit(self.entries[self.call_entry % len(self.entries)]).hostname.encode("ascii")
             self.call_entry += 1
             if paced:
                 dial = self.onion.dial_for_room(host)
@@ -505,6 +513,7 @@ class CallRoutes:
             received=spare.onion.received_on(host) if host and waiting else 0
             live=host and self.waiting_since is not None and received>=self.waiting_since and now-received<4
             spare.onion.interruption(waiting and not live)
+            spare.onion.standby_wake = spare.onion.guard_reachable if waiting and spare.onion.lease_writer is not None else None
             self.current.onion.standby_wake = (spare.onion.guard_reachable
                                               if waiting and spare.onion.lease_writer is not None else None)
             if waiting and host and self.waiting_since is not None:

@@ -265,9 +265,13 @@ class Lobby:
         writer=None
         sock=self.bound(peer["address"],SIGNAL_PORT)
         try:
-            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(peer["address"],SIGNAL_PORT)),5)
+            # The first overlay SYN after unlocking can need a route lookup.
+            # Keep that connection alive across retransmissions on the cold path.
+            path=self.links.transport.current.onion if self.links else None
+            cold=bool(path and path.cold_path)
+            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(peer["address"],SIGNAL_PORT)),15 if cold else 5)
             reader,writer=await asyncio.open_connection(sock=sock,ssl=tls(self.pair,False,[der]),server_hostname="",
-                                                         ssl_handshake_timeout=3,limit=2048)
+                                                         ssl_handshake_timeout=8 if cold else 3,limit=2048)
             require(writer.get_extra_info("ssl_object").getpeercert(binary_form=True)==der)
             await write_packet(writer,packet)
             reply=await asyncio.wait_for(read_packet(reader),5)

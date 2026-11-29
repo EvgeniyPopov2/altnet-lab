@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import runpy
 import socket
+import sys
 import tempfile
 import time
 import unittest
@@ -239,10 +240,12 @@ class GuardTunnel(unittest.IsolatedAsyncioTestCase):
 
     def test_retirement_requires_silence_and_kernel_backoff(self):
         guard=api["GuardLink"]("192.0.2.1:443")
-        for ago,backoff,expected in [(20,4,True),(0,5,False),(20,0,False)]:
+        for ago,backoff,unacked,returned,expected in [(20,4,1,3,True),(0,5,2,3,False),(20,0,1,3,False),
+                                                    (20,4,0,3,False),(20,4,1,None,False),(20,4,1,.1,False)]:
+            guard.reachable_at=None if returned is None else time.monotonic()-returned
             with self.subTest(ago=ago,backoff=backoff):
                 writer=Mock()
-                writer.get_extra_info.return_value.getsockopt.return_value=bytes([0,0,0,0,backoff])+bytes(27)
+                writer.get_extra_info.return_value.getsockopt.return_value=bytes([0,0,0,0,backoff])+bytes(19)+unacked.to_bytes(4,sys.byteorder)+bytes(4)
                 guard.links={writer:time.monotonic()-ago}
                 guard.retire_stalled()
                 self.assertEqual(writer.transport.abort.called,expected)

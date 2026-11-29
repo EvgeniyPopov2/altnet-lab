@@ -584,6 +584,10 @@ def serve(args, root, stack):
                     if not links:
                         raise RuntimeError("Не найден единственный активный голосовой поток на порт.")
                     result=links
+            elif op == "air_signal_listening":
+                listeners=subprocess.check_output(["ss","-6Hlnpt","sport","=",":17910"],text=True)
+                result=any(re.search(r"\[2[0-9a-f]{2}:[0-9a-f:]+(?:%[\w.-]+)?\](?:%[\w.-]+)?:17910",row)
+                           and any(f"pid={pid}," in row for pid in cmd["workers"]) for row in listeners.splitlines())
             elif op == "air_workers":
                 import os
                 tag=b"PULSE_SERVER="+os.environ["PULSE_SERVER"].encode()

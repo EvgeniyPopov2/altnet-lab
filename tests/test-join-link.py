@@ -238,6 +238,21 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         await proxy.close()
         private.close.assert_awaited_once()
 
+    async def test_healthy_alias_keeps_worker_after_cold_service_revocation(self):
+        client,host,_=self.recovering_transport()
+        client.process.returncode=None
+        client.onion.tickets={host:"old"}
+        client.onion.renew_cold=True
+        client.onion.last_receive={object():time.monotonic()}
+        client.close=AsyncMock()
+        await client.update(list(client.entries))
+        client.close.assert_not_awaited()
+        client.onion.last_receive.clear()
+        client.close.side_effect=OSError("restart requested")
+        client.retry=0
+        with self.assertRaisesRegex(OSError,"restart requested"):
+            await client.update(list(client.entries))
+
     async def test_saved_alias_opens_while_first_onion_is_unreachable(self):
         client, host, _ = self.recovering_transport()
         proxy = client.onion

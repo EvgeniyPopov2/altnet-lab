@@ -89,6 +89,9 @@ def check(e,slot,wait,provision,decode,mark):
     e.cmd("contact_home")
     wait(lambda:e.cmd("contact_labels"),lambda v:set(v)==set(saved),"node1 trusted contact after restart")
     wait(lambda:e.cmd("has_capture"),lambda active:not active,"capture released after restart",6)
+    wait(lambda:e.cmd("air_signal_listening",workers=e.cmd("air_workers")),bool,
+         "saved profile listens on its Yggdrasil signalling address",60)
+    mark("Saved node1 profile is listening on Yggdrasil for its verified contact")
     slot("redial",True)
     wait(lambda:slot("readyToRedial"),bool,"guest restored its saved route and signalling service",570)
     mark("Both clients are using their saved contact for the second call")

@@ -219,6 +219,7 @@ class GuardLink:
         self.recovering=False
         self.notify=None
         self.on_tcp_return=None
+        self.reachable_at=None
         self.prepared=None
         self.prepared_ready=asyncio.Event()
 
@@ -228,6 +229,8 @@ class GuardLink:
         return [f"HTTPSProxy 127.0.0.1:{port}",f"HTTPSProxyAuthenticator {self.auth}"]
 
     def signal_tcp_return(self):
+        if self.recovering and self.reachable_at is None:
+            self.reachable_at=time.monotonic()
         if self.on_tcp_return:
             callback,self.on_tcp_return=self.on_tcp_return,None
             callback()
@@ -346,6 +349,11 @@ class GuardLink:
             await asyncio.gather(*pumps,return_exceptions=True)
 
     def retire_stalled(self):
+        # A blackout alone cannot tell us whether this onion circuit survived.
+        # Let it carry traffic as soon as an independent TCP probe sees a return.
+        if self.reachable_at is None or time.monotonic()-self.reachable_at<1.5:
+            return False
+        retired=0
         for remote,received in tuple(self.links.items()):
             if time.monotonic()-received<6:
                 continue
@@ -355,8 +363,10 @@ class GuardLink:
                 continue
             # Linux UAPI tcp_info.tcpi_backoff: a live but quiet socket is
             # valuable. Drop a private OR only when its kernel is backing off.
-            if len(info)>=8 and info[4]>=3:
+            if len(info)>=28 and info[4]>=3 and struct.unpack_from("=I",info,24)[0]:
                 remote.transport.abort()
+                retired+=1
+        return bool(retired and retired==len(self.links))
 
     async def prepare_return(self, root):
         # Один короткий TCP-запрос к тому же разрешённому guard. Полученный
@@ -440,7 +450,11 @@ async def repair(root,guard,notice,tcp_return):
             until=time.monotonic()+100
             prompt=time.monotonic()+4
             while time.monotonic()<until:
-                guard.retire_stalled()
+                if guard.retire_stalled() and guard.prepared and not guard.connecting:
+                    try:
+                        await asyncio.to_thread(guard_repair,root,True)
+                    except (OSError,RuntimeError):
+                        pass
                 if guard.links or guard.connecting or guard.prepared:
                     prompt=time.monotonic()+4
                 elif time.monotonic()>=prompt:
@@ -452,6 +466,7 @@ async def repair(root,guard,notice,tcp_return):
                 await asyncio.sleep(.75)
         finally:
             guard.recovering=False
+            guard.reachable_at=None
             guard.notify=None
             guard.on_tcp_return=None
             if prepare is not None:
