@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "cb61ed75ead328aad90fd947f3293b9723d832796dfceeed18f59e80ba2cf13b"
+DIGEST = "21ae118ad04f0f7f17cf7abcfecec2cf39d19eb5991ee32d03e3ee9cc359e271"
 
 
 def stage(name):
@@ -292,8 +292,15 @@ def call(cfg):
                           (HERE/"external-air-control.py").read_text()],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL,text=True)
         def stop_coordinator():
-            coordinator.stdin.close()
-            coordinator.wait(timeout=12)
+            try:
+                coordinator.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                coordinator.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                coordinator.kill()
+                coordinator.wait()
         stack.callback(stop_coordinator)
         cfg["control_port"]=int(coordinator.stdout.readline())
         assert 0<cfg["control_port"]<=65535 and cfg["control_port"]!=9050
@@ -471,6 +478,10 @@ def call(cfg):
         ui("restart")
         assert ui("is_locked") and ui("browser_pid")!=first_pid
         wait(lambda:ui("air_workers"),lambda ids:original_worker not in ids,"previous voice process exited",6)
+        def private_tor_units():
+            return run("systemctl","list-units","--no-legend","--state=active,activating",
+                       "altnet-air-tor@*.service")
+        wait(private_tor_units,lambda units:not units,"old independent Tor exited on lock",15)
         # Останавливаем только системный Tor одноразовой Ubuntu, пока профиль заблокирован.
         run("sudo","-n","systemctl","stop","tor@default.service")
         stack.callback(run,"sudo","-n","systemctl","start","tor@default.service")

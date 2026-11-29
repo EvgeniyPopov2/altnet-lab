@@ -827,6 +827,11 @@ class Room:
             channel.refresh()
             if channel.waiting_since is not None and stamp > channel.waiting_since:
                 channel.mesh_hint.set()
+                # Слушатель уже владеет проверенным запасным TLS-соединением.
+                # Ответ по нему может дойти раньше отдельного ICMP-эха.
+                # Инициатор по-прежнему выбирает единственный канал через C/A.
+                if channel.server:
+                    channel.wake.set()
 
     async def media_loop(self, route, identity, channels):
         while True:

@@ -48,9 +48,18 @@ def main():
                 raise RuntimeError
             last_reset=0.
             while child.poll() is None:
-                ready,_,_=select.select([master,sys.stdin.buffer],[],[],2)
-                if master in ready:
-                    return
+                watched=[sys.stdin.buffer] if master is None else [master,sys.stdin.buffer]
+                ready,_,_=select.select(watched,[],[],2)
+                if master is not None and master in ready:
+                    # An actual config change still revokes this test-only channel.
+                    # The restart test deliberately shuts down the clean system Tor.
+                    if master.recv(1):
+                        return
+                    state=subprocess.run(["systemctl","show","-p","ActiveState","--value","tor@default"],
+                                         capture_output=True,text=True,timeout=5,check=True).stdout.strip()
+                    if state not in ("deactivating","inactive","failed"):
+                        return
+                    master=None
                 if sys.stdin.buffer in ready:
                     if os.read(0,1)!=b"R":
                         return

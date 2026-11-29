@@ -2,6 +2,7 @@
 import asyncio
 import base64
 from contextlib import contextmanager, ExitStack
+from functools import lru_cache
 import hashlib
 import json
 import subprocess
@@ -60,6 +61,21 @@ def policy_digest(rows):
     return hashlib.sha256("\n".join(network).encode()).hexdigest()
 
 
+def parsed_torrc():
+    output = subprocess.check_output(["/usr/bin/tor","--dump-config","short"],cwd="/",text=True,
+                                     stderr=subprocess.DEVNULL,timeout=5)
+    return policy_digest(output.splitlines())
+
+
+@lru_cache(maxsize=1)
+def plain_torrc_digest(contents, defaults):
+    # Оба файла без включений полностью определяют входные данные для разбора.
+    digest=parsed_torrc()
+    if Path("/etc/tor/torrc").read_bytes()!=contents or DEFAULTS.read_bytes()!=defaults:
+        raise ValueError("Настройки Tor изменились во время проверки")
+    return digest
+
+
 def disk_policy():
     # Сверяем параметры службы и разбор torrc самим Tor, включая %include.
     # Пользовательские параметры транспорта из defaults требуют живого контроллера.
@@ -74,9 +90,10 @@ def disk_policy():
         parts = line.split("#",1)[0].split()
         if parts and parts[0] not in allowed:
             raise ValueError("Неизвестные настройки службы Tor")
-    output = subprocess.check_output(["/usr/bin/tor","--dump-config","short"],cwd="/",text=True,
-                                     stderr=subprocess.DEVNULL,timeout=5)
-    return [policy_digest(output.splitlines()), hashlib.sha256(defaults).hexdigest()]
+    contents=Path("/etc/tor/torrc").read_bytes()
+    includes=any(b"%" in line for line in contents.splitlines() if not line.lstrip().startswith(b"#"))
+    digest=parsed_torrc() if includes else plain_torrc_digest(contents, defaults)
+    return [digest, hashlib.sha256(defaults).hexdigest()]
 
 
 def ticket_cipher():
@@ -95,9 +112,10 @@ def ticket_cipher():
 
 def issue_ticket(uid, host, stream):
     stamp = disk_policy()
-    if policy_digest(command(stream,b"GETINFO config-text").decode().splitlines()) != stamp[0]:
+    effective=command(stream,b"GETINFO config-text").decode().splitlines()
+    if policy_digest(effective) != stamp[0]:
         raise ValueError("Политика работающего Tor отличается от сохранённой")
-    options = policy(stream,host)
+    options = policy(stream,host,effective)
     body = json.dumps([uid,host,stamp,options],separators=(",",":")).encode()
     token = ticket_cipher().encrypt(body)
     if len(token)>8192:
@@ -132,10 +150,10 @@ async def watch_policy(stamp):
             return
 
 
-def policy(stream, host):
+def policy(stream, host, effective=None):
     # Любая неизвестная настройка маршрута, прокси или транспорта оставляет
     # звонок на системном Tor. Настройки входящей onion-службы ему не нужны.
-    text = command(stream,b"GETINFO config-text").decode().splitlines()
+    text = effective if effective is not None else command(stream,b"GETINFO config-text").decode().splitlines()
     settings = {}
     for row in text:
         if row in ("config-text=", "OK", ""):
@@ -562,32 +580,29 @@ async def serve():
                 options.extend(await guard.start())
             prepare(root,options)
             event("bridge policy accepted" if options[0].startswith("UseBridges") else "guard policy accepted")
-            try:
-                child=await asyncio.create_subprocess_exec("/usr/bin/tor","--defaults-torrc","/dev/null","-f",str(root/"torrc"),
-                    stdin=asyncio.subprocess.DEVNULL,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
-                name="altnet-air-"+secrets.token_hex(24)
-                server=await asyncio.start_unix_server(lambda r,w:relay(r,w,host,root,uid,clients),path="\0"+name)
-                writer.write(name.encode()+b"\n")
-                await writer.drain()
-                died=asyncio.create_task(child.wait())
-                waits.append(died)
-                while True:
-                    message=asyncio.create_task(reader.read(1))
-                    waits.append(message)
-                    done,_=await asyncio.wait([message,died,revoked],return_when=asyncio.FIRST_COMPLETED)
-                    if revoked in done or died in done or message.result() not in (b"D",b"U"):
-                        if died in done:
-                            event("Tor exited " + str(child.returncode))
-                        break
-                    waits.remove(message)
-                    if repairing:
-                        repairing.cancel()
-                        await asyncio.gather(repairing,return_exceptions=True)
-                        repairing=None
-                    if message.result()==b"D":
-                        repairing=asyncio.create_task(repair(root,guard,lambda:writer.write(b"R"),lambda:writer.write(b"T")))
-            finally:
-                writer.close()
+            child=await asyncio.create_subprocess_exec("/usr/bin/tor","--defaults-torrc","/dev/null","-f",str(root/"torrc"),
+                stdin=asyncio.subprocess.DEVNULL,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+            name="altnet-air-"+secrets.token_hex(24)
+            server=await asyncio.start_unix_server(lambda r,w:relay(r,w,host,root,uid,clients),path="\0"+name)
+            writer.write(name.encode()+b"\n")
+            await writer.drain()
+            died=asyncio.create_task(child.wait())
+            waits.append(died)
+            while True:
+                message=asyncio.create_task(reader.read(1))
+                waits.append(message)
+                done,_=await asyncio.wait([message,died,revoked],return_when=asyncio.FIRST_COMPLETED)
+                if revoked in done or died in done or message.result() not in (b"D",b"U"):
+                    if died in done:
+                        event("Tor exited " + str(child.returncode))
+                    break
+                waits.remove(message)
+                if repairing:
+                    repairing.cancel()
+                    await asyncio.gather(repairing,return_exceptions=True)
+                    repairing=None
+                if message.result()==b"D":
+                    repairing=asyncio.create_task(repair(root,guard,lambda:writer.write(b"R"),lambda:writer.write(b"T")))
     finally:
         if server:
             server.close()

@@ -25,6 +25,19 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         self.room = voice["Room"](voice["Session"](), ([(self.route, self.context, self.pin, "peer")], b"room fixture"))
         self.room.session.devices = Mock()
 
+    async def test_only_listener_wakes_parked_tls_on_fresh_route_bytes(self):
+        listener=voice["RoomChannels"](None,True)
+        caller=voice["RoomChannels"](None,False)
+        self.room.channels={caller,listener}
+        listener.waiting_since=caller.waiting_since=10
+        self.room.route_received(9)
+        self.assertFalse(listener.wake.is_set())
+        self.room.route_received(11)
+        self.assertTrue(listener.wake.is_set())
+        self.assertTrue(caller.mesh_hint.is_set())
+        self.assertFalse(caller.wake.is_set())
+        self.room.session.devices.read.assert_not_called()
+
     async def test_reconnect_commits_once_and_checks_the_room_before_audio(self):
         preface=b"accepted-room"
         for received in (preface,b"another-room!"):

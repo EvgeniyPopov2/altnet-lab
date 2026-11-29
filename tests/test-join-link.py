@@ -223,6 +223,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         private.close=AsyncMock()
         private.lease_host=host
         private.dial=AsyncMock()
+        private.lost_lease.return_value=False
         stream=asyncio.StreamReader(),Mock()
         async def cold(*args,**kwargs):
             await asyncio.Future()
@@ -649,6 +650,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         for peer in (primary, spare):
             peer.connected = AsyncMock(return_value=[active])
             peer.recover_call = AsyncMock()
+        primary.onion.received_on.return_value = 0
         spare.onion.received_on.return_value = 0
         await routes.recover_call(True)
         spare.onion.interruption.assert_called_with(True)
@@ -657,6 +659,28 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         await routes.recover_call(True)
         spare.onion.interruption.assert_called_with(False)
         primary.onion.retire_stale.assert_called_once()
+
+    async def test_alias_failover_withdraws_only_stale_links_to_the_recovered_pin(self):
+        routes=api["bootstrap"]["CallRoutes"]()
+        normal, extra = Mock(), Mock()
+        routes.current, routes.reserve, routes.engaged = normal, extra, True
+        first=self.recovering_transport()[0].entries[0]
+        alias=api["bootstrap"]["onion_host"](b"z"*32)
+        other="onion://"+alias+":17907?"+first.split("?",1)[1]
+        unrelated=other.rsplit("=",1)[0]+"="+"01"*32
+        normal.connected=AsyncMock(return_value=[other,unrelated])
+        extra.connected=AsyncMock(return_value=[first])
+        normal.recover_call=AsyncMock()
+        extra.recover_call=AsyncMock()
+        routes.waiting_since=time.monotonic()-20
+        for via_reserve in (True,False):
+            normal.onion.received_on.return_value=0 if via_reserve else time.monotonic()
+            extra.onion.received_on.return_value=time.monotonic() if via_reserve else 0
+            routes.verify_after=0
+            await routes.recover_call(True)
+        self.assertEqual(normal.onion.retire_stale.call_count,1)
+        self.assertEqual(normal.onion.retire_stale.call_args.args[0],alias.encode())
+        self.assertEqual(extra.onion.retire_stale.call_count,1)
 
     async def test_waiting_primary_does_not_restart_a_peer_that_recovered_during_the_dial(self):
         client, _, stream = self.recovering_transport()

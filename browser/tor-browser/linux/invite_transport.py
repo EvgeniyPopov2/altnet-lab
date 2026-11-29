@@ -507,11 +507,19 @@ class CallRoutes:
             spare.onion.interruption(waiting and not live)
             self.current.onion.standby_wake = (spare.onion.guard_reachable
                                               if waiting and spare.onion.lease_writer is not None else None)
-            if live and self.last_entry in primary:
-                # The old worker may still advertise the dead link into the
-                # local mesh. Withdraw only that silent connection to the same
-                # signed peer once the independent worker is receiving again.
-                self.current.onion.retire_stale(host,min(self.waiting_since,now-8))
+            if waiting and host and self.waiting_since is not None:
+                cutoff=min(self.waiting_since,now-8)
+                for entry in primary:
+                    # Разные onion-адреса могут вести к одному закреплённому ключу.
+                    if entry.rsplit("?key=",1)[-1]!=self.last_entry.rsplit("?key=",1)[-1]:
+                        continue
+                    other=urlsplit(entry).hostname.encode("ascii")
+                    if live:
+                        self.current.onion.retire_stale(other,cutoff)
+                    else:
+                        stamp=self.current.onion.received_on(other)
+                        if stamp>=self.waiting_since and now-stamp<4:
+                            spare.onion.retire_stale(host,cutoff)
         if connected and matched and not primary and spare.onion.lease_writer is None:
             # Звук уже вернулся через резерв. Сохраняем его, а прежний
             # основной пир ремонтируем на месте, пока разговор продолжается.

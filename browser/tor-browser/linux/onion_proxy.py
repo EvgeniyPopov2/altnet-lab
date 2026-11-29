@@ -202,8 +202,13 @@ class OnionProxy:
 
     async def dial(self, host, isolation=None):
         user = self.user if isolation is None else isolation
-        if self.cold_path and host==self.cold_path.lease_host:
-            return await self.cold_path.dial(host,user)
+        path=self.cold_path
+        if path and host==path.lease_host:
+            if not path.lost_lease():
+                return await path.dial(host,user)
+            # Служба могла отозвать разрешение после изменения настроек.
+            self.cold_path=None
+            await path.close()
         if self.lease is not None:
             if host != self.lease_host:
                 raise ConnectionError("Адрес отсутствует в резерве комнаты.")
