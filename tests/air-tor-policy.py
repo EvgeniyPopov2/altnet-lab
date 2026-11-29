@@ -153,6 +153,7 @@ class GuardTunnel(unittest.IsolatedAsyncioTestCase):
     async def test_returned_socket_wakes_an_existing_authorized_guard_request(self):
         guard=api["GuardLink"]("192.0.2.1:443")
         guard.recovering=True
+        guard.on_tcp_return=progress=Mock()
         started=asyncio.Event()
         cancelled=asyncio.Event()
         attempts=[]
@@ -176,6 +177,8 @@ class GuardTunnel(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await asyncio.wait_for(request,.5),(fresh_reader,fresh_writer))
                 await asyncio.wait_for(cancelled.wait(),.5)
                 self.assertEqual(len(attempts),2)
+                progress.assert_called_once_with()
+                self.assertIsNone(guard.on_tcp_return)
                 self.assertIsNone(guard.prepared)
                 self.assertFalse(guard.prepared_ready.is_set())
                 fresh_writer.close.assert_not_called()

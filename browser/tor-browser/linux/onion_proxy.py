@@ -109,6 +109,8 @@ class OnionProxy:
         self.lease = self.lease_writer = None
         self.lease_monitor=None
         self.guard_ready=asyncio.Event()
+        self.guard_tcp_returned_at=0
+        self.worker_handoff_until=0
         self.down = False
         self.clients = set()
         self.last_receive = {}
@@ -172,8 +174,13 @@ class OnionProxy:
             self.lease_writer = writer
             async def monitor():
                 try:
-                    while await reader.read(1)==b"R":
-                        self.guard_ready.set()
+                    while message := await reader.read(1):
+                        if message == b"T":
+                            self.guard_tcp_returned_at=time.monotonic()
+                        elif message == b"R":
+                            self.guard_ready.set()
+                        else:
+                            break
                 except OSError:
                     pass
             self.lease_monitor=asyncio.create_task(monitor())
@@ -187,6 +194,7 @@ class OnionProxy:
     def interruption(self, down):
         if self.lease_writer is not None and self.down != down and not self.lease_writer.is_closing():
             self.guard_ready.clear()
+            self.guard_tcp_returned_at=0
             self.lease_writer.write(b"D" if down else b"U")
             self.down = down
 
@@ -382,7 +390,8 @@ class OnionProxy:
             # В ядре 0.4 бюджет SOCKS составляет 6 с. Реальная цепочка может строиться дольше.
             # Сохраняем попытку и передаём успешный сокет следующему запросу того же профиля.
             try:
-                incoming, outbound = await asyncio.wait_for(asyncio.shield(task), 3)
+                timeout=5 if time.monotonic()<self.worker_handoff_until else 3
+                incoming, outbound = await asyncio.wait_for(asyncio.shield(task), timeout)
             except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
                 if task.done() and not task.cancelled() and task.exception() is not None and self.pending.get(host) is task:
                     del self.pending[host]

@@ -103,6 +103,7 @@ class GuardLink:
         self.dials=asyncio.Semaphore(2)
         self.recovering=False
         self.notify=None
+        self.on_tcp_return=None
         self.prepared=None
         self.prepared_ready=asyncio.Event()
 
@@ -110,6 +111,11 @@ class GuardLink:
         self.server=await asyncio.start_server(self.handle,"127.0.0.1",0,limit=2048,backlog=8)
         port=self.server.sockets[0].getsockname()[1]
         return [f"HTTPSProxy 127.0.0.1:{port}",f"HTTPSProxyAuthenticator {self.auth}"]
+
+    def signal_tcp_return(self):
+        if self.on_tcp_return:
+            callback,self.on_tcp_return=self.on_tcp_return,None
+            callback()
 
     def take_prepared(self):
         pair,self.prepared=self.prepared,None
@@ -198,6 +204,7 @@ class GuardLink:
                 return
             source,remote=await self.connect(reader)
             self.links[remote]=time.monotonic()
+            self.signal_tcp_return()
             writer.write(b"HTTP/1.0 200 Connection established\r\n\r\n")
             await writer.drain()
             async def forward(src,dst):
@@ -252,6 +259,7 @@ class GuardLink:
             try:
                 self.prepared = pair
                 self.prepared_ready.set()
+                self.signal_tcp_return()
                 if not self.connecting and not self.links:
                     try:
                         await asyncio.to_thread(guard_repair,root,True)
@@ -303,7 +311,7 @@ def guard_repair(root, reset):
         return any(row.split()[-1:]==[b"CONNECTED"] for row in rows)
 
 
-async def repair(root,guard,notice):
+async def repair(root,guard,notice,tcp_return):
     if guard is not None:
         # Keep a quiet existing OR intact. A stalled OR is retired only when
         # Linux reports actual TCP backoff. Tor then requests another tunnel.
@@ -312,6 +320,7 @@ async def repair(root,guard,notice):
         try:
             await asyncio.sleep(6)
             guard.notify=notice
+            guard.on_tcp_return=tcp_return
             prepare=asyncio.create_task(guard.prepare_return(root))
             until=time.monotonic()+100
             prompt=time.monotonic()+4
@@ -329,6 +338,7 @@ async def repair(root,guard,notice):
         finally:
             guard.recovering=False
             guard.notify=None
+            guard.on_tcp_return=None
             if prepare is not None:
                 prepare.cancel()
                 await asyncio.gather(prepare,return_exceptions=True)
@@ -459,7 +469,7 @@ async def serve():
                         await asyncio.gather(repairing,return_exceptions=True)
                         repairing=None
                     if message.result()==b"D":
-                        repairing=asyncio.create_task(repair(root,guard,lambda:writer.write(b"R")))
+                        repairing=asyncio.create_task(repair(root,guard,lambda:writer.write(b"R"),lambda:writer.write(b"T")))
             finally:
                 loop.remove_reader(sock.fileno())
     finally:

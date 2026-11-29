@@ -310,6 +310,48 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         await client.recover_call(True)
         self.assertIsNone(client.call_probe)
 
+    async def test_private_guard_return_overlaps_worker_start_with_onion_handshake(self):
+        client,host,_=self.recovering_transport()
+        proxy=client.onion
+        proxy.lease_writer=Mock()
+        gate=asyncio.Event()
+        reader,writer=asyncio.StreamReader(),Mock()
+        async def delayed(_host):
+            await gate.wait()
+            return reader,writer
+        proxy.dial_for_room=delayed
+        await client.recover_call(True,paced=True)
+        signing=proxy.pending[host]
+        proxy.guard_tcp_returned_at=time.monotonic()
+        await client.recover_call(True,paced=True)
+        client.launch.assert_awaited_once()
+        self.assertFalse(signing.done())
+        await client.recover_call(True,paced=True)
+        gate.set()
+        await signing
+        await client.recover_call(True,paced=True)
+        self.assertIs(proxy.pending.pop(host),signing)
+        await client.recover_call(True,paced=True)
+        client.stop_worker.assert_awaited_once()
+        client.launch.assert_awaited_once()
+        self.assertIsNone(client.call_probe)
+        writer.close.assert_not_called()
+
+    async def test_guard_return_preserves_still_pinned_worker(self):
+        client,host,_=self.recovering_transport()
+        proxy=client.onion
+        proxy.lease_writer=Mock()
+        client.connected.return_value=client.entries
+        async def pending(_):
+            await asyncio.Future()
+        proxy.dial_for_room=pending
+        await client.recover_call(True,paced=True)
+        proxy.guard_tcp_returned_at=time.monotonic()
+        await client.recover_call(True,paced=True)
+        client.launch.assert_not_awaited()
+        client.stop_worker.assert_not_awaited()
+        await client.discard_call_probe()
+
     async def test_existing_worker_can_take_a_recovery_dial_without_a_restart(self):
         for waiting in (True, False):
             client, host, stream = self.recovering_transport()

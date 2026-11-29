@@ -147,6 +147,7 @@ class Transport:
         self.call_shared = False
         self.call_retry_at = 0
         self.call_entry = 0
+        self.worker_wake_seen = 0
 
     def destination(self, uri, *, authenticated=False):
         peer(uri)
@@ -262,6 +263,21 @@ class Transport:
             return
         host, task = self.call_probe
         if not task.done():
+            # A TCP connection to the approved guard is only a scheduling hint.
+            # Start the local half of the disconnected standby while Tor finishes
+            # the onion circuit. A live pinned peer keeps its existing worker.
+            hint = self.onion.guard_tcp_returned_at
+            if (paced and self.onion.lease_writer is not None and self.call_shared and
+                    hint > self.worker_wake_seen and 0 <= now-hint < 3 and
+                    self.onion.pending.get(host) is task):
+                self.worker_wake_seen = hint
+                if not await self.connected() and not task.done() and self.onion.pending.get(host) is task:
+                    self.onion.worker_handoff_until = time.monotonic()+5
+                    await self.stop_worker(grace=.35)
+                    await self.launch()
+            return
+        if (self.call_shared and self.onion.pending.get(host) is task and
+                now < self.onion.worker_handoff_until and not task.cancelled() and task.exception() is None):
             return
         self.call_probe = None
         if self.claimed_by_worker(host, task):
@@ -342,7 +358,7 @@ class Transport:
 
     async def close(self):
         await self.discard_call_probe()
-        self.call_retry_at = self.call_entry = 0
+        self.call_retry_at = self.call_entry = self.worker_wake_seen = 0
         if self.priming is not None:
             self.priming.cancel()
             await asyncio.gather(self.priming,return_exceptions=True)
