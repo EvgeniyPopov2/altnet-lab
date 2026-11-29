@@ -328,14 +328,17 @@ def call(cfg, av=None):
         assert all(target.startswith("onion://") for target in peers)
         assert len({target.rsplit("?key=",1)[1] for target in peers}) == 1
         peer = json.dumps(peers)
+        if av is not None: stage("Invitation received; opening installed native client")
         assert ui("before_register",link=link,desktop=True)
         password=secrets.token_urlsafe(24)
         first_pid=ui("browser_pid")
         identity=ui("register",name="Гость Стриж",callsign="Гость Стриж",fastName="Стриж",fastCallsign="Эфир Стриж",
            deviceName="Ubuntu GitHub",password=password)
         del link
+        if av is not None: stage("Local account ready; redeeming invitation")
         ui("open_join",pending=True)
         claim=wait(lambda:ui("link_state"),lambda s:bool(s.get("code")),"guest confirmation",180)
+        if av is not None: stage("Guest confirmation code present; waiting for node1")
         exchange(cfg,"claim",claim["code"])
         # The host can spend up to 420 s receiving the initial signed request
         # through a cold onion service. Approval must still be received here.

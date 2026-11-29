@@ -35,6 +35,10 @@ def check(e,slot,wait,provision,decode,mark,av=None):
     assert e.cmd("entry_on")=="ready"
     generation=e.cmd("entry_generation")
     assert generation and len(generation)==64
+    if av is not None:
+        # Announce the ephemeral ingress while Actions installs, then create the
+        # short-lived invitation only after the fresh external browser is ready.
+        wait(lambda:slot("ready"),bool,"external browser ready",900)
     link=e.cmd("issue_link",qr=False)
     assert link.startswith("alt://join/v3/") and len(decode(link)[-1])==2
     slot("invite",link)
