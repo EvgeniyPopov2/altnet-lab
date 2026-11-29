@@ -12,12 +12,17 @@ import time
 
 def main():
     api=runpy.run_path("/opt/altnet-browser/Browser/altnet-linux/air_tor.py")
-    peer=sys.stdin.buffer.readline(80).strip()
-    if not re.fullmatch(rb"[a-z2-7]{56}\.onion",peer):
-        raise ValueError
     with api["controller"](api["SYSTEM"]) as (master,stream), tempfile.TemporaryDirectory(prefix="air-qa-") as tmp:
         api["command"](stream,b"SETEVENTS CONF_CHANGED")
-        options=api["policy"](stream,peer.decode("ascii"))
+        # The hosted fixture is installed on a clean runner. Keep its ordinary
+        # Tor completely separate from the product, before the invitation exists.
+        config=api["command"](stream,b"GETINFO config-text").decode().splitlines()
+        for line in config:
+            if line in ("config-text=","OK","","UseBridges 0"):
+                continue
+            if line.partition(" ")[0] not in ("RunAsDaemon","HiddenServiceDir","HiddenServicePort","HiddenServiceVersion"):
+                raise ValueError("The QA coordinator requires the clean Ubuntu Tor configuration")
+        options=["ClientUseIPv6 0"]
         root=Path(tmp)
         api["prepare"](root,options)
         path=root/"torrc"

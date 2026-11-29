@@ -283,6 +283,18 @@ def call(cfg):
                 raise RuntimeError("UI did not complete "+op)
             return reply["ok"]
         assert ui("network_storage")==dict(issuers=[],localMemberships=0,adminConfiguration=False)
+        coordinator=subprocess.Popen(["sudo","-n","-u","debian-tor","/usr/bin/python3","-IBu","-c",
+                          (HERE/"external-air-control.py").read_text()],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,text=True)
+        def stop_coordinator():
+            coordinator.stdin.close()
+            coordinator.wait(timeout=12)
+        stack.callback(stop_coordinator)
+        cfg["control_port"]=int(coordinator.stdout.readline())
+        assert 0<cfg["control_port"]<=65535 and cfg["control_port"]!=9050
+        cfg["coordinator"]=coordinator
+        exchange(cfg,"controlReady",True,timeout=150)
+        stage("Independent QA mailbox verified before initiating the call")
         stage("Native browser ready; requesting a new invitation from node1")
         exchange(cfg,"ready",True,timeout=330)
         link=exchange(cfg,"invite",timeout=330)
@@ -307,20 +319,6 @@ def call(cfg):
         evidence=json.loads(run("sudo","-n","/usr/bin/python3","-IB",str(HERE/"external-air-route.py"),peer))
         assert evidence==dict(torStream=True,rendezvous=True,pinnedYggdrasilPeer=True)
         stage("Admitted by node1; signed invitation, Tor rendezvous and live Yggdrasil peer verified")
-        coordinator=subprocess.Popen(["sudo","-n","-u","debian-tor","/usr/bin/python3","-IBu","-c",
-                          (HERE/"external-air-control.py").read_text()],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL,text=True)
-        def stop_coordinator():
-            coordinator.stdin.close()
-            coordinator.wait(timeout=12)
-        stack.callback(stop_coordinator)
-        coordinator.stdin.write(urlparse(peer).hostname+"\n")
-        coordinator.stdin.flush()
-        cfg["control_port"]=int(coordinator.stdout.readline())
-        assert 0<cfg["control_port"]<=65535 and cfg["control_port"]!=9050
-        cfg["coordinator"]=coordinator
-        exchange(cfg,"controlReady",True,timeout=150)
-        stage("Independent QA mailbox verified before initiating the call")
         ui("airclick",selector="[data-network-call]")
         first_rx,first_tx,first_socket=measure_call(ui,cfg,address,"")
         original_room=ui("air_room")
