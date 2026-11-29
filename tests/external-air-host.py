@@ -70,7 +70,8 @@ def check(e,slot,wait,provision,decode,mark):
         slot("node1Heard"+suffix,heard)
         mark("Node1 speaker timestamp "+str((suffix or "First", heard)))
         wait(lambda:slot("heardBoth"+suffix),bool,"resumed PCM on both endpoints",320)
-        e.cmd("recovery_audio_stop")
+        media_gap=e.cmd("recovery_audio_stop")
+        mark("Node1 monitored tone gap "+str((suffix or "First",media_gap["longestToneGapSeconds"])))
         resumed=audio_round("Resume"+suffix,accept=False)
         assert resumed[2]!=previous
         mark("Existing room resumed duplex audio without user interaction")

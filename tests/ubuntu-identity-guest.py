@@ -480,7 +480,7 @@ def serve(args, root, stack):
                 events={}
                 for path in diag.iterdir():
                     name,_,stamp=path.name.partition("-")
-                    if name in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake") and stamp.isdecimal():
+                    if name in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake","peerRedial") and stamp.isdecimal():
                         events.setdefault(name,[]).append(round(now_epoch-(now_mono-int(stamp)/1e9),3))
                 result={name:sorted(times) for name,times in events.items()}
             elif op == "recovery_heard":
@@ -489,8 +489,8 @@ def serve(args, root, stack):
                 result = recovery.peer_heard
             elif op == "recovery_audio_stop":
                 recovery.close()
+                result = {"longestToneGapSeconds":round(.04 * recovery.longest_quiet_frames, 2)}
                 recovery = None
-                result = True
             elif op == "record":
                 with (root/"received.raw").open("wb") as out:
                     recorder=media["child"](stack,["parec","--device=speakers.monitor","--raw","--rate=16000","--channels=1","--format=s16le"],stdout=out)

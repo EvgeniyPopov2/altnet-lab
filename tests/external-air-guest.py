@@ -178,7 +178,7 @@ def trace_route(address, peer, restored, workers, old_guards, old_peer_io, old_m
             current={name for name in files if name.isdecimal()}
             for name in files:
                 event, _, timestamp=name.partition("-")
-                if event in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake") and timestamp.isdecimal():
+                if event in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake","peerRedial") and timestamp.isdecimal():
                     age=int(timestamp)/1e9-restored
                     if age>=0:
                         results[event]=min(results.get(event,float("inf")),round(age,2))
@@ -257,7 +257,14 @@ def measure_call(ui, cfg, address, suffix):
     exchange(cfg,"recording"+suffix,True)
     exchange(cfg,"play"+suffix)
     ui("play_duplex")
-    wait(lambda:ui("airview"),lambda s:any(p["name"]=="Эфир Маяк" and p["speaking"] for p in s["people"]),"node1 speaking",65)
+    try:
+        wait(lambda:ui("airview"),lambda s:any(p["name"]=="Эфир Маяк" and p["speaking"] for p in s["people"]),"node1 speaking",65)
+    except RuntimeError:
+        view=ui("airview")
+        stage("Speech check at timeout "+json.dumps(dict(phase=view["phase"],people=len(view["people"]),
+              speaking=sum(bool(p["speaking"]) for p in view["people"]),tone440=ui("marker",hz=440),
+              mediaSockets=len(ui("air_media_inodes")),room=ui("air_health")["room"])))
+        raise
     wait(lambda:ui("marker",hz=440),lambda level:level>700,"remote speech marker on the runner speaker",65)
     routes=ui("air_routes",peer=address)
     measured=ui("measure")
@@ -457,7 +464,7 @@ def call(cfg):
             error = round(clock_error+restore["uncertainty"]+.05,2)
             assert min(pcm.values()) >= -error
             exchange(cfg,"heardBoth"+suffix,True)
-            ui("recovery_audio_stop")
+            stages.update(ui("recovery_audio_stop"))
             stage("Resumed speaker PCM "+json.dumps(dict(seconds=pcm,node1TimingError=error,stages=stages,ui=reconnect_seconds)))
             resumed_rx,resumed_tx,resumed_socket=measure_call(ui,cfg,address,"Resume"+suffix)
             assert prior_socket!=resumed_socket

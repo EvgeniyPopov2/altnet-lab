@@ -60,6 +60,8 @@ class RecoveryAudio:
         import threading
         self.heard = None
         self.peer_heard = None
+        self.quiet_frames = 0
+        self.longest_quiet_frames = 0
         own, other = (625, 1075) if name == "node1" else (1075, 625)
         rate, size = 16000, 640
         args = ["--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=25"]
@@ -94,6 +96,9 @@ class RecoveryAudio:
                 acknowledgements=acknowledgements+1 if acknowledged>threshold else 0
                 if acknowledgements==3 and self.peer_heard is None:
                     self.peer_heard=end
+                if self.heard is not None:
+                    self.quiet_frames = 0 if level > threshold else self.quiet_frames + 1
+                    self.longest_quiet_frames = max(self.longest_quiet_frames, self.quiet_frames)
                 if level > threshold:
                     if hits == 0:
                         first = end
