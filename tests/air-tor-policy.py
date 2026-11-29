@@ -238,15 +238,39 @@ class GuardTunnel(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(dial.await_count,2)
             self.assertEqual(guard.connecting,0)
 
+    def test_rto_limit_is_local_and_restores_timeout_if_rejected(self):
+        sock=Mock()
+        sock.getsockopt.side_effect=OSError()
+        self.assertFalse(api["bound_guard_retries"](sock))
+        sock.setsockopt.assert_not_called()
+        sock.getsockopt.side_effect=[120000,0]
+        sock.setsockopt.side_effect=[None,OSError(),None]
+        self.assertFalse(api["bound_guard_retries"](sock))
+        self.assertEqual([c.args[-1] for c in sock.setsockopt.call_args_list],[180000,2000,0])
+        sock.reset_mock()
+        sock.getsockopt.side_effect=[120000,90000]
+        sock.setsockopt.side_effect=None
+        self.assertTrue(api["bound_guard_retries"](sock))
+        sock.setsockopt.assert_called_once_with(socket.IPPROTO_TCP,getattr(socket,"TCP_RTO_MAX_MS",44),2000)
+
+    def test_older_kernel_rearms_without_waiting_for_a_new_tcp_handshake(self):
+        guard=api["GuardLink"]("192.0.2.1:443")
+        writer=Mock()
+        writer.get_extra_info.return_value.getsockopt.return_value=bytes([0,0,0,0,4])+bytes(27)
+        guard.links[writer]=time.monotonic()-20
+        self.assertTrue(guard.retire_stalled())
+        writer.transport.abort.assert_called_once()
+
     def test_retirement_requires_silence_and_kernel_backoff(self):
         guard=api["GuardLink"]("192.0.2.1:443")
-        for ago,backoff,unacked,returned,expected in [(20,4,1,3,True),(0,5,2,3,False),(20,0,1,3,False),
+        for ago,backoff,unacked,returned,expected in [(20,4,1,6,True),(0,5,2,6,False),(20,0,1,6,False),
                                                     (20,4,0,3,False),(20,4,1,None,False),(20,4,1,.1,False)]:
             guard.reachable_at=None if returned is None else time.monotonic()-returned
             with self.subTest(ago=ago,backoff=backoff):
                 writer=Mock()
                 writer.get_extra_info.return_value.getsockopt.return_value=bytes([0,0,0,0,backoff])+bytes(19)+unacked.to_bytes(4,sys.byteorder)+bytes(4)
                 guard.links={writer:time.monotonic()-ago}
+                guard.bounded={writer}
                 guard.retire_stalled()
                 self.assertEqual(writer.transport.abort.called,expected)
 

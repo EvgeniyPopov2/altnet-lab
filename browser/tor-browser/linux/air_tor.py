@@ -204,6 +204,28 @@ def policy(stream, host, effective=None):
     raise ValueError("Нет разрешённого входного узла")
 
 
+def bound_guard_retries(sock):
+    # TCP_RTO_MAX_MS is Linux UAPI 44, also on Python builds that predate it.
+    # Keep the ordinary kernel policy on earlier kernels and other sockets.
+    cap=getattr(socket,"TCP_RTO_MAX_MS",44)
+    try:
+        previous=sock.getsockopt(socket.IPPROTO_TCP,cap)
+        lifetime=sock.getsockopt(socket.IPPROTO_TCP,socket.TCP_USER_TIMEOUT)
+        if previous<=2000:
+            return True
+        if not lifetime:
+            sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_USER_TIMEOUT,180000)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP,cap,2000)
+        except OSError:
+            if not lifetime:
+                sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_USER_TIMEOUT,0)
+            raise
+        return True
+    except (OSError,AttributeError):
+        return False
+
+
 class GuardLink:
     """Forward the private Tor's encrypted OR connection to its one approved guard."""
     def __init__(self, endpoint):
@@ -214,6 +236,7 @@ class GuardLink:
         self.header=b"Basic "+base64.b64encode(self.auth.encode("ascii"))
         self.handlers=set()
         self.links={}
+        self.bounded=set()
         self.connecting=0
         self.dials=asyncio.Semaphore(2)
         self.recovering=False
@@ -322,6 +345,8 @@ class GuardLink:
                 return
             source,remote=await self.connect(reader)
             self.links[remote]=time.monotonic()
+            if bound_guard_retries(remote.get_extra_info("socket")):
+                self.bounded.add(remote)
             self.signal_tcp_return()
             writer.write(b"HTTP/1.0 200 Connection established\r\n\r\n")
             await writer.drain()
@@ -342,6 +367,7 @@ class GuardLink:
             self.handlers.discard(current)
             if remote:
                 self.links.pop(remote,None)
+                self.bounded.discard(remote)
                 remote.transport.abort()
             writer.close()
             for pump in pumps:
@@ -351,10 +377,10 @@ class GuardLink:
     def retire_stalled(self):
         # A blackout alone cannot tell us whether this onion circuit survived.
         # Let it carry traffic as soon as an independent TCP probe sees a return.
-        if self.reachable_at is None or time.monotonic()-self.reachable_at<1.5:
-            return False
         retired=0
         for remote,received in tuple(self.links.items()):
+            if remote in self.bounded and (self.reachable_at is None or time.monotonic()-self.reachable_at<4.5):
+                continue
             if time.monotonic()-received<6:
                 continue
             try:
@@ -363,7 +389,7 @@ class GuardLink:
                 continue
             # Linux UAPI tcp_info.tcpi_backoff: a live but quiet socket is
             # valuable. Drop a private OR only when its kernel is backing off.
-            if len(info)>=28 and info[4]>=3 and struct.unpack_from("=I",info,24)[0]:
+            if len(info)>=28 and info[4]>=3 and (remote not in self.bounded or struct.unpack_from("=I",info,24)[0]):
                 remote.transport.abort()
                 retired+=1
         return bool(retired and retired==len(self.links))

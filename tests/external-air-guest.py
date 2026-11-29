@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "1c2305da41d1f8afdbf068b1d77413b9ebd21bae0d797f62e00c33a222300c3f"
+DIGEST = "8a49f2116767ceb617b06bdda5a2bedf7220800f970d6fd9ad3d5f00b822b641"
 
 
 def stage(name):
@@ -57,6 +57,9 @@ def install(cfg):
     for unit in ("tor@default","yggdrasil","altnet-fast-ingress","altnet-entry-control.socket"):
         assert run("systemctl","is-active",unit)=="active"
     assert not json.loads(run("sudo","-n","yggdrasilctl","-json","getpeers"))["peers"]
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as probe:
+        limited=runpy.run_path(str(LINUX/"air_tor.py"))["bound_guard_retries"](probe)
+    stage("Runner kernel "+os.uname().release+" supports per-socket Tor retry cap: "+str(limited))
     stage("Installed verified archive; system transports active; zero initial peers")
 
 
