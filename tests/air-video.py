@@ -1,0 +1,262 @@
+"""Две конечные точки Эфира, настоящие TLS, Opus и видеокодек в отдельном netns Ubuntu."""
+import argparse
+import array
+import asyncio
+import base64
+import contextvars
+from contextlib import contextmanager, ExitStack
+import ctypes
+import io
+import json
+import os
+import time
+from pathlib import Path
+import runpy
+import secrets
+import ssl
+import subprocess
+import sys
+import tempfile
+import wave
+from unittest.mock import patch
+
+from PIL import Image
+
+LINUX = Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"
+sys.path.insert(0,str(LINUX))
+import voice_transport as voice
+from contact_air import Lobby, SIGNAL_PORT, tls, write_packet
+
+speaker = contextvars.ContextVar("speaker")
+heard = {0:0,1:0}
+
+class TestPulse:
+    def __init__(self, playback=True):
+        self.side = speaker.get()
+        with wave.open("/usr/share/sounds/alsa/Front_Center.wav") as f:
+            self.input = f.readframes(f.getnframes())
+        self.pos = self.side * 9600
+
+    async def read(self):
+        await asyncio.sleep(.02)
+        if self.pos+1920 > len(self.input): self.pos=0
+        pcm = self.input[self.pos:self.pos+1920]
+        self.pos += 1920
+        return pcm
+
+    async def play(self, pcm):
+        if max(array.array("h",pcm))>100: heard[self.side] += 1
+
+    def mute(self): pass
+    def close(self): pass
+
+
+async def until(check, seconds=8):
+    async def poll():
+        while not check(): await asyncio.sleep(.04)
+    await asyncio.wait_for(poll(), seconds)
+
+
+async def one(lobby, side, directory, address, interface):
+    pair = directory/str(side)
+    pair.mkdir()
+    subprocess.run(["openssl","req","-x509","-newkey","ed25519","-nodes","-days","1",
+                    "-subj","/CN=AirTest","-addext","basicConstraints=critical,CA:FALSE",
+                    "-addext","keyUsage=critical,digitalSignature","-addext","extendedKeyUsage=serverAuth,clientAuth",
+                    "-keyout",str(pair/"key"),"-out",str(pair/"cert")],check=True,capture_output=True)
+    der = ssl.PEM_cert_to_DER_cert((pair/"cert").read_text())
+    own = dict(id=secrets.token_hex(32),device=secrets.token_hex(32),name=f"Узел {side+1}",
+               address=address,certificate=base64.b64encode(der).decode())
+    lobby.me, lobby.pair, lobby.interface, lobby.endpoint = own, pair, interface, own
+    lobby.session.noise.configure("balanced")
+    return own, der
+
+
+async def scenario(ffmpeg, output, addresses, interface, cut=None):
+    with tempfile.TemporaryDirectory() as path, patch.object(voice,"Pulse",TestPulse), ExitStack() as devices:
+        calls = [Lobby(voice),Lobby(voice)]
+        peers = [await one(c,i,Path(path),addresses[i],interface) for i,c in enumerate(calls)]
+        room = secrets.token_hex(32)
+        captured = []
+        try:
+            for i, call in enumerate(calls):
+                peer, der = peers[1-i]
+                call.known = {peer["id"]:(peer,der)}
+                call.server = await asyncio.start_server(call.receive, sock=call.bound(None,SIGNAL_PORT,True),
+                                                          ssl=tls(call.pair,True,[der]))
+                speaker.set(i)
+                call.start(room,[v for v,_ in peers],peers[0][0]["id"])
+            await until(lambda: all(c.session.phase=="connected" for c in calls))
+            await until(lambda: min(heard.values())>8)
+            assert all(c.video.capture is None for c in calls)
+            left,right = calls
+            # Даже проверенный контакт не может показать видео в чужой комнате.
+            r,w = await left.signal_stream(*peers[1])
+            try:
+                await write_packet(w,{"video":1,"room":secrets.token_hex(32)})
+                assert await asyncio.wait_for(r.read(1),2)==b""
+            finally: w.close()
+            def source(device):
+                color = {"video0":"red", "video1":"blue"}[device]
+                return [ffmpeg,"-nostdin","-loglevel","error","-re","-f","lavfi","-i",
+                          f"testsrc2=size=320x180:rate=6,drawbox=x=0:y=0:w=64:h=64:color={color}:t=fill"]
+            devices.enter_context(patch.dict(left.video.start.__globals__, camera_args=source, camera_identity=lambda device:device))
+            for i,call in enumerate(calls):
+                await call.command("airCameraOn",{"room":room,"device":f"video{i}","resume":True})
+                if i==0:
+                    await until(lambda:bool(right.video.remote))
+                    assert right.video.process is None
+            before = heard.copy()
+            for i,call in enumerate(calls):
+                who = peers[1-i][0]["id"]
+                await until(lambda: who in call.video.remote)
+                serial,data,_ = call.video.remote[who]
+                await until(lambda:call.video.remote.get(who,(0,))[0] != serial)
+                shot = await call.command("airVideoFrames",{"room":room})
+                jpeg = base64.b64decode(shot["frames"][who]["jpeg"], validate=True)
+                rgb = Image.open(io.BytesIO(jpeg)).convert("RGB")
+                assert rgb.size == (320,180) and jpeg != data
+                red,_,blue = rgb.getpixel((20,20))
+                assert (blue>red+120 if i==0 else red>blue+120)
+                captured.append(len(jpeg))
+                if output:
+                    output.mkdir(parents=True,exist_ok=True)
+                    (output/f"video-at-{i+1}.jpg").write_bytes(jpeg)
+            await until(lambda:all(heard[i]-before[i]>=12 for i in heard))
+            if cut:
+                for cancel_right in (False,True):
+                    with cut():
+                        await until(lambda:all(c.session.phase=="waiting" for c in calls),25)
+                        assert all(c.video.process is None and c.video.local is None for c in calls)
+                        for c in calls:
+                            status=await c.command("airVideoFrames",{"room":room})
+                            assert status["reconnecting"] and not status["active"] and not status["frames"]
+                        if cancel_right:
+                            status=await right.command("airCameraOff",{"room":room})
+                            assert not status["reconnecting"]
+                    await until(lambda:all(c.session.phase=="connected" and c.room==room for c in calls),80)
+                    before=heard.copy()
+                    for c in calls:
+                        await c.command("airVideoFrames",{"room":room})
+                    await until(lambda:bool(right.video.remote) and (cancel_right or bool(left.video.remote)),20)
+                    await until(lambda:all(heard[i]-before[i]>=15 for i in heard))
+                    for i,c in enumerate(calls):
+                        if i==0 and cancel_right:
+                            assert not c.video.remote and right.video.process is None
+                            continue
+                        n,jpeg,_=c.video.remote[peers[1-i][0]["id"]]
+                        red,_,blue=Image.open(io.BytesIO(jpeg)).convert("RGB").getpixel((20,20))
+                        assert blue>red+120 if i==0 else red>blue+120
+                        await until(lambda:c.video.remote.get(peers[1-i][0]["id"],(0,))[0]>n)
+                    print("Media after partition: duplex audio, video", "one way after manual cancellation" if cancel_right else "both ways",flush=True)
+                await right.command("airCameraOn",{"room":room,"device":"video1"})
+            await right.command("airCameraOff",{"room":room})
+            await until(lambda:not left.video.remote)
+            assert left.video.process and right.video.process is None and right.video.remote
+            await right.end()
+            await until(lambda:left.video.process is None and not left.video.remote)
+            assert left.video.local is None
+            print("Distinct moving JPEGs decoded in both directions (bytes):",captured,
+                  "; non-silent Opus frames at both speakers:",heard,
+                  "; camera off and peer disconnect released devices.")
+        finally:
+            for c in calls:
+                await c.shutdown()
+
+@contextmanager
+def yggdrasil_pair():
+    # Оба клиента в одном тестовом цикле событий. Каждый созданный TCP-сокет
+    # остаётся в собственном namespace вместе со своим независимым Yggdrasil.
+    with ExitStack() as stack:
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        def spawn(args):
+            proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            def reap():
+                if proc.poll() is None: proc.terminate()
+                try: proc.wait(timeout=3)
+                except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+            stack.callback(reap)
+            return proc
+        nodes=[spawn(["unshare","-n","sleep","300"]) for _ in range(2)]
+        def ns(i,*cmd):
+            return ["nsenter","-t",str(nodes[i].pid),"-n","--",*cmd]
+        nsfiles=[Path(f"/proc/{n.pid}/ns/net") for n in nodes]
+        for _ in range(100):
+            if len({os.readlink(p) for p in [*nsfiles,Path("/proc/self/ns/net")]})==3: break
+            time.sleep(.02)
+        else: raise RuntimeError("Не удалось разделить тестовые сети")
+        subprocess.run(["ip","link","add","av0","type","veth","peer","name","av1"],check=True)
+        addresses=[]
+        configs=[]
+        for i in range(2):
+            dev=f"av{i}"
+            subprocess.run(["ip","link","set",dev,"netns",str(nodes[i].pid)],check=True)
+            for args in (["link","set","lo","up"],["addr","add",f"192.0.2.{i+1}/30","dev",dev],["link","set",dev,"up"]):
+                subprocess.run(ns(i,"ip",*args),check=True)
+            cfg=json.loads(subprocess.check_output(["yggdrasil","-genconf","-json"]))
+            cfg.update(IfName="airtest0",AdminListen="unix://"+str(root/f"admin{i}.sock"),MulticastInterfaces=[],
+                       Listen=["tcp://192.0.2.1:43811"] if i==0 else [],Peers=[] if i==0 else ["tcp://192.0.2.1:43811"])
+            path=root/f"{i}.json"
+            path.write_text(json.dumps(cfg))
+            configs.append(path)
+            addresses.append(subprocess.check_output(["yggdrasil","-useconffile",str(path),"-address"],text=True).strip())
+        for i,path in enumerate(configs):
+            spawn(ns(i,"yggdrasil","-useconffile",str(path)))
+        def tunnel_stats(i):
+            stats=json.loads(subprocess.check_output(ns(i,"ip","-s","-j","link","show","airtest0"),stderr=subprocess.DEVNULL))[0]
+            stats=stats.get("stats64") or stats["stats"]
+            return [stats[k]["bytes"] for k in ("rx","tx")]
+        for _ in range(80):
+            try:
+                if all(json.loads(subprocess.check_output(ns(i,"yggdrasilctl","-endpoint","unix://"+str(root/f"admin{i}.sock"),"-json","getpeers"),stderr=subprocess.DEVNULL))["peers"] for i in range(2)):
+                    before=[tunnel_stats(i) for i in range(2)]
+                    break
+            except (OSError,ValueError,KeyError,subprocess.CalledProcessError): pass
+            time.sleep(.15)
+        else: raise RuntimeError("Тестовые Yggdrasil не соединились")
+        home=stack.enter_context(open("/proc/self/ns/net","rb",buffering=0))
+        handles=[stack.enter_context(open(p,"rb",buffering=0)) for p in nsfiles]
+        libc=ctypes.CDLL(None,use_errno=True)
+        original=voice.bound_socket
+        def switch(fd):
+            if libc.setns(fd,0): raise OSError(ctypes.get_errno(),"setns")
+        def bound(route,listening):
+            index=addresses.index(route["source"])
+            switch(handles[index].fileno())
+            try: return original(route,listening)
+            finally: switch(home.fileno())
+        @contextmanager
+        def cut():
+            # Только трафик TUN внутри первого одноразового пространства имён.
+            with ExitStack() as rules:
+                for chain,direction in (("INPUT","-i"),("OUTPUT","-o")):
+                    rule=[chain,direction,"airtest0","-j","DROP"]
+                    subprocess.run(ns(0,"ip6tables","-I",*rule),check=True)
+                    rules.callback(subprocess.run,ns(0,"ip6tables","-D",*rule),check=True)
+                yield
+        with patch.object(voice,"bound_socket",bound):
+            yield addresses,"airtest0",cut
+        after=[tunnel_stats(i) for i in range(2)]
+        delta=[[a-b for a,b in zip(end,start)] for end,start in zip(after,before)]
+        assert min(min(pair) for pair in delta)>10000,delta
+        print("Independent Yggdrasil TUN RX/TX byte increments:",delta)
+
+
+if __name__=="__main__":
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--ffmpeg",default="/usr/bin/ffmpeg")
+    ap.add_argument("--write-images",type=Path)
+    ap.add_argument("--mesh",action="store_true",help="Два настоящих узла Yggdrasil с отдельными TUN")
+    args=ap.parse_args()
+    # Меняем только новый namespace, никогда не трогаем маршруты хоста.
+    if os.readlink("/proc/self/ns/net")==os.readlink("/proc/1/ns/net"):
+        sys.exit("Запустите тест через unshare -n.")
+    if args.mesh:
+        with yggdrasil_pair() as (addresses, interface, cut):
+            asyncio.run(scenario(args.ffmpeg,args.write_images,addresses,interface,cut))
+    else:
+        subprocess.run(["ip","link","set","lo","up"],check=True)
+        addresses=["201:db8::1","201:db8::2"]
+        for address in addresses:
+            subprocess.run(["ip","-6","addr","add",address+"/128","dev","lo","nodad"],check=True)
+        asyncio.run(scenario(args.ffmpeg,args.write_images,addresses,"lo"))

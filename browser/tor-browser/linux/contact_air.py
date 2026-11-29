@@ -118,10 +118,15 @@ async def write_packet(writer,obj):
     await writer.drain()
 
 
+video_module = runpy.run_path(str(Path(__file__).with_name("air_video.py")))
+
+
 class Lobby:
     def __init__(self,voice):
         self.voice=voice
         self.session=voice.Session()
+        self.video=video_module["Video"](self)
+        self.session.on_peer_left = self.video.disconnected
         self.device=self.pair=self.interface=self.endpoint=self.me=self.server=None
         self.check_route_at=0
         self.watch_route=None
@@ -231,6 +236,9 @@ class Lobby:
             address=writer.get_extra_info("peername")[0]
             sender,=[v for v,d in self.known.values() if d==cert and v["address"]==address]
             packet=await asyncio.wait_for(read_packet(reader),4)
+            if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] == 1:
+                await self.video.receive(sender["id"], packet["room"], reader, writer)
+                return
             self.expire()
             require(set(packet)=={"room","offer","cards","until"} and isinstance(packet["room"],str)
                     and re.fullmatch("[a-f0-9]{64}",packet["room"]) and type(packet["until"]) is int and 0<packet["until"]-time.time()<=125)
@@ -261,7 +269,7 @@ class Lobby:
             self.guests.discard(this)
             writer.close()
 
-    async def send(self,peer,der,packet):
+    async def signal_stream(self,peer,der):
         writer=None
         sock=self.bound(peer["address"],SIGNAL_PORT)
         try:
@@ -273,6 +281,19 @@ class Lobby:
             reader,writer=await asyncio.open_connection(sock=sock,ssl=tls(self.pair,False,[der]),server_hostname="",
                                                          ssl_handshake_timeout=8 if cold else 3,limit=2048)
             require(writer.get_extra_info("ssl_object").getpeercert(binary_form=True)==der)
+            return reader, writer
+        except BaseException:
+            if writer: writer.close()
+            else: sock.close()
+            raise
+
+    @staticmethod
+    async def write_video_hello(writer, room):
+        await write_packet(writer, {"video": 1, "room": room})
+
+    async def send(self,peer,der,packet):
+        reader,writer = await self.signal_stream(peer,der)
+        try:
             await write_packet(writer,packet)
             reply=await asyncio.wait_for(read_packet(reader),5)
             if reply!={"delivered":True}:return "unavailable"
@@ -280,8 +301,7 @@ class Lobby:
             answer=await asyncio.wait_for(read_packet(reader),125)
             return "accepted" if answer=={"answer":True} else "declined"
         finally:
-            if writer: writer.close()
-            else: sock.close()
+            writer.close()
 
     async def deliver(self,peer,der,packet):
         who=peer["id"]
@@ -342,6 +362,7 @@ class Lobby:
         self.room,self.host,self.roster=room,host,entries
 
     async def end(self):
+        self.video.close()
         for job in self.jobs: job.cancel()
         if self.jobs: await asyncio.gather(*list(self.jobs),return_exceptions=True)
         await self.session.leave()
@@ -374,6 +395,7 @@ class Lobby:
         self.expire()
         if op=="airEndpoint":return self.address(arg["device"])
         if op=="airEnable":
+            self.session.noise.configure(arg.get("noise", "off"))
             await self.configure(arg["me"],arg["contacts"],arg["sync"],arg["own"],arg["versions"])
             return {"available":list(self.known)}
         elif op in ("airCreate","airAdd"):
@@ -444,6 +466,21 @@ class Lobby:
             entry=self.pending.pop(arg["room"],None)
             if entry and not entry[3].done():entry[3].set_result(False)
         elif op=="airLeave":await self.end()
+        elif op=="airNoise":
+            self.session.noise.configure(arg["preset"])
+        elif op in ("airCameraOn", "airCameraOff", "airVideoFrames"):
+            require(self.room and self.room == arg.get("room"))
+            if op == "airCameraOn":
+                device = arg.get("device", "")
+                require(isinstance(device, str) and len(device) <= 16)
+                resume = arg.get("resume", False)
+                require(type(resume) is bool)
+                self.video.start(device, resume)
+            elif op == "airCameraOff":
+                self.video.stop()
+            known = arg.get("known", {})
+            require(isinstance(known, dict) and len(known) <= 8)
+            return self.video.snapshot(known)
         elif op=="airMute":
             require(type(arg.get("muted")) is bool and self.room)
             self.session.mute(arg["muted"])

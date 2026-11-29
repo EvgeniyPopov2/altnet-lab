@@ -72,6 +72,23 @@ class Probe:
 
     def do(self,op,cmd):
         panel=self.ui.b.panel
+        if op=="av_enable_resume":
+            selector='.air-media-tools input[type=checkbox]'
+            assert panel("return win.document.querySelector(args[0])?.checked === false",selector)
+            self.media["tap"](self.ui.b,selector)
+            return panel("return win.document.querySelector(args[0])?.checked === true",selector)
+        if op=="av_paused":
+            waiting=panel("""return win.document.querySelector('.air-media-tools button')?.innerText.includes('Отменить восстановление')""")
+            if not waiting:
+                return False
+            for path in Path('/proc').glob('[0-9]*/cmdline'):
+                try:
+                    argv=path.read_bytes().split(b'\0')
+                except (OSError,PermissionError):
+                    continue
+                if b'video4linux2' in argv and b'/dev/video43' in argv:
+                    return False
+            return True
         if op=="av_camera_active":
             return panel("""return win.document.querySelector('.air-media-tools button')?.getAttribute('aria-pressed')==='true';""")
         if op=="av_reset_frames":
@@ -120,14 +137,19 @@ class Probe:
             self.processes.append(self.media["child"](self.stack,["pacat","--raw","--device=mic","--rate=48000","--channels=1","--format=s16le",str(source)]))
             return True
         if op=="av_listen":
+            self.offset=0
             self.output=self.root/("av-received-"+self.preset+".pcm")
             with self.output.open("wb") as out:
                 self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=speakers.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
             self.since=time.monotonic()
             return True
+        if op=="av_new_audio":
+            self.since=time.monotonic()
+            self.offset=self.output.stat().st_size//2*2
+            return True
         if op=="av_measure":
             if time.monotonic()-self.since<14:return {"phrases":0}
-            raw=np.fromfile(self.output,dtype="<i2")[-RATE*45:].astype(float)
+            raw=np.fromfile(self.output,dtype="<i2",offset=self.offset)[-RATE*45:].astype(float)
             return compare(raw,self.reference) if len(raw)>RATE*9 else {"phrases":0}
         if op=="av_stop":
             self.stop()

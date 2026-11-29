@@ -14,7 +14,8 @@ from urllib.request import urlopen
 
 HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
-DIGEST="9ac81bc77cba65d864e887a0dcdcbe2fa3f13c71bfd194c2e4ea0c2ae8af997c"
+PHASES=("video","off","strong","duplex","recovery","finished")
+DIGEST="83ad66f4882d41630eda9cb73e3d430894fbedbd4043ab5bddc55943bf317a06"
 
 
 def install(cfg):
@@ -56,12 +57,14 @@ def measure(ui,wait,phase):
 
 
 def begin(ui,phase):
-    if phase=="duplex":
+    if phase=="recovery":
+        assert ui("av_camera_active")
+    elif phase=="duplex":
         ui("av_reset_frames")
-        if not ui("av_camera_active"):
-            print("Video required fresh camera consent following peer loss",flush=True)
-            ui("av_camera",on=True)
+        assert ui("av_camera_active")
     elif phase in ("video","finished"):
+        if phase=="video":
+            assert ui("av_enable_resume")
         if phase=="finished":
             ui("av_stop")
         if phase=="video" or ui("av_camera_active"):
@@ -70,15 +73,44 @@ def begin(ui,phase):
         ui("av_begin",preset=phase)
 
 
+def recovery(ui,wait,*,cut=False):
+    room,pid=ui("air_room"),ui("browser_pid")
+    def released():
+        wait(lambda:ui("av_paused"),bool,"camera released during loss",45)
+        ui("av_reset_frames")
+    if cut:
+        outage=runpy.run_path(str(HERE/"external-air-outage.py"))["disconnected"]
+        with outage() as counters:
+            released()
+            while counters()["seconds"]<22:
+                time.sleep(.2)
+            fault=counters()
+        assert all(n>0 for n in fault["droppedPackets"].values())
+        restored=counters.restoration["mono"]
+    else:
+        released()
+        ui("air_screen")
+    wait(lambda:ui("av_camera_active"),bool,"opted-in camera restored",90)
+    frame=wait(lambda:ui("av_frame"),lambda v:v["distinct"]>=3,"fresh video from the same contact",35)
+    result={"video":frame,"cameraReleased":True}
+    if cut:
+        result.update(blackoutSeconds=counters.restoration["blackoutSeconds"],
+                      threeFramesAfterRestoreSeconds=round(time.monotonic()-restored,2))
+    ui("av_new_audio")
+    result["audio"]=wait(lambda:ui("av_measure"),lambda m:m["phrases"]>=2,"fresh remote speech after recovery",75)
+    assert ui("air_room")==room and ui("browser_pid")==pid
+    return result
+
+
 def runner(ui,cfg):
     wait,exchange=guest["wait"],guest["exchange"]
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to node1",280)
     data={}
-    for phase in ("video","off","strong","duplex","finished"):
+    for phase in PHASES:
         begin(ui,phase)
         exchange(cfg,"avReady"+phase,True)
         exchange(cfg,"avGo"+phase)
-        data[phase]=measure(ui,wait,phase)
+        data[phase]=recovery(ui,wait,cut=True) if phase=="recovery" else measure(ui,wait,phase)
         print("Incoming on Actions",phase,json.dumps(data[phase]),flush=True)
         exchange(cfg,"avDone"+phase,True)
         exchange(cfg,"avAck"+phase)
@@ -96,11 +128,11 @@ def host(e,slot,wait,mark):
     ui("airclick",selector='[data-air-action="accept"]')
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to external participant")
     data={}
-    for phase in ("video","off","strong","duplex","finished"):
+    for phase in PHASES:
         begin(ui,phase)
         wait(lambda:slot("avReady"+phase),bool,phase+" remote ready",120)
         slot("avGo"+phase,True)
-        data[phase]=measure(ui,wait,phase)
+        data[phase]=recovery(ui,wait) if phase=="recovery" else measure(ui,wait,phase)
         mark("Incoming on node1 "+phase+" "+json.dumps(data[phase]))
         wait(lambda:slot("avDone"+phase),bool,phase+" remote checked",150)
         slot("avAck"+phase,True)
