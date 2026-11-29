@@ -581,10 +581,12 @@ def call(cfg):
                 audio=row["firstSpeakerPCM"]
                 print(f'| {fault["seconds"]} | {audio["actions_to_node1"]} | {audio["node1_to_actions"]} | {row["routeTiming"]["entryBeforeCut"]["pinnedWorkers"]} | {row["routeTiming"]["usedWarmMedia"]} | {row["withinTenSeconds"]} |',file=out)
             print("### AltNet · external Ubuntu 22.04\n\n```json\n"+json.dumps(data,indent=2)+"\n```",file=out)
-            print("\nНачало непрерывной секунды звука после восстановления сети (с):", file=out)
-            for row in rounds:
-                audible=row["routeTiming"]["sustainedSpeakerPCM"]
-                print(f'- node1 {audible["actions_to_node1"]}, Ubuntu {audible["node1_to_actions"]}',file=out)
+            print("\n| Обрыв, с | Первые данные Yggdrasil, с | Устойчивый звук на node1, с | Устойчивый звук на Ubuntu, с | Погрешность node1, с |", file=out)
+            print("|---:|---:|---:|---:|---:|",file=out)
+            for fault,row in zip((outage,repeated_outage,third_outage),rounds):
+                paths=row["routeTiming"]
+                audible=paths["sustainedSpeakerPCM"]
+                print(f'| {fault["seconds"]} | {paths.get("firstPinnedPeerPayload","—")} | {audible["actions_to_node1"]} | {audible["node1_to_actions"]} | {row["node1TimingError"]} |',file=out)
         # The stricter timing gate runs as a separate workflow step so these
         # restart and speaker measurements are available even after a slow cut.
 
