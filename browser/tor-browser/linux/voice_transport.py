@@ -650,6 +650,31 @@ class RoomChannels:
                 warm[1].transport.abort()
 
 
+async def read_audio_packet(reader, header_timeout=6):
+    header = await asyncio.wait_for(reader.readexactly(2), header_timeout)
+    size, = struct.unpack("!H", header)
+    if size > MAX_PACKET:
+        raise VoiceError("Превышен размер речевого кадра.")
+    return await asyncio.wait_for(reader.readexactly(size), 4) if size else b""
+
+
+async def resume_audio(reader, writer):
+    # Both sides can finish the room handshake before the switched path is
+    # carrying media in both directions. Keep capture closed while waiting.
+    # Ordinary mute frames also work with a peer that already sends speech.
+    incoming = asyncio.create_task(asyncio.wait_for(read_audio_packet(reader, 10), 10))
+    try:
+        while True:
+            writer.write(b"\x00\x00")
+            await asyncio.wait_for(writer.drain(), 2)
+            done, _ = await asyncio.wait((incoming,), timeout=1)
+            if done:
+                return incoming.result()
+    finally:
+        incoming.cancel()
+        await asyncio.gather(incoming, return_exceptions=True)
+
+
 class Opus:
     def __init__(self):
         lib = self.lib = C.CDLL("libopus.so.0")
@@ -995,21 +1020,20 @@ class Room:
             try:
                 recovering = channels.ever_connected
                 reader, writer = await channels.acquire()
-                marker = media_diagnostic(writer)
+                channels.prepare(writer)
+                first_packet = None
                 if recovering:
-                    # A regular empty (muted) frame is valid only after this
-                    # socket has authenticated the peer and committed the room.
-                    # Send it before opening Pulse so the peer can begin reading.
-                    writer.write(b"\x00\x00")
-                    await asyncio.wait_for(writer.drain(), 5)
+                    media_diagnostic(event="awaitingMedia")
+                    first_packet = await resume_audio(reader, writer)
+                    media_diagnostic(event="mediaReady")
+                marker = media_diagnostic(writer)
                 output, codec = Pulse(), Opus()
                 meter, queue = Meter(), asyncio.Queue(maxsize=6)
                 self.members[identity] = (route["peerName"], meter, queue)
                 self.session.phase = "connected"
                 self.ready.set()
-                channels.prepare(writer)
                 pumps = [asyncio.create_task(self.transmit(writer, queue)),
-                         asyncio.create_task(self.session.receive(reader, codec, meter, output))]
+                         asyncio.create_task(self.session.receive(reader, codec, meter, output, first_packet))]
                 await asyncio.gather(*pumps)
             except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError, asyncio.TimeoutError):
                 pass
@@ -1171,19 +1195,16 @@ class Session:
             writer.write(struct.pack("!H", len(packet)) + packet)
             await asyncio.wait_for(writer.drain(), 5)
 
-    async def receive(self, reader, codec, meter=None, output=None):
+    async def receive(self, reader, codec, meter=None, output=None, first_packet=None):
         meter = meter or self.remote
         output = output or self.devices
         first_frame=True
         while True:
-            header = await asyncio.wait_for(reader.readexactly(2), 6)
-            size, = struct.unpack("!H", header)
-            if size > MAX_PACKET:
-                raise VoiceError("Превышен размер речевого кадра.")
-            if size == 0:
+            packet = first_packet if first_packet is not None else await read_audio_packet(reader)
+            first_packet = None
+            if not packet:
                 meter.reset()
                 continue
-            packet = await asyncio.wait_for(reader.readexactly(size), 4)
             pcm = codec.decode(packet)
             meter.feed(pcm)
             await output.play(pcm)

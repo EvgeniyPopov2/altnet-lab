@@ -87,7 +87,9 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         writer=Mock()
         writer.drain=AsyncMock()
         channels=Mock(ever_connected=True)
-        channels.acquire=AsyncMock(return_value=(asyncio.StreamReader(),writer))
+        reader=asyncio.StreamReader()
+        channels.acquire=AsyncMock(return_value=(reader,writer))
+        writer.write.side_effect=lambda _frame: reader.feed_data(b"\x00\x00")
         def open_audio():
             writer.write.assert_called_once_with(b"\x00\x00")
             writer.drain.assert_awaited_once()
@@ -96,6 +98,45 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError,"device boundary"):
                 await self.room.media_loop(self.route, "peer", channels)
         self.room.session.devices.read.assert_not_called()
+
+    async def test_recovery_keeps_capture_closed_until_first_complete_frame(self):
+        reader = asyncio.StreamReader()
+        writer = Mock()
+        writer.drain = AsyncMock()
+        channels = Mock(ever_connected=True)
+        channels.acquire = AsyncMock(return_value=(reader, writer))
+        opened = asyncio.Event()
+        def open_audio():
+            opened.set()
+            raise RuntimeError("stop before capture")
+        with patch.dict(self.room.media_loop.__globals__, Pulse=open_audio):
+            task = asyncio.create_task(self.room.media_loop(self.route, "peer", channels))
+            self.addAsyncCleanup(self.cancel_attempt, task)
+            reader.feed_data(b"\x00\x03A")
+            await asyncio.sleep(1.1)
+            self.assertFalse(opened.is_set())
+            self.assertFalse(self.room.ready.is_set())
+            self.assertGreaterEqual(writer.write.call_count,2)
+            self.assertTrue(all(call.args == (b"\x00\x00",) for call in writer.write.call_args_list))
+            reader.feed_data(b"BC")
+            with self.assertRaisesRegex(RuntimeError,"before capture"):
+                await asyncio.wait_for(task, 1)
+        self.assertTrue(opened.is_set())
+        self.room.session.devices.read.assert_not_called()
+
+    async def test_first_legacy_audio_after_resume_is_decoded_once(self):
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"\x00\x03abc\x00\x03def")
+        reader.feed_eof()
+        writer=Mock()
+        writer.drain=AsyncMock()
+        first=await voice["resume_audio"](reader, writer)
+        codec, meter, output = Mock(), Mock(), Mock()
+        codec.decode.side_effect=lambda packet:packet
+        output.play=AsyncMock()
+        with self.assertRaises(asyncio.IncompleteReadError):
+            await self.room.session.receive(reader, codec, meter, output, first)
+        self.assertEqual([call.args for call in output.play.await_args_list],[(b"abc",),(b"def",)])
 
     async def test_reconnect_commits_once_and_checks_the_room_before_audio(self):
         preface=b"accepted-room"

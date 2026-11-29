@@ -480,7 +480,7 @@ def serve(args, root, stack):
                 events={}
                 for path in diag.iterdir():
                     name,_,stamp=path.name.partition("-")
-                    if name in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake","peerRedial") and stamp.isdecimal():
+                    if name in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake","peerRedial","awaitingMedia","mediaReady") and stamp.isdecimal():
                         events.setdefault(name,[]).append(round(now_epoch-(now_mono-int(stamp)/1e9),3))
                 result={name:sorted(times) for name,times in events.items()}
             elif op == "recovery_heard":
