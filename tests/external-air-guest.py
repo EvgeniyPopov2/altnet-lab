@@ -285,7 +285,7 @@ def call(cfg):
         assert ui("network_storage")==dict(issuers=[],localMemberships=0,adminConfiguration=False)
         stage("Native browser ready; requesting a new invitation from node1")
         exchange(cfg,"ready",True,timeout=330)
-        link=exchange(cfg,"invite")
+        link=exchange(cfg,"invite",timeout=330)
         assert isinstance(link,str) and link.startswith("alt://join/v3/")
         address,_,inviter_id,_,_,peers=runpy.run_path(str(LINUX/"join_link.py"))["decode"](link)
         peer,=peers
