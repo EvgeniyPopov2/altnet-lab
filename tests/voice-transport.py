@@ -221,9 +221,30 @@ class VoiceTests(unittest.TestCase):
             finally:
                 for _,writer in pairs:
                     writer.transport.abort()
-        for protocol in (voice.RoomChannels.return_protocol,voice.RoomChannels.resume_protocol):
+        for protocol in voice.RoomChannels.reverse_protocols:
             with self.subTest(protocol=protocol):
                 asyncio.run(check(protocol))
+
+    def test_return_observer_selects_channel_only_by_mutual_negotiation(self):
+        channels=voice.RoomChannels
+        for listener in (False,True):
+            for caller in (False,True):
+                offered=channels.protocols(False,caller)
+                selected=next(protocol for protocol in channels.protocols(True,listener) if protocol in offered)
+                self.assertEqual(selected==channels.wake_protocol,listener and not caller)
+
+    def test_resume_rejects_wrong_room_before_confirming_fresh_channel(self):
+        async def check():
+            tasks=[]
+            for who,room in (("alice",b"first room"),("bob",b"other room")):
+                route=self.fields(who)
+                ctx,pin=voice.credentials(route)
+                ctx.set_alpn_protocols([voice.RoomChannels.resume_protocol])
+                tasks.append(asyncio.create_task(voice.routed_stream(route,ctx,pin,room,defer_preface=True)))
+            server,caller=await asyncio.wait_for(asyncio.gather(*tasks,return_exceptions=True),3)
+            self.assertIsInstance(server,voice.VoiceError)
+            self.assertIsInstance(caller,(asyncio.IncompleteReadError,ConnectionError))
+        asyncio.run(check())
 
     def test_room_listener_accepts_while_earlier_tls_or_commit_is_stalled(self):
         async def check(stall_before_tls):

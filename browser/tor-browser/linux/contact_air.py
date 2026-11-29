@@ -328,7 +328,8 @@ class Lobby:
             route={"interface":self.interface,"source":self.endpoint["address"],"peer":peer["address"],"port":MEDIA_PORT+i,
                    "selfName":self.me["name"],"peerName":peer["name"],"mode":"listen" if server else "connect"}
             context = tls(self.pair,server,[der])
-            context.set_alpn_protocols([self.voice.RoomChannels.resume_protocol,self.voice.RoomChannels.return_protocol,self.voice.RoomChannels.protocol])
+            observes_route=bool(self.links and any(entry.startswith("onion://") for entry in self.links.saved))
+            context.set_alpn_protocols(self.voice.RoomChannels.protocols(server,observes_route))
             routes.append((route,context,der,peer["id"]))
         if self.room:
             require(self.session.phase=="connected" and self.session.room)
@@ -477,7 +478,7 @@ class Lobby:
                 waiting = self.host != self.me["id"] or "accepted" in self.delivery.values()
             await self.links.transport.recover_call(waiting, connected=bool(self.room and phase == "connected"))
             if self.session.room:
-                self.session.room.route_received(self.links.transport.last_incoming())
+                self.session.room.route_received(self.links.transport.last_incoming(),self.links.transport.last_guard_return())
 
     async def commands(self, reader):
         # Keep recovery and UI commands serialized. A background window can

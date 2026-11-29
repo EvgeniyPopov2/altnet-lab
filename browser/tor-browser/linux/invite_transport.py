@@ -437,6 +437,10 @@ class CallRoutes:
     async def connected(self):
         return await self.current.connected()
 
+    def last_guard_return(self):
+        paths=[route.onion for route in (self.current,self.reserve) if route and route.onion]
+        return max((proxy.guard_tcp_returned_at for path in paths for proxy in (path,path.cold_path) if proxy),default=0)
+
     def last_incoming(self):
         return max((stamp for path in (self.current, self.reserve) if path and path.onion
                     for stamp in path.onion.last_receive.values()), default=0)

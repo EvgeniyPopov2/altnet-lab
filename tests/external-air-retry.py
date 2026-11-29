@@ -38,6 +38,18 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(caller.wake.is_set())
         self.room.session.devices.read.assert_not_called()
 
+    async def test_guard_wakes_candidate_but_keeps_the_parked_tls_stream_quiet(self):
+        listener=voice["RoomChannels"](None,True)
+        self.room.channels={listener}
+        listener.waiting_since=11
+        listener.reverse_negotiated=True
+        self.room.route_received(0,10)
+        self.assertFalse(listener.mesh_hint.is_set())
+        self.room.route_received(0,12)
+        self.assertTrue(listener.mesh_hint.is_set())
+        self.assertFalse(listener.wake.is_set())
+        self.room.session.devices.read.assert_not_called()
+
     async def test_reconnect_commits_once_and_checks_the_room_before_audio(self):
         preface=b"accepted-room"
         for received in (preface,b"another-room!"):
@@ -161,16 +173,16 @@ class StandbyMedia(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(writer.is_closing() for _, writer in warm))
 
     async def test_current_challenge_selects_only_one_warm_stream_without_extra_ack(self):
-        protocol=voice["RoomChannels"].resume_protocol
-        with patch.object(voice["RoomChannels"],"selected_protocol",return_value=protocol):
-            for index in (0,1):
-                warm,tasks=await self.recovery()
-                self.channels[index].wake.set()
-                pairs=await asyncio.wait_for(asyncio.gather(*tasks),2)
-                self.assertEqual(pairs,warm)
-                for i in (0,1):
-                    pairs[i][1].write(b"frame")
-                    self.assertEqual(await pairs[1-i][0].readexactly(5),b"frame")
+        for protocol in voice["RoomChannels"].confirmed_protocols:
+            with patch.object(voice["RoomChannels"],"selected_protocol",return_value=protocol):
+                for index in (0,1):
+                    warm,tasks=await self.recovery()
+                    self.channels[index].wake.set()
+                    pairs=await asyncio.wait_for(asyncio.gather(*tasks),2)
+                    self.assertEqual(pairs,warm)
+                    for i in (0,1):
+                        pairs[i][1].write(b"frame")
+                        self.assertEqual(await pairs[1-i][0].readexactly(5),b"frame")
 
     async def test_stale_challenge_never_commits_or_opens_audio(self):
         ch=voice["RoomChannels"](None,False)

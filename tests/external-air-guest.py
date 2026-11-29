@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "39b1034ac906ce10ff4acbc9cf2e6e160a0bbaf7fb10afadf4f818227c1e37eb"
+DIGEST = "bfe79073967f8c958f16d6d2b64997027f6e10679cb312e79b4f50c0f4b36058"
 
 
 def stage(name):
@@ -178,7 +178,7 @@ def trace_route(address, peer, restored, workers, old_guards, old_peer_io, old_m
             current={name for name in files if name.isdecimal()}
             for name in files:
                 event, _, timestamp=name.partition("-")
-                if event in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded") and timestamp.isdecimal():
+                if event in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake") and timestamp.isdecimal():
                     age=int(timestamp)/1e9-restored
                     if age>=0:
                         results[event]=min(results.get(event,float("inf")),round(age,2))
