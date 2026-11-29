@@ -1,6 +1,7 @@
 import json, pathlib, re, runpy, select, socket, subprocess, sys, time
-uri=sys.argv[1]
-authority,pin=uri.removeprefix("onion://").split("?key=")
+raw = sys.argv[1]
+entries = json.loads(raw) if raw.startswith("[") else [raw]
+targets = dict(entry.removeprefix("onion://").split("?key=") for entry in entries)
 control=runpy.run_path("/opt/altnet-browser/Browser/altnet-linux/bridge_tor.py")["command"]
 def sample(root,watch=False):
     with socket.socket(socket.AF_UNIX) as sock:
@@ -12,14 +13,16 @@ def sample(root,watch=False):
             streams=control(stream,b"GETINFO stream-status").decode().splitlines()
             circuits=control(stream,b"GETINFO circuit-status").decode().splitlines()
             ids={parts[2] for row in streams if len(parts:=row.split())>=4
-                 and parts[1]=="SUCCEEDED" and parts[3]==authority}
+                 and parts[1]=="SUCCEEDED" and parts[3] in targets}
+            entry_slots = {idx for idx, target in enumerate(targets,1)
+                           if any(len(p:=row.split()) >= 4 and p[1] == "SUCCEEDED" and p[3] == target for row in streams)}
             tor=bool(ids)
             rendezvous=any(len(parts:=row.split())>=4 and parts[0] in ids and parts[1]=="BUILT"
                            and "PURPOSE=HS_CLIENT_REND" in parts for row in circuits)
             standby_circuits={row.split()[0] for row in circuits if row.split() and row.split()[0] in ids
                               and re.search(r'\bSOCKS_USERNAME="?air-standby-[0-9a-f]{48}"?(?: |$)',row)}
             standby_streams={p[0] for row in streams if len(p:=row.split())>=4 and p[1]=="SUCCEEDED"
-                             and p[2] in standby_circuits and p[3]==authority}
+                             and p[2] in standby_circuits and p[3] in targets}
             if watch:
                 # Subscribe locally before the cut. Only a stream parked before it can
                 # count here. Its single-byte G/R exchange is too small to pass.
@@ -89,9 +92,9 @@ def sample(root,watch=False):
             bootstrap=control(stream,b"GETINFO status/bootstrap-phase")
             progress=re.search(rb"\bPROGRESS=(\d+)\b",bootstrap)
             guards_up=control(stream,b"GETINFO orconn-status")
-            return dict(pid=pid,guards=guards,inodes=sockets,pendingTarget=sum(1 for line in streams
-                        if len(fields:=line.split())>=4 and fields[3]==authority and fields[1]!="SUCCEEDED"),
-                        streams=sum(1 for l in streams if len(p:=l.split())>=4 and p[1]=="SUCCEEDED" and p[3]==authority),
+            return dict(pid=pid,guards=guards,inodes=sockets,entrySlots=entry_slots,pendingTarget=sum(1 for line in streams
+                        if len(fields:=line.split())>=4 and fields[3] in targets and fields[1]!="SUCCEEDED"),
+                        streams=sum(1 for l in streams if len(p:=l.split())>=4 and p[1]=="SUCCEEDED" and p[3] in targets),
                         circuits=len(ids),standbys=len(standby_streams),rend=rendezvous,
                         proxiedGuard=proxied,progress=int(progress[1]) if progress else 0,
                         orConnected=sum(row.split()[-1:]==[b"CONNECTED"] for row in guards_up.splitlines()))
@@ -110,7 +113,7 @@ for path in {row.split()[-1] for row in pathlib.Path("/proc/net/unix").read_text
         # An ephemeral worker can disappear between the socket listing and its reply.
         continue
     for p in peers.values():
-        if p.get("key")==pin and p.get("remote","").split("?")[0].endswith("/"+authority):
+        if targets.get(p.get("remote","").split("?")[0].rsplit("/",1)[-1]) == p["key"]:
             peer_io[str(worker)] = [p["bytes_recvd"], p["uptime"]]
             break
 if sys.argv[2:]==["--peer-io"]:
@@ -153,6 +156,7 @@ if sys.argv[2:]==["--guards"]:
     print(json.dumps(dict(guards=len(guards),inodes=sorted(inodes))))
 elif sys.argv[2:]==["--counts"]:
     print(json.dumps(dict(streams=sum(m["streams"] for m in storage),circuits=sum(m["circuits"] for m in storage),
+                          entrySlots=sorted({idx for m in storage for idx in m["entrySlots"]}),
                           pendingTargetStreams=sum(m["pendingTarget"] for m in all_instances),
                           pinnedWorkers=len(peer_io),standbyOnionStreams=sum(m["standbys"] for m in storage),
                           independentTor=bool(independent),torProcesses=len(connected),guardRelays=len(guards),

@@ -36,7 +36,7 @@ def check(e,slot,wait,provision,decode,mark):
     generation=e.cmd("entry_generation")
     assert generation and len(generation)==64
     link=e.cmd("issue_link",qr=False)
-    assert link.startswith("alt://join/v3/") and len(decode(link)[-1])==1
+    assert link.startswith("alt://join/v3/") and len(decode(link)[-1])==2
     slot("invite",link)
     del link
     mark("Temporary v3 invitation issued after remote readiness")

@@ -108,7 +108,7 @@ class OnionProxy:
         self.standby_hosts = set()
         self.standby_wake = None
         self.guard_reachable = asyncio.Event()
-        self.lease = self.lease_writer = None
+        self.lease = self.lease_writer = self.lease_host = None
         self.lease_monitor=None
         self.guard_ready=asyncio.Event()
         self.guard_tcp_returned_at=0

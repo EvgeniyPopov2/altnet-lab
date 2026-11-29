@@ -74,6 +74,13 @@ def shareable(learned, expected_generation=None):
     if expected_generation is not None and (not local or entry_generation(local) != expected_generation):
         raise ValueError("Точка входа сменилась. Проверьте её состояние и создайте новую ссылку.")
     if local:
+        try:
+            primary, alternate = ONION_ENTRY.with_name("aliases").read_text(encoding="ascii").splitlines()
+            if (primary == local and alternate != local and via_tor(peer(alternate)) and
+                    alternate.rsplit("?key=",1)[1] == local.rsplit("?key=",1)[1]):
+                return [local, alternate]
+        except (OSError, ValueError):
+            pass
         return [local]
     values = []
     for name in ("invite-peers.json", "peers.json"):
@@ -187,7 +194,8 @@ class Transport:
             proxy = runpy.run_path(str(Path(__file__).with_name("onion_proxy.py")))
             self.onion = proxy["OnionProxy"](entries)
             self.proxy_port = await self.onion.start()
-        self.config = dict(IfName="none", Listen=[], Peers=[local, *(self.destination(e, authenticated=True) for e in entries)], InterfacePeers={},
+        worker_entries = [warm_entry] if warm_entry is not None else entries
+        self.config = dict(IfName="none", Listen=[], Peers=[local, *(self.destination(e, authenticated=True) for e in worker_entries)], InterfacePeers={},
                       AdminListen="unix://" + self.directory.name + "/admin.sock",
                       MulticastInterfaces=[], NodeInfoPrivacy=True)
         if self.onion:
@@ -247,7 +255,7 @@ class Transport:
         if self.call_probe is None:
             if now < self.call_retry_at:
                 return
-            host = urlsplit(self.entries[self.call_entry % len(self.entries)]).hostname.encode("ascii")
+            host = self.onion.lease_host or urlsplit(self.entries[self.call_entry % len(self.entries)]).hostname.encode("ascii")
             self.call_entry += 1
             if paced:
                 dial = self.onion.dial_for_room(host)

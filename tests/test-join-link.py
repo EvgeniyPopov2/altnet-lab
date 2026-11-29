@@ -196,6 +196,42 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 transport["peer"](uri)
 
+    async def test_onion_alias_belongs_to_current_generation_and_same_pinned_mesh_peer(self):
+        transport = api["bootstrap"]
+        path = self.host.pair / "peer"
+        def uri(seed, key):
+            return "onion://" + transport["onion_host"](bytes([seed]) * 32) + ":17907?key=" + key * 32
+        primary, alternate = uri(1, "ab"), uri(2, "ab")
+        path.write_text(primary)
+        alias_file = path.with_name("aliases")
+        generation = transport["entry_generation"](primary)
+        with patch.dict(transport["shareable"].__globals__, ONION_ENTRY=path):
+            self.assertEqual(transport["shareable"]([], generation), [primary])
+            for first, second in ((alternate,primary),(primary,uri(2,"cd")),(primary,primary),(primary,"invalid")):
+                alias_file.write_text(first+"\n"+second+"\n")
+                self.assertEqual(transport["shareable"]([], generation), [primary])
+            alias_file.write_text(primary+"\n"+alternate+"\n")
+            pair = transport["shareable"]([],generation)
+            self.assertEqual(pair,[primary,alternate])
+            self.assertEqual(transport["unpack_peers"](transport["pack_peers"](pair),onion=True),pair)
+
+    async def test_saved_alias_opens_while_first_onion_is_unreachable(self):
+        client, host, _ = self.recovering_transport()
+        proxy = client.onion
+        alias = api["bootstrap"]["onion_host"](b"a"*32).encode()
+        proxy.allowed.add(alias)
+        connected = asyncio.Event()
+        async def open_one(address, **options):
+            if address == host:
+                await asyncio.Future()
+            connected.set()
+            return asyncio.StreamReader(), Mock()
+        proxy.dial_on_new_circuits = open_one
+        await asyncio.wait_for(proxy.ready(), 1)
+        self.assertTrue(connected.is_set())
+        self.assertFalse(proxy.pending[host].done())
+        self.assertTrue(proxy.pending[alias].done())
+
     async def test_signed_onion_entry_cannot_be_opened_as_direct_invitation(self):
         transport = api["bootstrap"]
         host = "pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd.onion"

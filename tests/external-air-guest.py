@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "1028407f06ecba693bf1fc97363f9e706b3c55d62363d5778fe39cdc2d1e4adb"
+DIGEST = "a88d2d5bd7317ce5245feb90d91aabe6d6dd7503afc699f978251131dd4b7afd"
 
 
 def stage(name):
@@ -305,8 +305,10 @@ def call(cfg):
         link=exchange(cfg,"invite",timeout=330)
         assert isinstance(link,str) and link.startswith("alt://join/v3/")
         address,_,inviter_id,_,_,peers=runpy.run_path(str(LINUX/"join_link.py"))["decode"](link)
-        peer,=peers
-        assert peer.startswith("onion://")
+        assert len(peers) == 2 and len(set(peers)) == 2
+        assert all(target.startswith("onion://") for target in peers)
+        assert len({target.rsplit("?key=",1)[1] for target in peers}) == 1
+        peer = json.dumps(peers)
         assert ui("before_register",link=link,desktop=True)
         password=secrets.token_urlsafe(24)
         first_pid=ui("browser_pid")
@@ -488,7 +490,7 @@ def call(cfg):
                 for db in Path(tmp).rglob("fast-mail.sqlite"):
                     with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True) as store:
                         saved_routes+=store.execute("SELECT COUNT(*) FROM mail WHERE slot=? AND until>?",("join-transport-peers",int(time.time()))).fetchone()[0]
-                stage("Restart transport "+json.dumps(dict(route=route,streams=counts["streams"],
+                stage("Restart transport "+json.dumps(dict(route=route,streams=counts["streams"],entrySlots=counts["entrySlots"],
                       pinnedWorkers=counts["pinnedWorkers"],savedRoutes=saved_routes,
                       nativeVoiceProcesses=len(ui("air_workers")),pendingTargetStreams=counts["pendingTargetStreams"],
                       privatePeerProcesses=len(private_peer_workers()),
