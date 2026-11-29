@@ -318,6 +318,23 @@ class StandbyMedia(unittest.IsolatedAsyncioTestCase):
                     pairs[i][1].write(b"VOICE")
                     self.assertEqual(await pairs[1-i][0].readexactly(5),b"VOICE")
 
+    async def test_previous_protocols_prepare_only_their_single_compatible_standby(self):
+        cls=voice["RoomChannels"]
+        for previous in (cls.wake_protocol,cls.resume_protocol,cls.return_protocol,cls.protocol):
+            with self.subTest(protocol=previous):
+                warm,_=await self.pair()
+                reverse=AsyncMock()
+                channel=cls(AsyncMock(return_value=warm),True,reverse=reverse)
+                with patch.object(cls,"selected_protocol",return_value=previous):
+                    channel.prepare(warm[1])
+                    try:
+                        self.assertIs(await channel.spare,warm)
+                        self.assertIsNone(channel.early_spare)
+                        reverse.assert_not_awaited()
+                    finally:
+                        await channel.close()
+                    self.assertTrue(warm[1].is_closing())
+
     async def test_late_responder_keeps_tcp_quiet_until_fresh_peer_challenge(self):
         channel=voice["RoomChannels"](None,False)
         channel.late_waits_for_echo=True
