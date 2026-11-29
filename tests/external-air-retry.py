@@ -17,6 +17,36 @@ native = Path("/opt/altnet-browser/Browser/altnet-linux/voice_transport.py")
 voice = runpy.run_path(str(native))
 
 
+class MailboxAudioEvidence(unittest.TestCase):
+    def test_every_audio_round_accepts_measurements_and_rejects_a_status_flag(self):
+        import http.client
+        import threading
+
+        mailbox = runpy.run_path(str(Path(__file__).with_name("external-air-mailbox.py")))
+        headers = {"Authorization": "Bearer " + mailbox["token"]}
+        observation = {"Hz440": 810, "Hz880": 4, "Hz1220": 3, "samples": 48000}
+        with mailbox["ThreadingHTTPServer"](("127.0.0.1", 0), mailbox["Handler"]) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                for key in sorted(mailbox["INCOMING"]):
+                    if not key.startswith("result"):
+                        continue
+                    for value, status in ((True, 400), (observation, 200)):
+                        with self.subTest(key=key, expected=status):
+                            client = http.client.HTTPConnection(*server.server_address, timeout=3)
+                            try:
+                                client.request("POST", "/" + key, json.dumps(value), headers)
+                                response = client.getresponse()
+                                response.read()
+                                self.assertEqual(response.status, status)
+                            finally:
+                                client.close()
+            finally:
+                server.shutdown()
+                worker.join()
+
+
 class RoomRetry(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.route = {"selfName": "Маяк", "peerName": "Стриж"}

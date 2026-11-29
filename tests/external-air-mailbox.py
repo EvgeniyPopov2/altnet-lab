@@ -63,7 +63,7 @@ class Handler(BaseHTTPRequestHandler):
             value = json.loads(self.rfile.read(length))
             if key == "claim":
                 valid = isinstance(value, str) and re.fullmatch(r"[0-9]{6}",value)
-            elif key in ("result","result2","resultResume","resultResumeAgain","resultResumeThird"):
+            elif key.startswith("result"):
                 valid = isinstance(value, dict) and set(value)=={"Hz440","Hz880","Hz1220","samples"} and all(type(n) is int and 0<=n<=20000000 for n in value.values())
             else:
                 valid = value is True
