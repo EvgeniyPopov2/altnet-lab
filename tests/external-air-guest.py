@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "bfe79073967f8c958f16d6d2b64997027f6e10679cb312e79b4f50c0f4b36058"
+DIGEST = "699cbf14c9f9c176952d0e0bb3389800b1e4ce9b5e48c61ce95a8bc405d68880"
 
 
 def stage(name):

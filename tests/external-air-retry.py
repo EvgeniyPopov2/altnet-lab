@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 import runpy
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 native = Path("/opt/altnet-browser/Browser/altnet-linux/voice_transport.py")
 voice = runpy.run_path(str(native))
@@ -48,6 +48,53 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         self.room.route_received(0,12)
         self.assertTrue(listener.mesh_hint.is_set())
         self.assertFalse(listener.wake.is_set())
+        self.assertFalse(listener.peer_return.is_set())
+        self.room.route_received(13,12)
+        self.assertTrue(listener.peer_return.is_set())
+        self.room.session.devices.read.assert_not_called()
+
+    async def test_returning_peer_can_reach_tls_while_old_syn_is_still_delayed(self):
+        loop = asyncio.get_running_loop()
+        notice = asyncio.Event()
+        started = asyncio.Event()
+        first, second = Mock(), Mock()
+        sockets = Mock(side_effect=[first, second])
+        target = {"peer":"::1", "port":443}
+        async def connect(sock, addr):
+            self.assertEqual(addr, ("::1",443))
+            if sock is first:
+                started.set()
+                await asyncio.Future()
+        dial = voice["connect_room_peer"]
+        with patch.dict(dial.__globals__, bound_socket=sockets), patch.object(loop,"sock_connect",connect):
+            task = asyncio.create_task(dial(target, 5, notice))
+            self.addAsyncCleanup(self.cancel_attempt,task)
+            await asyncio.wait_for(started.wait(), 1)
+            await asyncio.sleep(.85)
+            sockets.assert_called_once()
+            notice.set()
+            self.assertIs(await asyncio.wait_for(task, 1), second)
+        self.assertEqual(sockets.call_count,2)
+        first.close.assert_called_once()
+        second.close.assert_not_called()
+
+    @staticmethod
+    async def cancel_attempt(task):
+        task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+
+    async def test_committed_recovery_sends_empty_frame_before_audio_device_start(self):
+        writer=Mock()
+        writer.drain=AsyncMock()
+        channels=Mock(ever_connected=True)
+        channels.acquire=AsyncMock(return_value=(asyncio.StreamReader(),writer))
+        def open_audio():
+            writer.write.assert_called_once_with(b"\x00\x00")
+            writer.drain.assert_awaited_once()
+            raise RuntimeError("stop after device boundary")
+        with patch.dict(self.room.media_loop.__globals__, Pulse=open_audio):
+            with self.assertRaisesRegex(RuntimeError,"device boundary"):
+                await self.room.media_loop(self.route, "peer", channels)
         self.room.session.devices.read.assert_not_called()
 
     async def test_reconnect_commits_once_and_checks_the_room_before_audio(self):

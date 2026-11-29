@@ -146,7 +146,60 @@ class RoomDial:
         return min(4, max(1.1, 3*self.last_connect + .15))
 
 
-async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None, *, defer_preface=False, reverse_tcp=False):
+async def connect_room_peer(route, timeout, peer_return=None):
+    loop = asyncio.get_running_loop()
+
+    async def connect():
+        sock = bound_socket(route, False)
+        try:
+            await asyncio.wait_for(loop.sock_connect(sock, (route["peer"], route["port"])), timeout)
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+
+    if peer_return is None or peer_return.is_set():
+        return await connect()
+    # A SYN sent while only the Tor guard was reachable may be in TCP
+    # retransmission backoff. Keep it alive and allow one fresh SYN when
+    # bytes arrive on the pinned mesh peer. Only one socket proceeds to TLS.
+    started = loop.time()
+    first = asyncio.create_task(connect())
+    notice = asyncio.create_task(peer_return.wait())
+    attempts = {first}
+    chosen = None
+    try:
+        await asyncio.wait((first, notice), return_when=asyncio.FIRST_COMPLETED)
+        if first.done() or loop.time() - started < .8:
+            chosen = await first
+        else:
+            media_diagnostic(event="peerRedial")
+            attempts.add(asyncio.create_task(connect()))
+            pending = set(attempts)
+            while pending:
+                ready, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for candidate in ready:
+                    try:
+                        chosen = candidate.result()
+                        break
+                    except (asyncio.TimeoutError, ConnectionError) as exc:
+                        failure = exc
+                if chosen is not None:
+                    break
+                if not pending:
+                    raise failure
+        return chosen
+    finally:
+        notice.cancel()
+        for task in attempts:
+            task.cancel()
+        await asyncio.gather(notice, return_exceptions=True)
+        for sock in await asyncio.gather(*attempts, return_exceptions=True):
+            if not isinstance(sock, BaseException) and sock is not chosen:
+                sock.close()
+
+
+async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None, *, defer_preface=False, reverse_tcp=False, peer_return=None):
     loop = asyncio.get_running_loop()
     server = route["mode"] == "listen"
     # Роли TLS привязаны к участникам. При восстановлении TCP может открыть
@@ -163,24 +216,19 @@ async def routed_stream(route, ctx, pinned, preface=PREFACE, timing=None, *, def
     else:
         started, attempt = loop.time(), 0
         while True:
-            sock = bound_socket(route, False)
             try:
                 sent = loop.time()
                 budget = timing.timeout(attempt, sent-started) if timing else 4
                 if reverse_tcp or (defer_preface and attempt%4==3):
                     budget=10
-                await asyncio.wait_for(loop.sock_connect(sock, (route["peer"], route["port"])), budget)
+                sock = await connect_room_peer(route, budget, peer_return)
                 elapsed = loop.time()-sent
                 break
             except (ConnectionRefusedError, asyncio.TimeoutError) as exc:
-                sock.close()
                 attempt += 1
                 # При отказе узла сохраняем паузу. После истёкшего короткого
                 # ожидания SYN можно заново отправлять по восстановленному пути.
                 await asyncio.sleep(.15 if isinstance(exc, asyncio.TimeoutError) and budget < 4 else .65)
-            except BaseException:
-                sock.close()
-                raise
     reader,writer=await authenticate_stream(sock,route,ctx,pinned,preface,
                                             server=server,timing=timing,elapsed=None if listening else elapsed,defer_preface=defer_preface,
                                             handshake_timeout=8 if reverse_tcp or defer_preface else 4)
@@ -378,6 +426,7 @@ class RoomChannels:
         self.spare = None
         self.wake = asyncio.Event()
         self.mesh_hint = asyncio.Event()
+        self.peer_return = asyncio.Event()
         self.waiting_since = None
 
     @staticmethod
@@ -490,6 +539,7 @@ class RoomChannels:
                 await self.close()
         self.wake.clear()
         self.mesh_hint.clear()
+        self.peer_return.clear()
         self.waiting_since = time.monotonic()
         async def fresh():
             while True:
@@ -905,7 +955,8 @@ class Room:
         def reconnect():
             return routed_stream(route,context,pin,self.preface,timing,defer_preface=True)
         def reverse():
-            return routed_stream(route,context,pin,self.preface,timing,defer_preface=not server,reverse_tcp=True)
+            return routed_stream(route,context,pin,self.preface,timing,defer_preface=not server,reverse_tcp=True,
+                                       peer_return=channels.peer_return if server else None)
         channels = RoomChannels(dial,server,route,accept if server else None,None if server else reconnect,self.preface,reverse)
         self.channels.add(channels)
         try:
@@ -926,6 +977,7 @@ class Room:
                     media_diagnostic(event="guardWake")
                 channel.mesh_hint.set()
             if stamp > channel.waiting_since:
+                channel.peer_return.set()
                 if not channel.mesh_hint.is_set():
                     media_diagnostic(event="peerWake")
                 channel.mesh_hint.set()
@@ -941,8 +993,15 @@ class Room:
             pumps = []
             marker = None
             try:
+                recovering = channels.ever_connected
                 reader, writer = await channels.acquire()
                 marker = media_diagnostic(writer)
+                if recovering:
+                    # A regular empty (muted) frame is valid only after this
+                    # socket has authenticated the peer and committed the room.
+                    # Send it before opening Pulse so the peer can begin reading.
+                    writer.write(b"\x00\x00")
+                    await asyncio.wait_for(writer.drain(), 5)
                 output, codec = Pulse(), Opus()
                 meter, queue = Meter(), asyncio.Queue(maxsize=6)
                 self.members[identity] = (route["peerName"], meter, queue)
