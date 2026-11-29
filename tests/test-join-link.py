@@ -35,6 +35,23 @@ def identity():
 
 
 class LinkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_queued_commands_cannot_starve_saved_route_or_reopen_after_lock(self):
+        lobby_type=runpy.run_path(str(linux/"contact_air.py"))["Lobby"]
+        links=SimpleNamespace(saved=["signed"],next_restore=0,restore_transport=AsyncMock())
+        lobby=SimpleNamespace(room=None,last_connected_room=None,links=links,
+                              session=SimpleNamespace(phase="idle"),route_current=lambda:True)
+        reader=asyncio.StreamReader()
+        reader.feed_data(b"poll\nlock\n")
+        reader.feed_eof()
+        stream=lobby_type.commands(lobby,reader)
+        self.assertEqual(await anext(stream),b"poll\n")
+        self.assertEqual(await anext(stream),b"lock\n")
+        links.restore_transport.assert_awaited_once()
+        lobby.links=None
+        with self.assertRaises(StopAsyncIteration):
+            await anext(stream)
+        links.restore_transport.assert_awaited_once()
+
     async def test_native_recovery_runs_without_window_poll_and_stops_on_eof(self):
         lobby_type=runpy.run_path(str(linux/"contact_air.py"))["Lobby"]
         tick=asyncio.Event()
@@ -831,6 +848,33 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         proxy.dial_on_new_circuits.assert_awaited_once_with(legacy, standby=None, confirm=False)
         await proxy.dial_for_room(modern)
         proxy.dial_on_new_circuits.assert_awaited_with(modern, standby=None, confirm=True)
+
+    async def test_cold_rendezvous_can_outlast_multiple_hedge_intervals(self):
+        client,host,writer=self.recovering_transport()
+        proxy=client.onion
+        proxy.ISOLATION_INTERVAL=.02
+        slow=asyncio.Event()
+        started=0
+        active=0
+        async def dial(_host,isolation=None):
+            nonlocal started,active
+            started+=1
+            active+=1
+            self.assertLessEqual(active,2)
+            try:
+                if started>=4:
+                    slow.set()
+                if isolation is None:
+                    await slow.wait()
+                    return object(),writer
+                await asyncio.Future()
+            finally:
+                active-=1
+        proxy.dial=dial
+        _,result=await asyncio.wait_for(proxy.dial_on_new_circuits(
+            host,first_delay=.01,keep_initial=True),1)
+        self.assertIs(result,writer)
+        self.assertEqual(active,0)
 
     async def test_first_ready_onion_is_reused_and_lock_closes_unused_stream(self):
         transport = api["bootstrap"]

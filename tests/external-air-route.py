@@ -89,7 +89,9 @@ def sample(root,watch=False):
             bootstrap=control(stream,b"GETINFO status/bootstrap-phase")
             progress=re.search(rb"\bPROGRESS=(\d+)\b",bootstrap)
             guards_up=control(stream,b"GETINFO orconn-status")
-            return dict(pid=pid,guards=guards,inodes=sockets,streams=sum(1 for l in streams if len(p:=l.split())>=4 and p[1]=="SUCCEEDED" and p[3]==authority),
+            return dict(pid=pid,guards=guards,inodes=sockets,pendingTarget=sum(1 for line in streams
+                        if len(fields:=line.split())>=4 and fields[3]==authority and fields[1]!="SUCCEEDED"),
+                        streams=sum(1 for l in streams if len(p:=l.split())>=4 and p[1]=="SUCCEEDED" and p[3]==authority),
                         circuits=len(ids),standbys=len(standby_streams),rend=rendezvous,
                         proxiedGuard=proxied,progress=int(progress[1]) if progress else 0,
                         orConnected=sum(row.split()[-1:]==[b"CONNECTED"] for row in guards_up.splitlines()))
@@ -117,10 +119,12 @@ if sys.argv[2:]==["--peer-io"]:
 system=pathlib.Path("/run/tor")
 others=sorted(p for p in pathlib.Path("/run").glob("altnet-air-tor-*") if (p/"control").is_socket())
 snapshots=[]
+all_instances=[]
 private=[]
 for root in [system,*others]:
     try:
         m=sample(root)
+        all_instances.append(m)
         if root!=system:
             private.append(m)
         if m["rend"]:
@@ -149,6 +153,7 @@ if sys.argv[2:]==["--guards"]:
     print(json.dumps(dict(guards=len(guards),inodes=sorted(inodes))))
 elif sys.argv[2:]==["--counts"]:
     print(json.dumps(dict(streams=sum(m["streams"] for m in storage),circuits=sum(m["circuits"] for m in storage),
+                          pendingTargetStreams=sum(m["pendingTarget"] for m in all_instances),
                           pinnedWorkers=len(peer_io),standbyOnionStreams=sum(m["standbys"] for m in storage),
                           independentTor=bool(independent),torProcesses=len(connected),guardRelays=len(guards),
                           privateGuardTunnels=sum(1 for m in private if m["proxiedGuard"] and m["inodes"]),privateInstances=len(others),privateBootstrap=max((m["progress"] for m in private),default=0),

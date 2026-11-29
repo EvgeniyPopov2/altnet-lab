@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "2e3dbc9a75d21f00b5dba8045907819b1af4a4c3cc936af03f73594ef5a5e813"
+DIGEST = "3d8563071938cd4e0c3864481558b400ccb22ff2e0cc2bb99f766b4799ccd23c"
 
 
 def stage(name):
@@ -485,7 +485,9 @@ def call(cfg):
                         saved_routes+=store.execute("SELECT COUNT(*) FROM mail WHERE slot=? AND until>?",("join-transport-peers",int(time.time()))).fetchone()[0]
                 stage("Restart transport "+json.dumps(dict(route=route,streams=counts["streams"],
                       pinnedWorkers=counts["pinnedWorkers"],savedRoutes=saved_routes,
-                      nativeVoiceProcesses=len(ui("air_workers")))))
+                      nativeVoiceProcesses=len(ui("air_workers")),pendingTargetStreams=counts["pendingTargetStreams"],
+                      privatePeerProcesses=len(private_peer_workers()),
+                      nativeProfileTransports=sum(1 for d in Path("/tmp").glob("altnet-invite-*") if d.is_dir()))))
             return route
         wait(after_restart,lambda route:all(route.values()),"restored authenticated route",300)
         exchange(cfg,"redial")

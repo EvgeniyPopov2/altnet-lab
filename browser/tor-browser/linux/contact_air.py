@@ -493,6 +493,13 @@ class Lobby:
             if not line:
                 return
             yield line
+            # An unlocked profile can receive UI commands faster than the idle
+            # timer. Service its deadline after the command, including lock/close.
+            if self.links and not self.room and self.links.saved and time.monotonic() >= self.links.next_restore:
+                if self.route_current():
+                    await self.links.restore_transport()
+                else:
+                    await self.shutdown()
 
 
 async def serve(voice):
