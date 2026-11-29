@@ -211,6 +211,35 @@ class StandbyMedia(unittest.IsolatedAsyncioTestCase):
                 task.cancel()
                 await asyncio.gather(task,return_exceptions=True)
 
+    async def test_lost_handshake_after_mesh_hint_does_not_strand_second_attempt(self):
+        channel=self.channels[0]
+        channel.ever_connected=True
+        channel.route={"peer":"200::1","source":"200::2","interface":"test"}
+        retried=asyncio.Event()
+        dials=0
+        async def dial():
+            nonlocal dials
+            dials+=1
+            if dials==2:
+                raise ConnectionResetError()
+            if dials==3:
+                retried.set()
+            await asyncio.Future()
+        async def silent(route):
+            await asyncio.Future()
+        channel.dial=dial
+        with patch.dict(channel.acquire.__globals__,wait_mesh_echo=silent):
+            task=asyncio.create_task(channel.acquire())
+            try:
+                await asyncio.sleep(0)
+                channel.mesh_hint.set()
+                await asyncio.wait_for(retried.wait(),2)
+                self.assertFalse(task.done())
+                self.assertEqual(dials,3)
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+
     async def test_leave_while_waiting_closes_spares(self):
         warm, tasks = await self.recovery()
         for task in tasks:

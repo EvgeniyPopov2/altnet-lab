@@ -501,7 +501,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
             peer.connected = AsyncMock(return_value=[])
             peer.recover_call = AsyncMock()
         await routes.recover_call(True)
-        primary.recover_call.assert_awaited_once_with(True, fresh_circuits=True)
+        primary.recover_call.assert_awaited_once_with(True, paced=True)
         spare.recover_call.assert_awaited_once_with(True, paced=True)
         primary.connected.return_value = ["active"]
         routes.verify_after = 0
@@ -770,9 +770,12 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.IncompleteReadError):
             await proxy.standby[1]
         writer.close.assert_called_once()
-        fresh = (Mock(),Mock())
+        fresh = (asyncio.StreamReader(),Mock())
+        fresh[1].drain = AsyncMock()
+        fresh[0].feed_data(b"PR")
         proxy.dial = AsyncMock(return_value=fresh)
         self.assertEqual(await proxy.dial_for_room(host), fresh)
+        fresh[1].write.assert_called_once_with(runpy.run_path(str(linux/"onion_proxy.py"))["STANDBY"]+b"G")
         await proxy.close()
 
     async def test_first_ready_onion_is_reused_and_lock_closes_unused_stream(self):

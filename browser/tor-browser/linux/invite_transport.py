@@ -234,7 +234,7 @@ class Transport:
         del self.onion.pending[host]
         return False
 
-    async def recover_call(self, waiting, *, paced=False, fresh_circuits=False):
+    async def recover_call(self, waiting, *, paced=False):
         # A dial to the same authorised onion can complete while Yggdrasil 0.4
         # is between its fixed one-minute attempts. Leave every live path in place
         # until Tor has a usable replacement and there is still no incoming traffic.
@@ -250,8 +250,6 @@ class Transport:
             self.call_entry += 1
             if paced:
                 dial = self.onion.dial_for_room(host)
-            elif fresh_circuits:
-                dial = self.onion.dial_on_new_circuits(host)
             else:
                 dial = asyncio.wait_for(self.onion.dial(host), 45)
             task = asyncio.create_task(dial)
@@ -485,7 +483,7 @@ class CallRoutes:
             spare, primary, matched = self.reserve, matched, []
         # Если закреплённый пир исчез на обоих путях, используем обе уже
         # разрешённые цепочки. У живого основного пира сохраняем его соединение.
-        if connected and matched and not primary:
+        if matched and not primary and (connected or waiting):
             # The independent worker remains scoped to the room. Re-arm the
             # original route while audio is flowing through the other worker.
             if not self.rearming_primary:
@@ -493,7 +491,7 @@ class CallRoutes:
             self.rearming_primary = True
             await self.current.recover_call(True,paced=True)
         elif waiting and not primary and not matched:
-            await self.current.recover_call(True, fresh_circuits=True)
+            await self.current.recover_call(True, paced=True)
         else:
             await self.current.recover_call(waiting and not primary)
         if spare.process is None or isinstance(spare.process.returncode, int):

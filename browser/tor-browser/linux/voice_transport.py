@@ -423,7 +423,7 @@ class RoomChannels:
                         return await self.accept_cold()
                     return await self.propose()
                 except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError) as exc:
-                    if not warm or not self.recoverable(exc):
+                    if not (warm or self.ever_connected) or not self.recoverable(exc):
                         raise
                     await asyncio.sleep(.35)
         candidates = {asyncio.create_task(fresh())}
@@ -445,7 +445,7 @@ class RoomChannels:
                 # Keep the parked stream quiet until the round trip is verified.
                 await self.mesh_hint.wait()
                 media_diagnostic(event="freshDial")
-                return await self.propose()
+                return await fresh()
             candidates.add(asyncio.create_task(dial_after_return()))
         probe = asyncio.create_task(wake_on_echo()) if self.route and (warm or hedge) else None
         pending = candidates.copy()

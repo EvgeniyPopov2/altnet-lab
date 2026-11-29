@@ -275,13 +275,9 @@ class OnionProxy:
 
     async def dial_for_room(self, host):
         standby = self.take_standby(host)
-        if self.supports_standby and (self.lease_writer is not None or standby is not None):
-            return await self.dial_on_new_circuits(host,standby=standby,confirm=True)
-        if standby is not None:
-            # The primary is already building fresh circuits. On the reserve,
-            # keep the pre-outage rendezvous until the entry replies end to end.
-            return await asyncio.wait_for(standby, self.RECOVERY_WINDOW)
-        return await self.dial_on_new_circuits(host)
+        # Once the signed entry has acknowledged parking, both paths can use
+        # the end-to-end check, including when the previous standby is spent.
+        return await self.dial_on_new_circuits(host, standby=standby, confirm=self.supports_standby)
 
     async def dial_on_new_circuits(self, host, *, standby=None, confirm=False, first_delay=None):
         # Keep a request in flight while a second Tor rendezvous is being built.
