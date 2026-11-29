@@ -371,6 +371,16 @@ class CallRoutes:
         self.last_entry = None
         self.engaged = False
         self.waiting_since = None
+        self.restoring_saved = False
+        self.rearming_primary = False
+
+    async def restore_saved(self):
+        if not self.current.onion or not self.current.process:
+            return False
+        self.restoring_saved = True
+        connected = bool(await self.current.connected())
+        await self.current.recover_call(not connected, paced=True)
+        return connected
 
     async def release_reserve(self):
         reserve, self.reserve = self.reserve, None
@@ -394,13 +404,16 @@ class CallRoutes:
 
     async def recover_call(self, waiting, connected=False):
         now = time.monotonic()
+        if waiting or connected:
+            self.restoring_saved = False
         if not waiting:
             self.waiting_since = None
         elif self.waiting_since is None:
             self.waiting_since = now
         if not (waiting or connected) or not self.current.onion:
             await self.release_reserve()
-            await self.current.discard_call_probe()
+            if not self.restoring_saved:
+                await self.current.discard_call_probe()
             if self.current.onion:
                 self.current.onion.clear_standby()
             self.warm_after = 0
@@ -475,6 +488,9 @@ class CallRoutes:
         if connected and matched and not primary:
             # The independent worker remains scoped to the room. Re-arm the
             # original route while audio is flowing through the other worker.
+            if not self.rearming_primary:
+                self.current.call_retry_at = 0
+            self.rearming_primary = True
             await self.current.recover_call(True,paced=True)
         elif waiting and not primary and not matched:
             await self.current.recover_call(True, fresh_circuits=True)
@@ -486,6 +502,10 @@ class CallRoutes:
             return
         if connected and not waiting and matched:
             spare.onion.warm_standby(urlsplit(matched[0]).hostname.encode("ascii"))
+        if primary:
+            self.rearming_primary = False
+            if connected:
+                self.current.onion.warm_standby(urlsplit(primary[0]).hostname.encode("ascii"))
         await spare.recover_call(waiting or not matched, paced=True)
 
     async def close(self):

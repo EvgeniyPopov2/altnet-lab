@@ -88,6 +88,8 @@ class Links:
         self.server = self.job = None
         self.clients = set()
         self.transport = bootstrap["CallRoutes"]()
+        self.saved = tuple((self.mail.get(CACHE, "current") or {}).get("entries", ()))
+        self.next_restore = 0
         self.check_peers_at = 0
         self.route_probe = ((), 0, False)
         self.next_try = 0
@@ -136,6 +138,22 @@ class Links:
                 stored = dict(stored, verified=verified)
                 self.save(CACHE, dict(stored, until=2**62))
         return stored
+
+    async def restore_transport(self):
+        """Продвигаем сохранённое подключение и при закрытой панели контактов."""
+        now = time.monotonic()
+        if not self.saved or now < self.next_restore or self.lobby.room:
+            return
+        self.next_restore = now + .75
+        guest = self.mail.get(GUEST, "current")
+        if guest and not guest.get("joined"):
+            return
+        try:
+            await self.transport.update(list(self.saved))
+            if await self.transport.restore_saved():
+                self.next_restore = now + 8
+        except (OSError, ValueError):
+            self.next_restore = now + 2
 
     async def create(self, generation=None):
         self.offer()
@@ -269,6 +287,7 @@ class Links:
         self.mail.remove(HOST if side=="host" else GUEST,"current")
 
     async def status(self):
+        await self.restore_transport()
         host = self.mail.get(HOST,"current")
         if not host and self.server:
             self.server.close()
@@ -321,6 +340,8 @@ class Links:
                         self.mail.put(CACHE, "", "current", dict(entries=entries, verified=verified), 2**62, 1)
                     self.mail.remove(GUEST,"current")
                     self.mail.put(GUEST,"","current",dict(joined=candidate["owner"],until=guest["until"]),guest["until"],1)
+                if guest.get("entries"):
+                    self.saved = tuple(entries)
                 await self.sync.refresh_directory()
                 status["joined"]=candidate["owner"]
             else:

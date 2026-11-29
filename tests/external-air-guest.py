@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "1dba13272536eee9969d784a24683fcff5341678107129a4d9705d8bbdfcff24"
+DIGEST = "e77f73dfaa54302ba6b75b62cd1cd35c5bd6aa060884bcd064c11b212759640f"
 
 
 def stage(name):
@@ -325,6 +325,8 @@ def call(cfg):
         original_worker,=ui("air_workers")
         assert ui("has_capture") and ui("airview")["phase"]=="connected"
         previous_duplex = None
+        rearm = {"first":None, "stop":threading.Event()}
+        stack.callback(lambda:rearm["stop"].set())
         stage("Runner TCP capabilities "+json.dumps({"kernel":os.uname().release,
               "perNetnsRtoMax":Path("/proc/sys/net/ipv4/tcp_rto_max_ms").is_file()}))
         def interrupt(suffix,prior_socket,seconds):
@@ -332,6 +334,7 @@ def call(cfg):
             offset, clock_error = clock_offset(cfg)
             def route_counts():
                 return json.loads(run("sudo","-n","/usr/bin/python3","-IB",str(HERE/"external-air-route.py"),peer,"--counts"))
+            rearm["stop"].set()
             # Prove both authenticated paths before the first cut. Subsequent
             # cuts use whatever path the client rebuilt in ordinary operation.
             before_cut=route_counts()
@@ -359,6 +362,10 @@ def call(cfg):
             standby_inodes=set(media_counters(address)) - {prior_socket}
             if previous_duplex is not None:
                 before_cut["secondsSincePreviousDuplex"]=round(time.monotonic()-previous_duplex,2)
+                first=rearm["first"]
+                if first is None and before_cut["independentTor"] and before_cut["pinnedWorkers"]==2:
+                    first=time.monotonic()
+                before_cut["bothRoutesObservedBySecondsAfterPreviousDuplex"]=round(first-previous_duplex,2) if first is not None else None
             stage("Pre-cut transport "+json.dumps(before_cut))
             stage("Interrupting all non-loopback traffic during the established call")
             with runpy.run_path(str(HERE/"external-air-outage.py"))["disconnected"]() as counters:
@@ -398,6 +405,22 @@ def call(cfg):
             pcm = {"node1_to_actions":round(local_heard-restore["epoch"],2),
                    "actions_to_node1":round(remote_heard-offset-restore["epoch"],2)}
             previous_duplex = restored_at + max(pcm.values())
+            probe={"first":None,"stop":threading.Event()}
+            rearm.clear()
+            rearm.update(probe)
+            stop=probe["stop"]
+            def observe_rearm():
+                while not stop.is_set():
+                    try:
+                        view=route_counts()
+                        if view["independentTor"] and view["pinnedWorkers"]==2:
+                            if not stop.is_set():
+                                rearm["first"]=time.monotonic()
+                            return
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        pass
+                    stop.wait(1)
+            threading.Thread(target=observe_rearm,daemon=True).start()
             try:
                 output,_=watcher.communicate(timeout=5)
                 counter=json.loads(output) if watcher.returncode==0 else {}
@@ -447,8 +470,24 @@ def call(cfg):
         saved=wait(lambda:ui("contact_labels"),lambda v:"Эфир Маяк" in v.get(inviter_id,""),"saved inviter")
         saved_id,=saved
         assert saved_id==inviter_id
-        wait(lambda:json.loads(run("sudo","-n","/usr/bin/python3","-IB",str(HERE/"external-air-route.py"),peer)),
-             lambda route:all(route.values()),"restored authenticated route",300)
+        diagnostic_after = 0
+        def after_restart():
+            nonlocal diagnostic_after
+            args=("sudo","-n","/usr/bin/python3","-IB",str(HERE/"external-air-route.py"),peer)
+            route=json.loads(run(*args))
+            if time.monotonic() >= diagnostic_after:
+                diagnostic_after = time.monotonic()+20
+                counts=json.loads(run(*args,"--counts"))
+                import sqlite3
+                saved_routes=0
+                for db in Path(tmp).rglob("fast-mail.sqlite"):
+                    with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True) as store:
+                        saved_routes+=store.execute("SELECT COUNT(*) FROM mail WHERE slot=? AND until>?",("join-transport-peers",int(time.time()))).fetchone()[0]
+                stage("Restart transport "+json.dumps(dict(route=route,streams=counts["streams"],
+                      pinnedWorkers=counts["pinnedWorkers"],savedRoutes=saved_routes,
+                      nativeVoiceProcesses=len(ui("air_workers")))))
+            return route
+        wait(after_restart,lambda route:all(route.values()),"restored authenticated route",300)
         exchange(cfg,"redial")
         # После полного перезапуска локальный пир может подняться раньше, чем построится
         # сквозной маршрут до службы звонков собеседника. Проверка не передаёт приглашение.

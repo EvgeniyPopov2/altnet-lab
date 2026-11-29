@@ -85,6 +85,41 @@ class GuardTunnel(unittest.IsolatedAsyncioTestCase):
                     writer.close()
                     await writer.wait_closed()
 
+    async def test_returned_guard_is_reused_by_authenticated_connect(self):
+        requests=[]
+        async def echo(reader,writer):
+            requests.append(True)
+            try:
+                writer.write(await reader.readexactly(4))
+                await writer.drain()
+            finally:
+                writer.close()
+        async with await asyncio.start_server(echo,"127.0.0.1",0) as peer:
+            guard=api["GuardLink"](f"127.0.0.1:{peer.sockets[0].getsockname()[1]}")
+            await guard.start()
+            self.addAsyncCleanup(guard.close)
+            guard.recovering=True
+            with patch.dict(guard.prepare_return.__globals__,guard_repair=lambda root,reset:False):
+                warming=asyncio.create_task(guard.prepare_return(None))
+                try:
+                    async def ready():
+                        while guard.prepared is None:
+                            await asyncio.sleep(.01)
+                    await asyncio.wait_for(ready(),2)
+                    r,w=await asyncio.open_connection("127.0.0.1",guard.server.sockets[0].getsockname()[1])
+                    try:
+                        w.write(b"CONNECT "+guard.endpoint+b" HTTP/1.0\r\nProxy-Authorization: "+guard.header+b"\r\n\r\n")
+                        self.assertIn(b"200",await asyncio.wait_for(r.readuntil(b"\r\n\r\n"),1))
+                        w.write(b"test")
+                        self.assertEqual(await asyncio.wait_for(r.readexactly(4),1),b"test")
+                        self.assertEqual(len(requests),1)
+                    finally:
+                        w.close()
+                        await w.wait_closed()
+                finally:
+                    warming.cancel()
+                    await asyncio.gather(warming,return_exceptions=True)
+
     async def test_real_local_guard_can_start_after_tor_requests_a_tunnel(self):
         listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
         self.addCleanup(listener.close)

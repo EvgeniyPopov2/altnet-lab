@@ -275,7 +275,7 @@ class OnionProxy:
 
     async def dial_for_room(self, host):
         standby = self.take_standby(host)
-        if self.lease_writer is not None and self.supports_standby:
+        if self.supports_standby and (self.lease_writer is not None or standby is not None):
             return await self.dial_on_new_circuits(host,standby=standby,confirm=True)
         if standby is not None:
             # The primary is already building fresh circuits. On the reserve,

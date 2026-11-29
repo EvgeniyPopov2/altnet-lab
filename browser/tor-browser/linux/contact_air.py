@@ -211,6 +211,7 @@ class Lobby:
         links=runpy.run_path(str(Path(__file__).with_name("join_link.py")))
         self.links=links["Links"](self.sync,read_packet,write_packet)
         await self.links.listen()
+        await self.links.restore_transport()
 
     def wake_delivery(self,person):
         if person in self.wakes:self.wakes[person].set()
@@ -469,16 +470,20 @@ class Lobby:
         while True:
             pending = asyncio.create_task(reader.readline())
             try:
-                while self.room and self.links:
+                while self.links and (self.room or self.links.saved):
                     recovering = self.last_connected_room == self.room and self.session.phase == "waiting"
-                    done, _ = await asyncio.wait([pending], timeout=.35 if recovering else 1)
+                    timeout = (.35 if recovering else 1) if self.room else max(.2, self.links.next_restore - time.monotonic())
+                    done, _ = await asyncio.wait([pending], timeout=timeout)
                     if done:
                         break
                     if not self.route_current():
                         await self.shutdown()
                         break
                     try:
-                        await self.advance_call(self.session.phase)
+                        if self.room:
+                            await self.advance_call(self.session.phase)
+                        else:
+                            await self.links.restore_transport()
                     except OSError:
                         continue
                 line = await pending

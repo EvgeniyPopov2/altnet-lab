@@ -79,6 +79,8 @@ def check(e,slot,wait,provision,decode,mark):
     assert e.cmd("browser_pid")!=pid and e.cmd("is_locked")
     wait(lambda:e.cmd("air_workers"),lambda ids:worker not in ids,"old node1 audio process exited",6)
     assert e.cmd("unlock",password=password)==identity
+    assert e.cmd("entry_view")["state"]=="ready"
+    mark("Original node1 entry still enabled after restart")
     e.cmd("contact_home")
     wait(lambda:e.cmd("contact_labels"),lambda v:set(v)==set(saved),"node1 trusted contact after restart")
     wait(lambda:e.cmd("has_capture"),lambda active:not active,"capture released after restart",6)

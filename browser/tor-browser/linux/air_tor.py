@@ -103,6 +103,7 @@ class GuardLink:
         self.dials=asyncio.Semaphore(2)
         self.recovering=False
         self.notify=None
+        self.prepared=None
 
     async def start(self):
         self.server=await asyncio.start_server(self.handle,"127.0.0.1",0,limit=2048,backlog=8)
@@ -116,6 +117,12 @@ class GuardLink:
             attempt=0
             async with self.dials:
                 while not reader.at_eof() and time.monotonic()<deadline:
+                    if self.prepared is not None:
+                        source, remote = self.prepared
+                        self.prepared = None
+                        if not source.at_eof() and not remote.is_closing():
+                            return source, remote
+                        remote.close()
                     attempt+=1
                     timeout=10 if not self.recovering else (5 if attempt%4==0 else 1.75)
                     started=time.monotonic()
@@ -189,6 +196,37 @@ class GuardLink:
             if len(info)>=8 and info[4]>=3:
                 remote.transport.abort()
 
+    async def prepare_return(self, root):
+        # Один короткий TCP-запрос к тому же разрешённому guard. Полученный
+        # сокет забирает только Tor после локальной проверки CONNECT.
+        while self.recovering:
+            if self.connecting or any(time.monotonic()-t < 6 for t in self.links.values()):
+                await asyncio.sleep(.5)
+                continue
+            try:
+                async with self.dials:
+                    pair = await asyncio.wait_for(asyncio.open_connection(*self.target,family=socket.AF_INET),2)
+            except (OSError,asyncio.TimeoutError):
+                await asyncio.sleep(.5)
+                continue
+            try:
+                self.prepared = pair
+                if not self.connecting and not self.links:
+                    try:
+                        await asyncio.to_thread(guard_repair,root,True)
+                    except (OSError,RuntimeError):
+                        pass
+                for _ in range(16):
+                    if self.prepared is not pair:
+                        return
+                    await asyncio.sleep(.25)
+            finally:
+                if self.prepared is pair:
+                    self.prepared = None
+                    pair[1].close()
+            if self.links:
+                return
+
     async def close(self):
         self.server.close()
         await self.server.wait_closed()
@@ -228,14 +266,16 @@ async def repair(root,guard,notice):
         # Keep a quiet existing OR intact. A stalled OR is retired only when
         # Linux reports actual TCP backoff. Tor then requests another tunnel.
         guard.recovering=True
+        prepare=None
         try:
             await asyncio.sleep(6)
             guard.notify=notice
+            prepare=asyncio.create_task(guard.prepare_return(root))
             until=time.monotonic()+100
             prompt=time.monotonic()+4
             while time.monotonic()<until:
                 guard.retire_stalled()
-                if guard.links or guard.connecting:
+                if guard.links or guard.connecting or guard.prepared:
                     prompt=time.monotonic()+4
                 elif time.monotonic()>=prompt:
                     try:
@@ -247,6 +287,9 @@ async def repair(root,guard,notice):
         finally:
             guard.recovering=False
             guard.notify=None
+            if prepare is not None:
+                prepare.cancel()
+                await asyncio.gather(prepare,return_exceptions=True)
         return
     # Короткий сбой может пережить старая цепочка. Длинный убирает накопленный
     # TCP backoff только в резервном процессе. Живую новую OR-связь сохраняем.

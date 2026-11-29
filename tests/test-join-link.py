@@ -60,6 +60,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
             reader.feed_data(b"command\n")
             self.assertEqual(await task,b"command\n")
             lobby.room=None
+            lobby.links=None
             reader.feed_eof()
             with self.assertRaises(StopAsyncIteration):
                 await anext(stream)
@@ -76,7 +77,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         (path/"key").write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
         mail=Mailbox(path/"mail",os.urandom(32))
         self.addCleanup(mail.db.close)
-        self.host=SimpleNamespace(pair=path,known={})
+        self.host=SimpleNamespace(pair=path,known={},room=None)
         sync=SimpleNamespace(lobby=self.host,mail=mail,own="owner card",local_pin="aa"*32,me=dict(id="ba"*32,address="201::1"))
         self.links=Links(sync,None,None)
         self.links.offer=lambda:{"config":"authenticated network"}
@@ -465,7 +466,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         primary = routes.current = Mock()
         primary.recover_call = AsyncMock()
         primary.close = AsyncMock()
-        primary.connected = AsyncMock(return_value=["active"])
+        primary.connected = AsyncMock(return_value=self.recovering_transport()[0].entries)
         spare = routes.reserve = Mock()
         spare.onion.received_on.return_value = 0
         spare.onion.lost_lease.return_value = False
@@ -548,6 +549,20 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         await client.recover_call(True)
         client.stop_worker.assert_not_awaited()
         stream.close.assert_called_once()
+
+    async def test_saved_transport_repairs_an_offline_worker_without_an_open_room(self):
+        routes = api["bootstrap"]["CallRoutes"]()
+        primary,host,stream = self.recovering_transport()
+        routes.current = primary
+        self.assertFalse(await routes.restore_saved())
+        task = primary.call_probe[1]
+        await task
+        await routes.recover_call(False)
+        self.assertIs(primary.call_probe[1], task)
+        self.assertFalse(await routes.restore_saved())
+        primary.launch.assert_awaited_once()
+        self.assertIs(primary.onion.pending[host], task)
+        stream.close.assert_not_called()
 
     async def test_room_leave_releases_prepared_reserve(self):
         routes = api["bootstrap"]["CallRoutes"]()
