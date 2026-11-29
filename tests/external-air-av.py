@@ -106,12 +106,20 @@ if __name__=="__main__":
         cfg=json.loads(os.environ.pop("QA_TRANSFER"))
         if sys.argv[1]=="install":
             install(cfg)
+        elif sys.argv[1]=="input-ready":
+            guest["call"](cfg,runner)
         else:
             with subprocess.Popen(["sh",str(HERE/"external-air-av-camera.sh"),"blue"],
                                   stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as cam:
                 try:
-                    assert cam.stdout.readline().strip()=="ready","camera unavailable"
-                    guest["call"](cfg,runner)
+                    if cam.stdout.readline().strip()=="ready":
+                        print("Camera input: kernel V4L2 loopback",flush=True)
+                        guest["call"](cfg,runner)
+                    else:
+                        cam.wait(timeout=12)
+                        print("Camera input: controlled frames at FFmpeg capture input in a private mount namespace",flush=True)
+                        env={**os.environ,"QA_TRANSFER":json.dumps(cfg)}
+                        subprocess.run(["sudo","-n","--preserve-env=QA_TRANSFER,GITHUB_STEP_SUMMARY","unshare","--mount","--propagation","private","/usr/bin/python3","-IBu",str(HERE/"external-air-av-input.py")],check=True,env=env)
                 finally:
                     cam.stdin.close()
                     cam.wait(timeout=20)
