@@ -215,6 +215,21 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pair,[primary,alternate])
             self.assertEqual(transport["unpack_peers"](transport["pack_peers"](pair),onion=True),pair)
 
+    async def test_unlocked_profile_keeps_slow_first_rendezvous_on_the_saved_private_tor(self):
+        client,host,stream=self.recovering_transport()
+        proxy=client.onion
+        proxy.tickets={host:"ticket"}
+        private=Mock(allowed=set())
+        private.open_lease=AsyncMock(return_value=("leased",Mock()))
+        pair=(asyncio.StreamReader(),stream)
+        private.dial_on_new_circuits=AsyncMock(return_value=pair)
+        with patch.dict(proxy.saved_path.__globals__,OnionProxy=Mock(return_value=private)):
+            self.assertEqual(await proxy.saved_path(),(host,private,pair))
+        private.open_lease.assert_awaited_once_with(host,"ticket")
+        private.dial_on_new_circuits.assert_awaited_once_with(host,first_delay=12,keep_initial=True)
+        self.assertEqual(private.allowed,{host})
+        proxy.dial.assert_not_awaited()
+
     async def test_cold_reserved_stream_replaces_only_the_signed_pending_peer(self):
         client,host,_=self.recovering_transport()
         proxy=client.onion
@@ -674,6 +689,11 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         await routes.recover_call(True)
         spare.onion.interruption.assert_called_with(False)
         primary.onion.retire_stale.assert_called_once()
+        self.assertEqual(routes.pinned_received, routes.waiting_since)
+        spare.connected.return_value=[]
+        routes.verify_after=0
+        await routes.recover_call(True)
+        self.assertEqual(routes.pinned_received,0)
 
     async def test_alias_failover_withdraws_only_stale_links_to_the_recovered_pin(self):
         routes=api["bootstrap"]["CallRoutes"]()

@@ -161,7 +161,9 @@ class OnionProxy:
             try:
                 if not await private.lease:
                     continue
-                pair=await asyncio.wait_for(private.dial(host),90)
+                # После разблокировки системный Tor может отсутствовать. Обе
+                # попытки остаются на том же разрешённом резервном процессе.
+                pair=await private.dial_on_new_circuits(host,first_delay=12,keep_initial=True)
                 keep=True
                 return host,private,pair
             except (OSError,asyncio.TimeoutError,asyncio.IncompleteReadError):

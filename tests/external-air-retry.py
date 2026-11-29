@@ -61,6 +61,9 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         self.room.channels={listener}
         self.room.route_received(11,10.5)
         self.assertTrue(listener.peer_return.is_set() and listener.mesh_hint.is_set())
+        self.assertFalse(listener.confirmed_peer.is_set())
+        self.room.route_received(12,10.5,11.5)
+        self.assertTrue(listener.confirmed_peer.is_set())
         self.assertFalse(listener.wake.is_set())
         self.assertFalse(self.room.ready.is_set())
 
@@ -301,7 +304,7 @@ class StandbyMedia(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.01)
                 self.assertFalse(any(task.done() for task in tasks))
                 if signal in ("early","both"):
-                    self.channels[1].mesh_hint.set()
+                    self.channels[1].confirmed_peer.set()
                 if signal in ("late","both"):
                     self.channels[1].wake.set()
                 pairs=await asyncio.wait_for(asyncio.gather(*tasks),2)

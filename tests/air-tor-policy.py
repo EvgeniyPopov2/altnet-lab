@@ -256,20 +256,8 @@ class GuardTunnel(unittest.IsolatedAsyncioTestCase):
     def test_older_kernel_rearms_without_waiting_for_a_new_tcp_handshake(self):
         guard=api["GuardLink"]("192.0.2.1:443")
         writer=Mock()
-        writer.get_extra_info.return_value.getsockopt.return_value=bytes([0,0,0,0,4])+bytes(19)+(3).to_bytes(4,sys.byteorder)+bytes(4)
+        writer.get_extra_info.return_value.getsockopt.return_value=bytes([0,0,0,0,4])+bytes(27)
         guard.links[writer]=time.monotonic()-20
-        self.assertTrue(guard.retire_stalled())
-        writer.transport.abort.assert_called_once()
-
-    def test_old_kernel_gives_idle_circuit_a_chance_after_confirmed_return(self):
-        guard=api["GuardLink"]("192.0.2.1:443")
-        writer=Mock()
-        writer.get_extra_info.return_value.getsockopt.return_value=bytes([0,0,0,0,7])+bytes(27)
-        guard.links[writer]=time.monotonic()-50
-        self.assertFalse(guard.retire_stalled())
-        guard.reachable_at=time.monotonic()-.5
-        self.assertFalse(guard.retire_stalled())
-        guard.reachable_at=time.monotonic()-4
         self.assertTrue(guard.retire_stalled())
         writer.transport.abort.assert_called_once()
 

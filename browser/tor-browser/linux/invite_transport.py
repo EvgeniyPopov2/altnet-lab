@@ -409,6 +409,7 @@ class CallRoutes:
         self.waiting_since = None
         self.restoring_saved = False
         self.rearming_primary = False
+        self.pinned_received = 0
 
     async def remember(self, entry):
         path=self.current.onion
@@ -426,6 +427,7 @@ class CallRoutes:
     async def release_reserve(self):
         reserve, self.reserve = self.reserve, None
         self.engaged = False
+        self.pinned_received = 0
         if reserve:
             await reserve.close()
 
@@ -505,6 +507,10 @@ class CallRoutes:
             return
         self.verify_after = now + .5
         primary, matched = await asyncio.gather(self.current.connected(), spare.connected())
+        # Сам TCP до guard ещё не означает, что Yggdrasil принял ключ пира.
+        self.pinned_received = max((path.onion.received_on(urlsplit(uri).hostname.encode("ascii"))
+                                    for path, entries in ((self.current,primary),(spare,matched))
+                                    for uri in entries if waiting and path.onion and via_tor(uri)), default=0)
         if matched:
             self.last_entry = matched[0]
         if primary and connected and spare.onion and spare.onion.lost_lease():

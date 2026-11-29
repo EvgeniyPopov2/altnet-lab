@@ -439,6 +439,7 @@ class RoomChannels:
         self.wake = asyncio.Event()
         self.mesh_hint = asyncio.Event()
         self.peer_return = asyncio.Event()
+        self.confirmed_peer = asyncio.Event()
         self.waiting_since = None
 
     @staticmethod
@@ -577,6 +578,7 @@ class RoomChannels:
         self.wake.clear()
         self.mesh_hint.clear()
         self.peer_return.clear()
+        self.confirmed_peer.clear()
         self.waiting_since = time.monotonic()
         async def fresh():
             while True:
@@ -598,7 +600,7 @@ class RoomChannels:
         early_task=None
         if early:
             media_diagnostic(event="dualReadyAtLoss")
-            early_task=asyncio.create_task(self.propose(early,trigger=self.mesh_hint))
+            early_task=asyncio.create_task(self.propose(early,trigger=self.confirmed_peer))
             candidates.add(early_task)
         async def wake_on_echo():
             if not await wait_mesh_echo(self.route):
@@ -608,6 +610,7 @@ class RoomChannels:
                 await fallback.wait()
             else:
                 media_diagnostic(event="meshEcho")
+                self.confirmed_peer.set()
             self.wake.set()
             self.mesh_hint.set()
         hedge=self.ever_connected and not self.server and self.route is not None
@@ -1038,11 +1041,14 @@ class Room:
             self.channels.discard(channels)
             await channels.close()
 
-    def route_received(self, stamp, guard_return=0):
+    def route_received(self, stamp, guard_return=0, pinned_stamp=0):
         for channel in self.channels:
             channel.refresh()
             if channel.waiting_since is None:
                 continue
+            if pinned_stamp>channel.waiting_since and not channel.confirmed_peer.is_set():
+                media_diagnostic(event="pinnedWake")
+                channel.confirmed_peer.set()
             if guard_return>channel.waiting_since and channel.reverse_negotiated:
                 # Успешный TCP к прежнему guard запускает подготовку. Звук
                 # по-прежнему требует ответа проверенного собеседника в комнате.
@@ -1058,7 +1064,7 @@ class Room:
                 # Ответ по нему может дойти раньше отдельного ICMP-эха.
                 # Инициатор по-прежнему выбирает единственный канал через C/A.
                 # Когда подготовлены оба потока, поздний ждёт сквозного эха.
-                # Пакет промежуточного пира уже разбудил встречный поток.
+                # Встречный поток ждёт трафика именно от проверенного пира.
                 if channel.server and not channel.late_waits_for_echo:
                     channel.wake.set()
 

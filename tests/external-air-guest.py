@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "88ace76e51ecdd7ec1bcce667ab7abbdf22eca15008a0b419db3c2f453eaad73"
+DIGEST = "85d13ebf3866a25baac9971040edc4db1185552e66bfda08bc7424b533f8f276"
 
 
 def stage(name):
@@ -178,7 +178,7 @@ def trace_route(address, peer, restored, workers, old_guards, old_peer_io, old_m
             current={name for name in files if name.isdecimal()}
             for name in files:
                 event, _, timestamp=name.partition("-")
-                if event in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake","peerRedial","awaitingMedia","mediaReady","earlyMedia","dualReadyAtLoss") and timestamp.isdecimal():
+                if event in ("meshEcho","freshDial","reverseMedia","parkedMedia","forwardMedia","peerWake","reverseDial","mediaTcp","mediaTls","roomVerified","firstDecoded","guardWake","peerRedial","awaitingMedia","mediaReady","earlyMedia","dualReadyAtLoss","pinnedWake") and timestamp.isdecimal():
                     age=int(timestamp)/1e9-restored
                     if event=="dualReadyAtLoss" and -blackout<=age<0:
                         results["preconnectedReverseBeforeRestore"]=True

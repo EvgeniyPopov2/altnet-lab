@@ -103,7 +103,7 @@ def not_running(pid):
     proc_stat = Path("/proc") / str(pid) / "stat"
     try:
         return proc_stat.read_text().rsplit(")", 1)[1].strip().split()[0] == "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return True
 
 
