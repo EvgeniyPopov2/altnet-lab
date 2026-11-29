@@ -33,6 +33,8 @@ def check(e,slot,wait,provision,decode,mark):
     pid=e.cmd("browser_pid")
     wait(lambda:e.cmd("catalog_version"),bool,"issuer catalog")
     assert e.cmd("entry_on")=="ready"
+    generation=e.cmd("entry_generation")
+    assert generation and len(generation)==64
     link=e.cmd("issue_link",qr=False)
     assert link.startswith("alt://join/v3/") and len(decode(link)[-1])==1
     slot("invite",link)
@@ -79,7 +81,7 @@ def check(e,slot,wait,provision,decode,mark):
     assert e.cmd("browser_pid")!=pid and e.cmd("is_locked")
     wait(lambda:e.cmd("air_workers"),lambda ids:worker not in ids,"old node1 audio process exited",6)
     assert e.cmd("unlock",password=password)==identity
-    assert e.cmd("entry_view")["state"]=="ready"
+    assert e.cmd("entry_generation")==generation
     mark("Original node1 entry still enabled after restart")
     e.cmd("contact_home")
     wait(lambda:e.cmd("contact_labels"),lambda v:set(v)==set(saved),"node1 trusted contact after restart")

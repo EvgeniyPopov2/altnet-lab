@@ -143,6 +143,10 @@ class Panel:
             return True
         if op=="browser_pid":
             return self.b.script("return Services.appinfo.processID;")
+        if op=="entry_generation":
+            transport=runpy.run_path("/opt/altnet-browser/Browser/altnet-linux/invite_transport.py")
+            uri=transport["local_entry"]()
+            return transport["entry_generation"](uri) if uri else None
         if op=="contact_labels":
             return self.b.panel("""return Object.fromEntries([...win.document.querySelectorAll('button[data-identity-contact]')].map(e=>[e.dataset.identityContact,e.innerText]));""")
         if op=="missed":
