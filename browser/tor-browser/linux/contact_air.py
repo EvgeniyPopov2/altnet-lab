@@ -468,6 +468,9 @@ class Lobby:
                 if await self.links.restore_transport(pending_call=True):
                     for wake in self.wakes.values():
                         wake.set()
+                # A pinned signalling answer (or our acceptance of an inbound
+                # call) authorizes preparing both network paths before first PCM.
+                waiting = self.host != self.me["id"] or "accepted" in self.delivery.values()
             await self.links.transport.recover_call(waiting, connected=bool(self.room and phase == "connected"))
             if self.session.room:
                 self.session.room.route_received(self.links.transport.last_incoming())

@@ -235,7 +235,7 @@ class Transport:
         del self.onion.pending[host]
         return False
 
-    async def recover_call(self, waiting, *, paced=False):
+    async def recover_call(self, waiting, *, paced=False, rearming=False):
         # A dial to the same authorised onion can complete while Yggdrasil 0.4
         # is between its fixed one-minute attempts. Leave every live path in place
         # until Tor has a usable replacement and there is still no incoming traffic.
@@ -294,7 +294,9 @@ class Transport:
             return
         transferred = False
         try:
-            if not paced and await self.connected():
+            # During an ongoing conversation the quiet path may have finished
+            # its own pinned handshake while the replacement was opening.
+            if (rearming or not paced) and await self.connected():
                 return
             await self.stop_worker(grace=.35)
             previous = self.onion.pending.pop(host, None)
@@ -486,6 +488,8 @@ class CallRoutes:
             received=spare.onion.received_on(host) if host and waiting else 0
             live=host and self.waiting_since is not None and received>=self.waiting_since and now-received<4
             spare.onion.interruption(waiting and not live)
+            self.current.onion.standby_wake = (spare.onion.guard_reachable
+                                              if waiting and spare.onion.lease_writer is not None else None)
             if live and self.last_entry in primary:
                 # The old worker may still advertise the dead link into the
                 # local mesh. Withdraw only that silent connection to the same
@@ -505,7 +509,7 @@ class CallRoutes:
             if not self.rearming_primary:
                 self.current.call_retry_at = 0
             self.rearming_primary = True
-            await self.current.recover_call(True,paced=True)
+            await self.current.recover_call(True, paced=True, rearming=connected)
         elif waiting and not primary and not matched:
             await self.current.recover_call(True, paced=True)
         else:
@@ -520,7 +524,7 @@ class CallRoutes:
             self.rearming_primary = False
             if connected:
                 self.current.onion.warm_standby(urlsplit(primary[0]).hostname.encode("ascii"))
-        await spare.recover_call(waiting or not matched, paced=True)
+        await spare.recover_call(waiting or not matched, paced=True, rearming=connected and not matched)
 
     async def close(self):
         await self.release_reserve()

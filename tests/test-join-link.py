@@ -501,7 +501,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
             await routes.recover_call(False,connected=True)
             self.assertIs(routes.current,spare)
             self.assertIs(routes.reserve,primary)
-            primary.recover_call.assert_awaited_with(True, paced=True)
+            primary.recover_call.assert_awaited_with(True, paced=True, rearming=True)
             primary.close.assert_not_awaited()
 
     async def test_failed_reserve_launch_keeps_current_transport(self):
@@ -536,17 +536,17 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         routes.engaged = True
         await routes.recover_call(False, connected=True)
         spare.close.assert_not_awaited()
-        spare.recover_call.assert_awaited_with(True, paced=True)
+        spare.recover_call.assert_awaited_with(True, paced=True, rearming=True)
         routes.verify_after = 0
         await routes.recover_call(True)
-        spare.recover_call.assert_awaited_with(True, paced=True)
+        spare.recover_call.assert_awaited_with(True, paced=True, rearming=False)
         primary.recover_call.assert_awaited_with(False)
         self.assertIs(routes.reserve, spare)
         routes.verify_after = 0
         await routes.recover_call(False, connected=True)
         spare.close.assert_not_awaited()
         self.assertIs(routes.reserve, spare)
-        spare.recover_call.assert_awaited_with(True, paced=True)
+        spare.recover_call.assert_awaited_with(True, paced=True, rearming=True)
         primary.close.assert_not_awaited()
 
     async def test_both_absent_pins_recover_without_displacing_a_live_peer(self):
@@ -561,7 +561,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
             peer.recover_call = AsyncMock()
         await routes.recover_call(True)
         primary.recover_call.assert_awaited_once_with(True, paced=True)
-        spare.recover_call.assert_awaited_once_with(True, paced=True)
+        spare.recover_call.assert_awaited_once_with(True, paced=True, rearming=False)
         primary.connected.return_value = ["active"]
         routes.verify_after = 0
         await routes.recover_call(True)
@@ -578,9 +578,9 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         spare.onion.lease_writer=object()
         primary.recover_call,spare.recover_call=AsyncMock(),AsyncMock()
         await routes.recover_call(False,connected=True)
-        primary.recover_call.assert_awaited_once_with(True,paced=True)
+        primary.recover_call.assert_awaited_once_with(True,paced=True, rearming=True)
         self.assertIs(routes.reserve,spare)
-        spare.recover_call.assert_awaited_once_with(False,paced=True)
+        spare.recover_call.assert_awaited_once_with(False,paced=True, rearming=False)
 
     async def test_recovered_reserve_is_preserved_while_media_negotiates(self):
         routes = api["bootstrap"]["CallRoutes"]()
@@ -609,10 +609,38 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         client.stop_worker.assert_not_awaited()
         stream.close.assert_called_once()
 
+    async def test_background_rearm_keeps_a_pin_that_returns_during_the_onion_dial(self):
+        client, host, stream = self.recovering_transport()
+        client.onion.dial_for_room = client.onion.dial
+        await client.recover_call(True, paced=True, rearming=True)
+        await client.call_probe[1]
+        client.connected.return_value = client.entries
+        await client.recover_call(True, paced=True, rearming=True)
+        client.stop_worker.assert_not_awaited()
+        self.assertNotIn(host, client.onion.pending)
+        stream.close.assert_called_once()
+
+    async def test_signed_acceptance_starts_spare_before_first_audio(self):
+        lobby_type = runpy.run_path(str(linux/"contact_air.py"))["Lobby"]
+        lobby = self.host
+        lobby.links, lobby.room, lobby.last_connected_room = self.links, "room", None
+        lobby.me = {"id":"local"}
+        lobby.wakes = {}
+        lobby.session = SimpleNamespace(room=None)
+        self.links.restore_transport = AsyncMock()
+        self.links.transport = SimpleNamespace(recover_call=AsyncMock())
+        for host, status, allowed in (("local", "delivered", False), ("local", "declined", False),
+                                      ("local", "accepted", True), ("inviter", "accepted", True)):
+            with self.subTest(host=host, status=status):
+                lobby.host, lobby.delivery = host, {"peer":status}
+                await lobby_type.advance_call(lobby, "waiting")
+                self.links.transport.recover_call.assert_awaited_with(allowed, connected=False)
+
     async def test_queued_invitation_reopens_saved_primary_and_wakes_delivery(self):
         lobby_api=runpy.run_path(str(linux/"contact_air.py"))["Lobby"]
         wake=asyncio.Event()
         lobby=self.host
+        lobby.me, lobby.host, lobby.delivery = {"id":"local"}, "local", {"contact":"queued"}
         lobby.room="fresh-room"
         lobby.last_connected_room=None
         lobby.links=self.links
@@ -711,6 +739,33 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_primary_park_stays_quiet_until_guard_returns_while_fresh_dial_runs(self):
+        client, host, _ = self.recovering_transport()
+        proxy = client.onion
+        proxy.standby_wake = asyncio.Event()
+        proxy.HEDGE_DELAY = .01
+        reader, writer = asyncio.StreamReader(), Mock()
+        writer.drain = AsyncMock()
+        parked = asyncio.get_running_loop().create_future()
+        parked.set_result((reader,writer))
+        proxy.standby = host,parked
+        attempted = asyncio.Event()
+        async def pending(*args):
+            attempted.set()
+            await asyncio.Future()
+        proxy.dial = pending
+        task = asyncio.create_task(proxy.dial_for_room(host))
+        try:
+            await asyncio.wait_for(attempted.wait(),1)
+            writer.write.assert_not_called()
+            proxy.standby_wake.set()
+            reader.feed_data(b"R")
+            self.assertEqual(await asyncio.wait_for(task,1),(reader,writer))
+            writer.write.assert_called_once_with(b"G")
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
 
     async def test_independent_reserve_selects_first_confirmed_onion_stream(self):
         for fresh_wins in (False,True):

@@ -106,6 +106,8 @@ class OnionProxy:
         self.standby = None
         self.standby_after = 0
         self.standby_hosts = set()
+        self.standby_wake = None
+        self.guard_reachable = asyncio.Event()
         self.lease = self.lease_writer = None
         self.lease_monitor=None
         self.guard_ready=asyncio.Event()
@@ -176,13 +178,17 @@ class OnionProxy:
                 try:
                     while message := await reader.read(1):
                         if message == b"T":
+                            self.guard_reachable.set()
                             self.guard_tcp_returned_at=time.monotonic()
                         elif message == b"R":
+                            self.guard_reachable.set()
                             self.guard_ready.set()
                         else:
                             break
                 except OSError:
                     pass
+                finally:
+                    self.guard_reachable.set()
             self.lease_monitor=asyncio.create_task(monitor())
             return name.decode("ascii"), reader
         except (OSError, asyncio.TimeoutError):
@@ -194,6 +200,10 @@ class OnionProxy:
     def interruption(self, down):
         if self.lease_writer is not None and self.down != down and not self.lease_writer.is_closing():
             self.guard_ready.clear()
+            if down:
+                self.guard_reachable.clear()
+            else:
+                self.guard_reachable.set()
             self.guard_tcp_returned_at=0
             self.lease_writer.write(b"D" if down else b"U")
             self.down = down
@@ -262,7 +272,7 @@ class OnionProxy:
         if reader.at_eof():
             writer.close()
             return None
-        activation = asyncio.create_task(self.activate(reader,writer))
+        activation = asyncio.create_task(self.activate(reader,writer,self.standby_wake))
         def close_on_failure(done):
             if done.cancelled() or done.exception() is not None:
                 writer.close()
@@ -270,8 +280,15 @@ class OnionProxy:
         return activation
 
     @staticmethod
-    async def activate(reader,writer):
+    async def activate(reader,writer,network_return=None):
         try:
+            # Preserve the parked system circuit during an observed outage.
+            # Fresh dials race independently while the other guard tests return.
+            if network_return is not None:
+                try:
+                    await asyncio.wait_for(network_return.wait(),75)
+                except asyncio.TimeoutError:
+                    pass
             writer.write(b"G")
             await writer.drain()
             if await reader.readexactly(1) != b"R":

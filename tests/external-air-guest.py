@@ -19,7 +19,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
-DIGEST = "fff43bbc38f85f1ae65649ff5dd23fc0542626c5c21aabd873816ddcb0b42186"
+DIGEST = "1028407f06ecba693bf1fc97363f9e706b3c55d62363d5778fe39cdc2d1e4adb"
 
 
 def stage(name):
@@ -117,7 +117,12 @@ def clock_offset(cfg):
 
 
 def private_peer_workers():
-    return set(run("pgrep","-u",str(os.getuid()),"-x","yggdrasil").splitlines())
+    result = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "yggdrasil"],
+                            capture_output=True, text=True)
+    if result.returncode == 1:
+        return set()
+    result.check_returncode()
+    return set(result.stdout.splitlines())
 
 
 def guard_counters(inodes):
