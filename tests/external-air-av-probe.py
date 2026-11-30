@@ -189,14 +189,27 @@ class Probe:
             assert preset in ("off","strong")
             selector=".air-media-tools label:last-child select"
             self.ui.dismiss_tips()
-            self.media["tap"](self.ui.b,selector)
-            keys=["Home"]+(["Down","Down"] if preset=="strong" else [])+["Return"]
-            subprocess.run(["xdotool","key","--clearmodifiers",*keys],check=True)
             def selected():
                 return panel("""const el=win.document.querySelector(args[0]);
                    const saved=JSON.parse(win.localStorage.getItem('altnet.rtc.audio.v1.fast')||'{}');
                    return el?.value===args[1] && saved.preset===args[1];""",selector,preset)
-            self.media["wait"](selected,"native noise preset and sealed profile readback",12)
+            for attempt in range(3):
+                if selected():
+                    break
+                self.ui.b.script(self.media["workspace"]["WINDOW"]+"w.focus();b.focus();")
+                focused=panel("""const el=win.document.querySelector(args[0]);
+                    if(!el || el.disabled || !el.getClientRects().length) return false;
+                    el.scrollIntoView({block:'center'}); el.focus();
+                    return win.document.activeElement===el;""",selector)
+                if focused:
+                    # Use the closed native select. Opening its X11 popup races
+                    # with Gecko assigning keyboard focus to the popup window.
+                    keys=["End","Up" if preset=="strong" else "Home"]
+                    subprocess.run(["xdotool","key","--clearmodifiers","--delay","120",*keys],check=True)
+                for _ in range(12):
+                    if selected(): break
+                    time.sleep(.12)
+            assert selected(),"Native noise preset and profile did not agree"
             self.stop()
             noise=pcm(Path(__file__).with_name("qa-typing.wav"),48000,PERIOD)
             assert len(noise)==48000*PERIOD
