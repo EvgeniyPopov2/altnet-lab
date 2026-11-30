@@ -378,6 +378,8 @@ class Video:
                 outstanding-=1
                 bytes_pending-=size
         feedback=asyncio.create_task(receive_acks())
+        token=object()
+        membership[1].distant_video.add(token)
         previous=None
         next_frame=0
         next_probe=time.monotonic()+5
@@ -398,11 +400,13 @@ class Video:
                     await asyncio.wait_for(writer.drain(),3)
                     next_probe=now+5
                 if awaiting_since is not None and now-awaiting_since>quality.rtt+max(.6,.55*quality.rtt):
-                    quality.level=0
-                    quality.low_fps=1
+                    if membership[1].audio_delayed(linger=False):
+                        quality.level=0
+                        quality.low_fps=1
                     await asyncio.sleep(.04)
                     continue
                 if (not sample or sample[0]==previous or outstanding>=window or now<next_frame
+                        or (membership[2] is not None and membership[2].qsize()>=2)
                         or membership[1].audio_delayed(linger=False) or bytes_pending+len(sample[1])>DISTANT_BYTES):
                     await asyncio.sleep(.012)
                     continue
@@ -427,6 +431,7 @@ class Video:
                 cadence=quality.low_fps if quality.level==0 else profile.fps
                 next_frame=now+1/cadence
         finally:
+            membership[1].distant_video.discard(token)
             feedback.cancel()
             await asyncio.gather(feedback,return_exceptions=True)
 
@@ -511,6 +516,7 @@ class Video:
                 or self.lobby.room != room or who in self.writers):
             return
         self.writers[who] = writer
+        token=object()
         try:
             adaptive = version>=2
             profiles = PROFILES if adaptive else (STANDARD,)
@@ -533,6 +539,8 @@ class Video:
                     stride=(await asyncio.wait_for(reader.readexactly(1),3))[0]
                     if stride not in ((2,16,48) if version>=3 else (2,16)):
                         return
+                    if stride==48:
+                        membership[1].distant_video.add(token)
                     data=bytearray()
                     started=time.monotonic()
                     deadline=started+5
@@ -559,6 +567,7 @@ class Video:
                 if not adaptive:
                     await asyncio.sleep(1/STANDARD.fps)
         finally:
+            membership[1].distant_video.discard(token)
             if self.writers.get(who) is writer:
                 self.writers.pop(who)
                 self.remote.pop(who, None)

@@ -3,6 +3,7 @@ import asyncio
 import io
 from pathlib import Path
 import runpy
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock
@@ -86,6 +87,31 @@ class Legacy(unittest.IsolatedAsyncioTestCase):
         self.lobby=SimpleNamespace(known={"peer":(self.contact,b"pin")},roster=[self.contact],room="same",
             session=SimpleNamespace(phase="connected",room=SimpleNamespace(members=self.members)))
         self.video=camera["Video"](self.lobby)
+
+    @unittest.skipUnless(sys.platform=="linux","native Ubuntu audio")
+    async def test_long_route_groups_opus_without_changing_packets(self):
+        voice=runpy.run_path(str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux/voice_transport.py"))
+        queue=asyncio.Queue()
+        frames=[b"\x00\x01a",b"\x00\x02bc",b"\x00\x01d"]
+        for frame in frames: queue.put_nowait(frame)
+        meter=voice["Meter"]()
+        meter.distant_video.add(object())
+        writer=Mock(drain=AsyncMock())
+        tx=asyncio.create_task(voice["Room"].transmit(None,writer,queue,meter))
+        try:
+            for _ in range(30):
+                await asyncio.sleep(.005)
+                if writer.write.called:break
+            writer.write.assert_called_once_with(b"".join(frames))
+            meter.distant_video.clear()
+            for frame in frames:queue.put_nowait(frame)
+            for _ in range(30):
+                await asyncio.sleep(.005)
+                if writer.write.call_count==4:break
+            self.assertEqual([c.args[0] for c in writer.write.call_args_list[1:]],frames)
+        finally:
+            tx.cancel()
+            await asyncio.gather(tx,return_exceptions=True)
 
     async def test_distant_link_pipelines_with_a_fixed_byte_budget(self):
         member=self.members["peer"]

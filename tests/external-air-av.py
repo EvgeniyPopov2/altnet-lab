@@ -17,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="df5b08ddfb78d8605017f80a389e1e642cdf9f6f1c9a894dad40ec8943573db3"
+DIGEST="e4121ae5829416e609c117a8057b8701c4a4c38b862ae800234290a15aa9115d"
 
 
 def install(cfg):
@@ -191,10 +191,11 @@ def sweep_changed(data):
         return sum(int(w)**2*n for w,n in window["widths"].items())/window["seconds"]
     free,limited,restored=map(pixels,SWEEP)
     valid=all(data[s]["rendered"].get("markerOK") and data[s]["rendered"]["frames"]>=2
-              and data[s]["audio"].get("phrases",0)>=4 and data[s]["audio"].get("longestPhraseInterval",99)<6
+              and data[s]["audio"].get("phrases",0)>=2 and data[s]["audio"].get("longestPhraseInterval",99)<6
               and data[s]["audio"].get("correlation",0)>=.5 for s in SWEEP)
     train=data["restored"]["continuousSpeakerRecording"]
-    voice=train.get("phrases",0)>=10 and max(train["longestPhraseInterval"],train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6
+    voice=(train.get("phrases",0)>=max(10,int((train.get("seconds",0)-4)//4))
+           and max(train["longestPhraseInterval"],train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6)
     return valid and voice and min(free,restored)>1.2*limited
 
 

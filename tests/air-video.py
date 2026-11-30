@@ -124,7 +124,7 @@ async def video_window(calls, peers, room, seconds):
     return result
 
 
-async def bandwidth_sweep(calls,peers,room,shape,delay,baseline):
+async def bandwidth_sweep(calls,peers,room,shape,delay,baseline,round_trip):
     from contextlib import nullcontext
     membership=[c.video.connection(peers[1-i][0]["id"]) for i,c in enumerate(calls)]
     checks=[]
@@ -154,7 +154,7 @@ async def bandwidth_sweep(calls,peers,room,shape,delay,baseline):
                 assert calls[i].video.connection(peers[1-i][0]["id"]) is membership[i]
                 # Report absolute gaps as well. On a delayed path allow one additional
                 # round trip to react to the bandwidth step, relative to voice alone.
-                budget=max(300,baseline[i]+2*delay) if delay else 300
+                budget=max(300,baseline[i]+round_trip) if delay else 300
                 gap=v["maxAddedGapMs"] if delay else v["longestAudioGapMs"]
                 checks.append((stage,i,"voice",v["missingOpusBlocks"]==0 and v["pcmFps"]>=43 and gap<=budget and v["speechBlocks"]>80))
                 if delay:
@@ -200,8 +200,10 @@ async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None, d
             # Даже проверенный контакт не может показать видео в чужой комнате.
             r,w = await left.signal_stream(*peers[1])
             try:
+                sent=time.monotonic()
                 await write_packet(w,{"video":1,"room":secrets.token_hex(32)})
                 assert await asyncio.wait_for(r.read(1),2)==b""
+                round_trip=round(1000*(time.monotonic()-sent))
             finally: w.close()
             def source(device):
                 color = {"video0":"red", "video1":"blue"}[device]
@@ -231,7 +233,8 @@ async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None, d
                     (output/f"video-at-{i+1}.jpg").write_bytes(jpeg)
             await until(lambda:all(heard[i]-before[i]>=12 for i in heard))
             if shape:
-                await bandwidth_sweep(calls,peers,room,shape,delay,baseline)
+                print("Authenticated signalling round trip (ms):",round_trip,flush=True)
+                await bandwidth_sweep(calls,peers,room,shape,delay,baseline,round_trip)
             if cut:
                 for cancel_right in (False,True):
                     with cut():

@@ -776,6 +776,7 @@ class Meter:
     def __init__(self):
         self.reset()
         self.packet_at = self.late_until = 0.
+        self.distant_video=set()
 
     def packet_received(self):
         now = time.monotonic()
@@ -1073,9 +1074,20 @@ class Room:
         finally:
             codec.close()
 
-    async def transmit(self, writer, queue):
+    async def transmit(self, writer, queue, meter):
         while True:
-            writer.write(await queue.get())
+            first=await queue.get()
+            group=[first]
+            if meter.distant_video and first!=b"\x00\x00":
+                # Preserve every encoded Opus packet and its existing length prefix.
+                # Three 20 ms blocks share one TLS record and one set of network headers.
+                deadline=time.monotonic()+.043
+                while len(group)<3:
+                    try:
+                        group.append(await asyncio.wait_for(queue.get(),deadline-time.monotonic()))
+                    except asyncio.TimeoutError:
+                        break
+            writer.write(b"".join(group))
             await asyncio.wait_for(writer.drain(), 5)
 
     async def link(self, route, context, pin, identity):
@@ -1145,7 +1157,7 @@ class Room:
                 self.members[identity] = (route["peerName"], meter, queue)
                 self.session.phase = "connected"
                 self.ready.set()
-                pumps = [asyncio.create_task(self.transmit(writer, queue)),
+                pumps = [asyncio.create_task(self.transmit(writer, queue, meter)),
                          asyncio.create_task(self.session.receive(reader, codec, meter, output, first_packet))]
                 await asyncio.gather(*pumps)
             except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError, asyncio.TimeoutError):
