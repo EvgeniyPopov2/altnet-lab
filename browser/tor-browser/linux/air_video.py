@@ -14,7 +14,7 @@ LOW = Profile(160, 90, 3, 44, 8192)
 STANDARD = Profile(320, 180, 6, 56, 24576)
 HIGH = Profile(640, 360, 12, 64, 49152)
 PROFILES = (LOW, STANDARD, HIGH)
-DISTANT = (Profile(160,90,3,42,2400), Profile(320,180,6,46,4500), Profile(640,360,6,45,9000))
+DISTANT = (Profile(160,90,3,36,1600), Profile(320,180,6,46,4500), Profile(640,360,6,45,9000))
 DISTANT_BYTES = 18*1024
 RECONNECT_SECONDS = 90
 
@@ -145,9 +145,10 @@ class LinkQuality:
 
 class DistantQuality:
     """Measure sustained delivery over multiple acknowledgements on a high-latency path."""
-    def __init__(self,rtt,now):
+    def __init__(self,rtt,now,level=1):
         self.rtt=rtt
-        self.level=1
+        self.level=level
+        self.low_fps=1 if level==0 else 3
         self.sample_start=now
         self.next_upgrade=now+5
         self.received=self.voice_late=0
@@ -179,8 +180,9 @@ class DistantQuality:
             # Receiver timing excludes propagation in both directions. Use a median
             # because encrypted transports occasionally deliver several records together.
             speed=sorted(self.delivery_rates)[len(self.delivery_rates)//2]
-            stalled=(rate<.95 or
-                     (speed<250000 and self.fastest>self.rtt+.28 and rate<sustainable*.70))
+            self.low_fps=1 if speed<115000 or self.voice_late>self.received*.25 else 3
+            stalled=self.level>0 and (rate<.95 or
+                                      (speed<250000 and self.fastest>self.rtt+.28 and rate<sustainable*.70))
             if self.voice_late>self.received*.45 or stalled or speed<(0,105000,240000)[self.level]:
                 self.level=max(0,self.level-1)
                 self.next_upgrade=now+3
@@ -340,17 +342,20 @@ class Video:
                 self.stop()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def distant(self,who,membership,room,reader,writer,rtt,version=3):
+    async def distant(self,who,membership,room,reader,writer,rtt,version=3,initial_level=1):
         # Only the newest encoded image is eligible. Outstanding frames also have a byte ceiling.
-        quality=DistantQuality(rtt,time.monotonic())
+        quality=DistantQuality(rtt,time.monotonic(),initial_level)
         acknowledgements=asyncio.Queue(maxsize=10)
         outstanding=bytes_pending=0
         nearby_probes=0
+        awaiting_since=None
         async def receive_acks():
-            nonlocal outstanding,bytes_pending,nearby_probes
+            nonlocal outstanding,bytes_pending,nearby_probes,awaiting_since
             while True:
                 sent,profile,size=await acknowledgements.get()
+                awaiting_since=sent
                 ack=await asyncio.wait_for(reader.readexactly(1),6)
+                awaiting_since=None
                 now=time.monotonic()
                 if profile is None:
                     if ack!=b"P":
@@ -392,6 +397,11 @@ class Video:
                     writer.write(b"\x00\x00")
                     await asyncio.wait_for(writer.drain(),3)
                     next_probe=now+5
+                if awaiting_since is not None and now-awaiting_since>quality.rtt+max(.6,.55*quality.rtt):
+                    quality.level=0
+                    quality.low_fps=1
+                    await asyncio.sleep(.04)
+                    continue
                 if (not sample or sample[0]==previous or outstanding>=window or now<next_frame
                         or membership[1].audio_delayed(linger=False) or bytes_pending+len(sample[1])>DISTANT_BYTES):
                     await asyncio.sleep(.012)
@@ -414,7 +424,8 @@ class Video:
                     await asyncio.wait_for(writer.drain(),3)
                     if offset+1536<size:
                         await asyncio.sleep(.005 if version>=4 else min(.015,.6*1536/(size*profile.fps)))
-                next_frame=now+1/profile.fps
+                cadence=quality.low_fps if quality.level==0 else profile.fps
+                next_frame=now+1/cadence
         finally:
             feedback.cancel()
             await asyncio.gather(feedback,return_exceptions=True)
@@ -441,7 +452,7 @@ class Video:
                 previous = None
                 while self.connection(who) is membership and self.lobby.room == room:
                     if version>=3 and rtt>=.08:
-                        if await self.distant(who,membership,room,reader,writer,rtt,version):
+                        if await self.distant(who,membership,room,reader,writer,rtt,version,quality.level):
                             # Reopen only the video stream to discard pending ACKs from the old window.
                             break
                         return
@@ -558,7 +569,7 @@ class Video:
         if now >= self.next_scan:
             self.devices, self.next_scan = camera_devices(), now + 5
         frames = {who: item[:2] for who,item in self.remote.items()
-                  if now - item[2] < 2 and self.connection(who)}
+                  if now - item[2] < 6 and who in self.writers and self.connection(who)}
         if self.local:
             frames["self"] = self.local
         return {"active": self.capture is not None, "reconnecting": bool(self.resume_until), "error": self.error, "devices": self.devices,

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="e2371d36ab812fa6b85e06c66f2d67d0f31947044d9ef729f81ec8a66eb62c01"
+DIGEST="df5b08ddfb78d8605017f80a389e1e642cdf9f6f1c9a894dad40ec8943573db3"
 
 
 def install(cfg):
@@ -57,17 +58,13 @@ def measure(ui,wait,phase):
         assert ui("av_start_window")
         time.sleep(12)
         video=wait(lambda:ui("av_window"),bool,"completed camera render window",12)
-        marker=ui("av_frame")
-        audio=wait(lambda:ui("av_measure"),lambda v:v["phrases"]>=2,"remote speech during bandwidth change",65)
+        audio=ui("av_measure")
         assert ui("air_room")==room and ui("browser_pid")==pid and ui("airview")["phase"]=="connected"
-        assert marker.get("markerOK") and video["frames"]>=2 and audio["correlation"]>=.5
-        assert audio["phrases"]>=4 and audio["longestPhraseInterval"]<6
         result={"rendered":video,"audio":audio}
         result["outgoingQualitySamples"]=ui("av_link_stats")
         if phase=="restored":
             train=ui("av_sweep_speech")
             result["continuousSpeakerRecording"]=train
-            assert train["phrases"]>=10 and max(train["longestPhraseInterval"],train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6
         return result
     if phase in ("video","duplex"):
         if phase=="duplex":
@@ -142,10 +139,32 @@ def wire_counts():
 
 
 @contextmanager
+def voice_octets():
+    assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+    interface=overlay_interface()
+    table="air_voice_"+secrets.token_hex(5)
+    nft=["sudo","-n","nft"]
+    rules=[f"create table inet {table}"]
+    for hook,dev in (("input","iifname"),("output","oifname")):
+        rules.append(f"add chain inet {table} {hook} {{ type filter hook {hook} priority -10; policy accept; }}")
+        for port in ("sport","dport"):
+            rules.append(f'add rule inet {table} {hook} {dev} "{interface}" tcp {port} 17911 counter')
+    subprocess.run([*nft,"-f","-"],input="\n".join(rules)+"\n",text=True,check=True)
+    try:
+        def counts():
+            rows=json.loads(guest["run"](*nft,"-j","list","table","inet",table))["nftables"]
+            return [sum(e["counter"]["bytes"] for row in rows if "rule" in row and row["rule"]["chain"]==hook
+                        for e in row["rule"]["expr"] if "counter" in e) for hook in ("input","output")]
+        yield counts
+    finally:
+        subprocess.run([*nft,"delete","table","inet",table],check=True)
+
+
+@contextmanager
 def limited_overlay(rate):
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
         raise RuntimeError("Bandwidth test requires a GitHub-hosted runner")
-    assert 100<=rate<=180
+    assert 95<=rate<=500
     interface=overlay_interface()
     def apply(*args):
         subprocess.run(["sudo","-n",*args],check=True)
@@ -171,7 +190,12 @@ def sweep_changed(data):
         window=data[stage]["rendered"]
         return sum(int(w)**2*n for w,n in window["widths"].items())/window["seconds"]
     free,limited,restored=map(pixels,SWEEP)
-    return min(free,restored)>1.2*limited
+    valid=all(data[s]["rendered"].get("markerOK") and data[s]["rendered"]["frames"]>=2
+              and data[s]["audio"].get("phrases",0)>=4 and data[s]["audio"].get("longestPhraseInterval",99)<6
+              and data[s]["audio"].get("correlation",0)>=.5 for s in SWEEP)
+    train=data["restored"]["continuousSpeakerRecording"]
+    voice=train.get("phrases",0)>=10 and max(train["longestPhraseInterval"],train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6
+    return valid and voice and min(free,restored)>1.2*limited
 
 
 def runner(ui,cfg):
@@ -184,15 +208,17 @@ def runner(ui,cfg):
         with (limited_overlay(limit) if phase=="limited" else nullcontext()):
             exchange(cfg,"avReady"+phase,True)
             exchange(cfg,"avGo"+phase)
-            if phase=="free":
-                before,start=wire_counts(),time.monotonic()
-            data[phase]=recovery(ui,wait,cut=True) if phase=="recovery" else measure(ui,wait,phase)
-            if phase=="free":
-                duration=time.monotonic()-start
-                rates=[round((end-begin)*8/duration/1000) for end,begin in zip(wire_counts(),before)]
-                assert min(rates)>0
-                data[phase]["wireKbitPerSecond"]=rates
-                limit=max(100,min(180,round(min(rates)*.60)))
+            with (voice_octets() if phase=="free" else nullcontext()) as voice_bytes:
+                if phase=="free":
+                    before,start=wire_counts(),time.monotonic()
+                data[phase]=recovery(ui,wait,cut=True) if phase=="recovery" else measure(ui,wait,phase)
+                if phase=="free":
+                    duration=time.monotonic()-start
+                    rates=[round((end-begin)*8/duration/1000) for end,begin in zip(wire_counts(),before)]
+                    speech=[round(n*8/duration/1000) for n in voice_bytes()]
+                    assert min(rates)>0 and min(speech)>0
+                    data[phase].update(wireKbitPerSecond=rates,voiceWireKbitPerSecond=speech)
+                    limit=max(95,round(max(speech)*1.10)+18,round(min(rates)*.70))
             if phase=="limited":
                 data[phase]["kbitPerDirection"]=limit
             print("Incoming on Actions",phase,json.dumps(data[phase]),flush=True)

@@ -137,7 +137,15 @@ class Probe:
                 self.frames.add(hashlib.sha256(jpg).digest())
             return {"distinct":len(self.frames),"markerOK":correct,"size":size}
         if op=="av_window":
-            return panel("""return JSON.parse(win.document.documentElement.getAttribute('data-qa-video-window')||'null');""")
+            value=panel("""return JSON.parse(win.document.documentElement.getAttribute('data-qa-video-window')||'null');""")
+            if value:
+                sample=value.pop("sample",None)
+                value["markerOK"]=False
+                if sample:
+                    with Image.open(io.BytesIO(base64.b64decode(sample,validate=True))) as frame:
+                        r,g,b=frame.convert("RGB").getpixel((18,18))
+                    value["markerOK"]=b>max(r,g)+90 if self.name=="node1" else r>max(b,g)+90
+            return value
         if op=="av_link_stats":
             readings=[]
             for file in (self.root/"active-media").glob("videoQ.*-*"):
@@ -164,7 +172,7 @@ class Probe:
                 win.setTimeout(()=>{
                     doc.removeEventListener('load',loaded,true);
                     doc.documentElement.setAttribute('data-qa-video-window',JSON.stringify({
-                      widths,frames:count,fps:last>first?Math.round((count-1)*10000/(last-first))/10:0,
+                      widths,frames:count,sample:previous?.split(',')[1],fps:last>first?Math.round((count-1)*10000/(last-first))/10:0,
                       maxFrameGapMs:gap,seconds:(Date.now()-start)/1000}));
                 },length);
                 return true;
