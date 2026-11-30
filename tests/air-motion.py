@@ -63,7 +63,7 @@ class Motion(unittest.IsolatedAsyncioTestCase):
         async with motion.codec_worker("encode") as encode, motion.codec_worker("decode") as decode:
             previous = None
             inter = 0
-            for n, mode in enumerate([1]*12 + [0]*5 + [2]*4 + [1]*4):
+            for n, mode in enumerate([1]*12 + [0]*5 + [3]*6 + [0]*4 + [2]*4 + [1]*4):
                 image = Image.new("RGB",(640,360),"red")
                 ImageDraw.Draw(image).rectangle((n*12,80,n*12+100,190),fill="blue")
                 source = io.BytesIO()
@@ -75,7 +75,12 @@ class Motion(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(motion.valid_packet(packet,mode,True))
                 else:
                     self.assertFalse(motion.valid_packet(packet[:6]+b"\xff\xff"+packet[8:],mode,False))
-                jpeg = await decode(mode,packet)
+                wire_mode = motion.WIRE_MODE[mode]
+                if mode==3:
+                    self.assertEqual(wire_mode,0)
+                    self.assertEqual(motion.MODES[mode][:3],motion.MODES[wire_mode][:3])
+                    self.assertLess(motion.MODES[mode][3],motion.MODES[0][3])
+                jpeg = await decode(wire_mode,packet)
                 with Image.open(io.BytesIO(jpeg)) as picture:
                     self.assertEqual(picture.size,motion.MODES[mode][:2])
                     r,g,b=picture.getpixel((int((n*12+50)*picture.width/640),picture.height//3))

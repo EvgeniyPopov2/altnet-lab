@@ -9,9 +9,12 @@ import time
 
 
 # width, height, fps, целевой битрейт без заголовков транспорта.
-MODES = ((160, 90, 15, 16000), (320, 180, 15, 32000), (160, 90, 6, 10000))
+MODES = ((160, 90, 15, 16000), (320, 180, 15, 32000), (160, 90, 6, 10000), (160, 90, 15, 10500))
+# The lean 15-fps encoder produces ordinary 160x90 VP8. Existing receivers
+# already present these pictures at 15 fps using wire profile zero.
+WIRE_MODE = (0, 1, 2, 0)
 # Бюджет отправителя включает запас на заголовки IP, TCP и TLS каждой записи.
-WIRE_BPS = (29500, 46000, 18500)
+WIRE_BPS = (29500, 46000, 18500, 20500)
 RECORD_BYTES = 880
 RECORD_OVERHEAD = 108
 WIRE_LIMIT = 16000
@@ -130,7 +133,9 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
         if mode == 1:
             mode, reduced_at = 0, now
         elif mode == 0 and now-reduced_at >= max(3.2,baseline):
-            mode, reduced_at = 2, now
+            mode, reduced_at = 3, now
+        else:
+            return
         next_upgrade = now + 4
     async def feedback():
         nonlocal baseline, mode, next_upgrade, last_ack, reduced_at
@@ -166,7 +171,11 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                               congested and late*ACK_EVERY > frames*.5 and rate < 13)
                 if mode in (0,1) and overloaded:
                     reduce(now)
-                elif mode == 2 and now >= next_upgrade and rate >= MODES[2][2]*.8:
+                elif mode == 3 and now-reduced_at>=max(6,baseline*2) and rate<7 and late*ACK_EVERY>frames*.65:
+                    mode, reduced_at, next_upgrade = 2, now, now+4
+                elif mode == 2 and now >= next_upgrade and (rate >= MODES[2][2]*.8 or late==0):
+                    mode, reduced_at, next_upgrade = 3, now, now+3
+                elif mode == 3 and now >= next_upgrade and rate >= 11 and not congested:
                     mode, reduced_at = 0, now
                     next_upgrade = now + 3
                 elif mode == 0 and now >= next_upgrade and rate >= 12 and not congested and late*ACK_EVERY <= frames*.25:
@@ -180,7 +189,7 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
     async def transmit():
         due = 0.
         while active():
-            group, selected = await outgoing.get()
+            group, budget = await outgoing.get()
             payload = b"".join(group)
             for offset in range(0,len(payload),RECORD_BYTES):
                 await asyncio.sleep(max(0,due-time.monotonic()))
@@ -196,9 +205,10 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                 chunk = payload[offset:offset+RECORD_BYTES]
                 writer.write(chunk)
                 await asyncio.wait_for(writer.drain(),3)
-                due = now + 8*(len(chunk)+RECORD_OVERHEAD)/min(WIRE_BPS[selected],WIRE_BPS[mode])
+                due = now + 8*(len(chunk)+RECORD_OVERHEAD)/min(budget,WIRE_BPS[mode])
     tasks = [asyncio.create_task(feedback()),asyncio.create_task(transmit())]
     batch = []
+    batch_budget = max(WIRE_BPS)
     try:
         async with codec_worker("encode") as encode:
             previous = None
@@ -219,8 +229,9 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                     if outgoing.full():
                         await asyncio.sleep(.008)
                         continue
-                    outgoing.put_nowait((batch,batch[0][0]))
+                    outgoing.put_nowait((batch,batch_budget))
                     batch = []
+                    batch_budget = max(WIRE_BPS)
                 sample = latest()
                 if (not sample or sample[0] == previous or (mode == 2 and now < last_frame + 1 / MODES[mode][2] - .007)
                         or voice_waiting() or len(pending) >= 90 or sum(n for _, n in pending) > 48000):
@@ -231,7 +242,8 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                 data = await encode(selected, jpeg)
                 if not active():
                     return
-                batch.append(bytes([selected]) + len(data).to_bytes(2, "big") + data)
+                batch.append(bytes([WIRE_MODE[selected]]) + len(data).to_bytes(2, "big") + data)
+                batch_budget = min(batch_budget,WIRE_BPS[selected])
                 last_frame = now
     finally:
         for task in tasks:
@@ -260,7 +272,7 @@ async def receive(reader, writer, active, display, meter):
                     playback.result()
                 header = await asyncio.wait_for(reader.readexactly(3), 16)
                 mode, size = header[0], int.from_bytes(header[1:], "big")
-                if mode >= len(MODES) or not 3 < size <= WIRE_LIMIT:
+                if mode > 2 or not 3 < size <= WIRE_LIMIT:
                     raise ValueError("Размер видеопакета")
                 now = time.monotonic()
                 allowance = min(36., allowance + (now - updated) * 18) - 1
