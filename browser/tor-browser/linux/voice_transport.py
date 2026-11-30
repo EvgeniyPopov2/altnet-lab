@@ -727,7 +727,7 @@ async def resume_audio(reader, writer):
 
 
 class Opus:
-    def __init__(self):
+    def __init__(self, *, speech_budget=False):
         lib = self.lib = C.CDLL("libopus.so.0")
         i, p, ptr = C.c_int, C.c_void_p, C.POINTER
         signatures = {
@@ -747,12 +747,23 @@ class Opus:
         if not self.encoder or not self.decoder:
             self.close()
             raise VoiceError("Не удалось открыть речевой кодек Opus.")
+        self.packet_limit = MAX_PACKET
+        if speech_budget:
+            # OPUS_SET_BITRATE и OPUS_SET_VBR_CONSTRAINT. Фиксируем также
+            # тип указателя перед вариативными аргументами libopus на x86-64.
+            ctl = lib.opus_encoder_ctl
+            ctl.argtypes = [p, i]
+            ctl.restype = i
+            if ctl(self.encoder, 4002, i(20000)) or ctl(self.encoder, 4020, i(1)):
+                self.close()
+                raise VoiceError("Не удалось настроить речевой поток.")
+            self.packet_limit = 64
 
     def encode(self, frame):
         data = C.create_string_buffer(MAX_PACKET)
         if len(frame) != SAMPLES * 2:
             raise VoiceError("Неполный аудиокадр.")
-        n = self.lib.opus_encode(self.encoder, frame, SAMPLES, data, MAX_PACKET)
+        n = self.lib.opus_encode(self.encoder, frame, SAMPLES, data, self.packet_limit)
         if n <= 0:
             raise VoiceError("Не удалось закодировать звук.")
         return data.raw[:n]
@@ -1054,12 +1065,13 @@ class Room:
         return sorted(people, key=lambda p:p["name"])
 
     async def broadcast(self):
-        codec = Opus()
+        codecs = {}
         try:
             while True:
                 await self.ready.wait()
+                frames = {}
                 if self.session.muted:
-                    packet = b""
+                    pcm = None
                     await asyncio.sleep(.12)
                 else:
                     pcm = await self.session.devices.read()
@@ -1067,27 +1079,34 @@ class Room:
                         continue
                     pcm = self.session.noise.process(pcm)
                     self.session.local.feed(pcm)
-                    packet = codec.encode(pcm)
-                frame = struct.pack("!H", len(packet)) + packet
-                for _, _, queue in self.members.values():
+                for _, meter, queue in self.members.values():
+                    distant = bool(meter.distant_video)
+                    if distant not in frames:
+                        packet = b""
+                        if pcm is not None:
+                            if distant not in codecs:
+                                codecs[distant] = Opus(speech_budget=distant)
+                            packet = codecs[distant].encode(pcm)
+                        frames[distant] = struct.pack("!H", len(packet)) + packet
                     if queue.full():
                         queue.get_nowait()
-                    queue.put_nowait(frame)
+                    queue.put_nowait(frames[distant])
                 # parec иногда отдаёт накопленные кадры одной пачкой. Даём
                 # каждому соединению опустошить очередь между чтениями.
                 await asyncio.sleep(0)
         finally:
-            codec.close()
+            for codec in codecs.values():
+                codec.close()
 
     async def transmit(self, writer, queue, meter):
         while True:
             first=await queue.get()
             group=[first]
             if meter.distant_video and first!=b"\x00\x00":
-                # Preserve every encoded Opus packet and its existing length prefix.
-                # Three 20 ms blocks share one TLS record and one set of network headers.
-                deadline=time.monotonic()+.043
-                while len(group)<3:
+                # На дальнем маршруте пять исходных 20-мс кадров могут разделить
+                # один заголовок TLS/TCP. Граница каждого кадра сохраняется.
+                deadline=time.monotonic()+.084
+                while len(group)<5:
                     try:
                         group.append(await asyncio.wait_for(queue.get(),deadline-time.monotonic()))
                     except asyncio.TimeoutError:

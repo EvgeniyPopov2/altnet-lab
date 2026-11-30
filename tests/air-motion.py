@@ -1,5 +1,6 @@
 """Передача разных кадров, изменение профиля и отклонение повреждённого заголовка VP8."""
 import asyncio
+from contextlib import asynccontextmanager
 import io
 import os
 import time
@@ -7,7 +8,7 @@ from pathlib import Path
 import sys
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image, ImageDraw
 
@@ -16,6 +17,48 @@ import air_motion as motion
 
 
 class Motion(unittest.IsolatedAsyncioTestCase):
+    def test_budgeted_opus_keeps_every_twenty_millisecond_block(self):
+        import voice_transport as voice
+        codec=voice.Opus(speech_budget=True)
+        try:
+            for _ in range(40):
+                frame=codec.encode(os.urandom(2*voice.SAMPLES))
+                self.assertLessEqual(len(frame),64)
+                self.assertEqual(len(codec.decode(frame)),2*voice.SAMPLES)
+        finally:
+            codec.close()
+
+    async def test_voice_queue_preempts_an_already_encoded_keyframe(self):
+        wire=[]
+        blocked=True
+        emitted=asyncio.Event()
+        def write(data):
+            nonlocal blocked
+            wire.append(data)
+            blocked=True
+            emitted.set()
+        @asynccontextmanager
+        async def worker(direction):
+            yield AsyncMock(return_value=b"k"*1500)
+        with patch.object(motion,"codec_worker",worker):
+            task=asyncio.create_task(motion.send(asyncio.StreamReader(),
+                SimpleNamespace(write=write,drain=AsyncMock()),lambda:True,lambda:(1,b"source"),
+                .5,lambda *_:None,voice_waiting=lambda:blocked))
+            try:
+                await asyncio.sleep(.17)
+                self.assertEqual(wire,[])
+                blocked=False
+                await asyncio.wait_for(emitted.wait(),1)
+                emitted.clear()
+                await asyncio.sleep(.20)
+                self.assertEqual(list(map(len,wire)),[motion.RECORD_BYTES])
+                blocked=False
+                await asyncio.wait_for(emitted.wait(),1)
+                self.assertEqual(b"".join(wire),bytes([1])+int(1500).to_bytes(2,"big")+b"k"*1500)
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+
     async def test_real_encoder_decoder_and_profile_changes(self):
         async with motion.codec_worker("encode") as encode, motion.codec_worker("decode") as decode:
             previous = None

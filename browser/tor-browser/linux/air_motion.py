@@ -9,7 +9,11 @@ import time
 
 
 # width, height, fps, целевой битрейт без заголовков транспорта.
-MODES = ((160, 90, 15, 22000), (320, 180, 15, 54000), (160, 90, 6, 13000))
+MODES = ((160, 90, 15, 18000), (320, 180, 15, 40000), (160, 90, 6, 10000))
+# Бюджет отправителя включает запас на заголовки IP, TCP и TLS каждой записи.
+WIRE_BPS = (33000, 55000, 18500)
+RECORD_BYTES = 880
+RECORD_OVERHEAD = 108
 WIRE_LIMIT = 16000
 JPEG_LIMIT = 49152
 ACK_EVERY = 4
@@ -111,14 +115,15 @@ async def codec_worker(direction):
         await proc.communicate()
 
 
-async def send(reader, writer, active, latest, rtt, report, *, pending_probe=False):
+async def send(reader, writer, active, latest, rtt, report, *, pending_probe=False, voice_waiting=lambda:False):
     pending = deque()
     mode = 1
     baseline = max(.04, min(rtt, 3.5))
     last_ack = None
     next_upgrade = 0.
+    delayed_replies = 0
     async def feedback():
-        nonlocal baseline, mode, next_upgrade, last_ack
+        nonlocal baseline, mode, next_upgrade, last_ack, delayed_replies
         start = None
         frames = size = late = 0
         if pending_probe and await asyncio.wait_for(reader.readexactly(1),12) != b"P":
@@ -133,6 +138,10 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
             now = time.monotonic()
             latency = now - stamp
             last_ack = now
+            delayed_replies = delayed_replies + 1 if reply == b"S" else 0
+            if delayed_replies >= 2 and latency > baseline + .35:
+                mode = 2
+                next_upgrade = now + 5
             if start is None:
                 # Пустое эхо и медиапакет на Tor могут иметь разную задержку.
                 baseline = latency
@@ -148,44 +157,64 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                 overloaded = (rate < 10.5 and len(pending) > 18 or
                               congested and late*ACK_EVERY > frames*.5 and rate < 13)
                 if mode in (0,1) and overloaded:
-                    mode = 0 if mode == 1 else 2
-                    next_upgrade = now + 7
+                    mode = 2
+                    next_upgrade = now + 5
                 elif mode != 1 and now >= next_upgrade and rate >= MODES[mode][2]*.8:
                     mode = 0 if mode == 2 else 1
-                    next_upgrade = now + 5
+                    next_upgrade = now + 3
                 if not congested or rate >= MODES[mode][2]*.8:
                     baseline += .25*(latency-baseline)
                 report(mode,round(size*8/elapsed/1000),round(latency*1000),late,frames)
                 start, frames, size, late = now, 0, 0, 0
-    task = asyncio.create_task(feedback())
+    outgoing = asyncio.Queue(maxsize=1)
+    async def transmit():
+        due = 0.
+        while active():
+            group, selected = await outgoing.get()
+            payload = b"".join(group)
+            for offset in range(0,len(payload),RECORD_BYTES):
+                await asyncio.sleep(max(0,due-time.monotonic()))
+                # Голосовой поток на своём TLS-соединении получает возможность
+                # опустошить очередь перед следующей порцией изображения.
+                while active() and voice_waiting():
+                    await asyncio.sleep(.015)
+                if not active():
+                    return
+                now = time.monotonic()
+                if not offset:
+                    pending.extend((now,len(frame)) for frame in group)
+                chunk = payload[offset:offset+RECORD_BYTES]
+                writer.write(chunk)
+                await asyncio.wait_for(writer.drain(),3)
+                due = now + 8*(len(chunk)+RECORD_OVERHEAD)/min(WIRE_BPS[selected],WIRE_BPS[mode])
+    tasks = [asyncio.create_task(feedback()),asyncio.create_task(transmit())]
     batch = []
-    async def flush():
-        sent = time.monotonic()
-        pending.extend((sent,len(item)) for item in batch)
-        writer.write(b"".join(batch))
-        batch.clear()
-        await asyncio.wait_for(writer.drain(), 3)
     try:
         async with codec_worker("encode") as encode:
             previous = None
             last_frame = 0.
             while active():
-                if task.done():
-                    task.result()
+                for task in tasks:
+                    if task.done():
+                        task.result()
                 now = time.monotonic()
                 if pending and now - (last_ack or pending[0][0]) > 16:
                     raise TimeoutError("Поток камеры")
                 if (mode == 1 and last_ack is not None and now-last_ack > max(1.3, baseline*.75)
                         and len(pending) > max(30, baseline*15+8) and now-pending[0][0] > baseline+.80):
-                    mode = 0
-                    next_upgrade = now + 7
+                    mode = 2
+                    next_upgrade = now + 5
                 # Останавливаем подачу новых картинок, пока не пройдёт очередь
                 # на маршруте. Уже отправленные опорные кадры остаются в потоке.
-                if batch and now-last_frame > .11:
-                    await flush()
+                if batch and (len(batch)>=3 or now-last_frame>.14 or mode==2):
+                    if outgoing.full():
+                        await asyncio.sleep(.008)
+                        continue
+                    outgoing.put_nowait((batch,batch[0][0]))
+                    batch = []
                 sample = latest()
                 if (not sample or sample[0] == previous or (mode == 2 and now < last_frame + 1 / MODES[mode][2] - .007)
-                        or len(pending) >= 90 or sum(n for _, n in pending) > 72000):
+                        or voice_waiting() or len(pending) >= 90 or sum(n for _, n in pending) > 48000):
                     await asyncio.sleep(.005)
                     continue
                 selected = mode
@@ -194,12 +223,11 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                 if not active():
                     return
                 batch.append(bytes([selected]) + len(data).to_bytes(2, "big") + data)
-                if len(batch) == 2 or selected == 2:
-                    await flush()
                 last_frame = now
     finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def receive(reader, writer, active, display, meter):

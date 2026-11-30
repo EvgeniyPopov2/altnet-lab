@@ -17,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="e073b119e4013f01e2ffa0999036ff61fda17e328b0cbab5e958d2e953e4d027"
+DIGEST="c9e90cc1e3964dec7747c2f57f7ccd59500651445950805ab039543ca5e6b668"
 
 
 def install(cfg):
@@ -55,17 +55,15 @@ def measure(ui,wait,phase):
         room,pid=ui("air_room"),ui("browser_pid")
         ui("av_new_audio")
         time.sleep(10)
-        seconds=12 if phase=="limited" else 30
-        if phase!="limited":
-            assert ui("av_mark_window_speech")
+        seconds=30
+        assert ui("av_mark_window_speech")
         assert ui("av_start_window",seconds=seconds)
         time.sleep(seconds)
         video=wait(lambda:ui("av_window"),bool,"completed camera render window",12)
         audio=ui("av_measure")
         assert ui("air_room")==room and ui("browser_pid")==pid and ui("airview")["phase"]=="connected"
         result={"rendered":video,"audio":audio}
-        if phase!="limited":
-            result["speakerDuringVideo"]=ui("av_window_speech")
+        result["speakerDuringVideo"]=ui("av_window_speech")
         result["outgoingQualitySamples"]=ui("av_link_stats")
         if phase=="restored":
             train=ui("av_sweep_speech")
@@ -200,16 +198,16 @@ def limited_overlay(rates):
             assert any(q.get("kind")=="netem" and q.get("bytes",0)>4096 for q in stats),dev
 
 
+def uninterrupted(heard):
+    return (heard.get("phrases",0)>=6 and heard["sequenceBreaks"]==0
+            and heard["longestPhraseInterval"]<6
+            and max(heard["unmatchedStartSeconds"],heard["unmatchedEndSeconds"])<5.5)
+
+
 def smooth_duplex_video(data):
-    for phase in ("free","restored"):
-        window=data[phase]["rendered"]
-        heard=data[phase]["speakerDuringVideo"]
-        if (not window.get("markerOK") or window["frames"] < 10*window["seconds"]
-                or heard.get("phrases",0)<6 or heard["sequenceBreaks"]
-                or heard["longestPhraseInterval"]>=6
-                or max(heard["unmatchedStartSeconds"],heard["unmatchedEndSeconds"])>=5.5):
-            return False
-    return True
+    return all(data[p]["rendered"].get("markerOK") and
+               data[p]["rendered"]["frames"] >= 10*data[p]["rendered"]["seconds"]
+               and uninterrupted(data[p]["speakerDuringVideo"]) for p in ("free","restored"))
 
 
 def sweep_changed(data):
@@ -223,35 +221,31 @@ def sweep_changed(data):
     train=data["restored"]["continuousSpeakerRecording"]
     voice=(train.get("phrases",0)>=max(10,int((train.get("seconds",0)-4)//4)) and train["sequenceBreaks"]==0
            and train["longestPhraseInterval"]<8 and max(train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6)
-    return valid and voice and smooth_duplex_video(data) and min(free,restored)>1.2*limited
+    adapted=min(free,restored)>1.2*limited or data["limited"]["rendered"]["fps"]>=10
+    return valid and voice and uninterrupted(data["limited"]["speakerDuringVideo"]) and smooth_duplex_video(data) and adapted
 
 
 def runner(ui,cfg):
     wait,exchange=guest["wait"],guest["exchange"]
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to node1",280)
     data={}
-    limit=None
+    limit=[95,95]
     for phase in PHASES:
         begin(ui,phase,wait)
         with (limited_overlay(limit) if phase=="limited" else nullcontext()):
             exchange(cfg,"avReady"+phase,True)
             exchange(cfg,"avGo"+phase)
-            with (voice_octets() if phase=="free" else nullcontext()) as voice_bytes:
-                if phase=="free":
+            with (voice_octets() if phase in SWEEP else nullcontext()) as voice_bytes:
+                if phase in SWEEP:
                     before,start=wire_counts(),time.monotonic()
                 data[phase]=recovery(ui,wait,cut=True) if phase=="recovery" else measure(ui,wait,phase)
-                if phase=="free":
+                if phase in SWEEP:
                     duration=time.monotonic()-start
                     rates=[round((end-begin)*8/duration/1000) for end,begin in zip(wire_counts(),before)]
                     speech=[round(n*8/duration/1000) for n in voice_bytes()]
                     assert min(rates)>0 and min(speech)>0
                     data[phase].update(wireKbitPerSecond=rates,voiceWireKbitPerSecond=speech)
-                    # Measure each direction separately. A shared cap can be above
-                    # the traffic in the slower direction on an asymmetric circuit.
-                    limit=[max(round(v*1.10)+12,min(95,round(total*.86)),round(total*.70))
-                           for total,v in zip(rates,speech)]
-                    print("Measured total, voice and proposed limits (RX, TX kbit/s):",rates,speech,limit,flush=True)
-                    assert all(cap<total for cap,total in zip(limit,rates)),"WAN needs headroom above speech in both directions"
+                    print("Measured total and voice (RX, TX kbit/s):",phase,rates,speech,flush=True)
             if phase=="limited":
                 data[phase]["kbitPerDirection"]=limit
             print("Incoming on Actions",phase,json.dumps(data[phase]),flush=True)

@@ -547,7 +547,8 @@ class Video:
                                 lambda: self.connection(who) is membership and self.lobby.room == room,
                                 lambda: self.encoded.get(MOTION_SOURCE), rtt,
                                 lambda *values: self.lobby.voice.media_diagnostic(event="videoQ."+".".join(map(str,values))),
-                                pending_probe=pending_probe)
+                                pending_probe=pending_probe,
+                                voice_waiting=lambda: membership[2] is not None and membership[2].qsize()>=3)
                         finally:
                             membership[1].distant_video.discard(token)
                         return
