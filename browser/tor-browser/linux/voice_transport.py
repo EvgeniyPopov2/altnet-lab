@@ -874,7 +874,9 @@ def microphone_for(sink):
 
 def audio_process(program, *, recording, sink):
     device = microphone_for(sink) if recording else sink
-    args = [program, "--device=" + device, "--raw", f"--rate={RATE}", "--channels=1", "--format=s16le", "--latency-msec=40"]
+    latency = 40 if recording else 140
+    args = [program, "--device=" + device, "--raw", f"--rate={RATE}", "--channels=1", "--format=s16le",
+            f"--latency-msec={latency}", "--process-time-msec=20"]
     return start_audio(args, recording)
 
 
@@ -1355,9 +1357,11 @@ class Session:
                     # следующие пакеты. Pulse получает их по часам аудиокадров.
                     now = time.monotonic()
                     if deadline is None:
-                        deadline = now + .42
-                    elif now - deadline > .06:
-                        deadline = now
+                        await asyncio.sleep(.42)
+                        now = time.monotonic()
+                        deadline = now - .12
+                    elif now - deadline > .6:
+                        deadline = now - .12
                     await asyncio.sleep(max(0, deadline - now))
                     deadline += SAMPLES / RATE
                 else:

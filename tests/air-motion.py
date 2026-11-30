@@ -20,7 +20,7 @@ class Motion(unittest.IsolatedAsyncioTestCase):
         async with motion.codec_worker("encode") as encode, motion.codec_worker("decode") as decode:
             previous = None
             inter = 0
-            for n, mode in enumerate([1]*12 + [0]*5 + [1]*4):
+            for n, mode in enumerate([1]*12 + [0]*5 + [2]*4 + [1]*4):
                 image = Image.new("RGB",(640,360),"red")
                 ImageDraw.Draw(image).rectangle((n*12,80,n*12+100,190),fill="blue")
                 source = io.BytesIO()
@@ -65,7 +65,8 @@ class Motion(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(finished(),2)
             self.assertEqual([data[0] for data,_ in played],list(range(1,25)))
             self.assertLess(max(b[1]-a[1] for a,b in zip(played,played[1:])),.08)
-            self.assertGreater(played[-1][1]-played[0][1],.40)
+            # Первые 120 мс передаются в буфер устройства одним блоком.
+            self.assertGreater(played[-1][1]-played[0][1],.30)
         finally:
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)

@@ -17,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="c3477511f473557efb181d2f3496fdb7016854cbba0420e3954a8aa2f3cd82bb"
+DIGEST="3c4284b0a9d3a0b076f2fc8605326b58b0ba5bac8eec1ea20aeb7d9d7800f2d0"
 
 
 def install(cfg):
@@ -56,12 +56,16 @@ def measure(ui,wait,phase):
         ui("av_new_audio")
         time.sleep(10)
         seconds=12 if phase=="limited" else 30
+        if phase!="limited":
+            assert ui("av_mark_window_speech")
         assert ui("av_start_window",seconds=seconds)
         time.sleep(seconds)
         video=wait(lambda:ui("av_window"),bool,"completed camera render window",12)
         audio=ui("av_measure")
         assert ui("air_room")==room and ui("browser_pid")==pid and ui("airview")["phase"]=="connected"
         result={"rendered":video,"audio":audio}
+        if phase!="limited":
+            result["speakerDuringVideo"]=ui("av_window_speech")
         result["outgoingQualitySamples"]=ui("av_link_stats")
         if phase=="restored":
             train=ui("av_sweep_speech")
@@ -207,8 +211,13 @@ def sweep_changed(data):
     train=data["restored"]["continuousSpeakerRecording"]
     voice=(train.get("phrases",0)>=max(10,int((train.get("seconds",0)-4)//4)) and train["sequenceBreaks"]==0
            and train["longestPhraseInterval"]<8 and max(train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6)
-    smooth=all(data[phase]["rendered"]["frames"] >= 10*data[phase]["rendered"]["seconds"]
-               for phase in ("free","restored"))
+    def smooth_window(phase):
+        window=data[phase]["rendered"]
+        heard=data[phase]["speakerDuringVideo"]
+        return (window["frames"] >= 10*window["seconds"] and heard.get("phrases",0)>=6
+                and heard["sequenceBreaks"]==0 and heard["longestPhraseInterval"]<6
+                and max(heard["unmatchedStartSeconds"],heard["unmatchedEndSeconds"])<5.5)
+    smooth=all(smooth_window(phase) for phase in ("free","restored"))
     return valid and voice and smooth and min(free,restored)>1.2*limited
 
 

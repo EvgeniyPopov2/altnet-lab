@@ -9,7 +9,7 @@ import time
 
 
 # width, height, fps, целевой битрейт без заголовков транспорта.
-MODES = ((160, 90, 6, 15000), (320, 180, 15, 54000))
+MODES = ((160, 90, 15, 22000), (320, 180, 15, 54000), (160, 90, 6, 13000))
 WIRE_LIMIT = 16000
 JPEG_LIMIT = 49152
 ACK_EVERY = 4
@@ -143,17 +143,26 @@ async def send(reader, writer, active, latest, rtt, report):
             if elapsed >= max(3.2,baseline*1.8):
                 rate = frames / elapsed
                 congested = latency > baseline + max(.38,baseline*.30)
-                if mode and (rate < 10.5 and len(pending) > 15 or
-                             congested and late*ACK_EVERY > frames*.5 and rate < 13):
-                    mode = 0
+                overloaded = (rate < 10.5 and len(pending) > 18 or
+                              congested and late*ACK_EVERY > frames*.5 and rate < 13)
+                if mode in (0,1) and overloaded:
+                    mode = 0 if mode == 1 else 2
                     next_upgrade = now + 7
-                elif not mode and now >= next_upgrade and rate >= 4.6 and len(pending) < 32:
-                    mode = 1
-                if not congested or rate >= 12:
+                elif mode != 1 and now >= next_upgrade and rate >= MODES[mode][2]*.8:
+                    mode = 0 if mode == 2 else 1
+                    next_upgrade = now + 5
+                if not congested or rate >= MODES[mode][2]*.8:
                     baseline += .25*(latency-baseline)
                 report(mode,round(size*8/elapsed/1000),round(latency*1000),late,frames)
                 start, frames, size, late = now, 0, 0, 0
     task = asyncio.create_task(feedback())
+    batch = []
+    async def flush():
+        sent = time.monotonic()
+        pending.extend((sent,len(item)) for item in batch)
+        writer.write(b"".join(batch))
+        batch.clear()
+        await asyncio.wait_for(writer.drain(), 3)
     try:
         async with codec_worker("encode") as encode:
             previous = None
@@ -164,17 +173,17 @@ async def send(reader, writer, active, latest, rtt, report):
                 now = time.monotonic()
                 if pending and now - (last_ack or pending[0][0]) > 8:
                     raise TimeoutError("Поток камеры")
-                if (mode and last_ack is not None and now-last_ack > max(1.3, baseline*.75)
-                        and len(pending) > max(24, baseline*15+6) and now-pending[0][0] > baseline+.80):
+                if (mode == 1 and last_ack is not None and now-last_ack > max(1.3, baseline*.75)
+                        and len(pending) > max(30, baseline*15+8) and now-pending[0][0] > baseline+.80):
                     mode = 0
                     next_upgrade = now + 7
                 # Останавливаем подачу новых картинок, пока не пройдёт очередь
                 # на маршруте. Уже отправленные опорные кадры остаются в потоке.
-                backed_up = (last_ack is not None and pending and len(pending) > max(12, baseline*15+3)
-                             and now-pending[0][0] > baseline+.55)
+                if batch and now-last_frame > .11:
+                    await flush()
                 sample = latest()
-                if (not sample or sample[0] == previous or (mode == 0 and now < last_frame + 1 / MODES[mode][2] - .007)
-                        or backed_up or len(pending) >= 58 or sum(n for _, n in pending) > 52000):
+                if (not sample or sample[0] == previous or (mode == 2 and now < last_frame + 1 / MODES[mode][2] - .007)
+                        or len(pending) >= 90 or sum(n for _, n in pending) > 72000):
                     await asyncio.sleep(.005)
                     continue
                 selected = mode
@@ -182,9 +191,9 @@ async def send(reader, writer, active, latest, rtt, report):
                 data = await encode(selected, jpeg)
                 if not active():
                     return
-                pending.append((time.monotonic(), len(data)))
-                writer.write(bytes([selected]) + len(data).to_bytes(2, "big") + data)
-                await asyncio.wait_for(writer.drain(), 3)
+                batch.append(bytes([selected]) + len(data).to_bytes(2, "big") + data)
+                if len(batch) == 2 or selected == 2:
+                    await flush()
                 last_frame = now
     finally:
         task.cancel()

@@ -314,6 +314,12 @@ class Probe:
             self.sweep_offset=self.output.stat().st_size//2*2
             self.input_offset=self.input_monitor.stat().st_size//2*2
             return True
+        if op=="av_mark_window_speech":
+            self.window_offset=self.output.stat().st_size//2*2
+            return True
+        if op=="av_window_speech":
+            raw=np.memmap(self.output,dtype="<i2",mode="r",offset=self.window_offset)
+            return speech_train(raw,self.reference)
         if op=="av_sweep_speech":
             raw=np.memmap(self.output,dtype="<i2",mode="r",offset=self.sweep_offset)
             result=speech_train(raw,self.reference)
