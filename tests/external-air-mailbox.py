@@ -22,7 +22,7 @@ for phase in ("video","off","strong","duplex","free","limited","restored","recov
     INCOMING.update({"avReady"+phase,"avDone"+phase})
     OUTGOING.update({"avGo"+phase,"avAck"+phase})
 state = {}
-INCOMING.add("avReceipt")
+INCOMING.update({"avReceipt","avJoined"})
 lock = threading.Lock()
 token = secrets.token_urlsafe(32)
 

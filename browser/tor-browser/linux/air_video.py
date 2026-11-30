@@ -100,12 +100,19 @@ def encode_frame(jpeg, profiles):
             if image.size != (HIGH.width,HIGH.height):
                 raise ValueError("Неожиданный формат камеры")
             for p in remaining:
-                scaled = image if image.size==(p.width,p.height) else image.resize((p.width,p.height), Image.Resampling.BILINEAR if hasattr(Image,"Resampling") else Image.BILINEAR)
-                for quality in (p.quality, 32, 16, 9, 5):
-                    out = io.BytesIO()
-                    scaled.save(out, format="JPEG", quality=quality, subsampling=2)
-                    if out.tell() <= p.limit:
-                        encoded[p] = out.getvalue()
+                geometries=[p]
+                if p in DISTANT:
+                    geometries.extend(smaller for smaller in reversed(DISTANT) if smaller.width<p.width)
+                for geometry in geometries:
+                    size=(geometry.width,geometry.height)
+                    scaled = image if image.size==size else image.resize(size, Image.Resampling.BILINEAR if hasattr(Image,"Resampling") else Image.BILINEAR)
+                    for quality in (p.quality, 32, 16, 9, 5):
+                        out = io.BytesIO()
+                        scaled.save(out, format="JPEG", quality=quality, subsampling=2)
+                        if out.tell() <= min(p.limit,geometry.limit):
+                            encoded[p] = out.getvalue()
+                            break
+                    if p in encoded:
                         break
     return encoded
 
@@ -161,6 +168,7 @@ class DistantQuality:
         rate=self.received/seconds
         sustainable=min(profile.fps,max(1,DISTANT_BYTES//size)/max(self.rtt,.1))
         congested=(self.fastest>self.rtt+max(.38,.65*self.rtt) or rate<sustainable*.48
+                   or (self.level==2 and rate<2.2 and self.fastest>self.rtt+.15)
                    or self.voice_late>self.received*.45)
         old_level=self.level
         if congested:
@@ -317,29 +325,45 @@ class Video:
         quality=DistantQuality(rtt,time.monotonic())
         acknowledgements=asyncio.Queue(maxsize=10)
         outstanding=bytes_pending=0
+        nearby_probes=0
         async def receive_acks():
-            nonlocal outstanding,bytes_pending
+            nonlocal outstanding,bytes_pending,nearby_probes
             while True:
                 sent,profile,size=await acknowledgements.get()
                 ack=await asyncio.wait_for(reader.readexactly(1),6)
+                now=time.monotonic()
+                if profile is None:
+                    if ack!=b"P":
+                        raise ValueError("Некорректное подтверждение пробы")
+                    sample=now-sent
+                    nearby_probes=nearby_probes+1 if sample<.06 else 0
+                    quality.rtt=max(.02,min(quality.rtt*1.03,sample))
+                    continue
                 if ack not in (b"S",b"V"):
                     raise ValueError("Некорректное подтверждение видео")
-                now=time.monotonic()
                 quality.observe(profile,now-sent,ack==b"S",now,size)
                 outstanding-=1
                 bytes_pending-=size
         feedback=asyncio.create_task(receive_acks())
         previous=None
         next_frame=0
+        next_probe=time.monotonic()+5
         try:
             while self.connection(who) is membership and self.lobby.room==room:
                 if feedback.done():
                     feedback.result()
+                if nearby_probes>=2:
+                    return True
                 profile=DISTANT[quality.level]
                 self.quality[who]=profile
                 sample=self.encoded.get(profile)
-                window=min(9,max(2,math.ceil((rtt+.18)*profile.fps)+1))
+                window=min(9,max(2,math.ceil((quality.rtt+.18)*profile.fps)+1))
                 now=time.monotonic()
+                if now>=next_probe and not acknowledgements.full():
+                    acknowledgements.put_nowait((now,None,0))
+                    writer.write(b"\x00\x00")
+                    await asyncio.wait_for(writer.drain(),3)
+                    next_probe=now+5
                 if (not sample or sample[0]==previous or outstanding>=window or now<next_frame
                         or membership[1].audio_delayed(linger=False) or bytes_pending+len(sample[1])>DISTANT_BYTES):
                     await asyncio.sleep(.012)
@@ -380,12 +404,14 @@ class Video:
                 if reply != (b"A" if version>=2 else b"V"):
                     return
                 rtt = time.monotonic()-start
-                if version==3 and rtt>=.08:
-                    await self.distant(who,membership,room,reader,writer,rtt)
-                    return
                 next_probe = 0.
                 previous = None
                 while self.connection(who) is membership and self.lobby.room == room:
+                    if version==3 and rtt>=.08:
+                        if await self.distant(who,membership,room,reader,writer,rtt):
+                            # Reopen only the video stream to discard pending ACKs from the old window.
+                            break
+                        return
                     if version>=2 and time.monotonic()>=next_probe:
                         start=time.monotonic()
                         writer.write(b"\x00\x00")

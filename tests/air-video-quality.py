@@ -20,6 +20,27 @@ def jpeg(width,height):
 
 
 class Quality(unittest.TestCase):
+    def test_slow_route_uses_several_frames_and_responds_to_queueing(self):
+        controller=camera["DistantQuality"](.65,0)
+        remote=camera["DISTANT"]
+        for i in range(44):
+            controller.observe(remote[1],.70,False,i/6,3500)
+        self.assertEqual(controller.level,2)
+        for i in range(8):
+            controller.observe(remote[2],1.6,True,8+i/2,8500)
+        self.assertEqual(controller.level,1)
+
+    def test_long_route_encoder_byte_caps(self):
+        from random import Random
+        source=Image.frombytes("RGB",(640,360),Random(12345).randbytes(640*360*3))
+        out=io.BytesIO()
+        source.save(out,"JPEG",quality=55)
+        distant=camera["DISTANT"]
+        frames=camera["encode_frame"](out.getvalue(),distant)
+        for profile in distant:
+            self.assertLessEqual(len(frames[profile]),profile.limit)
+            self.assertTrue(camera["frame_ok"](frames[profile]))
+
     def test_hysteresis_and_independent_receivers(self):
         quality=camera["LinkQuality"]()
         other=camera["LinkQuality"]()
@@ -56,6 +77,29 @@ class Legacy(unittest.IsolatedAsyncioTestCase):
         self.lobby=SimpleNamespace(known={"peer":(self.contact,b"pin")},roster=[self.contact],room="same",
             session=SimpleNamespace(phase="connected",room=SimpleNamespace(members=self.members)))
         self.video=camera["Video"](self.lobby)
+
+    async def test_distant_link_pipelines_with_a_fixed_byte_budget(self):
+        member=self.members["peer"]
+        member[1].audio_delayed.return_value=False
+        reader=asyncio.StreamReader()
+        writer=Mock(drain=AsyncMock())
+        profile=camera["DISTANT"][1]
+        packet=b"x"*profile.limit
+        header=len(packet).to_bytes(2,"big")+bytes([48])
+        task=asyncio.create_task(self.video.distant("peer",member,"same",reader,writer,.9))
+        try:
+            for n in range(45):
+                self.video.encoded[profile]=(n,packet)
+                await asyncio.sleep(.02)
+            starts=sum(c.args[0].startswith(header) for c in writer.write.call_args_list)
+            self.assertGreater(starts,1)
+            self.assertLessEqual(starts*len(packet),camera["DISTANT_BYTES"])
+            reader.feed_data(b"V"*starts)
+            await asyncio.sleep(.15)
+            self.assertGreater(sum(c.args[0].startswith(header) for c in writer.write.call_args_list),starts)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
 
     async def test_fallback_uses_new_authenticated_stream_and_legacy_frames(self):
         versions=[]

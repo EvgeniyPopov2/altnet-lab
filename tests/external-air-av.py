@@ -16,7 +16,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="c0a5638f98bf9b9a64e2035e569287607fc3b260272b2bd6531123ac0c069840"
+DIGEST="a665b67f59cb4099722e7f99c5230b381d6b5d76c28ebb5b46e306d630e0b962"
 
 
 def install(cfg):
@@ -179,7 +179,9 @@ def runner(ui,cfg):
 
 def host(e,slot,wait,mark):
     ui=e.cmd
-    wait(lambda:ui("airview"),lambda s:s["phase"]=="invited" and "Р­С„РёСЂ РЎС‚СЂРёР¶" in s["text"],"incoming from external participant",280)
+    wait(lambda:slot("avJoined"),bool,"guest acceptance and verified overlay after approval",570)
+    mark("External participant confirmed the signed identity and authenticated route")
+    wait(lambda:ui("airview"),lambda s:s["phase"]=="invited" and "Р В­РЎвЂћР С‘РЎР‚ Р РЋРЎвЂљРЎР‚Р С‘Р В¶" in s["text"],"incoming from external participant",280)
     assert not ui("has_capture")
     ui("airclick",selector='[data-air-action="accept"]')
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to external participant")

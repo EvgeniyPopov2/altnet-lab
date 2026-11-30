@@ -99,11 +99,12 @@ async def video_window(calls, peers, room, seconds):
     return result
 
 
-async def bandwidth_sweep(calls,peers,room,shape):
+async def bandwidth_sweep(calls,peers,room,shape,delay,baseline):
     from contextlib import nullcontext
     membership=[c.video.connection(peers[1-i][0]["id"]) for i,c in enumerate(calls)]
     checks=[]
-    for stage,rate in (("free",None),("limited",360),("restored",None)):
+    rendered=[{},{}]
+    for stage,rate in (("free",None),("limited",180 if delay else 360),("restored",None)):
         with (shape(rate) if rate else nullcontext()):
             start=time.monotonic()
             before=heard.copy()
@@ -121,15 +122,24 @@ async def bandwidth_sweep(calls,peers,room,shape):
             print("Adaptive",stage,json.dumps(results),flush=True)
             for i,v in enumerate(results):
                 assert calls[i].video.connection(peers[1-i][0]["id"]) is membership[i]
-                checks.append((stage,i,"voice",v["pcmFps"]>=43 and v["longestAudioGapMs"]<=300 and v["speechBlocks"]>80))
-                if rate:
+                # Report absolute gaps as well. On a delayed path allow one additional
+                # round trip to react to the bandwidth step, relative to voice alone.
+                budget=max(300,baseline[i]+2*delay) if delay else 300
+                checks.append((stage,i,"voice",v["pcmFps"]>=43 and v["longestAudioGapMs"]<=budget and v["speechBlocks"]>80))
+                if delay:
+                    rendered[i][stage]=sum(int(w)**2*n for w,n in v["widths"].items())
+                    checks.append((stage,i,"moving video",v["fps"]>=1))
+                elif rate:
                     checks.append((stage,i,"video",v["widths"].get("160",0)+v["widths"].get("320",0)>0 and v["fps"]<8))
                 else:
                     checks.append((stage,i,"video",v["widths"].get("640",0)>=30 and v["fps"]>=8))
+    if delay:
+        for i,r in enumerate(rendered):
+            checks.append(("sweep",i,"rendered pixels",min(r["free"],r["restored"])>1.2*r["limited"]))
     assert all(ok for _,_,_,ok in checks),[v[:3] for v in checks if not v[-1]]
 
 
-async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None):
+async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None, delay=0):
     with tempfile.TemporaryDirectory() as path, patch.object(voice,"Pulse",TestPulse), ExitStack() as devices:
         calls = [Lobby(voice),Lobby(voice)]
         peers = [await one(c,i,Path(path),addresses[i],interface) for i,c in enumerate(calls)]
@@ -145,6 +155,14 @@ async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None):
                 call.start(room,[v for v,_ in peers],peers[0][0]["id"])
             await until(lambda: all(c.session.phase=="connected" for c in calls),25)
             await until(lambda: min(heard.values())>8)
+            baseline=[0,0]
+            if delay:
+                start=time.monotonic()
+                await asyncio.sleep(8)
+                for i,times in enumerate(playback):
+                    samples=[t for t in times if t>=start]
+                    baseline[i]=round(1000*max(b-a for a,b in zip(samples,samples[1:])))
+                print("Voice-only maximum arrival gaps (ms):",baseline,flush=True)
             assert all(c.video.capture is None for c in calls)
             left,right = calls
             # Даже проверенный контакт не может показать видео в чужой комнате.
@@ -181,7 +199,7 @@ async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None):
                     (output/f"video-at-{i+1}.jpg").write_bytes(jpeg)
             await until(lambda:all(heard[i]-before[i]>=12 for i in heard))
             if shape:
-                await bandwidth_sweep(calls,peers,room,shape)
+                await bandwidth_sweep(calls,peers,room,shape,delay,baseline)
             if cut:
                 for cancel_right in (False,True):
                     with cut():
@@ -330,7 +348,7 @@ if __name__=="__main__":
         sys.exit("Запустите тест через unshare -n.")
     if args.mesh:
         with yggdrasil_pair(args.delay_ms) as (addresses, interface, cut, shape):
-            asyncio.run(scenario(args.ffmpeg,args.write_images,addresses,interface,None if args.sweep_only else cut,shape))
+            asyncio.run(scenario(args.ffmpeg,args.write_images,addresses,interface,None if args.sweep_only else cut,shape,args.delay_ms))
     else:
         subprocess.run(["ip","link","set","lo","up"],check=True)
         addresses=["201:db8::1","201:db8::2"]

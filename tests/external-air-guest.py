@@ -348,6 +348,8 @@ def call(cfg, av=None):
         evidence=json.loads(run("sudo","-n","/usr/bin/python3","-IB",str(HERE/"external-air-route.py"),peer))
         assert evidence==dict(torStream=True,rendezvous=True,pinnedYggdrasilPeer=True)
         stage("Admitted by node1; signed invitation, Tor rendezvous and live Yggdrasil peer verified")
+        if av is not None:
+            exchange(cfg,"avJoined",True)
         ui("airclick",selector="[data-network-call]")
         if av is not None:
             return av(ui,cfg)
