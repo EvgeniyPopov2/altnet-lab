@@ -3,6 +3,7 @@ import argparse
 import array
 import asyncio
 import base64
+from collections import defaultdict, deque
 import contextvars
 from contextlib import contextmanager, ExitStack
 import ctypes
@@ -22,7 +23,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-LINUX = Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"
+LINUX = Path(os.environ.get("ALTNET_TEST_LINUX",Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
 sys.path.insert(0,str(LINUX))
 import voice_transport as voice
 from contact_air import Lobby, SIGNAL_PORT, tls, write_packet
@@ -31,6 +32,30 @@ speaker = contextvars.ContextVar("speaker")
 heard = {0:0,1:0}
 playback = [[], []]
 microphone = [[], []]
+sent_packets=[defaultdict(deque),defaultdict(deque)]
+sequence=[0,0]
+deliveries=[[],[]]
+
+
+def observe_opus(stack):
+    encode,decode=voice.Opus.encode,voice.Opus.decode
+    def sent(codec,pcm):
+        packet=encode(codec,pcm)
+        side=speaker.get()
+        sequence[side]+=1
+        sent_packets[side][packet].append((sequence[side],time.monotonic()))
+        return packet
+    def received(codec,packet):
+        pcm=decode(codec,packet)
+        side=speaker.get()
+        pending=sent_packets[1-side]
+        number,when=pending[packet].popleft()
+        if not pending[packet]:
+            del pending[packet]
+        deliveries[side].append((time.monotonic(),when,number))
+        return pcm
+    stack.enter_context(patch.object(voice.Opus,"encode",sent))
+    stack.enter_context(patch.object(voice.Opus,"decode",received))
 
 class TestPulse:
     def __init__(self, playback=True):
@@ -114,7 +139,12 @@ async def bandwidth_sweep(calls,peers,room,shape,delay,baseline):
             for i,result in enumerate(results):
                 times=[start,*(t for t in playback[i] if start<=t<=end),end]
                 inputs=[start,*(t for t in microphone[1-i] if start<=t<=end),end]
+                frames=[f for f in deliveries[i] if start<=f[0]<=end]
+                assert len(frames)>1
+                missed=sum(b[2]-a[2]-1 for a,b in zip(frames,frames[1:]))
+                added=max((b[0]-a[0])-(b[1]-a[1]) for a,b in zip(frames,frames[1:]))
                 result.update(pcmFps=round((len(times)-2)/(end-start),1),
+                              missingOpusBlocks=missed,maxAddedGapMs=round(1000*added),
                               longestMicGapMs=round(1000*max(b-a for a,b in zip(inputs,inputs[1:]))),
                               gapAtSeconds=round(max(zip(times,times[1:]),key=lambda v:v[1]-v[0])[0]-start,2),
                               longestAudioGapMs=round(1000*max(b-a for a,b in zip(times,times[1:]))),
@@ -125,7 +155,8 @@ async def bandwidth_sweep(calls,peers,room,shape,delay,baseline):
                 # Report absolute gaps as well. On a delayed path allow one additional
                 # round trip to react to the bandwidth step, relative to voice alone.
                 budget=max(300,baseline[i]+2*delay) if delay else 300
-                checks.append((stage,i,"voice",v["pcmFps"]>=43 and v["longestAudioGapMs"]<=budget and v["speechBlocks"]>80))
+                gap=v["maxAddedGapMs"] if delay else v["longestAudioGapMs"]
+                checks.append((stage,i,"voice",v["missingOpusBlocks"]==0 and v["pcmFps"]>=43 and gap<=budget and v["speechBlocks"]>80))
                 if delay:
                     rendered[i][stage]=sum(int(w)**2*n for w,n in v["widths"].items())
                     checks.append((stage,i,"moving video",v["fps"]>=1))
@@ -141,6 +172,7 @@ async def bandwidth_sweep(calls,peers,room,shape,delay,baseline):
 
 async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None, delay=0):
     with tempfile.TemporaryDirectory() as path, patch.object(voice,"Pulse",TestPulse), ExitStack() as devices:
+        observe_opus(devices)
         calls = [Lobby(voice),Lobby(voice)]
         peers = [await one(c,i,Path(path),addresses[i],interface) for i,c in enumerate(calls)]
         room = secrets.token_hex(32)

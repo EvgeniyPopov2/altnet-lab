@@ -39,3 +39,7 @@ jobs:
         env:
           QA_TRANSFER: ${{ secrets.ALTNET_EXTERNAL_AV_QA_20261130 }}
         run: /usr/bin/python3 -IBu tests/external-air-av.py call
+      - name: Verify bandwidth transitions on the installed client over a local Yggdrasil pair
+        run: sudo -n unshare -n env ALTNET_TEST_LINUX=/opt/altnet-browser/Browser/altnet-linux /usr/bin/python3 -IBu tests/air-video.py --mesh --sweep-only
+      - name: Verify the same call with 160 ms of added delay per direction
+        run: sudo -n unshare -n env ALTNET_TEST_LINUX=/opt/altnet-browser/Browser/altnet-linux /usr/bin/python3 -IBu tests/air-video.py --mesh --sweep-only --delay-ms 160

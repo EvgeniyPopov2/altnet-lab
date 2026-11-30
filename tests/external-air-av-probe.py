@@ -26,7 +26,7 @@ def clip(name, rate):
     return pcm(Path("/usr/share/sounds/alsa") / (SPEECH[name]+".wav"),rate)
 
 
-def compare(raw, speech):
+def compare(raw, speech, offsets_only=False):
     # Locate each distinct spoken phrase by matched filtering. Neighboring
     # keyboard-only windows belong to that same received cycle.
     length = 1 << (len(raw) + len(speech) - 2).bit_length()
@@ -51,12 +51,33 @@ def compare(raw, speech):
         levels=np.mean(noise[:len(noise)//320*320].reshape(-1,320)**2,axis=1)
         rows.append([score,20*np.log10(max(gain,.00001)),10*np.log10(max(1.,np.mean(np.sort(levels)[-5:])))])
         scores[max(0,k-2*RATE):k+2*RATE]=0
+    if offsets_only:
+        return list(zip(starts,(float(row[0]) for row in rows)))
     if len(rows)<2:
         return {"phrases":len(rows)}
     corr,gain,noise=np.median(rows,axis=0)
     starts.sort()
     return {"phrases":len(rows),"correlation":round(corr,3),"voiceGainDb":round(gain,2),"keyboardDb":round(noise,2),
             "longestPhraseInterval":round(max(b-a for a,b in zip(starts,starts[1:])),2)}
+
+
+def speech_train(raw,speech):
+    # Overlapping windows cover the transition itself as well as each stable measurement.
+    peaks=[]
+    for start in range(0,len(raw),8*RATE):
+        samples=raw[start:start+12*RATE]
+        if len(samples)<3*RATE: break
+        for offset,score in compare(samples.astype(float),speech,offsets_only=True):
+            stamp=start/RATE+offset
+            if all(abs(stamp-previous)>1 for previous,_ in peaks):
+                peaks.append((stamp,score))
+    peaks.sort()
+    if len(peaks)<2: return {"phrases":len(peaks)}
+    seconds=len(raw)/RATE
+    return {"seconds":round(seconds,2),"phrases":len(peaks),
+            "longestPhraseInterval":round(max(b[0]-a[0] for a,b in zip(peaks,peaks[1:])),2),
+            "unmatchedStartSeconds":round(peaks[0][0],2),"unmatchedEndSeconds":round(seconds-peaks[-1][0],2),
+            "minimumCorrelation":round(min(score for _,score in peaks),3)}
 
 
 class Probe:
@@ -117,6 +138,14 @@ class Probe:
             return {"distinct":len(self.frames),"markerOK":correct,"size":size}
         if op=="av_window":
             return panel("""return JSON.parse(win.document.documentElement.getAttribute('data-qa-video-window')||'null');""")
+        if op=="av_link_stats":
+            readings=[]
+            for file in (self.root/"active-media").glob("videoQ.*-*"):
+                key,stamp=file.name.rsplit("-",1)
+                values=key.split(".")[1:]
+                if stamp.isdecimal() and len(values)==5 and all(v.isdecimal() for v in values):
+                    readings.append((int(stamp),list(map(int,values))))
+            return [values for _,values in sorted(readings)[-3:]]
         if op=="av_start_window":
             return panel("""const name=args[0], widths={}, doc=win.document;
                 const start=Date.now(), length=12000;
@@ -177,6 +206,12 @@ class Probe:
             self.since=time.monotonic()
             self.offset=self.output.stat().st_size//2*2
             return True
+        if op=="av_mark_sweep":
+            self.sweep_offset=self.output.stat().st_size//2*2
+            return True
+        if op=="av_sweep_speech":
+            raw=np.memmap(self.output,dtype="<i2",mode="r",offset=self.sweep_offset)
+            return speech_train(raw,self.reference)
         if op=="av_measure":
             if time.monotonic()-self.since<14:return {"phrases":0}
             raw=np.fromfile(self.output,dtype="<i2",offset=self.offset)[-RATE*45:].astype(float)

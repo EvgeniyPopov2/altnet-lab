@@ -152,8 +152,9 @@ class DistantQuality:
         self.next_upgrade=now+5
         self.received=self.voice_late=0
         self.fastest=float("inf")
+        self.delivery_rates=[]
 
-    def observe(self,profile,elapsed,delayed,now,size):
+    def observe(self,profile,elapsed,delayed,now,size,transfer=None):
         if profile!=DISTANT[self.level]:
             return
         if self.sample_start is None:
@@ -162,6 +163,8 @@ class DistantQuality:
         self.received+=1
         self.voice_late+=int(delayed)
         self.fastest=min(self.fastest,elapsed)
+        if transfer is not None:
+            self.delivery_rates.append(8*size/max(.018,transfer))
         seconds=now-self.sample_start
         if seconds<max(2.2,3*self.rtt):
             return
@@ -171,7 +174,22 @@ class DistantQuality:
                    or (self.level==2 and rate<2.2 and self.fastest>self.rtt+.15)
                    or self.voice_late>self.received*.45)
         old_level=self.level
-        if congested:
+        observation=None
+        if self.delivery_rates:
+            # Receiver timing excludes propagation in both directions. Use a median
+            # because encrypted transports occasionally deliver several records together.
+            speed=sorted(self.delivery_rates)[len(self.delivery_rates)//2]
+            stalled=(rate<.95 or
+                     (speed<250000 and self.fastest>self.rtt+.28 and rate<sustainable*.70))
+            if self.voice_late>self.received*.45 or stalled or speed<(0,105000,240000)[self.level]:
+                self.level=max(0,self.level-1)
+                self.next_upgrade=now+3
+            elif now>=self.next_upgrade and self.voice_late<=self.received*.35:
+                if self.level<2 and speed>(155000,340000)[self.level]:
+                    self.level+=1
+                    self.next_upgrade=now+3
+            observation=(self.level,round(speed/1000),round(1000*self.rtt),self.voice_late,self.received)
+        elif congested:
             self.level=max(0,self.level-1)
             self.next_upgrade=now+5
         elif now>=self.next_upgrade and rate>=sustainable*.70 and self.voice_late<=self.received*.25:
@@ -180,6 +198,8 @@ class DistantQuality:
         self.sample_start=now if self.level==old_level else None
         self.received=self.voice_late=0
         self.fastest=float("inf")
+        self.delivery_rates.clear()
+        return observation
 
 
 class Video:
@@ -320,7 +340,7 @@ class Video:
                 self.stop()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def distant(self,who,membership,room,reader,writer,rtt):
+    async def distant(self,who,membership,room,reader,writer,rtt,version=3):
         # Only the newest encoded image is eligible. Outstanding frames also have a byte ceiling.
         quality=DistantQuality(rtt,time.monotonic())
         acknowledgements=asyncio.Queue(maxsize=10)
@@ -341,7 +361,15 @@ class Video:
                     continue
                 if ack not in (b"S",b"V"):
                     raise ValueError("Некорректное подтверждение видео")
-                quality.observe(profile,now-sent,ack==b"S",now,size)
+                transfer=None
+                if version>=4:
+                    ms=int.from_bytes(await asyncio.wait_for(reader.readexactly(2),3),"big")
+                    if ms>5000:
+                        raise ValueError("Некорректное время доставки видео")
+                    transfer=ms/1000
+                observed=quality.observe(profile,now-sent,ack==b"S",now,size,transfer)
+                if observed:
+                    self.lobby.voice.media_diagnostic(event="videoQ."+".".join(map(str,observed)))
                 outstanding-=1
                 bytes_pending-=size
         feedback=asyncio.create_task(receive_acks())
@@ -375,12 +403,17 @@ class Video:
                 acknowledgements.put_nowait((now,profile,size))
                 # Spread a JPEG across its capture period so voice can be sent between pieces.
                 header=size.to_bytes(2,"big")+bytes([48])
+                if version>=4:
+                    writer.write(header)
+                    header=b""
+                    await asyncio.wait_for(writer.drain(),3)
+                    await asyncio.sleep(.022)
                 for offset in range(0,size,1536):
                     writer.write(header+jpeg[offset:offset+1536])
                     header=b""
                     await asyncio.wait_for(writer.drain(),3)
                     if offset+1536<size:
-                        await asyncio.sleep(min(.015, .6*1536/(size*profile.fps)))
+                        await asyncio.sleep(.005 if version>=4 else min(.015,.6*1536/(size*profile.fps)))
                 next_frame=now+1/profile.fps
         finally:
             feedback.cancel()
@@ -389,7 +422,7 @@ class Video:
     async def send(self, who, membership):
         peer, cert = self.lobby.known[who]
         room = self.lobby.room
-        version = 3
+        version = 4
         quality = LinkQuality()
         while self.connection(who) is membership and self.lobby.room == room:
             writer = None
@@ -407,8 +440,8 @@ class Video:
                 next_probe = 0.
                 previous = None
                 while self.connection(who) is membership and self.lobby.room == room:
-                    if version==3 and rtt>=.08:
-                        if await self.distant(who,membership,room,reader,writer,rtt):
+                    if version>=3 and rtt>=.08:
+                        if await self.distant(who,membership,room,reader,writer,rtt,version):
                             # Reopen only the video stream to discard pending ACKs from the old window.
                             break
                         return
@@ -487,10 +520,11 @@ class Video:
                     return
                 if adaptive:
                     stride=(await asyncio.wait_for(reader.readexactly(1),3))[0]
-                    if stride not in ((2,16,48) if version==3 else (2,16)):
+                    if stride not in ((2,16,48) if version>=3 else (2,16)):
                         return
                     data=bytearray()
-                    deadline=time.monotonic()+5
+                    started=time.monotonic()
+                    deadline=started+5
                     while len(data)<size:
                         length=min(stride*1024,size-len(data))
                         data.extend(await asyncio.wait_for(reader.readexactly(length),deadline-time.monotonic()))
@@ -498,6 +532,7 @@ class Video:
                             writer.write(b"C")
                             await writer.drain()
                     data=bytes(data)
+                    transfer_ms=min(5000,round((time.monotonic()-started)*1000))
                     await asyncio.sleep(max(0,last_frame+1/16-time.monotonic()))
                     last_frame=time.monotonic()
                 else:
@@ -506,8 +541,9 @@ class Video:
                     return
                 self.serial += 1
                 self.remote[who] = (self.serial, data, time.monotonic())
-                delayed=adaptive and membership[1].audio_delayed(linger=not (version==3 and stride==48))
-                writer.write(b"S" if delayed else b"V")
+                delayed=adaptive and membership[1].audio_delayed(linger=not (version>=3 and stride==48))
+                timing=transfer_ms.to_bytes(2,"big") if version>=4 and stride==48 else b""
+                writer.write((b"S" if delayed else b"V")+timing)
                 await writer.drain()
                 if not adaptive:
                     await asyncio.sleep(1/STANDARD.fps)

@@ -20,6 +20,15 @@ def jpeg(width,height):
 
 
 class Quality(unittest.TestCase):
+    def test_receiver_timing_distinguishes_serialization_from_round_trip(self):
+        controller=camera["DistantQuality"](.8,0)
+        remote=camera["DISTANT"]
+        for i in range(85):
+            p=remote[controller.level]
+            controller.observe(p,1.5,False,i*.3,3600,.43 if i<28 else .035)
+            if i==27: self.assertEqual(controller.level,0)
+        self.assertEqual(controller.level,2)
+
     def test_slow_route_uses_several_frames_and_responds_to_queueing(self):
         controller=camera["DistantQuality"](.65,0)
         remote=camera["DISTANT"]
@@ -113,14 +122,15 @@ class Legacy(unittest.IsolatedAsyncioTestCase):
         self.lobby.signal_stream=AsyncMock(side_effect=[
             (SimpleNamespace(read=AsyncMock(return_value=b"")),first),
             (SimpleNamespace(read=AsyncMock(return_value=b"")),Mock()),
+            (SimpleNamespace(read=AsyncMock(return_value=b"")),Mock()),
             (SimpleNamespace(read=AsyncMock(return_value=b"V"),readexactly=reply),legacy)])
         async def hello(writer,room,version):
             self.assertEqual(room,"same")
             versions.append(version)
         self.lobby.write_video_hello=hello
         await self.video.send("peer",self.members["peer"])
-        self.assertEqual(versions,[3,2,1])
-        self.assertEqual(self.lobby.signal_stream.await_count,3)
+        self.assertEqual(versions,[4,3,2,1])
+        self.assertEqual(self.lobby.signal_stream.await_count,4)
         first.close.assert_called_once()
         legacy.write.assert_called_once_with(len(packet).to_bytes(2,"big")+packet)
 

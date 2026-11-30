@@ -16,7 +16,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="a665b67f59cb4099722e7f99c5230b381d6b5d76c28ebb5b46e306d630e0b962"
+DIGEST="e2371d36ab812fa6b85e06c66f2d67d0f31947044d9ef729f81ec8a66eb62c01"
 
 
 def install(cfg):
@@ -62,7 +62,13 @@ def measure(ui,wait,phase):
         assert ui("air_room")==room and ui("browser_pid")==pid and ui("airview")["phase"]=="connected"
         assert marker.get("markerOK") and video["frames"]>=2 and audio["correlation"]>=.5
         assert audio["phrases"]>=4 and audio["longestPhraseInterval"]<6
-        return {"rendered":video,"audio":audio}
+        result={"rendered":video,"audio":audio}
+        result["outgoingQualitySamples"]=ui("av_link_stats")
+        if phase=="restored":
+            train=ui("av_sweep_speech")
+            result["continuousSpeakerRecording"]=train
+            assert train["phrases"]>=10 and max(train["longestPhraseInterval"],train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6
+        return result
     if phase in ("video","duplex"):
         if phase=="duplex":
             assert ui("av_measure")["phrases"]>=2
@@ -78,6 +84,8 @@ def measure(ui,wait,phase):
 def begin(ui,phase):
     if phase in (*SWEEP,"recovery"):
         assert ui("av_camera_active")
+        if phase=="free":
+            assert ui("av_mark_sweep")
     elif phase=="duplex":
         ui("av_reset_frames")
         assert ui("av_camera_active")
@@ -121,13 +129,24 @@ def recovery(ui,wait,*,cut=False):
     return result
 
 
+def overlay_interface():
+    if str(guest["LINUX"]) not in sys.path:
+        sys.path.insert(0,str(guest["LINUX"]))
+    from contact_air import mesh_address
+    return mesh_address()[0]
+
+
+def wire_counts():
+    root=Path("/sys/class/net")/overlay_interface()/"statistics"
+    return [int((root/name).read_text()) for name in ("rx_bytes","tx_bytes")]
+
+
 @contextmanager
-def limited_overlay():
+def limited_overlay(rate):
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
         raise RuntimeError("Bandwidth test requires a GitHub-hosted runner")
-    sys.path.insert(0,str(guest["LINUX"]))
-    from contact_air import mesh_address
-    interface,_=mesh_address()
+    assert 100<=rate<=180
+    interface=overlay_interface()
     def apply(*args):
         subprocess.run(["sudo","-n",*args],check=True)
     with ExitStack() as clean:
@@ -136,7 +155,7 @@ def limited_overlay():
         clean.callback(apply,"ip","link","del",ifb)
         apply("ip","link","set",ifb,"up")
         for dev in (interface,ifb):
-            apply("tc","qdisc","add","dev",dev,"root","netem","limit","32","rate","180kbit")
+            apply("tc","qdisc","add","dev",dev,"root","netem","limit","32","rate",f"{rate}kbit")
             clean.callback(apply,"tc","qdisc","del","dev",dev,"root")
         apply("tc","qdisc","add","dev",interface,"ingress")
         clean.callback(apply,"tc","qdisc","del","dev",interface,"ingress")
@@ -159,12 +178,23 @@ def runner(ui,cfg):
     wait,exchange=guest["wait"],guest["exchange"]
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to node1",280)
     data={}
+    limit=None
     for phase in PHASES:
         begin(ui,phase)
-        with (limited_overlay() if phase=="limited" else nullcontext()):
+        with (limited_overlay(limit) if phase=="limited" else nullcontext()):
             exchange(cfg,"avReady"+phase,True)
             exchange(cfg,"avGo"+phase)
+            if phase=="free":
+                before,start=wire_counts(),time.monotonic()
             data[phase]=recovery(ui,wait,cut=True) if phase=="recovery" else measure(ui,wait,phase)
+            if phase=="free":
+                duration=time.monotonic()-start
+                rates=[round((end-begin)*8/duration/1000) for end,begin in zip(wire_counts(),before)]
+                assert min(rates)>0
+                data[phase]["wireKbitPerSecond"]=rates
+                limit=max(100,min(180,round(min(rates)*.60)))
+            if phase=="limited":
+                data[phase]["kbitPerDirection"]=limit
             print("Incoming on Actions",phase,json.dumps(data[phase]),flush=True)
             exchange(cfg,"avDone"+phase,True)
             exchange(cfg,"avAck"+phase)
