@@ -9,7 +9,7 @@ import time
 
 
 # width, height, fps, целевой битрейт без заголовков транспорта.
-MODES = ((160, 90, 6, 15000), (320, 180, 15, 67000))
+MODES = ((160, 90, 6, 15000), (320, 180, 15, 54000))
 WIRE_LIMIT = 16000
 JPEG_LIMIT = 49152
 ACK_EVERY = 4
@@ -162,15 +162,19 @@ async def send(reader, writer, active, latest, rtt, report):
                 if task.done():
                     task.result()
                 now = time.monotonic()
-                if pending and now - pending[0][0] > 7:
+                if pending and now - (last_ack or pending[0][0]) > 8:
                     raise TimeoutError("Поток камеры")
                 if (mode and last_ack is not None and now-last_ack > max(1.3, baseline*.75)
                         and len(pending) > max(24, baseline*15+6) and now-pending[0][0] > baseline+.80):
                     mode = 0
                     next_upgrade = now + 7
+                # Останавливаем подачу новых картинок, пока не пройдёт очередь
+                # на маршруте. Уже отправленные опорные кадры остаются в потоке.
+                backed_up = (last_ack is not None and pending and len(pending) > max(12, baseline*15+3)
+                             and now-pending[0][0] > baseline+.55)
                 sample = latest()
                 if (not sample or sample[0] == previous or (mode == 0 and now < last_frame + 1 / MODES[mode][2] - .007)
-                        or len(pending) >= 58 or sum(n for _, n in pending) > 52000):
+                        or backed_up or len(pending) >= 58 or sum(n for _, n in pending) > 52000):
                     await asyncio.sleep(.005)
                     continue
                 selected = mode

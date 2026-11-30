@@ -1071,6 +1071,9 @@ class Room:
                     if queue.full():
                         queue.get_nowait()
                     queue.put_nowait(frame)
+                # parec иногда отдаёт накопленные кадры одной пачкой. Даём
+                # каждому соединению опустошить очередь между чтениями.
+                await asyncio.sleep(0)
         finally:
             codec.close()
 
@@ -1153,7 +1156,7 @@ class Room:
                     media_diagnostic(event="mediaReady")
                 marker = media_diagnostic(writer)
                 output, codec = Pulse(), Opus()
-                meter, queue = Meter(), asyncio.Queue(maxsize=6)
+                meter, queue = Meter(), asyncio.Queue(maxsize=28)
                 self.members[identity] = (route["peerName"], meter, queue)
                 self.session.phase = "connected"
                 self.ready.set()
@@ -1329,7 +1332,7 @@ class Session:
     async def receive(self, reader, codec, meter=None, output=None, first_packet=None):
         meter = meter or self.remote
         output = output or self.devices
-        packets = asyncio.Queue(maxsize=28)
+        packets = asyncio.Queue(maxsize=42)
         async def ingress():
             packet = first_packet
             while True:
@@ -1351,8 +1354,10 @@ class Session:
                     # Оставляем короткий запас настоящей речи, пока сеть читает
                     # следующие пакеты. Pulse получает их по часам аудиокадров.
                     now = time.monotonic()
-                    if deadline is None or now - deadline > .10:
-                        deadline = now + .24
+                    if deadline is None:
+                        deadline = now + .42
+                    elif now - deadline > .06:
+                        deadline = now
                     await asyncio.sleep(max(0, deadline - now))
                     deadline += SAMPLES / RATE
                 else:
