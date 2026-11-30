@@ -9,9 +9,9 @@ import time
 
 
 # width, height, fps, целевой битрейт без заголовков транспорта.
-MODES = ((160, 90, 15, 18000), (320, 180, 15, 40000), (160, 90, 6, 10000))
+MODES = ((160, 90, 15, 16000), (320, 180, 15, 32000), (160, 90, 6, 10000))
 # Бюджет отправителя включает запас на заголовки IP, TCP и TLS каждой записи.
-WIRE_BPS = (33000, 55000, 18500)
+WIRE_BPS = (29500, 46000, 18500)
 RECORD_BYTES = 880
 RECORD_OVERHEAD = 108
 WIRE_LIMIT = 16000
@@ -121,7 +121,6 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
     baseline = max(.04, min(rtt, 3.5))
     last_ack = None
     next_upgrade = 0.
-    delayed_replies = 0
     reduced_at = 0.
     def reduce(now):
         nonlocal mode, reduced_at, next_upgrade
@@ -134,7 +133,7 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
             mode, reduced_at = 2, now
         next_upgrade = now + 4
     async def feedback():
-        nonlocal baseline, mode, next_upgrade, last_ack, delayed_replies, reduced_at
+        nonlocal baseline, mode, next_upgrade, last_ack, reduced_at
         start = None
         frames = size = late = 0
         if pending_probe and await asyncio.wait_for(reader.readexactly(1),12) != b"P":
@@ -149,8 +148,7 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
             now = time.monotonic()
             latency = now - stamp
             last_ack = now
-            delayed_replies = delayed_replies + 1 if reply == b"S" else 0
-            if delayed_replies >= 2 and latency > baseline + .35:
+            if reply == b"S" and latency > baseline + .35:
                 reduce(now)
             if start is None:
                 # Пустое эхо и медиапакет на Tor могут иметь разную задержку.
@@ -282,7 +280,9 @@ async def receive(reader, writer, active, display, meter):
                 pictures.append((mode, jpeg))
                 count += 1
                 if count % ACK_EVERY == 0:
-                    writer.write(b"S" if meter.audio_delayed(linger=False) else b"V")
+                    # Report the speech gap even if the delayed audio arrived
+                    # just before the fourth picture that triggers this ACK.
+                    writer.write(b"S" if meter.audio_delayed() else b"V")
                     await writer.drain()
     finally:
         playback.cancel()

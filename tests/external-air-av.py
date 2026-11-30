@@ -17,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="7cd2493e4bd99e4040a76c51b8e3deb6e310ea19958ec7de9c73dc6d2880a88a"
+DIGEST="a6625c78f41eaf937496ddcb5ba831713dd55af9529ce72a7388a2a378ba2761"
 
 
 def install(cfg):
