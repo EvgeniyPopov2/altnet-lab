@@ -55,8 +55,14 @@ def test(root,name,recovery=False,leave_offline=False):
             tap(browser,"button","Войти по приглашению")
         wait(lambda:visible("Включить микрофон"),"двусторонняя защита и микрофон выключен",290)
         audio=media["RecoveryAudio"](stack,name)
+        if recovery:
+            (root/"muted-ready").touch()
+            wait((root/"check-muted").is_file,"оба участника выключили микрофоны",180)
         time.sleep(.8)
         if audio.heard is not None:raise ValueError("Обнаружен звук до согласия")
+        if recovery:
+            (root/"quiet").touch()
+            wait((root/"enable-mic").is_file,"тишина проверена с обеих сторон",30)
         tap(browser,"button","Включить микрофон")
         wait(lambda:visible("Выключить микрофон"),"подтверждение включения микрофона в интерфейсе",15)
         def duplex():
@@ -69,6 +75,8 @@ def test(root,name,recovery=False,leave_offline=False):
         if recovery:
             invite_file().unlink(missing_ok=True)
             (root/"connected").touch()
+            # Естественная пауза до подтверждения второго динамика не является обрывом стенда.
+            wait((root/"cut").is_file,"стенд начал контролируемый обрыв",180)
             wait(lambda:visible("Восстанавливаем звонок"),"сообщение об обрыве Tor",150)
             wait(lambda:audio.quiet_frames>=15,"тишина во время обрыва",15)
             audio.close()
