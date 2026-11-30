@@ -517,7 +517,7 @@ class Video:
                         try:
                             await motion_codec["send"](reader, writer,
                                 lambda: self.connection(who) is membership and self.lobby.room == room,
-                                lambda: self.encoded.get(MOTION_SOURCE), rtt,
+                                lambda: self.encoded.get(MOTION_SOURCE), membership[1], rtt,
                                 lambda *values: self.lobby.voice.media_diagnostic(event="videoQ."+".".join(map(str,values))))
                         finally:
                             membership[1].distant_video.discard(token)

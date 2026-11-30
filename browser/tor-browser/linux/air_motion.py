@@ -9,7 +9,7 @@ import time
 
 
 # width, height, fps, целевой битрейт без заголовков транспорта.
-MODES = ((160, 90, 15, 22000), (320, 180, 15, 54000), (160, 90, 6, 13000))
+MODES = ((160, 90, 15, 19000), (320, 180, 15, 46000), (160, 90, 6, 12000))
 WIRE_LIMIT = 16000
 JPEG_LIMIT = 49152
 ACK_EVERY = 4
@@ -111,12 +111,13 @@ async def codec_worker(direction):
         await proc.communicate()
 
 
-async def send(reader, writer, active, latest, rtt, report):
+async def send(reader, writer, active, latest, meter, rtt, report):
     pending = deque()
     mode = 1
     baseline = max(.04, min(rtt, 3.5))
     last_ack = None
     next_upgrade = 0.
+    voice_alerts = deque(maxlen=3)
     async def feedback():
         nonlocal baseline, mode, next_upgrade, last_ack
         start = None
@@ -131,6 +132,11 @@ async def send(reader, writer, active, latest, rtt, report):
             now = time.monotonic()
             latency = now - stamp
             last_ack = now
+            voice_alerts.append(reply == b"S")
+            if mode == 1 and sum(voice_alerts) >= 2:
+                mode = 0
+                next_upgrade = now + 7
+                voice_alerts.clear()
             if start is None:
                 # Пустое эхо и медиапакет на Tor могут иметь разную задержку.
                 baseline = latency
@@ -167,10 +173,19 @@ async def send(reader, writer, active, latest, rtt, report):
         async with codec_worker("encode") as encode:
             previous = None
             last_frame = 0.
+            slow_audio_since = None
             while active():
                 if task.done():
                     task.result()
                 now = time.monotonic()
+                if meter.audio_delayed(linger=False):
+                    if slow_audio_since is None:
+                        slow_audio_since = now
+                    elif now-slow_audio_since > .30 and mode == 1:
+                        mode = 0
+                        next_upgrade = now + 7
+                else:
+                    slow_audio_since = None
                 if pending and now - (last_ack or pending[0][0]) > 8:
                     raise TimeoutError("Поток камеры")
                 if (mode == 1 and last_ack is not None and now-last_ack > max(1.3, baseline*.75)

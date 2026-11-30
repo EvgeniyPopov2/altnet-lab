@@ -134,6 +134,7 @@ def speech_train(raw,speech):
             "unmatchedStartSeconds":round(peaks[0][0],2),"unmatchedEndSeconds":round(seconds-peaks[-1][0],2),
             "sequenceBreaks":sum((a[2]+1)%len(speech)!=b[2] for a,b in zip(peaks,peaks[1:])),
             "phraseSequence":[p[2] for p in peaks],
+            "phraseSeconds":[round(p[0],2) for p in peaks],
             "unmatchedWords":gaps,
             "minimumCorrelation":round(min(score for _,score,_ in peaks),3)}
 
