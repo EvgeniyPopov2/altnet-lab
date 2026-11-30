@@ -17,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="26232e22a5553b4f0bf68dd33a748af326579361e8b3f27def0a8e5abc3654cd"
+DIGEST="3c4284b0a9d3a0b076f2fc8605326b58b0ba5bac8eec1ea20aeb7d9d7800f2d0"
 
 
 def install(cfg):
@@ -200,6 +200,18 @@ def limited_overlay(rates):
             assert any(q.get("kind")=="netem" and q.get("bytes",0)>4096 for q in stats),dev
 
 
+def smooth_duplex_video(data):
+    for phase in ("free","restored"):
+        window=data[phase]["rendered"]
+        heard=data[phase]["speakerDuringVideo"]
+        if (not window.get("markerOK") or window["frames"] < 10*window["seconds"]
+                or heard.get("phrases",0)<6 or heard["sequenceBreaks"]
+                or heard["longestPhraseInterval"]>=6
+                or max(heard["unmatchedStartSeconds"],heard["unmatchedEndSeconds"])>=5.5):
+            return False
+    return True
+
+
 def sweep_changed(data):
     def pixels(stage):
         window=data[stage]["rendered"]
@@ -211,14 +223,7 @@ def sweep_changed(data):
     train=data["restored"]["continuousSpeakerRecording"]
     voice=(train.get("phrases",0)>=max(10,int((train.get("seconds",0)-4)//4)) and train["sequenceBreaks"]==0
            and train["longestPhraseInterval"]<8 and max(train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6)
-    def smooth_window(phase):
-        window=data[phase]["rendered"]
-        heard=data[phase]["speakerDuringVideo"]
-        return (window["frames"] >= 10*window["seconds"] and heard.get("phrases",0)>=6
-                and heard["sequenceBreaks"]==0 and heard["longestPhraseInterval"]<6
-                and max(heard["unmatchedStartSeconds"],heard["unmatchedEndSeconds"])<5.5)
-    smooth=all(smooth_window(phase) for phase in ("free","restored"))
-    return valid and voice and smooth and min(free,restored)>1.2*limited
+    return valid and voice and smooth_duplex_video(data) and min(free,restored)>1.2*limited
 
 
 def runner(ui,cfg):
@@ -253,6 +258,7 @@ def runner(ui,cfg):
             exchange(cfg,"avDone"+phase,True)
             peer_result=exchange(cfg,"avAck"+phase)
     passed=limits(data)
+    data["motionAndSpeechPassed"]=smooth_duplex_video(data)
     exchange(cfg,"avReceipt",True)
     print("Incoming on Actions",json.dumps(data),flush=True)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
@@ -283,6 +289,7 @@ def host(e,slot,wait,mark):
         else:
             slot("avAck"+phase,True)
     passed=limits(data)
+    data["motionAndSpeechPassed"]=smooth_duplex_video(data)
     wait(lambda:slot("avReceipt"),bool,"delivery of final acknowledgement",65)
     mark("Incoming on node1 "+json.dumps(data))
     assert passed,"Noise or speech threshold missed on node1"
