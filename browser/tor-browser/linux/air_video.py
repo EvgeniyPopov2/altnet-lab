@@ -345,12 +345,19 @@ class Video:
     async def distant(self,who,membership,room,reader,writer,rtt,version=3,initial_level=1):
         # Only the newest encoded image is eligible. Outstanding frames also have a byte ceiling.
         quality=DistantQuality(rtt,time.monotonic(),initial_level)
+        # Below a second of RTT, a single outstanding picture still gives moving
+        # video. One TLS record makes its acknowledgement comparable to a small
+        # probe. Longer routes need several pictures in flight.
+        single_flight=version>=4 and rtt<=.9
+        direct_quality=LinkQuality()
+        direct_quality.level=initial_level
+        probing=False
         acknowledgements=asyncio.Queue(maxsize=10)
         outstanding=bytes_pending=0
         nearby_probes=0
         awaiting_since=None
         async def receive_acks():
-            nonlocal outstanding,bytes_pending,nearby_probes,awaiting_since
+            nonlocal outstanding,bytes_pending,nearby_probes,awaiting_since,probing
             while True:
                 sent,profile,size=await acknowledgements.get()
                 awaiting_since=sent
@@ -363,6 +370,7 @@ class Video:
                     sample=now-sent
                     nearby_probes=nearby_probes+1 if sample<.06 else 0
                     quality.rtt=max(.02,min(quality.rtt*1.03,sample))
+                    probing=False
                     continue
                 if ack not in (b"S",b"V"):
                     raise ValueError("Некорректное подтверждение видео")
@@ -372,7 +380,16 @@ class Video:
                     if ms>5000:
                         raise ValueError("Некорректное время доставки видео")
                     transfer=ms/1000
-                observed=quality.observe(profile,now-sent,ack==b"S",now,size,transfer)
+                if single_flight:
+                    elapsed=now-sent
+                    previous_level=direct_quality.level
+                    direct_quality.observe(elapsed,quality.rtt,ack==b"S",now)
+                    quality.level=direct_quality.level
+                    speed=round(8*size/max(.018,elapsed-quality.rtt)/1000)
+                    observed=((quality.level,speed,round(1000*quality.rtt),int(ack==b"S"),1)
+                              if quality.level!=previous_level else None)
+                else:
+                    observed=quality.observe(profile,now-sent,ack==b"S",now,size,transfer)
                 if observed:
                     self.lobby.voice.media_diagnostic(event="videoQ."+".".join(map(str,observed)))
                 outstanding-=1
@@ -382,7 +399,7 @@ class Video:
         membership[1].distant_video.add(token)
         previous=None
         next_frame=0
-        next_probe=time.monotonic()+5
+        next_probe=time.monotonic()+(0 if single_flight else 5)
         try:
             while self.connection(who) is membership and self.lobby.room==room:
                 if feedback.done():
@@ -392,20 +409,24 @@ class Video:
                 profile=DISTANT[quality.level]
                 self.quality[who]=profile
                 sample=self.encoded.get(profile)
-                window=min(9,max(2,math.ceil((quality.rtt+.18)*profile.fps)+1))
+                window=1 if single_flight else min(9,max(2,math.ceil((quality.rtt+.18)*profile.fps)+1))
                 now=time.monotonic()
-                if now>=next_probe and not acknowledgements.full():
+                if now>=next_probe and not acknowledgements.full() and (not single_flight or not outstanding):
                     acknowledgements.put_nowait((now,None,0))
+                    probing=True
                     writer.write(b"\x00\x00")
                     await asyncio.wait_for(writer.drain(),3)
-                    next_probe=now+5
+                    next_probe=now+(3 if single_flight else 5)
                 if awaiting_since is not None and now-awaiting_since>quality.rtt+max(.6,.55*quality.rtt):
                     if membership[1].audio_delayed(linger=False):
                         quality.level=0
                         quality.low_fps=1
+                        if single_flight:
+                            direct_quality.level=0
+                            direct_quality.clear_since=None
                     await asyncio.sleep(.04)
                     continue
-                if (not sample or sample[0]==previous or outstanding>=window or now<next_frame
+                if (not sample or sample[0]==previous or outstanding>=window or now<next_frame or (single_flight and probing)
                         or (membership[2] is not None and membership[2].qsize()>=2)
                         or membership[1].audio_delayed(linger=False) or bytes_pending+len(sample[1])>DISTANT_BYTES):
                     await asyncio.sleep(.012)
@@ -415,8 +436,13 @@ class Video:
                 outstanding+=1
                 bytes_pending+=size
                 acknowledgements.put_nowait((now,profile,size))
-                # Spread a JPEG across its capture period so voice can be sent between pieces.
                 header=size.to_bytes(2,"big")+bytes([48])
+                if single_flight:
+                    writer.write(header+jpeg)
+                    await asyncio.wait_for(writer.drain(),3)
+                    next_frame=now+1/profile.fps
+                    continue
+                # Spread a pipelined JPEG across its capture period to leave room for voice.
                 if version>=4:
                     writer.write(header)
                     header=b""

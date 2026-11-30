@@ -35,9 +35,16 @@ microphone = [[], []]
 sent_packets=[defaultdict(deque),defaultdict(deque)]
 sequence=[0,0]
 deliveries=[[],[]]
+quality_observations=[[],[]]
 
 
 def observe_opus(stack):
+    diagnostic=voice.media_diagnostic
+    def record_quality(writer=None, *, event=None):
+        if event and event.startswith("videoQ."):
+            quality_observations[speaker.get()].append((time.monotonic(),event))
+        return diagnostic(writer,event=event)
+    stack.enter_context(patch.object(voice,"media_diagnostic",record_quality))
     encode,decode=voice.Opus.encode,voice.Opus.decode
     def sent(codec,pcm):
         packet=encode(codec,pcm)
@@ -119,7 +126,9 @@ async def video_window(calls, peers, room, seconds):
     result=[]
     for frames in streams:
         widths=[w for _,w in frames]
+        times=[start,*(t for t,_ in frames),time.monotonic()]
         result.append({"widths":{str(w):widths.count(w) for w in sorted(set(widths))},
+                       "maxFrameGapMs":round(1000*max(b-a for a,b in zip(times,times[1:]))),
                        "fps":round((len(frames)-1)/(frames[-1][0]-frames[0][0]),1) if len(frames)>1 else 0})
     return result
 
@@ -149,6 +158,8 @@ async def bandwidth_sweep(calls,peers,room,shape,delay,baseline,round_trip):
                               gapAtSeconds=round(max(zip(times,times[1:]),key=lambda v:v[1]-v[0])[0]-start,2),
                               longestAudioGapMs=round(1000*max(b-a for a,b in zip(times,times[1:]))),
                               speechBlocks=heard[i]-before[i])
+                if delay:
+                    result["outgoingQualitySamples"]=[event for t,event in quality_observations[i] if start<=t<=end][-5:]
             print("Adaptive",stage,json.dumps(results),flush=True)
             for i,v in enumerate(results):
                 assert calls[i].video.connection(peers[1-i][0]["id"]) is membership[i]
@@ -159,7 +170,10 @@ async def bandwidth_sweep(calls,peers,room,shape,delay,baseline,round_trip):
                 checks.append((stage,i,"voice",v["missingOpusBlocks"]==0 and v["pcmFps"]>=43 and gap<=budget and v["speechBlocks"]>80))
                 if delay:
                     rendered[i][stage]=sum(int(w)**2*n for w,n in v["widths"].items())
-                    checks.append((stage,i,"moving video",v["fps"]>=1))
+                    # The lowest camera cadence is one picture per second. A five-second
+                    # receiver window may start or finish between pictures. Require
+                    # distinct decoded pictures throughout it, including both edges.
+                    checks.append((stage,i,"moving video",sum(v["widths"].values())>=4 and v["maxFrameGapMs"]<2500))
                 elif rate:
                     checks.append((stage,i,"video",v["widths"].get("160",0)+v["widths"].get("320",0)>0 and v["fps"]<8))
                 else:
@@ -211,6 +225,7 @@ async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None, d
                           f"testsrc2=size=640x360:rate=15,drawbox=x=0:y=0:w=140:h=140:color={color}:t=fill"]
             devices.enter_context(patch.dict(left.video.start.__globals__, camera_args=source, camera_identity=lambda device:device))
             for i,call in enumerate(calls):
+                speaker.set(i)
                 await call.command("airCameraOn",{"room":room,"device":f"video{i}","resume":True})
                 if i==0:
                     await until(lambda:bool(right.video.remote))
@@ -327,7 +342,7 @@ def yggdrasil_pair(delay=0):
         for _ in range(100):
             if servers[0].poll() is not None:
                 startup_error("Test Yggdrasil listener exited")
-            sockets=subprocess.check_output(ns(0,"ss","-H","-ltn","sport","=" ,":43811"),text=True)
+            sockets=subprocess.check_output(ns(0,"ss","-H","-ltn","sport","=",":43811"),text=True)
             if "192.0.2.1:43811" in sockets:
                 break
             time.sleep(.1)

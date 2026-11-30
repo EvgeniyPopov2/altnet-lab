@@ -136,6 +136,32 @@ class Legacy(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
 
+    async def test_medium_latency_sends_one_complete_picture_before_waiting_for_ack(self):
+        member=self.members["peer"]
+        member[1].audio_delayed.return_value=False
+        reader=asyncio.StreamReader()
+        writer=Mock(drain=AsyncMock())
+        profile=camera["DISTANT"][1]
+        jpeg=b"x"*profile.limit
+        wire=len(jpeg).to_bytes(2,"big")+bytes([48])+jpeg
+        self.video.encoded[profile]=(1,jpeg)
+        task=asyncio.create_task(self.video.distant("peer",member,"same",reader,writer,.4,version=4))
+        try:
+            await asyncio.sleep(.36)
+            writer.write.assert_called_once_with(b"\x00\x00")
+            reader.feed_data(b"P")
+            await asyncio.sleep(.1)
+            self.video.encoded[profile]=(2,jpeg)
+            await asyncio.sleep(.25)
+            self.assertEqual([c.args[0] for c in writer.write.call_args_list],[b"\x00\x00",wire])
+            reader.feed_data(b"V\x00\x00")
+            await asyncio.sleep(.1)
+            self.assertEqual(writer.write.call_args_list[-1].args,(wire,))
+            self.assertEqual(writer.write.call_count,3)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
     async def test_fallback_uses_new_authenticated_stream_and_legacy_frames(self):
         versions=[]
         packet=jpeg(320,180)
