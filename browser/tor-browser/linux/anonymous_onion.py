@@ -3,6 +3,7 @@ from array import array
 from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
+import re
 import select
 import socket
 import struct
@@ -24,11 +25,9 @@ def managed_controller(instance):
         yield sock, stream
 
 
-def publish(channel, controller, current):
+def publish(channel, controller, current, route_current=lambda: True):
+    # Ключ знает только процесс публикации. Время его жизни ограничено локальным владельцем.
     with channel, ExitStack() as stack:
-        control, stream = stack.enter_context(controller())
-        if not current() or b"status/circuit-established=1" not in command(stream, b"GETINFO status/circuit-established").splitlines():
-            raise OSError("Tor ещё не подключён")
         listeners = []
         ports = []
         for public in (80, 443):
@@ -36,20 +35,58 @@ def publish(channel, controller, current):
             sock.bind(("127.0.0.1", 0))
             sock.listen(8)
             listeners.append(sock.fileno())
-            ports.append(f"Port={public},127.0.0.1:{sock.getsockname()[1]}")
-        reply = command(stream, ("ADD_ONION NEW:ED25519-V3 Flags=DiscardPK MaxStreams=8 " + " ".join(ports)).encode())
-        host = onion_address(next((line[10:].decode("ascii") + ".onion" for line in reply.splitlines()
-                                   if line.startswith(b"ServiceID=")), ""))
-        if not current():
-            return
-        channel.setblocking(True)
+            ports.append(f"Port={public},127.0.0.1:{sock.getsockname()[1]}".encode())
         channel.settimeout(3)
-        message = (host+"\n").encode("ascii")
-        sent = channel.sendmsg([message], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", listeners))])
-        if sent < len(message):
-            channel.sendall(message[sent:])
-        while current() and not select.select([channel,control], [], [], .5)[0]:
-            pass
+        key = b"NEW:ED25519-V3"
+        host = None
+        while current() and not select.select([channel], [], [], 0)[0]:
+            try:
+                with controller() as (control, stream):
+                    if b"status/circuit-established=1" not in command(stream, b"GETINFO status/circuit-established").splitlines():
+                        raise OSError("Tor ещё не подключён")
+                    reply = command(stream, b" ".join([b"ADD_ONION", key, b"MaxStreams=8", *ports])).splitlines()
+                    address = onion_address(next((line[10:].decode("ascii") + ".onion" for line in reply
+                                                  if line.startswith(b"ServiceID=")), ""))
+                    if not current() or select.select([channel], [], [], 0)[0]:
+                        return
+                    if host is None:
+                        private = next((line[11:] for line in reply if line.startswith(b"PrivateKey=")), b"")
+                        if not re.fullmatch(rb"ED25519-V3:[A-Za-z0-9+/]{86}==", private):
+                            raise ValueError("Tor не вернул ключ временного сервиса")
+                        host, key = address, private
+                        message = (host + "\n").encode("ascii")
+                        sent = channel.sendmsg([message], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", listeners))])
+                        if sent < len(message):
+                            channel.sendall(message[sent:])
+                    elif address != host:
+                        raise ValueError("Изменился адрес комнаты")
+                    while current() and route_current():
+                        ready = select.select([channel, control], [], [], .4)[0]
+                        if channel in ready:
+                            return
+                        if control in ready:
+                            break
+            except (OSError, RuntimeError):
+                if host is None:
+                    raise
+            if select.select([channel], [], [], 1)[0]:
+                return
+
+
+def watch_policy(runtime):
+    channel = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        channel.settimeout(4)
+        channel.connect(str(runtime / "control"))
+        if struct.unpack("3i", channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != os.getuid():
+            raise OSError("Неизвестная служба Tor")
+        channel.sendall(b'["anonymous-watch",null]\n')
+        if channel.recv(1) != b"+":
+            raise OSError("Управляемый Tor приостановлен")
+        return channel
+    except BaseException:
+        channel.close()
+        raise
 
 
 def lease(managed, runtime):

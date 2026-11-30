@@ -14,12 +14,15 @@ import sys
 import tempfile
 import time
 
-from anonymous_onion import lease
+from anonymous_onion import lease, watch_policy
+from onion_proxy import tor_stream
 from bridge_runtime import ENABLE, RUNTIME
-from site_onion import connect_onion, onion_address
+from site_onion import onion_address
 
 PREFIX = "altnet-air://join#"
 LIFETIME = 300
+RECOVERY_WINDOW = 180
+NETWORK_ERRORS = (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError)
 
 
 def encode(data):
@@ -72,6 +75,17 @@ def pin(writer, expected):
         raise ValueError("Ключ участника изменился")
 
 
+async def dial_onion(proxy, host, port, isolation):
+    reader, writer = await tor_stream(host.encode("ascii"), isolation,
+                                      asyncio.open_unix_connection(str(proxy)), port)
+    try:
+        # TLS начинает гость. Между ответом SOCKS и ClientHello данных приложения нет.
+        return writer.get_extra_info("socket").dup()
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
 class Call:
     def __init__(self,voice):
         self.voice=voice
@@ -82,6 +96,10 @@ class Call:
         self.servers=[]
         self.handlers=set()
         self.job=None
+        self.writer=None
+        self.isolation=secrets.token_hex(24).encode("ascii")
+        self.established=False
+        self.recover_until=None
         self.approval=asyncio.Event()
 
     def state(self):
@@ -98,11 +116,21 @@ class Call:
         self.until=data["until"] if data else int(time.time())+LIFETIME
         self.job=asyncio.create_task(self.run(data))
 
+    def expired(self):
+        if not self.established:
+            return time.time() >= self.until
+        return self.recover_until is not None and time.monotonic() >= self.recover_until
+
+    def recovering(self):
+        if self.recover_until is None:
+            self.recover_until = time.monotonic() + RECOVERY_WINDOW
+        self.phase = "reconnecting"
+
     async def run(self,data):
         work=asyncio.create_task(self.guest(data) if data else self.host())
         try:
             while not work.done():
-                if ENABLE.is_file()!=self.managed or (self.phase!="connected" and time.time()>=self.until):
+                if ENABLE.is_file()!=self.managed or self.expired():
                     raise ValueError()
                 if self.channel and select.select([self.channel],[],[],0)[0]:
                     raise OSError()
@@ -153,13 +181,25 @@ class Call:
                     await writer.drain()
                     owns_slot=False
                 else:
-                    if self.phase!="accepted" or time.time()>=self.until:return
+                    if self.phase not in ("accepted","reconnecting") or self.writer or self.expired():return
                     pin(writer,self.peer)
-                    self.phase="connected"
-                    owns_slot=True
-                    writer.write(b"M")
-                    await writer.drain()
-                    await self.talk(reader,writer)
+                    self.writer=writer
+                    try:
+                        writer.write(b"M")
+                        await writer.drain()
+                        await self.media_session(reader,writer)
+                    except self.voice.PeerHungUp:
+                        finished.set()
+                    except NETWORK_ERRORS:
+                        if self.established:
+                            self.recovering()
+                        else:
+                            self.phase="accepted"
+                    except Exception:
+                        self.phase="error"
+                        finished.set()
+                    finally:
+                        self.writer=None
             except (OSError,ValueError,TypeError,asyncio.IncompleteReadError,RuntimeError):
                 pass
             finally:
@@ -180,60 +220,97 @@ class Call:
         await finished.wait()
 
     async def connect(self,host,port,ctx,expected):
-        while time.time()<self.until and ENABLE.is_file()==self.managed:
+        delay = .5
+        while not self.expired() and ENABLE.is_file()==self.managed:
+            sock = None
+            writer = None
             try:
-                sock=await asyncio.to_thread(connect_onion,RUNTIME/"socks" if self.managed else Path("/run/tor/socks"),host,port)
-            except OSError:
-                await asyncio.sleep(1)
-                continue
-            try:
+                proxy = RUNTIME/"socks" if self.managed else Path("/run/tor/socks")
+                sock = await asyncio.wait_for(dial_onion(proxy,host,port,self.isolation),60)
                 sock.setblocking(False)
                 reader,writer=await asyncio.open_connection(sock=sock,ssl=ctx,server_hostname="",ssl_handshake_timeout=12)
-            except BaseException:
-                sock.close()
+                sock = None
+                try:
+                    pin(writer,expected)
+                except BaseException:
+                    writer.close()
+                    raise
+                return reader,writer
+            except ssl.SSLCertVerificationError:
                 raise
-            try:pin(writer,expected)
-            except BaseException:
-                writer.close()
-                raise
-            return reader,writer
+            except NETWORK_ERRORS:
+                await asyncio.sleep(delay)
+                delay = min(4,delay*2)
+            finally:
+                if sock is not None:sock.close()
         raise TimeoutError()
 
     async def guest(self,data):
+        if self.managed:
+            self.channel=await asyncio.to_thread(watch_policy,RUNTIME)
         cert,enroll,media=contexts(False)
         peer=decode(data["cert"])
         for ctx in (enroll,media):ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(peer))
         reader,writer=await self.connect(data["host"],80,enroll,peer)
         try:
-            writer.write(json.dumps({"token":data["token"],"cert":encode(cert)}).encode()+b"\n")
+            writer.write(json.dumps({"token":data.pop("token"),"cert":encode(cert)}).encode()+b"\n")
             await writer.drain()
             self.phase="ringing"
             if await reader.readexactly(1)!=b"A":raise ValueError()
         finally:writer.close()
-        reader,writer=await self.connect(data["host"],443,media,peer)
-        try:
-            if await reader.readexactly(1)!=b"M":raise ValueError()
-            self.phase="connected"
-            await self.talk(reader,writer)
-        finally:writer.close()
+        while not self.expired():
+            reader,writer=await self.connect(data["host"],443,media,peer)
+            self.writer=writer
+            try:
+                if await asyncio.wait_for(reader.readexactly(1),8)!=b"M":raise ValueError()
+                await self.media_session(reader,writer)
+            except self.voice.PeerHungUp:
+                return
+            except NETWORK_ERRORS:
+                if self.established:
+                    self.recovering()
+                else:
+                    self.phase="accepted"
+            finally:
+                self.writer=None
+                writer.close()
+            await asyncio.sleep(.5)
+        raise TimeoutError()
 
-    async def talk(self,reader,writer):
+    async def media_session(self,reader,writer):
+        first=await self.voice.resume_audio(reader,writer)
+        self.established=True
+        self.recover_until=None
+        self.phase="connected"
+        await self.talk(reader,writer,first)
+        raise ConnectionError("Поток закрыт")
+
+    async def talk(self,reader,writer,first):
         codec=self.voice.Opus()
         tasks=[]
         try:
             self.audio.devices=self.voice.Pulse()
-            tasks=[asyncio.create_task(self.audio.send(writer,codec)),asyncio.create_task(self.audio.receive(reader,codec))]
+            tasks=[asyncio.create_task(self.audio.send(writer,codec)),asyncio.create_task(self.audio.receive(reader,codec,first_packet=first,allow_hangup=True))]
             done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
             for task in done:task.result()
         finally:
             for task in tasks:task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
-            self.audio.mute(True)
+            self.audio.local.reset()
+            self.audio.remote.reset()
+            self.audio.noise.reset()
             if self.audio.devices:self.audio.devices.close()
             self.audio.devices=None
             codec.close()
 
     async def close(self):
+        self.audio.mute(True)
+        if self.writer and self.phase=="connected":
+            try:
+                self.writer.write(b"\xff\xff")
+                await asyncio.wait_for(self.writer.drain(),.3)
+            except (OSError, RuntimeError, asyncio.TimeoutError):
+                pass
         if self.job:
             self.job.cancel()
             await asyncio.gather(self.job,return_exceptions=True)
@@ -258,7 +335,8 @@ async def serve(voice):
                 elif op=="anonApprove" and call.phase=="incoming":
                     call.phase="accepted"
                     call.approval.set()
-                elif op in ("anonMicOn","anonMicOff") and call.phase=="connected":
+                elif (op in ("anonMicOn","anonMicOff") and call.phase=="connected" or
+                      op=="anonMicOff" and call.phase=="reconnecting"):
                     call.audio.mute(op=="anonMicOff")
                 elif op=="anonLeave":await call.close()
                 elif op!="anonPoll":raise ValueError()

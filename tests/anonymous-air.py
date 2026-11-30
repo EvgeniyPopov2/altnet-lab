@@ -1,5 +1,9 @@
 """Проверки одноразового допуска, TLS, разделения профилей и смены маршрута."""
 import asyncio
+import base64
+from contextlib import ExitStack, contextmanager
+from array import array
+import threading
 import json
 from pathlib import Path
 import secrets
@@ -14,13 +18,71 @@ from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/"browser/tor-browser/linux"),str(ROOT/"scripts")]
 import anonymous_air as aa
+import anonymous_onion as ao
 import voice_transport as voice
 
 
 class AnonymousAir(unittest.IsolatedAsyncioTestCase):
-    async def test_invite_and_media_require_distinct_proofs(self):
+    def test_service_republished_only_under_original_lease(self):
+        with ExitStack() as stack:
+            client, broker = socket.socketpair()
+            stack.enter_context(client)
+            stack.enter_context(broker)
+            control, restart = socket.socketpair()
+            stack.enter_context(control)
+            stack.enter_context(restart)
+            published_again = threading.Event()
+            ended = threading.Event()
+            key = b"ED25519-V3:" + base64.b64encode(secrets.token_bytes(64))
+            requests = []
+            @contextmanager
+            def controller():
+                yield control, None
+            def command(stream, request):
+                if request.startswith(b"GETINFO"):
+                    return b"status/circuit-established=1"
+                requests.append(request)
+                if len(requests) == 1:
+                    return b"ServiceID=fixture\nPrivateKey=" + key + b"\nOK"
+                control.recv(1)
+                published_again.set()
+                return b"ServiceID=fixture\nOK"
+            def worker():
+                try:
+                    ao.publish(broker, controller, lambda: True)
+                finally:
+                    ended.set()
+            with patch.object(ao,"command",side_effect=command), patch.object(ao,"onion_address",side_effect=lambda host:host):
+                thread=threading.Thread(target=worker,daemon=True)
+                thread.start()
+                client.settimeout(4)
+                data,anc,_,_=client.recvmsg(80,socket.CMSG_SPACE(2*array("i").itemsize))
+                self.assertEqual(data,b"fixture.onion\n")
+                rights=array("i")
+                rights.frombytes(anc[0][2])
+                self.assertEqual(len(rights),2)
+                for fd in rights:stack.enter_context(socket.socket(fileno=fd))
+                restart.sendall(b"!")
+                self.assertTrue(published_again.wait(4))
+                self.assertEqual(requests[1],requests[0].replace(b"NEW:ED25519-V3",key))
+                client.close()
+                self.assertTrue(ended.wait(2))
+                thread.join(2)
+
+    async def test_reconnect_and_peer_hangup(self):
+        await self.exercise("resume")
+
+    async def test_hangup_during_outage(self):
+        await self.exercise("leave")
+
+    async def test_profile_change(self):
+        await self.exercise("profile")
+
+    async def test_deadline(self):
+        await self.exercise("timeout")
+
+    async def exercise(self, scenario):
         from hashlib import sha3_256
-        import base64
         raw=secrets.token_bytes(32)
         check=sha3_256(b".onion checksum"+raw+b"\x03").digest()[:2]
         onion=base64.b32encode(raw+check+b"\x03").decode().lower()+".onion"
@@ -36,7 +98,12 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         marker=Path(directory.name)/"enabled"
         marker.touch()
-        def connect(proxy,host,port):
+        online=True
+        attempts=[]
+        async def connect(proxy,host,port,isolation):
+            self.assertEqual(len(isolation),48)
+            attempts.append(port)
+            if not online:raise ConnectionRefusedError()
             self.assertEqual(proxy,aa.RUNTIME/"socks")
             self.assertEqual(host,onion)
             return socket.create_connection(ports[port],2)
@@ -45,12 +112,13 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
                 if predicate():return
                 await asyncio.sleep(.025)
             self.fail("Состояние комнаты не подтверждено")
-        async def no_audio(reader,writer):
-            await reader.read(1)
+        async def no_audio(reader,writer,first):
+            while True:
+                await voice.read_audio_packet(reader,60,allow_hangup=True)
         host.talk=guest.talk=no_audio
         self.addAsyncCleanup(guest.close)
         self.addAsyncCleanup(host.close)
-        with patch.object(aa,"ENABLE",marker),patch.object(aa,"lease",return_value=(onion,channel,listeners)),patch.object(aa,"connect_onion",side_effect=connect):
+        with patch.object(aa,"ENABLE",marker),patch.object(aa,"lease",return_value=(onion,channel,listeners)),patch.object(aa,"dial_onion",side_effect=connect),patch.object(aa,"watch_policy",side_effect=lambda runtime:channel.dup()):
             host.begin()
             await wait(lambda:host.invite)
             link=host.invite
@@ -86,8 +154,42 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
                 finally:w.close()
             except (ssl.SSLError,ConnectionResetError):
                 pass
-            marker.unlink()
-            await wait(lambda:host.phase in ("ended","error") and guest.phase in ("ended","error"))
+            if scenario=="profile":
+                marker.unlink()
+                await wait(lambda:host.phase in ("ended","error") and guest.phase in ("ended","error"))
+                return
+
+            host.audio.mute(False)
+            # Закончился срок исходной ссылки. Сеанс сохраняет только допуск принятых участников.
+            host.until=guest.until=time.time()-3
+            online=False
+            guest.writer.transport.abort()
+            await wait(lambda:host.phase==guest.phase=="reconnecting")
+            enrollments=attempts.count(80)
+            self.assertTrue(guest.audio.muted)
+            self.assertFalse(host.audio.muted)
+            if scenario=="leave":
+                await guest.close()
+                before=len(attempts)
+                online=True
+                await asyncio.sleep(.7)
+                self.assertEqual(len(attempts),before)
+                self.assertEqual(guest.phase,"ended")
+                self.assertEqual(host.phase,"reconnecting")
+            elif scenario=="timeout":
+                host.recover_until=guest.recover_until=time.monotonic()-.1
+                await wait(lambda:host.phase==guest.phase=="error")
+            else:
+                online=True
+                await wait(lambda:host.phase==guest.phase=="connected")
+                self.assertEqual(attempts.count(80),enrollments)
+                self.assertNotEqual(guest.isolation,other.isolation)
+                self.assertIsNone(host.invite)
+                self.assertTrue(guest.audio.muted)
+                self.assertFalse(host.audio.muted)
+                await guest.close()
+                await wait(lambda:host.phase=="ended")
+
 
 
 if __name__=="__main__":unittest.main()

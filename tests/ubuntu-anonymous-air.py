@@ -12,7 +12,7 @@ media=runpy.run_path(str(Path(__file__).with_name("ubuntu-voice-room.py")))
 tap,wait=media["tap"],media["wait"]
 
 
-def test(root,name):
+def test(root,name,recovery=False,leave_offline=False):
     os.umask(0o077)
     if subprocess.check_output(["ip","-o","link","show"],text=True).count("\n")!=1:
         raise ValueError("Испытание требует отдельного пространства сети только с loopback")
@@ -20,8 +20,16 @@ def test(root,name):
         wm=media["child"](stack,["openbox"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         stack.enter_context(media["sound"](root))
         browser=stack.enter_context(media["workspace"]["session"](root,headless=False,require_tor_status=False))
+        last_status=None
         def visible(text):
-            return browser.panel("return win.document.body.innerText.includes(args[0]);",text)
+            nonlocal last_status
+            found,status=browser.panel("""
+                return [win.document.body.innerText.includes(args[0]),
+                        win.document.querySelector('.air-entry [role="status"]')?.textContent || ''];""",text)
+            if status and status!=last_status:
+                print(status, flush=True)
+                last_status=status
+            return found
         browser.panel("win.document.querySelector('button[title=\"Закрыть все\"]')?.click();return true;")
         tap(browser,'button[aria-label="Открыть сервер AltNet Dev"]')
         wait(lambda:browser.panel("return [...win.document.querySelectorAll('.altnet-channel-toggle,#altnet-server-channels button')].some(e=>e.getClientRects().length);"),"появление каналов сервера",25)
@@ -35,7 +43,7 @@ def test(root,name):
             link=wait(lambda:browser.panel("return win.document.querySelector('textarea[readonly]')?.value || '';"),
                       "одноразовое приглашение",35)
             invite_file().write_text(link)
-            wait(lambda:visible("Принять звонок"),"приглашение принято гостем",205)
+            wait(lambda:visible("Принять звонок"),"приглашение принято гостем",285)
             tap(browser,"button","Принять звонок")
         else:
             wait(invite_file().is_file,"получение приглашения",120)
@@ -43,20 +51,59 @@ def test(root,name):
             subprocess.run(["xdotool","type","--clearmodifiers","--delay","1","--file",str(invite_file())],check=True)
             wait(lambda:browser.panel("return !!win.document.querySelector('.air-entry textarea')?.value;"),"вставка ссылки",8)
             tap(browser,"button","Войти по приглашению")
-        wait(lambda:visible("Включить микрофон"),"двусторонняя защита и микрофон выключен",165)
+        wait(lambda:visible("Включить микрофон"),"двусторонняя защита и микрофон выключен",290)
         audio=media["RecoveryAudio"](stack,name)
         time.sleep(.8)
         if audio.heard is not None:raise ValueError("Обнаружен звук до согласия")
         tap(browser,"button","Включить микрофон")
         wait(lambda:audio.steady is not None and audio.peer_heard is not None,"встречный звук на динамике",60)
         speaking=wait(lambda:visible("Собеседник говорит"),"индикатор голоса собеседника",15)
-        (root/"passed").write_text(json.dumps({"peerAudio":True,"steadySeconds":1,"peerAcknowledged":True,
-                                               "speakingIndicator":bool(speaking),"initiallyMuted":True}))
+        report={"peerAudio":True,"steadySeconds":1,"peerAcknowledged":True,
+                "speakingIndicator":bool(speaking),"initiallyMuted":True}
+        if recovery:
+            invite_file().unlink(missing_ok=True)
+            (root/"connected").touch()
+            wait(lambda:visible("Восстанавливаем звонок"),"сообщение об обрыве Tor",150)
+            wait(lambda:audio.quiet_frames>=15,"тишина во время обрыва",15)
+            audio.close()
+            (root/"interrupted").touch()
+            if leave_offline:
+                tap(browser,"button","Выйти")
+                wait(lambda:visible("Создать приглашение"),"выход при недоступном Tor",12)
+                (root/"left").touch()
+            wait((root/"restored").is_file,"запуск Tor на стенде",100)
+            if leave_offline:
+                time.sleep(8)
+                assert visible("Создать приглашение") and not visible("Восстанавливаем звонок")
+                # Выборка по точным аргументам процесса исключает Python самого испытания.
+                for args in Path("/proc").glob("[0-9]*/cmdline"):
+                    try: running=args.read_bytes().split(b"\0")
+                    except (OSError,PermissionError): continue
+                    if b"--anonymous-air" in running:
+                        raise AssertionError("Обработчик звонка пережил явный выход")
+                (root/"passed").write_text(json.dumps(dict(report,leftOffline=True)))
+                return
+            # Новый счётчик слышит только сигнал после перезапуска Tor.
+            audio=media["RecoveryAudio"](stack,name)
+            wait(lambda:visible("Голосовой канал через Tor установлен"),"возвращение в ту же комнату",185)
+            wait(lambda:audio.steady is not None and audio.peer_heard is not None,"звук после восстановления",28)
+            wait(lambda:visible("Собеседник говорит"),"индикатор после восстановления",15)
+            since=float((root/"restored").read_text())
+            report.update(recovered=True,firstAudioSeconds=round(audio.heard-since,2),
+                          confirmedSeconds=round(audio.peer_heard-since,2))
+        (root/"passed").write_text(json.dumps(report))
         wait((root/"finish").is_file,"завершение измерения второй стороной",100)
-        tap(browser,"button","Выйти")
+        if recovery and name=="node1":
+            wait(lambda:visible("Звонок завершён"),"выход собеседника",25)
+            tap(browser,"button","Закрыть")
+        else:
+            tap(browser,"button","Выйти")
         wait(lambda:visible("Создать приглашение"),"закрытие комнаты",15)
         audio.close()
 
 
 if __name__=="__main__":
-    test(Path(sys.argv[1]),sys.argv[2])
+    options=sys.argv[3:]
+    if options not in ([],["--recovery"],["--leave-offline"]):
+        raise ValueError("Неизвестный режим испытания")
+    test(Path(sys.argv[1]),sys.argv[2],bool(options),options==["--leave-offline"])

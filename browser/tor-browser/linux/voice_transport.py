@@ -701,9 +701,15 @@ class RoomChannels:
                     stream[1].transport.abort()
 
 
-async def read_audio_packet(reader, header_timeout=6):
+class PeerHungUp(Exception):
+    """Завершение анонимного вызова по защищённому каналу."""
+
+
+async def read_audio_packet(reader, header_timeout=6, *, allow_hangup=False):
     header = await asyncio.wait_for(reader.readexactly(2), header_timeout)
     size, = struct.unpack("!H", header)
+    if allow_hangup and size == 0xffff:
+        raise PeerHungUp()
     if size > MAX_PACKET:
         raise VoiceError("Превышен размер речевого кадра.")
     return await asyncio.wait_for(reader.readexactly(size), 4) if size else b""
@@ -1350,7 +1356,7 @@ class Session:
             writer.write(struct.pack("!H", len(packet)) + packet)
             await asyncio.wait_for(writer.drain(), 5)
 
-    async def receive(self, reader, codec, meter=None, output=None, first_packet=None):
+    async def receive(self, reader, codec, meter=None, output=None, first_packet=None, *, allow_hangup=False):
         meter = meter or self.remote
         output = output or self.devices
         packets = asyncio.Queue(maxsize=42)
@@ -1358,7 +1364,7 @@ class Session:
             packet = first_packet
             while True:
                 if packet is None:
-                    packet = await read_audio_packet(reader)
+                    packet = await read_audio_packet(reader, allow_hangup=allow_hangup)
                 meter.packet_received()
                 await packets.put(packet)
                 packet = None

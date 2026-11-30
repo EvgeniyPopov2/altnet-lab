@@ -7,6 +7,7 @@ const captions: Record<string,string> = {
   connecting:"Устанавливаем соединение через Tor…", waiting:"Приглашение действует пять минут.",
   incoming:"Участник открыл приглашение. Принять звонок?", ringing:"Ожидаем ответа пригласившего.",
   accepted:"Подключаем голосовой канал…", connected:"Голосовой канал через Tor установлен.",
+  reconnecting:"Связь прервалась. Восстанавливаем звонок через Tor…",
   ended:"Звонок завершён.", error:"Связь через Tor недоступна. Для новой попытки создайте приглашение.",
 };
 
@@ -84,6 +85,8 @@ export default function AnonymousAirRoom({allowed}:{allowed:boolean}) {
           <p>{state.localSpeaking?"Вы говорите":"Вы"} · {state.remoteSpeaking?"Собеседник говорит":"Собеседник"}</p>
           <button disabled={busy} onClick={()=>void act(state.muted?"anonMicOn":"anonMicOff")}>{state.muted?<Mic/>:<MicOff/>}{state.muted?"Включить микрофон":"Выключить микрофон"}</button>
         </>}
+        {state.phase==="reconnecting" && !state.muted &&
+          <button disabled={busy} onClick={()=>void act("anonMicOff")}><MicOff/>Выключить микрофон</button>}
         <button disabled={busy} onClick={()=>void act("anonLeave")}>{["ended","error"].includes(state.phase)?"Закрыть":"Выйти"}</button>
       </>}
       {error && <p role="alert">{error}</p>}

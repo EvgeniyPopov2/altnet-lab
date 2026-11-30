@@ -76,7 +76,7 @@ class EntryGateway:
             await asyncio.gather(*copies, return_exceptions=True)
 
 
-async def tor_stream(host, user, connection):
+async def tor_stream(host, user, connection, port=17907):
     reader, writer = await connection
     try:
         writer.write(b"\x05\x01\x02")
@@ -85,7 +85,7 @@ async def tor_stream(host, user, connection):
         writer.write(b"\x01" + bytes([len(user)]) + user + b"\x01x")
         if await reader.readexactly(2) != b"\x01\x00":
             raise ConnectionError("Tor отклонил изоляцию соединения.")
-        writer.write(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + (17907).to_bytes(2, "big"))
+        writer.write(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + port.to_bytes(2, "big"))
         header = await reader.readexactly(4)
         if header[:3] != b"\x05\x00\x00":
             raise ConnectionError("Tor не соединился с точкой входа.")

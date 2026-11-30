@@ -109,17 +109,31 @@ async def serve():
     async def control(reader,writer):
         try:
             op,value=json.loads(await asyncio.wait_for(reader.readline(),3))
-            if op=="anonymous-publish" and value is None:
+            if op in ("anonymous-watch", "anonymous-publish") and value is None:
                 from anonymous_onion import publish, managed_controller
-                active=manager.active
+                epoch = manager.epoch
                 def current():
-                    return bool(active and manager.active is active and manager.active_port and
-                                not manager.paused and not manager.stop.is_set())
-                if publishing.locked() or not current():
+                    return manager.epoch == epoch and not manager.paused and not manager.stop.is_set()
+                if not current():
+                    raise ValueError("Управляемый Tor приостановлен")
+                if op == "anonymous-watch":
+                    writer.write(b"+")
+                    await writer.drain()
+                    while current() and not reader.at_eof():
+                        await asyncio.sleep(.25)
+                    return
+                if publishing.locked() or not manager.active_port:
                     raise ValueError("Управляемый Tor недоступен")
+                active = None
+                def controller():
+                    nonlocal active
+                    active = manager.active
+                    if not active or not manager.active_port:
+                        raise OSError("Tor ещё не подключён")
+                    return managed_controller(active)
                 async with publishing:
-                    await asyncio.to_thread(publish, writer.get_extra_info("socket").dup(),
-                                            lambda:managed_controller(active),current)
+                    await asyncio.to_thread(publish, writer.get_extra_info("socket").dup(), controller,
+                                            current, lambda: manager.active is active and manager.active_port)
                 return
             if op=="import":
                 if importing.locked():

@@ -14,7 +14,7 @@ def main(installation):
     with tempfile.TemporaryDirectory(prefix="altnet-managed-air-") as tmp, ExitStack() as stack:
         root=Path(tmp)
         service=fixture["runtime"](installation,root)
-        from anonymous_onion import lease
+        from anonymous_onion import lease, watch_policy
         from site_onion import connect_onion
         # The installed service has its own temporary state and signed seed.
         import subprocess
@@ -29,6 +29,7 @@ def main(installation):
             if (service.RUNTIME/"control").is_socket() and service.rpc("status")["connected"]:break
             time.sleep(1)
         else:raise TimeoutError("Мост не подключился")
+        guest=stack.enter_context(watch_policy(service.RUNTIME))
         host,channel,listeners=lease(True,service.RUNTIME)
         stack.enter_context(channel)
         for listener in listeners:stack.enter_context(listener)
@@ -46,12 +47,17 @@ def main(installation):
                 received.settimeout(5)
                 assert received.recv(2)==b"ok"
         service.rpc("pause")
-        assert select.select([channel],[],[],8)[0] and not channel.recv(1)
+        for scope in (guest,channel):
+            assert select.select([scope],[],[],8)[0] and not scope.recv(1)
         try:
             lease(True,service.RUNTIME)
         except OSError:pass
         else:raise AssertionError("Сервис опубликован после паузы Tor")
-        print("PASS managed Tor: both virtual ports and revocation")
+        try:
+            watch_policy(service.RUNTIME)
+        except OSError:pass
+        else:raise AssertionError("Участник сохранил разрешение после паузы Tor")
+        print("PASS managed Tor: both ports, guest and publisher revoked")
 
 
 if __name__=="__main__":main(Path(sys.argv[1]))
