@@ -43,6 +43,7 @@ jobs:
       - name: Check strong noise suppression at five microphone frame offsets and with quiet speech
         run: ALTNET_TEST_LINUX=/opt/altnet-browser/Browser/altnet-linux /usr/bin/python3 -IBu tests/air-noise-phases.py tests/qa-typing-node1.wav tests/qa-typing.wav
       - name: Measure duplex video and speech with changing WAN bandwidth and an outage
+        id: external
         env:
           QA_TRANSFER: ${{ secrets.ALTNET_EXTERNAL_AV_QA_20261130 }}
         run: /usr/bin/python3 -IBu tests/external-air-av.py call
@@ -50,3 +51,8 @@ jobs:
         run: sudo -n unshare -n env ALTNET_TEST_LINUX=/opt/altnet-browser/Browser/altnet-linux /usr/bin/python3 -IBu tests/air-video.py --mesh --sweep-only
       - name: Verify the same call with 160 ms of added delay per direction
         run: sudo -n unshare -n env ALTNET_TEST_LINUX=/opt/altnet-browser/Browser/altnet-linux /usr/bin/python3 -IBu tests/air-video.py --mesh --sweep-only --delay-ms 160
+      - name: Require keyboard attenuation and speech preservation at both WAN speakers
+        if: ${{ !cancelled() && steps.external.outputs.noise_ok != '' }}
+        env:
+          NOISE_OK: ${{ steps.external.outputs.noise_ok }}
+        run: test "$NOISE_OK" = true

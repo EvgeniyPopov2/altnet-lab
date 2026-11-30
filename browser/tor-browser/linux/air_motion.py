@@ -182,6 +182,11 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
         while active():
             group, selected = await outgoing.get()
             payload = b"".join(group)
+            # Stop adding complete pictures to a delayed tunnel until its
+            # receiver makes progress. Always allow enough pictures for an ACK.
+            while (active() and len(pending)>=2*ACK_EVERY and
+                   time.monotonic()-pending[0][0]>baseline+max(.22,.22*baseline)):
+                await asyncio.sleep(.015)
             for offset in range(0,len(payload),RECORD_BYTES):
                 await asyncio.sleep(max(0,due-time.monotonic()))
                 # Голосовой поток на своём TLS-соединении получает возможность

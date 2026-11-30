@@ -17,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="a6625c78f41eaf937496ddcb5ba831713dd55af9529ce72a7388a2a378ba2761"
+DIGEST="25b03e3830a316cd979c1513c67986349682f0dc4acbb5ee748991a395b12efe"
 
 
 def install(cfg):
@@ -86,7 +86,7 @@ def measure(ui,wait,phase):
         assert ui("airview")["phase"]=="connected"
         return True
     ui("av_listen")
-    return wait(lambda:ui("av_noise_measure"),lambda v:v["phrases"]>=3,"three copies of the same speech and typing sample",85)
+    return wait(lambda:ui("av_noise_measure"),lambda v:v["phrases"]>=5,"five copies of the same speech and typing sample",105)
 
 
 def begin(ui,phase,wait):
@@ -278,9 +278,10 @@ def runner_phases(ui,cfg,limit_overlay):
     print("Incoming on Actions",json.dumps(data),flush=True)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
         print("### Received from node1\n\n```json\n"+json.dumps(data,indent=2)+"\n```",file=f)
-    assert passed,"Noise or speech threshold missed on Actions"
+    with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+        print("noise_ok="+str(passed and peer_result["noisePassed"] is True).lower(),file=f)
     assert sweep_changed(data),"Bandwidth response missed on Actions"
-    assert peer_result=={"passed":True},"The node1 speaker or picture check failed"
+    assert peer_result["bandwidthPassed"] is True,"Bandwidth response missed on node1"
 
 
 def host(e,slot,wait,mark):
@@ -302,14 +303,12 @@ def host(e,slot,wait,mark):
         mark("Incoming on node1 "+phase+" "+json.dumps(data[phase]))
         wait(lambda:slot("avDone"+phase),bool,phase+" remote checked",150)
         if phase=="finished":
-            slot("avAck"+phase,{"passed":bool(limits(data) and sweep_changed(data))})
+            slot("avAck"+phase,{"noisePassed":bool(limits(data)),"bandwidthPassed":bool(sweep_changed(data))})
         else:
             slot("avAck"+phase,True)
-    passed=limits(data)
     data["motionAndSpeechPassed"]=smooth_duplex_video(data)
     wait(lambda:slot("avReceipt"),bool,"delivery of final acknowledgement",65)
     mark("Incoming on node1 "+json.dumps(data))
-    assert passed,"Noise or speech threshold missed on node1"
     assert sweep_changed(data),"Bandwidth response missed on node1"
     return {"incomingOnNode1":data}
 

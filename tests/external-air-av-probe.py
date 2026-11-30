@@ -334,7 +334,7 @@ class Probe:
             with self.input_monitor.open("wb") as out:
                 self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=mic.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
             self.since=time.monotonic()
-            self.next_noise_scan=self.since+35
+            self.next_noise_scan=self.since+60
             return True
         if op=="av_new_audio":
             self.since=time.monotonic()
@@ -363,14 +363,15 @@ class Probe:
                 if time.monotonic()<self.next_noise_scan:
                     return {"phrases":0}
                 self.next_noise_scan=time.monotonic()+4
-            raw=np.fromfile(self.output,dtype="<i2",offset=self.offset)[-RATE*45:].astype(float)
+            window=75 if op=="av_noise_measure" else 45
+            raw=np.fromfile(self.output,dtype="<i2",offset=self.offset)[-RATE*window:].astype(float)
             reference=self.reference[:1] if op=="av_noise_measure" else self.reference
             result=compare(raw,reference) if len(raw)>RATE*9 else {"phrases":0}
             if op=="av_recovery_measure":
                 local=np.fromfile(self.input_monitor,dtype="<i2",offset=self.mic_offset)[-RATE*45:].astype(float)
                 result["inputPhrases"]=compare(local,self.local_reference)["phrases"] if len(local)>RATE*9 else 0
-            if op=="av_noise_measure" and result.get("phrases",0)>=3:
-                local=np.fromfile(self.input_monitor,dtype="<i2")[-RATE*45:].astype(float)
+            if op=="av_noise_measure" and result.get("phrases",0)>=5:
+                local=np.fromfile(self.input_monitor,dtype="<i2")[-RATE*window:].astype(float)
                 result["localInput"]=compare(local,self.local_reference[:1])
             return result
         if op=="av_stop":
