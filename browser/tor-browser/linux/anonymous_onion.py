@@ -1,12 +1,15 @@
 """Временный onion-сервис. Контроллер Tor и слушатели живут до закрытия локальной аренды."""
+import asyncio
 from array import array
 from contextlib import ExitStack, contextmanager
+import json
 import os
 from pathlib import Path
 import re
 import select
 import socket
 import struct
+import time
 
 from bridge_tor import command
 from site_onion import onion_address
@@ -73,16 +76,46 @@ def publish(channel, controller, current, route_current=lambda: True):
                 return
 
 
-def watch_policy(runtime):
+async def watch_route(reader, writer, host, current, controller):
+    # Аренда одной комнаты. В ней допускается только обновление её описания через свой Tor.
+    address = onion_address(host).removesuffix(".onion").encode("ascii") if host is not None else None
+    if not current():
+        return
+    writer.write(b"+")
+    await writer.drain()
+    def refresh():
+        with controller() as (_, stream):
+            if current():
+                command(stream, b"HSFETCH " + address)
+    next_refresh = 0
+    while current():
+        try:
+            message = await asyncio.wait_for(reader.read(1), .4)
+        except asyncio.TimeoutError:
+            continue
+        if message != b"R" or address is None:
+            return
+        if time.monotonic() >= next_refresh:
+            next_refresh = time.monotonic() + 25
+            try:
+                await asyncio.to_thread(refresh)
+            except (OSError, RuntimeError):
+                pass
+
+
+def watch_policy(managed, runtime, host):
+    host = onion_address(host)
     channel = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         channel.settimeout(4)
-        channel.connect(str(runtime / "control"))
-        if struct.unpack("3i", channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != os.getuid():
+        channel.connect(str(runtime / "control") if managed else SYSTEM_BROKER)
+        uid = struct.unpack("3i", channel.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+        if uid != (os.getuid() if managed else 0):
             raise OSError("Неизвестная служба Tor")
-        channel.sendall(b'["anonymous-watch",null]\n')
+        request = json.dumps(["anonymous-watch", host]).encode() if managed else b"ANONYMOUS-WATCH/1 " + host.encode("ascii")
+        channel.sendall(request + b"\n")
         if channel.recv(1) != b"+":
-            raise OSError("Управляемый Tor приостановлен")
+            raise OSError("Служба Tor недоступна")
         return channel
     except BaseException:
         channel.close()

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/"browser/tor-browser/linux"),str(ROOT/"scripts")]
@@ -23,6 +23,20 @@ import voice_transport as voice
 
 
 class AnonymousAir(unittest.IsolatedAsyncioTestCase):
+    async def test_refresh_limited_to_leased_address(self):
+        reader=asyncio.StreamReader()
+        writer=Mock()
+        writer.drain=AsyncMock()
+        @contextmanager
+        def controller():
+            yield None, None
+        reader.feed_data(b"RR")
+        reader.feed_eof()
+        with patch.object(ao,"command") as command, patch.object(ao,"onion_address",return_value="fixture.onion"):
+            await ao.watch_route(reader,writer,"fixture.onion",lambda:True,controller)
+            command.assert_called_once_with(None,b"HSFETCH fixture")
+        writer.write.assert_called_once_with(b"+")
+
     def test_service_republished_only_under_original_lease(self):
         with ExitStack() as stack:
             client, broker = socket.socketpair()
@@ -88,6 +102,9 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
         onion=base64.b32encode(raw+check+b"\x03").decode().lower()+".onion"
         host,guest=aa.Call(voice),aa.Call(voice)
         broker,channel=socket.socketpair()
+        watch,observer=socket.socketpair()
+        self.addCleanup(watch.close)
+        self.addCleanup(observer.close)
         self.addCleanup(broker.close)
         listeners=[socket.socket() for _ in range(2)]
         for sock in listeners:
@@ -118,7 +135,7 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
         host.talk=guest.talk=no_audio
         self.addAsyncCleanup(guest.close)
         self.addAsyncCleanup(host.close)
-        with patch.object(aa,"ENABLE",marker),patch.object(aa,"lease",return_value=(onion,channel,listeners)),patch.object(aa,"dial_onion",side_effect=connect),patch.object(aa,"watch_policy",side_effect=lambda runtime:channel.dup()):
+        with patch.object(aa,"ENABLE",marker),patch.object(aa,"lease",return_value=(onion,channel,listeners)),patch.object(aa,"dial_onion",side_effect=connect),patch.object(aa,"watch_policy",side_effect=lambda managed,runtime,host:watch.dup()):
             host.begin()
             await wait(lambda:host.invite)
             link=host.invite

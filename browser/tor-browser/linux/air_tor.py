@@ -583,6 +583,11 @@ async def serve():
     root=Path(os.environ["RUNTIME_DIRECTORY"])
     try:
         fields=(await asyncio.wait_for(reader.readline(),4)).strip().split()
+        if len(fields)==2 and fields[0]==b"ANONYMOUS-WATCH/1":
+            sys.path.insert(0,str(HERE))
+            from anonymous_onion import watch_route
+            await watch_route(reader,writer,fields[1].decode("ascii"),lambda:True,lambda:controller(SYSTEM))
+            return
         if fields == [b"ANONYMOUS-AIR/1"]:
             sys.path.insert(0,str(HERE))
             from anonymous_onion import publish

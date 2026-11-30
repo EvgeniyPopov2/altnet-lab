@@ -29,8 +29,8 @@ def main(installation):
             if (service.RUNTIME/"control").is_socket() and service.rpc("status")["connected"]:break
             time.sleep(1)
         else:raise TimeoutError("Мост не подключился")
-        guest=stack.enter_context(watch_policy(service.RUNTIME))
         host,channel,listeners=lease(True,service.RUNTIME)
+        guest=stack.enter_context(watch_policy(True,service.RUNTIME,host))
         stack.enter_context(channel)
         for listener in listeners:stack.enter_context(listener)
         for port,listener in zip((80,443),listeners):
@@ -54,7 +54,7 @@ def main(installation):
         except OSError:pass
         else:raise AssertionError("Сервис опубликован после паузы Tor")
         try:
-            watch_policy(service.RUNTIME)
+            watch_policy(True,service.RUNTIME,host)
         except OSError:pass
         else:raise AssertionError("Участник сохранил разрешение после паузы Tor")
         print("PASS managed Tor: both ports, guest and publisher revoked")

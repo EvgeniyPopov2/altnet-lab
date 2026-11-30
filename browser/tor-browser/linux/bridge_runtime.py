@@ -109,21 +109,13 @@ async def serve():
     async def control(reader,writer):
         try:
             op,value=json.loads(await asyncio.wait_for(reader.readline(),3))
-            if op in ("anonymous-watch", "anonymous-publish") and value is None:
-                from anonymous_onion import publish, managed_controller
+            if (op=="anonymous-watch" and isinstance(value,str) or op=="anonymous-publish" and value is None):
+                from anonymous_onion import publish, managed_controller, watch_route
                 epoch = manager.epoch
                 def current():
                     return manager.epoch == epoch and not manager.paused and not manager.stop.is_set()
                 if not current():
                     raise ValueError("Управляемый Tor приостановлен")
-                if op == "anonymous-watch":
-                    writer.write(b"+")
-                    await writer.drain()
-                    while current() and not reader.at_eof():
-                        await asyncio.sleep(.25)
-                    return
-                if publishing.locked() or not manager.active_port:
-                    raise ValueError("Управляемый Tor недоступен")
                 active = None
                 def controller():
                     nonlocal active
@@ -131,6 +123,11 @@ async def serve():
                     if not active or not manager.active_port:
                         raise OSError("Tor ещё не подключён")
                     return managed_controller(active)
+                if op == "anonymous-watch":
+                    await watch_route(reader, writer, value, current, controller)
+                    return
+                if publishing.locked() or not manager.active_port:
+                    raise ValueError("Управляемый Tor недоступен")
                 async with publishing:
                     await asyncio.to_thread(publish, writer.get_extra_info("socket").dup(), controller,
                                             current, lambda: manager.active is active and manager.active_port)

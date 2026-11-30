@@ -102,6 +102,7 @@ class Call:
         self.isolation=secrets.token_hex(24).encode("ascii")
         self.established=False
         self.recover_until=None
+        self.next_refresh=0
         self.approval=asyncio.Event()
 
     def state(self):
@@ -126,6 +127,7 @@ class Call:
     def recovering(self):
         if self.recover_until is None:
             self.recover_until = time.monotonic() + RECOVERY_WINDOW
+            self.next_refresh = 0
         self.phase = "reconnecting"
 
     async def run(self,data):
@@ -136,6 +138,9 @@ class Call:
                     raise ValueError()
                 if self.channel and select.select([self.channel],[],[],0)[0]:
                     raise OSError()
+                if data and self.phase=="reconnecting" and self.channel and time.monotonic() >= self.next_refresh:
+                    self.channel.sendall(b"R")
+                    self.next_refresh = time.monotonic() + 30
                 await asyncio.wait([work],timeout=.5)
             await work
         except Exception:
@@ -256,8 +261,7 @@ class Call:
         raise TimeoutError()
 
     async def guest(self,data):
-        if self.managed:
-            self.channel=await asyncio.to_thread(watch_policy,RUNTIME)
+        self.channel=await asyncio.to_thread(watch_policy,self.managed,RUNTIME,data["host"])
         cert,enroll,media=contexts(False)
         peer=decode(data["cert"])
         for ctx in (enroll,media):ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(peer))
