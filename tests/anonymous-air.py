@@ -130,12 +130,24 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
             other.begin(aa.PREFIX+aa.encode(json.dumps({**data,"token":aa.encode(secrets.token_bytes(32))}).encode()))
             await wait(lambda:other.phase=="error")
             self.assertEqual(host.invite,link)
+            admissions=[]
+            original_connect=guest.connect
+            async def observe_connect(host,port,ctx,expected):
+                reader,writer=await original_connect(host,port,ctx,expected)
+                if port==80:admissions.append(writer)
+                return reader,writer
+            guest.connect=observe_connect
             guest.begin(link)
             await wait(lambda:host.phase=="incoming")
             self.assertIsNone(host.invite)
             self.assertIsNone(host.audio.devices)
             self.assertIsNone(guest.audio.devices)
             self.assertTrue(guest.audio.muted and host.audio.muted)
+            if scenario=="resume":
+                admissions[0].transport.abort()
+                await wait(lambda:len(admissions)==2)
+                self.assertEqual(host.phase,"incoming")
+                self.assertIsNone(host.invite)
             host.phase="accepted"
             host.approval.set()
             await wait(lambda:guest.phase==host.phase=="connected")

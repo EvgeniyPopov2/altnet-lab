@@ -1,6 +1,7 @@
 """Два участника Эфира через Tor. Учётная запись и карточки устройств не используются."""
 import asyncio
 import base64
+import hashlib
 import hmac
 import json
 from pathlib import Path
@@ -93,6 +94,7 @@ class Call:
         self.audio.muted=True
         self.phase="idle"
         self.invite=self.token=self.peer=self.channel=None
+        self.admission_digest=None
         self.servers=[]
         self.handlers=set()
         self.job=None
@@ -147,7 +149,7 @@ class Call:
             await asyncio.gather(*tuple(self.handlers),return_exceptions=True)
             if self.channel:self.channel.close()
             self.audio.mute(True)
-            self.invite=self.token=self.peer=None
+            self.invite=self.token=self.peer=self.admission_digest=None
             if self.phase!="error":self.phase="ended"
 
     async def host(self):
@@ -160,26 +162,16 @@ class Call:
                 return
             task=asyncio.current_task()
             self.handlers.add(task)
-            owns_slot=False
             try:
                 if join:
-                    line=await asyncio.wait_for(reader.readline(),8)
-                    item=json.loads(line)
-                    if (self.phase!="waiting" or time.time()>=self.until or not isinstance(item,dict)
-                            or set(item)!={"token","cert"} or not isinstance(item["token"],str)
-                            or not hmac.compare_digest(item["token"],self.token)):
+                    item=json.loads(await asyncio.wait_for(reader.readline(),30))
+                    if not self.accept_enrollment(item,media):
+                        writer.write(b"D")
+                        await writer.drain()
                         return
-                    peer=decode(item["cert"])
-                    if not 128<=len(peer)<=1152:return
-                    media.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(peer))
-                    self.peer=peer
-                    self.invite=self.token=None
-                    self.phase="incoming"
-                    owns_slot=True
                     await self.approval.wait()
                     writer.write(b"A")
                     await writer.drain()
-                    owns_slot=False
                 else:
                     if self.phase not in ("accepted","reconnecting") or self.writer or self.expired():return
                     pin(writer,self.peer)
@@ -203,7 +195,6 @@ class Call:
             except (OSError,ValueError,TypeError,asyncio.IncompleteReadError,RuntimeError):
                 pass
             finally:
-                if owns_slot:finished.set()
                 writer.close()
                 self.handlers.discard(task)
         try:
@@ -218,6 +209,25 @@ class Call:
                                 "until":self.until},separators=(",",":")).encode())
         self.phase="waiting"
         await finished.wait()
+
+    def accept_enrollment(self,item,media):
+        if (time.time() >= self.until or not isinstance(item,dict) or set(item)!={"token","cert"}
+                or not isinstance(item["token"],str) or len(item["token"])!=43):
+            return False
+        peer=decode(item["cert"])
+        if not 128 <= len(peer) <= 1152:
+            return False
+        digest=hashlib.sha256(item["token"].encode("ascii")).digest()
+        if self.phase=="waiting" and hmac.compare_digest(item["token"],self.token):
+            media.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(peer))
+            self.admission_digest=digest
+            self.peer=peer
+            self.invite=self.token=None
+            self.phase="incoming"
+            return True
+        # Повторная доставка того же запроса после утраты ответа. Решение хозяина остаётся прежним.
+        return (self.phase in ("incoming","accepted") and self.admission_digest is not None
+                and hmac.compare_digest(peer,self.peer) and hmac.compare_digest(digest,self.admission_digest))
 
     async def connect(self,host,port,ctx,expected):
         delay = .5
@@ -251,13 +261,21 @@ class Call:
         cert,enroll,media=contexts(False)
         peer=decode(data["cert"])
         for ctx in (enroll,media):ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(peer))
-        reader,writer=await self.connect(data["host"],80,enroll,peer)
-        try:
-            writer.write(json.dumps({"token":data.pop("token"),"cert":encode(cert)}).encode()+b"\n")
-            await writer.drain()
-            self.phase="ringing"
-            if await reader.readexactly(1)!=b"A":raise ValueError()
-        finally:writer.close()
+        admission=json.dumps({"token":data.pop("token"),"cert":encode(cert)}).encode()+b"\n"
+        while not self.expired():
+            reader,writer=await self.connect(data["host"],80,enroll,peer)
+            try:
+                writer.write(admission)
+                await writer.drain()
+                self.phase="ringing"
+                if await reader.readexactly(1)!=b"A":raise ValueError()
+                break
+            except NETWORK_ERRORS:
+                self.phase="connecting"
+            finally:
+                writer.close()
+            await asyncio.sleep(.5)
+        del admission
         while not self.expired():
             reader,writer=await self.connect(data["host"],443,media,peer)
             self.writer=writer
@@ -279,6 +297,7 @@ class Call:
 
     async def media_session(self,reader,writer):
         first=await self.voice.resume_audio(reader,writer)
+        self.admission_digest=None
         self.established=True
         self.recover_until=None
         self.phase="connected"

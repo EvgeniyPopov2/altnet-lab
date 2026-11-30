@@ -29,6 +29,8 @@ def test(root,name,recovery=False,leave_offline=False):
             if status and status!=last_status:
                 print(status, flush=True)
                 last_status=status
+            if status.startswith("Связь через Tor недоступна"):
+                raise RuntimeError(status)
             return found
         browser.panel("win.document.querySelector('button[title=\"Закрыть все\"]')?.click();return true;")
         tap(browser,'button[aria-label="Открыть сервер AltNet Dev"]')
@@ -49,7 +51,7 @@ def test(root,name,recovery=False,leave_offline=False):
             wait(invite_file().is_file,"получение приглашения",120)
             tap(browser,".air-entry textarea")
             subprocess.run(["xdotool","type","--clearmodifiers","--delay","1","--file",str(invite_file())],check=True)
-            wait(lambda:browser.panel("return !!win.document.querySelector('.air-entry textarea')?.value;"),"вставка ссылки",8)
+            wait(lambda:browser.panel("return win.document.querySelector('.air-entry textarea')?.value===args[0];",invite_file().read_text()),"точная вставка ссылки",8)
             tap(browser,"button","Войти по приглашению")
         wait(lambda:visible("Включить микрофон"),"двусторонняя защита и микрофон выключен",290)
         audio=media["RecoveryAudio"](stack,name)
