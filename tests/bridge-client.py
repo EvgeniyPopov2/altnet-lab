@@ -129,6 +129,26 @@ class ClientTests(unittest.TestCase):
         new.step()
         self.assertEqual(new.candidate.lines, [line(3)])
 
+    def test_manual_webtunnel_mixed_list_and_restart(self):
+        web = f"webtunnel [2001:db8::1]:443 {'B'*40} url=https://bridge.example/path ver=0.0.1"
+        self.assertEqual(manual_lines("Bridge " + web), [web])
+        with self.assertRaises(ValueError):
+            self.manager.request("manual", web)
+        for bad in (web.replace("https:", "http:"), web.replace("bridge.example", "u@bridge.example"),
+                    web.replace("/path", "/path#secret"), web + " other=1", web.replace("ver=0.0.1", "url=https://other.example/p")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                manual_lines(bad)
+        manager = Manager(Path(self.tmp.name), self.sources, "tor", "lyrebird", factory=Probe)
+        manager.request("manual", line(3) + "\n" + web)
+        manager.step()
+        manager.candidate.result = Health(100, frozenset(["B"*40]), 1234)
+        manager.step()
+        self.assertEqual(manager.public_status()["transport"], "webtunnel")
+        self.assertNotIn("/path", json.dumps(manager.public_status()))
+        restored = Manager(Path(self.tmp.name), self.sources, "tor", "lyrebird", factory=Probe)
+        restored.step()
+        self.assertEqual(restored.candidate.lines, [web])
+
     def test_stalled_bootstrap_uses_alternative_transport(self):
         m = self.manager
         m.snowflake = "snowflake"
@@ -232,6 +252,37 @@ class ClientTests(unittest.TestCase):
 
 @unittest.skipUnless(all(os.environ.get(k) for k in ("ALTNET_SEED", "ALTNET_KEYRING")), "provide signed vendor fixture")
 class PeerTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "Импорт файлов из нативной панели Ubuntu")
+    def test_offline_file_import_survives_restart_and_rejects_bad_replacement(self):
+        seed = Path(os.environ["ALTNET_SEED"])
+        archive = next(seed.glob("*.tar.gz"))
+        paths = [str(archive) + ".asc", str(archive)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def sources():
+                return Sources(root/"public", Path(os.environ["ALTNET_KEYRING"]),
+                               os.environ.get("ALTNET_GPGV", "gpgv"), official=False)
+            manager = Manager(root, sources(), "tor", "lyrebird", factory=Probe)
+            manager.request("pause")
+            with self.assertRaises(ValueError):
+                manager.import_catalog(paths)
+            manager.request("resume")
+            manager.import_catalog(paths)
+            current = manager.sources.current
+            self.assertEqual(manager.sources.status, "imported")
+            self.assertTrue(current["bridges"])
+            bad = root / (archive.name + ".asc")
+            bad.write_bytes(b"invalid")
+            with self.assertRaises(ValueError):
+                manager.import_catalog([str(archive), str(bad)])
+            bad.unlink()
+            bad.symlink_to(paths[0])
+            with self.assertRaises(OSError):
+                manager.import_catalog([str(archive), str(bad)])
+            restored = sources()
+            restored.bootstrap(None)
+            self.assertEqual(restored.status, "cache")
+            self.assertEqual(restored.current, current)
     @unittest.skipUnless(os.name == "nt", "Windows stdin inheritance regression")
     def test_signed_catalog_verification_with_open_control_stdin(self):
         import subprocess

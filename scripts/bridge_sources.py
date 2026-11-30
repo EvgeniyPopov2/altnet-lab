@@ -7,9 +7,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 from urllib.parse import urlsplit
 from bridge_route import through_tor
@@ -131,6 +133,7 @@ class Sources:
             raise ValueError("Допускается до четырёх доверенных источников")
         root.mkdir(exist_ok=True)
         self.index = root / "current.json"
+        self.install_lock = threading.Lock()
         self.current = None
         self.status = "unchecked"
 
@@ -142,8 +145,34 @@ class Sources:
                 snapshot=Path(directory)
                 for source, name in ((bundle,"bundle"),(sig,"signature")):
                     shutil.copyfile(source,snapshot/name)
-                return self._verify(snapshot/"bundle",snapshot/"signature",True,expected,cancelled)
+                with self.install_lock:
+                    return self._verify(snapshot/"bundle",snapshot/"signature",True,expected,cancelled)
         return self._verify(bundle,sig,False,expected,cancelled)
+
+    def import_files(self, paths, cancelled):
+        if not isinstance(paths, list) or len(paths) != 2 or not all(isinstance(p, str) and Path(p).is_absolute() for p in paths):
+            raise ValueError("Выберите архив и его подпись")
+        bundle, signature = sorted(map(Path, paths), key=lambda p: p.name.endswith(".asc"))
+        if not bundle.name.endswith(".tar.gz") or signature.name != bundle.name + ".asc":
+            raise ValueError("Имена архива и подписи не совпадают")
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            snapshot = Path(tmp)
+            for source, name, limit in ((bundle, "bundle", MAX_BUNDLE), (signature, "signature", 65536)):
+                fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                with os.fdopen(fd, "rb") as src, (snapshot / name).open("wb") as dst:
+                    info = os.fstat(src.fileno())
+                    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+                        raise ValueError("Недопустимый файл или размер")
+                    total = 0
+                    while chunk := src.read(min(1 << 20, limit + 1 - total)):
+                        if cancelled():
+                            raise InterruptedError()
+                        total += len(chunk)
+                        if total > limit:
+                            raise ValueError("Превышен размер файла")
+                        dst.write(chunk)
+            with self.install_lock:
+                return self._verify(snapshot/"bundle", snapshot/"signature", True, None, cancelled)
 
     def _verify(self,bundle,sig,install,expected,cancelled):
         verified = catalog.load_catalog(bundle, sig, self.keyring, self.verifier)

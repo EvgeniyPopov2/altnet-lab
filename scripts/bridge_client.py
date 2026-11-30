@@ -189,7 +189,7 @@ class LocalUI(HTTP):
             self.server.manager.request(allowed[self.path], body.get("lines"))
         except ValueError as error:
             # Parsing libraries may include private bridge fields in their exceptions.
-            msg = "Проверьте формат строки obfs4 или дождитесь завершения текущей проверки." if allowed[self.path] == "manual" else str(error)
+            msg = "Проверьте формат строки моста или дождитесь завершения текущей проверки." if allowed[self.path] == "manual" else str(error)
             return self.reply(409, json.dumps({"error": msg}).encode())
         self.reply(202, json.dumps(self.server.manager.public_status()).encode())
 

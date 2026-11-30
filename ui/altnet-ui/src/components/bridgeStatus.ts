@@ -1,5 +1,7 @@
 export type BridgeStatus = {
   managed?:boolean;
+  webtunnel?:boolean;
+  importedFile?:boolean;
   exchange?:"off"|"receive"|"both";
   phase: "starting" | "checking" | "recovering" | "ready" | "waiting" | "paused";
   connected: boolean;

@@ -50,7 +50,7 @@ def inspect(stream):
     configured = command(stream, b"GETCONF Bridge")
     circuits = command(stream, b"GETINFO circuit-status")
     progress = re.search(rb"\bPROGRESS=(\d+)\b", state)
-    known = {m[1].decode().upper() for m in re.finditer(rb"(?im)^Bridge=(?:obfs4|snowflake) \S+ ([0-9a-f]{40}) ", configured)}
+    known = {m[1].decode().upper() for m in re.finditer(rb"(?im)^Bridge=(?:obfs4|snowflake|webtunnel) \S+ ([0-9a-f]{40}) ", configured)}
     data_purposes = {b"PURPOSE=GENERAL", b"PURPOSE=CONFLUX_LINKED"}
     hops = {m[1].decode().upper() for line in circuits.splitlines() if data_purposes.intersection(line.split())
             and b"ONEHOP_TUNNEL" not in line
@@ -76,7 +76,7 @@ class Instance:
             return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r') + '"'
 
         plugin = "./" + executable.name
-        transport_name = self.lines[0].split()[0]
+        transport_name = ",".join(dict.fromkeys(line.split()[0] for line in self.lines))
         options = ["DataDirectory " + path("data"), "ClientOnly 1", "UseBridges 1", "SocksPort auto IsolateSOCKSAuth",
                    "ControlPort auto", "ControlPortWriteToFile " + path("control.addr"), "CookieAuthentication 1",
                    "CookieAuthFile " + path("control.cookie"), "SafeLogging 1", "AvoidDiskWrites 1",

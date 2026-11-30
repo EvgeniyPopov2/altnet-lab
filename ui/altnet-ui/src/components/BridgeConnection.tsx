@@ -10,6 +10,7 @@ export type { BridgeStatus } from "./bridgeStatus";
 const sources: Record<string, string> = {
   unchecked: "Источник ещё не проверен", cache: "Используется проверенный локальный каталог",
   seed: "Используется каталог из поставки", checking_official: "Проверяем сайт Tor Project",
+  imported: "Подписанный каталог загружен из файла",
   checking_peer: "Запрашиваем каталог у знакомого узла", official: "Каталог подтверждён на сервере релизов Tor Project",
   checking_official_archive: "Проверяем резервный архив Tor Project",
   official_archive: "Каталог подтверждён в резервном архиве Tor Project",
@@ -46,6 +47,7 @@ function ManagedConnection({ panic, native=false }: { panic: boolean; native?:bo
   const [status, setStatus] = useState<BridgeStatus | null>(null);
   const [lines, setLines] = useState("");
   const [error, setError] = useState("");
+  const [receipt, setReceipt] = useState("");
   const [sending, setSending] = useState(false);
   const [open, setOpen] = useState(false);
   const modal = useRef<HTMLDialogElement>(null);
@@ -100,17 +102,20 @@ function ManagedConnection({ panic, native=false }: { panic: boolean; native?:bo
   }, [open]);
 
   async function act(action: BridgeAction, mode?:string) {
-    setSending(true); setError("");
+    setSending(true); setError(""); setReceipt("");
     try {
-      setStatus(await request(action, action === "manual" ? {lines} : {mode}));
+      const next=await request(action, action === "manual" ? {lines} : {mode});
+      setStatus(next);
+      if (action === "import" && next.importedFile) setReceipt("Подпись Tor Project проверена. Каталог сохранён для следующих запусков.");
       if (action === "manual") setLines("");
-    } catch (e) { setError(e instanceof Error ? e.message : "Нет связи с локальным клиентом"); }
+    } catch (e) { setError(action === "import" ? "Импорт не завершён. Проверьте, что рядом с архивом лежит его подпись .tar.gz.asc и выпуск не старее сохранённого." : e instanceof Error ? e.message : "Нет связи с локальным клиентом"); }
     finally { setSending(false); }
   }
 
   function closeDialog() {
     setLines("");
     setError("");
+    setReceipt("");
     setOpen(false);
   }
 
@@ -154,9 +159,15 @@ function ManagedConnection({ panic, native=false }: { panic: boolean; native?:bo
           <button className={button} type="button" disabled={disabled || status?.userAction} onClick={() => void act("switch")}>Сменить мост</button>
           {status?.phase === "paused" && !panic && <button className={button} disabled={sending} onClick={() => void act("resume")}>Возобновить</button>}
         </div>
+        {native && <div className="my-4">
+          <button className={button} type="button" disabled={disabled} onClick={() => void act("import")}>Импортировать каталог из файлов</button>
+          <p className="my-1 text-sm text-white/70">Положите Tor Expert Bundle для Linux x86-64 (.tar.gz) и его подпись (.tar.gz.asc) в одну папку. Выберите архив. AltNet сам прочитает подпись рядом с ним.</p>
+          {receipt && <p role="status" className="text-sm">{receipt}</p>}
+        </div>}
         <label htmlFor="manual-bridges" className="font-medium">Вставить мост вручную</label>
-        <p id="manual-help" className="my-2 text-sm text-white/70">Скопируйте строку obfs4 целиком. Несколько мостов вставляйте по одному на строку. Эти адреса хранятся только на вашем устройстве.</p>
-        <p className="mb-1 text-sm text-white/70">Если сайт заблокирован, запросите /obfs4 у @GetBridgesBot в Telegram или напишите на bridges@torproject.org с Gmail или Riseup.</p>
+        <p id="manual-help" className="my-2 text-sm text-white/70">Скопируйте строку {status?.webtunnel ? "obfs4 или WebTunnel" : "obfs4"} целиком. Несколько мостов вставляйте по одному на строку. Эти адреса хранятся только на вашем устройстве.</p>
+        {status?.webtunnel && <p className="my-1 text-sm text-white/70">Формат WebTunnel: webtunnel IP:порт отпечаток url=https://домен/путь ver=0.0.1</p>}
+        <p className="mb-1 text-sm text-white/70">Если сайт заблокирован, запросите /obfs4{status?.webtunnel && " или /webtunnel"} у @GetBridgesBot в Telegram или напишите на bridges@torproject.org с Gmail или Riseup.</p>
         <a className="text-sm text-indigo-300 underline" href="https://support.torproject.org/tor-browser/circumvention/getting-bridges/" target="_blank" rel="noreferrer">Другие способы получить мост</a>
         <textarea id="manual-bridges" aria-describedby="manual-help" rows={3} maxLength={16384} spellCheck={false} autoComplete="off"
           className="my-3 w-full rounded-lg border border-white/20 bg-black/20 p-2 font-mono text-sm"

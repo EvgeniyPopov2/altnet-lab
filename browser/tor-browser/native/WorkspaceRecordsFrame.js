@@ -37,7 +37,7 @@ if (!this.altNetRecordsFrameLoaded) {
         const timer = win.setTimeout(()=>{
           pending.delete(id);
           reject(new win.Error("Хранилище не ответило"));
-        },bucket === "site-transport" ? 135000 : 30000);
+        },bucket === "bridge-settings" && Cu.waiveXrays(changes)?.[0]?.op === "import" ? 620000 : bucket === "site-transport" ? 135000 : 30000);
         pending.set(id,{win,inner,resolve,reject,timer});
         try { sendAsyncMessage("AltNet:Records",{inner,id,bucket,changes:Cu.waiveXrays(changes),
           gesture:win.windowUtils.isHandlingUserInput===true && win.navigator.userActivation?.isActive===true}); }

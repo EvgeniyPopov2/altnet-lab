@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 from bridge_exchange import CatalogMirror
 from bridge_manager import Manager
-from bridge_sources import Sources, atomic_json
+from bridge_sources import SOURCE_ERRORS, Sources, atomic_json
 from site_mesh import MeshRoute
 
 STATE = Path.home()/".local/share/altnet/bridge-client"
@@ -28,7 +28,7 @@ PORT = 17889
 
 def rpc(op, value=None):
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(4)
+        sock.settimeout(120 if op == "import" else 4)
         sock.connect(str(RUNTIME/"control"))
         if struct.unpack("3i",sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]!=os.getuid():
             raise OSError("Недоверенная служба мостов")
@@ -101,13 +101,19 @@ async def serve():
     sources.route=lambda:manager.active_port if not manager.paused else 0
     stop=asyncio.Event()
     pending=set()
+    importing = asyncio.Lock()
     def status():
         return dict(manager.public_status(),managed=True,exchange=exchange.policy,peers=len(exchange.trusted()))
 
     async def control(reader,writer):
         try:
             op,value=json.loads(await asyncio.wait_for(reader.readline(),3))
-            if op=="exchange":
+            if op=="import":
+                if importing.locked():
+                    raise ValueError("Уже проверяется другой файл")
+                async with importing:
+                    await asyncio.to_thread(manager.import_catalog, value)
+            elif op=="exchange":
                 if value not in ("off","receive","both"):raise ValueError("Неизвестное разрешение")
                 atomic_json(exchange.path,value)
                 exchange.policy=value
@@ -118,7 +124,7 @@ async def serve():
             elif op!="status":
                 manager.request(op,value)
             result={"value":status()}
-        except (ValueError,KeyError,TypeError,OSError,asyncio.TimeoutError):
+        except SOURCE_ERRORS:
             result={"error":"Служба отклонила действие. Проверьте настройки и доступность интерфейса."}
         writer.write(json.dumps(result).encode()+b"\n")
         await writer.drain()
@@ -194,7 +200,7 @@ def command(op,value=None):
     if not ENABLE.is_file():
         if op=="status":return {"managed":False}
         raise ValueError("Сначала включите управление мостами")
-    if op not in ("status","refresh","switch","manual","pause","resume","exchange"):raise ValueError("Неизвестное действие")
+    if op not in ("status","refresh","switch","manual","pause","resume","exchange","import"):raise ValueError("Неизвестное действие")
     try:
         return rpc(op,value)
     except OSError:

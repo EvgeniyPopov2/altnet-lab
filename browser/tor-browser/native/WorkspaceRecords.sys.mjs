@@ -317,24 +317,45 @@ async function replicaSettings(msg, changes) {
 async function bridgeSettings(msg, changes) {
   if (owners.get(msg.target.ownerDocument.defaultView)!==msg.target) throw new Error();
   if (Services.appinfo.OS!=="Linux" || scope(msg)!=="panel" || !Array.isArray(changes) || changes.length!==1) throw new Error();
-  const {op,value}=changes[0];
-  if (!["status","enable","disable","refresh","switch","manual","exchange","pause","resume"].includes(op)) throw new Error();
+  let {op,value}=changes[0];
+  if (!["status","enable","disable","refresh","switch","manual","exchange","pause","resume","import"].includes(op)) throw new Error();
   if (op!=="status" && op!=="pause" && localOperation("panel","get","altnet.panic.v1")==="1") throw new Error();
-  if (["enable","disable","switch","manual","exchange","refresh"].includes(op) &&
+  if (["enable","disable","switch","manual","exchange","refresh","import"].includes(op) &&
       (!msg.data.gesture || Services.focus.activeWindow!==msg.target.ownerDocument.defaultView)) throw new Error();
   if (op==="exchange" && (!["off","receive","both"].includes(value) || (value!=="off" && selectedProfile()!=="fast"))) throw new Error();
   if (op==="manual" && (typeof value!=="string" || value.length>16384)) throw new Error();
+  if (op==="import") {
+    if (value != null) throw new Error();
+    const win=msg.target.ownerDocument.defaultView;
+    const profile=selectedProfile();
+    const started=Date.now();
+    const picker=Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
+    picker.init(win.browsingContext,"Выберите архив Tor Expert Bundle",Ci.nsIFilePicker.modeOpen);
+    picker.appendFilter("Архив Tor Project","*.tar.gz");
+    const result=await new Promise(resolve=>picker.open(resolve));
+    if (owners.get(win)!==msg.target || scope(msg)!=="panel" || selectedProfile()!==profile ||
+        localOperation("panel","get","altnet.panic.v1")==="1" || Date.now()-started>480000) throw new Error();
+    if (result===Ci.nsIFilePicker.returnCancel) {
+      op="status";
+    } else {
+      const archive=picker.file.path;
+      if (!archive.endsWith(".tar.gz")) throw new Error();
+      value=[archive,archive+".asc"];
+    }
+  }
   const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
   const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","bridge_runtime.py");
   const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,op]});
-  const timer=setTimeout(()=>proc.kill(),20000);
+  const timer=setTimeout(()=>proc.kill(),op==="import"?125000:20000);
   try {
-    if (["manual","exchange"].includes(op)) await proc.stdin.write(JSON.stringify(value));
+    if (["manual","exchange","import"].includes(op)) await proc.stdin.write(JSON.stringify(value));
     await proc.stdin.close();
     let result="", chunk;
     while ((chunk=await proc.stdout.readString())) { result+=chunk; if(result.length>8192) throw new Error(); }
     if ((await proc.wait()).exitCode!==0 || scope(msg)!=="panel") throw new Error();
-    return [JSON.parse(result)];
+    const status=JSON.parse(result);
+    if (op==="import") status.importedFile=true;
+    return [status];
   } finally {clearTimeout(timer);await proc.kill();}
 }
 
