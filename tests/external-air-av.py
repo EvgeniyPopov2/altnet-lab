@@ -220,6 +220,14 @@ def uninterrupted(heard):
             and max(heard["unmatchedStartSeconds"],heard["unmatchedEndSeconds"])<5.5)
 
 
+def priority_and_return(data):
+    low=data["limited"]
+    restored=data["restored"]["rendered"]
+    return (low["rendered"]["markerOK"] and uninterrupted(low["speakerDuringVideo"])
+            and restored["markerOK"] and restored["frames"]>=10*restored["seconds"]
+            and data["restored"]["audio"].get("phrases",0)>=2)
+
+
 def smooth_duplex_video(data):
     return all(data[p]["rendered"].get("markerOK") and
                data[p]["rendered"]["frames"] >= 10*data[p]["rendered"]["seconds"]
@@ -282,8 +290,9 @@ def runner_phases(ui,cfg,limit_overlay):
         print("### Received from node1\n\n```json\n"+json.dumps(data,indent=2)+"\n```",file=f)
     with open(os.environ["GITHUB_OUTPUT"],"a") as f:
         print("noise_ok="+str(passed and peer_result["noisePassed"] is True).lower(),file=f)
-    assert sweep_changed(data),"Bandwidth response missed on Actions"
-    assert peer_result["bandwidthPassed"] is True,"Bandwidth response missed on node1"
+        print("sweep_ok="+str(sweep_changed(data) and peer_result["bandwidthPassed"] is True).lower(),file=f)
+    assert data["limited"]["kbitPerDirection"]==[95,95] and priority_and_return(data)
+    assert peer_result["priorityPassed"] is True,"Voice priority or video recovery missed on node1"
 
 
 def host(e,slot,wait,mark):
@@ -305,13 +314,14 @@ def host(e,slot,wait,mark):
         mark("Incoming on node1 "+phase+" "+json.dumps(data[phase]))
         wait(lambda:slot("avDone"+phase),bool,phase+" remote checked",150)
         if phase=="finished":
-            slot("avAck"+phase,{"noisePassed":bool(limits(data)),"bandwidthPassed":bool(sweep_changed(data))})
+            slot("avAck"+phase,{"noisePassed":bool(limits(data)),"bandwidthPassed":bool(sweep_changed(data)),
+                               "priorityPassed":bool(priority_and_return(data))})
         else:
             slot("avAck"+phase,True)
     data["motionAndSpeechPassed"]=smooth_duplex_video(data)
     wait(lambda:slot("avReceipt"),bool,"delivery of final acknowledgement",65)
     mark("Incoming on node1 "+json.dumps(data))
-    assert sweep_changed(data),"Bandwidth response missed on node1"
+    assert priority_and_return(data),"Voice priority or video recovery missed on node1"
     return {"incomingOnNode1":data}
 
 

@@ -56,3 +56,8 @@ jobs:
         env:
           NOISE_OK: ${{ steps.external.outputs.noise_ok }}
         run: test "$NOISE_OK" = true
+      - name: Require continuous remote speech and full adaptation across every WAN phase
+        if: ${{ !cancelled() && steps.external.outputs.sweep_ok != '' }}
+        env:
+          SWEEP_OK: ${{ steps.external.outputs.sweep_ok }}
+        run: test "$SWEEP_OK" = true
