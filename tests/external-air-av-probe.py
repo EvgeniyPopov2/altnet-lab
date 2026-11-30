@@ -76,6 +76,31 @@ def compare(raw, speech, offsets_only=False):
             "longestPhraseInterval":round(max(b-a for a,b in zip(starts,starts[1:])),2)}
 
 
+def word_evidence(raw,word,expected):
+    # Look for separate voiced parts around a missing full-word match. Keep the
+    # scores as evidence even when one syllable or the whole phrase is absent.
+    span=RATE//8
+    energy=np.r_[0.,np.cumsum(word*word)]
+    if energy[-1]==0 or len(word)<span:
+        return []
+    rows=[]
+    for fraction in (.15,.50,.85):
+        center=int(np.searchsorted(energy,energy[-1]*fraction))
+        offset=max(0,min(center-span//2,len(word)-span))
+        piece=word[offset:offset+span]
+        start=max(0,round(expected*RATE)+offset-RATE)
+        end=min(len(raw),round(expected*RATE)+offset+RATE+span)
+        sample=raw[start:end].astype(float)
+        if len(sample)<span:
+            continue
+        power=np.r_[0.,np.cumsum(sample*sample)]
+        norm=np.sqrt(np.maximum(1.,power[span:]-power[:-span])*max(1.,np.dot(piece,piece)))
+        scores=np.abs(np.correlate(sample,piece,"valid"))/norm
+        k=int(np.argmax(scores))
+        rows.append({"score":round(float(scores[k]),3),"start":round((start+k-offset)/RATE,2)})
+    return rows
+
+
 def speech_train(raw,speech):
     # Overlapping windows cover the transition itself as well as each stable measurement.
     peaks=[]
@@ -93,11 +118,19 @@ def speech_train(raw,speech):
     peaks.sort()
     if len(peaks)<2: return {"phrases":len(peaks)}
     seconds=len(raw)/RATE
+    gaps=[]
+    for a,b in zip(peaks,peaks[1:]):
+        word=(a[2]+1)%len(speech)
+        if b[2]!=word and b[0]-a[0]>=6:
+            expected=(a[0]+b[0])/2
+            gaps.append({"word":word,"expectedSeconds":round(expected,2),
+                         "parts":word_evidence(raw,speech[word],expected)})
     return {"seconds":round(seconds,2),"phrases":len(peaks),
             "longestPhraseInterval":round(max(b[0]-a[0] for a,b in zip(peaks,peaks[1:])),2),
             "unmatchedStartSeconds":round(peaks[0][0],2),"unmatchedEndSeconds":round(seconds-peaks[-1][0],2),
             "sequenceBreaks":sum((a[2]+1)%len(speech)!=b[2] for a,b in zip(peaks,peaks[1:])),
             "phraseSequence":[p[2] for p in peaks],
+            "unmatchedWords":gaps,
             "minimumCorrelation":round(min(score for _,score,_ in peaks),3)}
 
 
@@ -108,6 +141,7 @@ class Probe:
         self.processes=[]
         self.frames=set()
         self.reference=clip(self.other,RATE)
+        self.local_reference=clip(self.name,RATE)
 
     def stop(self):
         for proc in self.processes:
@@ -249,6 +283,9 @@ class Probe:
             self.output=self.root/("av-received-"+self.preset+".pcm")
             with self.output.open("wb") as out:
                 self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=speakers.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
+            self.input_monitor=self.root/("av-test-microphone-"+self.preset+".pcm")
+            with self.input_monitor.open("wb") as out:
+                self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=mic.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
             self.since=time.monotonic()
             return True
         if op=="av_new_audio":
@@ -257,15 +294,23 @@ class Probe:
             return True
         if op=="av_mark_sweep":
             self.sweep_offset=self.output.stat().st_size//2*2
+            self.input_offset=self.input_monitor.stat().st_size//2*2
             return True
         if op=="av_sweep_speech":
             raw=np.memmap(self.output,dtype="<i2",mode="r",offset=self.sweep_offset)
-            return speech_train(raw,self.reference)
+            result=speech_train(raw,self.reference)
+            microphone=np.memmap(self.input_monitor,dtype="<i2",mode="r",offset=self.input_offset)
+            result["localMicrophone"]=speech_train(microphone,self.local_reference)
+            return result
         if op in ("av_measure","av_noise_measure"):
             if time.monotonic()-self.since<14:return {"phrases":0}
             raw=np.fromfile(self.output,dtype="<i2",offset=self.offset)[-RATE*45:].astype(float)
             reference=self.reference[:1] if op=="av_noise_measure" else self.reference
-            return compare(raw,reference) if len(raw)>RATE*9 else {"phrases":0}
+            result=compare(raw,reference) if len(raw)>RATE*9 else {"phrases":0}
+            if op=="av_noise_measure" and result.get("phrases",0)>=3:
+                local=np.fromfile(self.input_monitor,dtype="<i2")[-RATE*45:].astype(float)
+                result["localInput"]=compare(local,self.local_reference[:1])
+            return result
         if op=="av_stop":
             self.stop()
             return True
