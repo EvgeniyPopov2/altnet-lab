@@ -45,7 +45,7 @@ export default function AirMediaControls({room, names, connected = true}: {room:
       } catch {
         if (active && revision.current === at) { cache.current = {}; setPictures({}); }
       } finally {
-        if (active) timer = window.setTimeout(() => void poll(), document.hidden ? 1000 : Object.keys(cache.current).length ? 150 : 650);
+        if (active) timer = window.setTimeout(() => void poll(), document.hidden ? 1000 : Object.keys(cache.current).length ? 65 : 650);
       }
     }
     void poll();

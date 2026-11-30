@@ -100,16 +100,42 @@ class Probe:
             return True
         if op=="av_frame":
             data=panel("""const im=[...win.document.querySelectorAll('figure img')].find(el=>el.alt===args[0]);
-                return im && im.getClientRects().length && im.complete && im.naturalWidth===320 && im.naturalHeight===180 ?
+                return im && im.getClientRects().length && im.complete && [160,320,640].includes(im.naturalWidth) && im.naturalHeight*16===im.naturalWidth*9 ?
                   im.currentSrc.split(',')[1] : null;""","Камера Эфир "+("Стриж" if self.name=="node1" else "Маяк"))
             if not data: return {"distinct":0}
             jpg=base64.b64decode(data,validate=True)
             with Image.open(io.BytesIO(jpg)) as im:
+                size=im.size
                 r,g,b = im.convert("RGB").getpixel((20,20))
             correct=b>r+90 and b>g+90 if self.name=="node1" else r>b+90 and r>g+90
             if correct:
                 self.frames.add(hashlib.sha256(jpg).digest())
-            return {"distinct":len(self.frames),"markerOK":correct,"size":[320,180]}
+            return {"distinct":len(self.frames),"markerOK":correct,"size":size}
+        if op=="av_window":
+            return panel("""return JSON.parse(win.document.documentElement.getAttribute('data-qa-video-window')||'null');""")
+        if op=="av_start_window":
+            return panel("""const name=args[0], widths={}, doc=win.document;
+                const start=Date.now(), length=12000;
+                doc.documentElement.removeAttribute('data-qa-video-window');
+                let previous=null, count=0, first=0, last=0, gap=0;
+                function loaded(event) {
+                    const im=event.target;
+                    if(im.tagName!=='IMG'||im.alt!==name||!im.getClientRects().length||!im.naturalWidth||im.currentSrc===previous)return;
+                    const now=Date.now();
+                    if(count)gap=Math.max(gap,now-last);
+                    else first=now;
+                    last=now; count++; previous=im.currentSrc;
+                    widths[im.naturalWidth]=(widths[im.naturalWidth]||0)+1;
+                }
+                doc.addEventListener('load',loaded,true);
+                win.setTimeout(()=>{
+                    doc.removeEventListener('load',loaded,true);
+                    doc.documentElement.setAttribute('data-qa-video-window',JSON.stringify({
+                      widths,frames:count,fps:last>first?Math.round((count-1)*10000/(last-first))/10:0,
+                      maxFrameGapMs:gap,seconds:(Date.now()-start)/1000}));
+                },length);
+                return true;
+                ""","Камера Эфир "+("Стриж" if self.name=="node1" else "Маяк"))
         if op=="av_begin":
             preset=cmd["preset"]
             assert preset in ("off","strong")

@@ -1,18 +1,24 @@
 """Камера принятого «Эфира». Отдельный поток только между проверенными контактами комнаты."""
 import asyncio
 import base64
+from collections import namedtuple
+import io
 import os
 import re
 from pathlib import Path
 import time
 
-WIDTH, HEIGHT, FPS, MAX_JPEG = 320, 180, 6, 24576
+Profile = namedtuple("Profile", "width height fps quality limit")
+LOW = Profile(160, 90, 3, 44, 8192)
+STANDARD = Profile(320, 180, 6, 56, 24576)
+HIGH = Profile(640, 360, 12, 64, 49152)
+PROFILES = (LOW, STANDARD, HIGH)
 RECONNECT_SECONDS = 90
 
 
-def frame_ok(frame):
+def frame_ok(frame, profiles=PROFILES):
     # Проверяем размеры до передачи из сетевого процесса в декодер изображений.
-    if not 16 < len(frame) <= MAX_JPEG or not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
+    if not 16 < len(frame) <= profiles[-1].limit or not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
         return False
     at, geometry = 2, False
     while at + 4 < len(frame):
@@ -23,7 +29,10 @@ def frame_ok(frame):
         if size < 2 or at+size+2 > len(frame):
             return False
         if marker == 0xc0:
-            if geometry or size != 17 or frame[at+4:at+10] != bytes([8, HEIGHT >> 8, HEIGHT & 255, WIDTH >> 8, WIDTH & 255, 3]):
+            height = int.from_bytes(frame[at+5:at+7], "big")
+            width = int.from_bytes(frame[at+7:at+9], "big")
+            if (geometry or size != 17 or frame[at+4] != 8 or frame[at+9] != 3 or
+                    not any((p.width,p.height)==(width,height) and len(frame)<=p.limit for p in profiles)):
                 return False
             geometry = True
         elif marker == 0xda:
@@ -71,8 +80,57 @@ def camera_identity(device):
 
 def encode_args():
     return ["-an", "-threads", "1", "-filter_threads", "1", "-vf",
-            f"fps={FPS},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2",
-            "-map_metadata", "-1", "-c:v", "mjpeg", "-flags:v", "+bitexact", "-pix_fmt", "yuvj420p", "-q:v", "8", "-f", "image2pipe", "pipe:1"]
+            f"fps={HIGH.fps},scale={HIGH.width}:{HIGH.height}:force_original_aspect_ratio=decrease,pad={HIGH.width}:{HIGH.height}:(ow-iw)/2:(oh-ih)/2",
+            "-map_metadata","-1","-c:v","mjpeg","-flags:v","+bitexact","-pix_fmt","yuvj420p",
+            "-q:v","7","-f","image2pipe","pipe:1"]
+
+
+def encode_frame(jpeg, profiles):
+    # Только собственная камера. Входящие сетевые JPEG проходят отдельную проверку.
+    from PIL import Image
+    encoded = {}
+    if HIGH in profiles and frame_ok(jpeg,(HIGH,)):
+        encoded[HIGH] = jpeg
+    remaining=set(profiles)-encoded.keys()
+    if remaining:
+        with Image.open(io.BytesIO(jpeg)) as image:
+            if image.size != (HIGH.width,HIGH.height):
+                raise ValueError("Неожиданный формат камеры")
+            for p in remaining:
+                scaled = image if p == HIGH else image.resize((p.width,p.height), Image.Resampling.BILINEAR if hasattr(Image,"Resampling") else Image.BILINEAR)
+                for quality in (p.quality, 32, 16):
+                    out = io.BytesIO()
+                    scaled.save(out, format="JPEG", quality=quality, subsampling=2)
+                    if out.tell() <= p.limit:
+                        encoded[p] = out.getvalue()
+                        break
+    return encoded
+
+
+class LinkQuality:
+    """Один неподтверждённый кадр на получателя. Учитываем доставку сверх RTT пустой пробы."""
+    def __init__(self):
+        self.level = 1
+        self.clear_since = None
+        self.slow_frames = 0
+
+    def observe(self, elapsed, rtt, late_audio, now):
+        load = max(0.,elapsed-rtt) * PROFILES[self.level].fps
+        if late_audio or load > .65:
+            self.clear_since = None
+            self.slow_frames += 1
+            if late_audio or load > 1.2 or self.slow_frames >= 2:
+                self.level = max(0,self.level-1)
+                self.slow_frames = 0
+        else:
+            self.slow_frames = 0
+            if load > .14:
+                self.clear_since = None
+            elif self.clear_since is None:
+                self.clear_since = now
+            elif now-self.clear_since >= 4:
+                self.level = min(2,self.level+1)
+                self.clear_since = None
 
 
 class Video:
@@ -81,6 +139,8 @@ class Video:
         self.capture = self.process = self.local = None
         self.error = ""
         self.targets = {}
+        self.quality = {}
+        self.encoded = {}
         self.writers = {}
         self.remote = {}
         self.serial = 0
@@ -117,6 +177,7 @@ class Video:
             self.stop()
             raise ValueError("Для Эфира требуется установленная поддержка камеры FFmpeg.") from exc
         self.targets = peers
+        self.quality = dict.fromkeys(peers, STANDARD)
         self.capture = asyncio.create_task(self.publish())
 
     def stop(self):
@@ -131,6 +192,8 @@ class Video:
         self.lobby.voice.stop_process(self.process)
         self.process = self.local = None
         self.targets.clear()
+        self.encoded.clear()
+        self.quality.clear()
 
     def disconnected(self, who):
         if who in self.targets:
@@ -181,15 +244,23 @@ class Video:
                 lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(os.dup(self.process.stdout.fileno()), "rb", buffering=0))
             for who, membership in self.targets.items():
                 tasks.append(asyncio.create_task(self.send(who, membership)))
+            tick = 0
             while True:
-                jpeg = await asyncio.wait_for(reader.readuntil(b"\xff\xd9"), 5)
-                if not frame_ok(jpeg):
-                    if len(jpeg) > MAX_JPEG:
-                        continue
-                    raise ValueError("Неподдерживаемый кадр камеры")
-                self.serial += 1
-                self.local = (self.serial, jpeg)
-        except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
+                raw = await asyncio.wait_for(reader.readuntil(b"\xff\xd9"), 5)
+                tick += 1
+                wanted = set(self.quality.values())
+                for p in self.encoded.keys() - wanted:
+                    del self.encoded[p]
+                due = [p for p in wanted if tick % (HIGH.fps//p.fps)==0 or p not in self.encoded]
+                if not due:
+                    continue
+                encoded = await asyncio.to_thread(encode_frame,raw,due)
+                for p,jpeg in encoded.items():
+                    self.serial += 1
+                    self.encoded[p] = (self.serial,jpeg)
+                if wanted:
+                    self.local = self.encoded.get(max(wanted,key=lambda p:p.width),self.local)
+        except (OSError, ValueError, ImportError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
             self.error = "Камера не передаёт изображение. Проверьте устройство и доступ к нему."
         finally:
             for task in tasks:
@@ -203,31 +274,73 @@ class Video:
     async def send(self, who, membership):
         peer, cert = self.lobby.known[who]
         room = self.lobby.room
+        version = 2
+        quality = LinkQuality()
         while self.connection(who) is membership and self.lobby.room == room:
             writer = None
             try:
                 reader, writer = await self.lobby.signal_stream(peer, cert)
-                await self.lobby.write_video_hello(writer, room)
-                if await asyncio.wait_for(reader.readexactly(1), 5) != b"V":
+                start = time.monotonic()
+                await self.lobby.write_video_hello(writer, room, version)
+                reply = await asyncio.wait_for(reader.read(1), 5)
+                if version == 2 and not reply:
+                    version = 1
+                    continue
+                if reply != (b"A" if version==2 else b"V"):
                     return
+                rtt = time.monotonic()-start
+                next_probe = 0.
                 previous = None
                 while self.connection(who) is membership and self.lobby.room == room:
-                    sample = self.local
+                    if version==2 and time.monotonic()>=next_probe:
+                        start=time.monotonic()
+                        writer.write(b"\x00\x00")
+                        await asyncio.wait_for(writer.drain(),3)
+                        if await asyncio.wait_for(reader.readexactly(1),5)!=b"P":
+                            return
+                        rtt=time.monotonic()-start
+                        next_probe=time.monotonic()+4
+                    profile = PROFILES[quality.level] if version==2 else STANDARD
+                    self.quality[who] = profile
+                    sample = self.encoded.get(profile)
                     if sample and sample[0] != previous:
                         previous, jpeg = sample
-                        writer.write(len(jpeg).to_bytes(2, "big") + jpeg)
+                        start=time.monotonic()
+                        header=len(jpeg).to_bytes(2,"big")
+                        if version==2:
+                            # Bound the backlog on nearby peers; avoid a round trip per 2 KiB over an onion route.
+                            stride=2 if rtt<.05 else 16
+                            chunk=stride*1024
+                            header+=bytes([stride])
+                            for offset in range(0,len(jpeg),chunk):
+                                writer.write(header + jpeg[offset:offset+chunk])
+                                header=b""
+                                if offset+chunk<len(jpeg):
+                                    await asyncio.wait_for(writer.drain(),3)
+                                    if await asyncio.wait_for(reader.readexactly(1),5)!=b"C":
+                                        return
+                        else:
+                            writer.write(header + jpeg)
                         await asyncio.wait_for(writer.drain(), 3)
-                        if await asyncio.wait_for(reader.readexactly(1), 5) != b"V":
+                        ack=await asyncio.wait_for(reader.readexactly(1), 5)
+                        if ack!=b"V" and not (version==2 and ack==b"S"):
                             return
-                    await asyncio.sleep(1/FPS)
+                        elapsed=time.monotonic()-start
+                        if version==2:
+                            quality.observe(elapsed,rtt,ack==b"S",time.monotonic())
+                        period = 1. if ack==b"S" and quality.level==0 else 1/profile.fps
+                        await asyncio.sleep(max(0,period-elapsed))
+                    else:
+                        await asyncio.sleep(.02)
             except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.TimeoutError):
-                pass
+                quality.level = 0
+                quality.clear_since = None
             finally:
                 if writer:
                     writer.close()
             await asyncio.sleep(2)
 
-    async def receive(self, who, room, reader, writer):
+    async def receive(self, who, room, reader, writer, version=1):
         membership = self.connection(who)
         contact = self.lobby.known.get(who)
         if (not membership or not contact or contact[0] not in self.lobby.roster
@@ -235,20 +348,48 @@ class Video:
             return
         self.writers[who] = writer
         try:
-            writer.write(b"V")
+            adaptive = version==2
+            profiles = PROFILES if adaptive else (STANDARD,)
+            writer.write(b"A" if adaptive else b"V")
             await writer.drain()
+            last_probe = -10.
+            last_frame = 0.
             while self.connection(who) is membership:
                 size = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), 6), "big")
-                if not 16 < size <= MAX_JPEG:
+                if adaptive and size==0:
+                    now=time.monotonic()
+                    if now-last_probe<1: return
+                    last_probe=now
+                    writer.write(b"P")
+                    await writer.drain()
+                    continue
+                if not 16 < size <= profiles[-1].limit:
                     return
-                data = await asyncio.wait_for(reader.readexactly(size), 3)
-                if self.connection(who) is not membership or self.lobby.room != room or not frame_ok(data):
+                if adaptive:
+                    stride=(await asyncio.wait_for(reader.readexactly(1),3))[0]
+                    if stride not in (2,16):
+                        return
+                    data=bytearray()
+                    deadline=time.monotonic()+5
+                    while len(data)<size:
+                        length=min(stride*1024,size-len(data))
+                        data.extend(await asyncio.wait_for(reader.readexactly(length),deadline-time.monotonic()))
+                        if len(data)<size:
+                            writer.write(b"C")
+                            await writer.drain()
+                    data=bytes(data)
+                    await asyncio.sleep(max(0,last_frame+1/16-time.monotonic()))
+                    last_frame=time.monotonic()
+                else:
+                    data = await asyncio.wait_for(reader.readexactly(size), 3)
+                if self.connection(who) is not membership or self.lobby.room != room or not frame_ok(data,profiles):
                     return
                 self.serial += 1
                 self.remote[who] = (self.serial, data, time.monotonic())
-                writer.write(b"V")
+                writer.write(b"S" if adaptive and membership[1].audio_delayed() else b"V")
                 await writer.drain()
-                await asyncio.sleep(1/FPS)
+                if not adaptive:
+                    await asyncio.sleep(1/STANDARD.fps)
         finally:
             if self.writers.get(who) is writer:
                 self.writers.pop(who)

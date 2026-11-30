@@ -775,6 +775,17 @@ class Opus:
 class Meter:
     def __init__(self):
         self.reset()
+        self.packet_at = self.late_until = 0.
+
+    def packet_received(self):
+        now = time.monotonic()
+        if self.packet_at and now-self.packet_at > .24:
+            self.late_until = now+1
+        self.packet_at = now
+
+    def audio_delayed(self):
+        now = time.monotonic()
+        return bool(self.packet_at and (now < self.late_until or now-self.packet_at > .24))
 
     def reset(self):
         self.level, self.last, self.voice = 0., 0., 0.
@@ -886,6 +897,51 @@ async def pipe_ready(fd, writing, future):
         await asyncio.wait_for(future, 5)
     finally:
         (loop.remove_writer if writing else loop.remove_reader)(fd)
+
+
+class MicrophoneFilter:
+    presets = ("off", "balanced", "strong", "music")
+
+    def __init__(self):
+        self.mode = "off"
+        self.library = self.state = None
+
+    def reset(self):
+        if self.state:
+            self.library.air_noise_destroy(self.state)
+            self.state = None
+
+    def configure(self, mode):
+        if mode not in self.presets:
+            raise ValueError("Неизвестный режим шумоподавления.")
+        if mode in ("balanced", "strong") and self.library is None:
+            lib = C.CDLL(str(Path(__file__).with_name("rnnoise") / "librnnoise.so"))
+            lib.air_noise_create.argtypes = []
+            lib.air_noise_create.restype = C.c_void_p
+            lib.air_noise_destroy.argtypes = [C.c_void_p]
+            lib.air_noise_destroy.restype = None
+            lib.air_noise_process.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p, C.c_int]
+            lib.air_noise_process.restype = None
+            self.library = lib
+        if mode != self.mode:
+            self.reset()
+            self.mode = mode
+
+    def process(self, pcm):
+        if self.mode in ("off", "music"):
+            return pcm
+        if len(pcm) != SAMPLES * 2:
+            raise VoiceError("Неверный размер аудиокадра.")
+        if not self.state:
+            self.state = self.library.air_noise_create()
+            if not self.state:
+                raise VoiceError("Не удалось запустить шумоподавление.")
+        frame = C.create_string_buffer(pcm, len(pcm))
+        output = C.create_string_buffer(len(pcm))
+        for offset in (0, 960):
+            self.library.air_noise_process(self.state, C.byref(frame, offset),
+                                           C.byref(output, offset), self.mode == "balanced")
+        return output.raw
 
 
 class Pulse:
@@ -1006,6 +1062,7 @@ class Room:
                     pcm = await self.session.devices.read()
                     if pcm is None or self.session.muted or not self.members:
                         continue
+                    pcm = self.session.noise.process(pcm)
                     self.session.local.feed(pcm)
                     packet = codec.encode(pcm)
                 frame = struct.pack("!H", len(packet)) + packet
@@ -1111,10 +1168,12 @@ class Room:
                     output.close()
                 if codec:
                     codec.close()
-                self.members.pop(identity, None)
+                if self.members.pop(identity, None) and self.session.on_peer_left:
+                    self.session.on_peer_left(identity)
                 if not self.members:
                     self.ready.clear()
                     self.session.devices.mute()
+                    self.session.noise.reset()
                     self.session.local.reset()
                     self.session.phase = "waiting"
             # После потери живого канала сразу открываем слушатель и резерв.
@@ -1156,6 +1215,8 @@ class Session:
         self.local, self.remote = Meter(), Meter()
         self.intent, self.pins, self.gate = None, None, None
         self.dynamic = None
+        self.noise = MicrophoneFilter()
+        self.on_peer_left = None
         self.room = None
         self.challenge = {}
 
@@ -1232,6 +1293,7 @@ class Session:
     def mute(self, muted):
         self.muted = muted
         if muted:
+            self.noise.reset()
             self.local.reset()
             if self.devices:
                 self.devices.mute()
@@ -1246,6 +1308,7 @@ class Session:
             pcm = await self.devices.read()
             if pcm is None or self.muted:
                 continue
+            pcm = self.noise.process(pcm)
             self.local.feed(pcm)
             packet = codec.encode(pcm)
             writer.write(struct.pack("!H", len(packet)) + packet)
@@ -1258,6 +1321,7 @@ class Session:
         while True:
             packet = first_packet if first_packet is not None else await read_audio_packet(reader)
             first_packet = None
+            meter.packet_received()
             if not packet:
                 meter.reset()
                 continue
@@ -1313,6 +1377,7 @@ class Session:
                 codec.close()
             self.local.reset()
             self.remote.reset()
+            self.noise.reset()
             self.phase = "error" if self.error else "idle"
 
     async def leave(self):
@@ -1321,6 +1386,7 @@ class Session:
             await asyncio.gather(self.task, return_exceptions=True)
             self.task = None
         self.phase, self.error, self.muted = "idle", "", False
+        self.noise.reset()
         self.local.reset()
         self.remote.reset()
 

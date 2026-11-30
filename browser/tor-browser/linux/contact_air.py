@@ -236,8 +236,8 @@ class Lobby:
             address=writer.get_extra_info("peername")[0]
             sender,=[v for v,d in self.known.values() if d==cert and v["address"]==address]
             packet=await asyncio.wait_for(read_packet(reader),4)
-            if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] == 1:
-                await self.video.receive(sender["id"], packet["room"], reader, writer)
+            if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] in (1,2):
+                await self.video.receive(sender["id"], packet["room"], reader, writer,packet["video"])
                 return
             self.expire()
             require(set(packet)=={"room","offer","cards","until"} and isinstance(packet["room"],str)
@@ -288,8 +288,8 @@ class Lobby:
             raise
 
     @staticmethod
-    async def write_video_hello(writer, room):
-        await write_packet(writer, {"video": 1, "room": room})
+    async def write_video_hello(writer, room, version=1):
+        await write_packet(writer, {"video": version, "room": room})
 
     async def send(self,peer,der,packet):
         reader,writer = await self.signal_stream(peer,der)

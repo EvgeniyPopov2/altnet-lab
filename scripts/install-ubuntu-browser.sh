@@ -64,7 +64,7 @@ fi
 install_missing nftables
 /bin/sh "$release/network/install-fast-ingress.sh"
 install_missing tor yggdrasil desktop-file-utils python3-cryptography openssl iproute2 \
-    ffmpeg libopus0 pulseaudio-utils libgtk-3-0 libdbus-glib-1-2 libx11-xcb1
+    ffmpeg python3-pil libopus0 pulseaudio-utils libgtk-3-0 libdbus-glib-1-2 libx11-xcb1
 # В Jammy пакет может установить службу без конфигурации и без генератора systemd.
 # Привязка ссылки создаёт первый ключ только если файл всё ещё отсутствует.
 conf=/etc/yggdrasil/yggdrasil.conf

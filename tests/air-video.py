@@ -29,6 +29,8 @@ from contact_air import Lobby, SIGNAL_PORT, tls, write_packet
 
 speaker = contextvars.ContextVar("speaker")
 heard = {0:0,1:0}
+playback = [[], []]
+microphone = [[], []]
 
 class TestPulse:
     def __init__(self, playback=True):
@@ -39,12 +41,14 @@ class TestPulse:
 
     async def read(self):
         await asyncio.sleep(.02)
+        microphone[self.side].append(time.monotonic())
         if self.pos+1920 > len(self.input): self.pos=0
         pcm = self.input[self.pos:self.pos+1920]
         self.pos += 1920
         return pcm
 
     async def play(self, pcm):
+        playback[self.side].append(time.monotonic())
         if max(array.array("h",pcm))>100: heard[self.side] += 1
 
     def mute(self): pass
@@ -72,7 +76,60 @@ async def one(lobby, side, directory, address, interface):
     return own, der
 
 
-async def scenario(ffmpeg, output, addresses, interface, cut=None):
+async def video_window(calls, peers, room, seconds):
+    start=time.monotonic()
+    streams=[[],[]]
+    previous=[None,None]
+    while time.monotonic()-start < seconds:
+        for i,c in enumerate(calls):
+            assert c.room==room and c.session.phase=="connected"
+            sample=c.video.remote.get(peers[1-i][0]["id"])
+            if sample and sample[0]!=previous[i] and sample[2]>=start:
+                previous[i]=sample[0]
+                with Image.open(io.BytesIO(sample[1])) as frame:
+                    red,_,blue=frame.convert("RGB").getpixel((18,18))
+                    assert blue>red+90 if i==0 else red>blue+90
+                    streams[i].append((sample[2],frame.width))
+        await asyncio.sleep(.012)
+    result=[]
+    for frames in streams:
+        widths=[w for _,w in frames]
+        result.append({"widths":{str(w):widths.count(w) for w in sorted(set(widths))},
+                       "fps":round((len(frames)-1)/(frames[-1][0]-frames[0][0]),1) if len(frames)>1 else 0})
+    return result
+
+
+async def bandwidth_sweep(calls,peers,room,shape):
+    from contextlib import nullcontext
+    membership=[c.video.connection(peers[1-i][0]["id"]) for i,c in enumerate(calls)]
+    checks=[]
+    for stage,rate in (("free",None),("limited",360),("restored",None)):
+        with (shape(rate) if rate else nullcontext()):
+            start=time.monotonic()
+            before=heard.copy()
+            await asyncio.sleep(12)
+            results=await video_window(calls,peers,room,5)
+            end=time.monotonic()
+            for i,result in enumerate(results):
+                times=[start,*(t for t in playback[i] if start<=t<=end),end]
+                inputs=[start,*(t for t in microphone[1-i] if start<=t<=end),end]
+                result.update(pcmFps=round((len(times)-2)/(end-start),1),
+                              longestMicGapMs=round(1000*max(b-a for a,b in zip(inputs,inputs[1:]))),
+                              gapAtSeconds=round(max(zip(times,times[1:]),key=lambda v:v[1]-v[0])[0]-start,2),
+                              longestAudioGapMs=round(1000*max(b-a for a,b in zip(times,times[1:]))),
+                              speechBlocks=heard[i]-before[i])
+            print("Adaptive",stage,json.dumps(results),flush=True)
+            for i,v in enumerate(results):
+                assert calls[i].video.connection(peers[1-i][0]["id"]) is membership[i]
+                checks.append((stage,i,"voice",v["pcmFps"]>=43 and v["longestAudioGapMs"]<=300 and v["speechBlocks"]>80))
+                if rate:
+                    checks.append((stage,i,"video",v["widths"].get("160",0)+v["widths"].get("320",0)>0 and v["fps"]<8))
+                else:
+                    checks.append((stage,i,"video",v["widths"].get("640",0)>=30 and v["fps"]>=8))
+    assert all(ok for _,_,_,ok in checks),[v[:3] for v in checks if not v[-1]]
+
+
+async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None):
     with tempfile.TemporaryDirectory() as path, patch.object(voice,"Pulse",TestPulse), ExitStack() as devices:
         calls = [Lobby(voice),Lobby(voice)]
         peers = [await one(c,i,Path(path),addresses[i],interface) for i,c in enumerate(calls)]
@@ -99,7 +156,7 @@ async def scenario(ffmpeg, output, addresses, interface, cut=None):
             def source(device):
                 color = {"video0":"red", "video1":"blue"}[device]
                 return [ffmpeg,"-nostdin","-loglevel","error","-re","-f","lavfi","-i",
-                          f"testsrc2=size=320x180:rate=6,drawbox=x=0:y=0:w=64:h=64:color={color}:t=fill"]
+                          f"testsrc2=size=640x360:rate=15,drawbox=x=0:y=0:w=140:h=140:color={color}:t=fill"]
             devices.enter_context(patch.dict(left.video.start.__globals__, camera_args=source, camera_identity=lambda device:device))
             for i,call in enumerate(calls):
                 await call.command("airCameraOn",{"room":room,"device":f"video{i}","resume":True})
@@ -115,7 +172,7 @@ async def scenario(ffmpeg, output, addresses, interface, cut=None):
                 shot = await call.command("airVideoFrames",{"room":room})
                 jpeg = base64.b64decode(shot["frames"][who]["jpeg"], validate=True)
                 rgb = Image.open(io.BytesIO(jpeg)).convert("RGB")
-                assert rgb.size == (320,180) and jpeg != data
+                assert rgb.size in ((160,90),(320,180),(640,360)) and jpeg != data
                 red,_,blue = rgb.getpixel((20,20))
                 assert (blue>red+120 if i==0 else red>blue+120)
                 captured.append(len(jpeg))
@@ -123,6 +180,8 @@ async def scenario(ffmpeg, output, addresses, interface, cut=None):
                     output.mkdir(parents=True,exist_ok=True)
                     (output/f"video-at-{i+1}.jpg").write_bytes(jpeg)
             await until(lambda:all(heard[i]-before[i]>=12 for i in heard))
+            if shape:
+                await bandwidth_sweep(calls,peers,room,shape)
             if cut:
                 for cancel_right in (False,True):
                     with cut():
@@ -235,7 +294,16 @@ def yggdrasil_pair():
                     rules.callback(subprocess.run,ns(0,"ip6tables","-D",*rule),check=True)
                 yield
         with patch.object(voice,"bound_socket",bound):
-            yield addresses,"airtest0",cut
+            @contextmanager
+            def shape(rate):
+                with ExitStack() as rules:
+                    for i in range(2):
+                        dev=f"av{i}"
+                        subprocess.run(ns(i,"tc","qdisc","add","dev",dev,"root","tbf","rate",f"{rate}kbit",
+                                          "burst","3000","latency","100ms"),check=True)
+                        rules.callback(subprocess.run,ns(i,"tc","qdisc","del","dev",dev,"root"),check=True)
+                    yield
+            yield addresses,"airtest0",cut,shape
         after=[tunnel_stats(i) for i in range(2)]
         delta=[[a-b for a,b in zip(end,start)] for end,start in zip(after,before)]
         assert min(min(pair) for pair in delta)>10000,delta
@@ -252,8 +320,8 @@ if __name__=="__main__":
     if os.readlink("/proc/self/ns/net")==os.readlink("/proc/1/ns/net"):
         sys.exit("Запустите тест через unshare -n.")
     if args.mesh:
-        with yggdrasil_pair() as (addresses, interface, cut):
-            asyncio.run(scenario(args.ffmpeg,args.write_images,addresses,interface,cut))
+        with yggdrasil_pair() as (addresses, interface, cut, shape):
+            asyncio.run(scenario(args.ffmpeg,args.write_images,addresses,interface,cut,shape))
     else:
         subprocess.run(["ip","link","set","lo","up"],check=True)
         addresses=["201:db8::1","201:db8::2"]
