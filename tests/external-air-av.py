@@ -17,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="056837a2c41e803bf11b401a5d725d7fe94fd92ad9157149b324832a78172ed1"
+DIGEST="7360491ee2a5a839ae08f4ec03f9127ebe82511f488e5c88b5df6da7e1957a54"
 
 
 def install(cfg):
@@ -55,8 +55,9 @@ def measure(ui,wait,phase):
         room,pid=ui("air_room"),ui("browser_pid")
         ui("av_new_audio")
         time.sleep(10)
-        assert ui("av_start_window")
-        time.sleep(12)
+        seconds=12 if phase=="limited" else 30
+        assert ui("av_start_window",seconds=seconds)
+        time.sleep(seconds)
         video=wait(lambda:ui("av_window"),bool,"completed camera render window",12)
         audio=ui("av_measure")
         assert ui("air_room")==room and ui("browser_pid")==pid and ui("airview")["phase"]=="connected"
@@ -206,7 +207,9 @@ def sweep_changed(data):
     train=data["restored"]["continuousSpeakerRecording"]
     voice=(train.get("phrases",0)>=max(10,int((train.get("seconds",0)-4)//4)) and train["sequenceBreaks"]==0
            and train["longestPhraseInterval"]<8 and max(train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6)
-    return valid and voice and min(free,restored)>1.2*limited
+    smooth=all(data[phase]["rendered"]["frames"] >= 10*data[phase]["rendered"]["seconds"]
+               for phase in ("free","restored"))
+    return valid and voice and smooth and min(free,restored)>1.2*limited
 
 
 def runner(ui,cfg):

@@ -214,28 +214,41 @@ class Probe:
                     readings.append((int(stamp),list(map(int,values))))
             return [values for _,values in sorted(readings)[-3:]]
         if op=="av_start_window":
-            return panel("""const name=args[0], widths={}, doc=win.document;
-                const start=Date.now(), length=12000;
+            return panel("""const [name,length]=args, widths={}, doc=win.document;
+                const start=win.performance.now(), seen=new Set(), buckets=[];
+                const canvas=doc.createElement('canvas');
+                canvas.width=64; canvas.height=36;
+                const ctx=canvas.getContext('2d',{willReadFrequently:true});
                 doc.documentElement.removeAttribute('data-qa-video-window');
-                let previous=null, count=0, first=0, last=0, gap=0;
-                function loaded(event) {
-                    const im=event.target;
-                    if(im.tagName!=='IMG'||im.alt!==name||!im.getClientRects().length||!im.naturalWidth||im.currentSrc===previous)return;
-                    const now=Date.now();
-                    if(count)gap=Math.max(gap,now-last);
-                    else first=now;
-                    last=now; count++; previous=im.currentSrc;
-                    widths[im.naturalWidth]=(widths[im.naturalWidth]||0)+1;
+                let previous=null, count=0, last=start, gap=0;
+                function paint() {
+                    const now=win.performance.now();
+                    if(now-start>=length){
+                        doc.documentElement.setAttribute('data-qa-video-window',JSON.stringify({
+                          widths,frames:count,sample:previous?.split(',')[1],fps:Math.round(count*1e4/(now-start))/10,
+                          framesPerSecond:buckets,maxFrameGapMs:Math.round(Math.max(gap,now-last)),seconds:(now-start)/1000}));
+                        return;
+                    }
+                    const im=[...doc.querySelectorAll('figure img')].find(el=>el.alt===name);
+                    if(im && im.complete && im.naturalWidth && im.getClientRects().length && im.currentSrc!==previous){
+                        previous=im.currentSrc;
+                        ctx.drawImage(im,0,0,64,36);
+                        const pixels=ctx.getImageData(0,0,64,36).data;
+                        let hash=2166136261;
+                        for(let i=0;i<pixels.length;i+=4) hash=Math.imul(hash^pixels[i],16777619);
+                        if(!seen.has(hash)){
+                            seen.add(hash);
+                            gap=Math.max(gap,now-last); last=now; count++;
+                            const slot=Math.floor((now-start)/1000);
+                            buckets[slot]=(buckets[slot]||0)+1;
+                            widths[im.naturalWidth]=(widths[im.naturalWidth]||0)+1;
+                        }
+                    }
+                    win.requestAnimationFrame(paint);
                 }
-                doc.addEventListener('load',loaded,true);
-                win.setTimeout(()=>{
-                    doc.removeEventListener('load',loaded,true);
-                    doc.documentElement.setAttribute('data-qa-video-window',JSON.stringify({
-                      widths,frames:count,sample:previous?.split(',')[1],fps:last>first?Math.round((count-1)*10000/(last-first))/10:0,
-                      maxFrameGapMs:gap,seconds:(Date.now()-start)/1000}));
-                },length);
+                win.requestAnimationFrame(paint);
                 return true;
-                ""","Камера Эфир "+("Стриж" if self.name=="node1" else "Маяк"))
+                ""","Камера Эфир "+("Стриж" if self.name=="node1" else "Маяк"),cmd.get("seconds",30)*1000)
         if op=="av_begin":
             preset=cmd["preset"]
             assert preset in ("off","strong")

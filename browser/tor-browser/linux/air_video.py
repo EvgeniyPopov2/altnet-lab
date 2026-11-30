@@ -13,6 +13,8 @@ Profile = namedtuple("Profile", "width height fps quality limit")
 LOW = Profile(160, 90, 3, 44, 8192)
 STANDARD = Profile(320, 180, 6, 56, 24576)
 HIGH = Profile(640, 360, 12, 64, 49152)
+CAPTURE_FPS = 15
+MOTION_SOURCE = HIGH._replace(fps=CAPTURE_FPS)
 PROFILES = (LOW, STANDARD, HIGH)
 DISTANT = (Profile(160,90,3,36,1600), Profile(320,180,6,46,4500), Profile(640,360,6,45,9000))
 DISTANT_BYTES = 18*1024
@@ -83,7 +85,7 @@ def camera_identity(device):
 
 def encode_args():
     return ["-an", "-threads", "1", "-filter_threads", "1", "-vf",
-            f"fps={HIGH.fps},scale={HIGH.width}:{HIGH.height}:force_original_aspect_ratio=decrease,pad={HIGH.width}:{HIGH.height}:(ow-iw)/2:(oh-ih)/2",
+            f"fps={CAPTURE_FPS},scale={HIGH.width}:{HIGH.height}:force_original_aspect_ratio=decrease,pad={HIGH.width}:{HIGH.height}:(ow-iw)/2:(oh-ih)/2",
             "-map_metadata","-1","-c:v","mjpeg","-flags:v","+bitexact","-pix_fmt","yuvj420p",
             "-q:v","7","-f","image2pipe","pipe:1"]
 
@@ -92,8 +94,8 @@ def encode_frame(jpeg, profiles):
     # Только собственная камера. Входящие сетевые JPEG проходят отдельную проверку.
     from PIL import Image
     encoded = {}
-    if HIGH in profiles and frame_ok(jpeg,(HIGH,)):
-        encoded[HIGH] = jpeg
+    if (HIGH in profiles or MOTION_SOURCE in profiles) and frame_ok(jpeg,(HIGH,)):
+        encoded.update((p,jpeg) for p in profiles if p in (HIGH,MOTION_SOURCE))
     remaining=set(profiles)-encoded.keys()
     if remaining:
         with Image.open(io.BytesIO(jpeg)) as image:
@@ -322,7 +324,8 @@ class Video:
                 wanted = set(self.quality.values())
                 for p in self.encoded.keys() - wanted:
                     del self.encoded[p]
-                due = [p for p in wanted if tick % (HIGH.fps//p.fps)==0 or p not in self.encoded]
+                due = [p for p in wanted if tick*p.fps//CAPTURE_FPS != (tick-1)*p.fps//CAPTURE_FPS
+                       or p not in self.encoded]
                 if not due:
                     continue
                 encoded = await asyncio.to_thread(encode_frame,raw,due)
@@ -479,7 +482,7 @@ class Video:
     async def send(self, who, membership):
         peer, cert = self.lobby.known[who]
         room = self.lobby.room
-        version = 4
+        version = 5
         quality = LinkQuality()
         while self.connection(who) is membership and self.lobby.room == room:
             writer = None
@@ -494,6 +497,30 @@ class Video:
                 if reply != (b"A" if version>=2 else b"V"):
                     return
                 rtt = time.monotonic()-start
+                if version == 5:
+                    # Замеряем установленный канал отдельно от проверки контакта.
+                    start = time.monotonic()
+                    writer.write(b"?")
+                    await writer.drain()
+                    if await asyncio.wait_for(reader.readexactly(1), 5) != b"P":
+                        return
+                    rtt = time.monotonic() - start
+                    motion = rtt >= 1 / HIGH.fps
+                    writer.write(b"M" if motion else b"J")
+                    await writer.drain()
+                    if motion:
+                        import air_motion
+                        self.quality[who] = MOTION_SOURCE
+                        token = object()
+                        membership[1].distant_video.add(token)
+                        try:
+                            await air_motion.send(reader, writer,
+                                lambda: self.connection(who) is membership and self.lobby.room == room,
+                                lambda: self.encoded.get(MOTION_SOURCE), membership[1], rtt,
+                                lambda *values: self.lobby.voice.media_diagnostic(event="videoQ."+".".join(map(str,values))))
+                        finally:
+                            membership[1].distant_video.discard(token)
+                        return
                 next_probe = 0.
                 previous = None
                 while self.connection(who) is membership and self.lobby.room == room:
@@ -563,6 +590,24 @@ class Video:
             profiles = PROFILES if adaptive else (STANDARD,)
             writer.write(b"A" if adaptive else b"V")
             await writer.drain()
+            if version == 5:
+                if await asyncio.wait_for(reader.readexactly(1), 6) != b"?":
+                    return
+                writer.write(b"P")
+                await writer.drain()
+                mode = await asyncio.wait_for(reader.readexactly(1), 6)
+                if mode == b"M":
+                    import air_motion
+                    def display(jpeg):
+                        self.serial += 1
+                        self.remote[who] = self.serial, jpeg, time.monotonic()
+                    membership[1].distant_video.add(token)
+                    await air_motion.receive(reader, writer,
+                        lambda: self.connection(who) is membership and self.lobby.room == room
+                                and self.writers.get(who) is writer, display, membership[1])
+                    return
+                if mode != b"J":
+                    return
             last_probe = -10.
             last_frame = 0.
             while self.connection(who) is membership:

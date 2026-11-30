@@ -8,7 +8,7 @@ import sys
 import tarfile
 
 
-BASE="1b7abf45455e84ac5e2d697e8818216d69225d5319c76348753b94b1ba575653"
+BASE="056837a2c41e803bf11b401a5d725d7fe94fd92ad9157149b324832a78172ed1"
 
 
 def digest(path):
@@ -36,6 +36,10 @@ def build(base,target,modules):
                         item.size=len(data)
                         source=io.BytesIO(data)
                     out.addfile(item,source)
+                data=(modules/"air_motion.py").read_bytes()
+                item=tarfile.TarInfo("altnet-browser/Browser/altnet-linux/air_motion.py")
+                item.mode,item.size=0o644,len(data)
+                out.addfile(item,io.BytesIO(data))
     if patches:
         raise ValueError("Incomplete Ubuntu QA base")
     return digest(target)

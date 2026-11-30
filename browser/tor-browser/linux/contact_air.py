@@ -236,7 +236,7 @@ class Lobby:
             address=writer.get_extra_info("peername")[0]
             sender,=[v for v,d in self.known.values() if d==cert and v["address"]==address]
             packet=await asyncio.wait_for(read_packet(reader),4)
-            if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] in (1,2,3,4):
+            if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] in (1,2,3,4,5):
                 await self.video.receive(sender["id"], packet["room"], reader, writer,packet["video"])
                 return
             self.expire()

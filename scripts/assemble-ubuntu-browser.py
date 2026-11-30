@@ -16,16 +16,37 @@ TOR_SHA256 = "b039d69954c941c3e36fb8139418acad9bc19c11018a9eb6cfcabb5a62fddabe"
 shared = runpy.run_path(str(ROOT / "scripts/prepare-native-workspace-test.py"))
 
 
-def modify_omni(raw, chrome, dist):
+def linux_brand_assets(dist):
+    icon_dir = "Browser/browser/chrome/icons/default/"
+    content = "chrome/browser/content/branding/"
+    shell, chrome = {}, {}
+    with tarfile.open(ROOT / "browser/tor-browser/assets/altnet-icons.tar", "r") as icons:
+        for size in (16, 32, 48, 64, 128, 256):
+            name = f"default{size}.png"
+            data = icons.extractfile(name).read()
+            if size != 256:
+                shell[icon_dir + name] = data
+            chrome[content + f"icon{size}.png"] = data
+        for name in ("about-logo.svg", "about-logo-small.svg", "about-logo.png", "about-logo@2x.png", "about-wordmark.svg"):
+            chrome[content + name] = icons.extractfile("content/" + name).read()
+    shell[icon_dir + "about-logo.svg"] = chrome[content + "about-logo.svg"]
+    if (dist / "altnet-logo.png").read_bytes() != chrome[content + "icon256.png"]:
+        raise ValueError("Значки интерфейса и нативного браузера различаются. Пересоберите ресурсы.")
+    return shell, chrome
+
+
+def modify_omni(raw, chrome, dist, brand):
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(raw)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as dst:
         names = src.namelist()
         if len(names) != len(set(names)):
             raise ValueError("Повторяющийся ресурс Firefox")
+        if chrome and not set(brand).issubset(names):
+            raise ValueError("Изменились пути значков браузера")
         if chrome and not set(shared["CHROME"]).issubset(names):
             raise ValueError("Неизвестная версия адресной строки")
         for name in names:
-            data = src.read(name)
+            data = brand[name] if chrome and name in brand else src.read(name)
             if chrome and name in shared["CHROME"]:
                 text = data.decode()
                 for old, new in shared["chrome_hunks"](shared["CHROME"][name]):
@@ -69,6 +90,7 @@ def add(out, name, data, mode):
 
 
 def build(source, target, dist, transport_peers=None):
+    shell_icons, chrome_icons = linux_brand_assets(dist)
     with source.open("rb") as stream:
         digest = hashlib.sha256()
         for part in iter(lambda: stream.read(1024 * 1024), b""):
@@ -88,12 +110,18 @@ def build(source, target, dist, transport_peers=None):
                 info = copy.copy(entry)
                 info.name = "altnet-browser" + ("/" + rel if rel else "")
                 src = old.extractfile(entry) if entry.isfile() else None
-                if rel in ("Browser/omni.ja", "Browser/browser/omni.ja"):
-                    data = modify_omni(src.read(), rel == "Browser/browser/omni.ja", dist)
+                if rel in shell_icons:
+                    icon = shell_icons.pop(rel)
+                    info.size = len(icon)
+                    src = io.BytesIO(icon)
+                elif rel in ("Browser/omni.ja", "Browser/browser/omni.ja"):
+                    data = modify_omni(src.read(), rel == "Browser/browser/omni.ja", dist, chrome_icons)
                     info.size = len(data)
                     src = io.BytesIO(data)
                     seen.add(rel)
                 out.addfile(info, src)
+            if shell_icons:
+                raise ValueError("Отсутствуют значки нативного окна")
             if len(seen) != 2:
                 raise ValueError("Отсутствуют ресурсы браузера")
             for name in ("altnet-meeting-catalog.service", "altnet-meeting-net.service", "altnet-meeting-router.service", "altnet-meeting.service"):
@@ -113,6 +141,8 @@ def build(source, target, dist, transport_peers=None):
             add(out,"network/"+unit,(ROOT / "systemd" / unit).read_bytes().replace(b"\r\n",b"\n"),0o644)
             add(out,"Browser/altnet-linux/invite_transport.py",(linux/"invite_transport.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/onion_entry.py",(linux/"onion_entry.py").read_bytes(),0o644)
+            for name in ("air_video.py", "air_motion.py", "rnnoise/librnnoise.so", "rnnoise/COPYING"):
+                add(out, "Browser/altnet-linux/" + name, (linux / name).read_bytes(), 0o644)
             add(out,"Browser/altnet-linux/air_tor.py",(linux/"air_tor.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/onion_proxy.py",(linux/"onion_proxy.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/bridge_tor.py",(ROOT/"scripts/bridge_tor.py").read_bytes(),0o644)
