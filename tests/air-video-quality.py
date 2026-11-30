@@ -224,7 +224,7 @@ class Legacy(unittest.IsolatedAsyncioTestCase):
         with patch.dict(camera["motion_codec"],send=motion):
             await asyncio.wait_for(self.video.send("peer",member),5)
         self.assertIn(b"J",[v.args[0] for v in quick.write.call_args_list])
-        self.assertIn(b"M",[v.args[0] for v in distant.write.call_args_list])
+        self.assertIn(b"?M",[v.args[0] for v in distant.write.call_args_list])
         motion.assert_awaited_once()
 
     async def test_version_one_receiver(self):

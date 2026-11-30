@@ -218,6 +218,7 @@ class Video:
         self.encoded = {}
         self.writers = {}
         self.motion_contacts = {}
+        self.motion_routes = {}
         self.remote = {}
         self.serial = 0
         self.devices, self.next_scan = {}, 0
@@ -310,6 +311,7 @@ class Video:
             self.disconnected(who)
         self.remote.clear()
         self.motion_contacts.clear()
+        self.motion_routes.clear()
         self.error = ""
 
     async def publish(self):
@@ -500,7 +502,7 @@ class Video:
                 reader, writer = await self.lobby.signal_stream(peer, cert)
                 start = time.monotonic()
                 await self.lobby.write_video_hello(writer, room, version)
-                reply = await asyncio.wait_for(reader.read(1), 5)
+                reply = await asyncio.wait_for(reader.read(1), 12 if version == 5 else 5)
                 if version == 5 and reply == b"B":
                     self.motion_contacts[who] = cert
                     await asyncio.sleep(.35)
@@ -519,18 +521,24 @@ class Video:
                 rtt = time.monotonic()-start
                 if version == 5:
                     self.motion_contacts[who] = cert
-                    hello_rtt = rtt
-                    # Замеряем установленный канал отдельно от проверки контакта.
-                    start = time.monotonic()
-                    writer.write(b"?")
-                    await writer.drain()
-                    if await asyncio.wait_for(reader.readexactly(1), 5) != b"P":
-                        return
-                    rtt = time.monotonic() - start
-                    motion = prefer_motion or max(hello_rtt,rtt) >= 1 / HIGH.fps
-                    writer.write(b"M" if motion else b"J")
+                    # Собеседник уже подтвердил комнату. На известном дальнем
+                    # маршруте проба и выбор кодека могут лететь вместе.
+                    pending_probe = prefer_motion or self.motion_routes.get(who) == cert or rtt >= 1 / HIGH.fps
+                    if pending_probe:
+                        motion = True
+                        writer.write(b"?M")
+                    else:
+                        start = time.monotonic()
+                        writer.write(b"?")
+                        await writer.drain()
+                        if await asyncio.wait_for(reader.readexactly(1), 8) != b"P":
+                            return
+                        rtt = time.monotonic() - start
+                        motion = rtt >= 1 / HIGH.fps
+                        writer.write(b"M" if motion else b"J")
                     await writer.drain()
                     if motion:
+                        self.motion_routes[who] = cert
                         self.quality[who] = MOTION_SOURCE
                         token = object()
                         membership[1].distant_video.add(token)
@@ -538,7 +546,8 @@ class Video:
                             await motion_codec["send"](reader, writer,
                                 lambda: self.connection(who) is membership and self.lobby.room == room,
                                 lambda: self.encoded.get(MOTION_SOURCE), rtt,
-                                lambda *values: self.lobby.voice.media_diagnostic(event="videoQ."+".".join(map(str,values))))
+                                lambda *values: self.lobby.voice.media_diagnostic(event="videoQ."+".".join(map(str,values))),
+                                pending_probe=pending_probe)
                         finally:
                             membership[1].distant_video.discard(token)
                         return
@@ -624,12 +633,13 @@ class Video:
             writer.write(b"A" if adaptive else b"V")
             await writer.drain()
             if version == 5:
-                if await asyncio.wait_for(reader.readexactly(1), 6) != b"?":
+                if await asyncio.wait_for(reader.readexactly(1), 12) != b"?":
                     return
                 writer.write(b"P")
                 await writer.drain()
-                mode = await asyncio.wait_for(reader.readexactly(1), 6)
+                mode = await asyncio.wait_for(reader.readexactly(1), 12)
                 if mode == b"M":
+                    self.motion_routes[who] = contact[1]
                     def display(jpeg):
                         self.serial += 1
                         self.remote[who] = self.serial, jpeg, time.monotonic()

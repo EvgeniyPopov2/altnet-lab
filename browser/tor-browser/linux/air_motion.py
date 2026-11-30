@@ -111,7 +111,7 @@ async def codec_worker(direction):
         await proc.communicate()
 
 
-async def send(reader, writer, active, latest, rtt, report):
+async def send(reader, writer, active, latest, rtt, report, *, pending_probe=False):
     pending = deque()
     mode = 1
     baseline = max(.04, min(rtt, 3.5))
@@ -121,6 +121,8 @@ async def send(reader, writer, active, latest, rtt, report):
         nonlocal baseline, mode, next_upgrade, last_ack
         start = None
         frames = size = late = 0
+        if pending_probe and await asyncio.wait_for(reader.readexactly(1),12) != b"P":
+            raise ValueError("Подтверждение пробы")
         while True:
             reply = await reader.readexactly(1)
             if len(pending) < ACK_EVERY or reply not in (b"S", b"V"):
@@ -171,7 +173,7 @@ async def send(reader, writer, active, latest, rtt, report):
                 if task.done():
                     task.result()
                 now = time.monotonic()
-                if pending and now - (last_ack or pending[0][0]) > 8:
+                if pending and now - (last_ack or pending[0][0]) > 16:
                     raise TimeoutError("Поток камеры")
                 if (mode == 1 and last_ack is not None and now-last_ack > max(1.3, baseline*.75)
                         and len(pending) > max(30, baseline*15+8) and now-pending[0][0] > baseline+.80):
@@ -219,7 +221,7 @@ async def receive(reader, writer, active, display, meter):
             while active():
                 if playback.done():
                     playback.result()
-                header = await asyncio.wait_for(reader.readexactly(3), 7)
+                header = await asyncio.wait_for(reader.readexactly(3), 16)
                 mode, size = header[0], int.from_bytes(header[1:], "big")
                 if mode >= len(MODES) or not 3 < size <= WIRE_LIMIT:
                     raise ValueError("Размер видеопакета")
