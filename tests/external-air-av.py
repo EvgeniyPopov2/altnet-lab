@@ -134,7 +134,8 @@ def recovery(ui,wait,*,cut=False):
         result.update(blackoutSeconds=counters.restoration["blackoutSeconds"],
                       threeFramesAfterRestoreSeconds=round(time.monotonic()-restored,2))
     ui("av_new_audio")
-    result["audio"]=wait(lambda:ui("av_measure"),lambda m:m["phrases"]>=2,"fresh remote speech after recovery",75)
+    result["audio"]=wait(lambda:ui("av_recovery_measure"),lambda m:min(m["phrases"],m.get("inputPhrases",0))>=2,
+                         "live microphone and fresh remote speech after recovery",75)
     assert ui("air_room")==room and ui("browser_pid")==pid
     return result
 

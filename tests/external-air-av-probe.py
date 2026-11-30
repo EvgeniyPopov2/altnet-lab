@@ -291,10 +291,18 @@ class Probe:
                 samples=wave.copy()
                 samples[72000:72000+len(word)]+=word
                 cycle.extend(np.clip(samples,-32768,32767).astype("<i2").tobytes())
-            with source.open("wb") as stream:
-                for _ in range(30):stream.write(cycle)
+            source.write_bytes(cycle)
             self.preset=preset
-            self.processes.append(self.media["child"](self.stack,["pacat","--raw","--device=mic","--rate=48000","--channels=1","--format=s16le",str(source)]))
+            # The network can take minutes to recover. Keep the three-word source
+            # playing until the preset changes or the call ends, at constant disk cost.
+            play=self.media["child"](self.stack,["pacat","--raw","--device=mic","--rate=48000","--channels=1","--format=s16le"],stdin=subprocess.PIPE)
+            self.processes.append(play)
+            try:
+                loop=self.media["child"](self.stack,["ffmpeg","-nostdin","-loglevel","error","-stream_loop","-1",
+                    "-f","s16le","-ar","48000","-ac","1","-i",str(source),"-c:a","copy","-f","s16le","pipe:1"],stdout=play.stdin)
+                self.processes.insert(0,loop)
+            finally:
+                play.stdin.close()
             return True
         if op=="av_listen":
             self.offset=0
@@ -310,6 +318,7 @@ class Probe:
         if op=="av_new_audio":
             self.since=time.monotonic()
             self.offset=self.output.stat().st_size//2*2
+            self.mic_offset=self.input_monitor.stat().st_size//2*2
             return True
         if op=="av_mark_sweep":
             self.sweep_offset=self.output.stat().st_size//2*2
@@ -327,7 +336,7 @@ class Probe:
             microphone=np.memmap(self.input_monitor,dtype="<i2",mode="r",offset=self.input_offset)
             result["localMicrophone"]=speech_train(microphone,self.local_reference)
             return result
-        if op in ("av_measure","av_noise_measure"):
+        if op in ("av_measure","av_noise_measure","av_recovery_measure"):
             if time.monotonic()-self.since<14:return {"phrases":0}
             if op=="av_noise_measure":
                 if time.monotonic()<self.next_noise_scan:
@@ -336,6 +345,9 @@ class Probe:
             raw=np.fromfile(self.output,dtype="<i2",offset=self.offset)[-RATE*45:].astype(float)
             reference=self.reference[:1] if op=="av_noise_measure" else self.reference
             result=compare(raw,reference) if len(raw)>RATE*9 else {"phrases":0}
+            if op=="av_recovery_measure":
+                local=np.fromfile(self.input_monitor,dtype="<i2",offset=self.mic_offset)[-RATE*45:].astype(float)
+                result["inputPhrases"]=compare(local,self.local_reference)["phrases"] if len(local)>RATE*9 else 0
             if op=="av_noise_measure" and result.get("phrases",0)>=3:
                 local=np.fromfile(self.input_monitor,dtype="<i2")[-RATE*45:].astype(float)
                 result["localInput"]=compare(local,self.local_reference[:1])
