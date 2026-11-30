@@ -6,7 +6,7 @@ import runpy
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image
 
@@ -174,6 +174,7 @@ class Legacy(unittest.IsolatedAsyncioTestCase):
             return b"V"
         self.lobby.signal_stream=AsyncMock(side_effect=[
             (SimpleNamespace(read=AsyncMock(return_value=b"")),Mock()),
+            (SimpleNamespace(read=AsyncMock(return_value=b"")),Mock()),
             (SimpleNamespace(read=AsyncMock(return_value=b"")),first),
             (SimpleNamespace(read=AsyncMock(return_value=b"")),Mock()),
             (SimpleNamespace(read=AsyncMock(return_value=b"")),Mock()),
@@ -183,10 +184,48 @@ class Legacy(unittest.IsolatedAsyncioTestCase):
             versions.append(version)
         self.lobby.write_video_hello=hello
         await self.video.send("peer",self.members["peer"])
-        self.assertEqual(versions,[5,4,3,2,1])
-        self.assertEqual(self.lobby.signal_stream.await_count,5)
+        self.assertEqual(versions,[5,5,4,3,2,1])
+        self.assertEqual(self.lobby.signal_stream.await_count,6)
         first.close.assert_called_once()
         legacy.write.assert_called_once_with(len(packet).to_bytes(2,"big")+packet)
+
+    async def test_reconnecting_modern_peer_keeps_its_protocol_on_eof(self):
+        self.video.motion_contacts["peer"]=b"pin"
+        versions=[]
+        member=self.members["peer"]
+        async def hello(writer,room,version):
+            versions.append(version)
+        async def gone(_):
+            self.members.clear()
+            return b""
+        self.lobby.write_video_hello=hello
+        self.lobby.signal_stream=AsyncMock(side_effect=[
+            (SimpleNamespace(read=AsyncMock(return_value=b"")),Mock()),
+            (SimpleNamespace(read=AsyncMock(side_effect=gone)),Mock())])
+        await self.video.send("peer",member)
+        self.assertEqual(versions,[5,5])
+
+    async def test_slowing_modern_jpeg_link_reopens_as_motion(self):
+        quick=Mock(drain=AsyncMock())
+        distant=Mock(drain=AsyncMock())
+        count=0
+        async def echo(_):
+            nonlocal count
+            count+=1
+            if count==2:
+                await asyncio.sleep(.12)
+            return b"P"
+        self.lobby.write_video_hello=AsyncMock()
+        reader=SimpleNamespace(read=AsyncMock(return_value=b"A"),readexactly=echo)
+        self.lobby.signal_stream=AsyncMock(side_effect=[(reader,quick),(reader,distant)])
+        member=self.members["peer"]
+        member[1].distant_video=set()
+        motion=AsyncMock()
+        with patch.dict(camera["motion_codec"],send=motion):
+            await asyncio.wait_for(self.video.send("peer",member),5)
+        self.assertIn(b"J",[v.args[0] for v in quick.write.call_args_list])
+        self.assertIn(b"M",[v.args[0] for v in distant.write.call_args_list])
+        motion.assert_awaited_once()
 
     async def test_version_one_receiver(self):
         packet=jpeg(320,180)

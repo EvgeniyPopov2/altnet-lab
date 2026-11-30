@@ -217,6 +217,7 @@ class Video:
         self.quality = {}
         self.encoded = {}
         self.writers = {}
+        self.motion_contacts = {}
         self.remote = {}
         self.serial = 0
         self.devices, self.next_scan = {}, 0
@@ -308,6 +309,7 @@ class Video:
         for who in list(self.writers):
             self.disconnected(who)
         self.remote.clear()
+        self.motion_contacts.clear()
         self.error = ""
 
     async def publish(self):
@@ -422,6 +424,8 @@ class Video:
         next_probe=time.monotonic()+(0 if version>=4 else 5)
         try:
             while self.connection(who) is membership and self.lobby.room==room:
+                if version < 5 and self.motion_contacts.get(who) == self.lobby.known[who][1]:
+                    return True
                 if feedback.done():
                     feedback.result()
                 if nearby_probes>=2:
@@ -485,21 +489,37 @@ class Video:
         peer, cert = self.lobby.known[who]
         room = self.lobby.room
         version = 5
+        first_offer = True
+        prefer_motion = False
         quality = LinkQuality()
         while self.connection(who) is membership and self.lobby.room == room:
             writer = None
             try:
+                if self.motion_contacts.get(who) == cert:
+                    version = 5
                 reader, writer = await self.lobby.signal_stream(peer, cert)
                 start = time.monotonic()
                 await self.lobby.write_video_hello(writer, room, version)
                 reply = await asyncio.wait_for(reader.read(1), 5)
+                if version == 5 and reply == b"B":
+                    self.motion_contacts[who] = cert
+                    await asyncio.sleep(.35)
+                    continue
                 if version > 1 and not reply:
-                    version -= 1
+                    # После обрыва прежний поток на дальней стороне ещё может
+                    # закрываться. EOF сам по себе не отменяет подтверждённый VP8.
+                    if version == 5 and (first_offer or self.motion_contacts.get(who) == cert):
+                        first_offer = False
+                        await asyncio.sleep(.35)
+                    else:
+                        version -= 1
                     continue
                 if reply != (b"A" if version>=2 else b"V"):
                     return
                 rtt = time.monotonic()-start
                 if version == 5:
+                    self.motion_contacts[who] = cert
+                    hello_rtt = rtt
                     # Замеряем установленный канал отдельно от проверки контакта.
                     start = time.monotonic()
                     writer.write(b"?")
@@ -507,7 +527,7 @@ class Video:
                     if await asyncio.wait_for(reader.readexactly(1), 5) != b"P":
                         return
                     rtt = time.monotonic() - start
-                    motion = rtt >= 1 / HIGH.fps
+                    motion = prefer_motion or max(hello_rtt,rtt) >= 1 / HIGH.fps
                     writer.write(b"M" if motion else b"J")
                     await writer.drain()
                     if motion:
@@ -525,7 +545,12 @@ class Video:
                 next_probe = 0.
                 previous = None
                 while self.connection(who) is membership and self.lobby.room == room:
+                    if version < 5 and self.motion_contacts.get(who) == cert:
+                        break
                     if version>=3 and rtt>=.08:
+                        if version == 5:
+                            prefer_motion = True
+                            break
                         if await self.distant(who,membership,room,reader,writer,rtt,version,quality.level):
                             # Reopen only the video stream to discard pending ACKs from the old window.
                             break
@@ -582,7 +607,14 @@ class Video:
         membership = self.connection(who)
         contact = self.lobby.known.get(who)
         if (not membership or not contact or contact[0] not in self.lobby.roster
-                or self.lobby.room != room or who in self.writers):
+                or self.lobby.room != room):
+            return
+        if version == 5:
+            self.motion_contacts[who] = contact[1]
+        if who in self.writers:
+            if version == 5:
+                writer.write(b"B")
+                await writer.drain()
             return
         self.writers[who] = writer
         token=object()
