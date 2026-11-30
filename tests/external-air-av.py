@@ -230,7 +230,9 @@ def runner(ui,cfg):
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to node1",280)
     data={}
     limit=[95,95]
+    room,pid=ui("air_room"),ui("browser_pid")
     for phase in PHASES:
+        assert ui("air_room")==room and ui("browser_pid")==pid
         begin(ui,phase,wait)
         with (limited_overlay(limit) if phase=="limited" else nullcontext()):
             exchange(cfg,"avReady"+phase,True)
@@ -271,7 +273,9 @@ def host(e,slot,wait,mark):
     ui("airclick",selector='[data-air-action="accept"]')
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to external participant")
     data={}
+    room,pid=ui("air_room"),ui("browser_pid")
     for phase in PHASES:
+        assert ui("air_room")==room and ui("browser_pid")==pid
         begin(ui,phase,wait)
         wait(lambda:slot("avReady"+phase),bool,phase+" remote ready",120)
         slot("avGo"+phase,True)
