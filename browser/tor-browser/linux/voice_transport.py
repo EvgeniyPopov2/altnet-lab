@@ -783,9 +783,9 @@ class Meter:
             self.late_until = now+1
         self.packet_at = now
 
-    def audio_delayed(self):
+    def audio_delayed(self,linger=True):
         now = time.monotonic()
-        return bool(self.packet_at and (now < self.late_until or now-self.packet_at > .24))
+        return bool(self.packet_at and ((linger and now < self.late_until) or now-self.packet_at > .24))
 
     def reset(self):
         self.level, self.last, self.voice = 0., 0., 0.

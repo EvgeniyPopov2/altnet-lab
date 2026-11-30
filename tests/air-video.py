@@ -143,7 +143,7 @@ async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None):
                                                           ssl=tls(call.pair,True,[der]))
                 speaker.set(i)
                 call.start(room,[v for v,_ in peers],peers[0][0]["id"])
-            await until(lambda: all(c.session.phase=="connected" for c in calls))
+            await until(lambda: all(c.session.phase=="connected" for c in calls),25)
             await until(lambda: min(heard.values())>8)
             assert all(c.video.capture is None for c in calls)
             left,right = calls
@@ -223,7 +223,7 @@ async def scenario(ffmpeg, output, addresses, interface, cut=None, shape=None):
                 await c.shutdown()
 
 @contextmanager
-def yggdrasil_pair():
+def yggdrasil_pair(delay=0):
     # Оба клиента в одном тестовом цикле событий. Каждый созданный TCP-сокет
     # остаётся в собственном namespace вместе со своим независимым Yggdrasil.
     with ExitStack() as stack:
@@ -252,6 +252,8 @@ def yggdrasil_pair():
             subprocess.run(["ip","link","set",dev,"netns",str(nodes[i].pid)],check=True)
             for args in (["link","set","lo","up"],["addr","add",f"192.0.2.{i+1}/30","dev",dev],["link","set",dev,"up"]):
                 subprocess.run(ns(i,"ip",*args),check=True)
+            if delay:
+                subprocess.run(ns(i,"tc","qdisc","add","dev",dev,"root","netem","delay",f"{delay}ms"),check=True)
             cfg=json.loads(subprocess.check_output(["yggdrasil","-genconf","-json"]))
             cfg.update(IfName="airtest0",AdminListen="unix://"+str(root/f"admin{i}.sock"),MulticastInterfaces=[],
                        Listen=["tcp://192.0.2.1:43811"] if i==0 else [],Peers=[] if i==0 else ["tcp://192.0.2.1:43811"])
@@ -299,9 +301,14 @@ def yggdrasil_pair():
                 with ExitStack() as rules:
                     for i in range(2):
                         dev=f"av{i}"
-                        subprocess.run(ns(i,"tc","qdisc","add","dev",dev,"root","tbf","rate",f"{rate}kbit",
-                                          "burst","3000","latency","100ms"),check=True)
-                        rules.callback(subprocess.run,ns(i,"tc","qdisc","del","dev",dev,"root"),check=True)
+                        if delay:
+                            queue=ns(i,"tc","qdisc","change","dev",dev,"root","netem","delay",f"{delay}ms")
+                            subprocess.run([*queue,"rate",f"{rate}kbit","limit","48"],check=True)
+                            rules.callback(subprocess.run,[*queue,"rate","10gbit","limit","1000"],check=True)
+                        else:
+                            subprocess.run(ns(i,"tc","qdisc","add","dev",dev,"root","tbf","rate",f"{rate}kbit",
+                                              "burst","3000","latency","100ms"),check=True)
+                            rules.callback(subprocess.run,ns(i,"tc","qdisc","del","dev",dev,"root"),check=True)
                     yield
             yield addresses,"airtest0",cut,shape
         after=[tunnel_stats(i) for i in range(2)]
@@ -315,13 +322,15 @@ if __name__=="__main__":
     ap.add_argument("--ffmpeg",default="/usr/bin/ffmpeg")
     ap.add_argument("--write-images",type=Path)
     ap.add_argument("--mesh",action="store_true",help="Два настоящих узла Yggdrasil с отдельными TUN")
+    ap.add_argument("--delay-ms",type=int,choices=range(0,1001),metavar="0..1000",default=0,help="Дополнительная задержка в каждом направлении")
+    ap.add_argument("--sweep-only",action="store_true",help="Проверить изменение полосы без полного обрыва")
     args=ap.parse_args()
     # Меняем только новый namespace, никогда не трогаем маршруты хоста.
     if os.readlink("/proc/self/ns/net")==os.readlink("/proc/1/ns/net"):
         sys.exit("Запустите тест через unshare -n.")
     if args.mesh:
-        with yggdrasil_pair() as (addresses, interface, cut, shape):
-            asyncio.run(scenario(args.ffmpeg,args.write_images,addresses,interface,cut,shape))
+        with yggdrasil_pair(args.delay_ms) as (addresses, interface, cut, shape):
+            asyncio.run(scenario(args.ffmpeg,args.write_images,addresses,interface,None if args.sweep_only else cut,shape))
     else:
         subprocess.run(["ip","link","set","lo","up"],check=True)
         addresses=["201:db8::1","201:db8::2"]

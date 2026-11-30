@@ -39,10 +39,12 @@ def compare(raw, speech):
     scores[:mask]=0
     scores[max(0,len(scores)-RATE):]=0
     rows=[]
+    starts=[]
     for _ in range(8):
         k=int(np.argmax(scores))
         score=float(scores[k])
         if score<.5: break
+        starts.append(k/RATE)
         gain=dots[k]/np.dot(speech,speech)
         noise=raw[k-mask:k-RATE//10]
         # Select the loudest 20 ms windows from the same part of each phrase cycle.
@@ -52,7 +54,9 @@ def compare(raw, speech):
     if len(rows)<2:
         return {"phrases":len(rows)}
     corr,gain,noise=np.median(rows,axis=0)
-    return {"phrases":len(rows),"correlation":round(corr,3),"voiceGainDb":round(gain,2),"keyboardDb":round(noise,2)}
+    starts.sort()
+    return {"phrases":len(rows),"correlation":round(corr,3),"voiceGainDb":round(gain,2),"keyboardDb":round(noise,2),
+            "longestPhraseInterval":round(max(b-a for a,b in zip(starts,starts[1:])),2)}
 
 
 class Probe:

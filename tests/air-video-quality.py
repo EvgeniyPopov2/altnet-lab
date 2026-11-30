@@ -68,14 +68,15 @@ class Legacy(unittest.IsolatedAsyncioTestCase):
             return b"V"
         self.lobby.signal_stream=AsyncMock(side_effect=[
             (SimpleNamespace(read=AsyncMock(return_value=b"")),first),
+            (SimpleNamespace(read=AsyncMock(return_value=b"")),Mock()),
             (SimpleNamespace(read=AsyncMock(return_value=b"V"),readexactly=reply),legacy)])
         async def hello(writer,room,version):
             self.assertEqual(room,"same")
             versions.append(version)
         self.lobby.write_video_hello=hello
         await self.video.send("peer",self.members["peer"])
-        self.assertEqual(versions,[2,1])
-        self.assertEqual(self.lobby.signal_stream.await_count,2)
+        self.assertEqual(versions,[3,2,1])
+        self.assertEqual(self.lobby.signal_stream.await_count,3)
         first.close.assert_called_once()
         legacy.write.assert_called_once_with(len(packet).to_bytes(2,"big")+packet)
 

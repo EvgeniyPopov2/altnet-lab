@@ -16,7 +16,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="1b7abf45455e84ac5e2d697e8818216d69225d5319c76348753b94b1ba575653"
+DIGEST="c0a5638f98bf9b9a64e2035e569287607fc3b260272b2bd6531123ac0c069840"
 
 
 def install(cfg):
@@ -29,7 +29,12 @@ def install(cfg):
             while chunk:=connection.read(1024*1024):
                 out.write(chunk)
                 digest.update(chunk)
-        assert digest.hexdigest()==DIGEST
+        if digest.hexdigest()!=DIGEST:
+            repack=runpy.run_path(str(HERE/"repack-air-camera.py"))
+            assert digest.hexdigest()==repack["BASE"]
+            candidate=Path(tmp)/"candidate.tar.gz"
+            assert repack["build"](archive,candidate,HERE.parent/"browser/tor-browser/linux")==DIGEST
+            archive=candidate
         subprocess.run(["sudo","-n","sh",str(HERE.parent/"scripts/install-ubuntu-browser.sh"),str(archive),DIGEST],check=True)
     assert Path("/opt/altnet-browser/BUILD-SHA256").read_text().strip()==DIGEST
     for unit in ("tor@default","yggdrasil","altnet-fast-ingress","altnet-entry-control.socket"):
@@ -56,6 +61,7 @@ def measure(ui,wait,phase):
         audio=wait(lambda:ui("av_measure"),lambda v:v["phrases"]>=2,"remote speech during bandwidth change",65)
         assert ui("air_room")==room and ui("browser_pid")==pid and ui("airview")["phase"]=="connected"
         assert marker.get("markerOK") and video["frames"]>=2 and audio["correlation"]>=.5
+        assert audio["phrases"]>=4 and audio["longestPhraseInterval"]<6
         return {"rendered":video,"audio":audio}
     if phase in ("video","duplex"):
         if phase=="duplex":
@@ -163,6 +169,7 @@ def runner(ui,cfg):
             exchange(cfg,"avDone"+phase,True)
             exchange(cfg,"avAck"+phase)
     passed=limits(data)
+    exchange(cfg,"avReceipt",True)
     print("Incoming on Actions",json.dumps(data),flush=True)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
         print("### Received from node1\n\n```json\n"+json.dumps(data,indent=2)+"\n```",file=f)
@@ -172,7 +179,7 @@ def runner(ui,cfg):
 
 def host(e,slot,wait,mark):
     ui=e.cmd
-    wait(lambda:ui("airview"),lambda s:s["phase"]=="invited" and "Эфир Стриж" in s["text"],"incoming from external participant",280)
+    wait(lambda:ui("airview"),lambda s:s["phase"]=="invited" and "Р­С„РёСЂ РЎС‚СЂРёР¶" in s["text"],"incoming from external participant",280)
     assert not ui("has_capture")
     ui("airclick",selector='[data-air-action="accept"]')
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to external participant")
@@ -186,6 +193,7 @@ def host(e,slot,wait,mark):
         wait(lambda:slot("avDone"+phase),bool,phase+" remote checked",150)
         slot("avAck"+phase,True)
     passed=limits(data)
+    wait(lambda:slot("avReceipt"),bool,"delivery of final acknowledgement",65)
     mark("Incoming on node1 "+json.dumps(data))
     assert passed,"Noise or speech threshold missed on node1"
     assert sweep_changed(data),"Bandwidth response missed on node1"
