@@ -45,11 +45,11 @@ def recovery_series(root, name, stack, visible, audio):
     return audio,results
 
 
-def test(root,name,recovery=False,leave_offline=False,series=False,reserve=False):
+def test(root,name,recovery=False,leave_offline=False,series=False,reserve=False,dual_loss=False,warm_only=False):
     os.umask(0o077)
     if subprocess.check_output(["ip","-o","link","show"],text=True).count("\n")!=1:
         raise ValueError("Испытание требует отдельного пространства сети только с loopback")
-    if series:
+    if series or warm_only:
         (root/"diag").mkdir(mode=0o700)
         os.environ["ALTNET_AIR_DIAGNOSTICS"]=str(root/"diag")
     with ExitStack() as stack:
@@ -116,11 +116,21 @@ def test(root,name,recovery=False,leave_offline=False,series=False,reserve=False
             report.update(peerAudio=True,steadySeconds=1,peerAcknowledged=True,speakingIndicator=bool(speaking))
         if recovery:
             invite_file().unlink(missing_ok=True)
-            if reserve and name=="node1":wait(lambda:visible("Резерв Tor готов"),"подготовка резерва",480)
+            if reserve and name=="node1":
+                wait(lambda:visible("Резерв Tor готов"),"подготовка резерва",480)
+                (root/"reserve-ready").touch()
+                def first(event):
+                    return min((p.stat().st_mtime for p in (root/"diag").glob(event+"-*")),default=None)
+                began,ready=first("anonymous-primary"),first("standby-confirmed")
+                if warm_only and (began is None or ready is None):
+                    raise AssertionError("Нет отметок начала звонка и готовности резерва")
+                if began is not None and ready is not None:
+                    report["reserveWarmupSeconds"]=round(ready-began,3)
+                    report["usedSequentialFallback"]=first("standby-fallback") is not None
             (root/"connected").touch()
             if series:
                 audio,report["rounds"]=recovery_series(root,name,stack,visible,audio)
-            else:
+            elif not warm_only:
                 # Естественная пауза до подтверждения второго динамика не является обрывом стенда.
                 wait((root/"cut").is_file,"стенд начал контролируемый обрыв",180)
                 wait(lambda:visible("Восстанавливаем звонок"),"сообщение об обрыве Tor",150)
@@ -155,9 +165,9 @@ def test(root,name,recovery=False,leave_offline=False,series=False,reserve=False
                 since=float((root/"restored").read_text())
                 report.update(recovered=True,firstAudioSeconds=round(audio.heard-since,2),
                               confirmedSeconds=round(audio.peer_heard-since,2))
-        if reserve:report["withinTenSeconds"]=all(r["firstAudioSeconds"]<=10 for r in report["rounds"])
+        if reserve and series:report["withinTenSeconds"]=all(r["firstAudioSeconds"]<=10 for r in report["rounds"])
         (root/"passed").write_text(json.dumps(report))
-        wait((root/"finish").is_file,"завершение измерения второй стороной",100)
+        wait((root/"finish").is_file,"завершение измерения второй стороной",520 if warm_only else 100)
         if recovery and name=="node1":
             wait(lambda:visible("Звонок завершён"),"выход собеседника",25)
             tap(browser,"button","Закрыть")
@@ -165,11 +175,16 @@ def test(root,name,recovery=False,leave_offline=False,series=False,reserve=False
             tap(browser,"button","Выйти")
         wait(lambda:visible("Создать приглашение"),"закрытие комнаты",15)
         audio.close()
-        if reserve and not report["withinTenSeconds"]:raise AssertionError("Превышено 10 секунд до звука")
+        if reserve and series and not dual_loss and not report["withinTenSeconds"]:raise AssertionError("Превышено 10 секунд до звука")
 
 
 if __name__=="__main__":
+    modes={"--recovery","--leave-offline","--series","--series-reserve","--series-dual-loss","--warmup"}
     options=sys.argv[3:]
-    if options not in ([],["--recovery"],["--leave-offline"],["--series"],["--series-reserve"]):
+    if options and (len(options)!=1 or options[0] not in modes):
         raise ValueError("Неизвестный режим испытания")
-    test(Path(sys.argv[1]),sys.argv[2],bool(options),options==["--leave-offline"],options in (["--series"],["--series-reserve"]),options==["--series-reserve"])
+    mode=options[0] if options else None
+    test(Path(sys.argv[1]),sys.argv[2],recovery=bool(mode),leave_offline=mode=="--leave-offline",
+         series=mode in {"--series","--series-reserve","--series-dual-loss"},
+         reserve=mode in {"--series-reserve","--series-dual-loss","--warmup"},
+         dual_loss=mode=="--series-dual-loss",warm_only=mode=="--warmup")

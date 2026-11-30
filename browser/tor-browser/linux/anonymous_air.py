@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from anonymous_onion import SYSTEM_BROKER, lease, watch_policy
+from anonymous_onion import SYSTEM_BROKER, lease, watch_policy, refresh_during, request_missing
 from onion_proxy import tor_stream
 from bridge_runtime import ENABLE, RUNTIME
 from site_onion import onion_address
@@ -172,6 +172,8 @@ class Call:
         self.reserve_job=None
         self.reserve_status="off"
         self.recovery=asyncio.Event()
+        self.leaving=False
+        self.hangup_seen=asyncio.Event()
         self.admission_digest=None
         self.servers=[]
         self.handlers=set()
@@ -314,17 +316,39 @@ class Call:
             try:
                 # Только после принятия и только на проверенном адресе. Первое
                 # соединение даёт брокеру цепочку, с которой разрешено взять guard.
-                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as channel:
+                async def broker(version):
+                    channel=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
                     channel.setblocking(False)
-                    _,proof=await self.connect(self.return_address,443,reverse,self.peer)
                     try:
                         await loop.sock_connect(channel,SYSTEM_BROKER)
                         if struct.unpack("3i",channel.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]!=0:
-                            return
-                        await loop.sock_sendall(channel,b"ANONYMOUS-RESERVE/1 "+self.return_address.encode()+b" "+self.isolation+b"\n")
-                        if await asyncio.wait_for(loop.sock_recv(channel,1),8)!=b"P":return
+                            raise PermissionError("Неизвестный владелец службы Tor")
+                        await loop.sock_sendall(channel,b"ANONYMOUS-RESERVE/"+version+b" "+self.return_address.encode()+b" "+self.isolation+b"\n")
+                        return channel
+                    except BaseException:
+                        channel.close()
+                        raise
+                self.voice.media_diagnostic(event="standby-request")
+                channel=await broker(b"2")
+                try:
+                    _,proof=await refresh_during(self.connect(self.return_address,443,reverse,self.peer),
+                        lambda:request_missing(False,RUNTIME,self.return_address))
+                    self.voice.media_diagnostic(event="standby-proof")
+                    try:
+                        try:
+                            await loop.sock_sendall(channel,b"A")
+                            accepted=await asyncio.wait_for(loop.sock_recv(channel,1),8)==b"P"
+                        except (OSError,asyncio.TimeoutError):
+                            accepted=False
+                        if not accepted:
+                            # Старый брокер или другой первый узел у принятого потока.
+                            channel.close()
+                            self.voice.media_diagnostic(event="standby-fallback")
+                            channel=await broker(b"1")
+                            if await asyncio.wait_for(loop.sock_recv(channel,1),8)!=b"P":return
                     finally:proof.close()
                     if await loop.sock_recv(channel,1)!=b"W":return
+                    self.voice.media_diagnostic(event="standby-confirmed")
                     self.reserve_status="ready"
                     while not finished.is_set():
                         recovery=asyncio.create_task(self.recovery.wait())
@@ -352,6 +376,7 @@ class Call:
                             await stream(r,w,returning=True,reserved=True)
                         finally:w.close()
                         await asyncio.sleep(.2)
+                finally:channel.close()
             except (OSError,ValueError,RuntimeError,asyncio.IncompleteReadError):
                 pass
             finally:self.reserve_status="unavailable"
@@ -519,7 +544,8 @@ class Call:
         for ctx in (enroll,media,reverse):ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(peer))
         admission=json.dumps({"token":data.pop("token"),"cert":encode(cert)}).encode()+b"\n"
         while not self.expired():
-            reader,writer=await self.connect(data["host"],80,enroll,peer)
+            reader,writer=await refresh_during(self.connect(data["host"],80,enroll,peer),
+                lambda:request_missing(self.managed,RUNTIME,data["host"]))
             try:
                 writer.write(admission)
                 await writer.drain()
@@ -575,7 +601,19 @@ class Call:
             self.audio.devices=self.voice.Pulse()
             tasks=[asyncio.create_task(self.audio.send(writer,codec)),asyncio.create_task(self.audio.receive(reader,codec,first_packet=first,allow_hangup=True))]
             done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
-            for task in done:task.result()
+            # При одновременном завершении сначала читаем решение собеседника.
+            for task in reversed(tasks):
+                if task in done:task.result()
+        except self.voice.PeerHungUp:
+            self.hangup_seen.set()
+            if not self.leaving:
+                self.audio.mute(True)
+                try:
+                    writer.write(b"\xff\xff")
+                    await asyncio.wait_for(writer.drain(),.5)
+                except (OSError,RuntimeError,asyncio.TimeoutError):
+                    pass
+            raise
         except NETWORK_ERRORS:
             writer.transport.abort()
             self.recovering()
@@ -592,10 +630,13 @@ class Call:
 
     async def close(self):
         self.audio.mute(True)
+        self.leaving=True
         if self.writer and self.phase=="connected":
             try:
                 self.writer.write(b"\xff\xff")
                 await asyncio.wait_for(self.writer.drain(),.3)
+                # Остаёмся владельцем onion-службы, пока BYE идёт по сети.
+                await asyncio.wait_for(self.hangup_seen.wait(),3)
             except (OSError, RuntimeError, asyncio.TimeoutError):
                 pass
         if self.job:

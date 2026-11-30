@@ -150,7 +150,7 @@ async def watch_policy(stamp):
             return
 
 
-def policy(stream, host, effective=None, *, media_tag=None):
+def policy(stream, host, effective=None, *, media_tag=None, preparing=False):
     # Любая неизвестная настройка маршрута, прокси или транспорта оставляет
     # звонок на системном Tor. Настройки входящей onion-службы ему не нужны.
     text = effective if effective is not None else command(stream,b"GETINFO config-text").decode().splitlines()
@@ -169,10 +169,17 @@ def policy(stream, host, effective=None, *, media_tag=None):
     if media_tag is not None:
         if not re.fullmatch(r"[a-f0-9]{48}",media_tag):raise ValueError("Неизвестная изоляция комнаты")
         circuits=command(stream,b"GETINFO circuit-status").decode().splitlines()
-        ids.intersection_update(p[0] for row in circuits if len(p:=row.split())>=4
-                                and p[1]=="BUILT" and "PURPOSE=HS_CLIENT_REND" in p
-                                and f'SOCKS_USERNAME="{media_tag}"' in p
-                                and "REND_QUERY="+host.removesuffix(".onion") in p)
+        matching={p[0] for row in circuits if len(p:=row.split())>=4
+                  and p[1]=="BUILT" and "PURPOSE=HS_CLIENT_REND" in p
+                  and f'SOCKS_USERNAME="{media_tag}"' in p
+                  and "REND_QUERY="+host.removesuffix(".onion") in p}
+        # Пока Tor договаривается о встрече, разрешён только запуск Tor на
+        # первом узле этой цепочки. Выдача потока требует повторной строгой проверки.
+        if preparing and not ids:
+            if len(matching)!=1:raise LookupError("Ожидание цепочки комнаты")
+            ids=matching
+        else:
+            ids.intersection_update(matching)
     if not ids:
         raise ValueError("Нет активного подписанного входа")
     if settings.get("UseBridges") == ["1"]:
@@ -628,28 +635,50 @@ class SystemPermit:
             await asyncio.sleep(.2)
 
 
-async def guest_reserve(master,reader,writer,root,endpoint,tag):
+async def guest_reserve(master,reader,writer,root,endpoint,tag,*,overlap=False):
     from array import array
     sys.path.insert(0,str(HERE))
     from site_onion import onion_address
     from anonymous_air import timed_dial
     host=onion_address(endpoint.decode("ascii")).encode("ascii")
     stamp=await asyncio.to_thread(disk_policy)
-    with controller(SYSTEM) as (_,f):
-        effective=command(f,b"GETINFO config-text").decode().splitlines()
-        if policy_digest(effective)!=stamp[0]:return
-        command(f,b"SETEVENTS EXTENDED")
-        options=policy(f,host.decode(),effective,media_tag=tag.decode("ascii"))
-    # Ключ гостя клиент уже проверил на действующем системном соединении.
-    writer.write(b"P")
-    await writer.drain()
+    def route(preparing=False):
+        with controller(SYSTEM) as (_,f):
+            effective=command(f,b"GETINFO config-text").decode().splitlines()
+            if policy_digest(effective)!=stamp[0]:raise ValueError("Политика Tor изменилась")
+            if b"DisableNetwork=0" not in command(f,b"GETCONF DisableNetwork").splitlines():
+                raise ValueError("Сеть Tor выключена")
+            command(f,b"SETEVENTS EXTENDED")
+            return policy(f,host.decode(),effective,media_tag=tag.decode("ascii"),preparing=preparing)
+    if overlap:
+        deadline=time.monotonic()+120
+        while not reader.at_eof() and time.monotonic()<deadline:
+            try:
+                options=await asyncio.to_thread(route,True)
+                break
+            except LookupError:
+                await asyncio.sleep(.8)
+        else:return
+    else:
+        options=await asyncio.to_thread(route)
+        writer.write(b"P")
+        await writer.drain()
     prepare(root,options,use_directory_cache=True)
     child=await asyncio.create_subprocess_exec("/usr/bin/tor","--defaults-torrc","/dev/null","-f",str(root/"torrc"),
         stdin=asyncio.subprocess.DEVNULL,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
     permit=SystemPermit()
     isolation=secrets.token_hex(24).encode()
     requests=asyncio.Queue(maxsize=1)
+    approved=asyncio.Event()
     async def owner():
+        if overlap:
+            # Клиент подтверждает сертификат на основном потоке. Тот же
+            # активный guard/мост проверяется заново до первого запроса к гостю.
+            if await asyncio.wait_for(reader.read(1),120)!=b"A":return
+            if await asyncio.to_thread(route)!=options:return
+            writer.write(b"P")
+            await writer.drain()
+        approved.set()
         while await reader.read(1)==b"D":
             if requests.full():return
             requests.put_nowait(True)
@@ -665,19 +694,24 @@ async def guest_reserve(master,reader,writer,root,endpoint,tag):
             dest.write(buf)
             await dest.drain()
     async def provide():
-        warmed=False
-        while True:
-            if not warmed:
+        await approved.wait()
+        from anonymous_onion import refresh_descriptor,refresh_during
+        def refresh():
+            with controller(root) as (_,f):
+                refresh_descriptor(f,host.removesuffix(b".onion"),missing_only=True)
+        async def warm():
+            while True:
                 try:
                     _,probe=await asyncio.wait_for(dial(),65)
+                    probe.close()
+                    return
                 except (OSError,asyncio.IncompleteReadError,asyncio.TimeoutError):
                     await asyncio.sleep(2)
-                    continue
-                probe.close()
-                if not permit.ready.is_set():await permit.ready.wait()
-                writer.write(b"W")
-                await writer.drain()
-                warmed=True
+        await refresh_during(warm(),refresh)
+        await permit.ready.wait()
+        writer.write(b"W")
+        await writer.drain()
+        while True:
             try:await asyncio.wait_for(requests.get(),180)
             except asyncio.TimeoutError:
                 # Обновляем цепочку без захвата микрофона во время длинного звонка.
@@ -743,8 +777,8 @@ async def serve():
     root=Path(os.environ["RUNTIME_DIRECTORY"])
     try:
         fields=(await asyncio.wait_for(reader.readline(),4)).strip().split()
-        if len(fields)==3 and fields[0]==b"ANONYMOUS-RESERVE/1":
-            await guest_reserve(master,reader,writer,root,fields[1],fields[2])
+        if len(fields)==3 and fields[0] in (b"ANONYMOUS-RESERVE/1",b"ANONYMOUS-RESERVE/2"):
+            await guest_reserve(master,reader,writer,root,fields[1],fields[2],overlap=fields[0].endswith(b"/2"))
             return
         if len(fields)==2 and fields[0]==b"ANONYMOUS-WATCH/1":
             sys.path.insert(0,str(HERE))

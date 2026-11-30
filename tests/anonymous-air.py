@@ -40,6 +40,22 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
                 await default.job
                 self.assertEqual(default.state()["reserve"],"off")
 
+    async def test_leave_keeps_the_lease_until_peer_sees_the_last_frame(self):
+        call=aa.Call(voice)
+        call.phase="connected"
+        call.writer=Mock()
+        sent=asyncio.Event()
+        async def drained():sent.set()
+        call.writer.drain=drained
+        call.job=asyncio.create_task(asyncio.sleep(60))
+        leave=asyncio.create_task(call.close())
+        await asyncio.wait_for(sent.wait(),1)
+        self.assertFalse(call.job.done())
+        call.writer.write.assert_called_once_with(b"\xff\xff")
+        call.hangup_seen.set()
+        await asyncio.wait_for(leave,1)
+        self.assertTrue(call.job.cancelled())
+
     async def test_reserve_fd_is_scoped_and_invalid_reply_is_rejected(self):
         with ExitStack() as stack:
             a,b=socket.socketpair()
@@ -74,6 +90,42 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(result,sockets[winner])
                 self.assertEqual(calls[0],calls[1])
                 self.assertEqual(sockets[1-winner].fileno(),-1)
+
+    async def test_warm_target_refresh_only_requests_an_absent_descriptor(self):
+        for cached in (True,False):
+            reader=asyncio.StreamReader()
+            writer=Mock()
+            writer.drain=AsyncMock()
+            @contextmanager
+            def controller():yield None,None
+            reader.feed_data(b"MM")
+            reader.feed_eof()
+            with patch.object(ao,"command",side_effect=[b"signed"] if cached else [RuntimeError(),b"OK"]) as query, \
+                    patch.object(ao,"onion_address",return_value="fixture.onion"):
+                await ao.watch_route(reader,writer,"fixture.onion",lambda:True,controller)
+            expected=[b"GETINFO hs/client/desc/id/fixture"]
+            if not cached:expected.append(b"HSFETCH fixture")
+            self.assertEqual([a.args[1] for a in query.call_args_list],expected)
+
+    async def test_fast_warmup_never_refreshes_and_preserves_return_value(self):
+        refresh=Mock()
+        value=await ao.refresh_during(asyncio.sleep(0,result=17),refresh)
+        self.assertEqual(value,17)
+        refresh.assert_not_called()
+
+    async def test_slow_warmup_has_two_directory_checks(self):
+        delays=[]
+        finished=asyncio.Event()
+        loop=asyncio.get_running_loop()
+        async def delay(seconds):delays.append(seconds)
+        calls=[]
+        def refresh():
+            calls.append(1)
+            if len(calls)==2:loop.call_soon_threadsafe(finished.set)
+        with patch.object(ao.asyncio,"sleep",delay):
+            await asyncio.wait_for(ao.refresh_during(finished.wait(),refresh),2)
+        self.assertEqual(delays,[20,40])
+        self.assertEqual(len(calls),2)
 
     async def test_refresh_limited_to_leased_address(self):
         reader=asyncio.StreamReader()

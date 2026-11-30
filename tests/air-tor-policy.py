@@ -27,12 +27,12 @@ HOST="a"*56+".onion"
 
 
 class Policy(unittest.TestCase):
-    def select(self, config="", target=HOST, alternate=True, one_hop=False, media_tag=None, port=17907):
+    def select(self, config="", target=HOST, alternate=True, one_hop=False, media_tag=None, port=17907, stream_state="SUCCEEDED", preparing=False):
         def answer(stream, request):
             if request==b"GETINFO config-text":
                 return ("config-text=\n"+config+"\nOK").encode()
             if request==b"GETINFO stream-status":
-                return ("1 SUCCEEDED 7 "+HOST+":"+str(port)).encode()
+                return ("1 "+stream_state+" 7 "+HOST+":"+str(port)).encode()
             if request==b"GETINFO circuit-status":
                 rows=[f'7 BUILT ${A}~a,x PURPOSE=HS_CLIENT_REND REND_QUERY={HOST[:-6]} SOCKS_USERNAME="{"a"*48}"']
                 if alternate:
@@ -41,7 +41,7 @@ class Policy(unittest.TestCase):
                 return "\n".join(rows).encode()
             return b"r test id digest 2020-01-01 00:00:00 192.1.2.3 443 0\ns Guard Running Valid"
         with patch.dict(api["policy"].__globals__,command=answer):
-            return api["policy"](None,target,media_tag=media_tag)
+            return api["policy"](None,target,media_tag=media_tag,preparing=preparing)
 
     def test_media_reuses_only_the_guard_of_the_guest_stream(self):
         self.assertIn("EntryNodes $"+A,self.select(media_tag="a"*48,port=443))
@@ -57,6 +57,15 @@ class Policy(unittest.TestCase):
         self.assertIn("Bridge "+a,rules)
         self.assertNotIn("Bridge "+b,rules)
         with self.assertRaises(ValueError):self.select(config+"Bridge "+b,port=443,media_tag="a"*48)
+
+    def test_bootstrap_can_overlap_only_the_named_guest_circuit(self):
+        args=dict(port=443,stream_state="NEW",media_tag="a"*48)
+        self.assertIn("EntryNodes $"+A,self.select(**args,preparing=True))
+        with self.assertRaises(ValueError):self.select(**args)
+        with self.assertRaises(LookupError):
+            self.select(**args,target="b"*56+".onion",preparing=True)
+        with self.assertRaises(LookupError):
+            self.select(port=443,stream_state="NEW",media_tag="b"*48,preparing=True)
 
     def test_only_existing_guard_endpoints(self):
         rules=self.select()
@@ -77,6 +86,56 @@ class Policy(unittest.TestCase):
         line="Bridge obfs4 192.0.2.4:443 "+A+" cert=YWJjZA== iat-mode=0"
         rows=self.select("UseBridges 1\nClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy\n"+line)
         self.assertEqual(rows,["UseBridges 1","ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy",line])
+
+
+class PreparedReserve(unittest.IsolatedAsyncioTestCase):
+    async def test_unconfirmed_or_changed_route_never_opens_guest_stream(self):
+        from types import SimpleNamespace
+        @contextmanager
+        def control(_):
+            yield None,None
+        for approval,same in ((b"",True),(b"A",False),(b"A",True)):
+            with self.subTest(approval=approval,same=same), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                reader=asyncio.StreamReader()
+                writer=Mock()
+                writer.drain=AsyncMock()
+                stopped=asyncio.Event()
+                launched=asyncio.Event()
+                opts=["EntryNodes $"+A]
+                route=Mock(side_effect=[opts,opts if same else ["EntryNodes $"+B]])
+                child=Mock(returncode=None)
+                child.wait=stopped.wait
+                child.terminate=stopped.set
+                async def spawn(*args,**kwargs):
+                    launched.set()
+                    return child
+                async def monitor(_self,stamp):await asyncio.Future()
+                dial=AsyncMock()
+                def answer(stream,request):
+                    if request==b"GETCONF DisableNetwork":return b"DisableNetwork=0"
+                    return b"OK"
+                async def no_refresh(operation,refresh):return await operation
+                modules={"anonymous_onion":SimpleNamespace(refresh_during=no_refresh,refresh_descriptor=Mock()),
+                         "site_onion":SimpleNamespace(onion_address=lambda value:value),
+                         "anonymous_air":SimpleNamespace(timed_dial=dial)}
+                fn=api["guest_reserve"]
+                stamp=(api["policy_digest"](["OK"]),"defaults")
+                with patch.dict(sys.modules,modules),patch.dict(fn.__globals__,
+                        policy=route,command=answer,controller=control,disk_policy=lambda:stamp,prepare=Mock()), \
+                        patch.object(asyncio,"create_subprocess_exec",spawn),patch.object(api["SystemPermit"],"monitor",monitor):
+                    task=asyncio.create_task(fn(Mock(),reader,writer,root,HOST.encode(),b"a"*48,overlap=True))
+                    await asyncio.wait_for(launched.wait(),2)
+                    writer.write.assert_not_called()
+                    dial.assert_not_awaited()
+                    if approval:reader.feed_data(approval)
+                    reader.feed_eof()
+                    await asyncio.wait_for(task,2)
+                    self.assertEqual(route.call_count,2 if approval else 1)
+                    if approval and same:writer.write.assert_called_once_with(b"P")
+                    else:writer.write.assert_not_called()
+                    dial.assert_not_awaited()
+                    self.assertTrue(stopped.is_set())
 
 
 class SavedPolicy(unittest.TestCase):

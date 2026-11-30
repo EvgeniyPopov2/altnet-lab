@@ -76,6 +76,36 @@ def publish(channel, controller, current, route_current=lambda: True, *, return_
                 return
 
 
+def refresh_descriptor(stream,address,*,missing_only):
+    if missing_only:
+        try:
+            command(stream,b"GETINFO hs/client/desc/id/"+address)
+            return
+        except RuntimeError:
+            pass
+    command(stream,b"HSFETCH "+address)
+
+
+async def refresh_during(operation,refresh):
+    # Tor сам выбирает каталоги. Дополнительный запрос нужен лишь при долгом
+    # ожидании и отсутствии описания. Быстрая попытка не будит контроллер.
+    async def delayed():
+        for delay in (20,40):
+            await asyncio.sleep(delay)
+            try:await asyncio.to_thread(refresh)
+            except (OSError,ValueError,RuntimeError):pass
+    helper=asyncio.create_task(delayed())
+    try:return await operation
+    finally:
+        helper.cancel()
+        await asyncio.gather(helper,return_exceptions=True)
+
+
+def request_missing(managed,runtime,host):
+    # Короткая отдельная аренда сохраняет совместимость с прежним брокером.
+    with watch_policy(managed,runtime,host) as channel:channel.sendall(b"M")
+
+
 async def watch_route(reader, writer, host, current, controller):
     # Аренда одной комнаты. В ней допускается только обновление её описания через свой Tor.
     address = onion_address(host).removesuffix(".onion").encode("ascii") if host is not None else None
@@ -83,22 +113,22 @@ async def watch_route(reader, writer, host, current, controller):
         return
     writer.write(b"+")
     await writer.drain()
-    def refresh():
+    def refresh(missing_only):
         with controller() as (_, stream):
             if current():
-                command(stream, b"HSFETCH " + address)
+                refresh_descriptor(stream,address,missing_only=missing_only)
     next_refresh = 0
     while current():
         try:
             message = await asyncio.wait_for(reader.read(1), .4)
         except asyncio.TimeoutError:
             continue
-        if message != b"R" or address is None:
+        if message not in (b"R",b"M") or address is None:
             return
         if time.monotonic() >= next_refresh:
             next_refresh = time.monotonic() + 25
             try:
-                await asyncio.to_thread(refresh)
+                await asyncio.to_thread(refresh,message==b"M")
             except (OSError, RuntimeError):
                 pass
 
