@@ -345,22 +345,21 @@ class Video:
     async def distant(self,who,membership,room,reader,writer,rtt,version=3,initial_level=1):
         # Only the newest encoded image is eligible. Outstanding frames also have a byte ceiling.
         quality=DistantQuality(rtt,time.monotonic(),initial_level)
-        # Below a second of RTT, a single outstanding picture still gives moving
-        # video. One TLS record makes its acknowledgement comparable to a small
-        # probe. Longer routes need several pictures in flight.
-        single_flight=version>=4 and rtt<=.9
+        # A single outstanding picture can sustain two images per second up to
+        # half a second of RTT. Longer paths need multiple pictures in flight.
+        single_flight=False
         direct_quality=LinkQuality()
         direct_quality.level=initial_level
         probing=False
         calibrated=version<4
-        long_probes=0
+        fast_probes=long_probes=0
         acknowledgements=asyncio.Queue(maxsize=10)
         outstanding=bytes_pending=0
         nearby_probes=0
         awaiting_since=None
         async def receive_acks():
             nonlocal outstanding,bytes_pending,nearby_probes,awaiting_since,probing
-            nonlocal single_flight,calibrated,long_probes
+            nonlocal single_flight,calibrated,fast_probes,long_probes
             while True:
                 sent,profile,size,was_single=await acknowledgements.get()
                 awaiting_since=sent
@@ -376,13 +375,14 @@ class Video:
                     if version>=4:
                         # The authenticated hello can be delayed by contact and room
                         # checks. Choose the flight window from actual echo replies.
-                        long_probes=long_probes+1 if sample>1.2 else 0
-                        if not single_flight and sample<=.9:
+                        fast_probes=fast_probes+1 if sample<=.5 else 0
+                        long_probes=long_probes+1 if sample>.8 else 0
+                        if not single_flight and fast_probes>=(2 if calibrated else 1):
                             direct_quality.level=quality.level
                             direct_quality.clear_since=None
                             direct_quality.slow_frames=0
                             single_flight=True
-                        elif single_flight and long_probes>=2:
+                        elif single_flight and (long_probes>=2 or sample>1.2):
                             single_flight=False
                         calibrated=True
                     probing=False

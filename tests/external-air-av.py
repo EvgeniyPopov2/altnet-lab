@@ -17,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="bd4a32cc2b91322411426c8cf067de0197d3353e9395e8f0f003e67fc656e272"
+DIGEST="4cc3fe85eed6bf7b4032002cb012c4e7197c411a9983676dd285df98209f6eee"
 
 
 def install(cfg):
@@ -69,6 +69,14 @@ def measure(ui,wait,phase):
     if phase in ("video","duplex"):
         if phase=="duplex":
             assert ui("av_measure")["phrases"]>=2
+            ready=set()
+            def has_headroom(v):
+                if v.get("markerOK") and v["size"][0]>=320:
+                    ready.add(v["distinct"])
+                else:
+                    ready.clear()
+                return len(ready)>=3
+            return wait(lambda:ui("av_frame"),has_headroom,"three distinct medium or large pictures before the bandwidth sweep",85)
         return wait(lambda:ui("av_frame"),lambda v:v["distinct"]>=3,"three distinct remote camera frames",85)
     if phase=="finished":
         wait(lambda:ui("av_frame"),lambda v:v["distinct"]==0,"remote camera closed",35)
@@ -220,6 +228,7 @@ def runner(ui,cfg):
                     assert min(rates)>0 and min(speech)>0
                     data[phase].update(wireKbitPerSecond=rates,voiceWireKbitPerSecond=speech)
                     limit=max(95,round(max(speech)*1.10)+18,round(min(rates)*.70))
+                    assert limit<min(rates),"The proposed WAN cap must constrain both directions"
             if phase=="limited":
                 data[phase]["kbitPerDirection"]=limit
             print("Incoming on Actions",phase,json.dumps(data[phase]),flush=True)
