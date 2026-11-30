@@ -145,7 +145,8 @@ class Legacy(unittest.IsolatedAsyncioTestCase):
         jpeg=b"x"*profile.limit
         wire=len(jpeg).to_bytes(2,"big")+bytes([48])+jpeg
         self.video.encoded[profile]=(1,jpeg)
-        task=asyncio.create_task(self.video.distant("peer",member,"same",reader,writer,.4,version=4))
+        # The first authenticated hello took longer than the established path.
+        task=asyncio.create_task(self.video.distant("peer",member,"same",reader,writer,1.5,version=4))
         try:
             await asyncio.sleep(.36)
             writer.write.assert_called_once_with(b"\x00\x00")

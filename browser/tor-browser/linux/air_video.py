@@ -352,14 +352,17 @@ class Video:
         direct_quality=LinkQuality()
         direct_quality.level=initial_level
         probing=False
+        calibrated=version<4
+        long_probes=0
         acknowledgements=asyncio.Queue(maxsize=10)
         outstanding=bytes_pending=0
         nearby_probes=0
         awaiting_since=None
         async def receive_acks():
             nonlocal outstanding,bytes_pending,nearby_probes,awaiting_since,probing
+            nonlocal single_flight,calibrated,long_probes
             while True:
-                sent,profile,size=await acknowledgements.get()
+                sent,profile,size,was_single=await acknowledgements.get()
                 awaiting_since=sent
                 ack=await asyncio.wait_for(reader.readexactly(1),6)
                 awaiting_since=None
@@ -370,6 +373,18 @@ class Video:
                     sample=now-sent
                     nearby_probes=nearby_probes+1 if sample<.06 else 0
                     quality.rtt=max(.02,min(quality.rtt*1.03,sample))
+                    if version>=4:
+                        # The authenticated hello can be delayed by contact and room
+                        # checks. Choose the flight window from actual echo replies.
+                        long_probes=long_probes+1 if sample>1.2 else 0
+                        if not single_flight and sample<=.9:
+                            direct_quality.level=quality.level
+                            direct_quality.clear_since=None
+                            direct_quality.slow_frames=0
+                            single_flight=True
+                        elif single_flight and long_probes>=2:
+                            single_flight=False
+                        calibrated=True
                     probing=False
                     continue
                 if ack not in (b"S",b"V"):
@@ -380,7 +395,7 @@ class Video:
                     if ms>5000:
                         raise ValueError("Некорректное время доставки видео")
                     transfer=ms/1000
-                if single_flight:
+                if was_single:
                     elapsed=now-sent
                     previous_level=direct_quality.level
                     direct_quality.observe(elapsed,quality.rtt,ack==b"S",now)
@@ -399,7 +414,7 @@ class Video:
         membership[1].distant_video.add(token)
         previous=None
         next_frame=0
-        next_probe=time.monotonic()+(0 if single_flight else 5)
+        next_probe=time.monotonic()+(0 if version>=4 else 5)
         try:
             while self.connection(who) is membership and self.lobby.room==room:
                 if feedback.done():
@@ -412,7 +427,7 @@ class Video:
                 window=1 if single_flight else min(9,max(2,math.ceil((quality.rtt+.18)*profile.fps)+1))
                 now=time.monotonic()
                 if now>=next_probe and not acknowledgements.full() and (not single_flight or not outstanding):
-                    acknowledgements.put_nowait((now,None,0))
+                    acknowledgements.put_nowait((now,None,0,False))
                     probing=True
                     writer.write(b"\x00\x00")
                     await asyncio.wait_for(writer.drain(),3)
@@ -426,7 +441,7 @@ class Video:
                             direct_quality.clear_since=None
                     await asyncio.sleep(.04)
                     continue
-                if (not sample or sample[0]==previous or outstanding>=window or now<next_frame or (single_flight and probing)
+                if (not calibrated or not sample or sample[0]==previous or outstanding>=window or now<next_frame or (single_flight and probing)
                         or (membership[2] is not None and membership[2].qsize()>=2)
                         or membership[1].audio_delayed(linger=False) or bytes_pending+len(sample[1])>DISTANT_BYTES):
                     await asyncio.sleep(.012)
@@ -435,7 +450,7 @@ class Video:
                 size=len(jpeg)
                 outstanding+=1
                 bytes_pending+=size
-                acknowledgements.put_nowait((now,profile,size))
+                acknowledgements.put_nowait((now,profile,size,single_flight))
                 header=size.to_bytes(2,"big")+bytes([48])
                 if single_flight:
                     writer.write(header+jpeg)
