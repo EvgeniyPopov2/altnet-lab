@@ -2,6 +2,7 @@
 from contextlib import closing, ExitStack
 from pathlib import Path
 import runpy
+import secrets
 import select
 import sys
 import tempfile
@@ -15,7 +16,7 @@ def main(installation,return_only=False):
         root=Path(tmp)
         service=fixture["runtime"](installation,root)
         from anonymous_onion import lease, watch_policy
-        from site_onion import connect_onion
+        from site_onion import connect_onion, read_exact
         # The installed service has its own temporary state and signed seed.
         import subprocess
         code="import sys,asyncio;from pathlib import Path;sys.path.insert(0,sys.argv[1]);import bridge_runtime as r;r.STATE=Path(sys.argv[2])/'profile';r.RUNTIME=Path(sys.argv[2])/'runtime';asyncio.run(r.serve())"
@@ -44,10 +45,24 @@ def main(installation,return_only=False):
                 except OSError:
                     if time.monotonic()>=until:raise
                     time.sleep(1)
-            with client, closing(listener.accept()[0]) as received:
-                client.sendall(b"ok")
-                received.settimeout(5)
-                assert received.recv(2)==b"ok"
+            # A SOCKS attempt that timed out may still be queued at the listener.
+            # Match the live stream and verify a round trip, including short reads.
+            probe=secrets.token_bytes(16)
+            with client:
+                client.sendall(probe)
+                deadline=time.monotonic()+25
+                while True:
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:raise TimeoutError("Нет отклика проверяемого соединения")
+                    listener.settimeout(remaining)
+                    with closing(listener.accept()[0]) as received:
+                        received.settimeout(min(5,remaining))
+                        try:payload=read_exact(received,len(probe))
+                        except OSError:continue
+                        if payload!=probe:continue
+                        received.sendall(probe)
+                        break
+                assert read_exact(client,len(probe))==probe
         service.rpc("pause")
         for scope in (guest,channel):
             assert select.select([scope],[],[],8)[0] and not scope.recv(1)
