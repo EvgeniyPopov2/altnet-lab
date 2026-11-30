@@ -2,9 +2,12 @@
 import asyncio
 import io
 import os
+import time
 from pathlib import Path
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from PIL import Image, ImageDraw
 
@@ -40,6 +43,32 @@ class Motion(unittest.IsolatedAsyncioTestCase):
     async def test_reject_invalid_mode_and_length(self):
         self.assertFalse(motion.valid_packet(bytes(20),len(motion.MODES),True))
         self.assertFalse(motion.valid_packet(bytes(motion.WIRE_LIMIT+1),0,True))
+
+    async def test_audio_arriving_in_bursts_plays_in_order_without_the_network_gap(self):
+        import voice_transport as voice
+        reader = asyncio.StreamReader()
+        meter = voice.Meter()
+        meter.distant_video.add(object())
+        played = []
+        async def play(data):
+            played.append((data, time.monotonic()))
+        output = SimpleNamespace(play=play)
+        codec = Mock(decode=lambda data: data * voice.SAMPLES*2)
+        task = asyncio.create_task(voice.Session.receive(SimpleNamespace(),reader,codec,meter,output))
+        try:
+            for first in (1, 9, 17):
+                reader.feed_data(b"".join(b"\x00\x01"+bytes([n]) for n in range(first, first+8)))
+                await asyncio.sleep(.16)
+            async def finished():
+                while len(played)<24:
+                    await asyncio.sleep(.01)
+            await asyncio.wait_for(finished(),2)
+            self.assertEqual([data[0] for data,_ in played],list(range(1,25)))
+            self.assertLess(max(b[1]-a[1] for a,b in zip(played,played[1:])),.08)
+            self.assertGreater(played[-1][1]-played[0][1],.40)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
 
 
 if __name__ == "__main__":

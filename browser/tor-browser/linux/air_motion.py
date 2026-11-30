@@ -9,7 +9,7 @@ import time
 
 
 # width, height, fps, целевой битрейт без заголовков транспорта.
-MODES = ((160, 90, 6, 19000), (320, 180, 15, 78000))
+MODES = ((160, 90, 6, 15000), (320, 180, 15, 67000))
 WIRE_LIMIT = 16000
 JPEG_LIMIT = 49152
 ACK_EVERY = 4
@@ -115,8 +115,9 @@ async def send(reader, writer, active, latest, meter, rtt, report):
     pending = deque()
     mode = 1
     baseline = max(.04, min(rtt, 3.5))
+    next_upgrade = 0.
     async def feedback():
-        nonlocal baseline, mode
+        nonlocal baseline, mode, next_upgrade
         start = None
         frames = size = late = 0
         while True:
@@ -141,7 +142,8 @@ async def send(reader, writer, active, latest, meter, rtt, report):
                 congested = latency > baseline + max(.38,baseline*.30)
                 if mode and congested and (rate < 11 or (late*ACK_EVERY > frames*.5 and rate < 13)):
                     mode = 0
-                elif not mode and rate >= 4.6 and len(pending) < 28:
+                    next_upgrade = now + 7
+                elif not mode and now >= next_upgrade and not congested and rate >= 4.6 and len(pending) < 28:
                     mode = 1
                 report(mode,round(size*8/elapsed/1000),round(latency*1000),late,frames)
                 start, frames, size, late = now, 0, 0, 0
@@ -156,6 +158,9 @@ async def send(reader, writer, active, latest, meter, rtt, report):
                 now = time.monotonic()
                 if pending and now - pending[0][0] > 7:
                     raise TimeoutError("Поток камеры")
+                if mode and len(pending) > max(12, baseline*15+6) and now-pending[0][0] > baseline+.80:
+                    mode = 0
+                    next_upgrade = now + 7
                 sample = latest()
                 if (not sample or sample[0] == previous or (mode == 0 and now < last_frame + 1 / MODES[mode][2] - .007)
                         or len(pending) >= 58 or sum(n for _, n in pending) > 52000):

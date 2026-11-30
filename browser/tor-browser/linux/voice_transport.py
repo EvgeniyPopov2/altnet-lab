@@ -1329,20 +1329,47 @@ class Session:
     async def receive(self, reader, codec, meter=None, output=None, first_packet=None):
         meter = meter or self.remote
         output = output or self.devices
-        first_frame=True
-        while True:
-            packet = first_packet if first_packet is not None else await read_audio_packet(reader)
-            first_packet = None
-            meter.packet_received()
-            if not packet:
-                meter.reset()
-                continue
-            pcm = codec.decode(packet)
-            meter.feed(pcm)
-            await output.play(pcm)
-            if first_frame:
-                first_frame=False
-                media_diagnostic(event="firstDecoded")
+        packets = asyncio.Queue(maxsize=28)
+        async def ingress():
+            packet = first_packet
+            while True:
+                if packet is None:
+                    packet = await read_audio_packet(reader)
+                meter.packet_received()
+                await packets.put(packet)
+                packet = None
+        async def playout():
+            deadline = None
+            first_frame = True
+            while True:
+                packet = await packets.get()
+                if not packet:
+                    meter.reset()
+                    deadline = None
+                    continue
+                if meter.distant_video:
+                    # Оставляем короткий запас настоящей речи, пока сеть читает
+                    # следующие пакеты. Pulse получает их по часам аудиокадров.
+                    now = time.monotonic()
+                    if deadline is None or now - deadline > .10:
+                        deadline = now + .24
+                    await asyncio.sleep(max(0, deadline - now))
+                    deadline += SAMPLES / RATE
+                else:
+                    deadline = None
+                pcm = codec.decode(packet)
+                meter.feed(pcm)
+                await output.play(pcm)
+                if first_frame:
+                    first_frame = False
+                    media_diagnostic(event="firstDecoded")
+        pumps = [asyncio.create_task(ingress()), asyncio.create_task(playout())]
+        try:
+            await asyncio.gather(*pumps)
+        finally:
+            for pump in pumps:
+                pump.cancel()
+            await asyncio.gather(*pumps, return_exceptions=True)
 
     async def run(self):
         writer, codec, pumps = None, None, []
