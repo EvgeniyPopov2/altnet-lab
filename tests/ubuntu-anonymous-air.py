@@ -16,10 +16,12 @@ def recovery_series(root, name, stack, visible, audio):
     results=[]
     for index in range(1,4):
         marker=root/f"round-{index}"
-        wait(marker.with_suffix(".cut").is_file,"начало обрыва",120)
+        wait(marker.with_suffix(".cut").is_file,"начало обрыва",530 if index==1 else 120)
         wait(lambda:visible("Восстанавливаем звонок"),"обнаружение обрыва",40)
         wait(lambda:audio.quiet_frames>=15,"тишина на динамике",25)
         audio.close()
+        wait(lambda:not subprocess.check_output(["pactl","list","short","source-outputs"]).strip(),
+             "освобождение микрофона во время обрыва",12)
         audio=media["RecoveryAudio"](stack,name,marker_shift=index*50)
         marker.with_suffix(".quiet").touch()
         restored=marker.with_suffix(".restored")
@@ -33,7 +35,8 @@ def recovery_series(root, name, stack, visible, audio):
              "steadyAudioSeconds":round(audio.steady-started,3),
              "acknowledgedSeconds":round(audio.peer_heard-started,3),
              "path":max(paths,key=lambda f:f.stat().st_mtime).name.split("-")[1] if paths else None}
-        for field,event in (("onionStreamSeconds","recovery-onion-stream"),("pinnedTLSSeconds","recovery-pinned-tls")):
+        for field,event in (("onionStreamSeconds","recovery-onion-stream"),("pinnedTLSSeconds","recovery-pinned-tls"),
+                            ("reserveOnionSeconds","reserve-onion-stream"),("reserveTLSSeconds","reserve-pinned-tls")):
             stamps=[f.stat().st_mtime for f in (root/"diag").glob(event+"-*")]
             first=min((stamp for stamp in stamps if stamp>=started),default=None)
             if first is not None:row[field]=round(first-started,3)
@@ -42,7 +45,7 @@ def recovery_series(root, name, stack, visible, audio):
     return audio,results
 
 
-def test(root,name,recovery=False,leave_offline=False,series=False):
+def test(root,name,recovery=False,leave_offline=False,series=False,reserve=False):
     os.umask(0o077)
     if subprocess.check_output(["ip","-o","link","show"],text=True).count("\n")!=1:
         raise ValueError("Испытание требует отдельного пространства сети только с loopback")
@@ -62,6 +65,8 @@ def test(root,name,recovery=False,leave_offline=False,series=False):
             if status and status!=last_status:
                 print(status, flush=True)
                 last_status=status
+            if text=="Резерв Tor готов" and browser.panel('return win.document.body.innerText.includes("Резерв недоступен")'):
+                raise RuntimeError("Резерв Tor недоступен в испытании")
             if status.startswith("Связь через Tor недоступна"):
                 raise RuntimeError(status)
             return found
@@ -74,6 +79,9 @@ def test(root,name,recovery=False,leave_offline=False,series=False):
         wait(lambda:visible("Создать приглашение"),"анонимный Эфир",20)
         def invite_file():return root/"invite"
         if name=="node1":
+            if reserve:
+                assert browser.panel('return win.document.querySelector(\'.air-entry input[type="checkbox"]\')?.checked === false;')
+                tap(browser,'.air-entry input[type="checkbox"]')
             tap(browser,"button","Создать приглашение")
             link=wait(lambda:browser.panel("return win.document.querySelector('textarea[readonly]')?.value || '';"),
                       "одноразовое приглашение",35)
@@ -108,6 +116,7 @@ def test(root,name,recovery=False,leave_offline=False,series=False):
             report.update(peerAudio=True,steadySeconds=1,peerAcknowledged=True,speakingIndicator=bool(speaking))
         if recovery:
             invite_file().unlink(missing_ok=True)
+            if reserve and name=="node1":wait(lambda:visible("Резерв Tor готов"),"подготовка резерва",480)
             (root/"connected").touch()
             if series:
                 audio,report["rounds"]=recovery_series(root,name,stack,visible,audio)
@@ -146,6 +155,7 @@ def test(root,name,recovery=False,leave_offline=False,series=False):
                 since=float((root/"restored").read_text())
                 report.update(recovered=True,firstAudioSeconds=round(audio.heard-since,2),
                               confirmedSeconds=round(audio.peer_heard-since,2))
+        if reserve:report["withinTenSeconds"]=all(r["firstAudioSeconds"]<=10 for r in report["rounds"])
         (root/"passed").write_text(json.dumps(report))
         wait((root/"finish").is_file,"завершение измерения второй стороной",100)
         if recovery and name=="node1":
@@ -155,10 +165,11 @@ def test(root,name,recovery=False,leave_offline=False,series=False):
             tap(browser,"button","Выйти")
         wait(lambda:visible("Создать приглашение"),"закрытие комнаты",15)
         audio.close()
+        if reserve and not report["withinTenSeconds"]:raise AssertionError("Превышено 10 секунд до звука")
 
 
 if __name__=="__main__":
     options=sys.argv[3:]
-    if options not in ([],["--recovery"],["--leave-offline"],["--series"]):
+    if options not in ([],["--recovery"],["--leave-offline"],["--series"],["--series-reserve"]):
         raise ValueError("Неизвестный режим испытания")
-    test(Path(sys.argv[1]),sys.argv[2],bool(options),options==["--leave-offline"],options==["--series"])
+    test(Path(sys.argv[1]),sys.argv[2],bool(options),options==["--leave-offline"],options in (["--series"],["--series-reserve"]),options==["--series-reserve"])

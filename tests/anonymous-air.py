@@ -23,6 +23,38 @@ import voice_transport as voice
 
 
 class AnonymousAir(unittest.IsolatedAsyncioTestCase):
+    async def test_managed_profile_never_starts_a_system_reserve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            enabled=Path(tmp)/"enabled"
+            enabled.touch()
+            with patch.object(aa,"ENABLE",enabled):
+                call=aa.Call(voice)
+                call.run=AsyncMock()
+                call.begin(reserve=True)
+                await call.job
+                self.assertEqual(call.state()["reserve"],"unavailable")
+                self.assertIsNone(call.reserve_job)
+                default=aa.Call(voice)
+                default.run=AsyncMock()
+                default.begin()
+                await default.job
+                self.assertEqual(default.state()["reserve"],"off")
+
+    async def test_reserve_fd_is_scoped_and_invalid_reply_is_rejected(self):
+        with ExitStack() as stack:
+            a,b=socket.socketpair()
+            x,y=socket.socketpair()
+            for sock in (a,b,x,y):stack.enter_context(sock)
+            a.setblocking(False)
+            producer=asyncio.create_task(aa.reserve_socket(a))
+            await asyncio.sleep(.01)
+            b.sendmsg([b"F"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array("i",[x.fileno()]))])
+            granted=stack.enter_context(await producer)
+            y.sendall(b"ping")
+            self.assertEqual(await asyncio.get_running_loop().sock_recv(granted,4),b"ping")
+            b.sendall(b"F")
+            with self.assertRaises(ConnectionError):await aa.reserve_socket(a)
+
     async def test_slow_recovery_attempt_keeps_its_chance_and_releases_loser(self):
         for winner in (0,1):
             with ExitStack() as stack:

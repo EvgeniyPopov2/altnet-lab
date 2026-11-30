@@ -150,7 +150,7 @@ async def watch_policy(stamp):
             return
 
 
-def policy(stream, host, effective=None):
+def policy(stream, host, effective=None, *, media_tag=None):
     # Любая неизвестная настройка маршрута, прокси или транспорта оставляет
     # звонок на системном Tor. Настройки входящей onion-службы ему не нужны.
     text = effective if effective is not None else command(stream,b"GETINFO config-text").decode().splitlines()
@@ -164,7 +164,15 @@ def policy(stream, host, effective=None):
             raise ValueError("Неподдерживаемая политика Tor")
         settings.setdefault(key, []).append(value)
     streams = command(stream,b"GETINFO stream-status").decode().splitlines()
-    ids = {p[2] for row in streams if len(p:=row.split())>=4 and p[1]=="SUCCEEDED" and p[3]==host+":17907"}
+    ids = {p[2] for row in streams if len(p:=row.split())>=4 and p[1]=="SUCCEEDED" and p[3]==host+(":443" if media_tag is not None else ":17907")}
+    circuits=None
+    if media_tag is not None:
+        if not re.fullmatch(r"[a-f0-9]{48}",media_tag):raise ValueError("Неизвестная изоляция комнаты")
+        circuits=command(stream,b"GETINFO circuit-status").decode().splitlines()
+        ids.intersection_update(p[0] for row in circuits if len(p:=row.split())>=4
+                                and p[1]=="BUILT" and "PURPOSE=HS_CLIENT_REND" in p
+                                and f'SOCKS_USERNAME="{media_tag}"' in p
+                                and "REND_QUERY="+host.removesuffix(".onion") in p)
     if not ids:
         raise ValueError("Нет активного подписанного входа")
     if settings.get("UseBridges") == ["1"]:
@@ -173,11 +181,17 @@ def policy(stream, host, effective=None):
         if (plugins != ["obfs4 exec /usr/bin/obfs4proxy"] or not bridges or
                 not all(re.fullmatch(r"obfs4 [^\s]+ [a-fA-F0-9]{40} cert=[A-Za-z0-9+/=]+ iat-mode=[012]",b) for b in bridges)):
             raise ValueError("Неподдерживаемый транспорт моста")
+        if media_tag is not None:
+            guards={p[2][1:41].upper() for row in circuits if len(p:=row.split())>=4 and p[0] in ids
+                    and re.match(r"^\$[a-fA-F0-9]{40}[=~,]",p[2])}
+            bridges=[b for b in bridges if b.split()[2].upper() in guards]
+            if not bridges:raise ValueError("Активный мост гостя не подтверждён")
         return ["UseBridges 1","ClientTransportPlugin "+plugins[0],*("Bridge "+b for b in bridges)]
     if settings.get("UseBridges",["0"])!=["0"] or "Bridge" in settings or "ClientTransportPlugin" in settings:
         raise ValueError("Неоднозначная политика Tor")
     active, other = set(),set()
-    for row in command(stream,b"GETINFO circuit-status").decode().splitlines():
+    if circuits is None:circuits=command(stream,b"GETINFO circuit-status").decode().splitlines()
+    for row in circuits:
         p=row.split()
         if (len(p)>=4 and p[1]=="BUILT" and "," in p[2] and "ONEHOP_TUNNEL" not in row
                 and (p[0] in ids or {"PURPOSE=GENERAL","PURPOSE=CONFLUX_LINKED","PURPOSE=HS_CLIENT_REND"}.intersection(p))
@@ -186,7 +200,7 @@ def policy(stream, host, effective=None):
     if not active:
         raise ValueError("Не подтверждён входной узел Tor")
     # Если системный Tor уже использует другой guard, резерв предпочитает его.
-    for identity in sorted(other-active) + sorted(active):
+    for identity in ([] if media_tag is not None else sorted(other-active)) + sorted(active):
         try:
             desc=command(stream,b"GETINFO ns/id/"+identity.encode()).decode().splitlines()
         except RuntimeError:
@@ -437,10 +451,10 @@ class GuardLink:
         await asyncio.gather(*tasks,return_exceptions=True)
 
 
-def prepare(root, options):
+def prepare(root, options, *, use_directory_cache=False):
     data=root/"data"
     data.mkdir(mode=0o700)
-    if not options[0].startswith("UseBridges"):
+    if use_directory_cache or not options[0].startswith("UseBridges"):
         for name in ("cached-certs","cached-microdesc-consensus","cached-microdescs","cached-microdescs.new"):
             src=Path("/var/lib/tor")/name
             if src.is_file():
@@ -571,6 +585,152 @@ async def relay(reader,writer,host,root,uid,clients):
         await asyncio.gather(*pumps,return_exceptions=True)
 
 
+class SystemPermit:
+    """Резерв передаёт звук только при работающем системном Tor с прежней политикой."""
+    def __init__(self):
+        self.ready=asyncio.Event()
+        self.lost=asyncio.Event()
+
+    async def monitor(self,stamp):
+        import select
+        next_disk=0
+        offline_since=time.monotonic()
+        while True:
+            if time.monotonic()>=next_disk:
+                if await asyncio.to_thread(disk_policy)!=stamp:return
+                next_disk=time.monotonic()+3
+            try:
+                with controller(SYSTEM) as (sock,f):
+                    command(f,b"SETEVENTS CONF_CHANGED")
+                    if await asyncio.to_thread(disk_policy)!=stamp:return
+                    if policy_digest(command(f,b"GETINFO config-text").decode().splitlines())!=stamp[0]:return
+                    if b"DisableNetwork=0" not in command(f,b"GETCONF DisableNetwork").splitlines():return
+                    self.lost=asyncio.Event()
+                    # Основной процесс поднялся с разрешённой конфигурацией. У
+                    # отдельного Tor уже есть рабочая цепочка к этому гостю.
+                    offline_since=None
+                    self.ready.set()
+                    while True:
+                        if select.select([sock],[],[],0)[0]:
+                            if sock.recv(1,socket.MSG_PEEK):return
+                            break
+                        if time.monotonic()>=next_disk:
+                            if await asyncio.to_thread(disk_policy)!=stamp:return
+                            next_disk=time.monotonic()+3
+                        await asyncio.sleep(.2)
+            except (OSError,RuntimeError):
+                pass
+            finally:
+                self.ready.clear()
+                self.lost.set()
+            if offline_since is None:offline_since=time.monotonic()
+            if time.monotonic()-offline_since>180:return
+            await asyncio.sleep(.2)
+
+
+async def guest_reserve(master,reader,writer,root,endpoint,tag):
+    from array import array
+    sys.path.insert(0,str(HERE))
+    from site_onion import onion_address
+    from anonymous_air import timed_dial
+    host=onion_address(endpoint.decode("ascii")).encode("ascii")
+    stamp=await asyncio.to_thread(disk_policy)
+    with controller(SYSTEM) as (_,f):
+        effective=command(f,b"GETINFO config-text").decode().splitlines()
+        if policy_digest(effective)!=stamp[0]:return
+        command(f,b"SETEVENTS EXTENDED")
+        options=policy(f,host.decode(),effective,media_tag=tag.decode("ascii"))
+    # Ключ гостя клиент уже проверил на действующем системном соединении.
+    writer.write(b"P")
+    await writer.drain()
+    prepare(root,options,use_directory_cache=True)
+    child=await asyncio.create_subprocess_exec("/usr/bin/tor","--defaults-torrc","/dev/null","-f",str(root/"torrc"),
+        stdin=asyncio.subprocess.DEVNULL,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.DEVNULL)
+    permit=SystemPermit()
+    isolation=secrets.token_hex(24).encode()
+    requests=asyncio.Queue(maxsize=1)
+    async def owner():
+        while await reader.read(1)==b"D":
+            if requests.full():return
+            requests.put_nowait(True)
+    async def dial():
+        while not (root/"socks").is_socket():await asyncio.sleep(.2)
+        sock=await timed_dial(root/"socks",host.decode("ascii"),443,isolation,retry_after=8)
+        try:return await asyncio.open_connection(sock=sock)
+        except BaseException:
+            sock.close()
+            raise
+    async def pump(source,dest):
+        while buf:=await source.read(65536):
+            dest.write(buf)
+            await dest.drain()
+    async def provide():
+        warmed=False
+        while True:
+            if not warmed:
+                try:
+                    _,probe=await asyncio.wait_for(dial(),65)
+                except (OSError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                    await asyncio.sleep(2)
+                    continue
+                probe.close()
+                if not permit.ready.is_set():await permit.ready.wait()
+                writer.write(b"W")
+                await writer.drain()
+                warmed=True
+            try:await asyncio.wait_for(requests.get(),180)
+            except asyncio.TimeoutError:
+                # Обновляем цепочку без захвата микрофона во время длинного звонка.
+                try:
+                    _,probe=await asyncio.wait_for(dial(),45)
+                    probe.close()
+                except (OSError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                    pass
+                continue
+            while True:
+                await permit.ready.wait()
+                revoked=permit.lost
+                try:remote,up=await asyncio.wait_for(dial(),35)
+                except (OSError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                    await asyncio.sleep(.5)
+                    continue
+                if revoked.is_set() or not permit.ready.is_set():
+                    up.close()
+                    continue
+                break
+            tasks=[]
+            down=None
+            try:
+                tx,rx=socket.socketpair()
+                with tx,rx:
+                    down_reader,down=await asyncio.open_unix_connection(sock=rx.dup())
+                    if revoked.is_set():raise OSError("Маршрут сменился")
+                    master.sendmsg([b"F"],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array("i",[tx.fileno()]))])
+                    tasks=[asyncio.create_task(pump(remote,down)),asyncio.create_task(pump(down_reader,up)),
+                           asyncio.create_task(revoked.wait())]
+                    # После выдачи fd локальным концом владеет лишь клиент.
+                    tx.close()
+                    await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for t in tasks:t.cancel()
+                await asyncio.gather(*tasks,return_exceptions=True)
+                if down:down.close()
+                up.close()
+    tasks=[asyncio.create_task(coro) for coro in (owner(),permit.monitor(stamp),provide(),child.wait())]
+    try:
+        done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+        for t in done:t.result()
+    finally:
+        for t in tasks:t.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+        if child.returncode is None:
+            child.terminate()
+            try:await asyncio.wait_for(child.wait(),3)
+            except asyncio.TimeoutError:
+                child.kill()
+                await child.wait()
+
+
 async def serve():
     master=socket.socket(fileno=os.dup(0))
     uid=struct.unpack("3i",master.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
@@ -583,6 +743,9 @@ async def serve():
     root=Path(os.environ["RUNTIME_DIRECTORY"])
     try:
         fields=(await asyncio.wait_for(reader.readline(),4)).strip().split()
+        if len(fields)==3 and fields[0]==b"ANONYMOUS-RESERVE/1":
+            await guest_reserve(master,reader,writer,root,fields[1],fields[2])
+            return
         if len(fields)==2 and fields[0]==b"ANONYMOUS-WATCH/1":
             sys.path.insert(0,str(HERE))
             from anonymous_onion import watch_route

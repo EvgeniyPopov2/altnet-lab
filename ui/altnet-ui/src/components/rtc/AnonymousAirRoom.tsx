@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Mic, MicOff, Radio } from "lucide-react";
 import { AirSeal } from "./AirStage";
 
-type State = {phase: string; muted: boolean; invite?: string; localSpeaking: boolean; remoteSpeaking: boolean};
+type State = {phase: string; reserve?: string; muted: boolean; invite?: string; localSpeaking: boolean; remoteSpeaking: boolean};
 const captions: Record<string,string> = {
   connecting:"Устанавливаем соединение через Tor…", waiting:"Приглашение действует пять минут.",
   incoming:"Участник открыл приглашение. Принять звонок?", ringing:"Ожидаем ответа пригласившего.",
@@ -14,6 +14,7 @@ const captions: Record<string,string> = {
 export default function AnonymousAirRoom({allowed}:{allowed:boolean}) {
   const api=window.location.protocol==="resource:" ? window.altNetVoice?.air : undefined;
   const [state,setState]=useState<State|null>(null);
+  const [reserve,setReserve]=useState(false);
   const [link,setLink]=useState("");
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
@@ -74,11 +75,16 @@ export default function AnonymousAirRoom({allowed}:{allowed:boolean}) {
       {!api || !allowed ? <p>{!allowed?"Звонок сейчас недоступен.":"Откройте голосовую комнату в приложении AltNet для Ubuntu."}</p>
       : !state ? <>
         <p>Пригласите одного человека. Микрофон каждый включает сам после соединения.</p>
-        <button disabled={busy} onClick={()=>void act("anonCreate")}>Создать приглашение</button>
+        <label><input type="checkbox" checked={reserve} onChange={e=>setReserve(e.target.checked)}/> Подготовить резерв Tor для этого звонка</label>
+        {reserve && <small>Дополнительный процесс Tor использует память и трафик до выхода из комнаты. Доступно для системного Tor.</small>}
+        <button disabled={busy} onClick={()=>void act("anonCreate",reserve || null)}>Создать приглашение</button>
         <label>Ссылка собеседника <textarea value={link} maxLength={4200} onChange={e=>setLink(e.target.value)} spellCheck={false} autoComplete="off"/></label>
         <button disabled={busy || !link.trim()} onClick={()=>void act("anonJoin",link.trim())}>Войти по приглашению</button>
       </> : <>
         <p role="status">{captions[state.phase]}</p>
+        {state.reserve==="ready" && <small>Резерв Tor готов</small>}
+        {state.reserve==="preparing" && <small>Подготовка резерва Tor…</small>}
+        {state.reserve==="unavailable" && <small>Резерв недоступен. Звонок использует основной Tor.</small>}
         {state.invite && <label>Одноразовая ссылка <textarea readOnly value={state.invite} onFocus={e=>e.currentTarget.select()}/></label>}
         {state.phase==="incoming" && <button disabled={busy} onClick={()=>void act("anonApprove")}>Принять звонок</button>}
         {state.phase==="connected" && <>

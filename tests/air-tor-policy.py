@@ -1,8 +1,10 @@
 """Проверки границы между системным и резервным Tor."""
 import asyncio
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import runpy
+import shutil
 import socket
 import sys
 import tempfile
@@ -11,27 +13,50 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 
-api=runpy.run_path(str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux/air_tor.py"))
+root=Path(__file__).resolve().parents[1]
+native=root/"browser/tor-browser/linux"
+installed=tempfile.TemporaryDirectory()
+unittest.addModuleCleanup(installed.cleanup)
+dest=Path(installed.name)
+for name in ("air_tor.py","onion_proxy.py","bridge_tor.py"):
+    source=native/name if (native/name).is_file() else root/"scripts"/name
+    shutil.copyfile(source,dest/name)
+api=runpy.run_path(str(dest/"air_tor.py"))
 A,B="A"*40,"B"*40
 HOST="a"*56+".onion"
 
 
 class Policy(unittest.TestCase):
-    def select(self, config="", target=HOST, alternate=True, one_hop=False):
+    def select(self, config="", target=HOST, alternate=True, one_hop=False, media_tag=None, port=17907):
         def answer(stream, request):
             if request==b"GETINFO config-text":
                 return ("config-text=\n"+config+"\nOK").encode()
             if request==b"GETINFO stream-status":
-                return ("1 SUCCEEDED 7 "+HOST+":17907").encode()
+                return ("1 SUCCEEDED 7 "+HOST+":"+str(port)).encode()
             if request==b"GETINFO circuit-status":
-                rows=[f"7 BUILT ${A}~a,x PURPOSE=HS_CLIENT_REND"]
+                rows=[f'7 BUILT ${A}~a,x PURPOSE=HS_CLIENT_REND REND_QUERY={HOST[:-6]} SOCKS_USERNAME="{"a"*48}"']
                 if alternate:
                     rows.append(f"8 BUILT ${B}~b PURPOSE=GENERAL BUILD_FLAGS=ONEHOP_TUNNEL" if one_hop
                                 else f"8 BUILT ${B}~b,x PURPOSE=GENERAL")
                 return "\n".join(rows).encode()
             return b"r test id digest 2020-01-01 00:00:00 192.1.2.3 443 0\ns Guard Running Valid"
         with patch.dict(api["policy"].__globals__,command=answer):
-            return api["policy"](None,target)
+            return api["policy"](None,target,media_tag=media_tag)
+
+    def test_media_reuses_only_the_guard_of_the_guest_stream(self):
+        self.assertIn("EntryNodes $"+A,self.select(media_tag="a"*48,port=443))
+        with self.assertRaises(ValueError):self.select(media_tag="a"*48)
+        with self.assertRaises(ValueError):self.select(media_tag="b"*48,port=443)
+        with self.assertRaises(ValueError):self.select(media_tag="a"*48,port=443,target="b"*56+".onion")
+
+    def test_room_keeps_only_its_active_obfs4_bridge(self):
+        a=f"obfs4 192.0.2.1:443 {A} cert=AA== iat-mode=0"
+        b=f"obfs4 192.0.2.2:443 {B} cert=AA== iat-mode=0"
+        config="UseBridges 1\nClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy\n"
+        rules=self.select(config+"Bridge "+a+"\nBridge "+b,port=443,media_tag="a"*48)
+        self.assertIn("Bridge "+a,rules)
+        self.assertNotIn("Bridge "+b,rules)
+        with self.assertRaises(ValueError):self.select(config+"Bridge "+b,port=443,media_tag="a"*48)
 
     def test_only_existing_guard_endpoints(self):
         rules=self.select()
@@ -86,6 +111,61 @@ class SavedPolicy(unittest.TestCase):
                         command=lambda *args:b"config-text=\nUseBridges 1\nOK"):
             with self.assertRaises(ValueError):
                 api["issue_ticket"](42,HOST,None)
+
+
+class Permit(unittest.IsolatedAsyncioTestCase):
+    async def test_restart_grants_new_epoch_only_for_enabled_network(self):
+        sockets=[socket.socketpair() for _ in range(2)]
+        for pair in sockets:
+            for sock in pair:self.addCleanup(sock.close)
+        epoch=0
+        allowed=False
+        @contextmanager
+        def control(root):
+            if epoch==1 and not allowed:raise FileNotFoundError()
+            yield sockets[epoch][0],None
+        stamp=[api["policy_digest"]([]),"defaults"]
+        def answer(_,cmd):
+            if cmd==b"GETCONF DisableNetwork":return b"DisableNetwork=0"
+            if cmd==b"GETINFO config-text":return b"config-text=\nOK"
+            return b"OK"
+        permit=api["SystemPermit"]()
+        with patch.dict(permit.monitor.__globals__,controller=control,command=answer,disk_policy=lambda:stamp):
+            monitor=asyncio.create_task(permit.monitor(stamp))
+            try:
+                await asyncio.wait_for(permit.ready.wait(),2)
+                old=permit.lost
+                epoch=1
+                sockets[0][1].close()
+                await asyncio.wait_for(old.wait(),2)
+                self.assertFalse(permit.ready.is_set())
+                allowed=True
+                await asyncio.wait_for(permit.ready.wait(),2)
+                self.assertIsNot(permit.lost,old)
+            finally:
+                monitor.cancel()
+                await asyncio.gather(monitor,return_exceptions=True)
+
+    async def test_stops_on_policy_event_and_revokes_grant(self):
+        local,peer=socket.socketpair()
+        self.addCleanup(local.close)
+        self.addCleanup(peer.close)
+        @contextmanager
+        def control(root):yield local,None
+        stamp=[api["policy_digest"]([]),"defaults"]
+        def answer(_,cmd):
+            return {b"SETEVENTS CONF_CHANGED":b"OK",b"GETINFO config-text":b"config-text=\nOK",
+                    b"GETCONF DisableNetwork":b"DisableNetwork=0",
+                    b"GETINFO status/circuit-established":b"status/circuit-established=1"}[cmd]
+        permit=api["SystemPermit"]()
+        with patch.dict(permit.monitor.__globals__,controller=control,command=answer,disk_policy=lambda:stamp):
+            monitor=asyncio.create_task(permit.monitor(stamp))
+            await asyncio.wait_for(permit.ready.wait(),2)
+            grant=permit.lost
+            peer.sendall(b"650 CONF_CHANGED\r\n")
+            await asyncio.wait_for(monitor,2)
+            self.assertTrue(grant.is_set())
+            self.assertFalse(permit.ready.is_set())
 
 
 class GuardTunnel(unittest.IsolatedAsyncioTestCase):

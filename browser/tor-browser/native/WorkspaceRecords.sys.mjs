@@ -163,7 +163,8 @@ async function airCommand(msg, op, raw) {
   if (!voiceReady(msg,profile) || (!anonymous && (!hasAccountRecord() || !airOps.has(op))) ||
       typeof raw!=="string" || raw.length>(anonymous?5000:380000)) throw new Error();
   if (air && (air.panel!==panel || air.inner!==inner || air.profile!==profile)) throw new Error();
-  if (op==="airClose" || op==="anonLeave") { closeAir(panel,inner); return null; }
+  if (op==="airClose") { closeAir(panel,inner); return null; }
+  if (op==="anonLeave" && !air) return null;
   if (!air) {
     if (!["airEndpoint","anonCreate","anonJoin"].includes(op)) throw new Error();
     air={panel,inner,profile,tail:Promise.resolve(),queued:0,active:false};
@@ -201,7 +202,10 @@ async function airCommand(msg, op, raw) {
     return result.value;
   });
   current.tail=work.catch(()=>{ if(current===air)closeAir(); });
-  try {return await work;} finally {current.queued--;}
+  try {return await work;} finally {
+    current.queued--;
+    if (op==="anonLeave" && current===air) closeAir(panel,inner);
+  }
 }
 
 let readingVoicePins;

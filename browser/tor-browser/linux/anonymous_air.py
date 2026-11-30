@@ -1,5 +1,6 @@
 """Два участника Эфира через Tor. Учётная запись и карточки устройств не используются."""
 import asyncio
+from array import array
 import base64
 import hashlib
 import hmac
@@ -9,13 +10,15 @@ import re
 import secrets
 import select
 import signal
+import socket
+import struct
 import ssl
 import subprocess
 import sys
 import tempfile
 import time
 
-from anonymous_onion import lease, watch_policy
+from anonymous_onion import SYSTEM_BROKER, lease, watch_policy
 from onion_proxy import tor_stream
 from bridge_runtime import ENABLE, RUNTIME
 from site_onion import onion_address
@@ -127,6 +130,29 @@ async def timed_dial(proxy,host,port,isolation, *, retry_after=None):
             if not isinstance(result,BaseException):result.close()
 
 
+async def reserve_socket(channel):
+    loop=asyncio.get_running_loop()
+    while True:
+        try:
+            data,anc,flags,_=channel.recvmsg(1,socket.CMSG_SPACE(array("i").itemsize),socket.MSG_CMSG_CLOEXEC)
+            break
+        except BlockingIOError:
+            ready=loop.create_future()
+            loop.add_reader(channel.fileno(),lambda:None if ready.done() else ready.set_result(None))
+            try:await ready
+            finally:loop.remove_reader(channel.fileno())
+    rights=array("i")
+    for level,kind,raw in anc:
+        if level==socket.SOL_SOCKET and kind==socket.SCM_RIGHTS:
+            rights.frombytes(raw[:len(raw)//rights.itemsize*rights.itemsize])
+    if data!=b"F" or len(rights)!=1 or flags&socket.MSG_CTRUNC:
+        for fd in rights:socket.close(fd)
+        raise ConnectionError("Резерв Tor закрыт")
+    sock=socket.socket(fileno=rights[0])
+    sock.setblocking(False)
+    return sock
+
+
 def negotiated(writer, protocol):
     return writer.get_extra_info("ssl_object").selected_alpn_protocol()==protocol
 
@@ -143,6 +169,9 @@ class Call:
         self.return_inbox=asyncio.Queue(maxsize=1)
         self.redial=None
         self.redial_job=None
+        self.reserve_job=None
+        self.reserve_status="off"
+        self.recovery=asyncio.Event()
         self.admission_digest=None
         self.servers=[]
         self.handlers=set()
@@ -157,13 +186,14 @@ class Call:
     def state(self):
         state=self.audio.state()
         return {k:state[k] for k in ("muted","localSpeaking","remoteSpeaking")} | {
-            "phase":self.phase, "invite":self.invite, "expires":getattr(self,"until",None)}
+            "phase":self.phase, "reserve":self.reserve_status, "invite":self.invite, "expires":getattr(self,"until",None)}
 
-    def begin(self,link=None):
+    def begin(self,link=None,*,reserve=False):
         if self.job is not None:
             raise ValueError()
         data=unpack(link) if link is not None else None
         self.managed=ENABLE.is_file()
+        if reserve:self.reserve_status="unavailable" if self.managed else "preparing"
         self.phase="connecting"
         self.until=data["until"] if data else int(time.time())+LIFETIME
         self.job=asyncio.create_task(self.run(data))
@@ -178,6 +208,7 @@ class Call:
             self.recover_until = time.monotonic() + RECOVERY_WINDOW
             self.next_refresh = 0
         self.phase = "reconnecting"
+        self.recovery.set()
         self.start_redial()
 
     def start_redial(self):
@@ -192,6 +223,13 @@ class Call:
                     raise ValueError()
                 if self.channel and select.select([self.channel],[],[],0)[0]:
                     raise OSError()
+                if (self.phase=="connected" and self.writer and self.audio.remote.packet_at
+                        and time.monotonic()-self.audio.remote.packet_at>8):
+                    # Молчание участника тоже даёт служебные кадры. Если пропали
+                    # все кадры, закрываем поток даже при зависшей записи звука.
+                    self.voice.media_diagnostic(event="media-stalled")
+                    self.writer.transport.abort()
+                    self.recovering()
                 if not data and self.phase=="reconnecting" and self.writer is None:
                     self.start_redial()
                 if data and self.phase=="reconnecting" and self.channel and time.monotonic() >= self.next_refresh:
@@ -204,6 +242,9 @@ class Call:
         finally:
             work.cancel()
             await asyncio.gather(work,return_exceptions=True)
+            if self.reserve_job:
+                self.reserve_job.cancel()
+                await asyncio.gather(self.reserve_job,return_exceptions=True)
             if self.redial_job:
                 self.redial_job.cancel()
                 await asyncio.gather(self.redial_job,return_exceptions=True)
@@ -218,13 +259,14 @@ class Call:
             self.audio.mute(True)
             self.invite=self.token=self.peer=self.admission_digest=None
             self.redial=self.return_address=None
+            self.reserve_status="off"
             if self.phase!="error":self.phase="ended"
 
     async def host(self):
         cert,enroll,media,reverse=contexts(True,with_return=True)
         host,self.channel,listeners=await asyncio.to_thread(lease,self.managed,RUNTIME)
         finished=asyncio.Event()
-        async def stream(reader,writer,returning=False):
+        async def stream(reader,writer,returning=False,reserved=False):
             if self.phase not in ("accepted","reconnecting") or self.writer or self.expired():
                 return
             pin(writer,self.peer)
@@ -241,9 +283,9 @@ class Call:
                     self.return_address=address
                 if not returning and self.redial_job and not self.redial_job.done():
                     self.redial_job.cancel()
-                writer.write(b"M")
+                writer.write(b"M\x00\x00" if returning else b"M")
                 await writer.drain()
-                await self.media_session(reader,writer,"return" if returning else "primary")
+                await self.media_session(reader,writer,"reserve" if reserved else "return" if returning else "primary")
             except self.voice.PeerHungUp:
                 finished.set()
             except NETWORK_ERRORS:
@@ -267,6 +309,53 @@ class Call:
                 except NETWORK_ERRORS:
                     pass
                 await asyncio.sleep(.5)
+        async def reserve():
+            loop=asyncio.get_running_loop()
+            try:
+                # Только после принятия и только на проверенном адресе. Первое
+                # соединение даёт брокеру цепочку, с которой разрешено взять guard.
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as channel:
+                    channel.setblocking(False)
+                    _,proof=await self.connect(self.return_address,443,reverse,self.peer)
+                    try:
+                        await loop.sock_connect(channel,SYSTEM_BROKER)
+                        if struct.unpack("3i",channel.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]!=0:
+                            return
+                        await loop.sock_sendall(channel,b"ANONYMOUS-RESERVE/1 "+self.return_address.encode()+b" "+self.isolation+b"\n")
+                        if await asyncio.wait_for(loop.sock_recv(channel,1),8)!=b"P":return
+                    finally:proof.close()
+                    if await loop.sock_recv(channel,1)!=b"W":return
+                    self.reserve_status="ready"
+                    while not finished.is_set():
+                        recovery=asyncio.create_task(self.recovery.wait())
+                        eof=asyncio.create_task(loop.sock_recv(channel,1))
+                        try:
+                            done,_=await asyncio.wait((recovery,eof),return_when=asyncio.FIRST_COMPLETED)
+                            if eof in done:return
+                        finally:
+                            for t in (recovery,eof):t.cancel()
+                            await asyncio.gather(recovery,eof,return_exceptions=True)
+                        if self.phase!="reconnecting":
+                            self.recovery.clear()
+                            continue
+                        await loop.sock_sendall(channel,b"D")
+                        sock=await reserve_socket(channel)
+                        self.voice.media_diagnostic(event="reserve-onion-stream")
+                        try:
+                            r,w=await asyncio.open_connection(sock=sock,ssl=reverse,server_hostname="",ssl_handshake_timeout=10)
+                        except BaseException:
+                            sock.close()
+                            raise
+                        try:
+                            pin(w,self.peer)
+                            self.voice.media_diagnostic(event="reserve-pinned-tls")
+                            await stream(r,w,returning=True,reserved=True)
+                        finally:w.close()
+                        await asyncio.sleep(.2)
+            except (OSError,ValueError,RuntimeError,asyncio.IncompleteReadError):
+                pass
+            finally:self.reserve_status="unavailable"
+        self.prepare_reserve=reserve
         self.redial=redial
         async def accept(reader,writer,join):
             if len(self.handlers)>=8:
@@ -369,9 +458,12 @@ class Call:
             self.handlers.add(task)
             try:
                 pin(writer,peer)
-                if (not negotiated(writer,RETURN_MEDIA) or not self.established
-                        or await asyncio.wait_for(reader.readexactly(1),10)!=b"M" or self.return_inbox.full()):
-                    return
+                if not negotiated(writer,RETURN_MEDIA) or not self.established:return
+                # После проверки сертификата можно подтвердить готовность пустым
+                # кадром. Захват и воспроизведение открываются только после M.
+                writer.write(b"\x00\x00")
+                await writer.drain()
+                if await asyncio.wait_for(reader.readexactly(1),10)!=b"M" or self.return_inbox.full():return
                 self.return_inbox.put_nowait((reader,writer))
                 writer=None  # Владение переходит единственному потребителю голосового канала.
                 if self.writer and self.phase=="connected":
@@ -466,6 +558,11 @@ class Call:
         self.admission_digest=None
         self.voice.media_diagnostic(event="anonymous-"+route)
         self.established=True
+        self.audio.remote.packet_received()
+        self.recovery.clear()
+        if self.reserve_status=="preparing" and self.reserve_job is None:
+            if self.return_address:self.reserve_job=asyncio.create_task(self.prepare_reserve())
+            else:self.reserve_status="unavailable"
         self.recover_until=None
         self.phase="connected"
         await self.talk(reader,writer,first)
@@ -479,14 +576,18 @@ class Call:
             tasks=[asyncio.create_task(self.audio.send(writer,codec)),asyncio.create_task(self.audio.receive(reader,codec,first_packet=first,allow_hangup=True))]
             done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
             for task in done:task.result()
+        except NETWORK_ERRORS:
+            writer.transport.abort()
+            self.recovering()
+            raise
         finally:
             for task in tasks:task.cancel()
+            devices,self.audio.devices=self.audio.devices,None
+            if devices:devices.close()
             await asyncio.gather(*tasks,return_exceptions=True)
             self.audio.local.reset()
             self.audio.remote.reset()
             self.audio.noise.reset()
-            if self.audio.devices:self.audio.devices.close()
-            self.audio.devices=None
             codec.close()
 
     async def close(self):
@@ -516,7 +617,7 @@ async def serve(voice):
                 msg=json.loads(line)
                 op=msg["op"]
                 arg=msg.get("arg")
-                if op=="anonCreate":call.begin()
+                if op=="anonCreate" and (arg is None or type(arg) is bool):call.begin(reserve=arg is True)
                 elif op=="anonJoin" and isinstance(arg,str):call.begin(arg)
                 elif op=="anonApprove" and call.phase=="incoming":
                     call.phase="accepted"
