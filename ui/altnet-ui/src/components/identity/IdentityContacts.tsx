@@ -50,6 +50,7 @@ export default function IdentityContacts({ profile, persona, initialCard = "", o
   const [issued,setIssued] = useState<{value:string; revision:number}>();
   const invite = issued?.revision === persona.revision ? issued.value : "";
   const [card,setCard] = useState(initialCard);
+  const [mixedLink,setMixedLink] = useState("");
   const [checked,setChecked] = useState<{token:string; value:ContactPreview}>();
   const preview = checked?.token === card.trim() ? checked.value : undefined;
   const previewHeading=useRef<HTMLHeadingElement>(null);
@@ -99,13 +100,13 @@ export default function IdentityContacts({ profile, persona, initialCard = "", o
         const token=card.trim();
         if(isJoinLink(token)) {
           if(profile!=="fast") throw Error("Переключитесь на быстрый профиль, чтобы войти в сеть.");
-          await airRequest("airLinkRedeem",{link:token});change("");go("list");return;
+          await airRequest("airLinkRedeem",{link:token,allowMixed:mixedLink===token});setMixedLink("");change("");go("list");return;
         }
         setChecked({token,value:await accountService.inspectContact(profile,token)});
       }}>
         <ImportText label="Приглашение контакта" name="card" value={card} onChange={change} hint="Вставьте ссылку AltNet, загрузите файл или прочитайте QR-код."/>
         {isJoinLink(card.trim()) && card.trim().startsWith("alt://join/v2/") && <p>При входе быстрый профиль подключится к пирам из приглашения. Эти узлы увидят IP вашего подключения.</p>}
-        {isJoinLink(card.trim()) && card.trim().startsWith("alt://join/v3/") && <p>Для входа нужен Tor. Быстрый профиль подключится к указанной точке через Tor и проверит ключ пира.</p>}
+        {isJoinLink(card.trim()) && card.trim().startsWith("alt://join/v3/") && <label><input type="checkbox" checked={mixedLink===card.trim()} onChange={e=>setMixedLink(e.target.checked?card.trim():"")}/> Разрешить быстрому профилю входить в Yggdrasil через Tor только через точки этого приглашения. Разрешение можно отозвать в «Эфире».</label>}
         <details className="id-qr"><summary>Прочитать QR из изображения</summary><InvitationQrReader onRead={change}/></details>
       </IdentityForm>
       {preview && <div className="id-preview"><header><ShieldCheck/><h3 ref={previewHeading} tabIndex={-1}>{preview.displayName}</h3></header><p>{preview.callsign}</p>

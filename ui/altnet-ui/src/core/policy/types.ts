@@ -37,20 +37,6 @@ export type EffectiveSessionMode = {
 };
 
 export type RtcPolicy = {
-  /**
-   * "relay" = только TURN/relay, "all" = допускаем прямые кандидаты.
-   */
-  iceTransportPolicy: "relay" | "all";
-
-  /**
-   * STUN выключаем по умолчанию, чтобы не было утечек на публичные STUN.
-   */
-  allowStun: boolean;
-
-  /**
-   * Требуется allow-list TURN серверов (особенно важно для anon).
-   */
-  requireTurnAllowList: boolean;
-
+  transport: "yggdrasil" | "unavailable";
   note: string;
 };

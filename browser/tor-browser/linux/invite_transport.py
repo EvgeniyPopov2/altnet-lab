@@ -523,7 +523,7 @@ class CallRoutes:
             name=urlsplit(self.last_entry).hostname if matched else None
             host=name.encode("ascii") if name else None
             received=spare.onion.received_on(host) if host and waiting else 0
-            live=host and self.waiting_since is not None and received>=self.waiting_since and now-received<4
+            live=host and self.waiting_since is not None and received>0 and received>=self.waiting_since and now-received<4
             spare.onion.interruption(waiting and not live)
             spare.onion.standby_wake = spare.onion.guard_reachable if waiting and spare.onion.lease_writer is not None else None
             self.current.onion.standby_wake = (spare.onion.guard_reachable
@@ -539,7 +539,7 @@ class CallRoutes:
                         self.current.onion.retire_stale(other,cutoff)
                     else:
                         stamp=self.current.onion.received_on(other)
-                        if stamp>=self.waiting_since and now-stamp<4:
+                        if stamp>0 and stamp>=self.waiting_since and now-stamp<4:
                             spare.onion.retire_stale(host,cutoff)
         if connected and matched and not primary and spare.onion.lease_writer is None:
             # Звук уже вернулся через резерв. Сохраняем его, а прежний

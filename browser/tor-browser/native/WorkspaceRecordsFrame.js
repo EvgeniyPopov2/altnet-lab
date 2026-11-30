@@ -39,7 +39,8 @@ if (!this.altNetRecordsFrameLoaded) {
           reject(new win.Error("Хранилище не ответило"));
         },bucket === "site-transport" ? 135000 : 30000);
         pending.set(id,{win,inner,resolve,reject,timer});
-        try { sendAsyncMessage("AltNet:Records",{inner,id,bucket,changes:Cu.waiveXrays(changes)}); }
+        try { sendAsyncMessage("AltNet:Records",{inner,id,bucket,changes:Cu.waiveXrays(changes),
+          gesture:win.windowUtils.isHandlingUserInput===true && win.navigator.userActivation?.isActive===true}); }
         catch { win.clearTimeout(timer); pending.delete(id); reject(new win.Error("Некорректный запрос")); }
       });
     },api,{defineAs:"batch"});
@@ -52,7 +53,7 @@ if (!this.altNetRecordsFrameLoaded) {
         // Both values are read via Gecko Xrays during the original synchronous click/key event.
         const gesture = win.windowUtils.isHandlingUserInput === true && win.navigator.userActivation?.isActive === true;
         if (!current() || pending.size >= 32 || (op === "mute" && typeof muted !== "boolean") ||
-            (!gesture && (["join","dial","listen","accept","airCreate","airAdd","airAccept","airUnmute","airTrackOpen","airCameraOn","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline"].includes(op) || (op === "mute" && !muted)))) {
+            (!gesture && (["join","dial","listen","accept","airCreate","airAdd","airAccept","airUnmute","airTrackOpen","airCameraOn","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline"].includes(op) || (op === "mute" && !muted)))) {
           reject(new win.Error("Голосовое действие недоступно")); return;
         }
         const id = ++next;
@@ -75,7 +76,7 @@ if (!this.altNetRecordsFrameLoaded) {
     Cu.exportFunction(proof => request("prove",undefined,{proof}),voice,{defineAs:"prove"});
     Cu.exportFunction(muted => request("mute", muted), voice, {defineAs: "mute"});
     Cu.exportFunction((op,json) => {
-      if (!["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airUnmute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airClose"].includes(op) ||
+      if (!["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airUnmute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airClose"].includes(op) ||
           typeof json!=="string" || json.length>380000) throw new win.Error("Недоступно");
       return request(op,undefined,{json});
     },voice,{defineAs:"air"});

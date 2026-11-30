@@ -38,6 +38,6 @@ describe("обязательные ограничения политики", () 
 
   it("не использует быстрый путь, когда совместим только анонимный", () => {
     expect(computeEsm("fast", { contactId: "1", supportsAnon: true, supportsFast: false }))
-      .toMatchObject({ family: "anon", compat: true, commonPath: true });
+      .toMatchObject({ family: "fast", compat: false, commonPath: false });
   });
 });

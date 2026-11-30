@@ -10,6 +10,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 from bridge_route import through_tor
+from bridge_exchange import download
 
 catalog = importlib.import_module("tor-bridge-catalog")
 INDEX = "https://download.torproject.org/tor/"
@@ -76,22 +77,42 @@ def peer_address(url):
 
 
 class Sources:
-    def __init__(self, root, keyring, verifier, peers=(), official=True, lan=False, route=None):
+    def __init__(self, root, keyring, verifier, peers=(), official=True, lan=False, route=None, mesh_routes=()):
         self.root, self.keyring, self.verifier = root, keyring, verifier
         self.peers = [peer_address(p) for p in peers]
         self.official = official
         self.lan = lan
         self.route = route or (lambda: 0)
+        self.routes = mesh_routes if callable(mesh_routes) else lambda: tuple(mesh_routes)
+        self.peer_cursor=0
+        if not callable(mesh_routes) and len(self.routes())>4:
+            raise ValueError("Допускается до четырёх доверенных источников")
         root.mkdir(exist_ok=True)
         self.index = root / "current.json"
         self.current = None
         self.status = "unchecked"
 
-    def accept(self, bundle, sig, *, install=True, expected=None):
+    def accept(self, bundle, sig, *, install=True, expected=None, cancelled=lambda: False):
+        if install:
+            if bundle.stat().st_size>MAX_BUNDLE or sig.stat().st_size>65536:
+                raise ValueError("Превышен размер поставки")
+            with tempfile.TemporaryDirectory(dir=self.root) as directory:
+                snapshot=Path(directory)
+                for source, name in ((bundle,"bundle"),(sig,"signature")):
+                    shutil.copyfile(source,snapshot/name)
+                return self._verify(snapshot/"bundle",snapshot/"signature",True,expected,cancelled)
+        return self._verify(bundle,sig,False,expected,cancelled)
+
+    def _verify(self,bundle,sig,install,expected,cancelled):
         verified = catalog.load_catalog(bundle, sig, self.keyring, self.verifier)
+        if cancelled():
+            raise InterruptedError()
         if expected and verified["sha256"] != expected:
             raise ValueError("Некорректный ответ соседа")
         if install:
+            if self.current and (verified["signed_at"] < self.current["signed_at"] or
+                    (verified["signed_at"] == self.current["signed_at"] and verified["sha256"] != self.current["sha256"])):
+                raise ValueError("Отклонена устаревшая или противоречивая версия каталога")
             folder = self.root / verified["sha256"]
             folder.mkdir(exist_ok=True)
             # Both files are immutable for this digest. Replace any damaged copy atomically.
@@ -99,7 +120,20 @@ class Sources:
                 if source.resolve() != (folder / name).resolve():
                     shutil.copyfile(source, folder / (name + ".tmp"))
                     os.replace(folder / (name + ".tmp"), folder / name)
+            if cancelled():raise InterruptedError()
             catalog.publish(verified, self.index)
+            keep = {verified["sha256"], (self.current or {}).get("sha256")}
+            for archived in self.root.iterdir():
+                if archived.name in keep or not re.fullmatch("[0-9a-f]{64}", archived.name) or archived.is_symlink():
+                    continue
+                # Удаляем только собственные файлы версий, оставляя посторонние данные.
+                if archived.is_dir() and {p.name for p in archived.iterdir()} <= {"bundle","signature"}:
+                    try:
+                        (archived/"bundle").unlink(missing_ok=True)
+                        (archived/"signature").unlink(missing_ok=True)
+                        archived.rmdir()
+                    except OSError:
+                        pass
         self.current = verified
         return verified
 
@@ -128,10 +162,8 @@ class Sources:
                     continue
 
     def refresh(self, cancelled, seek_newer=False):
-        if not self.route():
-            self.status = "waiting_tor"
-            return False
-        for base in ([INDEX] if self.official else []):
+        tor_ready = bool(self.route())
+        for base in ([INDEX] if self.official and tor_ready else []):
             if cancelled():
                 return False
             self.status = "checking_official"
@@ -148,17 +180,52 @@ class Sources:
                     fetch(signature_url, sig, 65536, cancelled, self.route())
                     if self.current and (self.root / self.current["sha256"] / "signature").read_bytes() == sig.read_bytes():
                         self.status = "official"
+                        if seek_newer and self.routes():
+                            break
                         return True
                     fetch(url, bundle, MAX_BUNDLE, cancelled, self.route())
                     if cancelled():
                         return False
-                    self.accept(bundle, sig)
+                    self.accept(bundle, sig, cancelled=cancelled)
                     self.status = "official"
                     return True
             except Exception:
                 if cancelled():
                     return False
-        self.status = "unavailable"
+        routes=self.routes()
+        start=self.peer_cursor%len(routes) if routes else 0
+        batch=(routes[start:]+routes[:start])[:4]
+        self.peer_cursor=start+len(batch)
+        for route in batch:
+            if cancelled():
+                return False
+            if route not in self.routes():
+                continue
+            self.status = "checking_peer"
+            def revoked():
+                return cancelled() or route not in self.routes()
+            try:
+                with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                    folder = Path(tmp)
+                    download(route, "/v1/catalog", folder/"digest", 64, revoked)
+                    digest = (folder/"digest").read_text(encoding="ascii")
+                    if not re.fullmatch("[0-9a-f]{64}",digest):
+                        raise ValueError("Некорректный хеш")
+                    if self.current and self.current["sha256"] == digest:
+                        if seek_newer:
+                            continue
+                    else:
+                        prefix = "/v1/"+digest+"/"
+                        download(route,prefix+"signature",folder/"signature",65536,revoked)
+                        download(route,prefix+"bundle",folder/"bundle",MAX_BUNDLE,revoked)
+                        self.accept(folder/"bundle",folder/"signature",expected=digest,cancelled=revoked)
+                    if revoked():return False
+                    self.status = "peer"
+                    return True
+            except (OSError, ValueError, http.client.HTTPException):
+                if cancelled():
+                    return False
+        self.status = "waiting_tor" if not tor_ready and not self.routes() else "unavailable"
         return False
 
     def mirror_file(self, path):

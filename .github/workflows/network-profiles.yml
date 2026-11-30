@@ -1,0 +1,32 @@
+name: AltNet network profiles
+on:
+  push:
+    branches: [feat/network-profiles-bridges-storage]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Routes, trust, recovery and replica limits
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-cryptography python3-nacl python3-numpy python3-pil
+          /usr/bin/python3 -B tests/test-join-link.py
+          /usr/bin/python3 -B tests/bridge-client.py
+          /usr/bin/python3 -B tests/bridge-exchange-policy.py
+          /usr/bin/python3 -B tests/network-replicas.py
+          /usr/bin/python3 -B tests/air-tracks.py
+      - name: Build client and check profile decisions
+        working-directory: ui/altnet-ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx vitest run src/core/policy src/components/BridgeConnection.test.tsx
+

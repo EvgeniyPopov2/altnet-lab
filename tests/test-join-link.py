@@ -309,9 +309,18 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         self.links.sync.me["certificate"] = base64.b64encode(cert).decode()
         self.links.listen = AsyncMock()
         with patch.dict(transport, shareable=lambda learned, generation: [entry]):
-            link = (await self.links.create())["link"]
+            self.assertTrue((await self.links.create())["link"].startswith(api["PREFIX"]))
+            link = (await self.links.create(transport["entry_generation"](entry)))["link"]
         self.assertTrue(link.startswith(api["V3"]))
         self.assertEqual(api["decode"](link)[-1], [entry])
+        self.links.sync.me["id"]="fc"*32
+        self.links.sync.local_pin="ab"*32
+        with self.assertRaises(ValueError):
+            self.links.redeem(link)
+        self.links.redeem(link,True)
+        self.assertEqual(self.links.permitted([entry]),[entry])
+        await self.links.mixed_permission(False)
+        self.assertEqual(self.links.permitted([entry]),[])
         with self.assertRaises(ValueError):
             api["decode"](link.replace("/v3/", "/v2/"))
 
@@ -707,12 +716,14 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         extra.connected=AsyncMock(return_value=[first])
         normal.recover_call=AsyncMock()
         extra.recover_call=AsyncMock()
-        routes.waiting_since=time.monotonic()-20
-        for via_reserve in (True,False):
-            normal.onion.received_on.return_value=0 if via_reserve else time.monotonic()
-            extra.onion.received_on.return_value=time.monotonic() if via_reserve else 0
-            routes.verify_after=0
-            await routes.recover_call(True)
+        # После запуска ОС значение 0 означает, что байты ещё не приходили.
+        routes.waiting_since=0
+        with patch.dict(routes.recover_call.__func__.__globals__,time=SimpleNamespace(monotonic=lambda:1.5)):
+            for via_reserve in (True,False):
+                normal.onion.received_on.return_value=0 if via_reserve else 1.4
+                extra.onion.received_on.return_value=1.4 if via_reserve else 0
+                routes.verify_after=0
+                await routes.recover_call(True)
         self.assertEqual(normal.onion.retire_stale.call_count,1)
         self.assertEqual(normal.onion.retire_stale.call_args.args[0],alias.encode())
         self.assertEqual(extra.onion.retire_stale.call_count,1)

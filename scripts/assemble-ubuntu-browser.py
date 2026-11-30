@@ -89,7 +89,7 @@ def add(out, name, data, mode):
     out.addfile(info, io.BytesIO(data))
 
 
-def build(source, target, dist, transport_peers=None):
+def build(source, target, dist, transport_peers=None, bridge_seed=None, gpgv="gpgv"):
     shell_icons, chrome_icons = linux_brand_assets(dist)
     with source.open("rb") as stream:
         digest = hashlib.sha256()
@@ -146,6 +146,24 @@ def build(source, target, dist, transport_peers=None):
             add(out,"Browser/altnet-linux/air_tor.py",(linux/"air_tor.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/onion_proxy.py",(linux/"onion_proxy.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/bridge_tor.py",(ROOT/"scripts/bridge_tor.py").read_bytes(),0o644)
+            for name in ("bridge_sources.py","tor-bridge-catalog.py","bridge_power.py","bridge_exchange.py","bridge_manager.py"):
+                add(out,"Browser/altnet-linux/"+name,(ROOT/"scripts"/name).read_bytes(),0o644)
+            keyring=ROOT/"browser/tor-browser/assets/tor-browser-developers.gpg"
+            add(out,"Browser/altnet-linux/tor-browser-developers.gpg",keyring.read_bytes(),0o644)
+            add(out,"Browser/altnet-linux/bridge_runtime.py",(linux/"bridge_runtime.py").read_bytes(),0o644)
+            add(out,"Browser/altnet-linux/network_store.py",(linux/"network_store.py").read_bytes(),0o644)
+            add(out,"network/altnet-bridges.service",(ROOT/"systemd/altnet-bridges.service").read_bytes().replace(b"\r\n",b"\n"),0o644)
+            if bridge_seed:
+                if not re.fullmatch(r"tor-expert-bundle-linux-x86_64-[0-9.]+\.tar\.gz",bridge_seed.name) or bridge_seed.stat().st_size>96<<20:
+                    raise ValueError("Нужна подписанная поставка мостов Tor")
+                signature=Path(str(bridge_seed)+".asc")
+                verifier=runpy.run_path(str(ROOT/"scripts/tor-bridge-catalog.py"))
+                verified=verifier["load_catalog"](bridge_seed,signature,keyring,gpgv)
+                bundle=bridge_seed.read_bytes()
+                if hashlib.sha256(bundle).hexdigest()!=verified["sha256"]: raise ValueError("Поставка изменилась")
+                prefix="Browser/altnet-linux/bridge-seed/"+bridge_seed.name
+                add(out,prefix,bundle,0o644)
+                add(out,prefix+".asc",signature.read_bytes(),0o644)
             add(out,"Browser/altnet-linux/entry_control.py",(linux/"entry_control.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/check_transport.py",(linux/"check_transport.py").read_bytes(),0o644)
             for unit in ("altnet-onion-entry.service","altnet-entry-control.socket","altnet-entry-control@.service","altnet-air-tor.socket","altnet-air-tor@.service"):
@@ -164,11 +182,13 @@ if __name__ == "__main__":
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--dist", type=Path, default=ROOT / "ui/altnet-ui/dist")
     ap.add_argument("--transport-peers", type=Path, help="JSON со входными TLS-пирами дистрибутива и закреплёнными ключами Yggdrasil")
+    ap.add_argument("--bridge-seed",type=Path,help="Подписанный Linux Tor Expert Bundle и .asc рядом для первого автономного запуска")
+    ap.add_argument("--gpgv",default="gpgv")
     args = ap.parse_args()
     with tempfile.NamedTemporaryFile(dir=args.output.parent, delete=False) as tmp:
         stage = Path(tmp.name)
     try:
-        build(args.source, stage, args.dist, args.transport_peers)
+        build(args.source, stage, args.dist, args.transport_peers,args.bridge_seed,args.gpgv)
         stage.replace(args.output)
     finally:
         stage.unlink(missing_ok=True)

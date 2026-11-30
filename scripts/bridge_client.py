@@ -21,6 +21,7 @@ import threading
 from urllib.parse import urlsplit
 
 from bridge_manager import Manager
+from bridge_exchange import CatalogMirror
 from bridge_power import Budget
 from bridge_sources import Sources, catalog
 from site_onion import fetch_car, MAX_CAR
@@ -347,6 +348,10 @@ def main():
     parser.add_argument("--snowflake", type=Path, help="Optional Snowflake-capable managed transport executable")
     parser.add_argument("--gpgv", default="gpgv")
     parser.add_argument("--peer", action="append", default=[])
+    parser.add_argument("--catalog-route", type=Path, action="append", default=[],
+                        help="Явно разрешить получение публичного каталога у узла из файла MeshRoute")
+    parser.add_argument("--share-catalog-route", type=Path,
+                        help="Разрешить указанному пиру Yggdrasil получить подписанный публичный каталог")
     parser.add_argument("--no-official", action="store_true")
     parser.add_argument("--no-lan", action="store_true", help="Skip local multicast discovery on source failure")
     parser.add_argument("--mirror-host", help="Interface for distributing signed public catalog files")
@@ -381,11 +386,13 @@ def main():
         parser.error("Нужны сборка интерфейса, Tor, транспорт obfs4 и доверенный ключ")
     try:
         mesh_route = MeshRoute.from_file(args.yggdrasil_route) if args.yggdrasil_route else None
+        catalog_routes = [MeshRoute.from_file(path) for path in args.catalog_route]
+        share_route = MeshRoute.from_file(args.share_catalog_route) if args.share_catalog_route else None
     except (ValueError, OSError):
         parser.error("Не удалось прочитать конфигурацию Yggdrasil")
     with ThreadingHTTPServer(("127.0.0.1", args.port), LocalUI) as ui, SOCKS(("127.0.0.1", args.socks_port), Forward) as proxy:
         with catalog.catalog_lock(state / "client"):
-            sources = Sources(state / "public", args.keyring.resolve(), args.gpgv, official=not args.no_official)
+            sources = Sources(state / "public", args.keyring.resolve(), args.gpgv, official=not args.no_official, mesh_routes=catalog_routes)
             sources.bootstrap(args.seed)
             manager = Manager(state, sources, args.tor.resolve(), args.transport.resolve(),
                               snowflake=args.snowflake.resolve() if args.snowflake else None,
@@ -403,10 +410,13 @@ def main():
             ui.site_share = Share(manager)
             ui.site_publish = threading.BoundedSemaphore(1)
             if args.peer or args.mirror_host:
-                print("Обмен каталогом с соседями отключён до интеграции сетевых профилей.", file=sys.stderr if args.native_stdio else sys.stdout, flush=True)
+                parser.error("Для обмена используйте --catalog-route или --share-catalog-route с маршрутом Yggdrasil")
+            mirror = CatalogMirror(share_route,sources,lambda:not manager.paused and not manager.stop.is_set()) if share_route else None
             worker = threading.Thread(target=manager.run)
             try:
                 worker.start()
+                if mirror:
+                    threading.Thread(target=mirror.serve_forever,daemon=True).start()
                 for service in [proxy]:
                     threading.Thread(target=service.serve_forever, daemon=True).start()
                 if args.native_stdio:
@@ -422,6 +432,9 @@ def main():
                 manager.stop.set()
                 manager.fetch.set()
                 manager.wake.set()
+                if mirror:
+                    mirror.shutdown()
+                    mirror.server_close()
                 worker.join()
                 proxy.shutdown()
 

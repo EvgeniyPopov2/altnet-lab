@@ -25,6 +25,7 @@ DOMAIN = b"AltNet signed entry peers v2\0"
 ONION_DOMAIN = b"AltNet signed onion entry peers v3\0"
 bootstrap = runpy.run_path(str(Path(__file__).with_name("invite_transport.py")))
 CACHE = "join-transport-peers"
+GRANTS = "join-onion-consent"
 TTL = 900
 HOST, GUEST = "join-link-out", "join-link-in"
 
@@ -89,7 +90,7 @@ class Links:
         self.clients = set()
         self.transport = bootstrap["CallRoutes"]()
         stored=self.mail.get(CACHE,"current") or {}
-        self.saved=tuple(stored.get("entries",()))
+        self.saved=tuple(self.permitted(stored.get("entries",())))
         self.ticket_check=0
         self.load_tickets(stored)
         self.next_restore = 0
@@ -98,6 +99,32 @@ class Links:
         self.next_try = 0
         self.retry_delay = 2
         self.key = serialization.load_pem_private_key((self.lobby.pair/"key").read_bytes(), password=None)
+
+    def permitted(self, entries):
+        grants = (self.mail.get(GRANTS,"current") or {}).get("entries", ())
+        return [e for e in entries if not bootstrap["via_tor"](e) or e in grants]
+
+    def grant(self, entries):
+        previous = (self.mail.get(GRANTS,"current") or {}).get("entries", [])
+        self.save(GRANTS,dict(entries=list(dict.fromkeys([*entries,*previous]))[:8],until=2**62))
+
+    async def mixed_permission(self, enable):
+        check(type(enable) is bool and not self.lobby.room)
+        stored = self.mail.get(CACHE,"current") or {}
+        guest = self.mail.get(GUEST,"current") or {}
+        if enable:
+            self.grant([e for e in [*guest.get("entries",()),*stored.get("entries",())] if bootstrap["via_tor"](e)])
+        else:
+            self.mail.remove(GRANTS,"current")
+            if self.job:
+                self.job.cancel()
+                await asyncio.gather(self.job,return_exceptions=True)
+                self.job=None
+            await self.transport.update([])
+        self.saved=tuple(self.permitted(stored.get("entries",())))
+        self.load_tickets(stored)
+        self.route_probe=((),0,False)
+        self.next_restore=0
 
     def load_tickets(self, stored):
         from urllib.parse import urlsplit
@@ -194,13 +221,17 @@ class Links:
             self.next_restore = now + 2
 
     async def create(self, generation=None):
+        if generation and (Path.home()/".local/share/altnet/bridge-client/enabled").is_file():
+            raise ValueError("Входящая точка требует отдельного системного Tor.")
         self.offer()
         until = int(time.time())+TTL
         secret = secrets.token_bytes(32)
         raw = (ipaddress.IPv6Address(self.sync.me["address"]).packed + bytes.fromhex(self.sync.local_pin)
                + bytes.fromhex(self.sync.me["id"]) + secret + until.to_bytes(8, "big"))
         learned = await self.refresh_peers(self.mail.get(CACHE, "current") or {})
-        entries = bootstrap["shareable"](learned.get("verified", []), generation)
+        entries = bootstrap["shareable"](self.permitted(learned.get("verified", [])), generation)
+        if generation is None and any(bootstrap["via_tor"](e) for e in entries):
+            entries=[]
         link = PREFIX + pack(raw)
         if entries:
             der = base64.b64decode(self.sync.me["certificate"], validate=True)
@@ -212,9 +243,14 @@ class Links:
         await self.listen()
         return dict(link=link, until=until)
 
-    def redeem(self, link):
+    def redeem(self, link, allow_mixed=False):
         _, pin, owner, secret, until, entries = decode(link)
         check(owner != self.sync.me["id"] and pin != self.sync.local_pin)
+        check(type(allow_mixed) is bool)
+        if any(bootstrap["via_tor"](e) for e in entries):
+            if not allow_mixed:
+                raise ValueError("Для этого приглашения разрешите вход в Yggdrasil через Tor.")
+            self.grant(entries)
         prior = self.mail.get(GUEST, "current")
         if not prior or prior.get("link") != link:
             self.save(GUEST, dict(link=link, until=until, entries=entries, code=code(secret, self.sync.local_pin)))
@@ -334,6 +370,10 @@ class Links:
         guest = self.mail.get(GUEST,"current")
         stored = self.mail.get(CACHE, "current") or {}
         entries = list(dict.fromkeys([*(guest or {}).get("entries", []), *stored.get("entries", [])]))
+        mixed = [e for e in entries if bootstrap["via_tor"](e)]
+        permitted = self.permitted(entries)
+        guest_blocked = bool(guest and any(e not in permitted for e in guest.get("entries", [])))
+        entries = permitted
         entries = [uri for uri in entries if bootstrap["via_tor"](uri) == bootstrap["via_tor"](entries[0])][:4]
         transport_error = False
         try:
@@ -343,7 +383,7 @@ class Links:
         if stored and time.monotonic() >= self.check_peers_at:
             self.check_peers_at = time.monotonic() + 30
             await self.refresh_peers(stored)
-        status={}
+        status={"mixedAccess": "allowed" if self.permitted(mixed) else "blocked"} if mixed else {}
         if entries and bootstrap["via_tor"](entries[0]):
             status["entryRoute"] = "tor"
             wanted = tuple(entries)
@@ -356,7 +396,7 @@ class Links:
             self.route_probe = ((), 0, False)
         if host and host.get("candidate") and (not host.get("approved") or host["approved"] not in self.lobby.known):
             status["request"]=dict(**host["candidate"],code=host["code"])
-        if not guest:
+        if not guest or guest_blocked:
             return status
         if guest.get("joined"):
             status["joined"]=guest["joined"]

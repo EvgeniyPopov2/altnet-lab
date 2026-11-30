@@ -400,12 +400,7 @@ export default function CallWindow({ call, onEnd }: { call: CallWindowModel | nu
                                   <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-white/60">
                     <li>Сессия: {esmText}</li>
                     <li>{rtcText}</li>
-                    <li>
-                      ICE: {call.policy.rtc.iceTransportPolicy === "relay" ? "relay-only" : "all"}
-                      {call.policy.rtc.requireTurnAllowList ? " (TURN allow-list required)" : ""}
-                    </li>
-                    <li>STUN: {call.policy.rtc.allowStun ? "allowed" : "blocked"}</li>
-                    <li>MVP: реальные WebRTC/WebTransport пайплайны подключим позже.</li>
+
                   </ul>
                 </details>
               </div>

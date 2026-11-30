@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Network } from "lucide-react";
+import type { BridgeAction } from "../core/nativeWorkspaceRecords";
+import { usePrivacyProfile } from "../core/settings/profile";
+import NetworkStorage from "./NetworkStorage";
 
 import { connectionText, type BridgeStatus } from "./bridgeStatus";
 export type { BridgeStatus } from "./bridgeStatus";
@@ -33,10 +36,11 @@ function UbuntuConnection({ panic }: { panic: boolean }) {
 }
 
 export default function BridgeConnection({ panic }: { panic: boolean }) {
-  if (typeof window !== "undefined" && window.location.protocol === "resource:" && window.altNetRecords?.linuxSites) return <UbuntuConnection panic={panic} />;
+  if (typeof window !== "undefined" && window.location.protocol === "resource:" && window.altNetRecords?.linuxSites) return <><UbuntuConnection panic={panic}/><ManagedConnection panic={panic} native/><NetworkStorage panic={panic}/></>;
   return <ManagedConnection panic={panic} />;
 }
-function ManagedConnection({ panic }: { panic: boolean }) {
+function ManagedConnection({ panic, native=false }: { panic: boolean; native?:boolean }) {
+  const [profile]=usePrivacyProfile();
   const [status, setStatus] = useState<BridgeStatus | null>(null);
   const [lines, setLines] = useState("");
   const [error, setError] = useState("");
@@ -45,7 +49,11 @@ function ManagedConnection({ panic }: { panic: boolean }) {
   const modal = useRef<HTMLDialogElement>(null);
   const previousPanic = useRef(panic);
   const token = typeof document === "undefined" ? undefined : document.querySelector<HTMLMetaElement>('meta[name="altnet-session"]')?.content;
-  const request = useCallback(async (action: string, body?: object) => {
+  const request = useCallback(async (action: BridgeAction, body?: {lines?:string;mode?:string}) => {
+    if (native) {
+      const [result]=await window.altNetRecords!.batch("bridge-settings",[{op:action,key:"",value:body?.lines??body?.mode}]);
+      return result as BridgeStatus;
+    }
     if (!token) throw new Error("Откройте AltNet через локальный клиент.");
     const response = await fetch("/api/bridges/" + action, {
       method: body ? "POST" : "GET", mode: "same-origin", cache: "no-store", referrerPolicy: "same-origin",
@@ -57,10 +65,10 @@ function ManagedConnection({ panic }: { panic: boolean }) {
       throw new Error(data.error || "Локальный клиент не принял запрос.");
     }
     return await response.json() as BridgeStatus;
-  }, [token]);
+  }, [token,native]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token && !native) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
     let resume = previousPanic.current && !panic;
@@ -69,29 +77,30 @@ function ManagedConnection({ panic }: { panic: boolean }) {
       let interval = 2000;
       try {
         let next = await request("status");
-        if (current && ((panic && next.phase !== "paused") || (resume && next.phase === "paused"))) {
+        if (current && next.managed!==false && ((panic && next.phase !== "paused") || (resume && next.phase === "paused"))) {
           next = await request(panic ? "pause" : "resume", {});
         }
         resume = false;
         if (current) setStatus(next);
         if (!next.busy && next.phase === "ready") interval = 8000;
+        if(native && (!open || next.managed===false)) interval=15000;
         if (document.hidden) interval = Math.max(interval, 15000);
       } catch { if (current) setStatus(null); }
       if (current) timer = setTimeout(poll, interval);
     };
     void poll();
     return () => { current = false; clearTimeout(timer); };
-  }, [panic, token, request]);
+  }, [panic, token, request,native,open]);
 
   useEffect(() => {
     if (open) modal.current?.showModal();
     else if (modal.current?.open) modal.current.close();
   }, [open]);
 
-  async function act(action: string) {
+  async function act(action: BridgeAction, mode?:string) {
     setSending(true); setError("");
     try {
-      setStatus(await request(action, action === "manual" ? { lines } : {}));
+      setStatus(await request(action, action === "manual" ? {lines} : {mode}));
       if (action === "manual") setLines("");
     } catch (e) { setError(e instanceof Error ? e.message : "Нет связи с локальным клиентом"); }
     finally { setSending(false); }
@@ -103,7 +112,7 @@ function ManagedConnection({ panic }: { panic: boolean }) {
     setOpen(false);
   }
 
-  const disabled = !status || sending || panic || status.phase === "paused";
+  const disabled = !status || status.managed===false || sending || panic || status.phase === "paused";
   return (
     <div className="border-b border-white/10 bg-[#191d29] px-4 py-2 text-white/90">
       <div className="flex items-center justify-between gap-3">
@@ -120,7 +129,12 @@ function ManagedConnection({ panic }: { panic: boolean }) {
           <button type="button" className={button} onClick={closeDialog}>Закрыть</button>
         </div>
         <p role="status">{connectionText(status)}</p>
-        {status ? <>
+        {native && <div className="my-2"><button type="button" className={button} disabled={sending || panic} onClick={()=>void act(status?.managed?"disable":"enable")}>{status?.managed?"Использовать системный Tor":"Включить мосты AltNet"}</button>
+          <p>Для новых загрузок Alt через Tor выбор применяется сразу. Перезапустите браузер для применения к обычным вкладкам.</p>
+          {status?.managed && profile==="fast" && <label>Публичный каталог Tor <select value={status.exchange??"off"} disabled={disabled} onChange={e=>void act("exchange",e.target.value)}>
+            <option value="off">Без обмена с контактами</option><option value="receive">Получать от проверенных контактов</option><option value="both">Получать и отдавать проверенным контактам</option></select></label>}
+        </div>}
+        {status && status.managed!==false ? <>
           <p className="my-2 text-sm text-white/70">{sources[status.source]} · В каталоге {status.publicCount} · Личных {status.manualCount}</p>
           {status.busy && <p className="text-sm">Подключение Tor · {status.progress}%</p>}
           {status.probes > 0 && <p className="text-sm text-white/70">Проверок одновременно · {status.probes} из {status.probeLimit}

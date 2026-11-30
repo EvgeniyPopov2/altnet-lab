@@ -129,6 +129,8 @@ class Lobby:
         self.session=voice.Session()
         self.video=video_module["Video"](self)
         self.tracks = track_module["Tracks"](self, write_packet)
+        self.bridge_lease_job=None
+        self.next_bridge_lease=0
         self.session.on_peer_left = self.peer_left
         self.device=self.pair=self.interface=self.endpoint=self.me=self.server=None
         self.check_route_at=0
@@ -384,7 +386,22 @@ class Lobby:
         self.roster=[]
         self.delivery.clear()
 
+    async def update_bridge_lease(self, remove=False):
+        enabled=Path.home()/".local/share/altnet/bridge-client/enabled"
+        if not enabled.exists(): return
+        if not hasattr(self,"bridge_runtime"):
+            self.bridge_runtime=runpy.run_path(str(Path(__file__).with_name("bridge_runtime.py")))
+        value=None if remove else [self.interface,self.endpoint["address"],[p["address"] for p,_ in self.known.values()][:64]]
+        try:
+            await asyncio.to_thread(self.bridge_runtime["rpc"],"lease",value)
+        except (OSError,ValueError):
+            pass
+
     async def shutdown(self):
+        if self.bridge_lease_job:
+            await self.bridge_lease_job
+            await self.update_bridge_lease(True)
+            self.bridge_lease_job=None
         if self.links:
             await self.links.close()
             self.links=None
@@ -435,6 +452,8 @@ class Lobby:
             raise ValueError("Для Эфира дождитесь подключения быстрого профиля.")
         elif op in ("airEntryStatus", "airEntryStart", "airEntryStop"):
             require(arg == {})
+            if op=="airEntryStart" and (Path.home()/".local/share/altnet/bridge-client/enabled").is_file():
+                raise ValueError("Входящая точка Эфира использует системный Tor. При управляемых мостах доступен исходящий вход по приглашению.")
             if op != "airEntryStatus":
                 await asyncio.to_thread(entry_control["change"], "start" if op == "airEntryStart" else "stop")
             return await asyncio.to_thread(entry_control["status"], self.links.transport_api)
@@ -443,7 +462,9 @@ class Lobby:
             require(generation is None or isinstance(generation, str) and re.fullmatch("[a-f0-9]{64}", generation))
             return await self.links.create(generation)
         elif op=="airLinkRedeem":
-            self.links.redeem(arg["link"])
+            self.links.redeem(arg["link"],arg.get("allowMixed",False))
+        elif op=="airLinkRoute":
+            await self.links.mixed_permission(arg.get("enable"))
         elif op=="airLinkApprove":
             self.links.approve(arg["pin"],arg["owner"])
         elif op=="airLinkCancel":
@@ -521,6 +542,9 @@ class Lobby:
             if not self.route_current():
                 await self.shutdown()
                 raise ValueError("Локальный маршрут изменился.")
+            if self.me and time.monotonic()>=self.next_bridge_lease and (not self.bridge_lease_job or self.bridge_lease_job.done()):
+                self.next_bridge_lease=time.monotonic()+5
+                self.bridge_lease_job=asyncio.create_task(self.update_bridge_lease())
         else:raise ValueError("Неизвестное действие.")
         state=self.session.state()
         await self.advance_call(state["phase"])

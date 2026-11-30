@@ -129,7 +129,7 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
         <p>{claim?claim.name+" просит подтвердить вход. Сверьте с ним код.":status?.links?.ready?"Проверяем профиль пригласившего…":"Передайте код пригласившему и дождитесь подтверждения. Оба клиента должны быть в сети."}</p>
         <b data-link-code="">{claim?.candidate.code??status?.links?.waiting}</b>
         {status?.links?.transportError && <p role="status">Локальная служба быстрого профиля недоступна. Повторяем подключение.</p>}
-        {status?.links?.entryRoute==="tor" && <p>{status.links.entryConnected ? "Соединение через Tor установлено." : "Подключаемся к точке входа через Tor."}</p>}
+        {status?.links?.entryRoute==="tor" && <p>{status.links.entryConnected ? "Входной пир Yggdrasil подтвердил соединение через Tor." : "Подключаемся к пиру Yggdrasil через Tor."}</p>}
         <div className="id-actions">{claim && <button data-link-approve="" disabled={busy} onClick={async()=>{
           if(pending.current)return;
           pending.current=true;setBusy(true);
@@ -181,8 +181,9 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
   const sender=incoming?.members.find(m=>m.id===incoming.sender)?.name;
   return <dialog ref={dialog} className="air-dialog" data-air-contacts="" data-contact-air-phase={incoming?"invited":room && !adding?state?.phase:"choose"}
     aria-labelledby="contact-air-title" onCancel={e=>{e.preventDefault();dismiss();}}>
-    <header className="air-head"><span><Radio size={17}/>Быстрый профиль{status?.links?.entryRoute==="tor" && " · Точка входа Tor"}</span><button aria-label="Закрыть Эфир" disabled={busy} onClick={dismiss}><X size={18}/></button></header>
+    <header className="air-head"><span><Radio size={17}/>Быстрый профиль{status?.links?.entryRoute==="tor" && " · Вход в Yggdrasil через Tor"}</span><button aria-label="Закрыть Эфир" disabled={busy} onClick={dismiss}><X size={18}/></button></header>
     <div className="air-sheet"><div className="air-title"><h2 id="contact-air-title">Эфир</h2></div>
+    {status?.links?.mixedAccess && <button className="id-link" type="button" disabled={busy || !!room} onClick={()=>void act("airLinkRoute",{enable:status.links?.mixedAccess==="blocked"})}>{status.links.mixedAccess==="blocked"?"Разрешить вход в Yggdrasil через Tor для сохранённых точек":"Отключить вход в Yggdrasil через Tor"}</button>}
     {incoming ? <>
       <h3>{sender} {room ? "предлагает добавить участников" : "приглашает в Эфир"}</h3>
       <p>Участники: {incoming.members.map(m=>m.name).join(", ")}.</p>

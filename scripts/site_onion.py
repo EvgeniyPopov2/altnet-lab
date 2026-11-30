@@ -6,6 +6,7 @@
 import base64
 import hashlib
 import hmac
+from pathlib import Path
 import http.client
 import re
 import secrets
@@ -50,7 +51,16 @@ def site_cid(value):
 
 def connect_onion(proxy_port, host):
     """Не выполняет DNS-разрешение и никогда не подключается к адресу напрямую."""
-    sock = socket.create_connection(("127.0.0.1", proxy_port), 5)
+    if isinstance(proxy_port,Path):
+        sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        try:
+            sock.settimeout(5)
+            sock.connect(str(proxy_port))
+        except BaseException:
+            sock.close()
+            raise
+    else:
+        sock = socket.create_connection(("127.0.0.1", proxy_port), 5)
     try:
         sock.settimeout(20)
         # Tor uses these values as circuit-isolation tokens, not as account credentials.

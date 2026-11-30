@@ -146,7 +146,7 @@ function launchVoice(args = []) {
     return Subprocess.call({command: "/usr/bin/python3", arguments: ["-I", "-B", script, ...args]});
 }
 const voice = createVoiceSession({setTimeout, clearTimeout, launch: launchVoice});
-const airOps = new Set(["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airClose"]);
+const airOps = new Set(["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airClose"]);
 let air;
 function closeAir(panel, inner) {
   if (!air || (panel && (air.panel !== panel || (inner !== undefined && air.inner !== inner)))) return;
@@ -233,7 +233,7 @@ async function listenVoice(msg) {
   let reply = { inner, id, ok: false };
   try {
     // Gesture is attested by our frame script; web callers cannot set it or send this IPC.
-    if ((["join","dial","listen","accept","airCreate","airAdd","airAccept","airUnmute","airTrackOpen","airCameraOn","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline"].includes(op) || (op === "mute" && muted === false)) &&
+    if ((["join","dial","listen","accept","airCreate","airAdd","airAccept","airUnmute","airTrackOpen","airCameraOn","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline"].includes(op) || (op === "mute" && muted === false)) &&
         (gesture !== true || Services.focus.activeWindow !== panel.ownerDocument.defaultView)) throw new Error();
     let state;
     if (airOps.has(op) || op==="airUnmute") {
@@ -284,6 +284,60 @@ const listenLocal = msg => {
     return { ok:true, value:localOperation(role,op,key,value) };
   } catch { return {ok:false}; }
 };
+async function replicaSettings(msg, changes) {
+  if (owners.get(msg.target.ownerDocument.defaultView)!==msg.target) throw new Error();
+  if (scope(msg)!=="panel" || Services.appinfo.OS!=="Linux" || selectedProfile()!=="fast" ||
+      localOperation("panel","get","altnet.panic.v1")==="1" || !Array.isArray(changes) || changes.length!==1) throw new Error();
+  const {op,key,value}=changes[0];
+  if(!["status","configure","pin","unpin"].includes(op) || (op!=="status" &&
+      (!msg.data.gesture || Services.focus.activeWindow!==msg.target.ownerDocument.defaultView))) throw new Error();
+  const args=[op];
+  if(op==="configure"){
+    if(typeof value?.directory!=="string" || !value.directory.startsWith("/") || value.directory.length>4096 ||
+        ![value.quota,value.reserve].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8388608)) throw new Error();
+    args.push(value.directory,"--quota-gib",String(value.quota),"--reserve-gib",String(value.reserve));
+  } else if(op==="pin" || op==="unpin"){
+    if(!/^b[a-z2-7]{58}$/.test(key) || (op==="pin" && (!(value instanceof ArrayBuffer)||!value.byteLength||value.byteLength>72*1024*1024))) throw new Error();
+    args.push(key);
+  }
+  const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+  const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","network_store.py");
+  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,...args]});
+  const timer=setTimeout(()=>proc.kill(),24000);
+  try {
+    if(op==="pin") await proc.stdin.write(value);
+    await proc.stdin.close();
+    let result="",chunk;
+    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>24576)throw new Error();}
+    if((await proc.wait()).exitCode!==0 || scope(msg)!=="panel" || selectedProfile()!=="fast") throw new Error();
+    return [JSON.parse(result)];
+  } finally {clearTimeout(timer);await proc.kill();}
+}
+
+async function bridgeSettings(msg, changes) {
+  if (owners.get(msg.target.ownerDocument.defaultView)!==msg.target) throw new Error();
+  if (Services.appinfo.OS!=="Linux" || scope(msg)!=="panel" || !Array.isArray(changes) || changes.length!==1) throw new Error();
+  const {op,value}=changes[0];
+  if (!["status","enable","disable","refresh","switch","manual","exchange","pause","resume"].includes(op)) throw new Error();
+  if (op!=="status" && op!=="pause" && localOperation("panel","get","altnet.panic.v1")==="1") throw new Error();
+  if (["enable","disable","switch","manual","exchange","refresh"].includes(op) &&
+      (!msg.data.gesture || Services.focus.activeWindow!==msg.target.ownerDocument.defaultView)) throw new Error();
+  if (op==="exchange" && (!["off","receive","both"].includes(value) || (value!=="off" && selectedProfile()!=="fast"))) throw new Error();
+  if (op==="manual" && (typeof value!=="string" || value.length>16384)) throw new Error();
+  const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+  const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","bridge_runtime.py");
+  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,op]});
+  const timer=setTimeout(()=>proc.kill(),20000);
+  try {
+    if (["manual","exchange"].includes(op)) await proc.stdin.write(JSON.stringify(value));
+    await proc.stdin.close();
+    let result="", chunk;
+    while ((chunk=await proc.stdout.readString())) { result+=chunk; if(result.length>8192) throw new Error(); }
+    if ((await proc.wait()).exitCode!==0 || scope(msg)!=="panel") throw new Error();
+    return [JSON.parse(result)];
+  } finally {clearTimeout(timer);await proc.kill();}
+}
+
 async function publication(msg, changes) {
   if (scope(msg) !== "panel" || Services.appinfo.OS !== "Linux" || !Array.isArray(changes) || changes.length !== 1) throw new Error();
   const {op, key, value} = changes[0];
@@ -431,6 +485,10 @@ const listenRecords = async msg => {
     if (role === "panel" && bucket === "altnet-account-v1") {
       reply = {inner,id,ok:true,value:accountOperation(changes)};
       if (changes[0]?.op === "put" && reply.value[0] === true) {voice.release(); closeAir();}
+    } else if (role === "panel" && bucket === "bridge-settings") {
+      reply = {inner,id,ok:true,value:await bridgeSettings(msg,changes)};
+    } else if (role === "panel" && bucket === "replica-settings") {
+      reply = {inner,id,ok:true,value:await replicaSettings(msg,changes)};
     } else if (role === "panel" && bucket === "site-publication") {
       reply = {inner,id,ok:true,value:await publication(msg,changes)};
     } else if (role && bucket === "site-transport") {

@@ -1,11 +1,19 @@
 """Сохраняет незавершённое соединение Tor между короткими попытками Yggdrasil 0.4."""
 import asyncio
+import os
+from pathlib import Path
 import re
 import secrets
 import time
 from urllib.parse import urlsplit
 
 STANDBY = b"ALTNET-ONION-STANDBY\x01"
+
+
+def managed_socket():
+    if (Path.home()/".local/share/altnet/bridge-client/enabled").is_file():
+        return Path("/run/user")/str(os.getuid())/"altnet-bridges/socks"
+    return None
 
 
 class EntryGateway:
@@ -137,6 +145,7 @@ class OnionProxy:
     async def remember(self, host):
         if host not in self.allowed:
             raise ValueError("Адрес отсутствует в приглашении")
+        if managed_socket():return None
         reader,writer=await asyncio.open_unix_connection("/run/altnet-air-tor.sock",limit=9000)
         try:
             writer.write(host+b" remember\n")
@@ -175,7 +184,7 @@ class OnionProxy:
 
     async def ready(self):
         waiting = {self.prepare(host,cold_start=True) for host in self.allowed}
-        fallback=asyncio.create_task(self.saved_path()) if self.tickets else None
+        fallback=asyncio.create_task(self.saved_path()) if self.tickets and not managed_socket() else None
         if fallback:
             waiting.add(fallback)
         try:
@@ -205,6 +214,11 @@ class OnionProxy:
 
     async def dial(self, host, isolation=None):
         user = self.user if isolation is None else isolation
+        managed = managed_socket()
+        if managed:
+            if host not in self.allowed:
+                raise ValueError("Адрес отсутствует в приглашении")
+            return await tor_stream(host, user, asyncio.open_unix_connection(str(managed)))
         path=self.cold_path
         if path and host==path.lease_host:
             if not path.lost_lease():
@@ -237,6 +251,7 @@ class OnionProxy:
         self.lease = asyncio.create_task(self.open_lease(host))
 
     async def open_lease(self, host, ticket=None):
+        if managed_socket():return None
         writer = None
         try:
             reader, writer = await asyncio.open_unix_connection("/run/altnet-air-tor.sock")

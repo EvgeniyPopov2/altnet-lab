@@ -1,4 +1,6 @@
 export type BridgeStatus = {
+  managed?:boolean;
+  exchange?:"off"|"receive"|"both";
   phase: "starting" | "checking" | "recovering" | "ready" | "waiting" | "paused";
   connected: boolean;
   progress: number;
@@ -19,6 +21,7 @@ export type BridgeStatus = {
 
 export function connectionText(status: BridgeStatus | null) {
   if (!status) return "Нет данных от локального клиента";
+  if(status.managed===false) return "Выбран системный Tor Ubuntu";
   switch (status.phase) {
     case "ready":
       if (status.internet === "unreachable") return "Цепочка Tor построена. Проверочные сайты пока недоступны.";

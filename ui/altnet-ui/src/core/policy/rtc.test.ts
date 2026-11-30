@@ -4,7 +4,7 @@ import { computeRtcPolicy } from "./rtc";
 import type { EffectiveSessionMode } from "./types";
 
 describe("computeRtcPolicy", () => {
-  it("anon family uses relay and requires TURN allow-list", () => {
+  it("anon family has no supported call transport", () => {
     const anonEsm: EffectiveSessionMode = {
       family: "anon",
       compat: false,
@@ -13,12 +13,10 @@ describe("computeRtcPolicy", () => {
     };
 
     const anonRtc = computeRtcPolicy(anonEsm);
-    expect(anonRtc.iceTransportPolicy).toBe("relay");
-    expect(anonRtc.allowStun).toBe(false);
-    expect(anonRtc.requireTurnAllowList).toBe(true);
+    expect(anonRtc.transport).toBe("unavailable");
   });
 
-  it("fast family uses all candidates without TURN allow-list", () => {
+  it("fast family uses only the mesh endpoint", () => {
     const fastEsm: EffectiveSessionMode = {
       family: "fast",
       compat: false,
@@ -27,8 +25,6 @@ describe("computeRtcPolicy", () => {
     };
 
     const fastRtc = computeRtcPolicy(fastEsm);
-    expect(fastRtc.iceTransportPolicy).toBe("all");
-    expect(fastRtc.allowStun).toBe(false);
-    expect(fastRtc.requireTurnAllowList).toBe(false);
+    expect(fastRtc.transport).toBe("yggdrasil");
   });
 });

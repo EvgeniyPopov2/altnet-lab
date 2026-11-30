@@ -5,7 +5,7 @@ import type { ContactCapabilities, EffectiveSessionMode, PrivacyProfile } from "
  * - если локально Anon → вся сессия Anon
  * - если локально Fast:
  *    - если у контакта есть Fast → Fast
- *    - иначе если у контакта есть Anon → Anon (compat)
+ *    - иначе нет общего маршрута
  *    - иначе нет общего пути (fail-closed)
  */
 export function computeEsm(localProfile: PrivacyProfile, contact: ContactCapabilities): EffectiveSessionMode {
@@ -36,19 +36,10 @@ export function computeEsm(localProfile: PrivacyProfile, contact: ContactCapabil
     };
   }
 
-  if (contact.supportsAnon) {
-    return {
-      family: "anon",
-      compat: true,
-      commonPath: true,
-      reason: "По правилам совместимости прототип выбрал анонимный маршрут. Реальное соединение не подтверждено.",
-    };
-  }
-
   return {
-    family: "anon",
-    compat: true,
+    family: "fast",
+    compat: false,
     commonPath: false,
-    reason: "Нет общего защищённого пути до собеседника (fail-closed).",
+    reason: "У контакта нет адреса Yggdrasil для быстрого профиля.",
   };
 }
