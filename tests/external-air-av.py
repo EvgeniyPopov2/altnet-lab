@@ -86,14 +86,16 @@ def measure(ui,wait,phase):
     return wait(lambda:ui("av_noise_measure"),lambda v:v["phrases"]>=3,"three copies of the same speech and typing sample",85)
 
 
-def begin(ui,phase):
+def begin(ui,phase,wait):
     if phase in (*SWEEP,"recovery"):
         assert ui("av_camera_active")
         if phase=="free":
             assert ui("av_mark_sweep")
     elif phase=="duplex":
+        room,pid=ui("air_room"),ui("browser_pid")
+        wait(lambda:ui("av_camera_active"),bool,"opted-in camera ready before the bandwidth sweep",45)
+        assert ui("air_room")==room and ui("browser_pid")==pid
         ui("av_reset_frames")
-        assert ui("av_camera_active")
     elif phase in ("video","finished"):
         if phase=="video":
             assert ui("av_enable_resume")
@@ -213,7 +215,7 @@ def runner(ui,cfg):
     data={}
     limit=None
     for phase in PHASES:
-        begin(ui,phase)
+        begin(ui,phase,wait)
         with (limited_overlay(limit) if phase=="limited" else nullcontext()):
             exchange(cfg,"avReady"+phase,True)
             exchange(cfg,"avGo"+phase)
@@ -258,7 +260,7 @@ def host(e,slot,wait,mark):
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to external participant")
     data={}
     for phase in PHASES:
-        begin(ui,phase)
+        begin(ui,phase,wait)
         wait(lambda:slot("avReady"+phase),bool,phase+" remote ready",120)
         slot("avGo"+phase,True)
         data[phase]=recovery(ui,wait) if phase=="recovery" else measure(ui,wait,phase)

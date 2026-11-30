@@ -2,10 +2,14 @@
 import base64
 import hashlib
 import io
+import os
 from pathlib import Path
 import subprocess
 import time
 
+# The acoustic analysis runs alongside the call on a two-vCPU VM.
+os.environ["OPENBLAS_NUM_THREADS"]="1"
+os.environ["OMP_NUM_THREADS"]="1"
 import numpy as np
 from PIL import Image
 
@@ -287,6 +291,7 @@ class Probe:
             with self.input_monitor.open("wb") as out:
                 self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=mic.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
             self.since=time.monotonic()
+            self.next_noise_scan=self.since+35
             return True
         if op=="av_new_audio":
             self.since=time.monotonic()
@@ -304,6 +309,10 @@ class Probe:
             return result
         if op in ("av_measure","av_noise_measure"):
             if time.monotonic()-self.since<14:return {"phrases":0}
+            if op=="av_noise_measure":
+                if time.monotonic()<self.next_noise_scan:
+                    return {"phrases":0}
+                self.next_noise_scan=time.monotonic()+4
             raw=np.fromfile(self.output,dtype="<i2",offset=self.offset)[-RATE*45:].astype(float)
             reference=self.reference[:1] if op=="av_noise_measure" else self.reference
             result=compare(raw,reference) if len(raw)>RATE*9 else {"phrases":0}
