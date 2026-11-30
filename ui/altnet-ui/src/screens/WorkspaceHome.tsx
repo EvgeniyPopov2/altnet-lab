@@ -1,0 +1,39 @@
+import { ArrowRight, ArrowUpRight, MessageCircle, ShieldAlert, SlidersHorizontal } from "lucide-react";
+import { MotifArtwork, RoomMark } from "../design/MotifArt";
+import NetStatus from "../components/NetStatus";
+import type { PrivacyProfile } from "../core/policy/types";
+
+type Entry = { id: string; title: string; callsign?: string; subtitle?: string };
+type Props = {
+  contacts: Entry[]; servers: Entry[]; profile: PrivacyProfile; panic: boolean;
+  openDm: (id: string) => void; openServer: (id: string) => void;
+  explore: () => void; openProfile: () => void; security: () => void; changeProfile: (p: PrivacyProfile) => void;
+};
+
+export default function WorkspaceHome({ contacts, servers, profile, panic, openDm, openServer, explore, openProfile, security, changeProfile }: Props) {
+  return <div className="an-overview">
+    <section className="an-community-board" aria-labelledby="an-home-servers">
+      <header><h1 id="an-home-servers">Ваши сообщества</h1>
+        <button className="an-text-action" type="button" onClick={explore}>Найти сообщество <ArrowUpRight size={16}/></button></header>
+      <div className="an-server-tiles">{servers.map(server => <button className="an-server-tile" type="button" key={server.id}
+        onClick={() => openServer(server.id)} aria-label={'Открыть сервер ' + server.title} data-plate={server.callsign}>
+        <span className="an-server-patch"><MotifArtwork motif="callsign" roomId={server.callsign ?? "air"}/></span>
+        <span className="an-tile-label">{server.title}<ArrowUpRight size={15} aria-hidden="true"/></span>
+      </button>)}</div>
+    </section>
+    <div className="an-home-columns">
+      <section className="an-card an-home-rooms" aria-labelledby="an-home-dms">
+        <header><MessageCircle size={19} aria-hidden="true"/><h2 id="an-home-dms">Личные беседы</h2><small>{contacts.length}</small></header>
+        {contacts.map(dm => <button className="an-home-row" type="button" key={dm.id} onClick={() => openDm(dm.id)} aria-label={'Открыть беседу ' + dm.title}>
+          <RoomMark motif="callsign" roomId={dm.callsign ?? "air"}/><span><strong>{dm.title}</strong><small>{dm.subtitle}</small></span><ArrowRight size={15}/>
+        </button>)}
+      </section>
+      <section className="an-card an-home-network" aria-label="Сеть и профиль">
+        <NetStatus profile={profile} onChangeProfile={changeProfile}/>
+        <footer><button type="button" onClick={openProfile}><SlidersHorizontal size={15}/>Настройки профиля</button>
+          <button type="button" onClick={security}><ShieldAlert size={15}/>{panic ? "Паника включена" : "Паника отключена"}</button></footer>
+      </section>
+    </div>
+    {import.meta.env.DEV && <a className="an-design-link" href="/design/?compare=1" target="_blank" rel="noopener noreferrer">Сравнить варианты интерфейса AltNet <ArrowUpRight size={14}/></a>}
+  </div>;
+}

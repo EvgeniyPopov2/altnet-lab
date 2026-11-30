@@ -1,5 +1,6 @@
 /* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
 const BUCKETS = new Set(["localStorage", "altnet-published-sites", "altnet-ipfs-site-cache", "altnet-sitebuilder-drafts"]);
 const DB_NAME = "workspace-v1";
 const STORE = "records";
@@ -133,12 +134,127 @@ function scope(message) {
       doc.documentPrincipal.originNoSuffix !== "resource://altnet-workspace") return null;
   const uri = doc.documentURI.spec, window = b.ownerDocument.defaultView;
   if (!owners.has(window)) return null;
-  if (panels.has(b) && uri === "resource://altnet-workspace/index.html") return "panel";
+  if (panels.has(b) && /^resource:\/\/altnet-workspace\/index\.html(?:#section\/[a-z0-9/-]{1,64})?$/.test(uri)) return "panel";
   if (!panels.has(b) && window.gBrowser?.getTabForBrowser(b) &&
       /^resource:\/\/altnet-workspace\/index\.html#altnet-(open|view)\?/.test(uri)) return "viewer";
   return null;
 }
 const transports = new Set();
+function launchVoice(args = []) {
+    const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+    const script = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "altnet-linux", "voice_transport.py");
+    return Subprocess.call({command: "/usr/bin/python3", arguments: ["-I", "-B", script, ...args]});
+}
+const voice = createVoiceSession({setTimeout, clearTimeout, launch: launchVoice});
+const airOps = new Set(["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airClose"]);
+let air;
+function closeAir(panel, inner) {
+  if (!air || (panel && (air.panel !== panel || (inner !== undefined && air.inner !== inner)))) return;
+  const prev=air;
+  air=null;
+  clearTimeout(prev.timer);
+  if (prev.proc) void prev.proc.kill(1200).catch(()=>{});
+}
+async function airCommand(msg, op, raw) {
+  const panel=msg.target, inner=msg.data.inner;
+  if (!voiceReady(msg) || !hasAccountRecord() || !airOps.has(op) || typeof raw!=="string" || raw.length>380000) throw new Error();
+  if (air && (air.panel!==panel || air.inner!==inner)) throw new Error();
+  if (op==="airClose") { closeAir(panel,inner); return null; }
+  if (!air) {
+    if (op!=="airEndpoint") throw new Error();
+    air={panel,inner,tail:Promise.resolve(),queued:0,active:false};
+  }
+  const current=air;
+  if (current.queued>=4) throw new Error();
+  if ((["airCreate","airAccept","airAdd"].includes(op) && voice.active) || (op==="airCreate" && current.active)) throw new Error();
+  const starting=op==="airCreate" || op==="airAccept";
+  const previousActive=current.active;
+  if (starting) current.active=true;
+  current.queued++;
+  clearTimeout(current.timer);
+  current.timer=setTimeout(()=>{if(current===air)closeAir();},15000);
+  const work=current.tail.then(async()=>{
+    if (current!==air || !voiceReady(msg)) throw new Error();
+    if (!current.proc) {
+      const proc=await launchVoice(["--contact-air"]);
+      if (current!==air) { await proc.kill(); throw new Error(); }
+      current.proc=proc;
+    }
+    await current.proc.stdin.write(JSON.stringify({op,arg:JSON.parse(raw)})+"\n");
+    let line="";
+    while (!line.endsWith("\n")) {
+      const part=await current.proc.stdout.readString();
+      if (!part || line.length+part.length>600000) throw new Error();
+      line+=part;
+    }
+    if (current!==air || !voiceReady(msg)) throw new Error();
+    const result=JSON.parse(line);
+    if ("error" in result) {
+      if (starting) current.active=previousActive;
+      return {airError:result.error};
+    }
+    if (result.value && Object.hasOwn(result.value,"room")) current.active=!!result.value.room;
+    return result.value;
+  });
+  current.tail=work.catch(()=>{ if(current===air)closeAir(); });
+  try {return await work;} finally {current.queued--;}
+}
+
+let readingVoicePins;
+async function readVoicePins() {
+  const proc = await launchVoice(["--identity"]);
+  const timer = setTimeout(() => proc.kill(), 3500);
+  try {
+    await proc.stdin.close();
+    let data = "", chunk;
+    while ((chunk = await proc.stdout.readString())) {
+      data += chunk;
+      if (data.length > 256) throw new Error();
+    }
+    if ((await proc.wait()).exitCode !== 0) throw new Error();
+    const {localCert,peerCert} = JSON.parse(data);
+    if (![localCert,peerCert].every(s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s)) || localCert === peerCert) throw new Error();
+    return {localCert,peerCert};
+  } finally { clearTimeout(timer); await proc.kill(); }
+}
+function voiceAccess(msg) {
+  return Services.appinfo.OS === "Linux" && scope(msg) === "panel" &&
+    owners.get(msg.target.ownerDocument.defaultView) === msg.target;
+}
+function voiceReady(msg) {
+  return voiceAccess(msg) && msg.target.isConnected && !msg.target.parentElement.hidden &&
+    selectedProfile() === "fast" && localOperation("panel", "get", "altnet.panic.v1") !== "1";
+}
+async function listenVoice(msg) {
+  if (!voiceAccess(msg)) return;
+  const { inner, id, op, muted, gesture } = msg.data;
+  if (!Number.isSafeInteger(id) || id < 1) return;
+  const panel = msg.target;
+  let reply = { inner, id, ok: false };
+  try {
+    // Gesture is attested by our frame script; web callers cannot set it or send this IPC.
+    if ((["join","dial","listen","accept","airCreate","airAdd","airAccept","airUnmute","airTrackOpen","airCameraOn","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline"].includes(op) || (op === "mute" && muted === false)) &&
+        (gesture !== true || Services.focus.activeWindow !== panel.ownerDocument.defaultView)) throw new Error();
+    let state;
+    if (airOps.has(op) || op==="airUnmute") {
+      const raw=op==="airUnmute" ? '{"muted":false}' : op==="airMute" ? '{"muted":true}' : msg.data.details?.json;
+      state=await airCommand(msg,op==="airUnmute"?"airMute":op,raw);
+    } else if (op === "identity") {
+      if (localOperation("panel","get","altnet.panic.v1") === "1") throw new Error();
+      readingVoicePins ??= readVoicePins().finally(() => { readingVoicePins = null; });
+      state = await readingVoicePins;
+    } else {
+      if (air?.active && ["join","dial","listen"].includes(op)) throw new Error();
+      if (["join","dial","listen"].includes(op) && hasAccountRecord() !== (op !== "join")) throw new Error();
+      state = await voice.command(panel, inner, () => voiceReady(msg), op, muted, msg.data.details);
+    }
+    reply = { inner, id, ok: true, value: state };
+  } catch { /* closed document, blocked privacy profile, or invalid command */ }
+  if (voiceAccess(msg)) panel.messageManager?.sendAsyncMessage("AltNet:VoiceReply", reply);
+}
+function detachVoice(msg) {
+  if (panels.has(msg.target) && Number.isSafeInteger(msg.data?.inner)) {voice.release(msg.target, msg.data.inner); closeAir(msg.target,msg.data.inner);}
+}
 function pausePublication(enabled) {
   const dir = Services.dirsvc.get("Home", Ci.nsIFile).clone();
   for (const part of [".local","share","altnet","published-car"]) dir.append(part);
@@ -155,6 +271,10 @@ const listenLocal = msg => {
     const role = scope(msg);
     if (!role) throw new Error();
     const {op,key,value} = msg.data;
+    if (role === "panel" && (op === "remove" && key === "altnet.profile.v1" ||
+        op === "set" && (key === "altnet.profile.v1" && value !== "fast" || key === "altnet.panic.v1" && value === "1"))) {
+      voice.release(); closeAir();
+    }
     if (role === "panel" && op === "set") {
       if (key === "altnet.panic.v1" && value === "1" || key === "altnet.profile.v1" && value !== selectedProfile()) {
         for (const proc of transports) void proc.kill();
@@ -240,6 +360,67 @@ async function fetchSite(msg, role, changes) {
     reads--;
   }
 }
+// Separate sealed account slot. It is never listed by localStorage, workspaceRecordBatch, or the viewer.
+function accountOperation(changes) {
+  if (!Array.isArray(changes) || changes.length !== 1 || changes[0]?.key !== "current") throw new Error();
+  const {op, value} = changes[0];
+  if (op !== "read" && op !== "put") throw new Error();
+  const db = localDatabase();
+  db.executeSimpleSQL("CREATE TABLE IF NOT EXISTS account_v1 (slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL, vault TEXT NOT NULL, book TEXT NOT NULL)");
+  if (op === "read") {
+    const read = db.createStatement("SELECT revision,vault,book FROM account_v1 WHERE slot=1");
+    try {
+      if (!read.executeStep()) return [null];
+      const {revision,vault,book} = read.row;
+      return [{revision,vault,book}];
+    } finally { read.finalize(); }
+  }
+  const {expected,next} = value ?? {};
+  const encrypted = item => typeof item === "string" && item.length <= 8*1024*1024 && /^[\w-]+\.[\w-]*\.[\w-]+\.[\w-]+\.[\w-]+$/.test(item);
+  if (!Number.isSafeInteger(expected) || expected < 0 || !Number.isSafeInteger(next?.revision) || next.revision !== expected+1 ||
+      !encrypted(next.vault) || !encrypted(next.book) || localOperation("panel","get","altnet.panic.v1") === "1") throw new Error();
+  // Either write statement can affect exactly one row. No previous revision is overwritten on conflict.
+  const write = db.createStatement(expected === 0
+    ? "INSERT OR IGNORE INTO account_v1(slot,revision,vault,book) VALUES (1,:revision,:vault,:book)"
+    : "UPDATE account_v1 SET revision=:revision,vault=:vault,book=:book WHERE slot=1 AND revision=:expected");
+  try {
+    if (expected !== 0) write.params.expected = expected;
+    write.params.revision = next.revision; write.params.vault = next.vault; write.params.book = next.book;
+    write.execute();
+    return [db.affectedRows === 1];
+  } finally { write.finalize(); }
+}
+function hasAccountRecord() {
+  // Do not return false for an unavailable database, unsupported schema, or failed key access.
+  const db = localDatabase();
+  if (!db.tableExists("account_v1")) return false;
+  const read = db.createStatement("SELECT revision FROM account_v1 WHERE slot=1");
+  try { return read.executeStep(); } finally { read.finalize(); }
+}
+export function bindWindowsAccount(panel) {
+  if (Services.appinfo.OS !== "WINNT") throw new Error("Неизвестная платформа");
+  const mm = panel.messageManager, frame = "moz-src:///browser/components/abouttor/AccountRecordsFrame.js";
+  const receive = msg => {
+    const bc = panel.browsingContext, doc = bc?.currentWindowGlobal;
+    if (msg.target !== panel || !panel.isConnected || !doc || bc !== bc.top || doc.innerWindowId !== msg.data?.inner ||
+        doc.documentPrincipal.isSystemPrincipal || doc.documentPrincipal.originNoSuffix !== "resource://altnet-workspace" ||
+        !/^resource:\/\/altnet-workspace\/index\.html(?:#section\/[a-z0-9/-]{1,64})?$/.test(doc.documentURI.spec)) return;
+    const {id,inner,op,expected,next} = msg.data;
+    if (!Number.isSafeInteger(id) || id <= 0) return;
+    let reply = {id,inner,ok:false};
+    try {
+      const [value] = accountOperation([{op,key:"current",value:{expected,next}}]);
+      reply = {id,inner,ok:true,value};
+    } catch { /* Encrypted records are never disclosed to the wrong owner. */ }
+    mm.sendAsyncMessage("AltNet:AccountReply",reply);
+  };
+  mm.addMessageListener("AltNet:Account",receive);
+  mm.loadFrameScript(frame,true);
+  return () => {
+    mm.removeMessageListener("AltNet:Account",receive);
+    mm.removeDelayedFrameScript(frame);
+  };
+}
 const listenRecords = async msg => {
   const inner = msg.data?.inner, id = msg.data?.id;
   if (!Number.isSafeInteger(id)) return;
@@ -247,7 +428,10 @@ const listenRecords = async msg => {
   try {
     const role = scope(msg);
     const { bucket, changes } = msg.data;
-    if (role === "panel" && bucket === "site-publication") {
+    if (role === "panel" && bucket === "altnet-account-v1") {
+      reply = {inner,id,ok:true,value:accountOperation(changes)};
+      if (changes[0]?.op === "put" && reply.value[0] === true) {voice.release(); closeAir();}
+    } else if (role === "panel" && bucket === "site-publication") {
       reply = {inner,id,ok:true,value:await publication(msg,changes)};
     } else if (role && bucket === "site-transport") {
       reply = {inner,id,ok:true,value:await fetchSite(msg,role,changes)};
@@ -264,18 +448,35 @@ const listenRecords = async msg => {
 export function bindWorkspaceRecords(window, panel) {
   owners.set(window,panel);
   panels.add(panel);
+  const closeVoice = () => {voice.release(panel); closeAir(panel);};
+  const visibility = new window.MutationObserver(() => {
+    if (!panel.isConnected || panel.parentElement.hidden) closeVoice();
+  });
+  visibility.observe(panel.parentElement, { attributes: true, attributeFilter: ["hidden"] });
+  panel.addEventListener("oop-browser-crashed", closeVoice);
+  window.addEventListener("unload", closeVoice);
   if (!frameUsers++) {
     Services.mm.addMessageListener("AltNet:Local",listenLocal);
     Services.mm.addMessageListener("AltNet:Records",listenRecords);
+    Services.mm.addMessageListener("AltNet:VoiceAccess",voiceAccess);
+    Services.mm.addMessageListener("AltNet:Voice",listenVoice);
+    Services.mm.addMessageListener("AltNet:VoiceDetach",detachVoice);
     Services.mm.loadFrameScript(FRAME,true);
   }
   return () => {
+    closeVoice();
+    visibility.disconnect();
+    panel.removeEventListener("oop-browser-crashed", closeVoice);
+    window.removeEventListener("unload", closeVoice);
     panels.delete(panel);
     owners.delete(window);
     if (!--frameUsers) {
       Services.mm.removeDelayedFrameScript(FRAME);
       Services.mm.removeMessageListener("AltNet:Local",listenLocal);
       Services.mm.removeMessageListener("AltNet:Records",listenRecords);
+      Services.mm.removeMessageListener("AltNet:VoiceAccess",voiceAccess);
+      Services.mm.removeMessageListener("AltNet:Voice",listenVoice);
+      Services.mm.removeMessageListener("AltNet:VoiceDetach",detachVoice);
       if (localDb) { localDb.asyncClose(); localDb=null; }
     }
   };

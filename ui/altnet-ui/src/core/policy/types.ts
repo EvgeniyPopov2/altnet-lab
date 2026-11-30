@@ -6,12 +6,12 @@ export type ContactCapabilities = {
   contactId: string;
 
   /**
-   * Есть ли у контакта “анонимный путь” (onion/i2p и т.п.).
+   * Есть ли у контакта “анонимный путь” (onion-адрес Tor).
    */
   supportsAnon: boolean;
 
   /**
-   * Есть ли у контакта “быстрый путь” (ygg/wg и т.п.).
+   * Есть ли у контакта “быстрый путь” (адрес Yggdrasil).
    */
   supportsFast: boolean;
 };

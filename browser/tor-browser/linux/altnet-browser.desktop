@@ -2,7 +2,8 @@
 Name=AltNet Browser
 Name[ru]=Браузер AltNet
 Type=Application
-Exec=/opt/altnet-browser/altnet-browser
+Exec=/opt/altnet-browser/altnet-browser %u
+MimeType=x-scheme-handler/alt;
 Icon=/opt/altnet-browser/altnet-logo.png
 Categories=Network;WebBrowser;
 Terminal=false

@@ -6,6 +6,48 @@ const BUNDLED_PATH = "altnet-workspace-client/";
 let bundledUsers = 0;
 let bundledURI = null;
 
+/** Routes pasted contact cards directly to the authenticated application panel. */
+export function bindContactPreview(panel) {
+  const mm = panel.messageManager;
+  let ready, pending, disposed = false;
+  function documentID() {
+    const bc = panel.browsingContext, doc = bc?.currentWindowGlobal;
+    if (!panel.isConnected || !doc || bc !== bc.top || doc.documentPrincipal.isSystemPrincipal ||
+        doc.documentPrincipal.originNoSuffix !== "resource://altnet-workspace" ||
+        !/^resource:\/\/altnet-workspace\/index\.html(?:#section\/[a-z0-9/-]{1,64})?$/.test(doc.documentURI.spec)) return;
+    return doc.innerWindowId;
+  }
+  function deliver() {
+    if (!disposed && pending && ready && ready === documentID()) {
+      const uri = pending;
+      pending = undefined;
+      mm.sendAsyncMessage("AltNet:ContactPreview", {inner:ready,uri});
+    }
+  }
+  const onReady = msg => {
+    if (msg.target !== panel || !msg.data?.inner || msg.data.inner !== documentID()) return;
+    ready = msg.data.inner;
+    deliver();
+  };
+  const frame = "moz-src:///browser/components/abouttor/ContactPreviewFrame.js";
+  mm.addMessageListener("AltNet:ContactReady",onReady);
+  mm.loadFrameScript(frame,true);
+  return {
+    preview(address) {
+      if (disposed || typeof address !== "string" || address.length > 6*1024*1024 ||
+          !/^alt:\/\/(?:contact\/v1\/[A-Za-z0-9_-]+|join\/(?:v1\/[A-Za-z0-9_-]{160}|v[23]\/[A-Za-z0-9_-]{260,1400}))$/.test(address)) return false;
+      pending = address;
+      deliver();
+      return true;
+    },
+    close() {
+      disposed = true; pending = undefined;
+      mm.removeMessageListener("AltNet:ContactReady",onReady);
+      mm.removeDelayedFrameScript(frame);
+    },
+  };
+}
+
 // Назначение фиксировано в привилегированном модуле. Введённый текст попадает
 // только во фрагмент адреса и разбирается обычным непривилегированным просмотрщиком.
 export function workspaceViewerURI(input, profile) {
@@ -87,14 +129,21 @@ export function createBundledWorkspace(window, { session, attachInstalled = fals
   }
   bundledUsers++;
   const records = hasRecords && ChromeUtils.importESModule("moz-src:///browser/components/abouttor/WorkspaceRecords.sys.mjs");
-  let shell, releaseRecords;
+  let shell, releaseRecords, releaseAccount, contacts;
   try {
     shell = createWorkspaceShell(window);
+    contacts = bindContactPreview(shell.client);
+    if (!records && Services.appinfo.OS === "WINNT") {
+      const {bindWindowsAccount} = ChromeUtils.importESModule("moz-src:///browser/components/abouttor/WorkspaceRecords.sys.mjs");
+      releaseAccount = bindWindowsAccount(shell.client);
+    }
     if (records) releaseRecords = records.bindWorkspaceRecords(window, shell.client);
     shell.client.loadURI(Services.io.newURI(`resource://${BUNDLED_ROOT}/index.html`), {
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
     });
   } catch (error) {
+    releaseAccount?.();
+    contacts?.close();
     releaseRecords?.();
     shell?.destroy();
     if (!--bundledUsers) {
@@ -104,7 +153,7 @@ export function createBundledWorkspace(window, { session, attachInstalled = fals
     throw error;
   }
   let destroyed = false;
-  let timer, ownedSession;
+  let timer, ownedSession, desktopListener;
   const prefix = binding ? "Клиент AltNet · " : "Тестовый сеанс · ";
   const poll = async () => {
     try {
@@ -126,10 +175,18 @@ export function createBundledWorkspace(window, { session, attachInstalled = fals
       void poll();
     }).catch(() => { if (!destroyed) shell.setConnectionStatus("Не удалось подтвердить локальный клиент"); });
   }
-  return Object.freeze({
+  const controller = Object.freeze({
     client: shell.client,
     openAddress(input, where = "current") {
       if (destroyed || !handler.hasSubstitution(BUNDLED_ROOT) || handler.getSubstitution(BUNDLED_ROOT).spec !== expected.spec) return;
+      if (typeof input === "string" && /^\s*alt:\/\/(?:contact|join)(?:[/?#]|$)/i.test(input)) {
+        window.gURLBar?.handleRevert();
+        shell.show();
+        shell.client.focus();
+        const address = input.trim().replace(/^alt:/i,"alt:");
+        if (!contacts.preview(address)) shell.setConnectionStatus("Неверный формат приглашения контакта.");
+        return;
+      }
       if (/^alt:\/\/home\/?$/i.test(input.trim())) {
         shell.show();
         shell.client.focus();
@@ -142,8 +199,11 @@ export function createBundledWorkspace(window, { session, attachInstalled = fals
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      if (desktopListener) void desktopListener.kill().catch(()=>{});
       if (ownedSession) void ownedSession.close().catch(() => {});
       if (timer !== undefined) window.clearTimeout(timer);
+      releaseAccount?.();
+      contacts.close();
       releaseRecords?.();
       shell.destroy();
       if (!--bundledUsers) {
@@ -152,6 +212,32 @@ export function createBundledWorkspace(window, { session, attachInstalled = fals
       }
     },
   });
+  if (hasRecords && Services.appinfo.OS === "Linux") {
+    void (async () => {
+      const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+      const script = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path,"altnet-linux","open_address.py");
+      const proc = await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",script,"listen"]});
+      if (destroyed) { await proc.kill(); return; }
+      desktopListener = proc;
+      let pending = "";
+      try {
+        while (!destroyed) {
+          const chunk = await proc.stdout.readString();
+          if (!chunk) break;
+          pending += chunk;
+          let end;
+          while ((end = pending.indexOf("\n")) >= 0) {
+            const uri = pending.slice(0,end); pending = pending.slice(end+1);
+            if (destroyed || uri.length > 65535 || !uri.startsWith("alt://")) continue;
+            window.focus();
+            controller.openAddress(uri);
+          }
+          if (pending.length > 65535) break;
+        }
+      } finally { await proc.kill().catch(()=>{}); }
+    })().catch(()=>{});
+  }
+  return controller;
 }
 
 export function createWorkspaceShell(window) {

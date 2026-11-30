@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "AltNet Manrope";
+  src: url("/fonts/manrope/Manrope-Regular.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
 /* Базовые стили: без @apply/font-sans, чтобы не ловить ошибки */
 html, body, #root {
   height: 100%;
@@ -12,6 +20,26 @@ body {
 }
 
 /* Навигация для небольших экранов; на компьютере остаётся боковая панель. */
+.altnet-client-layout { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.altnet-client-layout[hidden] { display: none; }
+.altnet-site-surface { flex: 1; min-width: 0; min-height: 0; height: 100%; overflow: auto; }
+.altnet-site-surface:focus { outline: none; }
+.altnet-reader-launch { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 12px; background: #282844; color: #e7e3ff; font-size: 14px; }
+.altnet-reader-launch:hover { background: #39345a; }
+.altnet-header-tool { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.altnet-room-row, .altnet-conversation-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.altnet-room-row, .altnet-conversation-heading, .browser-home-intro, .browser-return { font-family: "AltNet Manrope", "Segoe UI", sans-serif; }
+.altnet-room-row .bm-mark { width: 32px; height: 32px; flex: none; }
+.altnet-conversation-heading .bm-mark { width: 38px; height: 38px; flex: none; }
+.altnet-room-row:focus-visible { outline: 2px solid #cab9fa; outline-offset: -2px; }
+.altnet-server { container: server / inline-size; }
+.altnet-channel-toggle { display: none; }
+@container server (max-width: 640px) {
+  .altnet-channel-toggle { display: inline-flex; align-items: center; padding: 4px 10px; min-height: 36px; border-radius: 8px; background: #292d43; color: #e7e3ff; font-size: 13px; }
+  .altnet-server-body > aside { display: none; }
+  .altnet-server-body[data-choosing-channel="true"] > aside { display: flex; width: 100%; }
+  .altnet-server-body[data-choosing-channel="true"] > section { display: none; }
+}
 .altnet-mobile-nav,
 .altnet-mobile-backdrop,
 .altnet-mobile-list-button {
@@ -98,8 +126,10 @@ body {
   }
 
   .altnet-desktop-back { display: none; }
-  .altnet-header { flex-wrap: wrap; gap: 8px; }
-  .altnet-header-actions { width: 100%; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; scrollbar-color: #626b80 transparent; }
+  .altnet-header { flex-wrap: wrap; gap: 4px; padding: 6px 8px; }
+  .altnet-header .altnet-list-title, .altnet-header-tool span, .altnet-reader-launch span { display: none; }
+  .altnet-header-actions { margin-left: auto; gap: 4px; }
+  .altnet-header-tool, .altnet-reader-launch { justify-content: center; width: 40px; height: 40px; padding: 0; }
   .altnet-header-actions > * { flex-shrink: 0; }
   .altnet-main { overflow-y: auto; padding: 12px; }
 }

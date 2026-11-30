@@ -1,0 +1,136 @@
+"""Track protocol regression tests. Loopback sockets replace only the authenticated dialer."""
+import asyncio
+import base64
+import json
+import struct
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
+from air_tracks import FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
+
+
+async def offer(writer, value):
+    writer.write(json.dumps(value).encode() + b"\n")
+    await writer.drain()
+
+
+def endpoint(me, peers):
+    routes = {who: (who, None, asyncio.Queue()) for who in peers if who != me}
+    roster = [{"id": who} for who in peers]
+    lobby = SimpleNamespace(room="room", session=SimpleNamespace(phase="connected"), me={"id": me},
+                            roster=roster, known={p["id"]: (p, b"pin") for p in roster},
+                            video=SimpleNamespace(connection=routes.get, capture=False, resume=False))
+    return Tracks(lobby, offer)
+
+
+def picture(fmt, key=True):
+    if not key:
+        return b"\x11\x00\x00\x00"
+    return b"\x10\x00\x00\x9d\x01\x2a" + struct.pack("<HH", *FORMATS[fmt][:2])
+
+
+def packet(ms, data):
+    return {"ms": ms, "data": base64.b64encode(data).decode()}
+
+
+class Protocol(unittest.IsolatedAsyncioTestCase):
+    def test_formats_and_queue(self):
+        for fmt in FORMATS:
+            self.assertTrue(keyframe(picture(fmt), fmt))
+            self.assertFalse(keyframe(picture(fmt, False), fmt))
+        with self.assertRaises(ValueError):
+            keyframe(picture("720p60"), "1080p60")
+        with self.assertRaises(ValueError):
+            description({"v":2})
+        q = Pictures()
+        for i in range(19):
+            q.put(i, b"x", i == 0)
+        self.assertTrue(q.need_key)
+        self.assertTrue(q.dropped)
+        self.assertFalse(q.frames)
+        q.put(21, b"x", True)
+        self.assertEqual(q.pop(), (21,b"x"))
+        for i in range(3):
+            q.put(i, bytes(MAX_QUEUE//2), i == 0)
+        self.assertTrue(q.need_key)
+
+    async def test_closed_room_and_consent(self):
+        a = endpoint("a", "ab")
+        a.lobby.video.capture = True
+        with self.assertRaises(ValueError):
+            a.start("screen", "1080p60")
+        a.lobby.video.capture = False
+        a.lobby.room = None
+        with self.assertRaises(ValueError):
+            a.start("screen", "720p30")
+        b = endpoint("b", "ab")
+        b.snapshot(["720p30"])
+        desc = {"v":1,"id":"a"*32,"source":"camera","format":"720p30","codec":"vp8"}
+        for who, room, fmt in [("unknown","room","720p30"),("a","else","720p30"),("a","room","1080p60")]:
+            await b.receive(who,room,{**desc,"format":fmt},None,None)
+            self.assertFalse(b.incoming)
+
+    async def test_group_voice_priority_and_revocation(self):
+        sender = endpoint("a", "abc")
+        receivers = {who:endpoint(who, "abc") for who in "bc"}
+        servers, ports, finished = [], {}, []
+        fmt = "1080p60"
+        for who, peer in receivers.items():
+            peer.snapshot([fmt])
+            end = asyncio.Event()
+            finished.append(end)
+            async def accept(reader, writer, peer=peer, end=end):
+                try:
+                    hello=json.loads(await reader.readline())
+                    await peer.receive("a",hello["room"],hello["track"],reader,writer)
+                except asyncio.IncompleteReadError:
+                    pass
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+                    end.set()
+            server=await asyncio.start_server(accept,"127.0.0.1",0)
+            servers.append(server)
+            ports[who]=server.sockets[0].getsockname()[1]
+        async def dial(peer, pin):
+            self.assertEqual(pin,b"pin")
+            return await asyncio.open_connection("127.0.0.1",ports[peer["id"]])
+        sender.lobby.signal_stream=dial
+        async def until(condition):
+            for _ in range(200):
+                if condition(): return
+                await asyncio.sleep(.01)
+            self.fail("timed out waiting for peer")
+        try:
+            track_id=sender.start("screen",fmt)
+            await asyncio.sleep(.02)
+            self.assertFalse(any(peer.incoming for peer in receivers.values()))
+            busy=sender.member("b")[2]
+            for _ in range(3): busy.put_nowait(b"voice")
+            batch=[packet(17,picture(fmt)),packet(34,picture(fmt,False))]
+            sender.push({"id":track_id,"frames":batch})
+            await until(lambda:"a" in receivers["c"].incoming and len(receivers["c"].incoming["a"][1].frames)==2)
+            self.assertEqual(receivers["c"].snapshot([fmt])["tracks"]["a"]["frames"],batch)
+            self.assertEqual(receivers["b"].snapshot([fmt])["tracks"]["a"]["frames"],[])
+            busy.get_nowait()
+            await until(lambda:len(receivers["b"].incoming["a"][1].frames)==2)
+            self.assertEqual(receivers["b"].snapshot([fmt])["tracks"]["a"]["frames"],batch)
+            with self.assertRaises(ValueError): sender.push({"id":track_id,"frames":batch})
+            sender.disconnected("b")
+            self.assertIsNone(sender.local)
+            await asyncio.wait_for(asyncio.gather(*(e.wait() for e in finished)),2)
+            with self.assertRaises(ValueError): sender.push({"id":track_id,"frames":batch})
+        finally:
+            sender.close()
+            for peer in receivers.values(): peer.close()
+            for server in servers:
+                server.close()
+                await server.wait_closed()
+
+
+if __name__=="__main__":
+    unittest.main()
+

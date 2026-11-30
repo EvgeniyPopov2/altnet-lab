@@ -1,0 +1,49 @@
+.dm-conversation { display:flex; flex-direction:column; gap:7px; height:100%; min-height:0; color:var(--an-ink); font-family:"AltNet Manrope","Segoe UI",sans-serif; }
+.dm-head { padding:9px 15px; border-bottom:1px solid var(--an-line); }
+.dm-head .altnet-conversation-heading > div > div:first-child { line-height:1.2; }
+.dm-head :is(.dm-head-actions,.dm-security) { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+.dm-head-actions { margin-left:auto; }
+.dm-security { margin-top:7px; }
+.dm-security > span { font-size:10px; gap:4px; }
+.dm-tool,.dm-message-tools { display:inline-grid; place-items:center; width:34px; height:34px; border-radius:6px; color:var(--an-muted); }
+.dm-tool:hover,.dm-message-tools:hover { background:var(--an-surface); color:var(--an-ink); }
+.dm-thread { overflow:auto; flex:1; min-height:0; scrollbar-width:thin; }
+.dm-stream { max-width:880px; min-width:0; margin:0 auto; padding:8px clamp(5px,2vw,30px) 10px; font-size:14px; }
+.dm-row { display:flex; align-items:flex-start; margin:0 0 8px; }
+.dm-day { display:flex; align-items:center; justify-content:center; gap:10px; padding:2px 0 7px; color:var(--an-muted); font-size:10px; }
+.dm-day::after,.dm-day::before { content:""; height:1px; flex:1; background:var(--an-line); }
+.dm-row[data-direction="out"] { justify-content:flex-end; }
+.dm-row:focus { outline:none; }
+.dm-row:focus > .dm-bubble { outline:2px solid var(--an-accent); outline-offset:2px; }
+.dm-bubble { min-width:0; max-width:min(79%,62ch); padding:6px 12px 9px; border:1px solid var(--an-line); border-radius:3px 12px 12px 12px; background:var(--an-panel); }
+.dm-row[data-direction="out"] .dm-bubble { background:var(--an-soft); border-radius:12px 3px 12px 12px; }
+.dm-byline { display:flex; align-items:center; gap:7px; min-height:22px; color:var(--an-muted); font-size:10px; line-height:1.2; }
+.dm-byline strong { color:var(--an-ink); font-size:12px; }
+.dm-row[data-direction="out"] .dm-byline strong { color:var(--an-accent); }
+.dm-message-tools { margin-left:auto; width:27px; height:25px; }
+.dm-files { display:grid; gap:5px; margin-top:7px; }
+.dm-draft-reply { display:flex; align-items:center; gap:6px; }
+.dm-draft-reply .cv-reply { flex:1; width:auto; min-width:0; }
+.dm-deleted { color:var(--an-muted); font-size:13px; font-style:italic; }
+.dm-composer { margin:0 auto; width:min(100%,880px); border:1px solid var(--an-line); border-radius:10px; padding:6px; background:var(--an-panel); }
+.dm-composer textarea { font:14px/1.45 "AltNet Manrope","Segoe UI",sans-serif; min-height:40px; padding:9px 6px; border:0; background:none; }
+.dm-composer textarea:focus-visible { outline:1px solid var(--an-accent); outline-offset:-1px; }
+.dm-send { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:40px; border-radius:7px; padding:0 12px; background:var(--an-accent); color:var(--an-on-accent); font-weight:650; font-size:13px; }
+.dm-send:disabled { opacity:.65; }
+.dm-pending-files { max-height:min(22vh,140px); overflow:auto; margin:0 0 6px; }
+.dm-diagnostics { overflow:auto; flex:none; max-height:44%; font-size:12px; border-top:1px solid var(--an-line); }
+.dm-diagnostics summary { padding:4px 6px; min-height:23px; }
+.dm-diagnostics[open] { padding:0 8px 8px; }
+.dm-menu { width:248px; max-width:calc(100vw - 20px); max-height:min(390px,calc(100dvh - 24px)); overflow:auto; margin:0; padding:6px; background:var(--an-panel); color:var(--an-ink); border:1px solid var(--an-line); border-radius:9px; box-shadow:0 14px 45px #0a0d1640; font-size:13px; }
+.dm-menu::backdrop { background:rgb(12 14 17 / 28%); }
+.dm-menu > button { display:block; width:100%; text-align:left; padding:8px 12px; border-radius:6px; color:var(--an-ink); }
+.dm-menu > button:hover { background:var(--an-surface); }
+.dm-menu > button:disabled { opacity:.55; }
+@media(max-width:767px) {
+  .dm-head { padding:4px 0 7px; }
+  .dm-head .altnet-conversation-heading .bm-mark { width:30px; height:30px; }
+  .dm-stream { padding:3px 3px 5px; font-size:13px; }
+  .dm-bubble { max-width:93%; padding:3px 9px 7px; }
+  .dm-send { width:40px; padding:0; }
+  .dm-send span { display:none; }
+}

@@ -1,12 +1,11 @@
-import { useEffect, useState } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { PrivacyProfile } from "../policy/types";
 
 export type DenoisePreset = "off" | "balanced" | "strong" | "music";
 
 export type RtcAudioConfig = {
   /**
-   * Пресет шумоподавления (UI-мок).
-   * В будущем: будет мапиться на AudioWorklet/WASM (RNNoise/NS) + параметры AEC/AGC.
+   * Локальный режим шумоподавления для микрофона в Эфире.
    */
   preset: DenoisePreset;
   /**
@@ -43,6 +42,11 @@ function isPreset(v: unknown): v is DenoisePreset {
   return v === "off" || v === "balanced" || v === "strong" || v === "music";
 }
 
+function stored(profile: PrivacyProfile): string | null {
+  try { return window.localStorage.getItem(lsKey(profile)); }
+  catch { return null; }
+}
+
 export function getDefaultRtcAudioConfig(profile: PrivacyProfile): RtcAudioConfig {
   // Дефолты из доктрины голоса (v1)
   if (profile === "anon") {
@@ -67,7 +71,7 @@ export function readRtcAudioConfig(profile: PrivacyProfile): RtcAudioConfig {
   const def = getDefaultRtcAudioConfig(profile);
   if (typeof window === "undefined") return def;
 
-  const v = safeParseJson(window.localStorage.getItem(lsKey(profile)));
+  const v = safeParseJson(stored(profile));
   if (!v || typeof v !== "object") return def;
 
   const o = v as Record<string, unknown>;
@@ -82,7 +86,10 @@ export function readRtcAudioConfig(profile: PrivacyProfile): RtcAudioConfig {
 export function writeRtcAudioConfig(profile: PrivacyProfile, cfg: RtcAudioConfig): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(lsKey(profile), JSON.stringify(cfg));
+    const next = JSON.stringify(cfg);
+    if (window.localStorage.getItem(lsKey(profile)) === next) return;
+    window.localStorage.setItem(lsKey(profile), next);
+    window.dispatchEvent(new Event("altnet-rtc-audio-" + profile));
   } catch {
     // fail-silent: quota/disabled storage не должны ломать UI
   }
@@ -120,23 +127,18 @@ export function presetLongTitle(p: DenoisePreset): string {
 export function useRtcAudioConfig(
   profile: PrivacyProfile,
 ): [RtcAudioConfig, (patch: Partial<RtcAudioConfig>) => void, () => void] {
-  const [cfg, setCfg] = useState<RtcAudioConfig>(() => readRtcAudioConfig(profile));
-
-  // при смене профиля — подхватить профильный конфиг
-  useEffect(() => {
-    setCfg(readRtcAudioConfig(profile));
+  const subscribe = useCallback((notify: () => void) => {
+    const name = "altnet-rtc-audio-" + profile;
+    window.addEventListener(name, notify);
+    window.addEventListener("storage", notify);
+    return () => {
+      window.removeEventListener(name, notify);
+      window.removeEventListener("storage", notify);
+    };
   }, [profile]);
-
-  // persist
-  useEffect(() => {
-    writeRtcAudioConfig(profile, cfg);
-  }, [profile, cfg]);
-
-  const patch = (p: Partial<RtcAudioConfig>) => {
-    setCfg((prev) => ({ ...prev, ...p }));
-  };
-
-  const reset = () => setCfg(getDefaultRtcAudioConfig(profile));
-
-  return [cfg, patch, reset];
+  const raw = useSyncExternalStore(subscribe, () => stored(profile), () => null);
+  const cfg = useMemo(() => readRtcAudioConfig(profile), [profile, raw]);
+  return [cfg,
+    changes => writeRtcAudioConfig(profile, {...readRtcAudioConfig(profile), ...changes}),
+    () => writeRtcAudioConfig(profile, getDefaultRtcAudioConfig(profile))];
 }

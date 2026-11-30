@@ -1,0 +1,284 @@
+"""Дорожки VP8 принятого Эфира поверх уже проверенного сигнального TLS-сокета."""
+import asyncio
+import base64
+from collections import deque
+import re
+import secrets
+import struct
+import time
+
+VERSION = 1
+FORMATS = {"720p30": (1280, 720, 30), "720p60": (1280, 720, 60),
+           "1080p30": (1920, 1080, 30), "1080p60": (1920, 1080, 60)}
+MAX_FRAME = 96 * 1024
+MAX_QUEUE = 192 * 1024
+MAX_SNAPSHOT = 320 * 1024
+HEADER = struct.Struct("!II")
+
+
+def check(condition):
+    if not condition:
+        raise ValueError("Некорректная дорожка Эфира.")
+
+
+def description(value):
+    check(isinstance(value, dict) and set(value) == {"v", "id", "source", "format", "codec"})
+    check(type(value["v"]) is int and value["v"] == VERSION and value["codec"] == "vp8")
+    check(isinstance(value["id"], str) and re.fullmatch("[0-9a-f]{32}", value["id"]))
+    check(value["source"] in ("camera", "screen") and isinstance(value["format"], str) and value["format"] in FORMATS)
+    return value
+
+
+def keyframe(data, fmt):
+    check(3 < len(data) <= MAX_FRAME)
+    tag = int.from_bytes(data[:3], "little")
+    check(tag & 16 and (tag >> 1) & 7 <= 3 and tag >> 5 <= len(data)-3)
+    key = not tag & 1
+    if key:
+        check(len(data) >= 10 and data[3:6] == b"\x9d\x01\x2a")
+        check(struct.unpack_from("<HH", data, 6) == FORMATS[fmt][:2])
+    return key
+
+
+class Pictures:
+    """При перегрузке следующий декодируемый участок начинается с опорного кадра."""
+    def __init__(self):
+        self.frames = deque()
+        self.bytes = 0
+        self.need_key = True
+        self.dropped = False
+        self.ready = asyncio.Event()
+
+    def clear(self):
+        self.frames.clear()
+        self.bytes = 0
+        self.need_key = True
+        self.ready.clear()
+
+    def put(self, stamp, data, key):
+        if self.bytes+len(data) > MAX_QUEUE or len(self.frames) >= 18:
+            self.clear()
+            self.dropped = True
+        if self.need_key and not key:
+            return
+        self.need_key = False
+        self.frames.append((stamp, data))
+        self.bytes += len(data)
+        self.ready.set()
+
+    def pop(self):
+        stamp, data = self.frames.popleft()
+        self.bytes -= len(data)
+        if not self.frames:
+            self.ready.clear()
+        return stamp, data
+
+
+class Tracks:
+    def __init__(self, lobby, write_packet):
+        self.lobby = lobby
+        self.write_packet = write_packet
+        self.local = None
+        self.targets = {}
+        self.jobs = set()
+        self.incoming = {}
+        self.formats = set()
+        self.last_poll = 0.
+        self.room = None
+        self.last_stamp = -1
+        self.error = ""
+        self.cursor = 0
+
+    def job(self, work):
+        task = asyncio.create_task(work)
+        self.jobs.add(task)
+        task.add_done_callback(self.jobs.discard)
+
+    def member(self, who):
+        return self.lobby.video.connection(who)
+
+    def stop(self):
+        self.local = None
+        for job in self.jobs:
+            job.cancel()
+        self.targets.clear()
+
+    def close(self):
+        self.stop()
+        for _, _, writer in self.incoming.values():
+            writer.close()
+        self.incoming.clear()
+        self.formats.clear()
+        self.room = None
+        self.error = ""
+
+    def disconnected(self, who):
+        if who in self.targets:
+            self.stop()
+            self.error = "Состав соединений изменился. Для продолжения включите передачу снова."
+        track = self.incoming.pop(who, None)
+        if track:
+            track[2].close()
+
+    def start(self, source, fmt):
+        check(self.local is None and self.lobby.room and self.lobby.session.phase == "connected")
+        check(not self.lobby.video.capture and not self.lobby.video.resume)
+        desc = description({"v": VERSION, "id": secrets.token_hex(16), "source": source, "format": fmt, "codec": "vp8"})
+        targets = [(p, self.member(p["id"])) for p in self.lobby.roster if p["id"] != self.lobby.me["id"]]
+        check(0 < len(targets) <= 7 and all(m and self.lobby.known[p["id"]][0] == p for p,m in targets))
+        self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
+        for peer, member in targets:
+            queue = Pictures()
+            self.targets[peer["id"]] = queue
+            self.job(self.send(peer, member, desc, queue))
+        return desc["id"]
+
+    async def send(self, peer, member, desc, queue):
+        writer = None
+        who = peer["id"]
+        active = lambda: self.local is desc and self.member(who) is member and self.lobby.room == self.room
+        try:
+            await queue.ready.wait()
+            if not active():
+                return
+            reader, writer = await self.lobby.signal_stream(peer, self.lobby.known[who][1])
+            if not active():
+                return
+            await self.write_packet(writer, {"room": self.room, "track": desc})
+            if await asyncio.wait_for(reader.readexactly(1), 8) != b"A":
+                raise ValueError("unsupported")
+            outstanding = deque()
+            credit = asyncio.Event()
+            credit.set()
+
+            async def feedback():
+                while active():
+                    ack = await reader.readexactly(1)
+                    check(outstanding and ack in (b"A", b"K"))
+                    outstanding.popleft()
+                    if ack == b"K":
+                        queue.clear()
+                        queue.dropped = True
+                    credit.set()
+
+            async def publish():
+                while active():
+                    await queue.ready.wait()
+                    if not queue.frames:
+                        continue
+                    # Ограничиваем окно и по количеству кадров, и по байтам.
+                    # Несколько кадров могут лететь без ожидания полного RTT.
+                    if len(outstanding) >= 18 or sum(outstanding)+len(queue.frames[0][1]) > MAX_QUEUE:
+                        credit.clear()
+                        await asyncio.wait_for(credit.wait(), 6)
+                        continue
+                    stamp, data = queue.pop()
+                    outstanding.append(len(data))
+                    writer.write(HEADER.pack(stamp, len(data)))
+                    for at in range(0, len(data), 4096):
+                        while active() and member[2] is not None and member[2].qsize() >= 3:
+                            await asyncio.sleep(.01)
+                        if not active():
+                            return
+                        writer.write(data[at:at+4096])
+                        await asyncio.wait_for(writer.drain(), 2)
+
+            tasks = [asyncio.create_task(feedback()), asyncio.create_task(publish())]
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            if active():
+                self.stop()
+                self.error = "Дорожка остановлена. Проверьте связь и поддержку HD у всех участников."
+        finally:
+            if writer:
+                writer.close()
+
+    def put(self, stamp, data):
+        check(type(stamp) is int and self.last_stamp < stamp <= 0xffffffff)
+        key = keyframe(data, self.local["format"])
+        self.last_stamp = stamp
+        for queue in self.targets.values():
+            queue.put(stamp, data, key)
+
+    def push(self, arg):
+        check(self.local and arg.get("id") == self.local["id"] and self.room == self.lobby.room)
+        frames = arg.get("frames")
+        check(isinstance(frames, list) and 1 <= len(frames) <= 6)
+        for frame in frames:
+            stamp, encoded = frame["ms"], frame["data"]
+            check(isinstance(encoded, str) and len(encoded) <= (MAX_FRAME+2)//3*4)
+            data = base64.b64decode(encoded, validate=True)
+            self.put(stamp, data)
+        congested = any(q.dropped for q in self.targets.values())
+        for queue in self.targets.values():
+            queue.dropped = False
+        return {"needKey": any(q.need_key for q in self.targets.values()), "congested": congested}
+
+    async def receive(self, who, room, desc, reader, writer):
+        desc = description(desc)
+        member = self.member(who)
+        if (not member or self.lobby.room != room or self.room != room or who in self.incoming or
+                desc["format"] not in self.formats or time.monotonic()-self.last_poll > 4):
+            return
+        queue = Pictures()
+        self.incoming[who] = (desc, queue, writer)
+        last = -1
+        # Даже авторизованный контакт ограничен по частоте и размеру данных.
+        width, height, fps = FORMATS[desc["format"]]
+        byte_rate = width * height * fps * .12 / 8
+        byte_tokens = MAX_QUEUE
+        tokens, updated = float(fps), time.monotonic()
+        try:
+            writer.write(b"A")
+            await writer.drain()
+            while self.member(who) is member and self.lobby.room == room and who in self.incoming:
+                stamp, size = HEADER.unpack(await asyncio.wait_for(reader.readexactly(HEADER.size), 8))
+                check(last < stamp and 3 < size <= MAX_FRAME)
+                now = time.monotonic()
+                check(now-self.last_poll <= 4 and desc["format"] in self.formats)
+                elapsed = now - updated
+                tokens = min(fps, tokens + elapsed*fps)
+                byte_tokens = min(MAX_QUEUE, byte_tokens + elapsed*byte_rate)
+                delay = max(0., (1-tokens)/fps, (size-byte_tokens)/byte_rate)
+                if delay:
+                    await asyncio.sleep(delay)
+                tokens = min(fps, tokens + delay*fps) - 1
+                byte_tokens = min(MAX_QUEUE, byte_tokens + delay*byte_rate) - size
+                updated = time.monotonic()
+                data = await asyncio.wait_for(reader.readexactly(size), 5)
+                check(self.member(who) is member and self.room == room and self.incoming.get(who, (None,))[0] is desc)
+                key = keyframe(data, desc["format"])
+                check(last >= 0 or key)
+                last = stamp
+                queue.put(stamp, data, key)
+                writer.write(b"K" if queue.need_key else b"A")
+                await writer.drain()
+        finally:
+            if self.incoming.get(who, (None,))[0] is desc:
+                self.incoming.pop(who)
+
+    def snapshot(self, formats):
+        check(isinstance(formats, list) and len(formats) <= len(FORMATS) and all(isinstance(f, str) and f in FORMATS for f in formats))
+        self.formats, self.last_poll, self.room = set(formats), time.monotonic(), self.lobby.room
+        available = list(self.incoming.items())
+        frames = {}
+        budget = MAX_SNAPSHOT
+        if available:
+            start = self.cursor % len(available)
+            self.cursor += 1
+            for who,(desc,queue,_) in available[start:]+available[:start]:
+                batch = []
+                while queue.frames and len(queue.frames[0][1]) <= budget and len(batch) < 8:
+                    stamp, data = queue.pop()
+                    budget -= len(data)
+                    batch.append({"ms": stamp, "data": base64.b64encode(data).decode("ascii")})
+                frames[who] = {"track": desc, "frames": batch}
+        return {"local": self.local, "tracks": frames, "error": self.error}
+

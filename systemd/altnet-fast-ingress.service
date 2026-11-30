@@ -1,0 +1,18 @@
+[Unit]
+Description=Restrict unsolicited overlay traffic to AltNet application ports
+Before=yggdrasil.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/altnet/fast-ingress.py
+ExecReload=/usr/bin/python3 -IB /usr/local/lib/altnet/fast-ingress.py
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/lock
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

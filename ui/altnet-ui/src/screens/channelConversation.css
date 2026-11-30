@@ -1,0 +1,47 @@
+.altnet-server[data-channel-kind="text"],
+.altnet-server[data-channel-kind="text"] .altnet-server-body,
+.altnet-server[data-channel-kind="text"] .altnet-server-body > section { gap:8px; }
+.altnet-server[data-channel-kind="text"] > details { padding:7px 12px; border-radius:8px; }
+.cc-channel-line { display:flex; align-items:center; gap:8px; color:var(--an-accent); font-size:12px; }
+.cc-channel-line small { font-size:10px; color:var(--an-muted); }
+.cc-status { position:relative; }
+.cc-status summary { display:flex; align-items:center; justify-content:center; min-width:35px; height:36px; gap:6px; padding:0 8px; border:1px solid var(--an-line); border-radius:6px; color:var(--an-muted); cursor:pointer; font-size:12px; }
+.cc-status summary::-webkit-details-marker { display:none; }
+.cc-status > div { position:absolute; z-index:4; top:calc(100% + 5px); right:0; width:min(220px,65vw); border:1px solid var(--an-line); border-radius:8px; padding:10px; display:flex; flex-wrap:wrap; gap:6px; background:var(--an-panel); }
+.cc-history { flex:1; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; border:1px solid var(--an-line); border-radius:10px; background:var(--an-panel); scrollbar-width:thin; }
+.cc-history-inner { max-width:900px; padding:16px; margin:0 auto; display:flex; flex-direction:column; gap:10px; }
+.cc-entry { display:block; min-width:0; max-width:min(87%,620px); align-self:flex-start; padding:5px 12px 11px; color:var(--an-ink); background:var(--an-bg); border:1px solid var(--an-line); border-radius:4px 12px 12px; font-size:14px; outline:none; overflow-wrap:anywhere; }
+.cc-entry:focus { outline:2px solid var(--an-accent); outline-offset:1px; }
+.cc-entry[data-from="me"] { align-self:flex-end; background:var(--an-soft); border-radius:12px 4px 12px 12px; }
+.cc-entry[data-from="sys"] { align-self:center; width:auto; max-width:95%; text-align:center; border:0; background:transparent; color:var(--an-muted); font-size:12px; padding:4px 8px; }
+.cc-entry[data-from="sys"] header { display:none; }
+.cc-entry header { display:flex; align-items:center; min-height:28px; gap:8px; font-size:11px; color:var(--an-muted); }
+.cc-entry header b { color:var(--an-ink); font-size:12px; }
+.cc-entry .cv-file { margin-top:6px; }
+.cc-tools { display:flex; gap:2px; margin-left:auto; padding-left:6px; }
+.cc-tools button, .cc-reply-draft > button { display:grid; place-items:center; border-radius:4px; width:31px; height:31px; color:var(--an-muted); }
+.cc-tools button:hover, .cc-reply-draft > button:hover, .cc-attach:hover { background:var(--an-surface); color:var(--an-ink); }
+.cc-composer { min-width:0; border:1px solid var(--an-line); padding:6px; background:var(--an-panel); border-radius:10px; }
+.cc-composer small { display:block; padding:3px 7px; color:var(--an-muted); font-size:11px; }
+.cc-reply-draft { display:flex; align-items:center; gap:4px; margin-bottom:4px; }
+.cc-reply-draft .cv-reply { margin:0; flex:1; min-width:0; }
+.cc-write-row { display:flex; align-items:center; gap:4px; }
+.cc-attach, .cc-send { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-width:42px; min-height:42px; border-radius:6px; }
+.cc-attach { color:var(--an-muted); }
+.cc-send { padding:0 12px; color:var(--an-on-accent); background:var(--an-accent); font-weight:650; font-size:13px; }
+.cc-composer button:disabled { opacity:.5; }
+.cc-write-row textarea { flex:1; min-width:0; background:var(--an-bg); border:1px solid var(--an-line); border-radius:6px; padding:10px; outline:none; font-size:14px; }
+.cc-write-row textarea:focus-visible { border-color:var(--an-accent); }
+@container server (max-width:640px) {
+  .cc-history-inner { padding:8px; gap:6px; }
+  .cc-entry { max-width:96%; font-size:13px; padding:3px 8px 7px; }
+  .cc-send span { display:none; }
+  .cc-send { padding:0 8px; }
+  .altnet-server[data-channel-kind="text"] > div:first-child { padding:6px 10px; }
+  .cc-status summary span { display:none; }
+  .cc-status > div { right:-45px; }
+  .cc-write-row textarea { resize:none; }
+}
+@media (max-height:620px) {
+  .altnet-server[data-channel-kind="text"] { min-height:342px; }
+}

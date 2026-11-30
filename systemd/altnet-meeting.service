@@ -1,0 +1,25 @@
+[Unit]
+Description=AltNet encrypted contact rendezvous
+Requires=altnet-meeting-router.service
+After=altnet-meeting-router.service
+PartOf=altnet-meeting-router.service
+StartLimitIntervalSec=0
+
+[Service]
+NetworkNamespacePath=/run/netns/altnet-meeting
+DynamicUser=yes
+LoadCredential=access:/var/lib/altnet-meeting/tls/access
+LoadCredential=key.pem:/var/lib/altnet-meeting/tls/key.pem
+LoadCredential=cert.pem:/var/lib/altnet-meeting/tls/cert.pem
+ExecStart=/usr/bin/python3 -I -B /opt/altnet-browser/Browser/altnet-linux/meeting_directory.py ${CREDENTIALS_DIRECTORY}
+Restart=always
+RestartSec=4
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+MemoryMax=96M
+LimitNOFILE=128
+
+[Install]
+WantedBy=multi-user.target

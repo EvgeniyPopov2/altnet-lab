@@ -119,6 +119,8 @@ async def write_packet(writer,obj):
 
 
 video_module = runpy.run_path(str(Path(__file__).with_name("air_video.py")))
+track_module = runpy.run_path(str(Path(__file__).with_name("air_tracks.py")))
+capture_module = runpy.run_path(str(Path(__file__).with_name("air_capture.py")))
 
 
 class Lobby:
@@ -126,7 +128,8 @@ class Lobby:
         self.voice=voice
         self.session=voice.Session()
         self.video=video_module["Video"](self)
-        self.session.on_peer_left = self.video.disconnected
+        self.tracks = track_module["Tracks"](self, write_packet)
+        self.session.on_peer_left = self.peer_left
         self.device=self.pair=self.interface=self.endpoint=self.me=self.server=None
         self.check_route_at=0
         self.watch_route=None
@@ -218,6 +221,10 @@ class Lobby:
         await self.links.listen()
         await self.links.restore_transport()
 
+    def peer_left(self, who):
+        self.tracks.disconnected(who)
+        self.video.disconnected(who)
+
     def wake_delivery(self,person):
         if person in self.wakes:self.wakes[person].set()
 
@@ -236,6 +243,9 @@ class Lobby:
             address=writer.get_extra_info("peername")[0]
             sender,=[v for v,d in self.known.values() if d==cert and v["address"]==address]
             packet=await asyncio.wait_for(read_packet(reader),4)
+            if isinstance(packet, dict) and set(packet) == {"track", "room"}:
+                await self.tracks.receive(sender["id"], packet["room"], packet["track"], reader, writer)
+                return
             if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] in (1,2,3,4,5):
                 await self.video.receive(sender["id"], packet["room"], reader, writer,packet["video"])
                 return
@@ -354,6 +364,7 @@ class Lobby:
         if self.room:
             require(self.session.phase=="connected" and self.session.room)
             self.session.room.extend(routes)
+            self.tracks.close()  # Захват экрана одобрен для прежнего состава.
         else:
             if self.links:
                 self.links.next_restore=0
@@ -362,6 +373,7 @@ class Lobby:
         self.room,self.host,self.roster=room,host,entries
 
     async def end(self):
+        self.tracks.close()
         self.video.close()
         for job in self.jobs: job.cancel()
         if self.jobs: await asyncio.gather(*list(self.jobs),return_exceptions=True)
@@ -468,9 +480,30 @@ class Lobby:
         elif op=="airLeave":await self.end()
         elif op=="airNoise":
             self.session.noise.configure(arg["preset"])
+        elif op in ("airTrackOpen", "airTrackPush", "airTrackPoll", "airTrackStop"):
+            require(self.room and self.room == arg.get("room"))
+            if op == "airTrackOpen":
+                native = arg.get("native", False)
+                device = arg.get("device", "")
+                require(type(native) is bool and isinstance(device,str) and len(device)<=16)
+                if native:
+                    require(capture_module["capabilities"]().get(arg["source"]))
+                track_id = self.tracks.start(arg.get("source"), arg.get("format"))
+                if native:
+                    self.tracks.job(capture_module["run"](self.tracks,self.tracks.local,
+                        track_module["FORMATS"][arg["format"]],video_module["camera_args"],device,track_module["MAX_FRAME"]))
+                return track_id
+            if op == "airTrackPush":
+                return self.tracks.push(arg)
+            if op == "airTrackPoll":
+                return {**self.tracks.snapshot(arg.get("formats")), "capture":capture_module["capabilities"]()}
+            if self.tracks.local and self.tracks.local["id"] == arg.get("id"):
+                self.tracks.stop()
+            return None
         elif op in ("airCameraOn", "airCameraOff", "airVideoFrames"):
             require(self.room and self.room == arg.get("room"))
             if op == "airCameraOn":
+                require(self.tracks.local is None)
                 device = arg.get("device", "")
                 require(isinstance(device, str) and len(device) <= 16)
                 resume = arg.get("resume", False)

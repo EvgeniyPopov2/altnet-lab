@@ -1,7 +1,11 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import "./index.css";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, MotionConfig, useReducedMotion } from "framer-motion";
+import { ArrowRight, ChevronDown, Compass, Globe2, House, Layers3, Mail as MailIcon, MessageCircle, Mic, Palette, Radio, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Star, UserRound, VenetianMask, Zap, type LucideIcon } from "lucide-react";
+import AppearanceDialog from "./components/AppearanceDialog";
+import { useAppearance } from "./core/settings/appearance";
+import "./workspaceAppearance.css";
 
 const BrowserAlt = lazy(() => import("./screens/BrowserAlt"));
 const SiteBuilder = lazy(() => import("./screens/SiteBuilder"));
@@ -13,9 +17,11 @@ const Servers = lazy(() => import("./screens/Servers"));
 import SecurityCenter from "./screens/SecurityCenter";
 import Mail from "./screens/Mail";
 import QuickSwitcher, { type QSItem } from "./components/QuickSwitcher";
-import NetStatus from "./components/NetStatus";
+import WorkspaceHome from "./screens/WorkspaceHome";
 import BridgeConnection from "./components/BridgeConnection";
 import MobileNavigation from "./components/MobileNavigation";
+import { RoomMark } from "./design/MotifArt";
+import ContactAirWindow from "./components/rtc/ContactAirWindow";
 import { usePrivacyProfile } from "./core/settings/profile";
 import { createBrowserTab } from "./core/sites/browserNavigation";
 import { SecurityCoach } from "./core/security/coach";
@@ -25,27 +31,55 @@ import { usePanicMode } from "./core/security/usePanicMode";
 import { SecurityCoachHost } from "./components/security/SecurityCoachHost";
 import CallWindow, { type CallWindowModel } from "./components/rtc/CallWindow";
 import VoiceVideoSettingsModal from "./components/settings/VoiceVideoSettingsModal";
+import { accountService } from "./core/identity/accountService";
+import IdentityPanel, { IdentityWelcome } from "./components/identity/IdentityPanel";
+import { VerifiedContact } from "./components/identity/IdentityContacts";
+import type { RecoveryKit } from "./components/identity/IdentityAccess";
+import { isContactLink } from "./components/identity/contactAddress";
 
 type Section =
   | "feed"
   | "messages"
   | "servers"
   | "explore"
-  | "browser"
   | "mail"
   | "reputation"
   | "security"
   | "profile";
 
 type RailView = "global" | "messages" | "servers";
+type SiteSurface = "browser" | "builder";
+
+// Ссылка выбирает только начальный экран. Сетевые команды из адреса не принимаются.
+function readChannelLink() {
+  const match = /^#section\/servers\/(wt|altdev|mid|cheb)\/([a-z]{1,16})$/.exec(window.location.hash);
+  return match ? { serverId: match[1], channelId: match[2] } : null;
+}
+
+function entrySection(): Section | SiteSurface {
+  if (readChannelLink()) return "servers";
+  switch (window.location.hash) {
+    case "#section/messages": return "messages";
+    case "#section/servers": return "servers";
+    case "#section/mail": return "mail";
+    case "#section/explore": return "explore";
+    case "#section/reputation": return "reputation";
+    case "#section/security": return "security";
+    case "#section/profile": return "profile";
+    case "#section/av-settings": return "profile";
+    case "#section/browser": return "browser";
+    case "#section/builder": return "builder";
+    default: return "feed";
+  }
+}
 
 const RailBtn = ({
-  icon,
+  icon: Icon,
   label,
   active,
   onClick,
 }: {
-  icon: string;
+  icon: LucideIcon;
   label: string;
   active?: boolean;
   onClick: () => void;
@@ -55,25 +89,22 @@ const RailBtn = ({
     aria-label={label}
     aria-current={active ? "page" : undefined}
     onClick={onClick}
-    className={`w-12 h-12 rounded-2xl flex items-center justify-center transition
-      ${
-        active
-          ? "bg-indigo-600 text-white"
-          : "bg-white/10 text-white/80 hover:bg-white/20 hover:text-white"
-      }`}
+    className="an-rail-link"
     type="button"
   >
-    <span className="text-lg">{icon}</span>
+    <Icon size={20} aria-hidden="true"/><span>{label}</span>
   </button>
 );
 
 const ListItem = ({
   title,
+  callsign,
   subtitle,
   active,
   onClick,
 }: {
   title: string;
+  callsign?: string;
   subtitle?: string;
   active?: boolean;
   onClick?: () => void;
@@ -81,20 +112,50 @@ const ListItem = ({
   <button
     type="button"
     onClick={onClick}
-    className={`w-full text-left p-2 rounded-lg transition text-white/90
+    aria-current={active || undefined}
+    className={`altnet-room-row w-full text-left p-2 rounded-lg transition text-white/90
       ${active ? "bg-white/15" : "bg-white/5 hover:bg-white/10"}`}
   >
-    <div className="text-sm font-medium truncate">{title}</div>
-    {subtitle && <div className="text-xs text-white/60 truncate">{subtitle}</div>}
+    {callsign && <RoomMark motif="callsign" roomId={callsign} />}
+    <div className="min-w-0">
+      <div className="text-sm font-medium truncate">{title}</div>
+      {subtitle && <div className="text-xs text-white/60 truncate">{subtitle}</div>}
+    </div>
   </button>
 );
 
 export default function App() {
+  const [appearance, selectAppearance] = useAppearance();
+  const themeDialog = useRef<HTMLDialogElement>(null);
+  const reducedMotion = useReducedMotion();
   // Выбор профиля пока не управляет транспортом, но открытые вкладки не смешиваются.
   const [profile, setProfile] = usePrivacyProfile();
-  const [section, setSection] = useState<Section>("feed");
-  const [rail, setRail] = useState<RailView>("global");
-  const [builderOpen, setBuilderOpen] = useState(false);
+  const account = useSyncExternalStore(accountService.subscribe,accountService.getSnapshot);
+  const [backup,setBackup] = useState<RecoveryKit|null>(null);
+  const [invitation,setInvitation] = useState({value:"",sequence:0});
+  const lastAccountState = useRef(account.status);
+  const [trustedDmId,setTrustedDmId] = useState<string|null>(null);
+  const trusted = account.profiles?.[profile].contacts;
+  const trustedDm = trusted?.find(contact=>contact.id===trustedDmId);
+  useEffect(()=>{void accountService.initialize();},[]);
+  useEffect(()=>{
+    if(lastAccountState.current==="unlocked" && account.status!=="unlocked") {
+      setBackup(null); setTrustedDmId(null); setInvitation({value:"",sequence:0});
+    }
+    lastAccountState.current=account.status;
+  },[account.status]);
+  const [section, setSection] = useState<Section>(() => {
+    const section = entrySection();
+    return section === "browser" || section === "builder" ? "feed" : section;
+  });
+  const [rail, setRail] = useState<RailView>(() => section === "messages" || section === "servers" ? section : "global");
+  const [siteSurface, setSiteSurface] = useState<SiteSurface | null>(() => {
+    const entry = entrySection();
+    return entry === "builder" || entry === "browser" ? entry : null;
+  });
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const readerFrame = useRef<HTMLElement | null>(null);
+  const sectionFrame = useRef<HTMLElement | null>(null);
   const [browserNav, setBrowserNav] = useState<{ url: string; token: number; profile: "anon" | "fast" } | null>(null);
   // Сеансы вкладок раздельны по профилю и живут только в памяти приложения.
   const [anonTabs, setAnonTabs] = useState(() => [createBrowserTab()]);
@@ -106,10 +167,40 @@ export default function App() {
   const browserActiveId = profile === "anon" ? anonActiveId : fastActiveId;
   const setBrowserActiveId = profile === "anon" ? setAnonActiveId : setFastActiveId;
   const [qsOpen, setQsOpen] = useState(false);
-  const [voiceVideoOpen, setVoiceVideoOpen] = useState(false);
+  const [voiceVideoOpen, setVoiceVideoOpen] = useState(() => window.location.hash === "#section/av-settings");
+  const [channelLink, setChannelLink] = useState(readChannelLink);
+  const channelLinkHandled = useCallback(() => setChannelLink(null), []);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [dmSearch, setDmSearch] = useState("");
   const [serverSearch, setServerSearch] = useState("");
+
+  useEffect(() => {
+    function followSectionLink() {
+      if (location.hash && !location.hash.startsWith("#section/")) return;
+      const next = entrySection();
+      const channel = readChannelLink();
+      setChannelLink(channel);
+      if (channel) setSelectedServerId(channel.serverId);
+      setMobilePanelOpen(false);
+      setVoiceVideoOpen(location.hash === "#section/av-settings");
+      if (next === "browser" || next === "builder") { setSiteSurface(next); return; }
+      setSiteSurface(null);
+      setRail(next === "messages" || next === "servers" ? next : "global");
+      setSection(next);
+    }
+    window.addEventListener("hashchange", followSectionLink);
+    function previewContact(event:Event) {
+      const uri = (event as CustomEvent).detail?.uri;
+      if (!isContactLink(uri)) return;
+      setInvitation(prev=>({value:uri,sequence:prev.sequence+1})); setSiteSurface(null); setSection("profile"); setRail("global"); setMobilePanelOpen(false);
+    }
+    window.addEventListener("altnet:contact-invite",previewContact);
+    window.dispatchEvent(new Event("altnet:contact-ready"));
+    return () => {
+      window.removeEventListener("hashchange", followSectionLink);
+      window.removeEventListener("altnet:contact-invite",previewContact);
+    };
+  }, []);
 
   // Security Coach: короткая подсказка при смене профиля
   useEffect(() => {
@@ -167,30 +258,35 @@ export default function App() {
     () => [
       {
         id: "henk",
+        callsign: "air",
         title: "Henk",
         subtitle: "в сети • 5 мин назад",
         caps: { contactId: "henk", supportsAnon: true, supportsFast: true },
       },
       {
         id: "valerych",
+        callsign: "walk",
         title: "Валерыч",
         subtitle: "anon-only • не в сети",
         caps: { contactId: "valerych", supportsAnon: true, supportsFast: false },
       },
       {
         id: "crystal",
+        callsign: "sonya",
         title: "Crystallick",
         subtitle: "fast-only • новое: 3",
         caps: { contactId: "crystal", supportsAnon: false, supportsFast: true },
       },
       {
         id: "dencoldgrey",
+        callsign: "leo",
         title: "dencoldgrey",
         subtitle: "Пишет…",
         caps: { contactId: "dencoldgrey", supportsAnon: true, supportsFast: true },
       },
       {
         id: "curdone",
+        callsign: "maya",
         title: "Curd_one",
         subtitle: "AFK",
         caps: { contactId: "curdone", supportsAnon: true, supportsFast: true },
@@ -201,16 +297,16 @@ export default function App() {
 
   const serverList: ServerItem[] = useMemo(
     () => [
-      { id: "wt", title: "War Thunder", subtitle: "текст/голос • 1.2k онлайн" },
-      { id: "cheb", title: "Cheburashka Lab", subtitle: "вики/файлы • 302 онлайн" },
-      { id: "altdev", title: "AltNet Dev", subtitle: "вики/чат • 53 онлайн" },
-      { id: "mid", title: "Midjourney", subtitle: "image-gen • 12k онлайн" },
+      { id: "wt", callsign: "studio-main", title: "War Thunder", subtitle: "текст/голос • 1.2k онлайн" },
+      { id: "cheb", callsign: "studio-library", title: "Cheburashka Lab", subtitle: "вики/файлы • 302 онлайн" },
+      { id: "altdev", callsign: "studio-notes", title: "AltNet Dev", subtitle: "вики/чат • 53 онлайн" },
+      { id: "mid", callsign: "me", title: "Midjourney", subtitle: "image-gen • 12k онлайн" },
     ],
     []
   );
 
   const [selectedDmId, setSelectedDmId] = useState<string>(dmList[0]?.id ?? "henk");
-  const [selectedServerId, setSelectedServerId] = useState<string>(serverList[0]?.id ?? "wt");
+  const [selectedServerId, setSelectedServerId] = useState<string>(() => readChannelLink()?.serverId ?? serverList[0]?.id ?? "wt");
 
   const selectedDm = useMemo(
     () => dmList.find((d) => d.id === selectedDmId) ?? dmList[0],
@@ -220,16 +316,6 @@ export default function App() {
   const selectedServer = useMemo(
     () => serverList.find((s) => s.id === selectedServerId) ?? serverList[0],
     [serverList, selectedServerId]
-  );
-
-  const dashboardStats = useMemo(
-    () => ({
-      directMessages: dmList.length,
-      servers: serverList.length,
-      panicActive: panic,
-      activeProfileLabel: profile === "anon" ? "Анонимный" : "Быстрый",
-    }),
-    [dmList.length, serverList.length, panic, profile]
   );
 
   // Заголовок шапки
@@ -243,8 +329,6 @@ export default function App() {
         return "Серверы";
       case "explore":
         return "Путешествия";
-      case "browser":
-        return builderOpen ? "Конструктор сайта" : "Браузер .alt";
       case "mail":
         return "Почта";
       case "reputation":
@@ -256,59 +340,102 @@ export default function App() {
       default:
         return "";
     }
-  }, [section, builderOpen]);
+  }, [section]);
+
+  useEffect(() => {
+    if (siteSurface) readerFrame.current?.focus({ preventScroll: true });
+    else if (returnFocus.current) {
+      if (returnFocus.current.isConnected && returnFocus.current.getClientRects().length) {
+        returnFocus.current.focus({ preventScroll: true });
+      }
+      returnFocus.current = null;
+    }
+  }, [siteSurface]);
 
   // Навигация
   const openFeed = () => {
+    setSiteSurface(null);
     setSection("feed");
     setRail("global");
     setMobilePanelOpen(false);
   };
 
   const openMessages = () => {
+    setSiteSurface(null);
     setSection("messages");
     setRail("messages");
     setMobilePanelOpen(true);
   };
 
   const openServers = () => {
+    setSiteSurface(null);
     setSection("servers");
     setRail("servers");
     setMobilePanelOpen(true);
   };
 
+  function showServer(id: string) {
+    openServers();
+    setSelectedServerId(id);
+    setMobilePanelOpen(false);
+  }
+  function showConversation(id: string) {
+    openMessages();
+    setTrustedDmId(null);
+    setSelectedDmId(id);
+    setMobilePanelOpen(false);
+  }
+
   const openExplore = () => {
+    setSiteSurface(null);
     setSection("explore");
     setRail("global");
     setMobilePanelOpen(false);
   };
 
-  const openBrowser = () => {
-    setSection("browser");
-    setRail("global");
+  const openBrowser = (trigger?: HTMLElement) => {
+    if (!siteSurface) returnFocus.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    if (section === "messages" || section === "servers") setRail(section);
     setMobilePanelOpen(false);
-    setBuilderOpen(false);
+    setSiteSurface("browser");
+  };
+
+  const openSharedSite = (address: string, trigger: HTMLElement) => {
+    const existing = browserTabs.find(tab => tab.url === address);
+    if (existing) setBrowserActiveId(existing.id);
+    else {
+      const tab = createBrowserTab(address);
+      setBrowserTabs(previous => [...previous, tab]);
+      setBrowserActiveId(tab.id);
+    }
+    setBrowserNav(null);
+    openBrowser(trigger);
   };
 
   const openMail = () => {
+    setSiteSurface(null);
     setSection("mail");
     setRail("global");
     setMobilePanelOpen(false);
   };
 
   const openReputation = () => {
+    setSiteSurface(null);
     setSection("reputation");
     setRail("global");
     setMobilePanelOpen(false);
   };
 
   const openProfile = () => {
+    if (section === "profile") sectionFrame.current?.scrollTo({top:0,behavior:"instant"});
+    setSiteSurface(null);
     setSection("profile");
     setRail("global");
     setMobilePanelOpen(false);
   };
 
   const openSecurityCenter = () => {
+    setSiteSurface(null);
     setSection("security");
     setRail("global");
     setMobilePanelOpen(false);
@@ -345,8 +472,7 @@ export default function App() {
   }, [panic]);
 
   // Quick Switcher — цели
-  const qsItems: QSItem[] = useMemo(
-    () => [
+  const qsItems: QSItem[] = [
       { id: "s:feed", kind: "section", label: "Лента", action: openFeed },
       { id: "s:messages", kind: "section", label: "Сообщения", action: openMessages },
       { id: "s:servers", kind: "section", label: "Серверы", action: openServers },
@@ -357,21 +483,16 @@ export default function App() {
       { id: "s:security", kind: "section", label: "Центр безопасности", action: openSecurityCenter },
       { id: "s:profile", kind: "section", label: "Профиль", action: openProfile },
 
-      { id: "dm:henk", kind: "dm", label: "Henk", hint: "Личные сообщения", action: openMessages },
-      { id: "dm:valerych", kind: "dm", label: "Валерыч", hint: "Личные сообщения", action: openMessages },
-
-      { id: "sv:wt", kind: "server", label: "War Thunder", hint: "текст/голос • 1.2k онлайн", action: openServers },
-      { id: "sv:altdev", kind: "server", label: "AltNet Dev", hint: "вики/чат • 53 онлайн", action: openServers },
-      { id: "sv:mid", kind: "server", label: "Midjourney", hint: "image-gen • 12k онлайн", action: openServers },
-    ],
-    []
-  );
+      ...dmList.map(dm => ({ id: "dm:" + dm.id, kind: "dm" as const, label: dm.title, hint: "Личные сообщения", action: () => showConversation(dm.id) })),
+      ...serverList.map(server => ({ id: "sv:" + server.id, kind: "server" as const, label: server.title, hint: server.subtitle, action: () => showServer(server.id) })),
+    ];
 
   // Хоткей Ctrl/Cmd + K
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const ctrlOrMeta = e.ctrlKey || e.metaKey;
       if (ctrlOrMeta && e.key.toLowerCase() === "k") {
+        if (document.querySelector("dialog[open]")) return;
         e.preventDefault();
         setQsOpen((v) => !v);
       }
@@ -381,37 +502,40 @@ export default function App() {
   }, []);
 
   // Плавная ширина бара
-  const railWidthPx = rail === "global" ? 80 : 288;
+  const railWidthPx = rail === "global" ? 94 : 288;
 
-  const ProfileSwitch = () => (
+  const profileSwitch = (
     <div className="hidden md:flex items-center gap-1 bg-white/10 rounded-xl p-1">
       <button
         onClick={() => setProfile("anon")}
+        aria-pressed={profile === "anon"}
         className={`px-2.5 py-1 rounded-lg text-sm ${
           profile === "anon" ? "bg-white/20 text-white" : "text-white/70 hover:bg-white/15"
         }`}
-        title="Анонимный (Tor/I2P)"
+        title="Анонимный (Tor)"
         type="button"
       >
-        🕶️ Анонимный
+        <VenetianMask size={15} aria-hidden="true"/> Анонимный
       </button>
       <button
         onClick={() => setProfile("fast")}
+        aria-pressed={profile === "fast"}
         className={`px-2.5 py-1 rounded-lg text-sm ${
           profile === "fast" ? "bg-white/20 text-white" : "text-white/70 hover:bg-white/15"
         }`}
-        title="Приватный быстрый (Yggdrasil/WireGuard)"
+        title="Приватный быстрый (Yggdrasil)"
         type="button"
       >
-        ⚡ Быстрый
+        <Zap size={15} aria-hidden="true"/> Быстрый
       </button>
     </div>
   );
 
-  const PanicPill = () => (
+  const panicPill = (
     <button
       type="button"
       onClick={() => setPanic(!panic)}
+      aria-pressed={panic}
       className={[
         "px-3 py-1.5 rounded-full text-sm border",
         panic
@@ -420,12 +544,13 @@ export default function App() {
       ].join(" ")}
       title={panic ? "Паника включена (fail-closed)" : "Включить панику (fail-closed)"}
     >
-      {panic ? "🛑 Паника" : "🛡️ Паника"}
+      <ShieldAlert size={15} aria-hidden="true"/> Паника
     </button>
   );
 
   return (
-    <div className="altnet-shell h-screen flex overflow-hidden">
+    <MotionConfig reducedMotion="user"><div className="altnet-shell h-screen flex overflow-hidden" data-appearance={appearance}>
+      <div className="altnet-client-layout" data-appearance={appearance} hidden={siteSurface !== null}>
       {mobilePanelOpen && (
         <button type="button" className="altnet-mobile-backdrop" aria-label="Закрыть меню" onClick={() => setMobilePanelOpen(false)} />
       )}
@@ -434,20 +559,20 @@ export default function App() {
         className={`altnet-sidebar ${mobilePanelOpen ? "altnet-sidebar--open" : ""} transition-all duration-200 bg-white/5 border-r border-white/10 flex flex-col gap-3 py-3`}
         initial={false}
         animate={{ width: railWidthPx }}
-        transition={{ type: "spring", stiffness: 260, damping: 30 }}
+        transition={reducedMotion ? { duration: 0 } : { type: "spring", stiffness: 260, damping: 30 }}
       >
         {rail === "global" && (
-          <div className="flex flex-col items-center gap-3">
-            <RailBtn icon="🏠" label="Лента" active={section === "feed"} onClick={openFeed} />
-            <RailBtn icon="💬" label="Сообщения" active={section === "messages"} onClick={openMessages} />
-            <RailBtn icon="🧩" label="Серверы" active={section === "servers"} onClick={openServers} />
-            <RailBtn icon="🧭" label="Путешествия" active={section === "explore"} onClick={openExplore} />
-            <RailBtn icon="🌐" label="Браузер .alt" active={section === "browser"} onClick={openBrowser} />
-            <RailBtn icon="📥" label="Почта" active={section === "mail"} onClick={openMail} />
-            <RailBtn icon="⭐" label="Репутация" active={section === "reputation"} onClick={openReputation} />
-            <RailBtn icon="🛡️" label="Безопасность" active={section === "security"} onClick={openSecurityCenter} />
-            <RailBtn icon="👤" label="Профиль" active={section === "profile"} onClick={openProfile} />
-          </div>
+          <nav className="an-rail-links" aria-label="Разделы AltNet">
+            <RailBtn icon={House} label="Лента" active={section === "feed"} onClick={openFeed} />
+            <RailBtn icon={MessageCircle} label="Сообщения" active={section === "messages"} onClick={openMessages} />
+            <RailBtn icon={Layers3} label="Серверы" active={section === "servers"} onClick={openServers} />
+            <RailBtn icon={Compass} label="Путешествия" active={section === "explore"} onClick={openExplore} />
+            <RailBtn icon={Globe2} label="Браузер .alt" onClick={() => openBrowser()} />
+            <RailBtn icon={MailIcon} label="Почта" active={section === "mail"} onClick={openMail} />
+            <RailBtn icon={Star} label="Репутация" active={section === "reputation"} onClick={openReputation} />
+            <RailBtn icon={ShieldCheck} label="Безопасность" active={section === "security"} onClick={openSecurityCenter} />
+            <RailBtn icon={UserRound} label="Профиль" active={section === "profile"} onClick={openProfile} />
+          </nav>
         )}
 
         {rail === "messages" && (
@@ -465,13 +590,18 @@ export default function App() {
               />
             </div>
             <div className="flex-1 overflow-y-auto space-y-1 pr-1">
+              {trusted?.filter(person=>(person.displayName+" "+person.callsign).toLocaleLowerCase("ru-RU").includes(dmSearch.trim().toLocaleLowerCase("ru-RU"))).map(person=>
+                <ListItem key={person.id} title={person.displayName} subtitle={person.callsign+" · Проверен"} active={trustedDmId===person.id}
+                  onClick={()=>{setTrustedDmId(person.id);setSection("messages");setMobilePanelOpen(false);}}/>)}
               {dmList.filter((d) => d.title.toLocaleLowerCase("ru-RU").includes(dmSearch.trim().toLocaleLowerCase("ru-RU"))).map((d) => (
                 <ListItem
                   key={d.id}
                   title={d.title}
+                  callsign={d.callsign}
                   subtitle={d.subtitle}
-                  active={selectedDmId === d.id}
+                  active={!trustedDm && selectedDmId === d.id}
                   onClick={() => {
+                    setTrustedDmId(null);
                     setSelectedDmId(d.id);
                     setSection("messages");
                     setMobilePanelOpen(false);
@@ -499,6 +629,7 @@ export default function App() {
                 <ListItem
                   key={s.id}
                   title={s.title}
+                  callsign={s.callsign}
                   subtitle={s.subtitle}
                   active={selectedServerId === s.id}
                   onClick={() => {
@@ -512,34 +643,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Профиль — внизу */}
-        <div className="mt-auto px-4">
-          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-indigo-500 to-fuchsia-500 flex items-center justify-center font-bold">
-            E
-          </div>
-          <div className="mt-2 grid grid-cols-3 gap-1">
-            <button className="h-8 rounded-lg bg-white/10 hover:bg-white/20 text-xs" title="Статус" type="button">
-              ●
-            </button>
-            <button
-              className="h-8 rounded-lg bg-white/10 hover:bg-white/20 text-xs"
-              title="Настройки"
-              onClick={openProfile}
-              type="button"
-            >
-              ⚙️
-            </button>
-            <button
-              className={`h-8 rounded-lg text-xs ${
-                section === "profile" ? "bg-indigo-600" : "bg-white/10 hover:bg-white/20"
-              }`}
-              title="Профиль"
-              onClick={openProfile}
-              type="button"
-            >
-              👤
-            </button>
-          </div>
+        <div className="an-rail-footer">
+          <button type="button" title="Настройки" aria-label="Настройки" onClick={openProfile}><SlidersHorizontal size={18}/><span>Настройки</span></button>
         </div>
       </motion.aside>
 
@@ -547,7 +652,9 @@ export default function App() {
       <div className="altnet-content flex-1 min-w-0 flex flex-col">
         <header className="altnet-header px-4 py-3 border-b border-white/10 bg-white/5 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <img src="/altnet-logo.png" alt="AltNet" className="h-8 w-8 shrink-0 object-contain" />
+            <button type="button" className="an-brand-switch" aria-label="Оформление" title="Оформление" aria-haspopup="dialog" onClick={() => themeDialog.current?.showModal()}>
+              <img src="/altnet-logo.png" alt="" width="30" height="30"/><ChevronDown size={12} aria-hidden="true"/>
+            </button>
             {rail !== "global" && (
               <button type="button" className="altnet-mobile-list-button" aria-expanded={mobilePanelOpen} onClick={() => setMobilePanelOpen(true)}>
                 {rail === "messages" ? "Чаты" : "Серверы"}
@@ -565,7 +672,7 @@ export default function App() {
             )}
 
             <motion.div
-              className="text-lg font-semibold text-white/90"
+              className={`text-lg font-semibold text-white/90 ${rail !== "global" ? "altnet-list-title" : ""}`}
               key={`hdr-${section}`}
               initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
@@ -576,104 +683,64 @@ export default function App() {
           </div>
 
           <div className="altnet-header-actions flex items-center gap-2">
-            <PanicPill />
-            <ProfileSwitch />
+            {(section === "messages" || section === "servers") && (
+              <button type="button" className="altnet-reader-launch" aria-label="Открыть браузер"
+                title="Открыть браузер" onClick={event => openBrowser(event.currentTarget)}>
+                <Globe2 size={17} aria-hidden="true" /> <span>Браузер</span>
+              </button>
+            )}
+            {panicPill}
+            {profileSwitch}
 
             <button
-              className="px-3 py-1.5 rounded-full text-sm bg-white/10 hover:bg-white/20"
+              className="altnet-header-tool px-3 py-1.5 rounded-full text-sm bg-white/10 hover:bg-white/20"
               onClick={() => setQsOpen(true)}
               title="Быстрый переход (Ctrl+K)"
+              aria-label="Быстрый переход"
               type="button"
             >
-              ⌘K / Ctrl+K
+              <Search size={17} aria-hidden="true" /><span>⌘K / Ctrl+K</span>
             </button>
 
             <button
-              className={`px-3 py-1.5 rounded-full text-sm ${
+              className={`altnet-header-tool px-3 py-1.5 rounded-full text-sm ${
                 section === "mail" ? "bg-indigo-600/30 hover:bg-indigo-600/40" : "bg-white/10 hover:bg-white/20"
               }`}
               type="button"
               onClick={openMail}
               title="Открыть почту"
+              aria-label="Открыть почту"
             >
-              📥 Почта
+              <MailIcon size={17} aria-hidden="true" /><span>Почта</span>
             </button>
 
-            <button className="px-3 py-1.5 rounded-full text-sm bg-white/10 hover:bg-white/20" type="button">
-              ❓ Поддержка
-            </button>
           </div>
         </header>
         <BridgeConnection panic={panic} />
+        <ContactAirWindow enabled={profile==="fast" && !panic}/>
 
         <div className="altnet-main flex-1 p-4 overflow-hidden">
           <AnimatePresence mode="wait">
             <motion.main
-              key={section + (builderOpen ? "-builder" : "")}
+              ref={sectionFrame}
+              key={section}
               className="h-full min-h-0"
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.18 }}
             >
-              {section === "browser" &&
-                (builderOpen ? (
-                  <Suspense fallback={<div role="status" className="p-4 text-sm text-[#c9d0e9]">Открываем конструктор…</div>}><SiteBuilder
-                    onClose={() => setBuilderOpen(false)}
-                    onPublished={(url) => {
-                      setBuilderOpen(false);
-                      setBrowserNav({ url, token: Date.now(), profile });
-                    }}
-                  /></Suspense>
-                ) : (
-                  <Suspense fallback={<div role="status" className="p-4 text-sm">Открываем браузер…</div>}>
-                    <BrowserAlt key={profile} privacyProfile={profile} onOpenBuilder={() => setBuilderOpen(true)} navRequest={browserNav?.profile === profile ? browserNav : null} onNavConsumed={token => setBrowserNav(current => current?.token === token ? null : current)} tabs={browserTabs} setTabs={setBrowserTabs} activeId={browserActiveId} setActiveId={setBrowserActiveId} />
-                  </Suspense>
-                ))}
+              {section === "feed" && <IdentityWelcome status={account.status} open={openProfile}/>}
+              {section === "feed" && <WorkspaceHome contacts={dmList} servers={serverList} profile={profile} panic={panic}
+                openDm={showConversation} openServer={showServer} explore={openExplore} openProfile={openProfile} security={openSecurityCenter} changeProfile={setProfile}/>}
 
-              {section === "feed" && (
-                <div className="space-y-4">
-                  <div className="grid gap-3 md:grid-cols-4">
-                    <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                      <div className="text-xs uppercase tracking-wide text-white/50">Профиль</div>
-                      <div className="mt-2 text-lg font-semibold text-white/90">{dashboardStats.activeProfileLabel}</div>
-                    </div>
-
-                    <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                      <div className="text-xs uppercase tracking-wide text-white/50">DM</div>
-                      <div className="mt-2 text-lg font-semibold text-white/90">{dashboardStats.directMessages}</div>
-                    </div>
-
-                    <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                      <div className="text-xs uppercase tracking-wide text-white/50">Серверы</div>
-                      <div className="mt-2 text-lg font-semibold text-white/90">{dashboardStats.servers}</div>
-                    </div>
-
-                    <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                      <div className="text-xs uppercase tracking-wide text-white/50">Fail-closed (Паника)</div>
-                      <div
-                        className={`mt-2 text-lg font-semibold ${
-                          dashboardStats.panicActive ? "text-red-300" : "text-emerald-300"
-                        }`}
-                      >
-                        {dashboardStats.panicActive ? "Активна" : "Отключена"}
-                      </div>
-                      <div className="mt-1 text-xs text-white/60">Явный статус, а не абстрактные «сигналы».</div>
-                    </div>
-                  </div>
-
-                  <NetStatus profile={profile} onChangeProfile={setProfile} />
-                  <div className="rounded-2xl border border-white/10 bg-white/5 p-6 text-white/80">
-                    Популярное рядом (моки) — позже.
-                  </div>
-                </div>
-              )}
-
-              {section === "messages" && selectedDm && (
+              {section === "messages" && trustedDm && <div className="an-preferences"><VerifiedContact key={profile+trustedDm.id} contact={trustedDm} profile={profile}/></div>}
+              {section === "messages" && selectedDm && !trustedDm && (
                 <Suspense fallback={<div role="status" className="p-4 text-sm">Открываем раздел…</div>}>
                 <Messages
                   profile={profile}
                   dm={selectedDm}
+                  onOpenSite={openSharedSite}
                   onStartCall={openCall}
                   onOpenVoiceVideoSettings={() => setVoiceVideoOpen(true)}
                 />
@@ -685,13 +752,16 @@ export default function App() {
                 <Servers
                   profile={profile}
                   server={selectedServer}
+                  channelLink={channelLink}
+                  onChannelLinkHandled={channelLinkHandled}
+                  onOpenSite={openSharedSite}
                   onStartCall={openCall}
                   onOpenVoiceVideoSettings={() => setVoiceVideoOpen(true)}
                 />
                 </Suspense>
               )}
 
-              {section === "explore" && <ExploreDiscover />}
+              {section === "explore" && <ExploreDiscover onOpenServer={showServer} servers={serverList} />}
 
               {section === "mail" && <Mail profile={profile} />}
 
@@ -703,94 +773,31 @@ export default function App() {
 
               {section === "security" && <SecurityCenter />}
 
-              {section === "profile" && (
-                <div className="rounded-2xl border border-white/10 bg-white/5 p-6 text-white/80 space-y-4">
-                  <div>
-                    <div className="text-white/90 font-semibold">Сетевой профиль</div>
-                    <div className="text-sm text-white/60 mt-1">
-                      Профиль влияет на транспорт и ограничения приватности (fail-closed).
-                    </div>
+              {section === "profile" && <div className="an-preferences">
+                <IdentityPanel account={account} profile={profile} changeProfile={setProfile} invitation={invitation}
+                  onInvitationHandled={()=>setInvitation(prev=>({...prev,value:""}))} backup={backup} setBackup={setBackup}/>
+                <section className="an-pref-section"><header><Radio size={21}/><h1>Сетевой профиль</h1></header>
+                  <p>Выбранный профиль определяет правила связи. Статус подключения показан отдельно.</p>
+                  <div className="an-profile-options">{(["anon", "fast"] as const).map(p => {
+                    const Icon = p === "anon" ? VenetianMask : Zap;
+                    return <button key={p} type="button" onClick={() => setProfile(p)} aria-pressed={profile === p}>
+                      <Icon size={23}/><span><b>{p === "anon" ? "Анонимный" : "Быстрый"}</b><small>{p === "anon" ? "Tor" : "Yggdrasil"}</small></span>
+                    </button>;
+                  })}</div>
+                </section>
+                <section className="an-pref-section"><header><SlidersHorizontal size={21}/><h2>Настройки приложения</h2></header>
+                  <button className="an-pref-row" type="button" onClick={() => themeDialog.current?.showModal()}><Palette size={19}/><span><b>Тема интерфейса</b><small>{appearance === "pulse" ? "Пульс · тёмная" : "Фолио · светлая"}</small></span><ArrowRight size={16}/></button>
+                  <button className="an-pref-row" type="button" onClick={() => setVoiceVideoOpen(true)}><Mic size={19}/><span><b>Голос и видео</b><small>Микрофон, камера и режим ввода</small></span><ArrowRight size={16}/></button>
+                </section>
+                <section className="an-pref-section"><header><ShieldCheck size={21}/><h2>Безопасность</h2></header>
+                  <button className="an-pref-row" type="button" onClick={openSecurityCenter}><ShieldCheck size={19}/><span><b>Центр безопасности</b><small>Устройства, ключи и события</small></span><ArrowRight size={16}/></button>
+                  <p>При подозрении на компрометацию включите «Панику», чтобы заблокировать сетевые действия клиента.</p>
+                  <div className="an-pref-actions"><button className="an-alert-action" type="button" onClick={() => { setPanic(true); SecurityCoach.suspectedCompromise(); }}>
+                    <ShieldAlert size={17}/>Я думаю, устройство скомпрометировано</button>
+                    {panic && <button className="an-text-action" type="button" onClick={() => setPanic(false)}>Выключить панику</button>}
                   </div>
-
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => setProfile("anon")}
-                      className={`px-3 py-1.5 rounded-lg ${
-                        profile === "anon" ? "bg-indigo-600 text-white" : "bg-white/10 hover:bg-white/20"
-                      }`}
-                      type="button"
-                    >
-                      🕶️ Анонимный
-                    </button>
-                    <button
-                      onClick={() => setProfile("fast")}
-                      className={`px-3 py-1.5 rounded-lg ${
-                        profile === "fast" ? "bg-indigo-600 text-white" : "bg-white/10 hover:bg-white/20"
-                      }`}
-                      type="button"
-                    >
-                      ⚡ Быстрый
-                    </button>
-                  </div>
-
-                  <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-                    <div className="text-white/90 font-semibold">Безопасность</div>
-
-                    <div className="rounded-xl border border-white/10 bg-white/5 p-4 mt-3">
-                      <div className="text-white/90 font-semibold">Голос и видео</div>
-                      <div className="mt-2 text-sm text-white/70">
-                        Настройки микрофона, видео и режимов ввода (VAD/PTT). Часть опций может блокироваться policy
-                        профиля.
-                      </div>
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setVoiceVideoOpen(true)}
-                          className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/90 text-sm"
-                        >
-                          🎙️ Открыть «Голос и видео»
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="mt-3 text-sm text-white/70">
-                      Если вы подозреваете компрометацию устройства — включите «Панику». Это заблокирует сетевые действия
-                      и покажет чек‑лист.
-                    </div>
-
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPanic(true);
-                          SecurityCoach.suspectedCompromise();
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold"
-                      >
-                        🛑 Я думаю, устройство скомпрометировано
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={openSecurityCenter}
-                        className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/90 text-sm"
-                      >
-                        🛡️ Открыть Security Center
-                      </button>
-
-                      {panic && (
-                        <button
-                          type="button"
-                          onClick={() => setPanic(false)}
-                          className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/90"
-                        >
-                          Выключить панику
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
+                </section>
+              </div>}
             </motion.main>
           </AnimatePresence>
         </div>
@@ -807,7 +814,34 @@ export default function App() {
         }}
       />
 
-      {/* Quick Switcher */}
+      </div>
+      {siteSurface && (
+        <main className="altnet-site-surface" ref={readerFrame} tabIndex={-1}
+          aria-label={siteSurface === "browser" ? "Браузер AltNet" : "Конструктор сайта"}>
+          <Suspense fallback={<div role="status" className="p-4 text-sm">Открываем {siteSurface === "browser" ? "браузер" : "конструктор"}…</div>}>
+            {siteSurface === "builder" ? (
+              <SiteBuilder onClose={() => setSiteSurface("browser")} onPublished={url => {
+                setBrowserNav({ url, token: Date.now(), profile });
+                setSiteSurface("browser");
+              }} />
+            ) : (
+              <BrowserAlt key={profile} privacyProfile={profile} onOpenBuilder={() => setSiteSurface("builder")}
+                onOpenContact={card=>{setInvitation(prev=>({value:card,sequence:prev.sequence+1}));openProfile();}}
+                returnTo={{
+                  label: section === "messages" ? trustedDm?.displayName ?? selectedDm.title : section === "servers" ? selectedServer.title : headerTitle,
+                  callsign: section === "messages" ? (trustedDm ? undefined : selectedDm.callsign) : section === "servers" ? selectedServer.callsign : undefined,
+                  action: () => setSiteSurface(null),
+                }}
+                securityActions={{ panic, togglePanic: () => setPanic(!panic), openProfile }}
+                navRequest={browserNav?.profile === profile ? browserNav : null}
+                onNavConsumed={token => setBrowserNav(current => current?.token === token ? null : current)}
+                tabs={browserTabs} setTabs={setBrowserTabs} activeId={browserActiveId} setActiveId={setBrowserActiveId}
+              />
+            )}
+          </Suspense>
+        </main>
+      )}
+
       <QuickSwitcher open={qsOpen} onClose={() => setQsOpen(false)} items={qsItems} />
 
       {/* Security Coach popover */}
@@ -818,6 +852,7 @@ export default function App() {
 
       {/* Voice & Video Settings */}
       <VoiceVideoSettingsModal open={voiceVideoOpen} profile={profile} onClose={() => setVoiceVideoOpen(false)} />
-    </div>
+      <AppearanceDialog dialog={themeDialog} value={appearance} select={selectAppearance}/>
+    </div></MotionConfig>
   );
 }

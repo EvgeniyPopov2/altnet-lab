@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Camera, CameraOff } from "lucide-react";
+import AirTracks from "./AirTracks";
 import { airRequest } from "../../core/rtc/contactAir";
 import { presetLongTitle, readRtcAudioConfig, writeRtcAudioConfig, type DenoisePreset } from "../../core/rtc/audio";
 
@@ -89,6 +90,7 @@ export default function AirMediaControls({room, names, connected = true}: {room:
       writeRtcAudioConfig("fast", {...readRtcAudioConfig("fast"),preset:choice});
       setPreset(readRtcAudioConfig("fast").preset);
     }}>{presets.map(p => <option key={p} value={p}>{presetLongTitle(p)}</option>)}</select></label></div>
+    <AirTracks room={room} names={names} connected={connected} camera={camera || reconnecting} device={device}/>
     {error && <p role="alert">{error}</p>}
   </section>;
 }

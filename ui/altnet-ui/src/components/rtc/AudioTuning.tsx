@@ -59,7 +59,7 @@ export function AudioTuning({ profile, cfg, patch, reset }: Props) {
             <option value="music">Музыка</option>
           </select>
           <div className="text-[11px] text-white/50">
-            MVP: пока это UI‑мок. Позже сопоставим с WebRTC constraints и AudioWorklet/WASM (RNNoise).
+            В нативном Эфире речь очищается на устройстве. Для передачи музыки выберите «Музыка».
           </div>
         </div>
 

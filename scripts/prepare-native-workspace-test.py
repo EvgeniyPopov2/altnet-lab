@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "altnet-workspace-client/"
 # Исходная Windows-сборка зафиксирована в docs/wiki/brauzer-alt.md.
 ARCHIVE_SHA256 = "abb5c96ca5b3a9c1751de1a321b73dbc748ac4dc03479bead1dbc659f030cf7e"
-MODULES = ("NativeWorkspaceShell.sys.mjs", "NativeSessionChannel.sys.mjs", "WorkspaceRecords.sys.mjs", "WorkspaceRecordsFrame.js")
+MODULES = ("NativeWorkspaceShell.sys.mjs", "NativeSessionChannel.sys.mjs", "WorkspaceRecords.sys.mjs",
+           "WorkspaceRecordsFrame.js", "VoiceSession.sys.mjs", "ContactPreviewFrame.js", "AccountRecordsFrame.js")
 
 
 # Эти два элемента browser/omni.ja в эталонной сборке содержат обычный JS.

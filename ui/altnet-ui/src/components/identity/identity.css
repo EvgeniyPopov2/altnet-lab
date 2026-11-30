@@ -1,0 +1,69 @@
+.id-workspace { display:grid; gap:12px; min-width:0; }
+.id-panel,.id-welcome { border:1px solid var(--an-line); color:var(--an-ink); background:var(--an-panel); border-radius:12px; }
+.id-panel { padding:clamp(14px,2.2vw,25px); min-width:0; }
+.id-panel > header,.id-preview > header,.id-card-heading { display:flex; align-items:center; gap:10px; }
+.id-panel h2,.id-preview h3 { margin:0; font:650 clamp(20px,2vw,26px)/1.22 var(--an-display); letter-spacing:-.03em; overflow-wrap:anywhere; }
+.id-panel header > svg,.id-print > svg { flex:none; color:var(--an-accent); width:20px; }
+.id-panel p,.id-invite-note { margin:8px 0 12px; color:var(--an-muted); font-size:13px; line-height:1.5; }
+.id-panel small,.id-welcome small { display:block; font-size:12px; color:var(--an-muted); line-height:1.45; }
+.id-entry { margin-top:12px; border:1px solid var(--an-line); border-radius:9px; padding:12px 14px; background:var(--an-bg); }
+.id-entry .id-card-heading > svg { color:var(--an-accent); flex:none; }
+.id-entry strong { font-size:14px; }
+.id-entry .id-card-heading p { margin:2px 0 0; }
+.id-entry [data-entry-state="ready"] { color:var(--an-accent); }
+.id-panel button,.id-welcome button,.id-panel summary,.id-file { touch-action:manipulation; }
+.id-panel button:focus-visible,.id-welcome button:focus-visible,.id-panel summary:focus-visible,.id-file:focus-within { outline:2px solid var(--an-accent); outline-offset:2px; }
+.id-panel :is(input,textarea):focus-visible { outline:2px solid var(--an-accent); outline-offset:0; }
+.id-panel button:disabled { opacity:.55; cursor:default; }
+.id-welcome { max-width:1084px; display:flex; gap:12px; align-items:center; margin:13px auto 0; padding:12px 16px; }
+.id-welcome > svg { color:var(--an-accent); flex:none; }
+.id-welcome b,.id-device b,.id-entry-options b,.id-contact-list b { font-size:14px; }
+.id-welcome button,.id-actions button,.id-primary,.id-devices button,.id-tabs button { display:inline-flex; align-items:center; justify-content:center; gap:6px; border-radius:7px; min-height:41px; padding:8px 12px; font-size:13px; font-weight:620; }
+.id-welcome button { margin-left:auto; background:var(--an-soft); color:var(--an-accent); }
+.id-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:9px; }
+.id-actions button,.id-devices button,.id-tabs button { border:1px solid var(--an-line); color:var(--an-ink); background:var(--an-panel); }
+.id-primary { color:var(--an-on-accent); background:var(--an-accent); justify-self:start; }
+.id-entry-options,.id-contact-list { display:grid; margin-top:12px; }
+.id-entry-options button,.id-contact-list button { display:flex; align-items:center; text-align:left; gap:10px; border-top:1px solid var(--an-line); padding:10px 3px; }
+.id-entry-options button > :first-child,.id-contact-list button > :first-child { flex:none; color:var(--an-accent); width:18px; }
+.id-entry-options button > :last-child,.id-contact-list button > :last-child { margin-left:auto; flex:none; width:15px; }
+.id-form { display:grid; gap:13px; margin-top:14px; }
+.id-form fieldset,.id-preview { padding:12px 14px; border:1px solid var(--an-line); border-radius:8px; min-width:0; }
+.id-form legend,.id-field > span { color:var(--an-ink); font-size:13px; font-weight:640; }
+.id-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:11px; }
+.id-field { display:grid; gap:4px; min-width:0; }
+.id-field input,.id-field textarea { background:var(--an-bg); color:var(--an-ink); border:1px solid var(--an-line); border-radius:6px; padding:9px 10px; width:100%; min-width:0; min-height:42px; font-size:14px; }
+.id-field textarea,.id-print code { font:12px/1.55 ui-monospace,Consolas,monospace; overflow-wrap:anywhere; }
+.id-field textarea { resize:vertical; }
+.id-import { min-width:0; }
+.id-file { position:relative; display:inline-flex; align-items:center; min-height:33px; color:var(--an-accent); font-size:12px; padding-inline:2px; cursor:pointer; }
+.id-file input { position:absolute; inset:0; opacity:0; width:100%; cursor:pointer; }
+.id-panel .id-back,.id-panel .id-link { color:var(--an-accent); display:inline-flex; align-items:center; gap:5px; min-height:40px; font-size:13px; }
+.id-tabs { display:flex; gap:5px; flex-wrap:wrap; margin:10px 0; }
+.id-tabs button[aria-pressed=true] { color:var(--an-accent); background:var(--an-soft); }
+.id-panel details { border-top:1px solid var(--an-line); margin:12px 0 0; padding-top:5px; }
+.id-panel details > summary { display:flex; align-items:center; gap:7px; min-height:44px; font-size:14px; font-weight:650; cursor:pointer; }
+.id-panel details > summary::after { content:"+"; color:var(--an-muted); margin-left:auto; }
+.id-panel details[open] > summary::after { content:"−"; }
+.id-check { display:flex; gap:8px; align-items:center; font-size:13px; min-height:44px; color:var(--an-ink); }
+.id-check input { accent-color:var(--an-accent); width:17px; height:17px; flex:none; }
+.id-panel .id-error { color:var(--an-danger); margin:0; }
+.id-panel p[role="status"] { display:flex; align-items:center; gap:6px; }
+.id-material { margin:12px 0; }
+.id-print { display:flex; align-items:flex-start; gap:8px; margin:13px 0 8px; color:var(--an-muted); }
+.id-self { background:linear-gradient(120deg,var(--an-panel) 60%,var(--an-soft)); }
+.id-card-heading .id-seal { display:grid; place-items:center; flex:none; width:58px; height:58px; color:var(--an-on-accent); background:var(--an-accent); clip-path:polygon(20% 0%,73% 0%,100% 25%,100% 73%,73% 100%,21% 100%,0 78%,0 24%); }
+.id-card-heading .id-seal svg { width:27px; height:27px; }
+.id-card-heading p { margin:0; }
+.id-devices > div { display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:9px 0; border-bottom:1px solid var(--an-line); }
+.id-devices > div > :last-child { margin-left:auto; }
+.id-devices .id-form { width:100%; }
+.id-preview { margin-top:15px; background:var(--an-bg); }
+.id-qr img,.id-qr canvas,.id-qr video { max-width:100%; height:auto; }
+@media(max-width:580px) {
+  .id-columns { grid-template-columns:1fr; }
+  .id-panel { padding:14px; }
+  .id-welcome { margin:4px 4px 12px; padding:10px; gap:8px; }
+  .id-welcome > svg { display:none; }
+  .id-welcome button { flex:none; }
+}

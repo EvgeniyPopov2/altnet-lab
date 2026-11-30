@@ -1,0 +1,35 @@
+name: Air media tracks
+on:
+  push:
+    branches: [feat/air-media-tracks-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Protocol, consent, group backpressure and storage accounting
+        run: |
+          python3 -B tests/air-tracks.py
+          python3 -B tests/network-storage-plan.py
+      - name: Native Ubuntu screen capture on an isolated display
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth
+          XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x720x24" python3 -B tests/air-native-capture.py
+      - name: Build application and verify real VP8 through two native endpoints
+        working-directory: ui/altnet-ui
+        env:
+          PYTHON: python3
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx playwright install --with-deps chromium
+          node tests/air-tracks.mjs
+

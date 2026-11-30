@@ -26,6 +26,8 @@ def build(base, destination, native, unit):
                (native / name).read_bytes().replace(b"\r\n", b"\n") for name in NATIVE}
     patches["altnet-browser/network/altnet-onion-entry.service"] = unit.read_bytes().replace(b"\r\n", b"\n")
     additions={"altnet-browser/Browser/altnet-linux/air_tor.py":native/"air_tor.py"}
+    for name in ("air_video.py","air_motion.py","air_tracks.py", "air_capture.py","rnnoise/librnnoise.so","rnnoise/COPYING"):
+        additions["altnet-browser/Browser/altnet-linux/"+name]=native/name
     for name in ("altnet-air-tor.socket","altnet-air-tor@.service"):
         additions["altnet-browser/network/"+name]=unit.parent/name
     with tarfile.open(base, "r|gz") as previous, destination.open("xb") as output:
@@ -41,7 +43,9 @@ def build(base, destination, native, unit):
                         header.size = stream.getbuffer().nbytes
                     updated.addfile(header, stream)
                 for name, path in additions.items():
-                    contents=path.read_bytes().replace(b"\r\n",b"\n")
+                    contents=path.read_bytes()
+                    if path.suffix != ".so":
+                        contents=contents.replace(b"\r\n",b"\n")
                     header=tarfile.TarInfo(name)
                     header.size=len(contents)
                     header.mode=0o644

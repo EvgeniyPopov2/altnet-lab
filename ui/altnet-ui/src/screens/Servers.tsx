@@ -1,4 +1,9 @@
 import { isRecord } from "../core/records";
+import { AttachmentCard, ConversationText, ReplyExcerpt } from "../components/conversation/MessageParts";
+import { quoteIntoDraft } from "../components/conversation/quoteText";
+import { Paperclip, Quote, Reply, Send, Shield, X } from "lucide-react";
+import "./channelConversation.css";
+import { RoomMark } from "../design/MotifArt";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ContactCapabilities, PrivacyProfile } from "../core/policy/types";
 import { computeEsm } from "../core/policy/esm";
@@ -9,6 +14,8 @@ import { usePanicMode } from "../core/security/usePanicMode";
 import { useVoiceVideoSettings } from "../core/settings/voiceVideo";
 import { GuardedActionButton } from "../components/policy/GuardedActionButton";
 import type { CallWindowModel } from "../components/rtc/CallWindow";
+import VoiceAirRoom from "../components/rtc/VoiceAirRoom";
+import { nativeVoiceRoom } from "../core/rtc/nativeVoice";
 import { fileToCid, shortCid } from "../core/content/cid";
 import { getBlob, putFile } from "../core/content/blobStore";
 import { cdrSanitizeUpload, CdrError } from "../core/security/cdr";
@@ -18,6 +25,7 @@ import { pushSecurityEvent } from "../core/security/bus";
 export type ServerItem = {
   id: string;
   title: string;
+  callsign?: string;
   subtitle?: string;
 };
 
@@ -46,8 +54,17 @@ type ChatMsg = {
   who: string;
   time: string;
   text: string;
+  replyTo?: string;
   attachments?: ServerAttachment[];
 };
+
+type ChannelDraft = { text: string; replyTo?: string; files: ServerAttachment[] };
+const emptyDraft: ChannelDraft = { text: "", files: [] };
+const sampleArtworkId = "s_altdev_gen_artwork";
+
+function excerpt(message: ChatMsg) {
+  return message.text.trim() || message.attachments?.[0]?.name || "Вложение";
+}
 
 const ACCEPT_IMAGES = "image/png,image/jpeg,image/webp,image/gif";
 const MAX_ATTACHMENTS_PER_MESSAGE = 4;
@@ -177,7 +194,7 @@ function seedChannels(serverId: string): Channel[] {
     { id: "ops", kind: "text", title: "ops", desc: "Только модераторы", minRole: "mod" },
     { id: "wiki", kind: "wiki", title: "wiki", desc: "CRDT-вики (позже)", minRole: "member" },
     { id: "files", kind: "files", title: "files", desc: "CID-полка (позже)", minRole: "member" },
-    { id: "voice", kind: "voice", title: "voice", desc: "Голосовой (мок)", minRole: "member" },
+    { id: "voice", kind: "voice", title: "voice", desc: serverId === "altdev" ? "Голосовой канал" : "Голосовой (мок)", minRole: "member" },
   ];
 }
 
@@ -186,6 +203,15 @@ function seedMessages(server: Pick<ServerItem, "id" | "title">, channels: Channe
   for (const ch of channels) {
     if (ch.kind !== "text") continue;
 
+    if (server.id === "altdev" && ch.id === "gen") {
+      base[ch.id] = [
+        { id: "s_altdev_gen_intro", from: "sys", who: "Система", time: "10:00", text: "Пример переписки · мастерская сообщества" },
+        { id: "s_altdev_gen_question", from: "them", who: "Майя", time: "10:12", text: "Какой знак берём для карточки AltNet?" },
+        { id: sampleArtworkId, from: "me", who: "Вы", time: "10:14", replyTo: "s_altdev_gen_question",
+          text: "Оставляем самолётик. Вот строка из задания:\n> Силуэт должен читаться даже на телефоне." },
+      ];
+      continue;
+    }
     base[ch.id] = [
       {
         id: `s_${server.id}_${ch.id}_1`,
@@ -267,13 +293,19 @@ function saveShelf(serverId: string, items: FileShelfItem[]): void {
 export default function Servers({
   profile,
   server,
+  channelLink,
+  onChannelLinkHandled,
   onStartCall,
   onOpenVoiceVideoSettings,
+  onOpenSite,
 }: {
   profile: PrivacyProfile;
   server: ServerItem;
+  channelLink?: { serverId: string; channelId: string } | null;
+  onChannelLinkHandled?: () => void;
   onStartCall: (call: CallWindowModel) => void;
   onOpenVoiceVideoSettings?: () => void;
+  onOpenSite?: (address: string, trigger: HTMLButtonElement) => void;
 }) {
   const [panic, setPanic] = usePanicMode();
 
@@ -283,9 +315,11 @@ export default function Servers({
   const hasTurnAllowList = false;
   const [vv] = useVoiceVideoSettings(profile);
   // Вложения в текстовый канал (CID, через CDR)
-  const [pendingAttachments, setPendingAttachments] = useState<ServerAttachment[]>([]);
-  const [attachBusy, setAttachBusy] = useState(false);
+  const [busyChannels, setBusyChannels] = useState<Record<string, boolean>>({});
   const attachInputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
+  const [sampleArtwork, setSampleArtwork] = useState<ServerAttachment>();
 
   // Файловая полка (CID) — сохраняем метаданные в localStorage (без blob).
   const [shelfItems, setShelfItems] = useState<FileShelfItem[]>(() => loadShelf(server.id));
@@ -312,15 +346,22 @@ export default function Servers({
 
   const channels = useMemo(() => seedChannels(server.id), [server.id]);
   const [channelId, setChannelId] = useState<string>(() => channels[0]?.id ?? "gen");
+  const [channelsOpen, setChannelsOpen] = useState(false);
+  const channelToggle = useRef<HTMLButtonElement>(null);
 
   const selectedChannel = useMemo(() => {
     return channels.find((c) => c.id === channelId) ?? channels[0];
   }, [channels, channelId]);
 
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, ChannelDraft>>({});
+  const draftKey = server.id + "/" + channelId;
+  const { text: draft, files: pendingAttachments, replyTo } = drafts[draftKey] ?? emptyDraft;
+  const attachBusy = Boolean(busyChannels[draftKey]);
+  function updateDraft(change: (value: ChannelDraft) => ChannelDraft) {
+    setDrafts(current => ({ ...current, [draftKey]: change(current[draftKey] ?? emptyDraft) }));
+  }
 
   const [messagesByCh, setMessagesByCh] = useState<Record<string, ChatMsg[]>>(() => seedMessages(server, channels));
-  const endRef = useRef<HTMLDivElement | null>(null);
 
   const activeServer = useRef(server.id);
   // При смене сервера — сбросить состояние
@@ -329,28 +370,47 @@ export default function Servers({
     activeServer.current = server.id;
     const chs = channels;
     setChannelId(chs[0]?.id ?? "gen");
+    setChannelsOpen(false);
     setMessagesByCh(seedMessages({ id: server.id, title: server.title }, chs));
-    setDraft("");
-    setPendingAttachments([]);
-    setAttachBusy(false);
     setShelfItems(loadShelf(server.id));
     setShelfBusy(false);
   }, [server.id, server.title, channels]);
 
+  useEffect(() => {
+    if (!channelLink || channelLink.serverId !== server.id) return;
+    const target = channels.find(channel => channel.id === channelLink.channelId);
+    if (target && canAccess(myRole, target)) {
+      setChannelId(target.id);
+      setChannelsOpen(false);
+    }
+    onChannelLinkHandled?.();
+  }, [channelLink, channels, myRole, onChannelLinkHandled, server.id]);
+
 
   const channelMessageCount = messagesByCh[selectedChannel?.id ?? ""]?.length;
-  // Автоскролл для текста
+  // Прокручиваем только историю канала; положение общего окна не меняется.
   useEffect(() => {
-    if (!selectedChannel || selectedChannel.kind !== "text") return;
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const pane = historyRef.current;
+    if (pane) pane.scrollTop = pane.scrollHeight;
   }, [selectedChannel, channelMessageCount]);
 
-  // При смене канала — не таскать вложения между каналами
+  const showSample = server.id === "altdev" && channelId === "gen" && selectedChannel && canAccess(myRole, selectedChannel);
   useEffect(() => {
-    setPendingAttachments([]);
-    setAttachBusy(false);
-    if (attachInputRef.current) attachInputRef.current.value = "";
-  }, [selectedChannel?.id]);
+    if (!showSample || sampleArtwork) return;
+    const abort = new AbortController();
+    void (async () => {
+      const response = await fetch("/altnet-logo.png", { mode: "same-origin", credentials: "omit", redirect: "error", signal: abort.signal });
+      if (!response.ok) return;
+      const image = await response.blob();
+      if (image.type !== "image/png") return;
+      const file = new File([image], "Знак AltNet.png", { type: image.type });
+      const cid = await fileToCid(file);
+      if (abort.signal.aborted) return;
+      if (!getBlob(cid)) putFile(cid, file);
+      setSampleArtwork({ cid, name: file.name, mime: file.type, size: file.size });
+    })().catch(() => { /* Текст примера доступен и без локальной иллюстрации. */ });
+    return () => abort.abort();
+  }, [showSample, sampleArtwork]);
 
   const e2eBadge = e2eReady ? (
     <Badge kind="ok" title="Сквозное шифрование установлено">
@@ -373,6 +433,7 @@ export default function Servers({
     </Badge>
   );
 
+  const nativeVoice = nativeVoiceRoom(window.location, window.altNetVoice, profile, server.id, selectedChannel?.id ?? "");
   const roleBadge = (
     <Badge kind="ok" title="Роль влияет на видимость каналов (мок)">
       👤 {roleLabel(myRole)}
@@ -524,6 +585,8 @@ export default function Servers({
       return;
     }
     setChannelId(ch.id);
+    setChannelsOpen(false);
+    if (channelToggle.current?.getClientRects().length) channelToggle.current.focus({ preventScroll: true });
   }
 
   function commitShelf(next: FileShelfItem[]) {
@@ -569,7 +632,7 @@ export default function Servers({
       return;
     }
 
-    setAttachBusy(true);
+    setBusyChannels(current => ({ ...current, [draftKey]: true }));
     try {
       const next: ServerAttachment[] = [];
       for (const file of Array.from(files)) {
@@ -605,17 +668,16 @@ export default function Servers({
       }
 
       if (next.length > 0) {
-        setPendingAttachments((prev) => {
-          const merged = [...prev];
+        updateDraft(current => {
+          const merged = [...current.files];
           for (const a of next) {
             if (!merged.some((x) => x.cid === a.cid)) merged.push(a);
           }
-          return merged.slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
+          return { ...current, files: merged.slice(0, MAX_ATTACHMENTS_PER_MESSAGE) };
         });
       }
     } finally {
-      setAttachBusy(false);
-      if (attachInputRef.current) attachInputRef.current.value = "";
+      setBusyChannels(current => ({ ...current, [draftKey]: false }));
     }
   }
 
@@ -780,13 +842,13 @@ export default function Servers({
         who: "Вы",
         time: nowHHMM(),
         text,
+        replyTo,
         attachments: pendingAttachments.length ? pendingAttachments : undefined,
       };
       return { ...prev, [selectedChannel.id]: [...curr, msg] };
     });
 
-    setDraft("");
-    setPendingAttachments([]);
+    updateDraft(() => emptyDraft);
   }
 
 
@@ -825,12 +887,8 @@ export default function Servers({
         esm: decision.esm,
         rtc: decision.rtc ?? computeRtcPolicy(decision.esm),
       },
-      participants: [
-        { id: "me", name: "Вы", label: roleLabel(myRole), muted: false },
-        { id: `sv:${server.id}:alice`, name: "Алиса", label: "участник", muted: false },
-        { id: `sv:${server.id}:boris`, name: "Борис", label: "участник", muted: true },
-        { id: `sv:${server.id}:mod`, name: "Модератор", label: "модератор", muted: false },
-      ],
+      group: true,
+      participants: [{ id: "me", name: "Вы", callsign: "me", label: roleLabel(myRole) }],
     });
   }
 
@@ -838,30 +896,48 @@ export default function Servers({
     return showLocked ? channels : channels.filter((c) => canAccess(myRole, c));
   }, [channels, showLocked, myRole]);
 
-  const textMsgs = selectedChannel?.kind === "text" ? messagesByCh[selectedChannel.id] ?? [] : [];
+  const textMsgs = selectedChannel?.kind === "text" && activeServer.current === server.id ? messagesByCh[selectedChannel.id] ?? [] : [];
+  const messagesById = new Map(textMsgs.map(message => [message.id, message]));
+  const replySource = replyTo ? messagesById.get(replyTo) : undefined;
+  function messageDomId(id: string) { return "channel-message:" + draftKey + ":" + id; }
+  function jumpTo(id: string) {
+    const target = document.getElementById(messageDomId(id));
+    if (!target || !historyRef.current?.contains(target)) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  }
 
   return (
-    <div className="h-full min-h-0 flex flex-col gap-4">
+    <div className="altnet-server h-full min-h-0 flex flex-col gap-4" data-channel-kind={selectedChannel?.kind}>
       {/* Заголовок сервера */}
       <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-white/90 font-semibold">{server.title}</div>
-            {server.subtitle && <div className="text-xs text-white/60">{server.subtitle}</div>}
+          <div className="altnet-conversation-heading">
+            {server.callsign && <RoomMark motif="callsign" roomId={server.callsign} />}
+            <div className="min-w-0">
+              <div className="text-white/90 font-semibold">{server.title}</div>
+              {selectedChannel?.kind === "text" ? <div className="cc-channel-line">
+                <span>#{selectedChannel.title}</span>{showSample && <small>Пример</small>}
+              </div> : server.subtitle && <div className="text-xs text-white/60">{server.subtitle}</div>}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {panicBadge}
-            {e2eBadge}
-            {sessionBadge}
-            {roleBadge}
+            {selectedChannel?.kind === "text" ? <details className="cc-status">
+              <summary title="Статус канала" aria-label="Статус канала"><Shield size={16}/><span>Режим канала</span></summary>
+              <div>{panicBadge}{e2eBadge}{sessionBadge}{roleBadge}</div>
+            </details> : <>{panicBadge}{nativeVoice ? <Badge kind="ok" title="Канал голосовой связи для двух участников">Личный звонок</Badge> : <>{e2eBadge}{sessionBadge}</>}{roleBadge}</>}
+            <button type="button" ref={channelToggle} className="altnet-channel-toggle"
+              aria-expanded={channelsOpen} aria-controls="altnet-server-channels" onClick={() => setChannelsOpen(!channelsOpen)}>
+              {channelsOpen ? "К каналу" : "Каналы сервера"}
+            </button>
           </div>
         </div>
       </div>
 
       {/* Две колонки: каналы / контент */}
-      <div className="flex-1 min-h-0 flex gap-4 overflow-hidden">
-        <aside className="w-[260px] shrink-0 rounded-2xl border border-white/10 bg-white/5 flex flex-col min-h-0">
+      <div className="altnet-server-body flex-1 min-h-0 flex gap-4 overflow-hidden" data-choosing-channel={channelsOpen}>
+        <aside id="altnet-server-channels" className="w-[260px] shrink-0 rounded-2xl border border-white/10 bg-white/5 flex flex-col min-h-0">
           <div className="px-4 py-3 border-b border-white/10">
             <div className="text-sm font-semibold text-white/90">Каналы</div>
             <div className="text-xs text-white/60 mt-0.5">Видимость зависит от роли (мок)</div>
@@ -875,6 +951,7 @@ export default function Servers({
                 <button
                   key={ch.id}
                   type="button"
+                  aria-current={active ? "page" : undefined}
                   onClick={() => onSelectChannel(ch)}
                   className={[
                     "w-full text-left rounded-xl px-3 py-2 border transition",
@@ -903,21 +980,21 @@ export default function Servers({
           </div>
         </aside>
 
-        <section className="flex-1 min-h-0 flex flex-col gap-4 overflow-hidden">
+        <section className="flex-1 min-w-0 min-h-0 flex flex-col gap-4 overflow-hidden">
           {/* Заголовок канала */}
-          {selectedChannel && (
+          {selectedChannel && selectedChannel.kind !== "text" && (
             <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-white/90 font-semibold truncate">
-                    {kindIcon(selectedChannel.kind)} {selectedChannel.kind === "text" ? "#" : ""}{selectedChannel.title}
+                    {kindIcon(selectedChannel.kind)} {selectedChannel.title}
                   </div>
                   {selectedChannel.desc && <div className="text-xs text-white/60 truncate">{selectedChannel.desc}</div>}
                 </div>
 
                 {selectedChannel.kind === "voice" && (
                   <div className="flex items-center gap-2">
-                    <GuardedActionButton
+                    {!nativeVoice && <><GuardedActionButton
                       icon="📞"
                       title="Голосовой звонок (групповой)"
                       decision={voiceCallPreview}
@@ -929,8 +1006,7 @@ export default function Servers({
                       title="Видео (групповой)"
                       decision={videoCallPreview}
                       onAllowed={() => onCall("video")}
-
-                    />
+                    /></>}
                     <button
                       type="button"
                       onClick={() => onOpenVoiceVideoSettings?.()}
@@ -948,197 +1024,53 @@ export default function Servers({
           )}
 
           {/* Контент */}
-          {selectedChannel?.kind === "text" && (
+          {selectedChannel?.kind === "text" && canAccess(myRole, selectedChannel) && (
             <>
-              <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-white/10 bg-white/5 p-4">
-                <div className="space-y-3 text-sm">
-                  {textMsgs.map((m) => {
-                    const align = m.from === "me" ? "justify-end" : "justify-start";
-                    const bubbleClass =
-                      m.from === "me"
-                        ? "bg-indigo-600/20 border-indigo-400/20 text-white/90"
-                        : m.from === "sys"
-                          ? "bg-white/10 border-white/10 text-white/80"
-                          : "bg-white/5 border-white/10 text-white/90";
-
-                    return (
-                      <div key={m.id} className={["flex", align].join(" ")}>
-                        <div className={["max-w-[78%] rounded-2xl px-4 py-2 border", bubbleClass].join(" ")}>
-                          <div className="text-[11px] text-white/50 mb-1">
-                            {m.who} · {m.time}
-                          </div>
-                          {m.text?.trim().length > 0 && (
-                            <div className="leading-relaxed whitespace-pre-wrap">{m.text}</div>
-                          )}
-
-                          {Array.isArray(m.attachments) && m.attachments.length > 0 && (
-                            <div className="mt-2 grid gap-2">
-                              {m.attachments.map((a) => {
-                                const blob = getBlob(a.cid);
-                                const img = isImageMime(a.mime);
-
-                                return (
-                                  <div key={a.cid} className="rounded-xl border border-white/10 bg-white/5 p-2">
-                                    <div className="flex items-start justify-between gap-2">
-                                      <div className="min-w-0">
-                                        <div className="text-xs text-white/80 truncate">{a.name}</div>
-                                        <div className="text-[11px] text-white/50 truncate">
-                                          {shortCid(a.cid)} · {fmtBytes(a.size)}
-                                        </div>
-                                      </div>
-
-                                      <div className="flex items-center gap-2 shrink-0">
-                                        <button
-                                          type="button"
-                                          onClick={() => void copyText(a.cid)}
-                                          className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-white/80"
-                                          title="Скопировать CID"
-                                        >
-                                          CID
-                                        </button>
-
-                                        {blob?.url && (
-                                          <a
-                                            href={blob.url}
-                                            download={a.name}
-                                            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-white/80"
-                                            title="Скачать"
-                                          >
-                                            ⬇
-                                          </a>
-                                        )}
-                                      </div>
-                                    </div>
-
-                                    {img && blob?.url && (
-                                      <a
-                                        href={blob.url}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="block mt-2 overflow-hidden rounded-lg border border-white/10"
-                                      >
-                                        <img src={blob.url} alt={a.name} className="max-h-56 w-auto" />
-                                      </a>
-                                    )}
-
-                                    {img && !blob?.url && (
-                                      <div className="mt-2 text-[11px] text-white/50">
-                                        Превью недоступно (blob в памяти отсутствует). Переприкрепите файл.
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                        </div>
-                      </div>
-                    );
+              <div className="cc-history" ref={historyRef} role="region" aria-label={"Переписка канала #" + selectedChannel.title}>
+                <div className="cc-history-inner">
+                  {textMsgs.map(m => {
+                    const source = m.replyTo ? messagesById.get(m.replyTo) : undefined;
+                    const files = m.attachments ?? (m.id === sampleArtworkId && sampleArtwork ? [sampleArtwork] : []);
+                    return <article className="cc-entry" key={m.id} id={messageDomId(m.id)} tabIndex={-1} data-from={m.from} aria-label={m.who + ", " + m.time}>
+                      <header><b>{m.who}</b><time>{m.time}</time>
+                        {m.from !== "sys" && <span className="cc-tools">
+                          <button type="button" title="Ответить" aria-label={"Ответить — " + m.who}
+                            onClick={() => { updateDraft(value => ({ ...value, replyTo: m.id })); inputRef.current?.focus(); }}><Reply size={15}/></button>
+                          {m.text.trim() && <button type="button" title="Цитировать" aria-label={"Цитировать — " + m.who}
+                            onClick={() => { updateDraft(value => ({ ...value, text: quoteIntoDraft(value.text, m.text) })); inputRef.current?.focus(); }}><Quote size={15}/></button>}
+                        </span>}
+                      </header>
+                      {m.replyTo && <ReplyExcerpt author={source?.who} text={source ? excerpt(source) : "Исходное сообщение недоступно"} onJump={source && (() => jumpTo(source.id))}/>}
+                      <ConversationText text={m.text} onOpenSite={onOpenSite}/>
+                      {files.map(file => <AttachmentCard key={file.cid} attachment={file} onCopy={() => void copyText(file.cid)}/>)}
+                    </article>;
                   })}
-
-                  <div className="text-xs text-white/50 pt-2">
-                    Примечание: без E2E контекста отправка обязана быть заблокирована (fail-closed).
-                  </div>
-                  <div ref={endRef} />
                 </div>
               </div>
-
-              <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
-                <input
-                  ref={attachInputRef}
-                  type="file"
-                  multiple
-                  accept={ACCEPT_IMAGES}
-                  className="hidden"
-                  onChange={(e) => void addMessageAttachments(e.target.files)}
-                />
-
-                {pendingAttachments.length > 0 && (
-                  <div className="mb-2 grid gap-2">
-                    {pendingAttachments.map((a) => (
-                      <div
-                        key={a.cid}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs text-white/80 truncate">{a.name}</div>
-                          <div className="text-[11px] text-white/50 truncate">
-                            {shortCid(a.cid)} · {fmtBytes(a.size)}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => void copyText(a.cid)}
-                            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-white/80"
-                            title="Скопировать CID"
-                          >
-                            CID
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.cid !== a.cid))}
-                            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-white/80"
-                            title="Убрать вложение"
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="flex items-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => attachInputRef.current?.click()}
-                    className="h-[42px] w-[42px] shrink-0 inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/10 text-white/80 hover:bg-white/20 disabled:opacity-60"
-                    disabled={attachBusy}
-                    title="Прикрепить изображение (CDR, метаданные удаляются)"
-                  >
-                    📎
-                  </button>
-
-                  <textarea
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    rows={2}
-                    placeholder="Написать сообщение…"
-                    className="flex-1 min-w-0 resize-none rounded-xl bg-white/5 border border-white/10 px-3 py-2 text-sm text-white/90 outline-none placeholder-white/40"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={onSend}
-                    className="h-[42px] shrink-0 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold disabled:opacity-60"
-                    disabled={(draft.trim().length === 0 && pendingAttachments.length === 0) || attachBusy}
-                    title="Отправить"
-                  >
-                    Отправить
-                  </button>
+              <div className="cc-composer">
+                {replyTo && <div className="cc-reply-draft"><ReplyExcerpt author={replySource?.who} text={replySource ? excerpt(replySource) : "Исходное сообщение недоступно"}
+                  onJump={replySource && (() => jumpTo(replySource.id))}/><button type="button" title="Отменить ответ" aria-label="Отменить ответ" onClick={() => { updateDraft(value => ({ ...value, replyTo: undefined })); inputRef.current?.focus(); }}><X size={16}/></button></div>}
+                {pendingAttachments.map(file => <AttachmentCard key={file.cid} attachment={file} onCopy={() => void copyText(file.cid)}
+                  onRemove={() => updateDraft(value => ({ ...value, files: value.files.filter(item => item.cid !== file.cid) }))}/>)}
+                <div className="cc-write-row">
+                  <input key={draftKey} ref={attachInputRef} type="file" multiple accept={ACCEPT_IMAGES} hidden
+                    onChange={event => { void addMessageAttachments(event.target.files); event.target.value = ""; }}/>
+                  <button className="cc-attach" type="button" disabled={attachBusy} onClick={() => attachInputRef.current?.click()}
+                    title="Прикрепить изображение (CDR, метаданные удаляются)" aria-label="Прикрепить изображение"><Paperclip size={18}/></button>
+                  <textarea ref={inputRef} value={draft} aria-label="Текст сообщения в канале" placeholder="Написать сообщение…" rows={1}
+                    onChange={event => { const text = event.target.value; updateDraft(value => ({ ...value, text })); }}/>
+                  <button type="button" className="cc-send" title="Отправить" aria-label="Отправить" onClick={onSend}
+                    disabled={(!draft.trim() && !pendingAttachments.length) || attachBusy}><Send size={16}/><span>Отправить</span></button>
                 </div>
+                {!e2eReady && <small>Локальный черновик · отправка без E2E заблокирована</small>}
               </div>
-
             </>
           )}
 
           {selectedChannel?.kind === "voice" && (
-            <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-white/10 bg-white/5 p-4 text-white/80">
-              <div className="text-sm">
-                Это голосовой канал. В MVP мы показываем UI-заглушку и проверяем политику (fail-closed).
-              </div>
-              <div className="mt-3 rounded-xl border border-white/10 bg-white/5 p-3 text-sm text-white/70">
-                <div className="font-semibold text-white/80">Текущая сессия</div>
-                <div className="mt-1">{esm.reason}</div>
-                <div className="mt-2 text-xs text-white/60">
-                  Кнопки 📞/🎥 сверху откроют оверлей звонка (мок) или покажут подсказку безопасности.
-                </div>
-              </div>
-            </div>
+            <VoiceAirRoom key={server.id + ":" + selectedChannel.id + ":" + profile + ":" + panic + ":" + myRole}
+              server={server.title} channel={selectedChannel.title} callsign={server.callsign} native={nativeVoice} profile={profile}
+              panic={panic} allowed={canAccess(myRole, selectedChannel)}/>
           )}
 
           {selectedChannel?.kind === "wiki" && (
@@ -1308,7 +1240,14 @@ export default function Servers({
             <span className="text-white/70">Моя роль:</span>
             <select
               value={myRole}
-              onChange={(e) => setMyRole(e.target.value as Role)}
+              onChange={e => {
+                const role = e.target.value as Role;
+                setMyRole(role);
+                if (selectedChannel && !canAccess(role, selectedChannel)) {
+                  const accessible = channels.find(channel => canAccess(role, channel));
+                  if (accessible) setChannelId(accessible.id);
+                }
+              }}
               className="rounded-lg bg-white/5 border border-white/10 px-2 py-1 text-sm"
             >
               <option value="guest">Гость</option>

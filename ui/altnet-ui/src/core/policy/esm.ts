@@ -15,7 +15,7 @@ export function computeEsm(localProfile: PrivacyProfile, contact: ContactCapabil
         family: "anon",
         compat: false,
         commonPath: false,
-        reason: "Вы в анонимном профиле, но у собеседника нет анонимного адреса (Tor/I2P). Безопасного пути нет (fail-closed).",
+        reason: "Вы в анонимном профиле, но у собеседника нет анонимного адреса (Tor). Безопасного пути нет (fail-closed).",
       };
     }
     return {

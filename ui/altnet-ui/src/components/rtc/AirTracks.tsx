@@ -1,0 +1,97 @@
+import { useEffect, useRef, useState } from "react";
+import { airRequest } from "../../core/rtc/contactAir";
+import { captureTrack, receiverFormats, TrackDisplay, trackFormats, type TrackFormat, type TrackSource, type TrackSnapshot } from "../../core/rtc/airTrackMedia";
+
+function storedFormat():TrackFormat {
+  try {
+    const saved=localStorage.getItem("altnet.air.video.fast.v1");
+    if(saved && Object.hasOwn(trackFormats,saved)) return saved as TrackFormat;
+  } catch { /* Доступ к хранилищу необязателен для звонка. */ }
+  return "720p30";
+}
+
+export default function AirTracks({room,names,connected,camera,device}:{room:string; names:Record<string,string>; connected:boolean; camera:boolean;device:string}) {
+  const [format,setFormat]=useState<TrackFormat>(storedFormat);
+  const [formats,setFormats]=useState<TrackFormat[]>([]);
+  const [native,setNative]=useState({camera:false,screen:false});
+  function available(kind:TrackSource){
+    return native[kind] || (typeof VideoEncoder==="function" && typeof navigator.mediaDevices?.[kind==="screen"?"getDisplayMedia":"getUserMedia"]==="function");
+  }
+  const [source,setSource]=useState<TrackSource|null>(null);
+  const [error,setError]=useState("");
+  const local=useRef<ReturnType<typeof captureTrack>|null>(null);
+  const stage=useRef<HTMLDivElement>(null);
+  const labels=useRef(names);
+  useEffect(()=>{labels.current=names;},[names]);
+  function stop() {local.current?.stop();local.current=null;setSource(null);}
+  useEffect(()=>{
+    let ended=false, timer=0;
+    const displays=new Map<string,TrackDisplay>();
+    let supported:TrackFormat[]=[];
+    let nativeSeen=false;
+    setFormats([]);setSource(null);setError("");
+    function remove(who:string) {
+      const display=displays.get(who);
+      const figure=display?.canvas.parentElement;
+      display?.close();figure?.remove();displays.delete(who);
+    }
+    async function poll(){
+      if(ended) return;
+      try {
+        const observed=local.current, observedId=observed?.id;
+        const s=await airRequest<TrackSnapshot>("airTrackPoll",{room,formats:supported});
+        if(ended) return;
+        if(!nativeSeen){nativeSeen=true;setFormats(supported);setNative(s.capture??{camera:false,screen:false});}
+        if(observedId && observed===local.current && s.local?.id!==observedId){
+          stop();if(s.error)setError(s.error);
+        }
+        for(const who of displays.keys()) if(!s.tracks[who]) remove(who);
+        for(const [who,{track,frames}] of Object.entries(s.tracks)){
+          let display=displays.get(who);
+          if(display && display.info.id!==track.id){remove(who);display=undefined;}
+          if(!display && stage.current){
+            display=new TrackDisplay(track,()=>{remove(who);setError("Декодер ждёт следующий опорный кадр.");});
+            const figure=document.createElement("figure"), label=document.createElement("figcaption");
+            label.textContent=(labels.current[who] ?? "Участник")+" · "+(track.source==="screen"?"Экран":"Камера")+" · "+track.format;
+            figure.append(display.canvas,label);stage.current.append(figure);displays.set(who,display);
+          }
+          display?.append(frames);
+        }
+      } catch{
+        if(ended)return;
+        for(const who of displays.keys())remove(who);
+        if(local.current){stop();setError("Передача остановлена при потере комнаты.");}
+        if(!nativeSeen) return; // Прежняя сборка поддерживает обычную камеру.
+      }
+      if(!ended) timer=window.setTimeout(()=>void poll(),document.hidden?500:displays.size?32:350);
+    }
+    if(connected) void receiverFormats().then(f=>{supported=f;if(!ended)void poll();});
+    return ()=>{ended=true;window.clearTimeout(timer);local.current?.stop();local.current=null;for(const who of displays.keys())remove(who);};
+  },[room,connected]);
+  function start(kind:TrackSource) {
+    if(local.current || camera || !connected) return;
+    setError("");
+    try {
+      local.current=captureTrack(room,kind,format,message=>{local.current=null;setSource(null);setError(message);},native[kind],device);
+      setSource(kind);
+    } catch(e){setError(e instanceof Error?e.message:"Источник недоступен.");}
+  }
+  return <>
+    <div ref={stage} className="air-cameras air-track-stage"/>
+    {formats.length>0 && <div className="air-media-tools">
+      {source ? <button type="button" onClick={stop}>{source==="screen"?"Остановить показ экрана":"Выключить HD-камеру"}</button> : <>
+        <label>Качество <select value={formats.includes(format)?format:""} onChange={e=>{
+          const value=e.target.value as TrackFormat;setFormat(value);
+          try{localStorage.setItem("altnet.air.video.fast.v1",value);}catch{/* локальное предпочтение */}
+        }}>
+          {!formats.includes(format)&&<option value="">Выберите режим</option>}
+          {formats.map(f=><option key={f} value={f}>{trackFormats[f][1]}p · {trackFormats[f][2]} кадров/с</option>)}
+        </select></label>
+        <button type="button" disabled={camera || !formats.includes(format) || !available("camera")} onClick={()=>start("camera")}>HD-камера</button>
+        <button type="button" disabled={camera || !formats.includes(format) || !available("screen")} onClick={()=>start("screen")}>Показать экран</button>
+      </>}
+    </div>}
+    {error&&<p role="alert">{error}</p>}
+  </>;
+}
+

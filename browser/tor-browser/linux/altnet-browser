@@ -2,6 +2,9 @@
 set -eu
 umask 077
 base=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+if [ "$#" -eq 1 ]; then
+    case "$1" in alt://*) exec /usr/bin/python3 -IB "$base/Browser/altnet-linux/open_address.py" open "$1";; esac
+fi
 profile="${XDG_DATA_HOME:-$HOME/.local/share}/altnet/browser-profile"
 mkdir -p "$profile/extensions"
 /usr/bin/python3 -I -B "$base/Browser/altnet-linux/site_transport.py" init "$profile"

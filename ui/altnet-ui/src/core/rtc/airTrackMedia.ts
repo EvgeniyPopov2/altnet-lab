@@ -1,0 +1,197 @@
+import { airRequest } from "./contactAir";
+
+export const trackFormats = {
+  "720p30": [1280,720,30], "720p60": [1280,720,60],
+  "1080p30": [1920,1080,30], "1080p60": [1920,1080,60],
+} as const;
+export type TrackFormat = keyof typeof trackFormats;
+export type TrackSource = "camera" | "screen";
+export type TrackInfo = {v:1; id:string; source:TrackSource; format:TrackFormat; codec:"vp8"};
+export type Packet = {ms:number; data:string};
+export type TrackBatch = {track:TrackInfo; frames:Packet[]};
+export type NativeCapture = {camera:boolean;screen:boolean};
+export type TrackSnapshot = {local:TrackInfo|null; tracks:Record<string,TrackBatch>; error:string; capture?:NativeCapture};
+const maxFrame = 96 * 1024;
+const byteBudget = 192 * 1024;
+
+function encodeConfig(format:TrackFormat): VideoEncoderConfig {
+  const [width,height,framerate] = trackFormats[format];
+  return {codec:"vp8",width,height,framerate,latencyMode:"realtime",
+    bitrate:Math.round(width*height*framerate*.075)};
+}
+
+export async function receiverFormats():Promise<TrackFormat[]> {
+  if (!window.isSecureContext || typeof VideoDecoder !== "function") return [];
+  const formats = Object.keys(trackFormats) as TrackFormat[];
+  const supported = await Promise.all(formats.map(async format=>{
+    const [codedWidth,codedHeight] = trackFormats[format];
+    try { return (await VideoDecoder.isConfigSupported({codec:"vp8",codedWidth,codedHeight})).supported; }
+    catch { return false; }
+  }));
+  return formats.filter((_,i)=>supported[i]);
+}
+
+function base64(bytes:Uint8Array) {
+  let binary = "";
+  for (let i=0;i<bytes.length;i+=8192) binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return btoa(binary);
+}
+
+export function captureTrack(room:string, source:TrackSource, format:TrackFormat, failed:(message:string)=>void, native=false, device="") {
+  const config = encodeConfig(format);
+  const [width,height,fps] = trackFormats[format];
+  if (!native && (typeof VideoEncoder !== "function" || typeof navigator.mediaDevices?.getUserMedia!=="function" ||
+      (source==="screen" && typeof navigator.mediaDevices.getDisplayMedia!=="function")))
+    throw new Error("HD-захват недоступен на этом устройстве. Для камеры доступен обычный режим.");
+  let closed=false, id="", stream:MediaStream|undefined, encoder:VideoEncoder|undefined;
+  const video=document.createElement("video");
+  video.muted=true;
+  video.playsInline=true;
+  let callback=0, forceKey=true, waitingForKey=true, draining=false, buffered=0, inputStamp=-1;
+  let lastKey=-2000;
+  const maximumBitrate=config.bitrate!;
+  let currentBitrate=maximumBitrate, lastChange=-10000, lastPressure=-10000;
+  const pending:Packet[]=[];
+  const stop=()=>{
+    if (closed) return;
+    closed=true;
+    window.removeEventListener("pagehide",stop);
+    document.removeEventListener("visibilitychange",visibility);
+    if (callback) video.cancelVideoFrameCallback(callback);
+    stream?.getTracks().forEach(t=>t.stop());
+    video.pause(); video.srcObject=null;
+    if (encoder && encoder.state!=="closed") encoder.close();
+    pending.length=0;
+    if (id) void airRequest("airTrackStop",{room,id}).catch(()=>{});
+  };
+  const error=(message:string)=>{if(!closed){stop();failed(message);}};
+  function visibility(){if(document.hidden) error("Показ остановлен при скрытии панели.");}
+  window.addEventListener("pagehide",stop);
+  document.addEventListener("visibilitychange",visibility);
+  function adapt(pressure:boolean,oversize=false){
+    const now=performance.now();
+    if(pressure) lastPressure=now;
+    if(!encoder || encoder.state!=="configured" || now-lastChange<(pressure?500:3000)) return;
+    const next=pressure?Math.max(192000,Math.floor(currentBitrate*.65)):
+      now-lastPressure>=5000?Math.min(maximumBitrate,Math.ceil(currentBitrate*1.15)):currentBitrate;
+    if(oversize && next===currentBitrate){error("Кадр слишком велик. Выберите меньшее разрешение.");return;}
+    if(next!==currentBitrate){
+      currentBitrate=next;lastChange=now;
+      encoder.configure({...config,bitrate:next});
+      forceKey=true;
+    }
+  }
+  async function drain() {
+    if (draining || closed) return;
+    draining=true;
+    try {
+      while (!closed && pending.length) {
+        const frames=pending.splice(0,6);
+        buffered-=frames.reduce((n,f)=>n+f.data.length,0);
+        const reply=await airRequest<{needKey:boolean;congested:boolean}>("airTrackPush",{room,id,frames});
+        adapt(reply.congested);
+        if (reply.needKey) forceKey=true;
+      }
+    } catch { error("Передача остановлена. Проверьте соединение с участниками."); }
+    finally {draining=false;}
+  }
+  // Оба запроса стартуют в обработчике нажатия. Источник выбирает только
+  // пользователь в системном диалоге; входящий пакет не может включить захват.
+  const opening=airRequest<string>("airTrackOpen",{room,source,format,native,device}).then(value=>{
+    id=value;
+    if (closed) void airRequest("airTrackStop",{room,id}).catch(()=>{});
+  });
+  if(native){
+    const ready=opening.catch(e=>error(e instanceof Error?e.message:"Захват недоступен."));
+    return {stop,ready,get id(){return id;}};
+  }
+  const permission=(async()=>source==="screen" ? navigator.mediaDevices.getDisplayMedia({video:{frameRate:fps},audio:false})
+    : navigator.mediaDevices.getUserMedia({video:{width:{exact:width},height:{exact:height},frameRate:{ideal:fps}},audio:false}))();
+  const capture=permission.then(s=>{
+    if (closed) s.getTracks().forEach(t=>t.stop());
+    else {stream=s;s.getVideoTracks()[0].addEventListener("ended",()=>error("Источник перестал передавать изображение."),{once:true});}
+    return s;
+  });
+  const ready=Promise.all([capture,opening,VideoEncoder.isConfigSupported(config)]).then(async ([s,,support])=>{
+    if (closed) return;
+    if (!support.supported) throw new Error("Устройство не поддерживает выбранный режим VP8.");
+    video.srcObject=s;
+    await video.play();
+    if (closed) return;
+    const canvas=document.createElement("canvas");
+    canvas.width=width;canvas.height=height;
+    const ctx=canvas.getContext("2d",{alpha:false});
+    if (!ctx || typeof video.requestVideoFrameCallback!=="function") throw new Error("Недоступна обработка кадров.");
+    encoder=new VideoEncoder({error:()=>error("Видеокодер остановился."),output:chunk=>{
+      if (closed) return;
+      if (chunk.byteLength>maxFrame || buffered+4*Math.ceil(chunk.byteLength/3)>byteBudget || pending.length>=12) {
+        pending.length=0;buffered=0;forceKey=waitingForKey=true;
+        adapt(true,chunk.byteLength>maxFrame);
+        if(chunk.byteLength>maxFrame) return;
+      }
+      if (waitingForKey && chunk.type!=="key") return;
+      waitingForKey=false;
+      const bytes=new Uint8Array(chunk.byteLength);chunk.copyTo(bytes);
+      const data=base64(bytes);pending.push({ms:Math.round(chunk.timestamp/1000),data});
+      buffered+=data.length;
+      void drain();
+    }});
+    encoder.configure(config);
+    let origin:number|undefined, nextFrame=0;
+    function draw(_now:number, metadata:VideoFrameCallbackMetadata) {
+      if (closed || !encoder || !ctx) return;
+      origin??=metadata.mediaTime;
+      const ms=Math.max(0,Math.round((metadata.mediaTime-origin)*1000));
+      if (ms>inputStamp && ms+3>=nextFrame && encoder.encodeQueueSize<2 && video.videoWidth) {
+        const scale=Math.min(width/video.videoWidth,height/video.videoHeight);
+        const w=Math.round(video.videoWidth*scale),h=Math.round(video.videoHeight*scale);
+        ctx.fillStyle="black";ctx.fillRect(0,0,width,height);
+        ctx.drawImage(video,(width-w)/2,(height-h)/2,w,h);
+        const frame=new VideoFrame(canvas,{timestamp:ms*1000});
+        try {
+          const key=forceKey || ms-lastKey>=1000;
+          encoder.encode(frame,{keyFrame:key});
+          if(key){lastKey=ms;forceKey=false;}
+          inputStamp=ms;
+          nextFrame=Math.max(nextFrame+1000/fps,ms+1000/fps/2);
+        } catch {error("Не удалось закодировать видео.");}
+        finally {frame.close();}
+      }
+      if (!closed) callback=video.requestVideoFrameCallback(draw);
+    }
+    callback=video.requestVideoFrameCallback(draw);
+  }).catch(e=>error(e instanceof Error?e.message:"Захват отклонён."));
+  return {stop,ready,get id(){return id;}};
+}
+
+export class TrackDisplay {
+  readonly canvas=document.createElement("canvas");
+  private decoder:VideoDecoder;
+  private waitingForKey=true;
+  readonly info:TrackInfo;
+  constructor(info:TrackInfo, failed:()=>void) {
+    this.info=info;
+    const [width,height]=trackFormats[info.format];
+    this.canvas.width=width;this.canvas.height=height;
+    const ctx=this.canvas.getContext("2d",{alpha:false});
+    if (!ctx) throw Error("Недоступен вывод видео.");
+    this.decoder=new VideoDecoder({error:failed,output:frame=>{
+      try {if(frame.codedWidth===width && frame.codedHeight===height) ctx.drawImage(frame,0,0,width,height);}
+      finally {frame.close();}
+    }});
+    this.decoder.configure({codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true});
+  }
+  append(frames:Packet[]) {
+    for(const f of frames){
+      const binary=atob(f.data);
+      const data=Uint8Array.from(binary,c=>c.charCodeAt(0));
+      const key=(data[0]&1)===0;
+      if(this.decoder.decodeQueueSize>=5){ this.waitingForKey=true; continue; }
+      if(this.waitingForKey && !key) continue;
+      this.waitingForKey=false;
+      this.decoder.decode(new EncodedVideoChunk({type:key?"key":"delta",timestamp:f.ms*1000,data}));
+    }
+  }
+  close(){if(this.decoder.state!=="closed") this.decoder.close();this.canvas.remove();}
+}
+
