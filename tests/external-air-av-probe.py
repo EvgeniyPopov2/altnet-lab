@@ -61,22 +61,23 @@ def compare(raw, speech, offsets_only=False):
         score,k,word_id,gain=max(best)
         if score<.5: break
         starts.append(k/RATE)
+        matches.append((k/RATE,score,word_id))
         for _,scores,_,_ in templates:
             scores[max(0,k-2*RATE):k+2*RATE]=0
         if offsets_only:
-            matches.append((k/RATE,score,word_id))
             continue
         noise=raw[k-mask:k-RATE//10]
         # Select the loudest 20 ms windows from the same part of each phrase cycle.
         levels=np.mean(noise[:len(noise)//320*320].reshape(-1,320)**2,axis=1)
         rows.append([score,20*np.log10(max(gain,.00001)),10*np.log10(max(1.,np.mean(np.sort(levels)[-5:])))])
+    parts=segment_matches(raw,speech,matches)
     if offsets_only:
-        return matches
+        return matches+parts
     if len(rows)<2:
         return {"phrases":len(rows)}
     corr,gain,noise=np.median(rows,axis=0)
-    starts.sort()
-    return {"phrases":len(rows),"correlation":round(corr,3),"voiceGainDb":round(gain,2),"keyboardDb":round(noise,2),
+    starts=sorted(starts+[stamp for stamp,_,_ in parts])
+    return {"phrases":len(starts),"segmentMatches":len(parts),"correlation":round(corr,3),"voiceGainDb":round(gain,2),"keyboardDb":round(noise,2),
             "longestPhraseInterval":round(max(b-a for a,b in zip(starts,starts[1:])),2)}
 
 
@@ -105,6 +106,26 @@ def word_evidence(raw,word,expected):
     return rows
 
 
+def segment_matches(raw,speech,matches):
+    # A single delayed Opus block can shift the second half of an intact word
+    # relative to the first. Require all three voiced segments, independently
+    # identified, at consistent positions between the correct neighbouring words.
+    found=[]
+    if len(speech)<3:
+        return found
+    ordered=sorted(matches)
+    for (left,_,first),(right,_,last) in zip(ordered,ordered[1:]):
+        missing=(first+1)%len(speech)
+        if last!=(missing+1)%len(speech) or abs(right-left-2*PERIOD)>.9:
+            continue
+        parts=word_evidence(raw,speech[missing],(left+right)/2)
+        if len(parts)==3 and min(p["score"] for p in parts)>=.70:
+            stamps=[p["start"] for p in parts]
+            if max(stamps)-min(stamps)<=.08:
+                found.append((float(np.median(stamps)),min(p["score"] for p in parts),missing))
+    return found
+
+
 def speech_train(raw,speech):
     # Overlapping windows cover the transition itself as well as each stable measurement.
     peaks=[]
@@ -119,7 +140,7 @@ def speech_train(raw,speech):
                 peaks.append(peak)
             elif score>peaks[previous][1]:
                 peaks[previous]=peak
-    peaks.sort()
+    peaks=sorted(peaks+segment_matches(raw,speech,peaks))
     if len(peaks)<2: return {"phrases":len(peaks)}
     seconds=len(raw)/RATE
     gaps=[]

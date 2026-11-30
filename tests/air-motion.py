@@ -87,6 +87,33 @@ class Motion(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(motion.valid_packet(bytes(20),len(motion.MODES),True))
         self.assertFalse(motion.valid_packet(bytes(motion.WIRE_LIMIT+1),0,True))
 
+    async def test_delayed_tcp_burst_preserves_stream_and_decoder_budget(self):
+        reader = asyncio.StreamReader()
+        header = lambda data: bytes([1])+len(data).to_bytes(2,"big")+data
+        key = b"\x10\x00\x00\x9d\x01\x2a\x40\x01\xb4\x00"
+        reader.feed_data(header(key)+header(b"\x11\x00\x00\x00")*43)
+        times = []
+        finished = asyncio.Event()
+        @asynccontextmanager
+        async def worker(direction):
+            async def decode(mode,data):
+                times.append(time.monotonic())
+                if len(times)==44:
+                    finished.set()
+                return b"picture"
+            yield decode
+        writer = SimpleNamespace(write=Mock(),drain=AsyncMock())
+        meter = SimpleNamespace(audio_delayed=lambda **kwargs:False)
+        with patch.object(motion,"codec_worker",worker):
+            session = asyncio.create_task(motion.receive(reader,writer,lambda:True,Mock(),meter))
+            try:
+                await asyncio.wait_for(finished.wait(),3)
+                self.assertEqual(writer.write.call_count,11)
+                self.assertGreaterEqual(times[-1]-times[0],.40)
+            finally:
+                session.cancel()
+                await asyncio.gather(session,return_exceptions=True)
+
     async def test_audio_arriving_in_bursts_plays_in_order_without_the_network_gap(self):
         import voice_transport as voice
         reader = asyncio.StreamReader()

@@ -138,7 +138,7 @@ async def bandwidth_sweep(calls,peers,room,shape,delay,baseline,round_trip):
     membership=[c.video.connection(peers[1-i][0]["id"]) for i,c in enumerate(calls)]
     checks=[]
     rendered=[{},{}]
-    for stage,rate in (("free",None),("limited",180 if delay else 360),("restored",None)):
+    for stage,rate in (("free",None),("limited",95 if delay else 360),("restored",None)):
         with (shape(rate) if rate else nullcontext()):
             start=time.monotonic()
             before=heard.copy()

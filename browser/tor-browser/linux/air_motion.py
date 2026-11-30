@@ -122,8 +122,19 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
     last_ack = None
     next_upgrade = 0.
     delayed_replies = 0
+    reduced_at = 0.
+    def reduce(now):
+        nonlocal mode, reduced_at, next_upgrade
+        # One delayed group of acknowledgements can describe the same short stall.
+        # Drop resolution first. Reduce cadence only if the smaller pictures
+        # have had a full feedback interval and still interfere with the call.
+        if mode == 1:
+            mode, reduced_at = 0, now
+        elif mode == 0 and now-reduced_at >= max(3.2,baseline):
+            mode, reduced_at = 2, now
+        next_upgrade = now + 4
     async def feedback():
-        nonlocal baseline, mode, next_upgrade, last_ack, delayed_replies
+        nonlocal baseline, mode, next_upgrade, last_ack, delayed_replies, reduced_at
         start = None
         frames = size = late = 0
         if pending_probe and await asyncio.wait_for(reader.readexactly(1),12) != b"P":
@@ -140,8 +151,7 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
             last_ack = now
             delayed_replies = delayed_replies + 1 if reply == b"S" else 0
             if delayed_replies >= 2 and latency > baseline + .35:
-                mode = 2
-                next_upgrade = now + 5
+                reduce(now)
             if start is None:
                 # Пустое эхо и медиапакет на Tor могут иметь разную задержку.
                 baseline = latency
@@ -157,10 +167,12 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                 overloaded = (rate < 10.5 and len(pending) > 18 or
                               congested and late*ACK_EVERY > frames*.5 and rate < 13)
                 if mode in (0,1) and overloaded:
-                    mode = 2
-                    next_upgrade = now + 5
-                elif mode != 1 and now >= next_upgrade and rate >= MODES[mode][2]*.8:
-                    mode = 0 if mode == 2 else 1
+                    reduce(now)
+                elif mode == 2 and now >= next_upgrade and rate >= MODES[2][2]*.8:
+                    mode, reduced_at = 0, now
+                    next_upgrade = now + 3
+                elif mode == 0 and now >= next_upgrade and rate >= 12 and not congested and late*ACK_EVERY <= frames*.25:
+                    mode = 1
                     next_upgrade = now + 3
                 if not congested or rate >= MODES[mode][2]*.8:
                     baseline += .25*(latency-baseline)
@@ -202,8 +214,7 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                     raise TimeoutError("Поток камеры")
                 if (mode == 1 and last_ack is not None and now-last_ack > max(1.3, baseline*.75)
                         and len(pending) > max(30, baseline*15+8) and now-pending[0][0] > baseline+.80):
-                    mode = 2
-                    next_upgrade = now + 5
+                    reduce(now)
                 # Останавливаем подачу новых картинок, пока не пройдёт очередь
                 # на маршруте. Уже отправленные опорные кадры остаются в потоке.
                 if batch and (len(batch)>=3 or now-last_frame>.14 or mode==2):
@@ -255,10 +266,13 @@ async def receive(reader, writer, active, display, meter):
                     raise ValueError("Размер видеопакета")
                 now = time.monotonic()
                 allowance = min(36., allowance + (now - updated) * 18) - 1
-                updated = now
+                # A delayed TCP stream can release seconds of valid pictures in
+                # a burst. Keep the decoding budget and apply backpressure.
                 if allowance < 0:
-                    raise ValueError("Частота видеопакетов")
-                data = await asyncio.wait_for(reader.readexactly(size), 4)
+                    await asyncio.sleep(-allowance/18)
+                    allowance = 0.
+                updated = time.monotonic()
+                data = await asyncio.wait_for(reader.readexactly(size), 16)
                 if not valid_packet(data, mode, mode != last_mode):
                     raise ValueError("Формат видеопакета")
                 jpeg = await decode(mode, data)

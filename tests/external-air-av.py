@@ -17,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="c9e90cc1e3964dec7747c2f57f7ccd59500651445950805ab039543ca5e6b668"
+DIGEST="7cd2493e4bd99e4040a76c51b8e3deb6e310ea19958ec7de9c73dc6d2880a88a"
 
 
 def install(cfg):
@@ -175,10 +175,9 @@ def voice_octets():
 
 
 @contextmanager
-def limited_overlay(rates):
+def bandwidth_control():
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
         raise RuntimeError("Bandwidth test requires a GitHub-hosted runner")
-    assert len(rates)==2 and all(60<=rate<=500 for rate in rates)
     interface=overlay_interface()
     def apply(*args):
         subprocess.run(["sudo","-n",*args],check=True)
@@ -187,16 +186,30 @@ def limited_overlay(rates):
         apply("ip","link","add",ifb,"type","ifb")
         clean.callback(apply,"ip","link","del",ifb)
         apply("ip","link","set",ifb,"up")
-        for dev,rate in ((interface,rates[1]),(ifb,rates[0])):
-            apply("tc","qdisc","add","dev",dev,"root","netem","limit","32","rate",f"{rate}kbit")
+        for dev in (interface,ifb):
+            apply("tc","qdisc","add","dev",dev,"root","handle","1:","netem","limit","32","rate","1gbit")
             clean.callback(apply,"tc","qdisc","del","dev",dev,"root")
         apply("tc","qdisc","add","dev",interface,"ingress")
         clean.callback(apply,"tc","qdisc","del","dev",interface,"ingress")
         apply("tc","filter","add","dev",interface,"parent","ffff:","protocol","ipv6","matchall","action","mirred","egress","redirect","dev",ifb)
-        yield
-        for dev in (interface,ifb):
+        def octets(dev):
             stats=json.loads(guest["run"]("tc","-j","-s","qdisc","show","dev",dev))
-            assert any(q.get("kind")=="netem" and q.get("bytes",0)>4096 for q in stats),dev
+            return next(q["bytes"] for q in stats if q["kind"]=="netem" and q["handle"]=="1:")
+        @contextmanager
+        def limit(rates):
+            assert len(rates)==2 and all(60<=rate<=500 for rate in rates)
+            before=[octets(d) for d in (ifb,interface)]
+            try:
+                for dev,rate in zip((ifb,interface),rates):
+                    apply("tc","qdisc","change","dev",dev,"root","handle","1:","netem","limit","32","rate",f"{rate}kbit")
+                yield
+                assert all(octets(d)-b>4096 for d,b in zip((ifb,interface),before))
+            finally:
+                # Keep queued packets in place. Deleting a busy netem here would
+                # turn recovery of bandwidth into an additional packet-loss test.
+                for dev in (ifb,interface):
+                    apply("tc","qdisc","change","dev",dev,"root","handle","1:","netem","limit","32","rate","1gbit")
+        yield limit
 
 
 def uninterrupted(heard):
@@ -227,15 +240,20 @@ def sweep_changed(data):
 
 
 def runner(ui,cfg):
+    guest["wait"](lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to node1",280)
+    with bandwidth_control() as limit_overlay:
+        runner_phases(ui,cfg,limit_overlay)
+
+
+def runner_phases(ui,cfg,limit_overlay):
     wait,exchange=guest["wait"],guest["exchange"]
-    wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to node1",280)
     data={}
     limit=[95,95]
     room,pid=ui("air_room"),ui("browser_pid")
     for phase in PHASES:
         assert ui("air_room")==room and ui("browser_pid")==pid
         begin(ui,phase,wait)
-        with (limited_overlay(limit) if phase=="limited" else nullcontext()):
+        with (limit_overlay(limit) if phase=="limited" else nullcontext()):
             exchange(cfg,"avReady"+phase,True)
             exchange(cfg,"avGo"+phase)
             with (voice_octets() if phase in SWEEP else nullcontext()) as voice_bytes:

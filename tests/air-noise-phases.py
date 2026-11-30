@@ -26,6 +26,24 @@ def render(samples, mode):
         codec.close()
 
 
+def check_segment_evidence():
+    rate=probe["RATE"]
+    words=np.random.default_rng(29).normal(size=(3,rate))
+    endpoints=[(1.,1.,0),(9.,1.,2)]
+    recording=np.zeros(11*rate)
+    middle=5*rate
+    for n in range(3):
+        a,b=n*rate//3,(n+1)*rate//3
+        shift=n*rate//50
+        recording[middle+a+shift:middle+b+shift]=words[1,a:b]
+    detect=lambda:probe["segment_matches"](recording,words,endpoints)
+    assert len(detect())==1
+    recording[middle+2*rate//3:]=0
+    assert detect()==[]
+    recording.fill(0)
+    assert detect()==[]
+
+
 def check(name, recording):
     noise = probe["pcm"](recording, 48000, 4)
     energy = (noise.reshape(-1, 480)**2).mean(axis=1)
@@ -60,5 +78,6 @@ if __name__=="__main__":
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
     args = parser.parse_args()
+    check_segment_evidence()
     check("node1", args.first)
     check("node2", args.second)
