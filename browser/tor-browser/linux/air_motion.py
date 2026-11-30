@@ -111,13 +111,14 @@ async def codec_worker(direction):
         await proc.communicate()
 
 
-async def send(reader, writer, active, latest, meter, rtt, report):
+async def send(reader, writer, active, latest, rtt, report):
     pending = deque()
     mode = 1
     baseline = max(.04, min(rtt, 3.5))
+    last_ack = None
     next_upgrade = 0.
     async def feedback():
-        nonlocal baseline, mode, next_upgrade
+        nonlocal baseline, mode, next_upgrade, last_ack
         start = None
         frames = size = late = 0
         while True:
@@ -129,8 +130,10 @@ async def send(reader, writer, active, latest, meter, rtt, report):
                 size += octets
             now = time.monotonic()
             latency = now - stamp
-            baseline = min(baseline + .001, latency)
+            last_ack = now
             if start is None:
+                # Пустое эхо и медиапакет на Tor могут иметь разную задержку.
+                baseline = latency
                 start = now
                 frames = size = late = 0
                 continue
@@ -140,11 +143,14 @@ async def send(reader, writer, active, latest, meter, rtt, report):
             if elapsed >= max(3.2,baseline*1.8):
                 rate = frames / elapsed
                 congested = latency > baseline + max(.38,baseline*.30)
-                if mode and congested and (rate < 11 or (late*ACK_EVERY > frames*.5 and rate < 13)):
+                if mode and (rate < 10.5 and len(pending) > 15 or
+                             congested and late*ACK_EVERY > frames*.5 and rate < 13):
                     mode = 0
                     next_upgrade = now + 7
-                elif not mode and now >= next_upgrade and not congested and rate >= 4.6 and len(pending) < 28:
+                elif not mode and now >= next_upgrade and rate >= 4.6 and len(pending) < 32:
                     mode = 1
+                if not congested or rate >= 12:
+                    baseline += .25*(latency-baseline)
                 report(mode,round(size*8/elapsed/1000),round(latency*1000),late,frames)
                 start, frames, size, late = now, 0, 0, 0
     task = asyncio.create_task(feedback())
@@ -158,7 +164,8 @@ async def send(reader, writer, active, latest, meter, rtt, report):
                 now = time.monotonic()
                 if pending and now - pending[0][0] > 7:
                     raise TimeoutError("Поток камеры")
-                if mode and len(pending) > max(12, baseline*15+6) and now-pending[0][0] > baseline+.80:
+                if (mode and last_ack is not None and now-last_ack > max(1.3, baseline*.75)
+                        and len(pending) > max(24, baseline*15+6) and now-pending[0][0] > baseline+.80):
                     mode = 0
                     next_upgrade = now + 7
                 sample = latest()
