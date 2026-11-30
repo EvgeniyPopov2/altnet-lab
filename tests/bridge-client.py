@@ -302,16 +302,16 @@ class SourcePolicyTests(unittest.TestCase):
             self.assertEqual(source.status, "waiting_tor")
 
     def test_catalog_requests_use_tor_and_never_neighbors(self):
+        from bridge_sources import ARCHIVE, DIST, INDEX
         with tempfile.TemporaryDirectory() as tmp:
             source = Sources(Path(tmp) / "public", Path(tmp) / "key", "gpgv",
                              ["http://127.0.0.1:17862"], lan=True, route=lambda: 9150)
             def fail(url, dest, limit, cancelled, port):
-                self.assertEqual(url, "https://download.torproject.org/tor/")
                 self.assertEqual(port, 9150)
                 raise OSError("Tor unavailable")
             with patch("bridge_sources.fetch", side_effect=fail) as fetch:
                 self.assertFalse(source.refresh(lambda: False))
-                fetch.assert_called_once()
+                self.assertEqual([call.args[0] for call in fetch.call_args_list], [INDEX, DIST, ARCHIVE])
             self.assertEqual(source.status, "unavailable")
 
     def test_direct_http_and_arbitrary_hosts_are_rejected(self):

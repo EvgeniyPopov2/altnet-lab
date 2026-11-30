@@ -10,7 +10,9 @@ export type { BridgeStatus } from "./bridgeStatus";
 const sources: Record<string, string> = {
   unchecked: "Источник ещё не проверен", cache: "Используется проверенный локальный каталог",
   seed: "Используется каталог из поставки", checking_official: "Проверяем сайт Tor Project",
-  checking_peer: "Запрашиваем каталог у знакомого узла", official: "Сайт Tor Project доступен",
+  checking_peer: "Запрашиваем каталог у знакомого узла", official: "Каталог подтверждён на сервере релизов Tor Project",
+  checking_official_archive: "Проверяем резервный архив Tor Project",
+  official_archive: "Каталог подтверждён в резервном архиве Tor Project",
   peer: "Каталог подтверждён через знакомый узел", unavailable: "Источники обновления сейчас недоступны",
   waiting_tor: "Обновление каталога ожидает подключения Tor",
 };

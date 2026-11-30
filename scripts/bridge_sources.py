@@ -1,11 +1,14 @@
 """Obtain a signed public bridge pool for this installation. Only vendor archives are mirrored."""
 import importlib
 import http.client
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import tarfile
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -14,8 +17,42 @@ from bridge_exchange import download, transfer_deadline
 
 catalog = importlib.import_module("tor-bridge-catalog")
 INDEX = "https://download.torproject.org/tor/"
-BUNDLE = re.compile(r'https://dist\.torproject\.org/torbrowser/([0-9]+(?:\.[0-9]+){1,3})/tor-expert-bundle-linux-x86_64-\1\.tar\.gz')
+DIST = "https://dist.torproject.org/torbrowser/"
+ARCHIVE = "https://archive.torproject.org/tor-package-archive/torbrowser/"
+VERSION = r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,3}"
+BUNDLE = re.compile(re.escape(DIST) + rf"({VERSION})/tor-expert-bundle-linux-x86_64-\1\.tar\.gz")
+RELEASE_DIRECTORY = re.compile(rf"({VERSION})/")
 MAX_BUNDLE = 96 << 20
+SOURCE_ERRORS = (OSError, ValueError, http.client.HTTPException, tarfile.TarError,
+                 subprocess.SubprocessError, KeyError, TypeError)
+
+
+class ReleaseIndex(HTMLParser):
+    def __init__(self, index):
+        super().__init__()
+        self.pattern = BUNDLE if index == INDEX else RELEASE_DIRECTORY
+        self.latest = None
+        self.highest = ()
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "a":
+            return
+        match = self.pattern.fullmatch(dict(attrs).get("href") or "")
+        if match:
+            order = tuple(int(part) for part in match[1].split("."))
+            if order > self.highest:
+                self.latest, self.highest = match[1], order
+
+
+def release_version(index, folder, cancelled, port):
+    listing = folder / "index"
+    fetch(index, listing, 2 << 20, cancelled, port)
+    parser = ReleaseIndex(index)
+    parser.feed(listing.read_text(encoding="utf-8"))
+    parser.close()
+    if not parser.latest:
+        raise ValueError("В официальном указателе нет стабильной поставки")
+    return parser.latest
 
 
 def atomic_json(path, value):
@@ -37,8 +74,9 @@ def atomic_json(path, value):
 
 def fetch(url, dest, limit, cancelled, socks_port):
     address = urlsplit(url)
-    if (address.scheme != "https" or address.hostname not in ("download.torproject.org", "dist.torproject.org")
-            or address.port not in (None, 443) or address.username or address.password or address.fragment):
+    if (address.scheme != "https" or address.hostname not in ("download.torproject.org", "dist.torproject.org", "archive.torproject.org")
+            or address.port not in (None, 443) or address.username is not None or address.password is not None
+            or address.query or address.fragment):
         raise ValueError("Недопустимый источник каталога")
     if not socks_port:
         raise ConnectionError("Нет подтверждённого маршрута Tor")
@@ -165,37 +203,48 @@ class Sources:
                 except (ValueError, OSError):
                     continue
 
-    def refresh(self, cancelled, seek_newer=False):
-        tor_ready = bool(self.route())
-        for base in ([INDEX] if self.official and tor_ready else []):
-            if cancelled():
-                return False
+    def refresh_official(self, cancelled, seek_newer):
+        def stopped():
+            return cancelled() or not self.route()
+
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            folder = Path(tmp)
             self.status = "checking_official"
             try:
-                with tempfile.TemporaryDirectory(dir=self.root) as tmp:
-                    folder = Path(tmp)
-                    listing, bundle, sig = [folder / x for x in ("index", "bundle", "signature")]
-                    fetch(base, listing, 2 << 20, cancelled, self.route())
-                    matches = list(BUNDLE.finditer(listing.read_text(encoding="utf-8")))
-                    if not matches:
-                        raise ValueError("Поставка отсутствует в официальном указателе")
-                    url = max(matches, key=lambda m: tuple(map(int, m[1].split(".")))).group()
-                    signature_url = url + ".asc"
-                    fetch(signature_url, sig, 65536, cancelled, self.route())
-                    if self.current and (self.root / self.current["sha256"] / "signature").read_bytes() == sig.read_bytes():
-                        self.status = "official"
-                        if seek_newer and self.routes():
-                            break
-                        return True
-                    fetch(url, bundle, MAX_BUNDLE, cancelled, self.route())
-                    if cancelled():
-                        return False
-                    self.accept(bundle, sig, cancelled=cancelled)
-                    self.status = "official"
-                    return True
-            except Exception:
-                if cancelled():
+                version = release_version(INDEX, folder, stopped, self.route())
+            except SOURCE_ERRORS:
+                version = None
+            for origin, status in ((DIST, "official"), (ARCHIVE, "official_archive")):
+                if stopped():
                     return False
+                self.status = "checking_" + status
+                try:
+                    if version is None:
+                        version = release_version(origin, folder, stopped, self.route())
+                    url = f"{origin}{version}/tor-expert-bundle-linux-x86_64-{version}.tar.gz"
+                    sig, bundle = folder / "signature", folder / "bundle"
+                    fetch(url + ".asc", sig, 65536, stopped, self.route())
+                    if stopped():
+                        return False
+                    if self.current:
+                        cached = self.root / self.current["sha256"]
+                        if ((cached / "bundle").is_file() and (cached / "signature").is_file()
+                                and (cached / "signature").read_bytes() == sig.read_bytes()):
+                            self.status = status
+                            return not (seek_newer and self.routes())
+                    fetch(url, bundle, MAX_BUNDLE, stopped, self.route())
+                    self.accept(bundle, sig, cancelled=stopped)
+                    self.status = status
+                    return True
+                except SOURCE_ERRORS:
+                    continue
+        return False
+
+    def refresh(self, cancelled, seek_newer=False):
+        if self.official and self.route() and not cancelled() and self.refresh_official(cancelled, seek_newer):
+            return True
+        if cancelled():
+            return False
         routes=self.routes()
         start=self.peer_cursor%len(routes) if routes else 0
         batch=(routes[start:]+routes[:start])[:4]
@@ -229,7 +278,7 @@ class Sources:
             except (OSError, ValueError, http.client.HTTPException):
                 if cancelled():
                     return False
-        self.status = "waiting_tor" if not tor_ready and not self.routes() else "unavailable"
+        self.status = "waiting_tor" if not self.route() and not self.routes() else "unavailable"
         return False
 
     def mirror_file(self, path):
