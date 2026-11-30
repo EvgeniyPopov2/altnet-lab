@@ -191,11 +191,11 @@ def sweep_changed(data):
         return sum(int(w)**2*n for w,n in window["widths"].items())/window["seconds"]
     free,limited,restored=map(pixels,SWEEP)
     valid=all(data[s]["rendered"].get("markerOK") and data[s]["rendered"]["frames"]>=2
-              and data[s]["audio"].get("phrases",0)>=2 and data[s]["audio"].get("longestPhraseInterval",99)<6
+              and data[s]["audio"].get("phrases",0)>=2 and data[s]["audio"].get("longestPhraseInterval",99)<8
               and data[s]["audio"].get("correlation",0)>=.5 for s in SWEEP)
     train=data["restored"]["continuousSpeakerRecording"]
-    voice=(train.get("phrases",0)>=max(10,int((train.get("seconds",0)-4)//4))
-           and max(train["longestPhraseInterval"],train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6)
+    voice=(train.get("phrases",0)>=max(10,int((train.get("seconds",0)-4)//4)) and train["polarityBreaks"]==0
+           and train["longestPhraseInterval"]<8 and max(train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6)
     return valid and voice and min(free,restored)>1.2*limited
 
 

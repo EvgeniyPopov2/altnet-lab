@@ -36,23 +36,29 @@ def compare(raw, speech, offsets_only=False):
     norm = np.sqrt(np.maximum(1.,power[len(speech):]-power[:-len(speech)]) * np.dot(speech,speech))
     scores = dots/norm
     mask=RATE//2
-    scores[:mask]=0
-    scores[max(0,len(scores)-RATE):]=0
+    if not offsets_only:
+        scores[:mask]=0
+        scores[max(0,len(scores)-RATE):]=0
     rows=[]
     starts=[]
+    matches=[]
     for _ in range(8):
-        k=int(np.argmax(scores))
-        score=float(scores[k])
+        k=int(np.argmax(np.abs(scores)))
+        signed=float(scores[k])
+        score=abs(signed)
         if score<.5: break
         starts.append(k/RATE)
-        gain=dots[k]/np.dot(speech,speech)
+        scores[max(0,k-2*RATE):k+2*RATE]=0
+        if offsets_only:
+            matches.append((k/RATE,score,1 if signed>=0 else -1))
+            continue
+        gain=abs(dots[k])/np.dot(speech,speech)
         noise=raw[k-mask:k-RATE//10]
         # Select the loudest 20 ms windows from the same part of each phrase cycle.
         levels=np.mean(noise[:len(noise)//320*320].reshape(-1,320)**2,axis=1)
         rows.append([score,20*np.log10(max(gain,.00001)),10*np.log10(max(1.,np.mean(np.sort(levels)[-5:])))])
-        scores[max(0,k-2*RATE):k+2*RATE]=0
     if offsets_only:
-        return list(zip(starts,(float(row[0]) for row in rows)))
+        return matches
     if len(rows)<2:
         return {"phrases":len(rows)}
     corr,gain,noise=np.median(rows,axis=0)
@@ -66,18 +72,19 @@ def speech_train(raw,speech):
     peaks=[]
     for start in range(0,len(raw),8*RATE):
         samples=raw[start:start+12*RATE]
-        if len(samples)<3*RATE: break
-        for offset,score in compare(samples.astype(float),speech,offsets_only=True):
+        if len(samples)<len(speech): break
+        for offset,score,polarity in compare(samples.astype(float),speech,offsets_only=True):
             stamp=start/RATE+offset
-            if all(abs(stamp-previous)>1 for previous,_ in peaks):
-                peaks.append((stamp,score))
+            if all(abs(stamp-previous)>1 for previous,_,_ in peaks):
+                peaks.append((stamp,score,polarity))
     peaks.sort()
     if len(peaks)<2: return {"phrases":len(peaks)}
     seconds=len(raw)/RATE
     return {"seconds":round(seconds,2),"phrases":len(peaks),
             "longestPhraseInterval":round(max(b[0]-a[0] for a,b in zip(peaks,peaks[1:])),2),
             "unmatchedStartSeconds":round(peaks[0][0],2),"unmatchedEndSeconds":round(seconds-peaks[-1][0],2),
-            "minimumCorrelation":round(min(score for _,score in peaks),3)}
+            "polarityBreaks":sum(a[2]==b[2] for a,b in zip(peaks,peaks[1:])),
+            "minimumCorrelation":round(min(score for _,score,_ in peaks),3)}
 
 
 class Probe:
@@ -197,9 +204,16 @@ class Probe:
             noise=np.roll(noise, -int(np.argmax(np.convolve((noise.reshape(-1,480)**2).mean(axis=1),np.ones(35),'same'))*480)+48000)
             wave=noise * (850/max(1,np.sqrt(np.mean(noise**2))))
             words=clip(self.name,48000)
-            wave[72000:72000+len(words)]+=words
             source=self.root/"av-input.pcm"
-            source.write_bytes(np.clip(wave,-32768,32767).astype("<i2").tobytes()*90)
+            # Polarity is inaudible and survives the speech codec. Consecutive phrases
+            # have distinct markers even when buffering changes their arrival interval.
+            cycle=bytearray()
+            for polarity in (1,-1):
+                samples=wave.copy()
+                samples[72000:72000+len(words)]+=polarity*words
+                cycle.extend(np.clip(samples,-32768,32767).astype("<i2").tobytes())
+            with source.open("wb") as stream:
+                for _ in range(45):stream.write(cycle)
             self.preset=preset
             self.processes.append(self.media["child"](self.stack,["pacat","--raw","--device=mic","--rate=48000","--channels=1","--format=s16le",str(source)]))
             return True
