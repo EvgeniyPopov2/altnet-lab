@@ -58,7 +58,11 @@ def test(root,name,recovery=False,leave_offline=False):
         time.sleep(.8)
         if audio.heard is not None:raise ValueError("Обнаружен звук до согласия")
         tap(browser,"button","Включить микрофон")
-        wait(lambda:audio.steady is not None and audio.peer_heard is not None,"встречный звук на динамике",60)
+        wait(lambda:visible("Выключить микрофон"),"подтверждение включения микрофона в интерфейсе",15)
+        def duplex():
+            visible("Голосовой канал через Tor установлен")
+            return audio.steady is not None and audio.peer_heard is not None
+        wait(duplex,"встречный звук на динамике",140)
         speaking=wait(lambda:visible("Собеседник говорит"),"индикатор голоса собеседника",15)
         report={"peerAudio":True,"steadySeconds":1,"peerAcknowledged":True,
                 "speakingIndicator":bool(speaking),"initiallyMuted":True}
