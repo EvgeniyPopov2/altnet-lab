@@ -83,30 +83,6 @@ class Motion(unittest.IsolatedAsyncioTestCase):
                 previous = mode
             self.assertGreater(inter,12)
 
-    async def test_late_video_ack_stops_new_pictures_and_releases_writer(self):
-        reader=asyncio.StreamReader()
-        sent=[]
-        @asynccontextmanager
-        async def worker(direction):
-            yield AsyncMock(return_value=b"frame")
-        with patch.object(motion,"codec_worker",worker):
-            task=asyncio.create_task(motion.send(reader,SimpleNamespace(write=sent.append,drain=AsyncMock()),
-                lambda:True,lambda:(int(time.monotonic()*25),b"camera"),.15,lambda *_:None))
-            try:
-                await asyncio.sleep(1)
-                count=sum(map(len,sent))//8
-                self.assertGreaterEqual(count,2*motion.ACK_EVERY)
-                await asyncio.sleep(.28)
-                self.assertEqual(sum(map(len,sent))//8,count)
-                reader.feed_data(b"V"*(count//motion.ACK_EVERY))
-                async def resumed():
-                    while sum(map(len,sent))//8<=count:
-                        await asyncio.sleep(.01)
-                await asyncio.wait_for(resumed(),1)
-            finally:
-                task.cancel()
-                await asyncio.gather(task,return_exceptions=True)
-
     async def test_reject_invalid_mode_and_length(self):
         self.assertFalse(motion.valid_packet(bytes(20),len(motion.MODES),True))
         self.assertFalse(motion.valid_packet(bytes(motion.WIRE_LIMIT+1),0,True))

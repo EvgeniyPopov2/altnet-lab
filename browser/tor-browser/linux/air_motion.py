@@ -131,8 +131,6 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
             mode, reduced_at = 0, now
         elif mode == 0 and now-reduced_at >= max(3.2,baseline):
             mode, reduced_at = 2, now
-        else:
-            return
         next_upgrade = now + 4
     async def feedback():
         nonlocal baseline, mode, next_upgrade, last_ack, reduced_at
@@ -168,8 +166,7 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                               congested and late*ACK_EVERY > frames*.5 and rate < 13)
                 if mode in (0,1) and overloaded:
                     reduce(now)
-                elif mode == 2 and now >= next_upgrade and (rate >= MODES[2][2]*.8 or
-                        (now >= next_upgrade+5 and late==0)):
+                elif mode == 2 and now >= next_upgrade and rate >= MODES[2][2]*.8:
                     mode, reduced_at = 0, now
                     next_upgrade = now + 3
                 elif mode == 0 and now >= next_upgrade and rate >= 12 and not congested and late*ACK_EVERY <= frames*.25:
@@ -185,12 +182,6 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
         while active():
             group, selected = await outgoing.get()
             payload = b"".join(group)
-            # Stop adding complete pictures to a delayed tunnel until its
-            # receiver makes progress. Always allow enough pictures for an ACK.
-            while (active() and len(pending)>=max(2*ACK_EVERY,round(baseline*MODES[selected][2])+ACK_EVERY)
-                   and time.monotonic()-pending[0][0]>baseline+max(.22,.22*baseline)
-                   and time.monotonic()-(last_ack or pending[0][0])>max(.55,baseline*.45)):
-                await asyncio.sleep(.015)
             for offset in range(0,len(payload),RECORD_BYTES):
                 await asyncio.sleep(max(0,due-time.monotonic()))
                 # Голосовой поток на своём TLS-соединении получает возможность

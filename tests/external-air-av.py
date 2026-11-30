@@ -17,7 +17,7 @@ HERE=Path(__file__).resolve().parent
 guest=runpy.run_path(str(HERE/"external-air-guest.py"))
 SWEEP=("free","limited","restored")
 PHASES=("video","off","strong","duplex",*SWEEP,"recovery","finished")
-DIGEST="d7c21bbeb81244f519b024f442eaff62bc8f75de232ba7811a8bfa6da0e91ab1"
+DIGEST="a6625c78f41eaf937496ddcb5ba831713dd55af9529ce72a7388a2a378ba2761"
 
 
 def install(cfg):
@@ -73,13 +73,15 @@ def measure(ui,wait,phase):
         if phase=="duplex":
             assert ui("av_measure")["phrases"]>=2
             ready=set()
-            def has_headroom(v):
-                if v.get("markerOK") and v["size"][0]>=320:
+            def moving(v):
+                if v.get("markerOK"):
                     ready.add(v["distinct"])
                 else:
                     ready.clear()
                 return len(ready)>=3
-            return wait(lambda:ui("av_frame"),has_headroom,"three distinct medium or large pictures before the bandwidth sweep",85)
+            # Measure available cadence on the actual screen in the free phase.
+            # A valid moving 160px stream can already deliver the required 10 fps.
+            return wait(lambda:ui("av_frame"),moving,"three distinct remote pictures before the bandwidth sweep",85)
         return wait(lambda:ui("av_frame"),lambda v:v["distinct"]>=3,"three distinct remote camera frames",85)
     if phase=="finished":
         wait(lambda:ui("av_frame"),lambda v:v["distinct"]==0,"remote camera closed",35)
