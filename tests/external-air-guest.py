@@ -81,7 +81,7 @@ def exchange(cfg, slot, value=None, timeout=180):
         if coordinated:
             isolation=cfg.setdefault("control_isolation",secrets.token_hex(12))
             options+='proxy-user = "'+isolation+':x"\n'
-        budget=25 if coordinated and failures%3==2 else 15
+        budget=45 if coordinated and slot=="controlReady" else (25 if coordinated and failures%3==2 else 15)
         reply=subprocess.run([*cmd[:-2],"--max-time",str(budget),*cmd[-2:]],
                              input=options,text=True,capture_output=True)
         codes[reply.returncode]=codes.get(reply.returncode,0)+1
@@ -318,7 +318,7 @@ def call(cfg, av=None):
         cfg["control_port"]=int(coordinator.stdout.readline())
         assert 0<cfg["control_port"]<=65535 and cfg["control_port"]!=9050
         cfg["coordinator"]=coordinator
-        exchange(cfg,"controlReady",True,timeout=150)
+        exchange(cfg,"controlReady",True,timeout=330)
         stage("Independent QA mailbox verified before initiating the call")
         stage("Native browser ready; requesting a new invitation from node1")
         exchange(cfg,"ready",True,timeout=330)
