@@ -11,7 +11,7 @@ from PIL import Image
 
 RATE = 16000
 PERIOD = 4
-SPEECH = {"node1":"Front_Left", "node2":"Rear_Right"}
+SPEECH = {"node1":("Front_Left","Side_Right","Rear_Center"), "node2":("Rear_Right","Front_Center","Side_Left")}
 
 
 def pcm(path, rate, seconds=None):
@@ -23,36 +23,45 @@ def pcm(path, rate, seconds=None):
 
 
 def clip(name, rate):
-    return pcm(Path("/usr/share/sounds/alsa") / (SPEECH[name]+".wav"),rate)
+    return [pcm(Path("/usr/share/sounds/alsa") / (word+".wav"),rate) for word in SPEECH[name]]
 
 
 def compare(raw, speech, offsets_only=False):
     # Locate each distinct spoken phrase by matched filtering. Neighboring
     # keyboard-only windows belong to that same received cycle.
-    length = 1 << (len(raw) + len(speech) - 2).bit_length()
-    correlation = np.fft.irfft(np.fft.rfft(raw,length) * np.fft.rfft(speech[::-1],length),length)
-    dots = correlation[len(speech)-1:len(raw)]
+    length = 1 << (len(raw) + max(map(len,speech)) - 2).bit_length()
+    spectrum = np.fft.rfft(raw,length)
     power = np.r_[0.,np.cumsum(raw*raw)]
-    norm = np.sqrt(np.maximum(1.,power[len(speech):]-power[:-len(speech)]) * np.dot(speech,speech))
-    scores = dots/norm
     mask=RATE//2
-    if not offsets_only:
-        scores[:mask]=0
-        scores[max(0,len(scores)-RATE):]=0
+    templates=[]
+    for word_id,word in enumerate(speech):
+        if len(word)>len(raw):
+            continue
+        correlation=np.fft.irfft(spectrum*np.fft.rfft(word[::-1],length),length)
+        dots=correlation[len(word)-1:len(raw)]
+        energy=np.dot(word,word)
+        scores=np.abs(dots)/np.sqrt(np.maximum(1.,power[len(word):]-power[:-len(word)])*energy)
+        if not offsets_only:
+            scores[:mask]=0
+            scores[max(0,len(scores)-RATE):]=0
+        templates.append((word_id,scores,dots,energy))
     rows=[]
     starts=[]
     matches=[]
-    for _ in range(8):
-        k=int(np.argmax(np.abs(scores)))
-        signed=float(scores[k])
-        score=abs(signed)
+    for _ in range(12):
+        if not templates: break
+        best=[]
+        for word_id,scores,dots,energy in templates:
+            k=int(np.argmax(scores))
+            best.append((float(scores[k]),k,word_id,abs(dots[k])/energy))
+        score,k,word_id,gain=max(best)
         if score<.5: break
         starts.append(k/RATE)
-        scores[max(0,k-2*RATE):k+2*RATE]=0
+        for _,scores,_,_ in templates:
+            scores[max(0,k-2*RATE):k+2*RATE]=0
         if offsets_only:
-            matches.append((k/RATE,score,1 if signed>=0 else -1))
+            matches.append((k/RATE,score,word_id))
             continue
-        gain=abs(dots[k])/np.dot(speech,speech)
         noise=raw[k-mask:k-RATE//10]
         # Select the loudest 20 ms windows from the same part of each phrase cycle.
         levels=np.mean(noise[:len(noise)//320*320].reshape(-1,320)**2,axis=1)
@@ -72,18 +81,23 @@ def speech_train(raw,speech):
     peaks=[]
     for start in range(0,len(raw),8*RATE):
         samples=raw[start:start+12*RATE]
-        if len(samples)<len(speech): break
-        for offset,score,polarity in compare(samples.astype(float),speech,offsets_only=True):
+        if len(samples)<min(map(len,speech)): break
+        for offset,score,word_id in compare(samples.astype(float),speech,offsets_only=True):
             stamp=start/RATE+offset
-            if all(abs(stamp-previous)>1 for previous,_,_ in peaks):
-                peaks.append((stamp,score,polarity))
+            peak=(stamp,score,word_id)
+            previous=next((i for i,p in enumerate(peaks) if abs(stamp-p[0])<=1),None)
+            if previous is None:
+                peaks.append(peak)
+            elif score>peaks[previous][1]:
+                peaks[previous]=peak
     peaks.sort()
     if len(peaks)<2: return {"phrases":len(peaks)}
     seconds=len(raw)/RATE
     return {"seconds":round(seconds,2),"phrases":len(peaks),
             "longestPhraseInterval":round(max(b[0]-a[0] for a,b in zip(peaks,peaks[1:])),2),
             "unmatchedStartSeconds":round(peaks[0][0],2),"unmatchedEndSeconds":round(seconds-peaks[-1][0],2),
-            "polarityBreaks":sum(a[2]==b[2] for a,b in zip(peaks,peaks[1:])),
+            "sequenceBreaks":sum((a[2]+1)%len(speech)!=b[2] for a,b in zip(peaks,peaks[1:])),
+            "phraseSequence":[p[2] for p in peaks],
             "minimumCorrelation":round(min(score for _,score,_ in peaks),3)}
 
 
@@ -218,15 +232,15 @@ class Probe:
             wave=noise * (850/max(1,np.sqrt(np.mean(noise**2))))
             words=clip(self.name,48000)
             source=self.root/"av-input.pcm"
-            # Polarity is inaudible and survives the speech codec. Consecutive phrases
-            # have distinct markers even when buffering changes their arrival interval.
+            # Different spoken words make missed or repeated phrases identifiable
+            # even when the codec or resampler changes the waveform phase.
             cycle=bytearray()
-            for polarity in (1,-1):
+            for word in words:
                 samples=wave.copy()
-                samples[72000:72000+len(words)]+=polarity*words
+                samples[72000:72000+len(word)]+=word
                 cycle.extend(np.clip(samples,-32768,32767).astype("<i2").tobytes())
             with source.open("wb") as stream:
-                for _ in range(45):stream.write(cycle)
+                for _ in range(30):stream.write(cycle)
             self.preset=preset
             self.processes.append(self.media["child"](self.stack,["pacat","--raw","--device=mic","--rate=48000","--channels=1","--format=s16le",str(source)]))
             return True

@@ -202,7 +202,7 @@ def sweep_changed(data):
               and data[s]["audio"].get("phrases",0)>=2 and data[s]["audio"].get("longestPhraseInterval",99)<8
               and data[s]["audio"].get("correlation",0)>=.5 for s in SWEEP)
     train=data["restored"]["continuousSpeakerRecording"]
-    voice=(train.get("phrases",0)>=max(10,int((train.get("seconds",0)-4)//4)) and train["polarityBreaks"]==0
+    voice=(train.get("phrases",0)>=max(10,int((train.get("seconds",0)-4)//4)) and train["sequenceBreaks"]==0
            and train["longestPhraseInterval"]<8 and max(train["unmatchedStartSeconds"],train["unmatchedEndSeconds"])<6)
     return valid and voice and min(free,restored)>1.2*limited
 
