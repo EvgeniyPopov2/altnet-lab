@@ -261,10 +261,11 @@ class Probe:
         if op=="av_sweep_speech":
             raw=np.memmap(self.output,dtype="<i2",mode="r",offset=self.sweep_offset)
             return speech_train(raw,self.reference)
-        if op=="av_measure":
+        if op in ("av_measure","av_noise_measure"):
             if time.monotonic()-self.since<14:return {"phrases":0}
             raw=np.fromfile(self.output,dtype="<i2",offset=self.offset)[-RATE*45:].astype(float)
-            return compare(raw,self.reference) if len(raw)>RATE*9 else {"phrases":0}
+            reference=self.reference[:1] if op=="av_noise_measure" else self.reference
+            return compare(raw,reference) if len(raw)>RATE*9 else {"phrases":0}
         if op=="av_stop":
             self.stop()
             return True

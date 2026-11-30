@@ -83,7 +83,7 @@ def measure(ui,wait,phase):
         assert ui("airview")["phase"]=="connected"
         return True
     ui("av_listen")
-    return wait(lambda:ui("av_measure"),lambda v:v["phrases"]>=2,"two independently received speech phrases",80)
+    return wait(lambda:ui("av_noise_measure"),lambda v:v["phrases"]>=3,"three copies of the same speech and typing sample",85)
 
 
 def begin(ui,phase):
@@ -169,10 +169,10 @@ def voice_octets():
 
 
 @contextmanager
-def limited_overlay(rate):
+def limited_overlay(rates):
     if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted":
         raise RuntimeError("Bandwidth test requires a GitHub-hosted runner")
-    assert 95<=rate<=500
+    assert len(rates)==2 and all(60<=rate<=500 for rate in rates)
     interface=overlay_interface()
     def apply(*args):
         subprocess.run(["sudo","-n",*args],check=True)
@@ -181,7 +181,7 @@ def limited_overlay(rate):
         apply("ip","link","add",ifb,"type","ifb")
         clean.callback(apply,"ip","link","del",ifb)
         apply("ip","link","set",ifb,"up")
-        for dev in (interface,ifb):
+        for dev,rate in ((interface,rates[1]),(ifb,rates[0])):
             apply("tc","qdisc","add","dev",dev,"root","netem","limit","32","rate",f"{rate}kbit")
             clean.callback(apply,"tc","qdisc","del","dev",dev,"root")
         apply("tc","qdisc","add","dev",interface,"ingress")
@@ -227,13 +227,17 @@ def runner(ui,cfg):
                     speech=[round(n*8/duration/1000) for n in voice_bytes()]
                     assert min(rates)>0 and min(speech)>0
                     data[phase].update(wireKbitPerSecond=rates,voiceWireKbitPerSecond=speech)
-                    limit=max(95,round(max(speech)*1.10)+18,round(min(rates)*.70))
-                    assert limit<min(rates),"The proposed WAN cap must constrain both directions"
+                    # Measure each direction separately. A shared cap can be above
+                    # the traffic in the slower direction on an asymmetric circuit.
+                    limit=[max(round(v*1.10)+12,min(95,round(total*.86)),round(total*.70))
+                           for total,v in zip(rates,speech)]
+                    print("Measured total, voice and proposed limits (RX, TX kbit/s):",rates,speech,limit,flush=True)
+                    assert all(cap<total for cap,total in zip(limit,rates)),"WAN needs headroom above speech in both directions"
             if phase=="limited":
                 data[phase]["kbitPerDirection"]=limit
             print("Incoming on Actions",phase,json.dumps(data[phase]),flush=True)
             exchange(cfg,"avDone"+phase,True)
-            exchange(cfg,"avAck"+phase)
+            peer_result=exchange(cfg,"avAck"+phase)
     passed=limits(data)
     exchange(cfg,"avReceipt",True)
     print("Incoming on Actions",json.dumps(data),flush=True)
@@ -241,6 +245,7 @@ def runner(ui,cfg):
         print("### Received from node1\n\n```json\n"+json.dumps(data,indent=2)+"\n```",file=f)
     assert passed,"Noise or speech threshold missed on Actions"
     assert sweep_changed(data),"Bandwidth response missed on Actions"
+    assert peer_result=={"passed":True},"The node1 speaker or picture check failed"
 
 
 def host(e,slot,wait,mark):
@@ -259,7 +264,10 @@ def host(e,slot,wait,mark):
         data[phase]=recovery(ui,wait) if phase=="recovery" else measure(ui,wait,phase)
         mark("Incoming on node1 "+phase+" "+json.dumps(data[phase]))
         wait(lambda:slot("avDone"+phase),bool,phase+" remote checked",150)
-        slot("avAck"+phase,True)
+        if phase=="finished":
+            slot("avAck"+phase,{"passed":bool(limits(data) and sweep_changed(data))})
+        else:
+            slot("avAck"+phase,True)
     passed=limits(data)
     wait(lambda:slot("avReceipt"),bool,"delivery of final acknowledgement",65)
     mark("Incoming on node1 "+json.dumps(data))
