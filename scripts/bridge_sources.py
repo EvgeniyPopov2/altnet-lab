@@ -10,7 +10,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 from bridge_route import through_tor
-from bridge_exchange import download
+from bridge_exchange import download, transfer_deadline
 
 catalog = importlib.import_module("tor-bridge-catalog")
 INDEX = "https://download.torproject.org/tor/"
@@ -42,7 +42,7 @@ def fetch(url, dest, limit, cancelled, socks_port):
         raise ValueError("Недопустимый источник каталога")
     if not socks_port:
         raise ConnectionError("Нет подтверждённого маршрута Tor")
-    deadline = time.monotonic() + 60
+    started = time.monotonic()
     if cancelled():
         raise InterruptedError()
     connection = http.client.HTTPSConnection(address.hostname, timeout=6)
@@ -52,13 +52,17 @@ def fetch(url, dest, limit, cancelled, socks_port):
         response = connection.getresponse()
         if response.status != 200:
             raise OSError("Источник каталога недоступен")
+        lengths = response.headers.get_all("Content-Length", [])
+        if lengths and (len(lengths)!=1 or not re.fullmatch(r"[0-9]{1,9}",lengths[0]) or int(lengths[0])>limit):
+            raise ValueError("Недопустимый размер ответа")
         with dest.open("wb") as out:
             total = 0
             while True:
-                if cancelled() or time.monotonic() > deadline:
+                if cancelled() or time.monotonic() >= transfer_deadline(started,total):
                     raise InterruptedError()
-                data = response.read(65536)
+                data = response.read1(65536)
                 if not data:
+                    if lengths and total!=int(lengths[0]):raise OSError("Передача каталога прервана")
                     return
                 total += len(data)
                 if total > limit:

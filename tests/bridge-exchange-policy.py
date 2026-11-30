@@ -18,6 +18,23 @@ class Policy(unittest.TestCase):
         self.source=Sources(self.root/"catalog",self.root/"key","gpgv",mesh_routes=lambda:self.routes)
         self.digest="1"*64
 
+    def test_healthy_download_can_take_longer_than_a_minute(self):
+        from email.message import Message
+        from bridge_sources import fetch
+        from bridge_exchange import transfer_deadline
+        source=Mock(status=200,headers=Message())
+        chunks=[b"x"*65536]*12
+        source.headers["Content-Length"]=str(65536*len(chunks))
+        source.read1.side_effect=[*chunks,b""]
+        path=self.root/"download"
+        with patch("bridge_sources.http.client.HTTPSConnection") as connect, \
+                patch("bridge_sources.time.monotonic",side_effect=range(0,140,10)):
+            connect.return_value.getresponse.return_value=source
+            fetch("https://dist.torproject.org/test",path,2**20,lambda:False,9050)
+        self.assertEqual(path.stat().st_size,len(chunks)*65536)
+        self.assertEqual(transfer_deadline(10,0),70)
+        self.assertLessEqual(transfer_deadline(10,96<<20),10+3*3600)
+
     def test_revoke_while_fetching(self):
         def fetch(route,path,dest,limit,cancelled):
             self.assertFalse(cancelled())

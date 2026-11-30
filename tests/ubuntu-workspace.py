@@ -44,7 +44,7 @@ class Browser:
 
 
 @contextmanager
-def session(root, *, executable="/opt/altnet-browser/altnet-browser", headless=True, require_tor_status=True):
+def session(root, *, executable="/opt/altnet-browser/altnet-browser", headless=True, require_tor_status=True, expected_socket=None):
     data = root / "appdata"
     profile = data / "altnet/browser-profile"
     profile.mkdir(parents=True,exist_ok=True)
@@ -71,7 +71,8 @@ def session(root, *, executable="/opt/altnet-browser/altnet-browser", headless=T
                 wait(lambda:browser.script(WINDOW+"return b?.contentTitle === 'AltNet';"),"startup panel",35)
                 assert browser.script('const {AddonManager}=ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");return AddonManager.getAddonByID(arguments[0]).then(a=>!!a?.isActive);',NS), "NoScript"
                 proxy=browser.script("return [Services.prefs.getIntPref('network.proxy.type'), Services.prefs.getStringPref('network.proxy.socks'), Services.prefs.getIntPref('network.proxy.socks_port'), Services.prefs.getBoolPref('network.proxy.socks_remote_dns')];")
-                assert proxy == [1,"127.0.0.1",9050,True], proxy
+                expected = [1,expected_socket.as_uri(),0,True] if expected_socket else [1,"127.0.0.1",9050,True]
+                assert proxy == expected, proxy
                 if require_tor_status:
                     wait(lambda: browser.panel("return !!win.document.body.innerText.includes(args[0])","Tor · SOCKS доступен"),"индикатор транспорта Ubuntu",50)
                 try: yield browser

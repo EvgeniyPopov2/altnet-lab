@@ -211,6 +211,13 @@ class Panel:
                     raise RuntimeError("Чтение QR: "+view["status"])
                 return view["ready"]
             wait(preview,"preview join")
+            if data.get("allowMixed") is True:
+                permit='.id-form label input[type="checkbox"]'
+                if not self.b.panel("""const el=win.document.querySelector(args[0]);
+                  return el?.closest("label")?.textContent.includes("Yggdrasil");""",permit):
+                    raise RuntimeError("Expected explicit mixed-route permission")
+                tap(self.b,permit)
+                assert self.b.panel("return win.document.querySelector(args[0]).checked;",permit)
             tap(self.b,sel)
             self.wait("[data-link-state=waiting]")
             return True
@@ -242,6 +249,21 @@ class Panel:
             return True
         if op == "air_health":
             return self.b.panel('const s=await win.altNetVoice.air("airPoll","{}"); return {phase:s.state?.phase,room:!!s.room,offer:!!s.invite,delivery:Object.values(s.delivery??{}),entry:s.links?.entryConnected??null};')
+        if op == "air_test_tones":
+            selector=".air-media-tools label:last-child select"
+            self.dismiss_tips()
+            self.b.script(media["workspace"]["WINDOW"]+"w.focus();b.focus();")
+            if not self.b.panel("""const el=win.document.querySelector(args[0]);
+              if(!el || el.disabled)return false;
+              el.scrollIntoView({block:"center"});el.focus();return win.document.activeElement===el;""",selector):
+                raise RuntimeError("The microphone filter control is unavailable")
+            subprocess.run(["xdotool","key","--clearmodifiers","--delay","120","End","Home"],check=True)
+            for _ in range(18):
+                if self.b.panel("""return win.document.querySelector(args[0])?.value==="off" &&
+                  JSON.parse(win.localStorage.getItem("altnet.rtc.audio.v1.fast")||"{}").preset==="off";""",selector):
+                    return True
+                time.sleep(.1)
+            raise RuntimeError("The synthetic tone test requires the unfiltered microphone")
         if op == "air_room":
             room=self.b.panel('return (await win.altNetVoice.air("airPoll","{}")).room;')
             if not isinstance(room,str) or not re.fullmatch(r"[0-9a-f]{64}",room):

@@ -8,12 +8,18 @@ import threading
 import time
 
 
+def transfer_deadline(started, received):
+    # Socket read timeouts bound idle connections. A healthy slow download earns
+    # additional time from bytes actually received, within a fixed total budget.
+    return started + min(3*60*60, 60 + received/4096)
+
+
 def download(route, path, destination, limit, cancelled):
     if not re.fullmatch(r"/v1/(?:catalog|[a-f0-9]{64}/(?:bundle|signature))", path):
         raise ValueError("Неизвестный ресурс каталога")
     if cancelled():
         raise InterruptedError()
-    deadline = time.monotonic() + 75
+    started = time.monotonic()
     with route.connection() as sock:
         sock.sendall(f"GET {path} HTTP/1.1\r\nHost: [{route.peer}]:{route.port}\r\nConnection: close\r\n\r\n".encode("ascii"))
         with http.client.HTTPResponse(sock) as response:
@@ -25,7 +31,7 @@ def download(route, path, destination, limit, cancelled):
             remaining = int(lengths[0])
             with destination.open("xb") as out:
                 while remaining:
-                    if cancelled() or time.monotonic() >= deadline:
+                    if cancelled() or time.monotonic() >= transfer_deadline(started, int(lengths[0])-remaining):
                         raise InterruptedError()
                     data = response.read1(min(65536, remaining))
                     if not data:

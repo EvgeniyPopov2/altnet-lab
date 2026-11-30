@@ -337,7 +337,7 @@ def call(cfg, av=None):
            deviceName="Ubuntu GitHub",password=password)
         del link
         if av is not None: stage("Local account ready; redeeming invitation")
-        ui("open_join",pending=True)
+        ui("open_join",pending=True,allowMixed=True)
         claim=wait(lambda:ui("link_state"),lambda s:bool(s.get("code")),"guest confirmation",180)
         if av is not None: stage("Guest confirmation code present; waiting for node1")
         exchange(cfg,"claim",claim["code"])
