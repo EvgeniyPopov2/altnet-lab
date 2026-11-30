@@ -281,8 +281,8 @@ def yggdrasil_pair(delay=0):
     # остаётся в собственном namespace вместе со своим независимым Yggdrasil.
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        def spawn(args):
-            proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def spawn(args, log=subprocess.DEVNULL):
+            proc = subprocess.Popen(args, stdout=log, stderr=log)
             def reap():
                 if proc.poll() is None: proc.terminate()
                 try: proc.wait(timeout=3)
@@ -314,20 +314,39 @@ def yggdrasil_pair(delay=0):
             path.write_text(json.dumps(cfg))
             configs.append(path)
             addresses.append(subprocess.check_output(["yggdrasil","-useconffile",str(path),"-address"],text=True).strip())
-        for i,path in enumerate(configs):
-            spawn(ns(i,"yggdrasil","-useconffile",str(path)))
+        servers=[]
+        def start_node(i):
+            log=stack.enter_context((root/f"node{i}.log").open("wb"))
+            servers.append(spawn(ns(i,"yggdrasil","-useconffile",str(configs[i])),log))
+        def startup_error(message):
+            for i,proc in enumerate(servers):
+                tail=(root/f"node{i}.log").read_text(errors="replace").splitlines()[-12:]
+                print(f"Test Yggdrasil {i} exit={proc.poll()}", *tail, sep="\n", flush=True)
+            raise RuntimeError(message)
+        start_node(0)
+        for _ in range(100):
+            if servers[0].poll() is not None:
+                startup_error("Test Yggdrasil listener exited")
+            sockets=subprocess.check_output(ns(0,"ss","-H","-ltn","sport","=" ,":43811"),text=True)
+            if "192.0.2.1:43811" in sockets:
+                break
+            time.sleep(.1)
+        else: startup_error("Test Yggdrasil listener did not open")
+        start_node(1)
         def tunnel_stats(i):
             stats=json.loads(subprocess.check_output(ns(i,"ip","-s","-j","link","show","airtest0"),stderr=subprocess.DEVNULL))[0]
             stats=stats.get("stats64") or stats["stats"]
             return [stats[k]["bytes"] for k in ("rx","tx")]
-        for _ in range(80):
+        for _ in range(200):
+            if any(proc.poll() is not None for proc in servers):
+                startup_error("Test Yggdrasil exited before peering")
             try:
                 if all(json.loads(subprocess.check_output(ns(i,"yggdrasilctl","-endpoint","unix://"+str(root/f"admin{i}.sock"),"-json","getpeers"),stderr=subprocess.DEVNULL))["peers"] for i in range(2)):
                     before=[tunnel_stats(i) for i in range(2)]
                     break
             except (OSError,ValueError,KeyError,subprocess.CalledProcessError): pass
             time.sleep(.15)
-        else: raise RuntimeError("Тестовые Yggdrasil не соединились")
+        else: startup_error("Тестовые Yggdrasil не соединились")
         home=stack.enter_context(open("/proc/self/ns/net","rb",buffering=0))
         handles=[stack.enter_context(open(p,"rb",buffering=0)) for p in nsfiles]
         libc=ctypes.CDLL(None,use_errno=True)
