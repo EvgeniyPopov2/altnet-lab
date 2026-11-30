@@ -18,6 +18,7 @@ from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
 BROWSER = "/opt/altnet-browser/altnet-browser"
+GUEST_CALLSIGN = "Эфир Стриж"
 LINUX = Path(BROWSER).parent / "Browser/altnet-linux"
 DIGEST = "86b5907639dace5894f1fd7b6c6e41565a3341b0cf31acf069a13f6f278f2985"
 
@@ -332,7 +333,7 @@ def call(cfg, av=None):
         assert ui("before_register",link=link,desktop=True)
         password=secrets.token_urlsafe(24)
         first_pid=ui("browser_pid")
-        identity=ui("register",name="Гость Стриж",callsign="Гость Стриж",fastName="Стриж",fastCallsign="Эфир Стриж",
+        identity=ui("register",name="Гость Стриж",callsign="Гость Стриж",fastName="Стриж",fastCallsign=GUEST_CALLSIGN,
            deviceName="Ubuntu GitHub",password=password)
         del link
         if av is not None: stage("Local account ready; redeeming invitation")

@@ -181,7 +181,7 @@ def host(e,slot,wait,mark):
     ui=e.cmd
     wait(lambda:slot("avJoined"),bool,"guest acceptance and verified overlay after approval",570)
     mark("External participant confirmed the signed identity and authenticated route")
-    wait(lambda:ui("airview"),lambda s:s["phase"]=="invited" and "Р В­РЎвЂћР С‘РЎР‚ Р РЋРЎвЂљРЎР‚Р С‘Р В¶" in s["text"],"incoming from external participant",280)
+    wait(lambda:ui("airview"),lambda s:s["phase"]=="invited" and guest["GUEST_CALLSIGN"] in s["text"],"incoming from external participant",280)
     assert not ui("has_capture")
     ui("airclick",selector='[data-air-action="accept"]')
     wait(lambda:ui("airview"),lambda s:s["phase"]=="connected" and len(s["people"])==2,"connected to external participant")
