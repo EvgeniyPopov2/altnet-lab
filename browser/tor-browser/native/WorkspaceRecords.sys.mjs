@@ -147,6 +147,7 @@ function launchVoice(args = []) {
 }
 const voice = createVoiceSession({setTimeout, clearTimeout, launch: launchVoice});
 const airOps = new Set(["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airClose"]);
+const anonymousOps = new Set(["anonCreate","anonJoin","anonApprove","anonMicOn","anonMicOff","anonPoll","anonLeave"]);
 let air;
 function closeAir(panel, inner) {
   if (!air || (panel && (air.panel !== panel || (inner !== undefined && air.inner !== inner)))) return;
@@ -157,12 +158,15 @@ function closeAir(panel, inner) {
 }
 async function airCommand(msg, op, raw) {
   const panel=msg.target, inner=msg.data.inner;
-  if (!voiceReady(msg) || !hasAccountRecord() || !airOps.has(op) || typeof raw!=="string" || raw.length>380000) throw new Error();
-  if (air && (air.panel!==panel || air.inner!==inner)) throw new Error();
-  if (op==="airClose") { closeAir(panel,inner); return null; }
+  const anonymous=anonymousOps.has(op);
+  const profile=anonymous?"anon":"fast";
+  if (!voiceReady(msg,profile) || (!anonymous && (!hasAccountRecord() || !airOps.has(op))) ||
+      typeof raw!=="string" || raw.length>(anonymous?5000:380000)) throw new Error();
+  if (air && (air.panel!==panel || air.inner!==inner || air.profile!==profile)) throw new Error();
+  if (op==="airClose" || op==="anonLeave") { closeAir(panel,inner); return null; }
   if (!air) {
-    if (op!=="airEndpoint") throw new Error();
-    air={panel,inner,tail:Promise.resolve(),queued:0,active:false};
+    if (!["airEndpoint","anonCreate","anonJoin"].includes(op)) throw new Error();
+    air={panel,inner,profile,tail:Promise.resolve(),queued:0,active:false};
   }
   const current=air;
   if (current.queued>=4) throw new Error();
@@ -174,9 +178,9 @@ async function airCommand(msg, op, raw) {
   clearTimeout(current.timer);
   current.timer=setTimeout(()=>{if(current===air)closeAir();},15000);
   const work=current.tail.then(async()=>{
-    if (current!==air || !voiceReady(msg)) throw new Error();
+    if (current!==air || !voiceReady(msg,profile)) throw new Error();
     if (!current.proc) {
-      const proc=await launchVoice(["--contact-air"]);
+      const proc=await launchVoice([anonymous?"--anonymous-air":"--contact-air"]);
       if (current!==air) { await proc.kill(); throw new Error(); }
       current.proc=proc;
     }
@@ -187,7 +191,7 @@ async function airCommand(msg, op, raw) {
       if (!part || line.length+part.length>600000) throw new Error();
       line+=part;
     }
-    if (current!==air || !voiceReady(msg)) throw new Error();
+    if (current!==air || !voiceReady(msg,profile)) throw new Error();
     const result=JSON.parse(line);
     if ("error" in result) {
       if (starting) current.active=previousActive;
@@ -221,9 +225,9 @@ function voiceAccess(msg) {
   return Services.appinfo.OS === "Linux" && scope(msg) === "panel" &&
     owners.get(msg.target.ownerDocument.defaultView) === msg.target;
 }
-function voiceReady(msg) {
+function voiceReady(msg,profile="fast") {
   return voiceAccess(msg) && msg.target.isConnected && !msg.target.parentElement.hidden &&
-    selectedProfile() === "fast" && localOperation("panel", "get", "altnet.panic.v1") !== "1";
+    selectedProfile() === profile && localOperation("panel", "get", "altnet.panic.v1") !== "1";
 }
 async function listenVoice(msg) {
   if (!voiceAccess(msg)) return;
@@ -233,14 +237,14 @@ async function listenVoice(msg) {
   let reply = { inner, id, ok: false };
   try {
     // Gesture is attested by our frame script; web callers cannot set it or send this IPC.
-    if ((["join","dial","listen","accept","airCreate","airAdd","airAccept","airUnmute","airTrackOpen","airCameraOn","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline"].includes(op) || (op === "mute" && muted === false)) &&
+    if ((["anonCreate","anonJoin","anonApprove","anonMicOn","join","dial","listen","accept","airCreate","airAdd","airAccept","airUnmute","airTrackOpen","airCameraOn","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline"].includes(op) || (op === "mute" && muted === false)) &&
         (gesture !== true || Services.focus.activeWindow !== panel.ownerDocument.defaultView)) throw new Error();
     let state;
-    if (airOps.has(op) || op==="airUnmute") {
+    if (airOps.has(op) || anonymousOps.has(op) || op==="airUnmute") {
       const raw=op==="airUnmute" ? '{"muted":false}' : op==="airMute" ? '{"muted":true}' : msg.data.details?.json;
       state=await airCommand(msg,op==="airUnmute"?"airMute":op,raw);
     } else if (op === "identity") {
-      if (localOperation("panel","get","altnet.panic.v1") === "1") throw new Error();
+      if (!voiceReady(msg)) throw new Error();
       readingVoicePins ??= readVoicePins().finally(() => { readingVoicePins = null; });
       state = await readingVoicePins;
     } else {
@@ -272,7 +276,7 @@ const listenLocal = msg => {
     if (!role) throw new Error();
     const {op,key,value} = msg.data;
     if (role === "panel" && (op === "remove" && key === "altnet.profile.v1" ||
-        op === "set" && (key === "altnet.profile.v1" && value !== "fast" || key === "altnet.panic.v1" && value === "1"))) {
+        op === "set" && (key === "altnet.profile.v1" && value !== selectedProfile() || key === "altnet.panic.v1" && value === "1"))) {
       voice.release(); closeAir();
     }
     if (role === "panel" && op === "set") {

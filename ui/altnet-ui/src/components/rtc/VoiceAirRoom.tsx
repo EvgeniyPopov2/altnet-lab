@@ -10,12 +10,19 @@ import { roomParticipants } from "./airParticipants";
 import type { NativeVoice } from "../../core/rtc/nativeVoice";
 import { inviteToAir } from "../../core/rtc/contactAir";
 import NativeAirCall from "./NativeAirCall";
+import AnonymousAirRoom from "./AnonymousAirRoom";
 
 type Mode = "mic" | "demo";
 
-export default function VoiceAirRoom({ server, channel, callsign, profile, panic, allowed, native }: {
+type VoiceRoomProps = {
   server:string; channel:string; callsign?:string; profile:PrivacyProfile; panic:boolean; allowed:boolean; native?:NativeVoice;
-}) {
+};
+export default function VoiceAirRoom(props: VoiceRoomProps) {
+  if (props.profile==="anon") return <AnonymousAirRoom allowed={props.allowed && !props.panic}/>;
+  return <FastAirRoom {...props}/>;
+}
+
+function FastAirRoom({ server, channel, callsign, profile, panic, allowed, native }: VoiceRoomProps) {
   const [mode, setMode] = useState<Mode | null>(null);
   const account=useSyncExternalStore(accountService.subscribe,accountService.getSnapshot);
   useEffect(()=>{void accountService.initialize();},[]);

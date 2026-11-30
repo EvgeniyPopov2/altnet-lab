@@ -102,12 +102,25 @@ async def serve():
     stop=asyncio.Event()
     pending=set()
     importing = asyncio.Lock()
+    publishing = asyncio.Lock()
     def status():
         return dict(manager.public_status(),managed=True,exchange=exchange.policy,peers=len(exchange.trusted()))
 
     async def control(reader,writer):
         try:
             op,value=json.loads(await asyncio.wait_for(reader.readline(),3))
+            if op=="anonymous-publish" and value is None:
+                from anonymous_onion import publish, managed_controller
+                active=manager.active
+                def current():
+                    return bool(active and manager.active is active and manager.active_port and
+                                not manager.paused and not manager.stop.is_set())
+                if publishing.locked() or not current():
+                    raise ValueError("Управляемый Tor недоступен")
+                async with publishing:
+                    await asyncio.to_thread(publish, writer.get_extra_info("socket").dup(),
+                                            lambda:managed_controller(active),current)
+                return
             if op=="import":
                 if importing.locked():
                     raise ValueError("Уже проверяется другой файл")

@@ -53,7 +53,7 @@ if (!this.altNetRecordsFrameLoaded) {
         // Both values are read via Gecko Xrays during the original synchronous click/key event.
         const gesture = win.windowUtils.isHandlingUserInput === true && win.navigator.userActivation?.isActive === true;
         if (!current() || pending.size >= 32 || (op === "mute" && typeof muted !== "boolean") ||
-            (!gesture && (["join","dial","listen","accept","airCreate","airAdd","airAccept","airUnmute","airTrackOpen","airCameraOn","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline"].includes(op) || (op === "mute" && !muted)))) {
+            (!gesture && (["anonCreate","anonJoin","anonApprove","anonMicOn","join","dial","listen","accept","airCreate","airAdd","airAccept","airUnmute","airTrackOpen","airCameraOn","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline"].includes(op) || (op === "mute" && !muted)))) {
           reject(new win.Error("Голосовое действие недоступно")); return;
         }
         const id = ++next;
@@ -76,7 +76,7 @@ if (!this.altNetRecordsFrameLoaded) {
     Cu.exportFunction(proof => request("prove",undefined,{proof}),voice,{defineAs:"prove"});
     Cu.exportFunction(muted => request("mute", muted), voice, {defineAs: "mute"});
     Cu.exportFunction((op,json) => {
-      if (!["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airUnmute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airClose"].includes(op) ||
+      if (!["anonCreate","anonJoin","anonApprove","anonMicOn","anonMicOff","anonPoll","anonLeave","airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airUnmute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airClose"].includes(op) ||
           typeof json!=="string" || json.length>380000) throw new win.Error("Недоступно");
       return request(op,undefined,{json});
     },voice,{defineAs:"air"});

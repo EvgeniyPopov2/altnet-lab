@@ -141,7 +141,7 @@ def build(source, target, dist, transport_peers=None, bridge_seed=None, gpgv="gp
             add(out,"network/"+unit,(ROOT / "systemd" / unit).read_bytes().replace(b"\r\n",b"\n"),0o644)
             add(out,"Browser/altnet-linux/invite_transport.py",(linux/"invite_transport.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/onion_entry.py",(linux/"onion_entry.py").read_bytes(),0o644)
-            for name in ("air_video.py", "air_motion.py", "air_tracks.py", "air_capture.py", "rnnoise/librnnoise.so", "rnnoise/COPYING"):
+            for name in ("air_video.py", "air_motion.py", "air_tracks.py", "air_capture.py", "anonymous_onion.py", "anonymous_air.py", "rnnoise/librnnoise.so", "rnnoise/COPYING"):
                 add(out, "Browser/altnet-linux/" + name, (linux / name).read_bytes(), 0o644)
             add(out,"Browser/altnet-linux/air_tor.py",(linux/"air_tor.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/onion_proxy.py",(linux/"onion_proxy.py").read_bytes(),0o644)

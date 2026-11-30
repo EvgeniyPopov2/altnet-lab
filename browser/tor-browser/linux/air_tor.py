@@ -583,6 +583,11 @@ async def serve():
     root=Path(os.environ["RUNTIME_DIRECTORY"])
     try:
         fields=(await asyncio.wait_for(reader.readline(),4)).strip().split()
+        if fields == [b"ANONYMOUS-AIR/1"]:
+            sys.path.insert(0,str(HERE))
+            from anonymous_onion import publish
+            await asyncio.to_thread(publish, master.dup(), lambda:controller(SYSTEM), lambda:True)
+            return
         if not fields or not re.fullmatch(rb"[a-z2-7]{56}\.onion",fields[0]):
             return
         host=fields[0]

@@ -49,7 +49,7 @@ def site_cid(value):
     return value
 
 
-def connect_onion(proxy_port, host):
+def connect_onion(proxy_port, host, port=80):
     """Не выполняет DNS-разрешение и никогда не подключается к адресу напрямую."""
     if isinstance(proxy_port,Path):
         sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
@@ -74,7 +74,7 @@ def connect_onion(proxy_port, host):
         if read_exact(sock, 2) != b"\x01\x00":
             raise OSError("SOCKS isolation failed")
         name = host.encode("ascii")
-        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + struct.pack("!H", 80))
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + struct.pack("!H", port))
         version, result, reserved, family = read_exact(sock, 4)
         if (version, reserved) != (5, 0):
             raise OSError("Invalid SOCKS reply")

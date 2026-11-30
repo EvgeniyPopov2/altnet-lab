@@ -39,6 +39,7 @@ jobs:
           /usr/bin/python3 -B tests/bridge-managed-transport.py
           /usr/bin/python3 -B tests/network-replicas.py
           /usr/bin/python3 -B tests/air-tracks.py
+          /usr/bin/python3 -B tests/anonymous-air.py
       - name: Build client and check profile decisions
         working-directory: ui/altnet-ui
         run: |

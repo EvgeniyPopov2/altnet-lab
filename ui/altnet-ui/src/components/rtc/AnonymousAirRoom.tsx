@@ -1,0 +1,92 @@
+import { useEffect, useRef, useState } from "react";
+import { Mic, MicOff, Radio } from "lucide-react";
+import { AirSeal } from "./AirStage";
+
+type State = {phase: string; muted: boolean; invite?: string; localSpeaking: boolean; remoteSpeaking: boolean};
+const captions: Record<string,string> = {
+  connecting:"Устанавливаем соединение через Tor…", waiting:"Приглашение действует пять минут.",
+  incoming:"Участник открыл приглашение. Принять звонок?", ringing:"Ожидаем ответа пригласившего.",
+  accepted:"Подключаем голосовой канал…", connected:"Голосовой канал через Tor установлен.",
+  ended:"Звонок завершён.", error:"Связь через Tor недоступна. Для новой попытки создайте приглашение.",
+};
+
+export default function AnonymousAirRoom({allowed}:{allowed:boolean}) {
+  const api=window.location.protocol==="resource:" ? window.altNetVoice?.air : undefined;
+  const [state,setState]=useState<State|null>(null);
+  const [link,setLink]=useState("");
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  const active=useRef(false);
+  const revision=useRef(0);
+  async function invoke(op:string,arg:unknown=null) {
+    if (!api) throw new Error();
+    const next=await api(op,JSON.stringify(arg)) as State & {airError?:string};
+    if (next?.airError) throw new Error(next.airError);
+    return next;
+  }
+  useEffect(()=>{
+    return ()=>{
+      revision.current++;
+      if (active.current) void api?.("anonLeave","null").catch(()=>{});
+      active.current=false;
+    };
+  },[api,allowed]);
+  useEffect(()=>{
+    if (!state || !allowed || !active.current) return;
+    let stopped=false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      const generation=revision.current;
+      try {
+        const next=await invoke("anonPoll");
+        if(!stopped && generation===revision.current) setState(next);
+      } catch {
+        if(!stopped && generation===revision.current) setError("Служба звонка не отвечает.");
+      }
+      if(!stopped) timer=setTimeout(poll,550);
+    }
+    timer=setTimeout(poll,550);
+    return ()=>{stopped=true;clearTimeout(timer);};
+  },[Boolean(state),api,allowed]);
+  async function act(op:string,arg:unknown=null) {
+    if (!allowed || !api || busy) return;
+    const generation=++revision.current;
+    setBusy(true);setError("");
+    if (op==="anonCreate" || op==="anonJoin") active.current=true;
+    try {
+      const next=await invoke(op,arg);
+      if (generation!==revision.current) return;
+      if (op==="anonLeave") {active.current=false;setState(null);setLink("");}
+      else {setState(next); if(op==="anonJoin")setLink("");}
+    } catch {
+      if(generation!==revision.current)return;
+      setError("Действие не выполнено. Проверьте приглашение и доступность Tor.");
+      if(op==="anonJoin" || op==="anonCreate") {
+        active.current=false;
+        void api("anonLeave","null").catch(()=>{});
+      }
+    } finally {if(generation===revision.current)setBusy(false);}
+  }
+  return <section className="air-entry" aria-label="Анонимный Эфир">
+    <div className="air-entry-paper"><Radio size={19}/><h2>Эфир через Tor</h2><AirSeal callsign="Эфир"/></div>
+    <div className="air-entry-body">
+      {!api || !allowed ? <p>{!allowed?"Звонок сейчас недоступен.":"Откройте голосовую комнату в приложении AltNet для Ubuntu."}</p>
+      : !state ? <>
+        <p>Пригласите одного человека. Микрофон каждый включает сам после соединения.</p>
+        <button disabled={busy} onClick={()=>void act("anonCreate")}>Создать приглашение</button>
+        <label>Ссылка собеседника <textarea value={link} maxLength={4200} onChange={e=>setLink(e.target.value)} spellCheck={false} autoComplete="off"/></label>
+        <button disabled={busy || !link.trim()} onClick={()=>void act("anonJoin",link.trim())}>Войти по приглашению</button>
+      </> : <>
+        <p role="status">{captions[state.phase]}</p>
+        {state.invite && <label>Одноразовая ссылка <textarea readOnly value={state.invite} onFocus={e=>e.currentTarget.select()}/></label>}
+        {state.phase==="incoming" && <button disabled={busy} onClick={()=>void act("anonApprove")}>Принять звонок</button>}
+        {state.phase==="connected" && <>
+          <p>{state.localSpeaking?"Вы говорите":"Вы"} · {state.remoteSpeaking?"Собеседник говорит":"Собеседник"}</p>
+          <button disabled={busy} onClick={()=>void act(state.muted?"anonMicOn":"anonMicOff")}>{state.muted?<Mic/>:<MicOff/>}{state.muted?"Включить микрофон":"Выключить микрофон"}</button>
+        </>}
+        <button disabled={busy} onClick={()=>void act("anonLeave")}>{["ended","error"].includes(state.phase)?"Закрыть":"Выйти"}</button>
+      </>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  </section>;
+}
