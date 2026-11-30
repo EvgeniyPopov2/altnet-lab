@@ -65,21 +65,26 @@ def test(root,name,recovery=False,leave_offline=False):
             wait((root/"enable-mic").is_file,"тишина проверена с обеих сторон",30)
         tap(browser,"button","Включить микрофон")
         wait(lambda:visible("Выключить микрофон"),"подтверждение включения микрофона в интерфейсе",15)
-        def duplex():
-            visible("Голосовой канал через Tor установлен")
-            return audio.steady is not None and audio.peer_heard is not None
-        wait(duplex,"встречный звук на динамике",140)
-        speaking=wait(lambda:visible("Собеседник говорит"),"индикатор голоса собеседника",15)
-        report={"peerAudio":True,"steadySeconds":1,"peerAcknowledged":True,
-                "speakingIndicator":bool(speaking),"initiallyMuted":True}
+        report={"initiallyMuted":True,"microphoneEnabled":True}
+        if not leave_offline:
+            def duplex():
+                visible("Голосовой канал через Tor установлен")
+                return audio.steady is not None and audio.peer_heard is not None
+            wait(duplex,"встречный звук на динамике",140)
+            speaking=wait(lambda:visible("Собеседник говорит"),"индикатор голоса собеседника",15)
+            report.update(peerAudio=True,steadySeconds=1,peerAcknowledged=True,speakingIndicator=bool(speaking))
         if recovery:
             invite_file().unlink(missing_ok=True)
             (root/"connected").touch()
             # Естественная пауза до подтверждения второго динамика не является обрывом стенда.
             wait((root/"cut").is_file,"стенд начал контролируемый обрыв",180)
             wait(lambda:visible("Восстанавливаем звонок"),"сообщение об обрыве Tor",150)
-            wait(lambda:audio.quiet_frames>=15,"тишина во время обрыва",15)
+            if not leave_offline:
+                wait(lambda:audio.quiet_frames>=15,"тишина во время обрыва",15)
             audio.close()
+            if leave_offline:
+                wait(lambda:not subprocess.check_output(["pactl","list","short","source-outputs"]).strip(),
+                     "освобождение микрофона при обрыве",12)
             (root/"interrupted").touch()
             if leave_offline:
                 tap(browser,"button","Выйти")
