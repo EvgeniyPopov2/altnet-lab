@@ -109,7 +109,7 @@ async def serve():
     async def control(reader,writer):
         try:
             op,value=json.loads(await asyncio.wait_for(reader.readline(),3))
-            if (op=="anonymous-watch" and isinstance(value,str) or op=="anonymous-publish" and value is None):
+            if (op=="anonymous-watch" and isinstance(value,str) or op in ("anonymous-publish","anonymous-return") and value is None):
                 from anonymous_onion import publish, managed_controller, watch_route
                 epoch = manager.epoch
                 def current():
@@ -130,7 +130,8 @@ async def serve():
                     raise ValueError("Управляемый Tor недоступен")
                 async with publishing:
                     await asyncio.to_thread(publish, writer.get_extra_info("socket").dup(), controller,
-                                            current, lambda: manager.active is active and manager.active_port)
+                                            current, lambda: manager.active is active and manager.active_port,
+                                            return_only=op=="anonymous-return")
                 return
             if op=="import":
                 if importing.locked():

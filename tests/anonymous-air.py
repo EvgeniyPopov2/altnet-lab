@@ -23,6 +23,26 @@ import voice_transport as voice
 
 
 class AnonymousAir(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_recovery_attempt_keeps_its_chance_and_releases_loser(self):
+        for winner in (0,1):
+            with ExitStack() as stack:
+                sockets=[stack.enter_context(socket.socket()) for _ in range(2)]
+                started=asyncio.Event()
+                calls=[]
+                async def dial(*args):
+                    index=len(calls)
+                    calls.append(args)
+                    if index==1:started.set()
+                    await started.wait()
+                    if index==winner:return sockets[index]
+                    try:await asyncio.Event().wait()
+                    except asyncio.CancelledError:return sockets[index]
+                with patch.object(aa,"dial_onion",side_effect=dial):
+                    result=await asyncio.wait_for(aa.timed_dial("s","h",443,b"same",retry_after=.01),2)
+                self.assertIs(result,sockets[winner])
+                self.assertEqual(calls[0],calls[1])
+                self.assertEqual(sockets[1-winner].fileno(),-1)
+
     async def test_refresh_limited_to_leased_address(self):
         reader=asyncio.StreamReader()
         writer=Mock()
@@ -83,8 +103,25 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(ended.wait(2))
                 thread.join(2)
 
+    async def test_guest_keeps_primary_if_return_listener_fails(self):
+        client,owner=socket.socketpair()
+        listener=socket.socket()
+        with client, owner, listener:
+            call=aa.Call(voice)
+            call.managed=False
+            optional=(None,client,[listener])
+            with patch.object(aa,"lease",return_value=optional), patch.object(asyncio,"start_server",side_effect=OSError()):
+                await call.open_return(None,None)
+            self.assertIsNone(call.return_address)
+            self.assertIsNone(call.return_channel)
+            self.assertEqual(listener.fileno(),-1)
+            self.assertEqual(owner.recv(1),b"")
+
     async def test_reconnect_and_peer_hangup(self):
         await self.exercise("resume")
+
+    async def test_three_rejoins_with_unreachable_original_service(self):
+        await self.exercise("reverse")
 
     async def test_hangup_during_outage(self):
         await self.exercise("leave")
@@ -115,6 +152,22 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         marker=Path(directory.name)/"enabled"
         marker.touch()
+        reverse_raw=secrets.token_bytes(32)
+        reverse_check=sha3_256(b".onion checksum"+reverse_raw+b"\x03").digest()[:2]
+        reverse_name=base64.b32encode(reverse_raw+reverse_check+b"\x03").decode().lower()+".onion"
+        reverse_port=socket.socket()
+        reverse_port.bind(("127.0.0.1",0))
+        reverse_port.listen()
+        self.addCleanup(reverse_port.close)
+        reverse_owner,reverse_channel=socket.socketpair()
+        self.addCleanup(reverse_owner.close)
+        self.addCleanup(reverse_channel.close)
+        def publish(managed,runtime,return_only=False):
+            if return_only:
+                if scenario!="reverse":raise OSError("Нет обратной публикации")
+                return reverse_name,reverse_channel.dup(),[reverse_port.dup()]
+            return onion,channel,listeners
+        block_primary=False
         online=True
         attempts=[]
         async def connect(proxy,host,port,isolation):
@@ -122,6 +175,10 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
             attempts.append(port)
             if not online:raise ConnectionRefusedError()
             self.assertEqual(proxy,aa.RUNTIME/"socks")
+            if host==reverse_name:
+                self.assertEqual(port,443)
+                return socket.create_connection(reverse_port.getsockname(),2)
+            if block_primary:raise ConnectionRefusedError()
             self.assertEqual(host,onion)
             return socket.create_connection(ports[port],2)
         async def wait(predicate):
@@ -135,7 +192,13 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
         host.talk=guest.talk=no_audio
         self.addAsyncCleanup(guest.close)
         self.addAsyncCleanup(host.close)
-        with patch.object(aa,"ENABLE",marker),patch.object(aa,"lease",return_value=(onion,channel,listeners)),patch.object(aa,"dial_onion",side_effect=connect),patch.object(aa,"watch_policy",side_effect=lambda managed,runtime,host:watch.dup()):
+        actual_contexts=aa.contexts
+        def make_contexts(server,**options):
+            result=actual_contexts(server,**options)
+            if not server and scenario=="profile":
+                for ctx in result[1:]:ctx.set_alpn_protocols([])
+            return result
+        with patch.object(aa,"contexts",side_effect=make_contexts),patch.object(aa,"ENABLE",marker),patch.object(aa,"lease",side_effect=publish),patch.object(aa,"dial_onion",side_effect=connect),patch.object(aa,"watch_policy",side_effect=lambda managed,runtime,host:watch.dup()):
             host.begin()
             await wait(lambda:host.invite)
             link=host.invite
@@ -188,6 +251,36 @@ class AnonymousAir(unittest.IsolatedAsyncioTestCase):
                 await wait(lambda:host.phase in ("ended","error") and guest.phase in ("ended","error"))
                 return
 
+            if scenario=="reverse":
+                self.assertEqual(host.return_address,reverse_name)
+                _,_,_,rogue=aa.contexts(True,with_return=True)
+                rogue.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(host.peer))
+                active_guest=guest.writer
+                try:
+                    r,w=await host.connect(reverse_name,443,rogue,host.peer)
+                    try:
+                        w.write(b"M")
+                        await w.drain()
+                        self.assertEqual(await asyncio.wait_for(r.read(1),2),b"")
+                    finally:w.close()
+                except (ssl.SSLError,ConnectionResetError):
+                    pass
+                self.assertIs(guest.writer,active_guest)
+                self.assertTrue(guest.return_inbox.empty())
+                enrollments=attempts.count(80)
+                host.audio.mute(False)
+                block_primary=True
+                for _ in range(3):
+                    old=host.writer
+                    old.transport.abort()
+                    await wait(lambda:host.writer is not None and host.writer is not old and
+                               host.phase==guest.phase=="connected" and aa.negotiated(host.writer,aa.RETURN_MEDIA))
+                    self.assertFalse(host.audio.muted)
+                    self.assertTrue(guest.audio.muted)
+                self.assertEqual(attempts.count(80),enrollments)
+                await guest.close()
+                await wait(lambda:host.phase=="ended")
+                return
             host.audio.mute(False)
             # Закончился срок исходной ссылки. Сеанс сохраняет только допуск принятых участников.
             host.until=guest.until=time.time()-3

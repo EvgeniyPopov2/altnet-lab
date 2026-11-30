@@ -12,10 +12,43 @@ media=runpy.run_path(str(Path(__file__).with_name("ubuntu-voice-room.py")))
 tap,wait=media["tap"],media["wait"]
 
 
-def test(root,name,recovery=False,leave_offline=False):
+def recovery_series(root, name, stack, visible, audio):
+    results=[]
+    for index in range(1,4):
+        marker=root/f"round-{index}"
+        wait(marker.with_suffix(".cut").is_file,"начало обрыва",120)
+        wait(lambda:visible("Восстанавливаем звонок"),"обнаружение обрыва",40)
+        wait(lambda:audio.quiet_frames>=15,"тишина на динамике",25)
+        audio.close()
+        audio=media["RecoveryAudio"](stack,name,marker_shift=index*50)
+        marker.with_suffix(".quiet").touch()
+        restored=marker.with_suffix(".restored")
+        wait(restored.is_file,"запуск Tor",100)
+        started=float(restored.read_text())
+        wait(lambda:audio.steady is not None and audio.peer_heard is not None,"новый встречный сигнал и подтверждение",185)
+        wait(lambda:visible("Собеседник говорит"),"индикатор собеседника",15)
+        assert started <= audio.heard <= audio.steady and started <= audio.peer_heard
+        paths=[f for f in (root/"diag").glob("anonymous-*-*") if f.stat().st_mtime >= started]
+        row={"round":index,"firstAudioSeconds":round(audio.heard-started,3),
+             "steadyAudioSeconds":round(audio.steady-started,3),
+             "acknowledgedSeconds":round(audio.peer_heard-started,3),
+             "path":max(paths,key=lambda f:f.stat().st_mtime).name.split("-")[1] if paths else None}
+        for field,event in (("onionStreamSeconds","recovery-onion-stream"),("pinnedTLSSeconds","recovery-pinned-tls")):
+            stamps=[f.stat().st_mtime for f in (root/"diag").glob(event+"-*")]
+            first=min((stamp for stamp in stamps if stamp>=started),default=None)
+            if first is not None:row[field]=round(first-started,3)
+        results.append(row)
+        marker.with_suffix(".done").write_text(json.dumps(row))
+    return audio,results
+
+
+def test(root,name,recovery=False,leave_offline=False,series=False):
     os.umask(0o077)
     if subprocess.check_output(["ip","-o","link","show"],text=True).count("\n")!=1:
         raise ValueError("Испытание требует отдельного пространства сети только с loopback")
+    if series:
+        (root/"diag").mkdir(mode=0o700)
+        os.environ["ALTNET_AIR_DIAGNOSTICS"]=str(root/"diag")
     with ExitStack() as stack:
         wm=media["child"](stack,["openbox"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         stack.enter_context(media["sound"](root))
@@ -76,40 +109,43 @@ def test(root,name,recovery=False,leave_offline=False):
         if recovery:
             invite_file().unlink(missing_ok=True)
             (root/"connected").touch()
-            # Естественная пауза до подтверждения второго динамика не является обрывом стенда.
-            wait((root/"cut").is_file,"стенд начал контролируемый обрыв",180)
-            wait(lambda:visible("Восстанавливаем звонок"),"сообщение об обрыве Tor",150)
-            if not leave_offline:
-                wait(lambda:audio.quiet_frames>=15,"тишина во время обрыва",15)
-            audio.close()
-            if leave_offline:
-                wait(lambda:not subprocess.check_output(["pactl","list","short","source-outputs"]).strip(),
-                     "освобождение микрофона при обрыве",12)
-            (root/"interrupted").touch()
-            if leave_offline:
-                tap(browser,"button","Выйти")
-                wait(lambda:visible("Создать приглашение"),"выход при недоступном Tor",12)
-                (root/"left").touch()
-            wait((root/"restored").is_file,"запуск Tor на стенде",100)
-            if leave_offline:
-                time.sleep(8)
-                assert visible("Создать приглашение") and not visible("Восстанавливаем звонок")
-                # Выборка по точным аргументам процесса исключает Python самого испытания.
-                for args in Path("/proc").glob("[0-9]*/cmdline"):
-                    try: running=args.read_bytes().split(b"\0")
-                    except (OSError,PermissionError): continue
-                    if b"--anonymous-air" in running:
-                        raise AssertionError("Обработчик звонка пережил явный выход")
-                (root/"passed").write_text(json.dumps(dict(report,leftOffline=True)))
-                return
-            # Новый счётчик слышит только сигнал после перезапуска Tor.
-            audio=media["RecoveryAudio"](stack,name)
-            wait(lambda:visible("Голосовой канал через Tor установлен"),"возвращение в ту же комнату",185)
-            wait(lambda:audio.steady is not None and audio.peer_heard is not None,"звук после восстановления",28)
-            wait(lambda:visible("Собеседник говорит"),"индикатор после восстановления",15)
-            since=float((root/"restored").read_text())
-            report.update(recovered=True,firstAudioSeconds=round(audio.heard-since,2),
-                          confirmedSeconds=round(audio.peer_heard-since,2))
+            if series:
+                audio,report["rounds"]=recovery_series(root,name,stack,visible,audio)
+            else:
+                # Естественная пауза до подтверждения второго динамика не является обрывом стенда.
+                wait((root/"cut").is_file,"стенд начал контролируемый обрыв",180)
+                wait(lambda:visible("Восстанавливаем звонок"),"сообщение об обрыве Tor",150)
+                if not leave_offline:
+                    wait(lambda:audio.quiet_frames>=15,"тишина во время обрыва",15)
+                audio.close()
+                if leave_offline:
+                    wait(lambda:not subprocess.check_output(["pactl","list","short","source-outputs"]).strip(),
+                         "освобождение микрофона при обрыве",12)
+                (root/"interrupted").touch()
+                if leave_offline:
+                    tap(browser,"button","Выйти")
+                    wait(lambda:visible("Создать приглашение"),"выход при недоступном Tor",12)
+                    (root/"left").touch()
+                wait((root/"restored").is_file,"запуск Tor на стенде",100)
+                if leave_offline:
+                    time.sleep(8)
+                    assert visible("Создать приглашение") and not visible("Восстанавливаем звонок")
+                    # Выборка по точным аргументам процесса исключает Python самого испытания.
+                    for args in Path("/proc").glob("[0-9]*/cmdline"):
+                        try: running=args.read_bytes().split(b"\0")
+                        except (OSError,PermissionError): continue
+                        if b"--anonymous-air" in running:
+                            raise AssertionError("Обработчик звонка пережил явный выход")
+                    (root/"passed").write_text(json.dumps(dict(report,leftOffline=True)))
+                    return
+                # Новый счётчик слышит только сигнал после перезапуска Tor.
+                audio=media["RecoveryAudio"](stack,name)
+                wait(lambda:visible("Голосовой канал через Tor установлен"),"возвращение в ту же комнату",185)
+                wait(lambda:audio.steady is not None and audio.peer_heard is not None,"звук после восстановления",28)
+                wait(lambda:visible("Собеседник говорит"),"индикатор после восстановления",15)
+                since=float((root/"restored").read_text())
+                report.update(recovered=True,firstAudioSeconds=round(audio.heard-since,2),
+                              confirmedSeconds=round(audio.peer_heard-since,2))
         (root/"passed").write_text(json.dumps(report))
         wait((root/"finish").is_file,"завершение измерения второй стороной",100)
         if recovery and name=="node1":
@@ -123,6 +159,6 @@ def test(root,name,recovery=False,leave_offline=False):
 
 if __name__=="__main__":
     options=sys.argv[3:]
-    if options not in ([],["--recovery"],["--leave-offline"]):
+    if options not in ([],["--recovery"],["--leave-offline"],["--series"]):
         raise ValueError("Неизвестный режим испытания")
-    test(Path(sys.argv[1]),sys.argv[2],bool(options),options==["--leave-offline"])
+    test(Path(sys.argv[1]),sys.argv[2],bool(options),options==["--leave-offline"],options==["--series"])

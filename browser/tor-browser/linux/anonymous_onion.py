@@ -28,12 +28,12 @@ def managed_controller(instance):
         yield sock, stream
 
 
-def publish(channel, controller, current, route_current=lambda: True):
+def publish(channel, controller, current, route_current=lambda: True, *, return_only=False):
     # Ключ знает только процесс публикации. Время его жизни ограничено локальным владельцем.
     with channel, ExitStack() as stack:
         listeners = []
         ports = []
-        for public in (80, 443):
+        for public in ((443,) if return_only else (80, 443)):
             sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
             sock.bind(("127.0.0.1", 0))
             sock.listen(8)
@@ -45,7 +45,7 @@ def publish(channel, controller, current, route_current=lambda: True):
         while current() and not select.select([channel], [], [], 0)[0]:
             try:
                 with controller() as (control, stream):
-                    if b"status/circuit-established=1" not in command(stream, b"GETINFO status/circuit-established").splitlines():
+                    if host is None and b"status/circuit-established=1" not in command(stream, b"GETINFO status/circuit-established").splitlines():
                         raise OSError("Tor ещё не подключён")
                     reply = command(stream, b" ".join([b"ADD_ONION", key, b"MaxStreams=8", *ports])).splitlines()
                     address = onion_address(next((line[10:].decode("ascii") + ".onion" for line in reply
@@ -122,8 +122,7 @@ def watch_policy(managed, runtime, host):
         raise
 
 
-def lease(managed, runtime):
-    import pwd
+def lease(managed, runtime, *, return_only=False):
     with ExitStack() as stack:
         channel = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
         channel.settimeout(8)
@@ -132,14 +131,17 @@ def lease(managed, runtime):
         # The listening systemd socket belongs to PID 1. The user socket belongs to this UID.
         if uid != (os.getuid() if managed else 0):
             raise OSError("Неизвестная служба Tor")
-        channel.sendall(b'["anonymous-publish",null]\n' if managed else REQUEST+b"\n")
+        operation = "anonymous-return" if return_only else "anonymous-publish"
+        request = json.dumps([operation,None]).encode() if managed else (b"ANONYMOUS-RETURN/1" if return_only else REQUEST)
+        channel.sendall(request + b"\n")
+        count = 1 if return_only else 2
         fds = array("i")
-        data, ancillary, flags, _ = channel.recvmsg(80,socket.CMSG_SPACE(2*fds.itemsize),socket.MSG_CMSG_CLOEXEC)
+        data, ancillary, flags, _ = channel.recvmsg(80,socket.CMSG_SPACE(count*fds.itemsize),socket.MSG_CMSG_CLOEXEC)
         for level, kind, raw in ancillary:
             if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
                 fds.frombytes(raw[:len(raw)//fds.itemsize*fds.itemsize])
         sockets = [stack.enter_context(socket.socket(fileno=fd)) for fd in fds]
-        if flags & socket.MSG_CTRUNC or len(sockets) != 2:
+        if flags & socket.MSG_CTRUNC or len(sockets) != count:
             raise OSError("Не удалось открыть временный адрес Tor")
         while not data.endswith(b"\n") and len(data)<80:
             part = channel.recv(80-len(data))

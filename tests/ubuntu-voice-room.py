@@ -56,7 +56,7 @@ def sound(root):
 
 class RecoveryAudio:
     """Feed the private mic and timestamp remote PCM at the private speaker."""
-    def __init__(self, stack, name):
+    def __init__(self, stack, name, *, marker_shift=0):
         import threading
         self.heard = None
         self.peer_heard = None
@@ -64,6 +64,8 @@ class RecoveryAudio:
         self.quiet_frames = 0
         self.longest_quiet_frames = 0
         own, other = (625, 1075) if name == "node1" else (1075, 625)
+        own += marker_shift
+        other += marker_shift
         rate, size = 16000, 640
         args = ["--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=25"]
         self.monitor = child(stack, ["parec", "--device=speakers.monitor", *args], stdout=subprocess.PIPE)

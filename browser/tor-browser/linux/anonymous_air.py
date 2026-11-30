@@ -21,6 +21,9 @@ from bridge_runtime import ENABLE, RUNTIME
 from site_onion import onion_address
 
 PREFIX = "altnet-air://join#"
+CALLBACK = "altnet-air-return/1"
+RETURN_MEDIA = "altnet-air-return-media/1"
+NO_RETURN = bytes(62)
 LIFETIME = 300
 RECOVERY_WINDOW = 180
 NETWORK_ERRORS = (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError)
@@ -50,7 +53,7 @@ def unpack(link):
     return data
 
 
-def contexts(host):
+def contexts(host, *, with_return=False):
     with tempfile.TemporaryDirectory(dir="/dev/shm",prefix="altnet-air-") as temp:
         pair=Path(temp)
         subprocess.run(["/usr/bin/openssl","req","-x509","-newkey","ed25519","-nodes","-days","1",
@@ -58,16 +61,18 @@ def contexts(host):
                         "-addext","keyUsage=critical,digitalSignature","-addext","extendedKeyUsage=serverAuth,clientAuth",
                         "-keyout",str(pair/"key"),"-out",str(pair/"cert")],capture_output=True,check=True,timeout=5)
         der=ssl.PEM_cert_to_DER_cert((pair/"cert").read_text())
-        def context(client_cert):
-            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if host else ssl.PROTOCOL_TLS_CLIENT)
+        def context(server, client_cert, protocol):
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
             ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
             ctx.check_hostname=False
-            ctx.verify_mode=ssl.CERT_REQUIRED if client_cert or not host else ssl.CERT_NONE
+            ctx.verify_mode=ssl.CERT_REQUIRED if client_cert or not server else ssl.CERT_NONE
             ctx.verify_flags |= getattr(ssl,"VERIFY_X509_PARTIAL_CHAIN",0)
             ctx.load_cert_chain(pair/"cert",pair/"key")
-            if host:ctx.num_tickets=0
+            ctx.set_alpn_protocols([protocol])
+            if server:ctx.num_tickets=0
             return ctx
-        return der,context(False),context(True)
+        primary = der, context(host,False,CALLBACK), context(host,True,CALLBACK)
+        return (*primary,context(not host,True,RETURN_MEDIA)) if with_return else primary
 
 
 def pin(writer, expected):
@@ -87,6 +92,45 @@ async def dial_onion(proxy, host, port, isolation):
         await writer.wait_closed()
 
 
+async def timed_dial(proxy,host,port,isolation, *, retry_after=None):
+    # Одна медленная попытка не блокирует звонок на весь тайм-аут SOCKS.
+    # При восстановлении допускается вторая попытка с той же изоляцией Tor.
+    def start():
+        return asyncio.create_task(dial_onion(proxy,host,port,isolation))
+    first=start()
+    pending={first}
+    selected=None
+    deadline=asyncio.get_running_loop().time()+60
+    try:
+        if retry_after is not None:
+            done,_=await asyncio.wait(pending,timeout=retry_after)
+            if not done:pending.add(start())
+        while pending:
+            done,_=await asyncio.wait(pending,timeout=max(0,deadline-asyncio.get_running_loop().time()),
+                                      return_when=asyncio.FIRST_COMPLETED)
+            if not done:raise TimeoutError()
+            for task in done:
+                try:
+                    sock=task.result()
+                except NETWORK_ERRORS:
+                    pending.remove(task)
+                    if not pending:raise
+                else:
+                    selected=task
+                    return sock
+    finally:
+        # asyncio.wait_for в Python 3.10 может поглотить отмену при одновременном
+        # ответе SOCKS. Все выданные проигравшим попыткам сокеты нужно закрыть.
+        losers=pending-{selected}
+        for task in losers:task.cancel()
+        for result in await asyncio.gather(*losers,return_exceptions=True):
+            if not isinstance(result,BaseException):result.close()
+
+
+def negotiated(writer, protocol):
+    return writer.get_extra_info("ssl_object").selected_alpn_protocol()==protocol
+
+
 class Call:
     def __init__(self,voice):
         self.voice=voice
@@ -94,6 +138,11 @@ class Call:
         self.audio.muted=True
         self.phase="idle"
         self.invite=self.token=self.peer=self.channel=None
+        self.return_address=None
+        self.return_channel=None
+        self.return_inbox=asyncio.Queue(maxsize=1)
+        self.redial=None
+        self.redial_job=None
         self.admission_digest=None
         self.servers=[]
         self.handlers=set()
@@ -129,6 +178,11 @@ class Call:
             self.recover_until = time.monotonic() + RECOVERY_WINDOW
             self.next_refresh = 0
         self.phase = "reconnecting"
+        self.start_redial()
+
+    def start_redial(self):
+        if self.redial and self.return_address and (not self.redial_job or self.redial_job.done()):
+            self.redial_job=asyncio.create_task(self.redial())
 
     async def run(self,data):
         work=asyncio.create_task(self.guest(data) if data else self.host())
@@ -138,6 +192,8 @@ class Call:
                     raise ValueError()
                 if self.channel and select.select([self.channel],[],[],0)[0]:
                     raise OSError()
+                if not data and self.phase=="reconnecting" and self.writer is None:
+                    self.start_redial()
                 if data and self.phase=="reconnecting" and self.channel and time.monotonic() >= self.next_refresh:
                     self.channel.sendall(b"R")
                     self.next_refresh = time.monotonic() + 30
@@ -148,19 +204,70 @@ class Call:
         finally:
             work.cancel()
             await asyncio.gather(work,return_exceptions=True)
+            if self.redial_job:
+                self.redial_job.cancel()
+                await asyncio.gather(self.redial_job,return_exceptions=True)
             for server in self.servers:server.close()
             for server in self.servers:await server.wait_closed()
             for task in tuple(self.handlers):task.cancel()
             await asyncio.gather(*tuple(self.handlers),return_exceptions=True)
+            if not self.return_inbox.empty():
+                self.return_inbox.get_nowait()[1].close()
+            if self.return_channel:self.return_channel.close()
             if self.channel:self.channel.close()
             self.audio.mute(True)
             self.invite=self.token=self.peer=self.admission_digest=None
+            self.redial=self.return_address=None
             if self.phase!="error":self.phase="ended"
 
     async def host(self):
-        cert,enroll,media=contexts(True)
+        cert,enroll,media,reverse=contexts(True,with_return=True)
         host,self.channel,listeners=await asyncio.to_thread(lease,self.managed,RUNTIME)
         finished=asyncio.Event()
+        async def stream(reader,writer,returning=False):
+            if self.phase not in ("accepted","reconnecting") or self.writer or self.expired():
+                return
+            pin(writer,self.peer)
+            self.writer=writer
+            try:
+                if returning:
+                    if not negotiated(writer,RETURN_MEDIA):
+                        raise ConnectionError("Собеседник не подтвердил обратный канал")
+                elif negotiated(writer,CALLBACK):
+                    raw=await asyncio.wait_for(reader.readexactly(len(NO_RETURN)),12)
+                    address=onion_address(raw.decode("ascii")) if raw!=NO_RETURN else None
+                    if self.established and address!=self.return_address:
+                        raise ValueError("Изменился обратный адрес комнаты")
+                    self.return_address=address
+                if not returning and self.redial_job and not self.redial_job.done():
+                    self.redial_job.cancel()
+                writer.write(b"M")
+                await writer.drain()
+                await self.media_session(reader,writer,"return" if returning else "primary")
+            except self.voice.PeerHungUp:
+                finished.set()
+            except NETWORK_ERRORS:
+                if self.established:self.recovering()
+                else:self.phase="accepted"
+            except Exception:
+                self.phase="error"
+                finished.set()
+            finally:
+                self.writer=None
+
+        async def redial():
+            while self.phase=="reconnecting" and not self.expired() and not finished.is_set():
+                try:
+                    reader,writer=await self.connect(self.return_address,443,reverse,self.peer)
+                    try:await stream(reader,writer,returning=True)
+                    finally:writer.close()
+                except (ValueError,ssl.SSLCertVerificationError):
+                    self.redial=None
+                    return
+                except NETWORK_ERRORS:
+                    pass
+                await asyncio.sleep(.5)
+        self.redial=redial
         async def accept(reader,writer,join):
             if len(self.handlers)>=8:
                 writer.close()
@@ -174,29 +281,12 @@ class Call:
                         writer.write(b"D")
                         await writer.drain()
                         return
+                    reverse.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(self.peer))
                     await self.approval.wait()
                     writer.write(b"A")
                     await writer.drain()
                 else:
-                    if self.phase not in ("accepted","reconnecting") or self.writer or self.expired():return
-                    pin(writer,self.peer)
-                    self.writer=writer
-                    try:
-                        writer.write(b"M")
-                        await writer.drain()
-                        await self.media_session(reader,writer)
-                    except self.voice.PeerHungUp:
-                        finished.set()
-                    except NETWORK_ERRORS:
-                        if self.established:
-                            self.recovering()
-                        else:
-                            self.phase="accepted"
-                    except Exception:
-                        self.phase="error"
-                        finished.set()
-                    finally:
-                        self.writer=None
+                    await stream(reader,writer)
             except (OSError,ValueError,TypeError,asyncio.IncompleteReadError,RuntimeError):
                 pass
             finally:
@@ -241,7 +331,8 @@ class Call:
             writer = None
             try:
                 proxy = RUNTIME/"socks" if self.managed else Path("/run/tor/socks")
-                sock = await asyncio.wait_for(dial_onion(proxy,host,port,self.isolation),60)
+                sock = await timed_dial(proxy,host,port,self.isolation,retry_after=8 if self.established else None)
+                if self.established:self.voice.media_diagnostic(event="recovery-onion-stream")
                 sock.setblocking(False)
                 reader,writer=await asyncio.open_connection(sock=sock,ssl=ctx,server_hostname="",ssl_handshake_timeout=12)
                 sock = None
@@ -250,9 +341,14 @@ class Call:
                 except BaseException:
                     writer.close()
                     raise
+                if self.established:self.voice.media_diagnostic(event="recovery-pinned-tls")
                 return reader,writer
             except ssl.SSLCertVerificationError:
                 raise
+            except (FileNotFoundError,ConnectionRefusedError):
+                # Пока локальный Tor запускается, проверяем только его Unix-сокет.
+                await asyncio.sleep(.5 if self.established else delay)
+                delay = min(4,delay*2)
             except NETWORK_ERRORS:
                 await asyncio.sleep(delay)
                 delay = min(4,delay*2)
@@ -260,11 +356,75 @@ class Call:
                 if sock is not None:sock.close()
         raise TimeoutError()
 
+    async def open_return(self,ctx,peer):
+        try:
+            address,self.return_channel,listeners=await asyncio.to_thread(lease,self.managed,RUNTIME,return_only=True)
+        except (OSError,ValueError,RuntimeError):
+            return
+        async def accept(reader,writer):
+            task=asyncio.current_task()
+            if len(self.handlers)>=2:
+                writer.close()
+                return
+            self.handlers.add(task)
+            try:
+                pin(writer,peer)
+                if (not negotiated(writer,RETURN_MEDIA) or not self.established
+                        or await asyncio.wait_for(reader.readexactly(1),10)!=b"M" or self.return_inbox.full()):
+                    return
+                self.return_inbox.put_nowait((reader,writer))
+                writer=None  # Владение переходит единственному потребителю голосового канала.
+                if self.writer and self.phase=="connected":
+                    self.writer.transport.abort()
+            except (ValueError,OSError,asyncio.TimeoutError,asyncio.IncompleteReadError):
+                pass
+            finally:
+                if writer is not None:writer.close()
+                self.handlers.discard(task)
+        try:
+            self.servers.append(await asyncio.start_server(accept,sock=listeners[0],ssl=ctx,ssl_handshake_timeout=8))
+            self.return_address=address
+        except BaseException as exc:
+            listeners[0].close()
+            self.return_channel.close()
+            self.return_channel=None
+            if not isinstance(exc,OSError):raise
+
+    async def guest_media(self,host,media,peer):
+        async def primary():
+            reader,writer=await self.connect(host,443,media,peer)
+            try:
+                if negotiated(writer,CALLBACK):
+                    writer.write(self.return_address.encode("ascii") if self.return_address else NO_RETURN)
+                    await writer.drain()
+                if await asyncio.wait_for(reader.readexactly(1),12)!=b"M":raise ValueError()
+                return reader,writer
+            except BaseException:
+                writer.close()
+                raise
+        if not self.established or not self.return_address:
+            reader,writer=await primary()
+            return reader,writer,"primary"
+        direct=asyncio.create_task(primary())
+        callback=asyncio.create_task(self.return_inbox.get())
+        selected=None
+        try:
+            done,_=await asyncio.wait((direct,callback),return_when=asyncio.FIRST_COMPLETED)
+            selected=callback if callback in done else direct
+            reader,writer=selected.result()
+            return reader,writer,"return" if selected is callback else "primary"
+        finally:
+            for task in (direct,callback):
+                if task is not selected:
+                    task.cancel()
+                    result,=await asyncio.gather(task,return_exceptions=True)
+                    if isinstance(result,tuple):result[1].close()
+
     async def guest(self,data):
         self.channel=await asyncio.to_thread(watch_policy,self.managed,RUNTIME,data["host"])
-        cert,enroll,media=contexts(False)
+        cert,enroll,media,reverse=contexts(False,with_return=True)
         peer=decode(data["cert"])
-        for ctx in (enroll,media):ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(peer))
+        for ctx in (enroll,media,reverse):ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(peer))
         admission=json.dumps({"token":data.pop("token"),"cert":encode(cert)}).encode()+b"\n"
         while not self.expired():
             reader,writer=await self.connect(data["host"],80,enroll,peer)
@@ -273,6 +433,8 @@ class Call:
                 await writer.drain()
                 self.phase="ringing"
                 if await reader.readexactly(1)!=b"A":raise ValueError()
+                if negotiated(writer,CALLBACK):
+                    await self.open_return(reverse,peer)
                 break
             except NETWORK_ERRORS:
                 self.phase="connecting"
@@ -281,11 +443,11 @@ class Call:
             await asyncio.sleep(.5)
         del admission
         while not self.expired():
-            reader,writer=await self.connect(data["host"],443,media,peer)
-            self.writer=writer
+            writer=None
             try:
-                if await asyncio.wait_for(reader.readexactly(1),8)!=b"M":raise ValueError()
-                await self.media_session(reader,writer)
+                reader,writer,route=await self.guest_media(data["host"],media,peer)
+                self.writer=writer
+                await self.media_session(reader,writer,route)
             except self.voice.PeerHungUp:
                 return
             except NETWORK_ERRORS:
@@ -295,13 +457,14 @@ class Call:
                     self.phase="accepted"
             finally:
                 self.writer=None
-                writer.close()
+                if writer:writer.close()
             await asyncio.sleep(.5)
         raise TimeoutError()
 
-    async def media_session(self,reader,writer):
+    async def media_session(self,reader,writer,route):
         first=await self.voice.resume_audio(reader,writer)
         self.admission_digest=None
+        self.voice.media_diagnostic(event="anonymous-"+route)
         self.established=True
         self.recover_until=None
         self.phase="connected"

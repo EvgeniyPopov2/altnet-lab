@@ -588,10 +588,11 @@ async def serve():
             from anonymous_onion import watch_route
             await watch_route(reader,writer,fields[1].decode("ascii"),lambda:True,lambda:controller(SYSTEM))
             return
-        if fields == [b"ANONYMOUS-AIR/1"]:
+        if fields in ([b"ANONYMOUS-AIR/1"], [b"ANONYMOUS-RETURN/1"]):
             sys.path.insert(0,str(HERE))
             from anonymous_onion import publish
-            await asyncio.to_thread(publish, master.dup(), lambda:controller(SYSTEM), lambda:True)
+            await asyncio.to_thread(publish, master.dup(), lambda:controller(SYSTEM), lambda:True,
+                                    return_only=fields==[b"ANONYMOUS-RETURN/1"])
             return
         if not fields or not re.fullmatch(rb"[a-z2-7]{56}\.onion",fields[0]):
             return

@@ -10,7 +10,7 @@ import time
 fixture=runpy.run_path(str(Path(__file__).with_name("ubuntu-bridge-first-start.py")))
 
 
-def main(installation):
+def main(installation,return_only=False):
     with tempfile.TemporaryDirectory(prefix="altnet-managed-air-") as tmp, ExitStack() as stack:
         root=Path(tmp)
         service=fixture["runtime"](installation,root)
@@ -29,11 +29,13 @@ def main(installation):
             if (service.RUNTIME/"control").is_socket() and service.rpc("status")["connected"]:break
             time.sleep(1)
         else:raise TimeoutError("Мост не подключился")
-        host,channel,listeners=lease(True,service.RUNTIME)
+        host,channel,listeners=lease(True,service.RUNTIME,return_only=return_only)
         guest=stack.enter_context(watch_policy(True,service.RUNTIME,host))
         stack.enter_context(channel)
         for listener in listeners:stack.enter_context(listener)
-        for port,listener in zip((80,443),listeners):
+        ports=(443,) if return_only else (80,443)
+        assert len(listeners)==len(ports)
+        for port,listener in zip(ports,listeners):
             until=time.monotonic()+120
             while True:
                 try:
@@ -50,14 +52,14 @@ def main(installation):
         for scope in (guest,channel):
             assert select.select([scope],[],[],8)[0] and not scope.recv(1)
         try:
-            lease(True,service.RUNTIME)
+            lease(True,service.RUNTIME,return_only=return_only)
         except OSError:pass
         else:raise AssertionError("Сервис опубликован после паузы Tor")
         try:
             watch_policy(True,service.RUNTIME,host)
         except OSError:pass
         else:raise AssertionError("Участник сохранил разрешение после паузы Tor")
-        print("PASS managed Tor: both ports, guest and publisher revoked")
+        print("PASS managed Tor: published ports",ports,"guest and publisher revoked")
 
 
-if __name__=="__main__":main(Path(sys.argv[1]))
+if __name__=="__main__":main(Path(sys.argv[1]),sys.argv[2:]==["--return-only"])
