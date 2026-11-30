@@ -21,6 +21,7 @@ jobs:
           cmp browser/tor-browser/linux/air_video.py /opt/altnet-browser/Browser/altnet-linux/air_video.py
           cmp browser/tor-browser/linux/contact_air.py /opt/altnet-browser/Browser/altnet-linux/contact_air.py
           cmp browser/tor-browser/linux/voice_transport.py /opt/altnet-browser/Browser/altnet-linux/voice_transport.py
+          cmp browser/tor-browser/linux/rnnoise/librnnoise.so /opt/altnet-browser/Browser/altnet-linux/rnnoise/librnnoise.so
           /usr/bin/python3 -IB tests/air-camera-consent.py
           /usr/bin/python3 -IB tests/air-video-quality.py
       - name: Prepare isolated audio, display and virtual camera
@@ -35,6 +36,10 @@ jobs:
           fi
           curl --fail --silent --show-error --location --retry 2 --output tests/qa-typing.wav https://raw.githubusercontent.com/microsoft/MS-SNSD/master/noise_test/Typing_2.wav
           echo 'd4907dea2f84cc04a440ad3f57374428c5b6b54a931017eda474b5e56bcb822c  tests/qa-typing.wav' | sha256sum --check
+          curl --fail --silent --show-error --location --retry 2 --output tests/qa-typing-node1.wav https://raw.githubusercontent.com/microsoft/MS-SNSD/master/noise_test/Typing_1.wav
+          echo '47980660888977fb45e5cdfd4a14d6585139e90267c0e61a01eeadb4a5891222  tests/qa-typing-node1.wav' | sha256sum --check
+      - name: Check strong noise suppression at five microphone frame offsets and with quiet speech
+        run: ALTNET_TEST_LINUX=/opt/altnet-browser/Browser/altnet-linux /usr/bin/python3 -IBu tests/air-noise-phases.py tests/qa-typing-node1.wav tests/qa-typing.wav
       - name: Measure duplex video and speech with changing WAN bandwidth and an outage
         env:
           QA_TRANSFER: ${{ secrets.ALTNET_EXTERNAL_AV_QA_20261130 }}

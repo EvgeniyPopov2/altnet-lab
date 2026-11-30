@@ -22,7 +22,8 @@ def digest(path):
 def build(base,target,modules):
     if digest(base)!=BASE:
         raise ValueError("Unexpected Ubuntu QA base")
-    patches={"altnet-browser/Browser/altnet-linux/"+n:(modules/n).read_bytes() for n in ("air_video.py","contact_air.py","voice_transport.py")}
+    patches={"altnet-browser/Browser/altnet-linux/"+n:(modules/n).read_bytes()
+             for n in ("air_video.py","contact_air.py","voice_transport.py","rnnoise/librnnoise.so")}
     with tarfile.open(base,"r|gz") as old,target.open("xb") as raw:
         with gzip.GzipFile(filename="",fileobj=raw,mode="wb",mtime=0,compresslevel=1) as compressed:
             with tarfile.open(fileobj=compressed,mode="w|",format=tarfile.PAX_FORMAT) as out:
