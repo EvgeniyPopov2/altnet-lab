@@ -102,12 +102,13 @@ async def codec_worker(direction):
     try:
         yield convert
     finally:
+        proc.stdin.close()
         if proc.returncode is None:
             try:
                 proc.kill()
             except ProcessLookupError:
                 pass
-        await proc.wait()
+        await proc.communicate()
 
 
 async def send(reader, writer, active, latest, meter, rtt, report):

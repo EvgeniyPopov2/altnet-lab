@@ -6,6 +6,7 @@ import io
 import math
 import os
 import re
+import runpy
 from pathlib import Path
 import time
 
@@ -19,6 +20,7 @@ PROFILES = (LOW, STANDARD, HIGH)
 DISTANT = (Profile(160,90,3,36,1600), Profile(320,180,6,46,4500), Profile(640,360,6,45,9000))
 DISTANT_BYTES = 18*1024
 RECONNECT_SECONDS = 90
+motion_codec = runpy.run_path(str(Path(__file__).with_name("air_motion.py")))
 
 
 def frame_ok(frame, profiles=PROFILES):
@@ -509,12 +511,11 @@ class Video:
                     writer.write(b"M" if motion else b"J")
                     await writer.drain()
                     if motion:
-                        import air_motion
                         self.quality[who] = MOTION_SOURCE
                         token = object()
                         membership[1].distant_video.add(token)
                         try:
-                            await air_motion.send(reader, writer,
+                            await motion_codec["send"](reader, writer,
                                 lambda: self.connection(who) is membership and self.lobby.room == room,
                                 lambda: self.encoded.get(MOTION_SOURCE), membership[1], rtt,
                                 lambda *values: self.lobby.voice.media_diagnostic(event="videoQ."+".".join(map(str,values))))
@@ -597,12 +598,11 @@ class Video:
                 await writer.drain()
                 mode = await asyncio.wait_for(reader.readexactly(1), 6)
                 if mode == b"M":
-                    import air_motion
                     def display(jpeg):
                         self.serial += 1
                         self.remote[who] = self.serial, jpeg, time.monotonic()
                     membership[1].distant_video.add(token)
-                    await air_motion.receive(reader, writer,
+                    await motion_codec["receive"](reader, writer,
                         lambda: self.connection(who) is membership and self.lobby.room == room
                                 and self.writers.get(who) is writer, display, membership[1])
                     return
