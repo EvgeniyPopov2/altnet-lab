@@ -116,10 +116,8 @@ def sample(ui,phase):
     # Срез записи заканчивается до вычисления корреляции для обоих направлений.
     audio=ui("av_sweep_speech",checkParts=True)
     assert 0<=coalesced<=drawn and 0<=distinct<=drawn,(phase,drawn,distinct,coalesced)
-    assert drawn>0,"Decoder did not draw on the observed canvas"
-    assert levels and len(pictures)>=2,(phase,len(pictures),view["error"][:160])
     counts={key:after[key]-value for key,value in before.items()}
-    assert all(value>=0 for value in counts.values()) and all(counts[k]>0 for k in ("sent","acked","received","panel"))
+    assert all(value>=0 for value in counts.values())
     rates={k:round(counts[k]/elapsed,2) for k in ("encoded","sent","received","panel")}
     return dict(levels=levels,pictures=len(pictures),paintedFrames=frames,visibleFps=round(frames/PHASES[phase],2),
                 stageFps=rates,stageCounts=counts,decoderDraws=drawn,distinctDecoded=distinct,coalescedDraws=coalesced,decoderDrawFps=round(drawn/PHASES[phase],2),seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
@@ -140,6 +138,10 @@ def verdict(rows):
     def steady(phase):
         levels=rows[phase]["levels"]
         return statistics.mean(levels[len(levels)//3:])
+    for row in rows.values():
+        if (not row["levels"] or row["pictures"]<2 or not row["decoderDraws"]
+                or not all(row["stageCounts"][k]>0 for k in ("sent","acked","received","panel"))):
+            return False
     lower_budget = steady("limited") - max(steady("free"),steady("restored")) >= .35
     free = rows["free"]["visibleFps"]
     restored = rows["restored"]["visibleFps"]

@@ -95,6 +95,18 @@ def pacing_rate(delivered, elapsed, media_seconds, rtt, best_rtt, pending, queue
     return max(6000., .80 * delivered / elapsed)
 
 
+# При таком времени оборота пакета применяем речевой режим дальнего маршрута.
+DISTANT_RTT = .45
+
+
+def flight_limit(current, rtt, best, delivered, elapsed):
+    # Даже при позднем первом ответе несколько секунд видео не должны
+    # попасть в очередь сети впереди речи. Рост окна требует новых ACK.
+    if rtt > max(.8, best*1.5+.2):
+        return max(12000, min(current, int(delivered / elapsed * (best+.15))))
+    return min(MAX_QUEUE, current + max(4096, min(16000, delivered//2)))
+
+
 class Pictures:
     """При перегрузке следующий декодируемый участок начинается с опорного кадра."""
     def __init__(self):
@@ -287,6 +299,7 @@ class Tracks:
     async def send(self, peer, member, desc, queue):
         writer = None
         who = peer["id"]
+        voice_token = object()
         active = lambda: self.local is desc and self.member(who) is member and self.lobby.room == self.room
         try:
             await queue.ready.wait()
@@ -295,20 +308,25 @@ class Tracks:
             reader, writer = await self.media_stream(peer, self.lobby.known[who][1], self.room, member)
             if not active():
                 return
+            offered = time.monotonic()
             await self.write_packet(writer, {"room": self.room, "track": desc})
             if await asyncio.wait_for(reader.readexactly(1), 8) != b"A":
                 raise ValueError("unsupported")
+            handshake_rtt = time.monotonic()-offered
+            if handshake_rtt >= DISTANT_RTT:
+                member[1].distant_video.add(voice_token)
+            budget = 16000 if handshake_rtt >= DISTANT_RTT else MAX_QUEUE
             queue.accepted = True
             if len(queue.frames)>6:
                 queue.clear()
             outstanding = deque()
-            oldest_rtt = float("inf")
+            oldest_rtt = handshake_rtt
             pace = pace_until = 0.
             credit = asyncio.Event()
             credit.set()
 
             async def feedback():
-                nonlocal oldest_rtt, pace, pace_until
+                nonlocal oldest_rtt, pace, pace_until, budget
                 delivered = 0
                 window_time = window_stamp = None
                 while active():
@@ -318,6 +336,8 @@ class Tracks:
                     delivered += size
                     now = time.monotonic()
                     rtt = now - sent
+                    if rtt >= DISTANT_RTT:
+                        member[1].distant_video.add(voice_token)
                     self.stages["acked"] += 1
                     self.stages["roundTripMs"] += round(1000*rtt)
                     oldest_rtt = min(oldest_rtt, rtt)
@@ -332,6 +352,7 @@ class Tracks:
                         queued_bytes = sum(item[0] for item in outstanding)
                         pace = pacing_rate(delivered, elapsed, media_seconds, rtt, oldest_rtt,
                                            len(outstanding), queued_bytes)
+                        budget = flight_limit(budget, rtt, oldest_rtt, delivered, elapsed)
                         pace_until = now + min(2., elapsed)
                         delivered = 0
                         if (media_seconds < .65*elapsed and queued_bytes >= 24000
@@ -355,7 +376,8 @@ class Tracks:
                         continue
                     # Ограничиваем окно и по количеству кадров, и по байтам.
                     # Несколько кадров могут лететь без ожидания полного RTT.
-                    if len(outstanding) >= 18 or sum(item[0] for item in outstanding)+len(queue.frames[0][1]) > MAX_QUEUE:
+                    pending_bytes = sum(item[0] for item in outstanding)
+                    if len(outstanding) >= 18 or (outstanding and pending_bytes+len(queue.frames[0][1]) > budget):
                         queue.pressure_reason = "credit"
                         queue.pressure_until = time.monotonic()+.6
                         credit.clear()
@@ -409,6 +431,7 @@ class Tracks:
                 self.stop()
                 self.error = "Дорожка остановлена. Проверьте связь и поддержку HD у всех участников."
         finally:
+            member[1].distant_video.discard(voice_token)
             if writer:
                 writer.close()
 
@@ -465,18 +488,22 @@ class Tracks:
         queue = Pictures()
         self.incoming[who] = (desc, queue, writer)
         last = -1
+        voice_token = object()
         # Даже авторизованный контакт ограничен по частоте и размеру данных.
         width, height, fps = FORMATS[desc["format"]]
         byte_rate = width * height * fps * .12 / 8
         byte_tokens = MAX_QUEUE
         tokens, updated = float(fps), time.monotonic()
         try:
+            accepted = time.monotonic()
             writer.write(b"A")
             await writer.drain()
             while self.member(who) is member and self.lobby.room == room and who in self.incoming:
                 stamp, size = HEADER.unpack(await asyncio.wait_for(reader.readexactly(HEADER.size), 18))
                 check(last < stamp and 3 < size <= MAX_FRAME)
                 now = time.monotonic()
+                if last < 0 and now-accepted >= DISTANT_RTT:
+                    member[1].distant_video.add(voice_token)
                 check(now-self.last_poll <= 4 and desc["format"] in self.formats)
                 elapsed = now - updated
                 tokens = min(fps, tokens + elapsed*fps)
@@ -497,7 +524,10 @@ class Tracks:
                             raise asyncio.IncompleteReadError(bytes(data),size)
                         data.extend(part)
                     return bytes(data)
+                receiving = time.monotonic()
                 data = await asyncio.wait_for(payload(), 30)
+                if time.monotonic()-receiving >= DISTANT_RTT:
+                    member[1].distant_video.add(voice_token)
                 check(self.member(who) is member and self.room == room and self.incoming.get(who, (None,))[0] is desc)
                 key = keyframe(data, desc["format"])
                 check(last >= 0 or key)
@@ -510,6 +540,7 @@ class Tracks:
                 writer.write(b"K" if queue.need_key else b"A")
                 await writer.drain()
         finally:
+            member[1].distant_video.discard(voice_token)
             if self.incoming.get(who, (None,))[0] is desc:
                 self.incoming.pop(who)
 

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
-from air_tracks import Quality, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
+from air_tracks import Quality, flight_limit, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
 
 
 async def offer(writer, value):
@@ -19,7 +19,7 @@ async def offer(writer, value):
 
 
 def endpoint(me, peers):
-    routes = {who: (who, None, asyncio.Queue()) for who in peers if who != me}
+    routes = {who: (who, SimpleNamespace(distant_video=set()), asyncio.Queue()) for who in peers if who != me}
     roster = [{"id": who} for who in peers]
     lobby = SimpleNamespace(room="room", session=SimpleNamespace(phase="connected"), me={"id": me},
                             roster=roster, known={p["id"]: (p, b"pin") for p in roster},
@@ -95,6 +95,12 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pacing_rate(1000,2,1,3.8,1,8,24000),6000)
         self.assertEqual(pacing_rate(40000,2,2,3.8,1,8,24000),0)
         self.assertEqual(pacing_rate(40000,2,1,3.8,1,8,4000),0)
+
+    def test_long_route_flight_window(self):
+        self.assertEqual(flight_limit(16000, 1, 1, 40000, 2), 32000)
+        self.assertEqual(flight_limit(64000, 4, .8, 32000, 2), 15200)
+        self.assertEqual(flight_limit(16000, 5, .8, 1000, 2), 12000)
+        self.assertEqual(flight_limit(MAX_QUEUE, .02, .02, 80000, 2), MAX_QUEUE)
 
     def test_select_common_mode(self):
         both = FORMAT_BITS["720p60"] | FORMAT_BITS["1080p30"]
@@ -226,6 +232,12 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 peer.snapshot([fmt])
             for signal in finished:
                 signal.clear()
+            # Независимый владелец маркера (например, обратная камера).
+            other = object()
+            sender.member("b")[1].distant_video.add(other)
+            distant = patch("air_tracks.DISTANT_RTT", 0)
+            distant.start()
+            self.addCleanup(distant.stop)
             track_id=sender.start("screen",fmt)
             await asyncio.sleep(.02)
             self.assertFalse(any(peer.incoming for peer in receivers.values()))
@@ -246,9 +258,13 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             for receiver in receivers.values():
                 self.assertEqual(receiver.stages["received"],2)
                 self.assertEqual(receiver.stages["panel"],2)
+            self.assertEqual(len(sender.member("b")[1].distant_video),2)
+            self.assertEqual(len(receivers["b"].member("a")[1].distant_video),1)
             sender.disconnected("b")
             self.assertIsNone(sender.local)
             await asyncio.wait_for(asyncio.gather(*(e.wait() for e in finished)),2)
+            self.assertEqual(sender.member("b")[1].distant_video,{other})
+            self.assertFalse(receivers["b"].member("a")[1].distant_video)
             with self.assertRaises(ValueError): sender.push({"id":track_id,"frames":batch})
         finally:
             sender.close()
