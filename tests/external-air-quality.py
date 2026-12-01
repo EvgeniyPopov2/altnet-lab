@@ -61,7 +61,7 @@ def install(cfg):
         assert guest["run"]("sha256sum",str(candidate)).split()[0]==digest
         archive=candidate
         subprocess.run(["sudo","-n","sh",str(HERE.parent/"scripts/install-ubuntu-browser.sh"),str(archive),digest],check=True)
-    for name in ("air_capture.py","air_tracks.py","contact_air.py","voice_transport.py"):
+    for name in ("air_prism.py","air_capture.py","air_tracks.py","contact_air.py","voice_transport.py"):
         assert (guest["LINUX"]/name).read_bytes()==(HERE.parent/"browser/tor-browser/linux"/name).read_bytes()
 
 
@@ -131,7 +131,7 @@ def sample(ui,phase):
     # Срез записи заканчивается до вычисления корреляции для обоих направлений.
     audio=ui("av_sweep_speech",checkParts=True,traceEdges=True)
     assert 0<=coalesced<=drawn and 0<=distinct<=drawn,(phase,drawn,distinct,coalesced)
-    keys=("wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","staleScreenFrames","screenSourceSkips","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy")
+    keys=("prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","staleScreenFrames","screenSourceSkips","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy")
     monotone=all(key in before and key in after and after[key]>=before[key] for key in keys)
     video_observed=video_observed and monotone
     counts={key:after[key]-before[key] if monotone else 0 for key in keys}

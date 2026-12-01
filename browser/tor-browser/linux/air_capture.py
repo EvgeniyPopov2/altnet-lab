@@ -118,9 +118,13 @@ def worker(settings):
     # Один открытый дескриптор выбранного устройства/окна на весь показ.
     # При смене бюджета заменяется только локальный VP8-кодировщик.
     import av
+    import runpy
     from av.filter import Graph
     geometry, kind, source, options, max_frame, *extra = settings
     modes = extra[0] if extra else None
+    prism = runpy.run_path(str(Path(__file__).with_name("air_prism.py"))) if len(extra) > 1 and extra[1] else None
+    exact_screen = prism["ScreenEncoder"]() if prism else None
+    independent_motion = True
     width, height, _ = geometry
     control = sys.stdin.fileno()
     start = time.monotonic()
@@ -171,7 +175,7 @@ def worker(settings):
                 source_filter = graph.add_buffer(template=frame)
                 scale = graph.add("scale", f"{width}:{height}:force_original_aspect_ratio=decrease")
                 pad = graph.add("pad", f"{width}:{height}:(ow-iw)/2:(oh-ih)/2")
-                fmt = graph.add("format", "pix_fmts=yuv420p")
+                fmt = graph.add("format", "pix_fmts=rgb24" if prism else "pix_fmts=yuv420p")
                 sink = graph.add("buffersink")
                 for a,b in ((source_filter,scale),(scale,pad),(pad,fmt),(fmt,sink)):
                     a.link_to(b)
@@ -179,11 +183,25 @@ def worker(settings):
             graph.push(frame)
             output = graph.pull()
             previous = int((now-start)*1000)
+            if exact_screen:
+                if exact_screen.previous is not None or previous >= exact_screen.next_probe or key:
+                    record = exact_screen.choose(output.to_ndarray(format="rgb24"), previous, key, rate, fps, max_frame)
+                    if record is not None:
+                        busy = time.monotonic()-now > .85/fps
+                        sys.stdout.buffer.write(RECORD.pack(len(record), previous, busy)+record)
+                        sys.stdout.buffer.flush()
+                        independent_motion, key = True, False
+                        continue
+                output = output.reformat(format="yuv420p")
+                key |= independent_motion
             output.pts, output.time_base = previous, encoder.time_base
             output.pict_type = "I" if key else "NONE"
             for packet in encoder.encode(output):
-                oversize = packet.size > max_frame
+                oversize = packet.size + (4 if prism else 0) > max_frame
                 data = b"" if oversize else bytes(packet)
+                if prism and not oversize:
+                    data = prism["motion"](data, packet.is_keyframe)
+                    independent_motion = False
                 busy = oversize or time.monotonic()-now > .85/fps
                 sys.stdout.buffer.write(RECORD.pack(len(data),previous,busy)+data)
                 sys.stdout.buffer.flush()
@@ -202,7 +220,7 @@ async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen
             options = {k.lstrip("-"):v for k,v in options.items()}
         if tracks.local is not desc:
             return
-        settings = json.dumps([geometry,kind,source,options,max_frame,modes])
+        settings = json.dumps([geometry,kind,source,options,max_frame,modes,desc.get("codec")=="altnet-prism-1"])
         proc = await asyncio.create_subprocess_exec(sys.executable,"-IB",str(Path(__file__).resolve()),settings,
             stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
         try:

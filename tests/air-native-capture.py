@@ -293,6 +293,34 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(view.error,view.error)
         self.assertEqual(view.sizes,[(1280,720),(256,144),(1280,720)])
 
+    async def test_prism_captures_rgb_from_approved_display(self):
+        import numpy as np
+        prism = runpy.run_path(str(Path(air_capture.__file__).with_name("air_prism.py")))
+        desc={"source":"screen","format":"720p30","codec":"altnet-prism-1","v":3}
+        subprocess.run(["xsetroot","-solid","#205080"],check=True)
+        class Viewer:
+            local, last_poll, error = desc, time.monotonic(), ""
+            last = None
+            previous = None
+            targets = {}
+            stages = {"screenSourceSkips": 0}
+            count = 0
+            def adapt(self, busy): return 0
+            def stop(self): self.local=None
+            def put(self, stamp, data):
+                self.last_poll=time.monotonic()
+                self.previous=prism["restore"](data,stamp,{(1280,720)},self.previous,self.last)
+                self.last=stamp
+                self.count+=1
+                if self.count>=3:self.stop()
+        view=Viewer()
+        await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME,
+            approved_screen=["-f","x11grab","-framerate","30","-i",air_capture.display_name()],
+            modes=spatial_modes("720p30",3,"screen")),15)
+        self.assertFalse(view.error,view.error)
+        self.assertGreaterEqual(view.count,3)
+        self.assertTrue(np.all(view.previous[40,40]==(32,80,128)),view.previous[40,40])
+
     async def test_x11(self):
         self.assertTrue(air_capture.display_name(),"Run with xvfb-run and XDG_SESSION_TYPE=x11")
         for fmt,geometry in FORMATS.items():

@@ -1,3 +1,4 @@
+import { PrismReader, prismAvailable } from "./prismMedia";
 import { airRequest } from "./contactAir";
 
 export const trackFormats = {
@@ -7,7 +8,7 @@ export const trackFormats = {
 export type TrackFormat = keyof typeof trackFormats;
 export type TrackSource = "camera" | "screen";
 export type SpatialMode = readonly [number,number,number,number];
-export type TrackInfo = {v:1|2|3; id:string; source:TrackSource; format:TrackFormat; codec:"vp8"};
+export type TrackInfo = {v:1|2|3; id:string; source:TrackSource; format:TrackFormat; codec:"vp8"|"altnet-prism-1"};
 export type Packet = {ms:number; data:string};
 export type TrackBatch = {track:TrackInfo; frames:Packet[]};
 export type NativeCapture = {camera:boolean;screen:boolean};
@@ -121,7 +122,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   // Gecko проверяет жест в момент отправки команды, до любого await.
   const encoders=native ? Object.keys(trackFormats) as TrackFormat[] : knownEncoderModes??[format];
   type Opened={id:string;format:TrackFormat;pending?:boolean};
-  const opening=airRequest<string|Opened>("airTrackOpen",{room,source,format,native,device,negotiate:true,asyncOpen:true,spatial:true,reserveFeedback:true,encoders:encoders}).then(async reply=>{
+  const opening=airRequest<string|Opened>("airTrackOpen",{room,source,format,native,device,negotiate:true,asyncOpen:true,spatial:true,reserveFeedback:true,prism:native && source==="screen" && prismAvailable(),encoders:encoders}).then(async reply=>{
     id=typeof reply==="string"?reply:reply.id;
     let agreed=typeof reply==="string"?format:reply.format;
     if(typeof reply!=="string" && reply.pending){
@@ -213,6 +214,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
 export class TrackDisplay {
   readonly canvas=document.createElement("canvas");
   private decoder:VideoDecoder;
+  private prism?:PrismReader;
   private pictures:{frame:VideoFrame; received:number}[]=[];
   private animation=0;
   private encoded:EncodedVideoChunk[]=[];
@@ -242,7 +244,7 @@ export class TrackDisplay {
       finally {picture.frame.close();}
       if(this.pictures.length) this.animation=requestAnimationFrame(present);
     };
-    this.decoder=new VideoDecoder({error:failed,output:frame=>{
+    const presentFrame=(frame:VideoFrame)=>{
       const w=frame.displayWidth||frame.codedWidth,h=frame.displayHeight||frame.codedHeight;
       if(!sizes.has(w+"x"+h) || frame.codedWidth>Math.ceil(w/16)*16 || frame.codedHeight>Math.ceil(h/16)*16){frame.close();return;}
       // Сетевой пакет может содержать несколько разных кадров. Даём каждому
@@ -251,25 +253,39 @@ export class TrackDisplay {
       while(this.pictures.length>=capacity) this.pictures.shift()!.frame.close();
       this.pictures.push({frame,received:performance.now()});
       if(!this.animation) this.animation=requestAnimationFrame(present);
-    }});
+    };
+    this.decoder=new VideoDecoder({error:failed,output:presentFrame});
     this.decoder.ondequeue=()=>this.decodePending();
-    this.decoder.configure({codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true});
+    const config={codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true};
+    this.decoder.configure(config);
+    if(info.codec==="altnet-prism-1"){
+      this.prism=new PrismReader(sizes,presentFrame,(data,ms)=>this.appendMotion(data,ms),()=>{
+        this.encoded=[];this.encodedBytes=0;this.waitingForKey=true;
+        for(const picture of this.pictures) picture.frame.close();
+        this.pictures=[];
+        if(this.decoder.state!=="closed"){this.decoder.reset();this.decoder.configure(config);}
+      },()=>{this.pressureUntil=performance.now()+1000;});
+    }
   }
   append(frames:Packet[]) {
     for(const f of frames){
       const binary=atob(f.data);
       const data=Uint8Array.from(binary,c=>c.charCodeAt(0));
+      if(this.prism) this.prism.push(data,f.ms);
+      else this.appendMotion(data,f.ms);
+    }
+  }
+  private appendMotion(data:Uint8Array<ArrayBufferLike>,ms:number) {
       const key=(data[0]&1)===0;
       if(this.encoded.length>=12 || this.encodedBytes+data.byteLength>192*1024){
         this.encoded.length=0;this.encodedBytes=0;this.waitingForKey=true;
         this.pressureUntil=performance.now()+1000;
       }
-      if(this.waitingForKey && !key) continue;
+      if(this.waitingForKey && !key) return;
       this.waitingForKey=false;
-      this.encoded.push(new EncodedVideoChunk({type:key?"key":"delta",timestamp:f.ms*1000,data}));
+      this.encoded.push(new EncodedVideoChunk({type:key?"key":"delta",timestamp:ms*1000,data:new Uint8Array(data)}));
       this.encodedBytes+=data.byteLength;
       this.decodePending();
-    }
   }
   private decodePending(){
     // Одна пачка из сети может быть длиннее очереди декодера. Продолжаем с
@@ -281,6 +297,7 @@ export class TrackDisplay {
     }
   }
   close(){
+    this.prism?.close();
     this.decoder.ondequeue=null;
     this.encoded.length=0;this.encodedBytes=0;
     if(this.decoder.state!=="closed") this.decoder.close();

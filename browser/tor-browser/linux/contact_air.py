@@ -249,7 +249,8 @@ class Lobby:
                 require(type(packet["trackFormats"]) is int and packet["trackFormats"]==1)
                 mask=self.tracks.format_mask(sender["id"],packet["room"])
                 writer.write(bytes([mask])+(b"S" if mask and self.tracks.spatial else b"")
-                             +(b"RP" if mask and self.tracks.reserve_feedback else b""))
+                             +(b"RP" if mask and self.tracks.reserve_feedback else b"")
+                             +(b"Z" if mask and self.tracks.prism else b""))
                 await writer.drain()
                 return
             if isinstance(packet, dict) and set(packet) in ({"track", "room"}, {"trackPlayout", "room"}):
@@ -525,7 +526,7 @@ class Lobby:
                     async def prepare(pending):
                         # Опрос пиров не занимает очередь команд голоса. Окно
                         # выбора открывается сразу, захват начнётся после согласия.
-                        jobs=[asyncio.create_task(self.tracks.agreed_mode(source,fmt,arg.get("encoders"),arg.get("spatial") is True, arg.get("reserveFeedback") is True))]
+                        jobs=[asyncio.create_task(self.tracks.agreed_mode(source,fmt,arg.get("encoders"),arg.get("spatial") is True, arg.get("reserveFeedback") is True, native and source=="screen" and arg.get("prism") is True))]
                         if native and source=="screen":
                             jobs.append(asyncio.create_task(capture_module["screen_input"](track_module["FORMATS"][fmt][2])))
                         try:
@@ -556,7 +557,7 @@ class Lobby:
                     require(self.session.phase=="connected" and self.tracks.room==self.room)
                     return dict(self.tracks.stages)
                 if "openStatus" in arg:return self.tracks.status(arg["openStatus"])
-                return {**self.tracks.snapshot(arg.get("formats"), arg.get("busy"), arg.get("spatial"), arg.get("reserveFeedback")), "capture":capture_module["capabilities"]()}
+                return {**self.tracks.snapshot(arg.get("formats"), arg.get("busy"), arg.get("spatial"), arg.get("reserveFeedback"), arg.get("prism")), "capture":capture_module["capabilities"]()}
             desc=self.tracks.local or self.tracks.opening
             if desc and desc["id"] == arg.get("id"):
                 self.tracks.stop()

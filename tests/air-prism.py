@@ -1,0 +1,81 @@
+"""AltNet Призма 1 — эталонная реконструкция, ограничения и восстановление."""
+from pathlib import Path
+import runpy
+import sys
+import hashlib
+import base64
+import json
+import unittest
+import zlib
+
+import numpy as np
+
+prism = runpy.run_path(str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux/air_prism.py"))
+sizes = {(256,144),(640,360),(1280,720),(1920,1080)}
+anchor = prism["ANCHOR"]
+
+
+class ExactScreen(unittest.TestCase):
+    def test_exact_rgb_at_all_resolutions_and_scroll(self):
+        for w,h in sorted(sizes):
+            with self.subTest(w=w,h=h):
+                rng = np.random.default_rng(42)
+                a = rng.integers(0,256,(h,w,3),dtype=np.uint8)
+                packet = prism["exact"](a,17)
+                first = prism["restore"](packet,17,sizes)
+                self.assertTrue(np.array_equal(a,first))
+                b = prism["shifted"](a,-4)
+                b[-4:,:,:] = (1,127,254)
+                delta = prism["exact"](b,50,a,17)
+                self.assertLess(len(delta),len(packet)//10)
+                self.assertTrue(np.array_equal(b,prism["restore"](delta,50,sizes,first,17)))
+                same = prism["exact"](b,80,b,50)
+                self.assertEqual(len(same),22)
+                self.assertTrue(np.array_equal(b,prism["restore"](same,80,sizes,b,50)))
+                with self.assertRaises(ValueError):
+                    prism["restore"](same,80,sizes,first,17)
+                self.assertTrue(np.array_equal(b,prism["restore"](prism["exact"](b,95),95,sizes)))
+
+    def test_invalid_headers_and_deflate_output(self):
+        a = np.zeros((144,256,3),dtype=np.uint8); good=prism["exact"](a,1)
+        for bad in (b"",b"ZZ"+good[2:],good[:10],good[:22]+zlib.compress(bytes(256*144*3+1)),
+                    good[:22]+zlib.compress(b"small"),good+b"x",good[:-1],good[:4]+b"\xff\xff"+good[6:]):
+            with self.subTest(length=len(bad)), self.assertRaises((ValueError,zlib.error)):
+                prism["restore"](bad,1,sizes)
+        with self.assertRaises(ValueError):
+            prism["inspect_record"](prism["motion"](b"sample",True),sizes,lambda _:False)
+
+    def test_switches_only_to_an_independent_picture(self):
+        w,h=256,144
+        state=prism["ScreenEncoder"]()
+        text=np.zeros((h,w,3),dtype=np.uint8)
+        text[15:22,16:30]=(21,170,252)
+        pick=lambda f,ms,key=False:state.choose(f,ms,key,32000,15,96*1024)
+        self.assertIn(pick(text,0)[3],prism["KEYS"])
+        updated=text.copy();updated[16:19,32:36]=255
+        self.assertNotIn(pick(updated,70)[3],prism["KEYS"])
+        photo=np.random.default_rng(2).integers(0,256,(h,w,3),dtype=np.uint8)
+        self.assertIsNone(pick(photo,140))
+        self.assertIsNone(pick(text,210))
+        self.assertIn(pick(text,1200)[3],prism["KEYS"])
+        self.assertIn(pick(text,1250,True)[3],prism["KEYS"])
+
+
+def browser_vectors():
+    w,h=256,144
+    a=np.zeros((h,w,3),dtype=np.uint8)
+    a[30:68,16:145]=(21,170,252)
+    b=prism["shifted"](a,-4);b[90:98,70:120]=(201,13,91)
+    last=None
+    items=[]
+    for stamp, pixels, parent in ((10,a,None),(20,b,10),(30,b,20),(40,a,None)):
+        packet=prism["exact"](pixels,stamp,last if parent else None, parent if parent else anchor)
+        items.append({"ms":stamp,"data":base64.b64encode(packet).decode(),
+                      "sha256":hashlib.sha256(pixels.tobytes()).hexdigest()})
+        last=pixels
+    print(json.dumps(items))
+
+
+if __name__=="__main__":
+    if "--vectors" in sys.argv:browser_vectors()
+    else:unittest.main()
