@@ -819,7 +819,16 @@ class PlayoutReserve:
             self.output_until=0.
             self.gap_until=0.
 
-    def submitted(self, now):
+    def playback_frame(self, pcm):
+        # Оставляем не менее полусекунды декодированных кадров до метки mute.
+        # У Opus цифровой ноль иногда декодируется в значения от -2 до +2.
+        if self.runs[0] <= 25 or sys.byteorder != "little":
+            return pcm
+        if any(sample < -2 or sample > 2 for sample in memoryview(pcm).cast("h")):
+            return pcm
+        return pcm[:-2*(RATE//200)]  # 5 мс из полностью тихого кадра
+
+    def submitted(self, now, samples=SAMPLES):
         # Если вывод задержался, полная очередь декодера сама по себе
         # не подтверждает, что в это время речь поступала в динамик.
         if self.started and now - self.output_until >= .06:
@@ -827,7 +836,7 @@ class PlayoutReserve:
         self.started=True
         # Это оценка отданного Pulse остатка. При заблокированной записи
         # новый кадр ещё не учитывается. Задержку устройства не прибавляем.
-        self.output_until=min(now+.12,max(now,self.output_until)+SAMPLES/RATE)
+        self.output_until=min(now+.12,max(now,self.output_until)+samples/RATE)
 
     def milliseconds(self, now):
         if not self.started:return None
@@ -1433,6 +1442,7 @@ class Session:
                     meter.reset()
                     deadline = None
                     continue
+                rendered = pcm
                 if meter.distant_video:
                     # Оставляем короткий запас настоящей речи, пока сеть читает
                     # следующие пакеты. Pulse получает их по часам аудиокадров.
@@ -1444,13 +1454,14 @@ class Session:
                     elif now - deadline > .6:
                         deadline = now - .12
                     await asyncio.sleep(max(0, deadline - now))
-                    deadline += SAMPLES / RATE
+                    rendered = reserve.playback_frame(pcm)
+                    deadline += len(rendered)/(2*RATE)
                 else:
                     deadline = None
                 reserve.taking(pcm)
                 meter.feed(pcm)
-                await output.play(pcm)
-                reserve.submitted(time.monotonic())
+                await output.play(rendered)
+                reserve.submitted(time.monotonic(), len(rendered)//2)
                 if first_frame:
                     first_frame = False
                     media_diagnostic(event="firstDecoded")

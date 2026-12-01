@@ -108,6 +108,43 @@ def not_running(pid):
 
 
 class PlayoutReserveTests(unittest.TestCase):
+    def test_only_digital_silence_above_reserve_can_shorten(self):
+        import struct
+        reserve = voice.PlayoutReserve()
+        quiet = struct.pack("<4h", 0,-1,1,-2) * (voice.SAMPLES//4)
+        for _ in range(25):
+            reserve.queued(quiet)
+        self.assertIs(reserve.playback_frame(quiet), quiet)
+        reserve.queued(quiet)
+        for offset in (0, voice.SAMPLES//2, voice.SAMPLES-1):
+            frame = bytearray(quiet)
+            struct.pack_into("<h", frame, 2*offset, -3 if offset else 3)
+            self.assertIs(reserve.playback_frame(frame), frame)
+        rendered = reserve.playback_frame(quiet)
+        self.assertEqual(len(rendered), 2*(voice.SAMPLES-voice.RATE//200))
+        reserve.submitted(1.0, len(rendered)//2)
+        self.assertEqual(reserve.milliseconds(1.0), 26*20+15)
+        reserve.taking(quiet)
+        reserve.queued(b"")
+        for _ in range(30):
+            reserve.queued(quiet)
+        self.assertIs(reserve.playback_frame(quiet), quiet)
+
+    def test_backlog_keeps_every_speech_sample_and_shortens_only_pauses(self):
+        import struct
+        reserve = voice.PlayoutReserve()
+        speech = struct.pack("<h", 8) * voice.SAMPLES
+        quiet = bytes(2*voice.SAMPLES)
+        stream = [speech]*8 + [quiet]*20 + [speech]*12 + [quiet]*30
+        for frame in stream:
+            reserve.queued(frame)
+        delivered = []
+        for frame in stream:
+            delivered.append(reserve.playback_frame(frame))
+            reserve.taking(frame)
+        self.assertTrue(all(original is actual for original,actual in zip(stream,delivered) if original is speech))
+        self.assertEqual(sum(len(frame) for frame in stream)-sum(len(frame) for frame in delivered),25*2*(voice.RATE//200))
+
     def test_gap_between_video_reports_survives_refill_but_not_mute(self):
         reserve = voice.PlayoutReserve()
         reserve.queued(b"a")
