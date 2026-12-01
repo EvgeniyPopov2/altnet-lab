@@ -7,6 +7,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
 from air_tracks import Quality, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
@@ -69,6 +70,22 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         for t in (13,19,25,31):
             q.observe(False,start+t)
         self.assertEqual(q.level,0)
+
+    def test_one_slow_keyframe_keeps_full_budget(self):
+        track = endpoint("a","ab")
+        seen = []
+        track.lobby.voice = SimpleNamespace(media_diagnostic=lambda **args:seen.append(args["event"]))
+        start = track.quality.last_change + 1
+        with patch("air_tracks.time.monotonic", side_effect=[start,start+.3,start+.6,start+1.4]):
+            for busy in [True,False,False,False]:
+                self.assertEqual(track.adapt(busy),0)
+        self.assertFalse(seen)
+        with patch("air_tracks.time.monotonic", side_effect=[start+3,start+3.1,start+3.3,start+3.5,start+10]):
+            for busy in [True,True,True,True]:
+                track.adapt(busy)
+            self.assertEqual(track.quality.level,1)
+            self.assertEqual(track.adapt(False),0)
+        self.assertEqual(seen,["trackQ.1.device","trackQ.0.recover"])
 
     def test_select_common_mode(self):
         both = FORMAT_BITS["720p60"] | FORMAT_BITS["1080p30"]

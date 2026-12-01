@@ -1,11 +1,16 @@
 """Изменение качества во время одного звонка с записью обоих выходов PulseAudio."""
 from contextlib import nullcontext
+import copy
+import gzip
+import io
+import tarfile
 import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
 import subprocess
+import statistics
 import sys
 import tempfile
 import time
@@ -16,6 +21,23 @@ HERE=Path(__file__).resolve().parent
 av=runpy.run_path(str(HERE/"external-air-av.py"))
 guest=av["guest"]
 PHASES={"free":18,"limited":38,"restored":42}
+
+
+def with_media_modules(base,output,native):
+    # Сборка для обоих концов одинакова, включая байты неизменённых файлов.
+    prefix="altnet-browser/Browser/altnet-linux/"
+    updates={prefix+n:(native/n).read_bytes().replace(b"\r\n",b"\n") for n in ("air_tracks.py","contact_air.py","air_capture.py")}
+    with tarfile.open(base,"r|gz") as old,output.open("xb") as file:
+        with gzip.GzipFile(filename="",fileobj=file,mode="wb",mtime=0,compresslevel=1) as archive, tarfile.open(fileobj=archive,mode="w|") as new:
+            for entry in old:
+                stream=old.extractfile(entry) if entry.isfile() else None
+                if entry.name in updates:
+                    assert entry.isfile()
+                    entry=copy.copy(entry)
+                    stream=io.BytesIO(updates.pop(entry.name))
+                    entry.size=len(stream.getvalue())
+                new.addfile(entry,stream)
+    assert not updates
 
 
 def install(cfg):
@@ -30,7 +52,11 @@ def install(cfg):
             while block:=response.read(1<<20):
                 check.update(block)
                 writer.write(block)
-        assert check.hexdigest()==digest
+        assert check.hexdigest()==cfg["baseDigest"]
+        candidate=Path(tmp)/"candidate.tar.gz"
+        with_media_modules(archive,candidate,HERE.parent/"browser/tor-browser/linux")
+        assert guest["run"]("sha256sum",str(candidate)).split()[0]==digest
+        archive=candidate
         subprocess.run(["sudo","-n","sh",str(HERE.parent/"scripts/install-ubuntu-browser.sh"),str(archive),digest],check=True)
     for name in ("air_capture.py","air_tracks.py","contact_air.py"):
         assert (guest["LINUX"]/name).read_bytes()==(HERE.parent/"browser/tor-browser/linux"/name).read_bytes()
@@ -40,9 +66,24 @@ def prepare(ui,source):
     guest["wait"](lambda:ui("airview"),lambda s:s["phase"]=="connected","connected voice room",125)
     ui("air_test_tones")
     assert ui("hd_limit",send=True,format="720p30")=="720p30"
+    print("Capture controls ready",source,ui("hd_view"),flush=True)
+
+
+def start(ui,source):
+    for attempt in range(2):
+        try:
+            ui("hd_"+source,start=True)
+            break
+        except RuntimeError:
+            state=ui("hd_view")
+            error=state.get("error","")[:240]
+            print("Capture failed",source,"panel alert",error,flush=True)
+            if attempt or "Не удалось согласовать" not in error:
+                raise
+            time.sleep(2)
     if source=="screen":
         ui("hd_motion")
-    ui("hd_"+source,start=True)
+    guest["wait"](lambda:ui("hd_view"),lambda s:s["level"] is not None,source+" encoder ready",30)
 
 
 def sample(ui,phase,remote):
@@ -66,24 +107,29 @@ def sample(ui,phase,remote):
     assert levels and len(pictures)>=2,(phase,len(pictures),levels[-5:])
     assert audio["Hz"+str(remote)]>700 and any(value>700 for _,value in stamps),(phase,audio)
     return dict(levels=levels,pictures=len(pictures),speakerChecks=sum(v>700 for _,v in stamps),
-                speakerSamples=len(stamps),remoteMarker=audio["Hz"+str(remote)])
+                speakerSamples=len(stamps),remoteMarker=audio["Hz"+str(remote)],changes=ui("hd_changes"))
 
 
 def verdict(rows):
-    # At least one real descent from the free state, then an observed ascent.
-    floor=min(rows["free"]["levels"])
-    low=max(rows["limited"]["levels"])
-    up=min(rows["restored"]["levels"][len(rows["restored"]["levels"])//3:])
-    return low>floor and up<low
+    # Игнорируем переходное начало каждого окна и краткий единичный пробный подъём.
+    def steady(phase):
+        levels=rows[phase]["levels"]
+        return statistics.mean(levels[len(levels)//3:])
+    return steady("limited") - max(steady("free"),steady("restored")) >= .35
 
 
 def runner(ui,cfg):
     prepare(ui,"screen")
+    guest["exchange"](cfg,"avReadyvideo",True)
+    guest["exchange"](cfg,"avGovideo")
+    start(ui,"screen")
+    guest["exchange"](cfg,"avDonevideo",True)
+    guest["exchange"](cfg,"avAckvideo")
     result={}
     room=ui("air_room")
     with av["bandwidth_control"]() as limit:
         for phase in PHASES:
-            with limit([360,360]) if phase=="limited" else nullcontext():
+            with limit([180,180]) if phase=="limited" else nullcontext():
                 ui("play_duplex")
                 try:
                     guest["exchange"](cfg,"avReady"+phase,True)
@@ -109,6 +155,12 @@ def host(e,slot,wait,mark):
     wait(lambda:ui("airview"),lambda s:s["phase"]=="invited","incoming call",240)
     ui("airclick",selector='[data-air-action="accept"]')
     prepare(ui,"camera")
+    wait(lambda:slot("avReadyvideo"),bool,"external controls ready",150)
+    slot("avGovideo",True)
+    wait(lambda:slot("avDonevideo"),bool,"remote screen consent",120)
+    start(ui,"camera")
+    slot("avAckvideo",True)
+    mark("Both sources approved in the connected voice room")
     result={}
     room=ui("air_room")
     for phase in PHASES:

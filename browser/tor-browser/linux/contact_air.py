@@ -636,6 +636,8 @@ async def serve(voice):
                 cmd=json.loads(line)
                 value=await lobby.command(cmd["op"],cmd["arg"])
                 result={"value":value}
+            except track_module["TrackUnavailable"] as exc:
+                result={"error":str(exc)}
             except (KeyError,ValueError,TypeError,OSError,sqlite3.Error,subprocess.SubprocessError,voice.VoiceError) as exc:
                 result={"error":str(exc)[:160] if isinstance(exc,ValueError) and str(exc).startswith(("Для приглашения","Это устройство уже подключено","Приглашение больше недоступно","Для Эфира","Несколько контактов","Карточки участников")) else "Не удалось выполнить действие. Проверьте быстрый профиль и подключение к Yggdrasil."}
             print(json.dumps(result,ensure_ascii=True),flush=True)

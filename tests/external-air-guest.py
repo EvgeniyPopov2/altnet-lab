@@ -298,6 +298,11 @@ def call(cfg, av=None):
             if "ok" not in reply:
                 if op == "air_routes" and str(reply.get("error","")).startswith("Не найден единственный активный голосовой поток"):
                     raise RuntimeError("UI did not complete air_routes: active media socket ambiguous")
+                if op in ("hd_screen","hd_camera"):
+                    error=str(reply.get("error",""))
+                    reasons=("X11 screen picker","Button is covered","Не удалось согласовать","нет общего режима",
+                             "Выбор окна отменён","Timed out: button","Источник видео недоступен","Некорректная дорожка")
+                    print("HD action diagnostics", [r for r in reasons if r in error],flush=True)
                 raise RuntimeError("UI did not complete "+op)
             return reply["ok"]
         assert ui("network_storage")==dict(issuers=[],localMemberships=0,adminConfiguration=False)
