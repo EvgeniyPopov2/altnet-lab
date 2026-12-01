@@ -182,6 +182,19 @@ class Tracks:
             return 0
         return sum(FORMAT_BITS[name] for name in self.formats)
 
+    async def media_stream(self, peer, pin, room, member):
+        # При медленном первом соединении сохраняем то же согласие и тот же TLS-пин.
+        for attempt in range(2):
+            if (self.lobby.room != room or self.member(peer["id"]) is not member
+                    or self.lobby.known.get(peer["id"]) != (peer, pin)):
+                raise TrackUnavailable("Во время подключения изменилась карточка участника.")
+            try:
+                return await self.lobby.signal_stream(peer, pin)
+            except (asyncio.TimeoutError, ConnectionError):
+                if attempt:
+                    raise
+                await asyncio.sleep(.2)
+
     async def agreed_format(self, source, maximum, encoders=None):
         check(source in ("camera", "screen") and isinstance(maximum, str) and maximum in FORMATS)
         if encoders is None:
@@ -194,20 +207,20 @@ class Tracks:
         members=[self.member(p["id"]) for p in peers]
         if not (room and self.lobby.session.phase=="connected" and 0<len(peers)<=7 and all(members)):
             raise TrackUnavailable("Дождитесь подключения звука у всех участников.")
-        async def query(peer):
+        async def query(peer, member):
             record=self.lobby.known.get(peer["id"])
             if not record or record[0]!=peer:
                 raise TrackUnavailable("Участник изменил карточку. Откройте вызов из проверенных контактов.")
             _,der=record
-            reader,writer=await self.lobby.signal_stream(peer,der)
+            reader,writer=await self.media_stream(peer,der,room,member)
             try:
                 await self.write_packet(writer,{"room":room,"trackFormats":1})
-                data=await asyncio.wait_for(reader.read(1),4)
+                data=await asyncio.wait_for(reader.read(1),8)
                 # Прежний обработчик закрывает неизвестный запрос. Предложение
                 # выбранного формата всё равно требует обычного подтверждения A.
                 return data[0] if data else ALL_FORMATS
             finally:writer.close()
-        jobs=[asyncio.create_task(query(p)) for p in peers]
+        jobs=[asyncio.create_task(query(p,m)) for p,m in zip(peers,members)]
         try:
             masks=await asyncio.gather(*jobs)
         except (OSError,asyncio.TimeoutError) as exc:
@@ -268,7 +281,7 @@ class Tracks:
             await queue.ready.wait()
             if not active():
                 return
-            reader, writer = await self.lobby.signal_stream(peer, self.lobby.known[who][1])
+            reader, writer = await self.media_stream(peer, self.lobby.known[who][1], self.room, member)
             if not active():
                 return
             await self.write_packet(writer, {"room": self.room, "track": desc})

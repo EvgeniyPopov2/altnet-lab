@@ -76,7 +76,11 @@ def start(ui,source):
     for attempt in range(2):
         try:
             ui("hd_"+source,start=True)
-            guest["wait"](lambda:ui("hd_view"),lambda s:s["level"] is not None,source+" encoder ready",30)
+            def active_or_error(state):
+                if state["level"] is not None:return True
+                if state.get("error"):raise RuntimeError("HD source could not open")
+                return False
+            guest["wait"](lambda:ui("hd_view"),active_or_error,source+" encoder ready",75)
             break
         except RuntimeError:
             state=ui("hd_view")
@@ -166,7 +170,7 @@ def host(e,slot,wait,mark):
     prepare(ui,"camera")
     wait(lambda:slot("avReadyvideo"),bool,"external controls ready",150)
     slot("avGovideo",True)
-    wait(lambda:slot("avDonevideo"),bool,"remote screen consent",120)
+    wait(lambda:slot("avDonevideo"),bool,"remote screen consent",200)
     start(ui,"camera")
     slot("avAckvideo",True)
     mark("Both sources approved in the connected voice room")

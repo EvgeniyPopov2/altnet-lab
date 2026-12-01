@@ -142,8 +142,15 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             async def dial(peer, pin):
                 self.assertEqual(pin, b"pin")
                 return await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
-            sender.lobby.signal_stream = dial
+            attempts = 0
+            async def cold_dial(peer, pin):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:raise asyncio.TimeoutError()
+                return await dial(peer, pin)
+            sender.lobby.signal_stream = cold_dial
             self.assertEqual(await sender.agreed_format("camera", "1080p60"), "1080p60")
+            self.assertEqual(attempts,2)
             with self.assertRaises(ValueError):
                 await sender.agreed_format("screen", "1080p60")
             self.assertEqual(await sender.agreed_format("screen", "1080p60"), "720p30")
