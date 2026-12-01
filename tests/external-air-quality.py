@@ -70,13 +70,17 @@ def prepare(ui,source):
 
 
 def start(ui,source):
-    try:
-        ui("hd_"+source,start=True)
-    except RuntimeError as exc:
-        # Only the disposable media panel is read. Invitations and profile fields stay private.
-        state=ui("hd_view")
-        print("Capture failed",source,"panel alert",state.get("error","")[:240],flush=True)
-        raise
+    for attempt in range(2):
+        try:
+            ui("hd_"+source,start=True)
+            break
+        except RuntimeError:
+            state=ui("hd_view")
+            error=state.get("error","")[:240]
+            print("Capture failed",source,"panel alert",error,flush=True)
+            if attempt or "Не удалось согласовать" not in error:
+                raise
+            time.sleep(2)
     if source=="screen":
         ui("hd_motion")
     guest["wait"](lambda:ui("hd_view"),lambda s:s["level"] is not None,source+" encoder ready",30)
@@ -125,7 +129,7 @@ def runner(ui,cfg):
     room=ui("air_room")
     with av["bandwidth_control"]() as limit:
         for phase in PHASES:
-            with limit([360,360]) if phase=="limited" else nullcontext():
+            with limit([180,180]) if phase=="limited" else nullcontext():
                 ui("play_duplex")
                 try:
                     guest["exchange"](cfg,"avReady"+phase,True)

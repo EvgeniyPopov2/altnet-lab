@@ -261,7 +261,25 @@ class Panel:
             def dialog():
                 p = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "zenity"], capture_output=True)
                 return p.stdout.splitlines()[-1].decode() if p.stdout.strip() else None
-            window = wait(dialog, "X11 screen picker", 20)
+            # Нативное окно появляется после согласования по WAN (TCP + TLS + ответ).
+            # Повторный физический клик допустим только если первый не включил показ.
+            for attempt in range(2):
+                deadline=time.monotonic()+42
+                clicked=time.monotonic()
+                window=None
+                while time.monotonic()<deadline:
+                    window=dialog()
+                    if window:break
+                    state=self.b.panel("""const d=win.document;
+                      return {opening:[...d.querySelectorAll('button')].some(b=>b.innerText.trim()==='Остановить показ экрана'),
+                        error:[...d.querySelectorAll('.air-track-stage ~ [role=alert]')].map(e=>e.textContent).join(' ')};""")
+                    if state["error"]:raise RuntimeError("HD chooser: "+state["error"][:160])
+                    if not state["opening"] and time.monotonic()-clicked>2:
+                        if attempt==0:tap(self.b,"button","Показать экран")
+                        break
+                    time.sleep(.15)
+                if window:break
+            if not window:raise RuntimeError("X11 screen picker did not become visible")
             subprocess.run(["xdotool","windowfocus","--sync",window,"key","--clearmodifiers","End","Return"],check=True)
             return True
         if op == "hd_camera":
