@@ -84,6 +84,18 @@ class PeerPlayout:
         return self.low
 
 
+def picture_window(version, size, pending, budget, rtt, fps, healthy, voice_late):
+    small = version >= 2 and pending <= 24000 and size <= 1600
+    slots = 36 if small else 18
+    byte_limit = max(budget, 24000 if healthy else 18000) if small and not voice_late else budget
+    # На длинном маршруте более крупный опорный кадр раньше возвращал лимит
+    # к 18 кадрам посреди потока небольших дельт. Разрешаем продолжить в том
+    # же ограниченном числе байт, только пока у адресата есть запас речи.
+    if version == 3 and healthy and not voice_late and rtt >= DISTANT_RTT and fps <= 15 and 1600 < size <= 8192 and pending + size <= 24000:
+        return 36, max(byte_limit, 24000), True
+    return slots, byte_limit, small
+
+
 def keyframe(data, fmt, version=1):
     check(3 < len(data) <= MAX_FRAME)
     tag = int.from_bytes(data[:3], "little")
@@ -220,7 +232,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -397,13 +409,14 @@ class Tracks:
                 queue.clear()
             outstanding = deque()
             receiver_audio=PeerPlayout()
-            oldest_rtt = handshake_rtt
+            slow_until = 0.
+            latest_rtt = oldest_rtt = handshake_rtt
             pace = pace_until = 0.
             credit = asyncio.Event()
             credit.set()
 
             async def feedback():
-                nonlocal oldest_rtt, pace, pace_until, budget
+                nonlocal latest_rtt, oldest_rtt, pace, pace_until, budget, slow_until
                 delivered = confirmed = 0
                 last_rtt = handshake_rtt
                 window_time = window_stamp = None
@@ -415,7 +428,7 @@ class Tracks:
                     delivered += size
                     confirmed += 1
                     now = time.monotonic()
-                    rtt = now - sent
+                    rtt = latest_rtt = now - sent
                     receiver_audio.update(reserve,now)
                     if reserve is not None:
                         self.stages["reserveSamples"]+=1
@@ -440,6 +453,10 @@ class Tracks:
                                            len(outstanding), queued_bytes)
                         if desc["v"]>=2:
                             fps=spatial_modes(desc["format"])[self.quality.level][2]
+                            # Рост задержки одновременно с потерей темпа доставки
+                            # виден раньше следующего отчёта о запасе речи.
+                            if desc["v"] == 3 and (pace or (queued_bytes >= 4000 and rtt > 1.15*last_rtt+.12 and confirmed < .9*fps*elapsed)):
+                                slow_until = now + 3.
                             healthy=(confirmed>=.78*fps*elapsed and media_seconds>=.85*elapsed
                                      and rtt<=last_rtt*1.25+.15 and queued_bytes<=24000
                                      and not receiver_audio.pressure(member[1],now))
@@ -474,19 +491,23 @@ class Tracks:
                     pending_bytes = sum(item[0] for item in outstanding)
                     # При маленьких кадрах дальний маршрут вмещает больше
                     # кадров за один оборот. Байтовое окно продолжает беречь речь.
-                    small = desc["v"]>=2 and pending_bytes<=24000 and len(queue.frames[0][1])<=1600
-                    frame_limit = 36 if small else 18
-                    voice_late = small and receiver_audio.pressure(member[1],time.monotonic())
-                    reserve_headroom = receiver_audio.ms is not None and time.monotonic()<=receiver_audio.until and receiver_audio.ms>=160
-                    byte_limit = max(budget,24000 if reserve_headroom else 18000) if small and not voice_late else budget
-                    if len(outstanding) >= frame_limit or (outstanding and pending_bytes+len(queue.frames[0][1]) > byte_limit):
+                    now = time.monotonic()
+                    size = len(queue.frames[0][1])
+                    fps = spatial_modes(desc["format"])[self.quality.level][2]
+                    voice_late = receiver_audio.pressure(member[1],now) or now < slow_until
+                    healthy = receiver_audio.ms is not None and now <= receiver_audio.until and receiver_audio.ms >= 160
+                    frame_limit, byte_limit, small = picture_window(desc["v"], size, pending_bytes, budget, latest_rtt, fps, healthy, voice_late)
+                    byte_blocked = outstanding and pending_bytes+size > byte_limit
+                    if len(outstanding) >= frame_limit or byte_blocked:
                         if not small or voice_late or len(queue.frames)>=4:
                             queue.pressure_reason = "credit"
                             queue.pressure_until = time.monotonic()+.6
                         credit.clear()
                         began = time.monotonic()
                         await asyncio.wait_for(credit.wait(), 18)
-                        self.stages["creditMs"] += round(1000*(time.monotonic()-began))
+                        waited_ms = round(1000*(time.monotonic()-began))
+                        self.stages["creditMs"] += waited_ms
+                        self.stages["byteWaitMs" if byte_blocked else "frameWaitMs"] += waited_ms
                         continue
                     stamp, data = queue.pop()
                     if small and voice_token in member[1].distant_video and previous_stamp is not None:
@@ -495,7 +516,9 @@ class Tracks:
                         interval=min(.10,max(0.,(stamp-previous_stamp)/1000))
                         delay=next_picture+interval*(1.6 if voice_late else .80)-time.monotonic()
                         if delay>0:
+                            before = time.monotonic()
                             await asyncio.sleep(delay)
+                            self.stages["picturePaceMs"] += round(1000*(time.monotonic()-before))
                     if not active():return
                     previous_stamp=stamp
                     next_picture=time.monotonic()
@@ -514,6 +537,7 @@ class Tracks:
                             before = time.monotonic()
                             await asyncio.sleep(.01)
                             waited += time.monotonic()-before
+                            self.stages["voiceWaitMs"] += round(1000*(time.monotonic()-before))
                             if waited >= .15:
                                 queue.pressure_reason = "voice"
                                 queue.pressure_until = time.monotonic()+.6

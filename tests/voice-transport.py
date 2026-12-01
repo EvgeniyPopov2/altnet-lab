@@ -108,6 +108,38 @@ def not_running(pid):
 
 
 class PlayoutReserveTests(unittest.TestCase):
+    def test_gap_between_video_reports_survives_refill_but_not_mute(self):
+        reserve = voice.PlayoutReserve()
+        reserve.queued(b"a")
+        reserve.taking(b"a")
+        reserve.submitted(1.)
+        reserve.arriving(1.04)
+        self.assertEqual(reserve.gap_until, 0.)
+        reserve.arriving(1.20)
+        for _ in range(12):
+            reserve.queued(b"b")
+        self.assertEqual(reserve.milliseconds(1.3),240)
+        self.assertEqual(reserve.feedback_ms(1.3),0)
+        self.assertEqual(reserve.feedback_ms(3.21),240)
+        for _ in range(12):
+            reserve.taking(b"b")
+        reserve.queued(b"")
+        reserve.taking(b"")
+        self.assertIsNone(reserve.feedback_ms(3.3))
+        self.assertEqual(reserve.gap_until,0.)
+
+    def test_full_decoder_queue_does_not_hide_delayed_audio_output(self):
+        reserve = voice.PlayoutReserve()
+        for _ in range(20):
+            reserve.queued(b"frame")
+        reserve.taking(b"frame")
+        reserve.submitted(1.)
+        reserve.taking(b"frame")
+        reserve.submitted(1.25)
+        self.assertGreater(reserve.milliseconds(1.25), 300)
+        self.assertEqual(reserve.feedback_ms(1.25), 0)
+        self.assertGreater(reserve.feedback_ms(3.26), 300)
+
     def test_burst_writes_do_not_inflate_device_tail(self):
         reserve = voice.PlayoutReserve()
         for _ in range(20):

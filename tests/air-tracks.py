@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
-from air_tracks import PeerPlayout, track_ack, read_ack, spatial_modes, Quality, flight_limit, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
+from air_tracks import picture_window, PeerPlayout, track_ack, read_ack, spatial_modes, Quality, flight_limit, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
 
 
 async def offer(writer, value):
@@ -108,6 +108,17 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(flight_limit(64000, 4, .8, 32000, 2), 15200)
         self.assertEqual(flight_limit(16000, 5, .8, 1000, 2), 12000)
         self.assertEqual(flight_limit(MAX_QUEUE, .02, .02, 80000, 2), MAX_QUEUE)
+
+    def test_bounded_keyframe_credit_on_long_route(self):
+        def window(version=3, size=3600, pending=16000, rtt=4, fps=12, healthy=True, late=False):
+            return picture_window(version, size, pending, 12000, rtt, fps, healthy, late)
+        self.assertEqual(window(), (36, 24000, True))
+        self.assertEqual(window(rtt=12)[0], 36)
+        for change in (dict(version=2),dict(healthy=False),dict(late=True),dict(size=9000),
+                       dict(pending=21000),dict(fps=30),dict(rtt=.1)):
+            self.assertEqual(window(**change), (18, 12000, False))
+        self.assertEqual(window(version=2,size=400,healthy=False), (36, 18000, True))
+        self.assertEqual(window(size=400,late=True), (36, 12000, True))
 
     def test_remote_reserve_is_directional_and_expires(self):
         peer=PeerPlayout()
@@ -261,6 +272,53 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(writer.replies[1][0]-writer.replies[0][0],.15)
         self.assertFalse(peer.incoming)
         self.assertFalse(voice.distant_video)
+
+    async def test_keyframe_behind_twenty_small_frames(self):
+        sender = endpoint("a", "ab")
+        sender.snapshot(["720p30"])
+        desc = {"v":3, "id":"a"*32, "source":"camera", "codec":"vp8", "format":"720p30"}
+        sender.local = desc
+        sender.quality.level = 4
+        queue = Pictures()
+        replies = asyncio.StreamReader()
+        class Writer:
+            def write(self, data): pass
+            async def drain(self): pass
+            def close(self): pass
+        async def stream(*args): return replies, Writer()
+        sender.media_stream = stream
+        async def wait_count(field, count):
+            async def wait():
+                while sender.stages[field] < count:
+                    await asyncio.sleep(.002)
+            await asyncio.wait_for(wait(), 1)
+        queue.put(0, picture("720p30"), True)
+        task = asyncio.create_task(sender.send({"id":"b"}, sender.member("b"), desc, queue))
+        try:
+            replies.feed_data(b"A")
+            await wait_count("sent", 1)
+            await asyncio.sleep(.50)
+            replies.feed_data(track_ack(False, 220))
+            await wait_count("acked", 1)
+            for i in range(1,21):
+                queue.put(i, picture("720p30",False), False)
+                await wait_count("sent", i+1)
+            key = picture("720p30") + bytes(3500)
+            queue.put(21, key, True)
+            await wait_count("sent", 22)
+            # Адресат израсходовал запас речи. Та же картина теперь ждёт ACK.
+            replies.feed_data(track_ack(False, 0))
+            await wait_count("acked", 2)
+            queue.put(22, key, True)
+            await asyncio.sleep(.04)
+            self.assertEqual(sender.stages["sent"], 22)
+            replies.feed_data(track_ack(False, 0)*4)
+            await wait_count("sent", 23)
+            self.assertGreater(sender.stages["frameWaitMs"], 0)
+            self.assertEqual(sender.stages["frameWaitMs"], sender.stages["creditMs"])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def test_group_voice_priority_and_revocation(self):
         sender = endpoint("a", "abc")

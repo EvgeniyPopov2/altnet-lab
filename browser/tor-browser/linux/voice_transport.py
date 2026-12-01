@@ -796,6 +796,16 @@ class PlayoutReserve:
         self.runs=deque([0])
         self.started=False
         self.output_until=0.
+        self.gap_until = 0.
+
+    def arriving(self, now):
+        # В момент следующего видеоподтверждения очередь уже может пополниться.
+        if self.started and len(self.runs) == 1 and not self.runs[0] and now - self.output_until >= .06:
+            self.gap_until = now + 2.
+
+    def feedback_ms(self, now):
+        current = self.milliseconds(now)
+        return 0 if current is not None and now < self.gap_until else current
 
     def queued(self, pcm):
         if pcm:self.runs[-1]+=1
@@ -807,8 +817,13 @@ class PlayoutReserve:
             self.runs.popleft()
             self.started=False
             self.output_until=0.
+            self.gap_until=0.
 
     def submitted(self, now):
+        # Если вывод задержался, полная очередь декодера сама по себе
+        # не подтверждает, что в это время речь поступала в динамик.
+        if self.started and now - self.output_until >= .06:
+            self.gap_until = now + 2.
         self.started=True
         # Это оценка отданного Pulse остатка. При заблокированной записи
         # новый кадр ещё не учитывается. Задержку устройства не прибавляем.
@@ -828,7 +843,7 @@ class Meter:
 
     def reserve_ms(self):
         if self.playout is None or not self.distant_video:return None
-        return self.playout.milliseconds(time.monotonic())
+        return self.playout.feedback_ms(time.monotonic())
 
     def packet_received(self):
         now = time.monotonic()
@@ -1404,6 +1419,8 @@ class Session:
                 meter.packet_received()
                 pcm=codec.decode(packet) if packet else b""
                 await packets.put(pcm)
+                if pcm and meter.distant_video:
+                    reserve.arriving(time.monotonic())
                 reserve.queued(pcm)
                 packet = None
         async def playout():
