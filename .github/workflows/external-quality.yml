@@ -17,7 +17,7 @@ jobs:
           QA_TRANSFER: ${{ secrets.ALTNET_LIVE_QUALITY_20261201 }}
         run: /usr/bin/python3 -IBu tests/external-air-quality.py install
       - name: Prepare isolated display and audio devices
-        run: sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends xvfb xauth openbox xdotool pulseaudio alsa-utils python3-numpy espeak-ng dbus-x11 iproute2
+        run: sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends xvfb xauth openbox xdotool pulseaudio alsa-utils python3-numpy python3-pil espeak-ng dbus-x11 iproute2
       - name: Accept invitation and measure duplex speakers during load and recovery
         env:
           QA_TRANSFER: ${{ secrets.ALTNET_LIVE_QUALITY_20261201 }}

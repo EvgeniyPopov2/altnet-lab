@@ -311,7 +311,7 @@ class Panel:
                 const end=win.performance.now()+args[0]*1000;
                 const tile=win.document.createElement('canvas');tile.width=32;tile.height=18;
                 const ctx=tile.getContext('2d',{willReadFrequently:true});
-                let previous=null,count=0,tick=0;
+                let previous=null,watched=null,lastDraws=null,count=0,tick=0;
                 const round=String(Number(stage.dataset.qaRound||0)+1);
                 stage.dataset.qaRound=stage.dataset.qaDrawing=round;
                 stage.dataset.qaFrames=stage.dataset.qaDraws=stage.dataset.qaDistinct=stage.dataset.qaCoalesced='0';
@@ -348,10 +348,15 @@ class Panel:
                     stage.dataset.qaRefresh=String(++tick);
                     const picture=stage.querySelector('canvas');
                     if(picture){
-                        watch(picture);
-                        const hash=fingerprint(picture);
-                        if(previous!==null && previous!==hash)stage.dataset.qaFrames=String(++count);
-                        previous=hash;
+                        const draws=stage.dataset.qaDraws;
+                        // На слабой машине чтение GPU каждую развёртку само отнимает
+                        // время у декодера. Холст меняется только при новой отрисовке.
+                        if(picture!==watched || lastDraws!==draws){
+                            watch(picture);
+                            const hash=fingerprint(picture);
+                            if(previous!==null && previous!==hash)stage.dataset.qaFrames=String(++count);
+                            previous=hash;watched=picture;lastDraws=draws;
+                        }
                     }
                     if(stage.isConnected && win.performance.now()<end)win.requestAnimationFrame(scan);else delete stage.dataset.qaDrawing;
                 }
