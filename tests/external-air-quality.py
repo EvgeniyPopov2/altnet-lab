@@ -102,8 +102,14 @@ def sample(ui,phase):
     before=ui("hd_stages")
     assert ui("hd_count_frames",seconds=PHASES[phase])
     began=time.monotonic()
+    progress=[]
+    next_sample=0
     while time.monotonic()-began<PHASES[phase]:
         view=ui("hd_view")
+        elapsed=time.monotonic()-began
+        if elapsed>=next_sample:
+            progress.append(dict(seconds=round(elapsed,2),**ui("av_audio_progress"),video=ui("hd_stages")))
+            next_sample=elapsed+1.5
         if view["level"] is not None:
             levels.append(int(view["level"]))
         if (view["width"],view["height"]) in ((1920,1080),(1280,720),(960,540),(640,360),(320,180),(256,144)):
@@ -121,7 +127,7 @@ def sample(ui,phase):
     after=ui("hd_stages")
     elapsed=time.monotonic()-began
     # Срез записи заканчивается до вычисления корреляции для обоих направлений.
-    audio=ui("av_sweep_speech",checkParts=True)
+    audio=ui("av_sweep_speech",checkParts=True,traceEdges=True)
     assert 0<=coalesced<=drawn and 0<=distinct<=drawn,(phase,drawn,distinct,coalesced)
     counts={key:after[key]-value for key,value in before.items()}
     assert all(value>=0 for value in counts.values())
@@ -129,7 +135,7 @@ def sample(ui,phase):
     assert 0<samples<=counts["acked"] and counts["reserveLow"]+counts["reserveHealthy"]<=samples, (phase,"missing or inconsistent receiver feedback")
     assert counts["reserveTotalMs"]<=1000*samples, (phase,"invalid playout reserve")
     rates={k:round(counts[k]/elapsed,2) for k in ("encoded","sent","received","panel")}
-    return dict(windows=windows,levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,detailFrames=detail_frames,visibleFps=round(frames/PHASES[phase],2),
+    return dict(progress=progress,windows=windows,levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,detailFrames=detail_frames,visibleFps=round(frames/PHASES[phase],2),
                 stageFps=rates,stageCounts=counts,decoderDraws=drawn,distinctDecoded=distinct,coalescedDraws=coalesced,decoderDrawFps=round(drawn/PHASES[phase],2),seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
 
 
