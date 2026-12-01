@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import statistics
 import sys
 import tempfile
 import time
@@ -102,15 +103,15 @@ def sample(ui,phase,remote):
     assert levels and len(pictures)>=2,(phase,len(pictures),levels[-5:])
     assert audio["Hz"+str(remote)]>700 and any(value>700 for _,value in stamps),(phase,audio)
     return dict(levels=levels,pictures=len(pictures),speakerChecks=sum(v>700 for _,v in stamps),
-                speakerSamples=len(stamps),remoteMarker=audio["Hz"+str(remote)])
+                speakerSamples=len(stamps),remoteMarker=audio["Hz"+str(remote)],changes=ui("hd_changes"))
 
 
 def verdict(rows):
-    # At least one real descent from the free state, then an observed ascent.
-    floor=min(rows["free"]["levels"])
-    low=max(rows["limited"]["levels"])
-    up=min(rows["restored"]["levels"][len(rows["restored"]["levels"])//3:])
-    return low>floor and up<low
+    # Игнорируем переходное начало каждого окна и краткий единичный пробный подъём.
+    def steady(phase):
+        levels=rows[phase]["levels"]
+        return statistics.mean(levels[len(levels)//3:])
+    return steady("limited") - max(steady("free"),steady("restored")) >= .35
 
 
 def runner(ui,cfg):

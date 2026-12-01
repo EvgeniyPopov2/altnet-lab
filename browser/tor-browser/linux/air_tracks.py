@@ -90,6 +90,7 @@ class Pictures:
     """При перегрузке следующий декодируемый участок начинается с опорного кадра."""
     def __init__(self):
         self.pressure_until = 0.
+        self.pressure_reason = ""
         self.frames = deque()
         self.bytes = 0
         self.need_key = True
@@ -137,6 +138,7 @@ class Tracks:
         self.cursor = 0
         self.quality = Quality()
         self.device_until = 0.
+        self.previous_busy = -10.
         self.receiver_busy = set()
 
     def job(self, work):
@@ -224,6 +226,7 @@ class Tracks:
         targets = [(p, self.member(p["id"])) for p in self.lobby.roster if p["id"] != self.lobby.me["id"]]
         check(0 < len(targets) <= 7 and all(m and self.lobby.known[p["id"]][0] == p for p,m in targets))
         self.quality = Quality()
+        self.previous_busy = -10.
         self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
         for peer, member in targets:
             queue = Pictures()
@@ -247,6 +250,7 @@ class Tracks:
                 raise ValueError("unsupported")
             outstanding = deque()
             oldest_rtt = float("inf")
+            maximum_fps = FORMATS[desc["format"]][2]
             credit = asyncio.Event()
             credit.set()
 
@@ -259,8 +263,13 @@ class Tracks:
                     now = time.monotonic()
                     rtt = now - sent
                     oldest_rtt = min(oldest_rtt, rtt)
-                    if ack == b"K" or (len(outstanding) >= 2 and rtt > oldest_rtt + .25):
-                        queue.pressure_until = now + 1.
+                    # Несколько кадров в пути ожидаемы при большом RTT. Сигнализируем
+                    # о задержке только когда очередь вышла за обычный объём в полёте.
+                    fps = min(maximum_fps, (60,20,10,4,1)[self.quality.level])
+                    backlog = len(outstanding) >= max(4, fps*oldest_rtt + 2)
+                    if ack == b"K" or (backlog and rtt > oldest_rtt + max(.35,.5*oldest_rtt)):
+                        queue.pressure_reason = "receiver" if ack==b"K" else "delivery"
+                        queue.pressure_until = now + .6
                     if ack == b"K":
                         queue.clear()
                         queue.dropped = True
@@ -274,17 +283,23 @@ class Tracks:
                     # Ограничиваем окно и по количеству кадров, и по байтам.
                     # Несколько кадров могут лететь без ожидания полного RTT.
                     if len(outstanding) >= 18 or sum(size for size,_ in outstanding)+len(queue.frames[0][1]) > MAX_QUEUE:
-                        queue.pressure_until = time.monotonic()+1.
+                        queue.pressure_reason = "credit"
+                        queue.pressure_until = time.monotonic()+.6
                         credit.clear()
                         await asyncio.wait_for(credit.wait(), 6)
                         continue
                     stamp, data = queue.pop()
                     outstanding.append((len(data), time.monotonic()))
                     writer.write(HEADER.pack(stamp, len(data)))
+                    waited = 0.
                     for at in range(0, len(data), 4096):
                         while active() and member[2] is not None and member[2].qsize() >= 3:
-                            queue.pressure_until = time.monotonic()+1.
+                            before = time.monotonic()
                             await asyncio.sleep(.01)
+                            waited += time.monotonic()-before
+                            if waited >= .15:
+                                queue.pressure_reason = "voice"
+                                queue.pressure_until = time.monotonic()+.6
                         if not active():
                             return
                         writer.write(data[at:at+4096])
@@ -317,13 +332,21 @@ class Tracks:
     def adapt(self, device_busy=False):
         now = time.monotonic()
         if device_busy:
-            self.device_until = now + 1.
+            if now - self.previous_busy < 1.1:
+                self.device_until = now + .6
+            self.previous_busy = now
         for queue in self.targets.values():
             if queue.dropped or len(queue.frames) >= 5:
-                queue.pressure_until = now + 1.
+                queue.pressure_reason = "queue"
+                queue.pressure_until = now + .6
             queue.dropped = False
-        return self.quality.observe(now < self.device_until or
-                                    any(now < q.pressure_until for q in self.targets.values()), now)
+        reason = "device" if now < self.device_until else next(
+            (q.pressure_reason for q in self.targets.values() if now < q.pressure_until), "")
+        previous = self.quality.level
+        level = self.quality.observe(bool(reason), now)
+        if level != previous:
+            self.lobby.voice.media_diagnostic(event=f"trackQ.{level}.{reason or 'recover'}")
+        return level
 
     def push(self, arg):
         check(self.local and arg.get("id") == self.local["id"] and self.room == self.lobby.room)

@@ -279,6 +279,10 @@ class Panel:
                     box.style.cssText='position:fixed;inset:10% 12% 58% 60%;z-index:2147483647;pointer-events:none';
                     (win.document.querySelector("dialog[open]")??win.document.body).append(box);}
                 box.style.backgroundColor=args[0];return true;""",data["color"])
+        if op == "hd_changes":
+            import os
+            changes=sorted(Path(os.environ["ALTNET_AIR_DIAGNOSTICS"]).glob("trackQ.*"),key=lambda p:p.stat().st_mtime)
+            return [p.name.split("-")[0] for p in changes[-30:]]
         if op == "hd_view":
             return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
                 const c=stage?.querySelector('canvas'), state={visible:!win.document.hidden,
