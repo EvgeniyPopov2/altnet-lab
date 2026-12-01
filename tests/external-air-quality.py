@@ -26,7 +26,7 @@ PHASES={"free":42,"limited":38,"restored":42}
 def with_media_modules(base,output,native):
     # Сборка для обоих концов одинакова, включая байты неизменённых файлов.
     prefix="altnet-browser/Browser/altnet-linux/"
-    updates={prefix+n:(native/n).read_bytes().replace(b"\r\n",b"\n") for n in ("air_tracks.py","contact_air.py","air_capture.py")}
+    updates={prefix+n:(native/n).read_bytes().replace(b"\r\n",b"\n") for n in ("air_tracks.py","contact_air.py","air_capture.py","voice_transport.py")}
     with tarfile.open(base,"r|gz") as old,output.open("xb") as file:
         with gzip.GzipFile(filename="",fileobj=file,mode="wb",mtime=0,compresslevel=1) as archive, tarfile.open(fileobj=archive,mode="w|") as new:
             for entry in old:
@@ -61,7 +61,7 @@ def install(cfg):
         assert guest["run"]("sha256sum",str(candidate)).split()[0]==digest
         archive=candidate
         subprocess.run(["sudo","-n","sh",str(HERE.parent/"scripts/install-ubuntu-browser.sh"),str(archive),digest],check=True)
-    for name in ("air_capture.py","air_tracks.py","contact_air.py"):
+    for name in ("air_capture.py","air_tracks.py","contact_air.py","voice_transport.py"):
         assert (guest["LINUX"]/name).read_bytes()==(HERE.parent/"browser/tor-browser/linux"/name).read_bytes()
 
 
