@@ -1,7 +1,7 @@
 name: Air media tracks
 on:
   push:
-    branches: [feat/air-media-tracks-v1, feat/network-profiles-bridges-storage]
+    branches: [feat/air-media-tracks-v1, feat/network-profiles-bridges-storage, feat/air-screen-freshness]
     paths:
       - "browser/tor-browser/linux/air_*.py"
       - "browser/tor-browser/linux/contact_air.py"

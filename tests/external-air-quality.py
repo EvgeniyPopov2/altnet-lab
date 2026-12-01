@@ -127,8 +127,9 @@ def sample(ui,phase):
     audio=ui("av_sweep_speech",checkParts=True,traceEdges=True)
     assert 0<=coalesced<=drawn and 0<=distinct<=drawn,(phase,drawn,distinct,coalesced)
     keys=("encoded","sent","sentBytes","acked","roundTripMs","creditMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy")
-    if "voiceWindowMs" in before and "voiceWindowMs" in after:
-        keys+=("voiceWindowMs",)
+    for optional in ("voiceWindowMs", "staleScreenFrames", "screenSourceSkips"):
+        if optional in before and optional in after:
+            keys += (optional,)
     monotone=all(key in before and key in after and after[key]>=before[key] for key in keys)
     counts={key:after[key]-before[key] if monotone else 0 for key in keys}
     video_observed=video_observed and monotone
