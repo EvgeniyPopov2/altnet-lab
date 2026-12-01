@@ -26,7 +26,7 @@ PHASES={"free":42,"limited":38,"restored":42}
 def with_media_modules(base,output,native):
     # Сборка для обоих концов одинакова, включая байты неизменённых файлов.
     prefix="altnet-browser/Browser/altnet-linux/"
-    updates={prefix+n:(native/n).read_bytes().replace(b"\r\n",b"\n") for n in ("air_tracks.py","contact_air.py","air_capture.py","voice_transport.py")}
+    updates={prefix+n:(native/n).read_bytes().replace(b"\r\n",b"\n") for n in ("air_prism.py","air_tracks.py","contact_air.py","air_capture.py","voice_transport.py")}
     with tarfile.open(base,"r|gz") as old,output.open("xb") as file:
         with gzip.GzipFile(filename="",fileobj=file,mode="wb",mtime=0,compresslevel=1) as archive, tarfile.open(fileobj=archive,mode="w|") as new:
             for entry in old:
@@ -37,6 +37,12 @@ def with_media_modules(base,output,native):
                     stream=io.BytesIO(updates.pop(entry.name))
                     entry.size=len(stream.getvalue())
                 new.addfile(entry,stream)
+            # Эталонный архив старой версии ещё не содержит модуль Призмы.
+            if prefix+"air_prism.py" in updates:
+                payload=updates.pop(prefix+"air_prism.py")
+                info=tarfile.TarInfo(prefix+"air_prism.py")
+                info.mode,info.size=0o644,len(payload)
+                new.addfile(info,io.BytesIO(payload))
     assert not updates
 
 
@@ -61,7 +67,7 @@ def install(cfg):
         assert guest["run"]("sha256sum",str(candidate)).split()[0]==digest
         archive=candidate
         subprocess.run(["sudo","-n","sh",str(HERE.parent/"scripts/install-ubuntu-browser.sh"),str(archive),digest],check=True)
-    for name in ("air_capture.py","air_tracks.py","contact_air.py","voice_transport.py"):
+    for name in ("air_prism.py","air_capture.py","air_tracks.py","contact_air.py","voice_transport.py"):
         assert (guest["LINUX"]/name).read_bytes()==(HERE.parent/"browser/tor-browser/linux"/name).read_bytes()
 
 
@@ -127,7 +133,8 @@ def sample(ui,phase):
     audio=ui("av_sweep_speech",checkParts=True,traceEdges=True)
     assert 0<=coalesced<=drawn and 0<=distinct<=drawn,(phase,drawn,distinct,coalesced)
     keys=("encoded","sent","sentBytes","acked","roundTripMs","creditMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy")
-    for optional in ("wideScreenFrames", "wideByCount", "wideByBytes", "wideDepthSum",
+    for optional in ("prismZstdSent", "prismZstdReceived", "prismExactSent", "prismMotionSent", "prismExactReceived", "prismMotionReceived",
+                     "wideScreenFrames", "wideByCount", "wideByBytes", "wideDepthSum",
                      "wideBytesSum", "wideOver36", "wideOver24k",
                      "voiceWindowMs", "staleScreenFrames", "screenSourceSkips",
                      "noticeLow", "noticeHigh", "resumeByNotice", "resumeByAck",

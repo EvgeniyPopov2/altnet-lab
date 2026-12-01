@@ -10,6 +10,7 @@ on:
       - "ui/altnet-ui/src/core/rtc/**"
       - "ui/altnet-ui/src/components/rtc/**"
       - "ui/altnet-ui/tests/air-tracks.mjs"
+      - "ui/altnet-ui/tests/air-prism.mjs"
       - "tests/air-*.py"
       - "tests/external-air-av-probe.py"
       - "tests/external-air-quality.py"
@@ -36,6 +37,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg python3-av python3-numpy python3-pil xvfb xauth x11-utils x11-xserver-utils zenity xdotool
+          /usr/bin/python3 -IB tests/air-prism.py
           XDG_SESSION_TYPE=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24 -noreset" /usr/bin/python3 -B tests/air-native-capture.py
       - name: Detect truncated speech in a known recording
         run: |
@@ -54,4 +56,5 @@ jobs:
           npm run build
           npx playwright install --with-deps chromium
           node tests/air-tracks.mjs
+          PYTHON=/usr/bin/python3 node tests/air-prism.mjs
 

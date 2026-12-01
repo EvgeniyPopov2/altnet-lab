@@ -26,7 +26,7 @@ def build(base, destination, native, unit):
                (native / name).read_bytes().replace(b"\r\n", b"\n") for name in NATIVE}
     patches["altnet-browser/network/altnet-onion-entry.service"] = unit.read_bytes().replace(b"\r\n", b"\n")
     additions={"altnet-browser/Browser/altnet-linux/air_tor.py":native/"air_tor.py"}
-    for name in ("air_video.py","air_motion.py","air_tracks.py", "air_capture.py","rnnoise/librnnoise.so","rnnoise/COPYING"):
+    for name in ("air_video.py","air_motion.py","air_prism.py", "air_tracks.py", "air_capture.py","rnnoise/librnnoise.so","rnnoise/COPYING"):
         additions["altnet-browser/Browser/altnet-linux/"+name]=native/name
     for name in ("altnet-air-tor.socket","altnet-air-tor@.service"):
         additions["altnet-browser/network/"+name]=unit.parent/name

@@ -7,6 +7,10 @@ import re
 import secrets
 import struct
 import time
+import runpy
+from pathlib import Path
+
+PRISM = runpy.run_path(str(Path(__file__).with_name("air_prism.py")))
 
 VERSION = 1
 FORMATS = {"720p30": (1280, 720, 30), "720p60": (1280, 720, 60),
@@ -43,7 +47,8 @@ def check(condition):
 
 def description(value):
     check(isinstance(value, dict) and set(value) == {"v", "id", "source", "format", "codec"})
-    check(type(value["v"]) is int and value["v"] in (VERSION, 2, 3) and value["codec"] == "vp8")
+    check(type(value["v"]) is int and value["v"] in (VERSION, 2, 3))
+    check(value["codec"] == "vp8" or (value["v"] == 3 and value["source"] == "screen" and value["codec"] == "altnet-prism-1"))
     check(isinstance(value["id"], str) and re.fullmatch("[0-9a-f]{32}", value["id"]))
     check(value["source"] in ("camera", "screen") and isinstance(value["format"], str) and value["format"] in FORMATS)
     return value
@@ -160,6 +165,13 @@ def keyframe(data, fmt, version=1):
         allowed = (mode[:2] for mode in spatial_modes(fmt)) if version>=2 else (FORMATS[fmt][:2],)
         check(size in allowed)
     return key
+
+
+def track_key(data, desc):
+    if desc["codec"] == "vp8":
+        return keyframe(data, desc["format"], desc["v"])
+    sizes = {mode[:2] for mode in spatial_modes(desc["format"], desc["v"], "screen")}
+    return PRISM["inspect_record"](data, sizes, lambda part: keyframe(part, desc["format"], desc["v"]))
 
 
 class TrackUnavailable(ValueError):
@@ -307,7 +319,7 @@ class Tracks:
         self.targets = {}
         self.jobs = set()
         self.incoming = {}
-        self.spatial = self.reserve_feedback = False
+        self.spatial = self.reserve_feedback = self.prism = False
         self.formats = set()
         self.last_poll = 0.
         self.room = None
@@ -318,7 +330,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -340,7 +352,7 @@ class Tracks:
         for _, _, writer in self.incoming.values():
             writer.close()
         self.incoming.clear()
-        self.spatial = self.reserve_feedback = False
+        self.spatial = self.reserve_feedback = self.prism = False
         self.formats.clear()
         self.receiver_busy.clear()
         self.stages.update(dict.fromkeys(self.stages, 0))
@@ -378,7 +390,7 @@ class Tracks:
         fmt,_ = await self.agreed_mode(source,maximum,encoders,False)
         return fmt
 
-    async def agreed_mode(self, source, maximum, encoders, spatial, reserve_feedback=False):
+    async def agreed_mode(self, source, maximum, encoders, spatial, reserve_feedback=False, prism=False):
         check(source in ("camera", "screen") and isinstance(maximum, str) and maximum in FORMATS)
         if encoders is None:
             encoders = list(FORMATS)
@@ -411,6 +423,10 @@ class Tracks:
                                 version = 3
                                 if source == "screen" and await asyncio.wait_for(reader.read(1),1) == b"P":
                                     version = 4
+                                    if prism and await asyncio.wait_for(reader.read(1),1) == b"Z":
+                                        version = 5
+                                        if await asyncio.wait_for(reader.read(1),1) == b"T":
+                                            version = 6
                     except (asyncio.TimeoutError, ConnectionResetError):
                         pass
                 return (data[0] if data else ALL_FORMATS), version
@@ -459,17 +475,18 @@ class Tracks:
         check(self.local is None and self.lobby.room and self.lobby.session.phase == "connected")
         if self.lobby.video.capture or self.lobby.video.resume:
             raise TrackUnavailable("Выключите обычную камеру перед включением HD.")
-        desc = description({"v": 3 if version == 4 else version, "id": pending["id"] if pending else secrets.token_hex(16), "source": source, "format": fmt, "codec": "vp8"})
+        desc = description({"v": 3 if version >= 4 else version, "id": pending["id"] if pending else secrets.token_hex(16), "source": source, "format": fmt, "codec": "altnet-prism-1" if version >= 5 else "vp8"})
         targets = [(p, self.member(p["id"])) for p in self.lobby.roster if p["id"] != self.lobby.me["id"]]
         check(0 < len(targets) <= 7 and all(m and self.lobby.known[p["id"]][0] == p for p,m in targets))
         self.opening=None
+        self.prism_zstd = version == 6
         self.quality = Quality()
         self.previous_busy = -10.
         self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
         for peer, member in targets:
             queue = Pictures(screen=source == "screen" and version >= 3)
             self.targets[peer["id"]] = queue
-            self.job(self.send(peer, member, desc, queue, playout_events=source == "screen" and version == 4))
+            self.job(self.send(peer, member, desc, queue, playout_events=source == "screen" and version >= 4))
         return desc["id"]
 
     async def send(self, peer, member, desc, queue, playout_events=False):
@@ -710,6 +727,9 @@ class Tracks:
                         self.stages["resumeFrameSamples"] += 1
                         resume_before_frame = None
                     self.stages["sent"] += 1
+                    if desc["codec"] == "altnet-prism-1":
+                        self.stages["prismZstdSent"] += int(bool(data[3] & 128))
+                        self.stages["prismExactSent" if data[3] >= 2 else "prismMotionSent"] += 1
                     self.stages["sentBytes"] += len(data)
                     if expanded:
                         self.stages["wideScreenFrames"] += 1
@@ -740,7 +760,7 @@ class Tracks:
 
     def put(self, stamp, data):
         check(type(stamp) is int and self.last_stamp < stamp <= 0xffffffff)
-        key = keyframe(data, self.local["format"], self.local["v"])
+        key = track_key(data, self.local)
         self.last_stamp = stamp
         self.stages["encoded"] += 1
         for queue in self.targets.values():
@@ -800,6 +820,8 @@ class Tracks:
     async def receive(self, who, room, desc, reader, writer, playout_events=False):
         desc = description(desc)
         check(not playout_events or (desc["v"] == 3 and desc["source"] == "screen"))
+        if desc["codec"] == "altnet-prism-1" and not (playout_events and self.prism):
+            return
         member = self.member(who)
         if (not member or self.lobby.room != room or self.room != room or who in self.incoming or
                 (desc["v"]==3 and not self.reserve_feedback) or (desc["v"]>=2 and not self.spatial) or desc["format"] not in self.formats or time.monotonic()-self.last_poll > 4):
@@ -879,10 +901,18 @@ class Tracks:
                 if time.monotonic()-receiving >= DISTANT_RTT:
                     member[1].distant_video.add(voice_token)
                 check(self.member(who) is member and self.room == room and self.incoming.get(who, (None,))[0] is desc)
-                key = keyframe(data, desc["format"], desc["v"])
+                key = track_key(data, desc)
                 check(last >= 0 or key)
                 last = stamp
+                if desc["codec"] == "altnet-prism-1" and data[3] & 128:
+                    sizes = {mode[:2] for mode in spatial_modes(desc["format"], desc["v"], "screen")}
+                    data = await asyncio.to_thread(PRISM["panel_record"], data, sizes, MAX_FRAME)
+                    if self.member(who) is not member or self.room != room or self.incoming.get(who,(None,))[0] is not desc:
+                        return
+                    self.stages["prismZstdReceived"] += 1
                 self.stages["received"] += 1
+                if desc["codec"] == "altnet-prism-1":
+                    self.stages["prismExactReceived" if data[3] >= 2 else "prismMotionReceived"] += 1
                 queue.put(stamp, data, key)
                 # Отложенное подтверждение совместимо с v1 и передаёт давление декодера.
                 reserve=member[1].reserve_ms() if desc["v"]==3 else None
@@ -904,7 +934,7 @@ class Tracks:
             if self.incoming.get(who, (None,))[0] is desc:
                 self.incoming.pop(who)
 
-    def snapshot(self, formats, busy=None, spatial=False, reserve_feedback=False):
+    def snapshot(self, formats, busy=None, spatial=False, reserve_feedback=False, prism=False):
         if busy is None:
             busy = []
         check(isinstance(busy,list) and len(busy)<=7 and all(isinstance(who,str) for who in busy))
@@ -912,6 +942,7 @@ class Tracks:
         check(isinstance(formats, list) and len(formats) <= len(FORMATS) and all(isinstance(f, str) and f in FORMATS for f in formats))
         self.spatial = spatial is True
         self.reserve_feedback = self.spatial and reserve_feedback is True
+        self.prism = self.reserve_feedback and prism is True
         self.formats, self.last_poll, self.room = set(formats), time.monotonic(), self.lobby.room
         available = list(self.incoming.items())
         frames = {}

@@ -36,7 +36,7 @@ def build(base,target,modules):
                         item.size=len(data)
                         source=io.BytesIO(data)
                     out.addfile(item,source)
-                for name in ("air_motion.py","air_tracks.py", "air_capture.py"):
+                for name in ("air_motion.py","air_prism.py", "air_tracks.py", "air_capture.py"):
                     data=(modules/name).read_bytes()
                     item=tarfile.TarInfo("altnet-browser/Browser/altnet-linux/"+name)
                     item.mode,item.size=0o644,len(data)
