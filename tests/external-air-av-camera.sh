@@ -18,5 +18,12 @@ sudo -n setfacl -m "u:$(id -un):rw" /dev/video43
 producer=$!
 sleep 1
 kill -0 "$producer"
+v4l2-ctl -d /dev/video43 --set-parm=60 >/dev/null
+python3 - <<'PY'
+from fractions import Fraction
+from pathlib import Path
+geometry, rate = Path("/sys/class/video4linux/video43/format").read_text().strip().split("@")
+assert geometry == "YU12:1920x1080" and Fraction(rate) == 60
+PY
 echo ready
 cat >/dev/null
