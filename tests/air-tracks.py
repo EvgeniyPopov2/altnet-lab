@@ -303,7 +303,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receiver.format_mask("a", "room"), 0)
 
         sender = endpoint("a", "ab")
-        responses = [b"", b"\x01SR", b"\x01S", b"\x01", bytes([0]), bytes([1]), bytes([15]), bytes([8])]
+        responses = [b"", b"\x01SRP", b"\x01SRP", b"\x01SR", b"\x01S", b"\x01", bytes([0]), bytes([1]), bytes([15]), bytes([8])]
         async def handler(reader, writer):
             query = json.loads(await reader.readline())
             self.assertEqual(query, {"room": "room", "trackFormats": 1})
@@ -327,6 +327,8 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             sender.lobby.signal_stream = cold_dial
             self.assertEqual(await sender.agreed_format("camera", "1080p60"), "1080p60")
             self.assertEqual(attempts,2)
+            self.assertEqual(await sender.agreed_mode("screen","720p30",None,True,True),("720p30",4))
+            self.assertEqual(await sender.agreed_mode("camera","720p30",None,True,True),("720p30",3))
             self.assertEqual(await sender.agreed_mode("screen","720p30",None,True,True),("720p30",3))
             self.assertEqual(await sender.agreed_mode("screen","720p30",None,True),("720p30",2))
             self.assertEqual(await sender.agreed_mode("screen","720p30",None,True),("720p30",1))
@@ -377,6 +379,71 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(writer.replies[1][0]-writer.replies[0][0],.15)
         self.assertFalse(peer.incoming)
         self.assertFalse(voice.distant_video)
+
+    async def test_playout_changes_while_receiver_has_no_video_frames(self):
+        peer = endpoint("b", "ab")
+        peer.snapshot(["720p30"], spatial=True, reserve_feedback=True)
+        reserve = [40]
+        peer.member("a")[1].reserve_ms = lambda: reserve[0]
+        events = asyncio.Queue()
+        class Writer:
+            def write(self, data): events.put_nowait(data)
+            async def drain(self): pass
+            def close(self): pass
+        desc = {"v":3, "id":"a"*32, "source":"screen", "codec":"vp8", "format":"720p30"}
+        reader = asyncio.StreamReader()
+        task = asyncio.create_task(peer.receive("a","room",desc,reader,Writer(),playout_events=True))
+        try:
+            self.assertEqual(await asyncio.wait_for(events.get(),1), b"A")
+            self.assertEqual(await asyncio.wait_for(events.get(),1), b"L")
+            reserve[0] = 220
+            self.assertEqual(await asyncio.wait_for(events.get(),1), b"H")
+            await asyncio.sleep(.2)
+            self.assertTrue(events.empty())
+            self.assertEqual(peer.stages["received"], 0)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+        self.assertFalse(peer.incoming)
+
+    async def test_notice_releases_video_without_acknowledging_a_frame(self):
+        sender = endpoint("a","ab")
+        sender.snapshot(["720p30"])
+        desc = {"v":3, "id":"a"*32, "source":"screen", "codec":"vp8", "format":"720p30"}
+        sender.local = desc
+        queue = Pictures(screen=True)
+        replies = asyncio.StreamReader()
+        class Writer:
+            def write(self, data): pass
+            async def drain(self): pass
+            def close(self): pass
+        async def stream(*args): return replies, Writer()
+        sender.media_stream = stream
+        async def reach(field, count):
+            async def wait():
+                while sender.stages[field] < count: await asyncio.sleep(.005)
+            await asyncio.wait_for(wait(),2)
+        queue.put(0, picture("720p30"), True)
+        task = asyncio.create_task(sender.send({"id":"b"},sender.member("b"),desc,queue,playout_events=True))
+        try:
+            replies.feed_data(b"AL")
+            await reach("noticeLow",1)
+            for i in range(1,16):
+                queue.put(i,picture("720p30",False),False)
+            await reach("sent",2)
+            await asyncio.sleep(.03)
+            self.assertEqual(sender.stages["sent"],2)
+            replies.feed_data(b"H")
+            await reach("sent",16)
+            self.assertEqual(sender.stages["acked"],0)
+            self.assertEqual(sender.stages["resumeFrameSamples"],1)
+            self.assertEqual(sender.stages["resumeByNotice"],1)
+            replies.feed_data(track_ack(False,220))
+            await reach("acked",1)
+            self.assertEqual(sender.stages["noticeLeadSamples"],1)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
 
     async def test_keyframe_behind_twenty_small_frames(self):
         sender = endpoint("a", "ab")

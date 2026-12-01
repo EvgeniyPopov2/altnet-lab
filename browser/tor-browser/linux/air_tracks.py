@@ -75,7 +75,8 @@ def read_ack(value, version):
 
 
 class PeerPlayout:
-    def __init__(self):
+    def __init__(self, early_feedback=False):
+        self.early_feedback = early_feedback
         self.ms=None
         self.low=False
         self.until=0.
@@ -89,7 +90,7 @@ class PeerPlayout:
             self.settle_until=0.
         elif ms>=160:
             if self.low:
-                self.settle_until=now+2.
+                self.settle_until = now + (.4 if self.early_feedback else 2.)
             self.low=False
         elif ms<=60:
             self.low=True
@@ -100,6 +101,8 @@ class PeerPlayout:
         if self.ms is not None and self.low and now<=self.until:
             return min(frames,2), min(byte_limit,4000)
         if self.ms is not None and (self.low or now<self.settle_until):
+            if self.early_feedback and not self.low:
+                return min(frames,12), min(byte_limit,12000)
             return min(frames,6), min(byte_limit,8000)
         return frames, byte_limit
 
@@ -289,7 +292,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -380,6 +383,8 @@ class Tracks:
                             version = 2
                             if reserve_feedback and await asyncio.wait_for(reader.read(1),1)==b"R":
                                 version = 3
+                                if source == "screen" and await asyncio.wait_for(reader.read(1),1) == b"P":
+                                    version = 4
                     except (asyncio.TimeoutError, ConnectionResetError):
                         pass
                 return (data[0] if data else ALL_FORMATS), version
@@ -428,7 +433,7 @@ class Tracks:
         check(self.local is None and self.lobby.room and self.lobby.session.phase == "connected")
         if self.lobby.video.capture or self.lobby.video.resume:
             raise TrackUnavailable("Выключите обычную камеру перед включением HD.")
-        desc = description({"v": version, "id": pending["id"] if pending else secrets.token_hex(16), "source": source, "format": fmt, "codec": "vp8"})
+        desc = description({"v": 3 if version == 4 else version, "id": pending["id"] if pending else secrets.token_hex(16), "source": source, "format": fmt, "codec": "vp8"})
         targets = [(p, self.member(p["id"])) for p in self.lobby.roster if p["id"] != self.lobby.me["id"]]
         check(0 < len(targets) <= 7 and all(m and self.lobby.known[p["id"]][0] == p for p,m in targets))
         self.opening=None
@@ -438,10 +443,10 @@ class Tracks:
         for peer, member in targets:
             queue = Pictures(screen=source == "screen" and version >= 3)
             self.targets[peer["id"]] = queue
-            self.job(self.send(peer, member, desc, queue))
+            self.job(self.send(peer, member, desc, queue, playout_events=source == "screen" and version == 4))
         return desc["id"]
 
-    async def send(self, peer, member, desc, queue):
+    async def send(self, peer, member, desc, queue, playout_events=False):
         writer = None
         who = peer["id"]
         voice_token = object()
@@ -454,7 +459,8 @@ class Tracks:
             if not active():
                 return
             offered = time.monotonic()
-            await self.write_packet(writer, {"room": self.room, "track": desc})
+            track_field = "trackPlayout" if playout_events else "track"
+            await self.write_packet(writer, {"room": self.room, track_field: desc})
             if await asyncio.wait_for(reader.readexactly(1), 8) != b"A":
                 raise ValueError("unsupported")
             handshake_rtt = time.monotonic()-offered
@@ -465,7 +471,8 @@ class Tracks:
             if len(queue.frames)>6:
                 queue.clear()
             outstanding = deque()
-            receiver_audio=PeerPlayout()
+            receiver_audio = PeerPlayout(early_feedback=playout_events)
+            notice_before_ack = resume_before_frame = None
             slow_until = 0.
             latest_rtt = oldest_rtt = handshake_rtt
             pace = pace_until = 0.
@@ -474,13 +481,43 @@ class Tracks:
 
             async def feedback():
                 nonlocal latest_rtt, oldest_rtt, pace, pace_until, budget, slow_until
+                nonlocal notice_before_ack, resume_before_frame
+                notice_times = deque()
                 delivered = confirmed = 0
                 last_rtt = handshake_rtt
                 window_time = window_stamp = None
                 while active():
                     ack = await reader.readexactly(1)
+                    now = time.monotonic()
+                    if playout_events and ack in (b"L", b"H"):
+                        while notice_times and now - notice_times[0] >= 1:
+                            notice_times.popleft()
+                        check(len(notice_times) < 16)
+                        notice_times.append(now)
+                        recovered = ack == b"H" and receiver_audio.low
+                        reserve = 160 if ack == b"H" else 60
+                        receiver_audio.update(reserve, now)
+                        queue.report_playout(reserve, now)
+                        self.stages["noticeHigh" if ack == b"H" else "noticeLow"] += 1
+                        if recovered:
+                            self.stages["resumeByNotice"] += 1
+                            notice_before_ack = resume_before_frame = now
+                        elif ack == b"L":
+                            notice_before_ack = resume_before_frame = None
+                        # Сигнал о речи не подтверждает доставку ни одного изображения.
+                        credit.set()
+                        continue
                     check(outstanding)
                     request_key,reserve=read_ack(ack,desc["v"])
+                    if playout_events:
+                        if notice_before_ack is not None:
+                            self.stages["noticeLeadMs"] += round(1000*(now-notice_before_ack))
+                            self.stages["noticeLeadSamples"] += 1
+                            notice_before_ack = None
+                        if reserve is None or reserve <= 60:
+                            resume_before_frame = None
+                        elif reserve >= 160 and receiver_audio.low:
+                            self.stages["resumeByAck"] += 1
                     size, sent, stamp = outstanding.popleft()
                     delivered += size
                     confirmed += 1
@@ -538,6 +575,7 @@ class Tracks:
                     credit.set()
 
             async def publish():
+                nonlocal resume_before_frame
                 next_write = 0.
                 next_picture = 0.
                 previous_stamp = None
@@ -569,8 +607,13 @@ class Tracks:
                         waiting_for_voice = len(outstanding) < old_frames and pending_bytes+size <= old_bytes
                         credit.clear()
                         began = time.monotonic()
+                        settle = receiver_audio.settle_until - began
+                        wake_on_recovery = playout_events and not receiver_audio.low and waiting_for_voice and 0 < settle < 18
                         try:
-                            await asyncio.wait_for(credit.wait(), 18)
+                            await asyncio.wait_for(credit.wait(), settle if wake_on_recovery else 18)
+                        except asyncio.TimeoutError:
+                            if not wake_on_recovery:
+                                raise
                         finally:
                             queue.waiting_for_credit = False
                         waited_ms = round(1000*(time.monotonic()-began))
@@ -623,6 +666,10 @@ class Tracks:
                         writer.write(header+chunk if header else chunk)
                         header=b""
                         await asyncio.wait_for(writer.drain(), 12)
+                    if resume_before_frame is not None and next_picture >= resume_before_frame:
+                        self.stages["resumeFrameMs"] += round(1000*(time.monotonic()-resume_before_frame))
+                        self.stages["resumeFrameSamples"] += 1
+                        resume_before_frame = None
                     self.stages["sent"] += 1
                     self.stages["sentBytes"] += len(data)
 
@@ -703,8 +750,9 @@ class Tracks:
         level = self.adapt(arg.get("busy") is True)
         return {"needKey": any(q.need_key for q in self.targets.values()), "congested": level > 0, "level": level}
 
-    async def receive(self, who, room, desc, reader, writer):
+    async def receive(self, who, room, desc, reader, writer, playout_events=False):
         desc = description(desc)
+        check(not playout_events or (desc["v"] == 3 and desc["source"] == "screen"))
         member = self.member(who)
         if (not member or self.lobby.room != room or self.room != room or who in self.incoming or
                 (desc["v"]==3 and not self.reserve_feedback) or (desc["v"]>=2 and not self.spatial) or desc["format"] not in self.formats or time.monotonic()-self.last_poll > 4):
@@ -718,10 +766,40 @@ class Tracks:
         byte_rate = width * height * fps * .12 / 8
         byte_tokens = MAX_QUEUE
         tokens, updated = float(fps), time.monotonic()
+        reported_low = False
+        monitor = None
+
+        def transition(reserve):
+            nonlocal reported_low
+            if reserve is None:
+                reported_low = False
+            elif reserve <= 60 and not reported_low:
+                reported_low = True
+                return b"L"
+            elif reserve >= 160 and reported_low:
+                reported_low = False
+                return b"H"
+            return None
+
+        async def watch_playout():
+            try:
+                while self.member(who) is member and self.lobby.room == room and self.incoming.get(who, (None,))[0] is desc:
+                    await asyncio.sleep(.08)
+                    if self.incoming.get(who, (None,))[0] is not desc or self.member(who) is not member or self.lobby.room != room:
+                        return
+                    notice = transition(member[1].reserve_ms())
+                    if notice:
+                        writer.write(notice)
+                        await asyncio.wait_for(writer.drain(), 5)
+            except (OSError, asyncio.TimeoutError):
+                writer.close()
+
         try:
             accepted = time.monotonic()
             writer.write(b"A")
             await writer.drain()
+            if playout_events:
+                monitor = asyncio.create_task(watch_playout())
             while self.member(who) is member and self.lobby.room == room and who in self.incoming:
                 stamp, size = HEADER.unpack(await asyncio.wait_for(reader.readexactly(HEADER.size), 18))
                 check(last < stamp and 3 < size <= MAX_FRAME)
@@ -766,9 +844,15 @@ class Tracks:
                     await asyncio.sleep(.18)
                 elif who in self.receiver_busy or len(queue.frames) >= 8:
                     await asyncio.sleep(.12)
-                writer.write(track_ack(queue.need_key, member[1].reserve_ms() if desc["v"]==3 else None))
+                reserve = member[1].reserve_ms() if desc["v"]==3 else None
+                if playout_events:
+                    transition(reserve)
+                writer.write(track_ack(queue.need_key, reserve))
                 await writer.drain()
         finally:
+            if monitor is not None:
+                monitor.cancel()
+                await asyncio.gather(monitor, return_exceptions=True)
             member[1].distant_video.discard(voice_token)
             if self.incoming.get(who, (None,))[0] is desc:
                 self.incoming.pop(who)

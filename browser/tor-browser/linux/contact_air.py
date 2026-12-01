@@ -249,11 +249,13 @@ class Lobby:
                 require(type(packet["trackFormats"]) is int and packet["trackFormats"]==1)
                 mask=self.tracks.format_mask(sender["id"],packet["room"])
                 writer.write(bytes([mask])+(b"S" if mask and self.tracks.spatial else b"")
-                             +(b"R" if mask and self.tracks.reserve_feedback else b""))
+                             +(b"RP" if mask and self.tracks.reserve_feedback else b""))
                 await writer.drain()
                 return
-            if isinstance(packet, dict) and set(packet) == {"track", "room"}:
-                await self.tracks.receive(sender["id"], packet["room"], packet["track"], reader, writer)
+            if isinstance(packet, dict) and set(packet) in ({"track", "room"}, {"trackPlayout", "room"}):
+                events = "trackPlayout" in packet
+                track = packet["trackPlayout" if events else "track"]
+                await self.tracks.receive(sender["id"], packet["room"], track, reader, writer, playout_events=events)
                 return
             if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] in (1,2,3,4,5):
                 await self.video.receive(sender["id"], packet["room"], reader, writer,packet["video"])
