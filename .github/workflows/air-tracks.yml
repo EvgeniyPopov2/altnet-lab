@@ -12,6 +12,7 @@ on:
       - "ui/altnet-ui/tests/air-tracks.mjs"
       - "tests/air-*.py"
       - "tests/external-air-av-probe.py"
+      - "tests/external-air-quality.py"
       - ".github/workflows/air-tracks.yml"
   workflow_dispatch:
 permissions:
@@ -28,6 +29,7 @@ jobs:
       - name: Protocol, consent, group backpressure and storage accounting
         run: |
           python3 -B tests/air-tracks.py
+          python3 -B tests/air-quality-observations.py
           python3 -B tests/voice-transport.py PlayoutReserveTests
           python3 -B tests/network-storage-plan.py
       - name: Native Ubuntu screen capture on an isolated display
@@ -36,7 +38,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg python3-av python3-numpy python3-pil xvfb xauth x11-utils x11-xserver-utils zenity xdotool
           XDG_SESSION_TYPE=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24 -noreset" /usr/bin/python3 -B tests/air-native-capture.py
       - name: Detect truncated speech in a known recording
-        run: /usr/bin/python3 -IBc 'import runpy; runpy.run_path("tests/air-noise-phases.py")["check_segment_evidence"]()'
+        run: |
+          /usr/bin/python3 -IB - <<'PY'
+          import runpy
+          checks = runpy.run_path("tests/air-noise-phases.py")
+          checks["check_segment_evidence"]()
+          checks["check_scoped_voice_counters"]()
+          PY
       - name: Build application and verify real VP8 through two native endpoints
         working-directory: ui/altnet-ui
         env:

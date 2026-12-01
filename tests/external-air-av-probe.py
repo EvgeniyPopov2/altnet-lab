@@ -196,9 +196,19 @@ def edge_evidence(raw, words, train):
 def voice_socket():
     """Only numeric transport counters from the call socket marked by this test profile."""
     import re
-    root = Path(os.environ["ALTNET_AIR_DIAGNOSTICS"])
-    owned = {f.name for f in root.iterdir() if f.name.isdecimal()}
-    rows = subprocess.check_output(["ss","-H","-n","-t","-i","-e","state","established"],text=True).splitlines()
+    location = os.environ.get("ALTNET_AIR_DIAGNOSTICS")
+    if not location:
+        return {}
+    try:
+        owned = {f.name for f in Path(location).iterdir() if f.name.isdecimal()}
+        if not owned:
+            return {}
+        rows = subprocess.check_output(
+            ["ss", "-H", "-n", "-t", "-i", "-e", "state", "established"],
+            text=True, timeout=1, stderr=subprocess.DEVNULL,
+        ).splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return {}
     for i,line in enumerate(rows):
         inode = re.search(r"\bino:(\d+)",line)
         if not inode or inode[1] not in owned or i+1 >= len(rows):

@@ -183,7 +183,10 @@ def flight_limit(current, rtt, best, delivered, elapsed):
 
 class Pictures:
     """При перегрузке следующий декодируемый участок начинается с опорного кадра."""
-    def __init__(self):
+    def __init__(self, screen=False):
+        self.screen = screen
+        self.refresh_requested = False
+        self.last_refresh_ms = -1000
         self.pressure_until = 0.
         self.pressure_reason = ""
         self.waiting_for_credit = False
@@ -192,7 +195,7 @@ class Pictures:
         self.accepted = False
         self.frames = deque()
         self.bytes = 0
-        self.need_key = True
+        self.waiting_for_key = True
         self.dropped = False
         self.ready = asyncio.Event()
 
@@ -208,22 +211,40 @@ class Pictures:
     def ready_to_probe(self, now):
         return self.recovery_since is not None and self.recovery_since+3<=now<=self.recovery_until
 
+    @property
+    def need_key(self):
+        return self.waiting_for_key or self.refresh_requested
+
     def clear(self):
         self.frames.clear()
         self.bytes = 0
-        self.need_key = True
+        self.waiting_for_key = True
+        self.refresh_requested = False
         self.ready.clear()
 
     def put(self, stamp, data, key):
+        replaced = 0
+        if self.screen and self.accepted and self.frames and stamp - self.frames[0][0] >= 300:
+            if key:
+                # Только опорное изображение может заменить целую цепочку VP8.
+                replaced = len(self.frames)
+                self.clear()
+            elif len(self.frames) >= 2 and stamp - self.last_refresh_ms >= 1000:
+                # Старую цепочку можно передавать до поступления свежей опоры.
+                self.refresh_requested = True
+                self.last_refresh_ms = stamp
+        if key:
+            self.refresh_requested = False
         if self.bytes+len(data) > MAX_QUEUE or len(self.frames) >= 18:
             self.clear()
             self.dropped = True
-        if self.need_key and not key:
-            return
-        self.need_key = False
+        if self.waiting_for_key and not key:
+            return 0
+        self.waiting_for_key = False
         self.frames.append((stamp, data))
         self.bytes += len(data)
         self.ready.set()
+        return replaced
 
     def pop(self):
         stamp, data = self.frames.popleft()
@@ -253,7 +274,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("encoded","staleScreenFrames","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -400,7 +421,7 @@ class Tracks:
         self.previous_busy = -10.
         self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
         for peer, member in targets:
-            queue = Pictures()
+            queue = Pictures(screen=source == "screen" and version >= 3)
             self.targets[peer["id"]] = queue
             self.job(self.send(peer, member, desc, queue))
         return desc["id"]
@@ -612,7 +633,7 @@ class Tracks:
         self.last_stamp = stamp
         self.stages["encoded"] += 1
         for queue in self.targets.values():
-            queue.put(stamp, data, key)
+            self.stages["staleScreenFrames"] += queue.put(stamp, data, key)
 
     def adapt(self, device_busy=False):
         now = time.monotonic()

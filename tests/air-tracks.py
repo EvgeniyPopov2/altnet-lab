@@ -39,6 +39,36 @@ def packet(ms, data):
 
 
 class Protocol(unittest.IsolatedAsyncioTestCase):
+    def test_screen_replaces_only_an_unsent_chain_at_a_new_keyframe(self):
+        slow = Pictures(screen=True)
+        fast = Pictures(screen=True)
+        camera = Pictures()
+        for queue in (slow, fast, camera):
+            queue.accepted = True
+        for stamp in (0, 100, 200, 300):
+            for queue in (slow, fast, camera):
+                self.assertEqual(queue.put(stamp, b"data", stamp == 0), 0)
+            fast.pop()
+        self.assertTrue(slow.need_key)
+        self.assertFalse(camera.need_key)
+        self.assertFalse(fast.need_key)
+        self.assertEqual(slow.pop(), (0, b"data"))
+        self.assertEqual(slow.put(450, b"delta", False), 0)
+        self.assertEqual(slow.put(500, b"new key", True), 4)
+        self.assertEqual(slow.pop(), (500, b"new key"))
+        self.assertEqual(slow.bytes, 0)
+        self.assertFalse(slow.need_key)
+        self.assertEqual(camera.put(500, b"new key", True), 0)
+        self.assertEqual(len(camera.frames), 5)
+        for stamp in (600, 700, 800, 900):
+            slow.put(stamp, b"data", False)
+        self.assertFalse(slow.need_key)
+        slow.put(1300, b"later", False)
+        self.assertTrue(slow.need_key)
+        slow.clear()
+        self.assertEqual(slow.put(1400, b"delta", False), 0)
+        self.assertFalse(slow.frames)
+
     def test_formats_and_queue(self):
         for fmt in FORMATS:
             self.assertTrue(keyframe(picture(fmt), fmt))
