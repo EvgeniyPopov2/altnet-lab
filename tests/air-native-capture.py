@@ -3,6 +3,7 @@ import asyncio
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import time
 import unittest
@@ -24,6 +25,28 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
                 raise ValueError("cancelled")
             with patch.object(air_capture,"selection",denied):
                 with self.assertRaisesRegex(ValueError,"cancelled"): await air_capture.screen_input(30)
+
+    async def test_real_picker_accepts_russian_labels(self):
+        choice = asyncio.create_task(air_capture.screen_input(30))
+        try:
+            for _ in range(100):
+                await asyncio.sleep(.1)
+                if choice.done():
+                    await choice
+                    self.fail("screen selected without user action")
+                found = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "zenity"], capture_output=True)
+                if found.returncode == 0:
+                    window = found.stdout.splitlines()[-1].decode()
+                    subprocess.run(["xdotool","windowfocus","--sync",window,"key","--clearmodifiers","End","Return"],check=True)
+                    break
+            else:
+                self.fail("source picker did not become visible")
+            args = await asyncio.wait_for(choice, 5)
+            self.assertEqual(args[-2:], ["-i", air_capture.display_name()])
+            self.assertNotIn("-window_id", args)
+        finally:
+            choice.cancel()
+            await asyncio.gather(choice, return_exceptions=True)
 
     async def test_x11(self):
         self.assertTrue(air_capture.display_name(),"Run with xvfb-run and XDG_SESSION_TYPE=x11")

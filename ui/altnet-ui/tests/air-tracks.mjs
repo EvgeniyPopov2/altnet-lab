@@ -11,8 +11,8 @@ try {
   await server.listen();
   browser=await chromium.launch({executablePath:process.env.DESIGN_BROWSER || undefined,
     args:["--autoplay-policy=no-user-gesture-required","--disable-background-timer-throttling"]});
-  for(const format of ["720p30","720p60","1080p30","1080p60"]){
-    const python=spawn(process.env.PYTHON || "python",["-B",fileURLToPath(new URL("../../../tests/air-track-loopback.py",import.meta.url))],
+  for(const [format,limit] of [["720p30"],["720p60"],["1080p30"],["1080p60"],["1080p60","720p30"]]){
+    const python=spawn(process.env.PYTHON || "python",["-B",fileURLToPath(new URL("../../../tests/air-track-loopback.py",import.meta.url)),...(limit?["--limit-720"]:[])],
       {stdio:["pipe","pipe","inherit"]});
     const responses=[];
     const lines=createInterface({input:python.stdout});
@@ -68,10 +68,11 @@ try {
           if(failure) throw Error(failure);
           const duration=(presented.at(-1)-presented[0])/1000;
           return {width:display?.canvas.width,height:display?.canvas.height,frames,colors:collect.size,
-            duration,displayed:presented.length,fps:Math.round((presented.length-1)/duration*10)/10};
+            duration,format:display?.info.format,displayed:presented.length,fps:Math.round((presented.length-1)/duration*10)/10};
         }finally{CanvasRenderingContext2D.prototype.drawImage=draw;capture.stop();display?.close();clearInterval(timer);source.getTracks().forEach(t=>t.stop());}
       },format);
-      assert.equal(measured.height,format.startsWith("1080")?1080:720);
+      assert.equal(measured.format,limit??format);
+      assert.equal(measured.height,(limit??format).startsWith("1080")?1080:720);
       assert.equal(measured.width,measured.height===1080?1920:1280);
       assert.ok(measured.duration>=2.5 && measured.displayed>=8);assert.equal(measured.colors,2);
       console.log(format,JSON.stringify(measured));

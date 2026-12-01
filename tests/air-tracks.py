@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
-from air_tracks import FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
+from air_tracks import ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
 
 
 async def offer(writer, value):
@@ -57,6 +57,50 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             q.put(i, bytes(MAX_QUEUE//2), i == 0)
         self.assertTrue(q.need_key)
 
+    def test_select_common_mode(self):
+        both = FORMAT_BITS["720p60"] | FORMAT_BITS["1080p30"]
+        self.assertEqual(common_format("camera", "1080p60", [both, ALL_FORMATS]), "720p60")
+        self.assertEqual(common_format("screen", "1080p60", [both]), "1080p30")
+        self.assertEqual(common_format("camera", "1080p30", [both]), "1080p30")
+        for masks in ([0], [1, 2], [16], [True]):
+            with self.assertRaises(ValueError):
+                common_format("screen", "1080p60", masks)
+
+    async def test_capability_scope_and_old_peer(self):
+        receiver = endpoint("b", "ab")
+        receiver.snapshot(["720p30"])
+        self.assertEqual(receiver.format_mask("a", "room"), 1)
+        self.assertEqual(receiver.format_mask("c", "room"), 0)
+        self.assertEqual(receiver.format_mask("a", "other"), 0)
+        receiver.last_poll -= 5
+        self.assertEqual(receiver.format_mask("a", "room"), 0)
+
+        sender = endpoint("a", "ab")
+        responses = [b"", bytes([0]), bytes([1]), bytes([15]), bytes([8])]
+        async def handler(reader, writer):
+            query = json.loads(await reader.readline())
+            self.assertEqual(query, {"room": "room", "trackFormats": 1})
+            if len(responses) == 1:
+                sender.lobby.roster = []
+            writer.write(responses.pop(0))
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        async with server:
+            async def dial(peer, pin):
+                self.assertEqual(pin, b"pin")
+                return await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+            sender.lobby.signal_stream = dial
+            self.assertEqual(await sender.agreed_format("camera", "1080p60"), "1080p60")
+            with self.assertRaises(ValueError):
+                await sender.agreed_format("screen", "1080p60")
+            self.assertEqual(await sender.agreed_format("screen", "1080p60"), "720p30")
+            self.assertEqual(await sender.agreed_format("camera", "1080p60", ["1080p30"]), "1080p30")
+            with self.assertRaises(ValueError):
+                await sender.agreed_format("screen", "1080p60")
+            self.assertIsNone(sender.local)
+
     async def test_closed_room_and_consent(self):
         a = endpoint("a", "ab")
         a.lobby.video.capture = True
@@ -85,6 +129,10 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             async def accept(reader, writer, peer=peer, end=end):
                 try:
                     hello=json.loads(await reader.readline())
+                    if hello.get("trackFormats") == 1:
+                        writer.write(bytes([peer.format_mask("a", hello["room"])]))
+                        await writer.drain()
+                        return
                     await peer.receive("a",hello["room"],hello["track"],reader,writer)
                 except asyncio.IncompleteReadError:
                     pass
@@ -105,6 +153,13 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.01)
             self.fail("timed out waiting for peer")
         try:
+            receivers["b"].snapshot([fmt, "720p30"])
+            receivers["c"].snapshot(["720p30"])
+            self.assertEqual(await sender.agreed_format("screen", fmt), "720p30")
+            for peer in receivers.values():
+                peer.snapshot([fmt])
+            for signal in finished:
+                signal.clear()
             track_id=sender.start("screen",fmt)
             await asyncio.sleep(.02)
             self.assertFalse(any(peer.incoming for peer in receivers.values()))

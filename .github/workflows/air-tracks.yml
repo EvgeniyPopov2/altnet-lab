@@ -1,7 +1,15 @@
 name: Air media tracks
 on:
   push:
-    branches: [feat/air-media-tracks-v1]
+    branches: [feat/air-media-tracks-v1, feat/network-profiles-bridges-storage]
+    paths:
+      - "browser/tor-browser/linux/air_*.py"
+      - "browser/tor-browser/linux/contact_air.py"
+      - "ui/altnet-ui/src/core/rtc/**"
+      - "ui/altnet-ui/src/components/rtc/**"
+      - "ui/altnet-ui/tests/air-tracks.mjs"
+      - "tests/air-*.py"
+      - ".github/workflows/air-tracks.yml"
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,7 +29,7 @@ jobs:
       - name: Native Ubuntu screen capture on an isolated display
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth
+          sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth zenity xdotool
           XDG_SESSION_TYPE=x11 xvfb-run -a -s "-screen 0 1280x720x24" python3 -B tests/air-native-capture.py
       - name: Build application and verify real VP8 through two native endpoints
         working-directory: ui/altnet-ui

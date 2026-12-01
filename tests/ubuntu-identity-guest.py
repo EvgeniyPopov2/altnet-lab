@@ -247,10 +247,46 @@ class Panel:
         if op == "airclick":
             self.click(data["selector"])
             return True
+        if op == "hd_limit":
+            selector = 'select[aria-label="' + ("Передача до" if data["send"] else "Приём HD до") + '"]'
+            self.wait(selector)
+            return self.b.panel("""const el=win.document.querySelector(args[0]);
+                el.value=args[1]; el.dispatchEvent(new win.Event('change', Cu.cloneInto({bubbles:true},content)));
+                return el.value;""",selector,data["format"])
+        if op == "hd_screen":
+            if not data["start"]:
+                tap(self.b, "button", "Остановить показ экрана")
+                return True
+            tap(self.b, "button", "Показать экран")
+            def dialog():
+                p = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "zenity"], capture_output=True)
+                return p.stdout.splitlines()[-1].decode() if p.stdout.strip() else None
+            window = wait(dialog, "X11 screen picker", 20)
+            subprocess.run(["xdotool","windowfocus","--sync",window,"key","--clearmodifiers","End","Return"],check=True)
+            return True
+        if op == "hd_pattern":
+            return self.b.panel("""let box=win.document.getElementById('qa-screen-color');
+                if(!box){box=win.document.createElement('div');box.id='qa-screen-color';
+                    box.style.cssText='position:fixed;inset:10% 12% 58% 60%;z-index:2147483647;pointer-events:none';
+                    (win.document.querySelector("dialog[open]")??win.document.body).append(box);}
+                box.style.backgroundColor=args[0];return true;""",data["color"])
+        if op == "hd_view":
+            return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
+                const c=stage?.querySelector('canvas'), state={format:stage?.querySelector('figcaption')?.textContent,
+                  width:c?.width??0,height:c?.height??0,green:0,purple:0,
+                  common:[...win.document.querySelectorAll('small[role=status]')].map(e=>e.textContent).join(' '),
+                  error:[...win.document.querySelectorAll('dialog [role=alert]')].map(e=>e.textContent).join(' ')};
+                if(c){const t=win.document.createElement('canvas');t.width=48;t.height=32;
+                    const x=t.getContext('2d');x.drawImage(c,0,0,t.width,t.height);
+                    const pixels=x.getImageData(0,0,t.width,t.height).data;
+                    for(let i=0;i<pixels.length;i+=4){const r=pixels[i], g=pixels[i+1], b=pixels[i+2];
+                        if(g>185 && r<70 && b<70)state.green++;
+                        if(r>185 && b>185 && g<70)state.purple++;}}
+                return state;""")
         if op == "air_health":
             return self.b.panel('const s=await win.altNetVoice.air("airPoll","{}"); return {phase:s.state?.phase,room:!!s.room,offer:!!s.invite,delivery:Object.values(s.delivery??{}),entry:s.links?.entryConnected??null};')
         if op == "air_test_tones":
-            selector=".air-media-tools label:last-child select"
+            selector='.air-media-tools select:has(option[value="off"])'
             self.dismiss_tips()
             self.b.script(media["workspace"]["WINDOW"]+"w.focus();b.focus();")
             if not self.b.panel("""const el=win.document.querySelector(args[0]);

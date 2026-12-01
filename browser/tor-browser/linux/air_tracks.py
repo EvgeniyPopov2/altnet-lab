@@ -14,6 +14,25 @@ MAX_FRAME = 96 * 1024
 MAX_QUEUE = 192 * 1024
 MAX_SNAPSHOT = 320 * 1024
 HEADER = struct.Struct("!II")
+# Значения входят в сетевой формат и сохраняются при добавлении новых режимов.
+FORMAT_BITS = {"720p30": 1, "720p60": 2, "1080p30": 4, "1080p60": 8}
+ALL_FORMATS = sum(FORMAT_BITS.values())
+
+
+def common_format(source, maximum, masks):
+    check(source in ("camera", "screen") and isinstance(maximum, str) and maximum in FORMATS)
+    allowed=ALL_FORMATS
+    for mask in masks:
+        check(type(mask) is int and 0<=mask<=ALL_FORMATS)
+        allowed &= mask
+    width,_,fps=FORMATS[maximum]
+    choices=[name for name,(w,_,rate) in FORMATS.items()
+             if w<=width and rate<=fps and allowed & FORMAT_BITS[name]]
+    if not choices:raise ValueError("У участников нет общего режима HD в выбранных пределах.")
+    def rank(name):
+        w,_,rate=FORMATS[name]
+        return (w,rate) if source=="screen" else (rate,w)
+    return max(choices,key=rank)
 
 
 def check(condition):
@@ -119,6 +138,46 @@ class Tracks:
         track = self.incoming.pop(who, None)
         if track:
             track[2].close()
+
+    def format_mask(self, who, room):
+        if (self.lobby.room!=room or self.room!=room or self.lobby.session.phase!="connected"
+                or not self.member(who) or time.monotonic()-self.last_poll>4):
+            return 0
+        return sum(FORMAT_BITS[name] for name in self.formats)
+
+    async def agreed_format(self, source, maximum, encoders=None):
+        check(source in ("camera", "screen") and isinstance(maximum, str) and maximum in FORMATS)
+        if encoders is None:
+            encoders = list(FORMATS)
+        check(isinstance(encoders, list) and 0 < len(encoders) <= len(FORMATS)
+              and all(isinstance(name, str) and name in FORMATS for name in encoders))
+        local_mask = sum(FORMAT_BITS[name] for name in set(encoders))
+        room=self.lobby.room
+        peers=[p for p in self.lobby.roster if p["id"]!=self.lobby.me["id"]]
+        members=[self.member(p["id"]) for p in peers]
+        check(room and self.lobby.session.phase=="connected" and 0<len(peers)<=7 and all(members))
+        async def query(peer):
+            known,der=self.lobby.known[peer["id"]]
+            check(known==peer)
+            reader,writer=await self.lobby.signal_stream(peer,der)
+            try:
+                await self.write_packet(writer,{"room":room,"trackFormats":1})
+                data=await reader.read(1)
+                # Прежний обработчик закрывает неизвестный запрос. Предложение
+                # выбранного формата всё равно требует обычного подтверждения A.
+                return data[0] if data else ALL_FORMATS
+            finally:writer.close()
+        jobs=[asyncio.create_task(query(p)) for p in peers]
+        try:
+            masks=await asyncio.wait_for(asyncio.gather(*jobs),3)
+        except (OSError,asyncio.TimeoutError) as exc:
+            raise ValueError("Не удалось согласовать режим HD с участниками.") from exc
+        finally:
+            for job in jobs:job.cancel()
+            await asyncio.gather(*jobs,return_exceptions=True)
+        check(self.lobby.room==room and peers==[p for p in self.lobby.roster if p["id"]!=self.lobby.me["id"]]
+              and all(self.member(p["id"]) is m for p,m in zip(peers,members)))
+        return common_format(source, maximum, [local_mask, *masks])
 
     def start(self, source, fmt):
         check(self.local is None and self.lobby.room and self.lobby.session.phase == "connected")

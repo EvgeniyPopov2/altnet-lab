@@ -245,6 +245,11 @@ class Lobby:
             address=writer.get_extra_info("peername")[0]
             sender,=[v for v,d in self.known.values() if d==cert and v["address"]==address]
             packet=await asyncio.wait_for(read_packet(reader),4)
+            if isinstance(packet,dict) and set(packet)=={"room","trackFormats"}:
+                require(type(packet["trackFormats"]) is int and packet["trackFormats"]==1)
+                writer.write(bytes([self.tracks.format_mask(sender["id"],packet["room"])]))
+                await writer.drain()
+                return
             if isinstance(packet, dict) and set(packet) == {"track", "room"}:
                 await self.tracks.receive(sender["id"], packet["room"], packet["track"], reader, writer)
                 return
@@ -509,11 +514,16 @@ class Lobby:
                 require(type(native) is bool and isinstance(device,str) and len(device)<=16)
                 if native:
                     require(capture_module["capabilities"]().get(arg["source"]))
-                track_id = self.tracks.start(arg.get("source"), arg.get("format"))
+                source,fmt=arg.get("source"),arg.get("format")
+                negotiate=arg.get("negotiate",False)
+                require(type(negotiate) is bool)
+                if negotiate:
+                    fmt = await self.tracks.agreed_format(source, fmt, arg.get("encoders"))
+                track_id = self.tracks.start(source,fmt)
                 if native:
                     self.tracks.job(capture_module["run"](self.tracks,self.tracks.local,
-                        track_module["FORMATS"][arg["format"]],video_module["camera_args"],device,track_module["MAX_FRAME"]))
-                return track_id
+                        track_module["FORMATS"][fmt],video_module["camera_args"],device,track_module["MAX_FRAME"]))
+                return {"id":track_id,"format":fmt} if negotiate else track_id
             if op == "airTrackPush":
                 return self.tracks.push(arg)
             if op == "airTrackPoll":

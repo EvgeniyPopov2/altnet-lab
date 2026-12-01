@@ -38,8 +38,8 @@ function base64(bytes:Uint8Array) {
 }
 
 export function captureTrack(room:string, source:TrackSource, format:TrackFormat, failed:(message:string)=>void, native=false, device="") {
-  const config = encodeConfig(format);
-  const [width,height,fps] = trackFormats[format];
+  let config = encodeConfig(format);
+  const requested=trackFormats[format];
   if (!native && (typeof VideoEncoder !== "function" || typeof navigator.mediaDevices?.getUserMedia!=="function" ||
       (source==="screen" && typeof navigator.mediaDevices.getDisplayMedia!=="function")))
     throw new Error("HD-захват недоступен на этом устройстве. Для камеры доступен обычный режим.");
@@ -49,7 +49,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   video.playsInline=true;
   let callback=0, forceKey=true, waitingForKey=true, draining=false, buffered=0, inputStamp=-1;
   let lastKey=-2000;
-  const maximumBitrate=config.bitrate!;
+  let maximumBitrate=config.bitrate!;
   let currentBitrate=maximumBitrate, lastChange=-10000, lastPressure=-10000;
   const pending:Packet[]=[];
   const stop=()=>{
@@ -97,22 +97,38 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   }
   // Оба запроса стартуют в обработчике нажатия. Источник выбирает только
   // пользователь в системном диалоге; входящий пакет не может включить захват.
-  const opening=airRequest<string>("airTrackOpen",{room,source,format,native,device}).then(value=>{
-    id=value;
+  const candidates=Object.keys(trackFormats) as TrackFormat[];
+  const encoders=native ? Promise.resolve(candidates) : Promise.all(candidates.map(async name=>{
+    try {return (await VideoEncoder.isConfigSupported(encodeConfig(name))).supported;}
+    catch {return false;}
+  })).then(supported=>candidates.filter((_,i)=>supported[i]));
+  const opening=encoders.then(modes=>{
+    if(closed) throw new Error("Передача остановлена.");
+    if(!modes.length) throw new Error("Устройство не поддерживает кодирование VP8.");
+    return airRequest<string|{id:string;format:TrackFormat}>("airTrackOpen",{room,source,format,native,device,negotiate:true,encoders:modes});
+  }).then(reply=>{
+    id=typeof reply==="string"?reply:reply.id;
+    const agreed=typeof reply==="string"?format:reply.format;
+    if(!Object.hasOwn(trackFormats,agreed)) throw new Error("Неизвестный режим HD.");
+    config=encodeConfig(agreed);
+    maximumBitrate=currentBitrate=config.bitrate!;
     if (closed) void airRequest("airTrackStop",{room,id}).catch(()=>{});
+    return agreed;
   });
   if(native){
     const ready=opening.catch(e=>error(e instanceof Error?e.message:"Захват недоступен."));
     return {stop,ready,get id(){return id;}};
   }
-  const permission=(async()=>source==="screen" ? navigator.mediaDevices.getDisplayMedia({video:{frameRate:fps},audio:false})
-    : navigator.mediaDevices.getUserMedia({video:{width:{exact:width},height:{exact:height},frameRate:{ideal:fps}},audio:false}))();
+  const permission=(async()=>source==="screen" ? navigator.mediaDevices.getDisplayMedia({video:{frameRate:requested[2]},audio:false})
+    : navigator.mediaDevices.getUserMedia({video:{width:{ideal:requested[0]},height:{ideal:requested[1]},frameRate:{ideal:requested[2]}},audio:false}))();
   const capture=permission.then(s=>{
     if (closed) s.getTracks().forEach(t=>t.stop());
     else {stream=s;s.getVideoTracks()[0].addEventListener("ended",()=>error("Источник перестал передавать изображение."),{once:true});}
     return s;
   });
-  const ready=Promise.all([capture,opening,VideoEncoder.isConfigSupported(config)]).then(async ([s,,support])=>{
+  const ready=Promise.all([capture,opening]).then(async ([s,agreed])=>{
+    const [width,height,fps]=trackFormats[agreed];
+    const support=await VideoEncoder.isConfigSupported(config);
     if (closed) return;
     if (!support.supported) throw new Error("Устройство не поддерживает выбранный режим VP8.");
     video.srcObject=s;

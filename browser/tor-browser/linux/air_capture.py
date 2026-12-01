@@ -32,7 +32,7 @@ async def terminate(proc):
 
 async def selection(args):
     proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, env={**os.environ, "LC_ALL":"C"})
+            stderr=asyncio.subprocess.DEVNULL, env={**os.environ, "LC_ALL":"C.UTF-8"})
     try:
         data, _ = await asyncio.wait_for(proc.communicate(), 90)
         if proc.returncode or len(data)>8192:
