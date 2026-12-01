@@ -49,7 +49,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
         const s=await airRequest<TrackSnapshot>("airTrackPoll",{room,formats:accepted,busy});
         if(ended) return;
         if(!nativeSeen){nativeSeen=true;setFormats(supported);setNative(s.capture??{camera:false,screen:false});}
-        if(observedId && observed===local.current && s.local?.id===observedId) {setActualFormat(s.local.format);setLevel(s.level??0);}
+        if(observedId && observed===local.current && s.local?.id===observedId && !s.pending) {setActualFormat(s.local.format);setLevel(s.level??0);}
         if(observedId && observed===local.current && s.local?.id!==observedId){
           stop();if(s.error)setError(s.error);
         }
@@ -105,6 +105,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
         <button type="button" disabled={camera || !formats.includes(format) || !available("screen")} onClick={()=>start("screen")}>Показать экран</button>
       </>}
     </div>}
+    {source && !actualFormat && <small role="status">Согласуем передачу с участниками…</small>}
     {source && actualFormat && actualFormat!==format && <small role="status">Общий режим участников · {trackFormats[actualFormat][1]}p · {trackFormats[actualFormat][2]} кадров/с</small>}
     {source && actualFormat && level>0 && <small role="status">Качество снижено · до {Math.min(trackFormats[actualFormat][2],qualityFPS[level])} кадров/с</small>}
     {error&&<p role="alert">{error}</p>}

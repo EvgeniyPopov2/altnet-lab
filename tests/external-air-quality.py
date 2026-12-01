@@ -54,7 +54,10 @@ def install(cfg):
                 writer.write(block)
         assert check.hexdigest()==cfg["baseDigest"]
         candidate=Path(tmp)/"candidate.tar.gz"
-        with_media_modules(archive,candidate,HERE.parent/"browser/tor-browser/linux")
+        if digest==cfg["baseDigest"]:
+            candidate=archive
+        else:
+            with_media_modules(archive,candidate,HERE.parent/"browser/tor-browser/linux")
         assert guest["run"]("sha256sum",str(candidate)).split()[0]==digest
         archive=candidate
         subprocess.run(["sudo","-n","sh",str(HERE.parent/"scripts/install-ubuntu-browser.sh"),str(archive),digest],check=True)
@@ -73,6 +76,7 @@ def start(ui,source):
     for attempt in range(2):
         try:
             ui("hd_"+source,start=True)
+            guest["wait"](lambda:ui("hd_view"),lambda s:s["level"] is not None,source+" encoder ready",30)
             break
         except RuntimeError:
             state=ui("hd_view")
@@ -83,7 +87,6 @@ def start(ui,source):
             time.sleep(2)
     if source=="screen":
         ui("hd_motion")
-    guest["wait"](lambda:ui("hd_view"),lambda s:s["level"] is not None,source+" encoder ready",30)
 
 
 def sample(ui,phase,remote):

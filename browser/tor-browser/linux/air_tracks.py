@@ -128,6 +128,7 @@ class Tracks:
         self.lobby = lobby
         self.write_packet = write_packet
         self.local = None
+        self.opening = None
         self.targets = {}
         self.jobs = set()
         self.incoming = {}
@@ -151,7 +152,7 @@ class Tracks:
         return self.lobby.video.connection(who)
 
     def stop(self):
-        self.local = None
+        self.opening = self.local = None
         for job in self.jobs:
             job.cancel()
         self.targets.clear()
@@ -168,7 +169,7 @@ class Tracks:
         self.error = ""
 
     def disconnected(self, who):
-        if who in self.targets:
+        if self.opening or who in self.targets:
             self.stop()
             self.error = "Состав соединений изменился. Для продолжения включите передачу снова."
         track = self.incoming.pop(who, None)
@@ -219,13 +220,37 @@ class Tracks:
             raise TrackUnavailable("Во время согласования изменилось соединение с участником.")
         return common_format(source, maximum, [local_mask, *masks])
 
-    def start(self, source, fmt):
+    def begin(self, source, fmt, prepare):
+        check(not self.local and not self.opening and self.lobby.room and self.lobby.session.phase=="connected")
+        check(not self.lobby.video.capture and not self.lobby.video.resume)
+        pending = description({"v":VERSION,"id":secrets.token_hex(16),"source":source,"format":fmt,"codec":"vp8"})
+        self.opening, self.error = pending, ""
+        async def open_track():
+            try:
+                await prepare(pending)
+            except (ValueError,OSError,asyncio.TimeoutError) as exc:
+                if self.opening is pending:
+                    self.error=str(exc) if isinstance(exc,ValueError) else "Не удалось открыть дорожку. Проверьте соединение."
+            finally:
+                if self.opening is pending:self.opening=None
+        self.job(open_track())
+        return {"id":pending["id"],"format":fmt,"pending":True}
+
+    def status(self, track_id):
+        desc=self.local or self.opening
+        if not desc or desc["id"]!=track_id:
+            return {"error":self.error or "Передача остановлена."}
+        return {"format":desc["format"],"pending":desc is self.opening}
+
+    def start(self, source, fmt, pending=None):
+        check(self.opening is pending)
         check(self.local is None and self.lobby.room and self.lobby.session.phase == "connected")
         if self.lobby.video.capture or self.lobby.video.resume:
             raise TrackUnavailable("Выключите обычную камеру перед включением HD.")
-        desc = description({"v": VERSION, "id": secrets.token_hex(16), "source": source, "format": fmt, "codec": "vp8"})
+        desc = description({"v": VERSION, "id": pending["id"] if pending else secrets.token_hex(16), "source": source, "format": fmt, "codec": "vp8"})
         targets = [(p, self.member(p["id"])) for p in self.lobby.roster if p["id"] != self.lobby.me["id"]]
         check(0 < len(targets) <= 7 and all(m and self.lobby.known[p["id"]][0] == p for p,m in targets))
+        self.opening=None
         self.quality = Quality()
         self.previous_busy = -10.
         self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
@@ -454,5 +479,5 @@ class Tracks:
                     budget -= len(data)
                     batch.append({"ms": stamp, "data": base64.b64encode(data).decode("ascii")})
                 frames[who] = {"track": desc, "frames": batch}
-        return {"local": self.local, "level": self.quality.level, "tracks": frames, "error": self.error}
+        return {"local": self.local or self.opening, "pending": self.opening is not None, "level": self.quality.level, "tracks": frames, "error": self.error}
 

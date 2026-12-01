@@ -517,6 +517,26 @@ class Lobby:
                 source,fmt=arg.get("source"),arg.get("format")
                 negotiate=arg.get("negotiate",False)
                 require(type(negotiate) is bool)
+                if negotiate and arg.get("asyncOpen") is True:
+                    async def prepare(pending):
+                        # Опрос пиров не занимает очередь команд голоса. Окно
+                        # выбора открывается сразу, захват начнётся после согласия.
+                        jobs=[asyncio.create_task(self.tracks.agreed_format(source,fmt,arg.get("encoders")))]
+                        if native and source=="screen":
+                            jobs.append(asyncio.create_task(capture_module["screen_input"](track_module["FORMATS"][fmt][2])))
+                        try:
+                            answers=await asyncio.gather(*jobs)
+                            if self.tracks.opening is not pending:return
+                            selected=answers[0]
+                            self.tracks.start(source,selected,pending)
+                            if native:
+                                self.tracks.job(capture_module["run"](self.tracks,self.tracks.local,
+                                    track_module["FORMATS"][selected],video_module["camera_args"],device,
+                                    track_module["MAX_FRAME"],answers[1] if len(answers)>1 else None))
+                        finally:
+                            for job in jobs:job.cancel()
+                            await asyncio.gather(*jobs,return_exceptions=True)
+                    return self.tracks.begin(source,fmt,prepare)
                 if negotiate:
                     fmt = await self.tracks.agreed_format(source, fmt, arg.get("encoders"))
                 track_id = self.tracks.start(source,fmt)
@@ -527,14 +547,16 @@ class Lobby:
             if op == "airTrackPush":
                 return self.tracks.push(arg)
             if op == "airTrackPoll":
+                if "openStatus" in arg:return self.tracks.status(arg["openStatus"])
                 return {**self.tracks.snapshot(arg.get("formats"), arg.get("busy")), "capture":capture_module["capabilities"]()}
-            if self.tracks.local and self.tracks.local["id"] == arg.get("id"):
+            desc=self.tracks.local or self.tracks.opening
+            if desc and desc["id"] == arg.get("id"):
                 self.tracks.stop()
             return None
         elif op in ("airCameraOn", "airCameraOff", "airVideoFrames"):
             require(self.room and self.room == arg.get("room"))
             if op == "airCameraOn":
-                require(self.tracks.local is None)
+                require(self.tracks.local is None and self.tracks.opening is None)
                 device = arg.get("device", "")
                 require(isinstance(device, str) and len(device) <= 16)
                 resume = arg.get("resume", False)
