@@ -109,6 +109,28 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(flight_limit(16000, 5, .8, 1000, 2), 12000)
         self.assertEqual(flight_limit(MAX_QUEUE, .02, .02, 80000, 2), MAX_QUEUE)
 
+    def test_quality_probe_requires_all_receivers_and_expires(self):
+        track=endpoint("a","abc")
+        track.local={"v":2}
+        track.quality.level=4
+        start=track.quality.last_change
+        b,c=Pictures(),Pictures()
+        track.targets={"b":b,"c":c}
+        for q in (b,c):
+            q.pressure_reason="credit"
+            q.pressure_until=start+30
+        for t in (8,10):
+            b.delivery_window(start+t,True)
+        with patch("air_tracks.time.monotonic",return_value=start+12):
+            self.assertEqual(track.adapt(),4)
+            for t in (8,10):
+                c.delivery_window(start+t,True)
+            self.assertEqual(track.adapt(),3)
+            self.assertEqual(track.adapt(),3)
+        self.assertFalse(b.ready_to_probe(start+14))
+        c.delivery_window(start+12,False)
+        self.assertFalse(c.ready_to_probe(start+12))
+
     def test_select_common_mode(self):
         both = FORMAT_BITS["720p60"] | FORMAT_BITS["1080p30"]
         self.assertEqual(common_format("camera", "1080p60", [both, ALL_FORMATS]), "720p60")

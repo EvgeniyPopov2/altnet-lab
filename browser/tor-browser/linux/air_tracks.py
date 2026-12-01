@@ -79,8 +79,12 @@ class Quality:
         self.last_change = self.last_pressure = time.monotonic()
         self.since = None
 
-    def observe(self, busy, now):
-        if busy:
+    def observe(self, busy, now, recovered=False):
+        if recovered and self.level>=3 and now-self.last_change>=10:
+            self.level-=1
+            self.last_change=self.last_pressure=now
+            self.since=None
+        elif busy:
             self.last_pressure = now
             if self.since is None:
                 self.since = now
@@ -121,12 +125,26 @@ class Pictures:
     def __init__(self):
         self.pressure_until = 0.
         self.pressure_reason = ""
+        self.recovery_since = None
+        self.recovery_until = 0.
         self.accepted = False
         self.frames = deque()
         self.bytes = 0
         self.need_key = True
         self.dropped = False
         self.ready = asyncio.Event()
+
+    def delivery_window(self, now, healthy):
+        if healthy:
+            if self.recovery_since is None or now>self.recovery_until:
+                self.recovery_since=now
+            self.recovery_until=now+3.5
+        else:
+            self.recovery_since=None
+            self.recovery_until=0.
+
+    def ready_to_probe(self, now):
+        return self.recovery_since is not None and self.recovery_since+3<=now<=self.recovery_until
 
     def clear(self):
         self.frames.clear()
@@ -354,13 +372,15 @@ class Tracks:
 
             async def feedback():
                 nonlocal oldest_rtt, pace, pace_until, budget
-                delivered = 0
+                delivered = confirmed = 0
+                last_rtt = handshake_rtt
                 window_time = window_stamp = None
                 while active():
                     ack = await reader.readexactly(1)
                     check(outstanding and ack in (b"A", b"K"))
                     size, sent, stamp = outstanding.popleft()
                     delivered += size
+                    confirmed += 1
                     now = time.monotonic()
                     rtt = now - sent
                     if rtt >= DISTANT_RTT:
@@ -372,22 +392,30 @@ class Tracks:
                     # продвижение подтверждённого видео с прошедшим временем.
                     if window_time is None:
                         window_time, window_stamp = now, stamp
-                        delivered = 0
+                        delivered = confirmed = 0
                     elif now-window_time >= 2:
                         elapsed = now-window_time
                         media_seconds = (stamp-window_stamp)/1000
                         queued_bytes = sum(item[0] for item in outstanding)
                         pace = pacing_rate(delivered, elapsed, media_seconds, rtt, oldest_rtt,
                                            len(outstanding), queued_bytes)
+                        if desc["v"]==2:
+                            fps=spatial_modes(desc["format"])[self.quality.level][2]
+                            healthy=(confirmed>=.78*fps*elapsed and media_seconds>=.85*elapsed
+                                     and rtt<=last_rtt*1.25+.15 and queued_bytes<=24000
+                                     and not member[1].audio_delayed(linger=True))
+                            queue.delivery_window(now,healthy)
+                            last_rtt=rtt
                         budget = flight_limit(budget, rtt, oldest_rtt, delivered, elapsed)
                         pace_until = now + min(2., elapsed)
-                        delivered = 0
+                        delivered = confirmed = 0
                         if (media_seconds < .65*elapsed and queued_bytes >= 24000
                                 and rtt > oldest_rtt+.4 and len(outstanding) >= 3):
                             queue.pressure_reason = "delivery"
                             queue.pressure_until = now+1.
                         window_time, window_stamp = now, stamp
                     if ack == b"K":
+                        queue.delivery_window(now,False)
                         queue.pressure_reason = "receiver"
                         queue.pressure_until = now+.6
                     if ack == b"K":
@@ -505,14 +533,19 @@ class Tracks:
         reason = "device" if now < self.device_until else next(
             (q.pressure_reason for q in self.targets.values() if now < q.pressure_until), "")
         previous = self.quality.level
-        level = self.quality.observe(bool(reason), now)
+        recovered = (self.local is not None and self.local["v"]==2 and previous>=3
+                     and now>=self.device_until and bool(self.targets)
+                     and all(q.ready_to_probe(now) and len(q.frames)<5
+                             and (now>=q.pressure_until or q.pressure_reason in ("credit","queue"))
+                             for q in self.targets.values()))
+        level = self.quality.observe(bool(reason), now,recovered)
         if level > previous:
             # Пропускаем уже устаревшие дельты. Новая ступень начинается с опорного кадра.
             for queue in self.targets.values():
                 if queue.accepted and len(queue.frames)>2:
                     queue.clear()
         if level != previous:
-            self.lobby.voice.media_diagnostic(event=f"trackQ.{level}.{reason or 'recover'}")
+            self.lobby.voice.media_diagnostic(event=f"trackQ.{level}.{('probe' if recovered else 'recover') if level<previous else reason}")
         return level
 
     def push(self, arg):
