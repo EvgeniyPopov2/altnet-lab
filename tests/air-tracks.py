@@ -23,6 +23,7 @@ def endpoint(me, peers):
     roster = [{"id": who} for who in peers]
     lobby = SimpleNamespace(room="room", session=SimpleNamespace(phase="connected"), me={"id": me},
                             roster=roster, known={p["id"]: (p, b"pin") for p in roster},
+                            voice=SimpleNamespace(media_diagnostic=lambda **_:None),
                             video=SimpleNamespace(connection=routes.get, capture=False, resume=False))
     return Tracks(lobby, offer)
 

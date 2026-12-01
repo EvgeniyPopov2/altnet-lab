@@ -91,6 +91,7 @@ class Pictures:
     def __init__(self):
         self.pressure_until = 0.
         self.pressure_reason = ""
+        self.accepted = False
         self.frames = deque()
         self.bytes = 0
         self.need_key = True
@@ -248,28 +249,40 @@ class Tracks:
             await self.write_packet(writer, {"room": self.room, "track": desc})
             if await asyncio.wait_for(reader.readexactly(1), 8) != b"A":
                 raise ValueError("unsupported")
+            queue.accepted = True
+            if len(queue.frames)>6:
+                queue.clear()
             outstanding = deque()
             oldest_rtt = float("inf")
-            maximum_fps = FORMATS[desc["format"]][2]
             credit = asyncio.Event()
             credit.set()
 
             async def feedback():
                 nonlocal oldest_rtt
+                window_time = window_stamp = None
                 while active():
                     ack = await reader.readexactly(1)
                     check(outstanding and ack in (b"A", b"K"))
-                    _, sent = outstanding.popleft()
+                    _, sent, stamp = outstanding.popleft()
                     now = time.monotonic()
                     rtt = now - sent
                     oldest_rtt = min(oldest_rtt, rtt)
-                    # Несколько кадров в пути ожидаемы при большом RTT. Сигнализируем
-                    # о задержке только когда очередь вышла за обычный объём в полёте.
-                    fps = min(maximum_fps, (60,20,10,4,1)[self.quality.level])
-                    backlog = len(outstanding) >= max(4, fps*oldest_rtt + 2)
-                    if ack == b"K" or (backlog and rtt > oldest_rtt + max(.35,.5*oldest_rtt)):
-                        queue.pressure_reason = "receiver" if ack==b"K" else "delivery"
-                        queue.pressure_until = now + .6
+                    # По Tor RTT меняется даже на свободном канале. Сравниваем
+                    # продвижение подтверждённого видео с прошедшим временем.
+                    if window_time is None:
+                        window_time, window_stamp = now, stamp
+                    elif now-window_time >= 2:
+                        elapsed = now-window_time
+                        media_seconds = (stamp-window_stamp)/1000
+                        queued_bytes = sum(item[0] for item in outstanding)
+                        if (media_seconds < .65*elapsed and queued_bytes >= 24000
+                                and rtt > oldest_rtt+.4 and len(outstanding) >= 3):
+                            queue.pressure_reason = "delivery"
+                            queue.pressure_until = now+1.
+                        window_time, window_stamp = now, stamp
+                    if ack == b"K":
+                        queue.pressure_reason = "receiver"
+                        queue.pressure_until = now+.6
                     if ack == b"K":
                         queue.clear()
                         queue.dropped = True
@@ -282,14 +295,14 @@ class Tracks:
                         continue
                     # Ограничиваем окно и по количеству кадров, и по байтам.
                     # Несколько кадров могут лететь без ожидания полного RTT.
-                    if len(outstanding) >= 18 or sum(size for size,_ in outstanding)+len(queue.frames[0][1]) > MAX_QUEUE:
+                    if len(outstanding) >= 18 or sum(item[0] for item in outstanding)+len(queue.frames[0][1]) > MAX_QUEUE:
                         queue.pressure_reason = "credit"
                         queue.pressure_until = time.monotonic()+.6
                         credit.clear()
-                        await asyncio.wait_for(credit.wait(), 6)
+                        await asyncio.wait_for(credit.wait(), 18)
                         continue
                     stamp, data = queue.pop()
-                    outstanding.append((len(data), time.monotonic()))
+                    outstanding.append((len(data), time.monotonic(), stamp))
                     writer.write(HEADER.pack(stamp, len(data)))
                     waited = 0.
                     for at in range(0, len(data), 4096):
@@ -303,7 +316,7 @@ class Tracks:
                         if not active():
                             return
                         writer.write(data[at:at+4096])
-                        await asyncio.wait_for(writer.drain(), 2)
+                        await asyncio.wait_for(writer.drain(), 12)
 
             tasks = [asyncio.create_task(feedback()), asyncio.create_task(publish())]
             try:
@@ -336,7 +349,7 @@ class Tracks:
                 self.device_until = now + .6
             self.previous_busy = now
         for queue in self.targets.values():
-            if queue.dropped or len(queue.frames) >= 5:
+            if queue.accepted and (queue.dropped or len(queue.frames) >= 5):
                 queue.pressure_reason = "queue"
                 queue.pressure_until = now + .6
             queue.dropped = False
@@ -344,6 +357,11 @@ class Tracks:
             (q.pressure_reason for q in self.targets.values() if now < q.pressure_until), "")
         previous = self.quality.level
         level = self.quality.observe(bool(reason), now)
+        if level > previous:
+            # Пропускаем уже устаревшие дельты. Новая ступень начинается с опорного кадра.
+            for queue in self.targets.values():
+                if queue.accepted and len(queue.frames)>2:
+                    queue.clear()
         if level != previous:
             self.lobby.voice.media_diagnostic(event=f"trackQ.{level}.{reason or 'recover'}")
         return level
@@ -378,7 +396,7 @@ class Tracks:
             writer.write(b"A")
             await writer.drain()
             while self.member(who) is member and self.lobby.room == room and who in self.incoming:
-                stamp, size = HEADER.unpack(await asyncio.wait_for(reader.readexactly(HEADER.size), 8))
+                stamp, size = HEADER.unpack(await asyncio.wait_for(reader.readexactly(HEADER.size), 18))
                 check(last < stamp and 3 < size <= MAX_FRAME)
                 now = time.monotonic()
                 check(now-self.last_poll <= 4 and desc["format"] in self.formats)
@@ -391,7 +409,17 @@ class Tracks:
                 tokens = min(fps, tokens + delay*fps) - 1
                 byte_tokens = min(MAX_QUEUE, byte_tokens + delay*byte_rate) - size
                 updated = time.monotonic()
-                data = await asyncio.wait_for(reader.readexactly(size), 5)
+                # При низком битрейте опорный кадр может загружаться дольше пяти секунд.
+                # Ограничиваем паузу без данных и всю передачу по отдельности.
+                async def payload():
+                    data = bytearray()
+                    while len(data) < size:
+                        part = await asyncio.wait_for(reader.read(min(8192,size-len(data))), 10)
+                        if not part:
+                            raise asyncio.IncompleteReadError(bytes(data),size)
+                        data.extend(part)
+                    return bytes(data)
+                data = await asyncio.wait_for(payload(), 30)
                 check(self.member(who) is member and self.room == room and self.incoming.get(who, (None,))[0] is desc)
                 key = keyframe(data, desc["format"])
                 check(last >= 0 or key)
