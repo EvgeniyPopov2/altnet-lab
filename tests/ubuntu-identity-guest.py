@@ -311,8 +311,9 @@ class Panel:
                 const end=win.performance.now()+args[0]*1000;
                 const tile=win.document.createElement('canvas');tile.width=32;tile.height=18;
                 const ctx=tile.getContext('2d',{willReadFrequently:true});
-                let previous=null,count=0,draws=0,target=null,original=null,hook=null;
-                let decoded=null,distinct=0,drawsSinceRefresh=0,coalesced=0;
+                let previous=null,count=0,tick=0;
+                const round=String(Number(stage.dataset.qaRound||0)+1);
+                stage.dataset.qaRound=stage.dataset.qaDrawing=round;
                 stage.dataset.qaFrames=stage.dataset.qaDraws=stage.dataset.qaDistinct=stage.dataset.qaCoalesced='0';
                 function fingerprint(canvas){
                     ctx.drawImage(canvas,0,0,32,18);
@@ -321,33 +322,38 @@ class Panel:
                         hash=(Math.imul(hash,31)+((pixels[i]>>4)<<8)+((pixels[i+1]>>4)<<4)+(pixels[i+2]>>4))>>>0;
                     return hash;
                 }
-                function detach(){
-                    if(target && target.drawImage===hook)delete target.drawImage;
-                }
                 function watch(canvas){
-                    const context=canvas.getContext('2d');
-                    if(context===target)return;
-                    detach(); target=context; original=context.drawImage;
-                    hook=Cu.exportFunction(function(...params){
+                    if(canvas.dataset.qaObserving==='1')return;
+                    const context=canvas.getContext('2d'),original=context.drawImage;
+                    let epoch='',lastTick=null,lastHash=null;
+                    context.drawImage=Cu.exportFunction(function(...params){
                         const result=Reflect.apply(original,context,params);
-                        stage.dataset.qaDraws=String(++draws);
+                        const active=stage.dataset.qaDrawing;
+                        if(!active)return result;
+                        if(active!==epoch){epoch=active;lastTick=null;lastHash=null;}
+                        stage.dataset.qaDraws=String(Number(stage.dataset.qaDraws)+1);
                         const hash=fingerprint(canvas);
-                        if(decoded!==null && decoded!==hash)stage.dataset.qaDistinct=String(++distinct);
-                        decoded=hash;
-                        if(drawsSinceRefresh++>0)stage.dataset.qaCoalesced=String(++coalesced);
+                        if(lastHash!==null && lastHash!==hash)
+                            stage.dataset.qaDistinct=String(Number(stage.dataset.qaDistinct)+1);
+                        const currentTick=stage.dataset.qaRefresh;
+                        if(lastTick!==null && lastTick===currentTick)
+                            stage.dataset.qaCoalesced=String(Number(stage.dataset.qaCoalesced)+1);
+                        lastHash=hash;lastTick=currentTick;
                         return result;
                     },win);
-                    context.drawImage=hook;
+                    canvas.dataset.qaObserving='1';
                 }
                 function scan(){
+                    if(stage.dataset.qaDrawing!==round)return;
+                    stage.dataset.qaRefresh=String(++tick);
                     const picture=stage.querySelector('canvas');
                     if(picture){
                         watch(picture);
                         const hash=fingerprint(picture);
                         if(previous!==null && previous!==hash)stage.dataset.qaFrames=String(++count);
-                        previous=hash;drawsSinceRefresh=0;
+                        previous=hash;
                     }
-                    if(stage.isConnected && win.performance.now()<end)win.requestAnimationFrame(scan);else detach();
+                    if(stage.isConnected && win.performance.now()<end)win.requestAnimationFrame(scan);else delete stage.dataset.qaDrawing;
                 }
                 win.requestAnimationFrame(scan);return true;""",data["seconds"])
         if op == "hd_view":

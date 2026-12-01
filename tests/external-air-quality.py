@@ -115,7 +115,7 @@ def sample(ui,phase):
     elapsed=time.monotonic()-began
     # Срез записи заканчивается до вычисления корреляции для обоих направлений.
     audio=ui("av_sweep_speech",checkParts=True)
-    assert 0<=coalesced<=drawn and 0<=distinct<=drawn
+    assert 0<=coalesced<=drawn and 0<=distinct<=drawn,(phase,drawn,distinct,coalesced)
     assert drawn>0,"Decoder did not draw on the observed canvas"
     assert levels and len(pictures)>=2,(phase,len(pictures),view["error"][:160])
     counts={key:after[key]-value for key,value in before.items()}
