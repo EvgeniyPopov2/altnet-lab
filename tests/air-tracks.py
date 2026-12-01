@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
-from air_tracks import ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
+from air_tracks import Quality, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
 
 
 async def offer(writer, value):
@@ -56,6 +56,19 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         for i in range(3):
             q.put(i, bytes(MAX_QUEUE//2), i == 0)
         self.assertTrue(q.need_key)
+
+    def test_transient_and_sustained_pressure(self):
+        q = Quality()
+        start = q.last_change
+        self.assertEqual(q.observe(True,start+1),0)
+        self.assertEqual(q.observe(False,start+1.1),0)
+        for i in range(50):
+            q.observe(True,start+2+i*.1)
+        self.assertEqual(q.level,4)
+        self.assertEqual(q.observe(False,start+9),4)
+        for t in (13,19,25,31):
+            q.observe(False,start+t)
+        self.assertEqual(q.level,0)
 
     def test_select_common_mode(self):
         both = FORMAT_BITS["720p60"] | FORMAT_BITS["1080p30"]

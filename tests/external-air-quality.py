@@ -1,0 +1,138 @@
+"""Изменение качества во время одного звонка с записью обоих выходов PulseAudio."""
+from contextlib import nullcontext
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlparse
+from urllib.request import urlopen
+
+HERE=Path(__file__).resolve().parent
+av=runpy.run_path(str(HERE/"external-air-av.py"))
+guest=av["guest"]
+PHASES={"free":18,"limited":38,"restored":42}
+
+
+def install(cfg):
+    digest=cfg["digest"]
+    url=urlparse(cfg["asset"])
+    assert url.scheme=="https" and url.hostname=="release-assets.githubusercontent.com"
+    assert len(digest)==64 and all(c in "0123456789abcdef" for c in digest)
+    with tempfile.TemporaryDirectory() as tmp:
+        archive=Path(tmp)/"release.tar.gz"
+        check=hashlib.sha256()
+        with urlopen(cfg["asset"],timeout=90) as response,archive.open("xb") as writer:
+            while block:=response.read(1<<20):
+                check.update(block)
+                writer.write(block)
+        assert check.hexdigest()==digest
+        subprocess.run(["sudo","-n","sh",str(HERE.parent/"scripts/install-ubuntu-browser.sh"),str(archive),digest],check=True)
+    for name in ("air_capture.py","air_tracks.py","contact_air.py"):
+        assert (guest["LINUX"]/name).read_bytes()==(HERE.parent/"browser/tor-browser/linux"/name).read_bytes()
+
+
+def prepare(ui,source):
+    guest["wait"](lambda:ui("airview"),lambda s:s["phase"]=="connected","connected voice room",125)
+    ui("air_test_tones")
+    assert ui("hd_limit",send=True,format="720p30")=="720p30"
+    if source=="screen":
+        ui("hd_motion")
+    ui("hd_"+source,start=True)
+
+
+def sample(ui,phase,remote):
+    stamps=[]
+    pictures=set()
+    levels=[]
+    ui("record")
+    try:
+        until=time.monotonic()+PHASES[phase]
+        while time.monotonic()<until:
+            s=ui("hd_view")
+            if s["level"] is not None:
+                levels.append(int(s["level"]))
+            if s["width"]==1280 and s["height"]==720:
+                pictures.add(s["hash"])
+            if len(stamps)==0 or time.monotonic()-stamps[-1][0]>2:
+                stamps.append((time.monotonic(),ui("marker",hz=remote)))
+            time.sleep(.45)
+    finally:
+        audio=ui("measure")
+    assert levels and len(pictures)>=2,(phase,len(pictures),levels[-5:])
+    assert audio["Hz"+str(remote)]>700 and any(value>700 for _,value in stamps),(phase,audio)
+    return dict(levels=levels,pictures=len(pictures),speakerChecks=sum(v>700 for _,v in stamps),
+                speakerSamples=len(stamps),remoteMarker=audio["Hz"+str(remote)])
+
+
+def verdict(rows):
+    # At least one real descent from the free state, then an observed ascent.
+    floor=min(rows["free"]["levels"])
+    low=max(rows["limited"]["levels"])
+    up=min(rows["restored"]["levels"][len(rows["restored"]["levels"])//3:])
+    return low>floor and up<low
+
+
+def runner(ui,cfg):
+    prepare(ui,"screen")
+    result={}
+    room=ui("air_room")
+    with av["bandwidth_control"]() as limit:
+        for phase in PHASES:
+            with limit([360,360]) if phase=="limited" else nullcontext():
+                ui("play_duplex")
+                try:
+                    guest["exchange"](cfg,"avReady"+phase,True)
+                    guest["exchange"](cfg,"avGo"+phase)
+                    result[phase]=sample(ui,phase,440)
+                    assert ui("air_room")==room
+                    guest["exchange"](cfg,"avDone"+phase,True)
+                    guest["exchange"](cfg,"avAck"+phase)
+                finally:
+                    ui("stop")
+            print("Received on Ubuntu",phase,json.dumps(result[phase]),flush=True)
+    ui("hd_screen",start=False)
+    assert ui("airview")["phase"]=="connected"
+    guest["exchange"](cfg,"avReceipt",True)
+    with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+        print("Ubuntu · screen to node1, camera from node1",json.dumps(result),file=out)
+    assert verdict(result),"Screen did not lower and regain quality"
+
+
+def host(e,slot,wait,mark):
+    ui=e.cmd
+    wait(lambda:slot("avJoined"),bool,"external participant admitted",570)
+    wait(lambda:ui("airview"),lambda s:s["phase"]=="invited","incoming call",240)
+    ui("airclick",selector='[data-air-action="accept"]')
+    prepare(ui,"camera")
+    result={}
+    room=ui("air_room")
+    for phase in PHASES:
+        wait(lambda:slot("avReady"+phase),bool,"remote ready: "+phase,150)
+        ui("play_duplex")
+        try:
+            slot("avGo"+phase,True)
+            result[phase]=sample(ui,phase,880)
+            assert room==ui("air_room")
+            mark("Received on node1 "+phase+" "+json.dumps(result[phase]))
+            wait(lambda:slot("avDone"+phase),bool,"remote sampled: "+phase,100)
+            slot("avAck"+phase,True)
+        finally:
+            ui("stop")
+    wait(lambda:slot("avReceipt"),bool,"remote stopped screen",80)
+    ui("hd_camera",start=False)
+    assert ui("airview")["phase"]=="connected"
+    assert verdict(result),"Camera did not lower and regain quality"
+    return {"node1":result}
+
+
+if __name__=="__main__":
+    cfg=json.loads(os.environ.pop("QA_TRANSFER"))
+    if sys.argv[1]=="install":
+        install(cfg)
+    else:
+        guest["call"](cfg,runner)

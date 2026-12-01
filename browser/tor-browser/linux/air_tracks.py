@@ -59,9 +59,33 @@ def keyframe(data, fmt):
     return key
 
 
+class Quality:
+    """Частые перегрузки снижают бюджет быстро, устойчивый запас возвращает его по ступени."""
+    def __init__(self):
+        self.level = 0
+        self.last_change = self.last_pressure = time.monotonic()
+        self.since = None
+
+    def observe(self, busy, now):
+        if busy:
+            self.last_pressure = now
+            if self.since is None:
+                self.since = now
+            if now - self.since >= .35 and now - self.last_change >= .75 and self.level < 4:
+                self.level += 1
+                self.last_change = now
+        else:
+            self.since = None
+            if self.level and now - max(self.last_change, self.last_pressure) >= 6:
+                self.level -= 1
+                self.last_change = now
+        return self.level
+
+
 class Pictures:
     """При перегрузке следующий декодируемый участок начинается с опорного кадра."""
     def __init__(self):
+        self.pressure_until = 0.
         self.frames = deque()
         self.bytes = 0
         self.need_key = True
@@ -107,6 +131,9 @@ class Tracks:
         self.last_stamp = -1
         self.error = ""
         self.cursor = 0
+        self.quality = Quality()
+        self.device_until = 0.
+        self.receiver_busy = set()
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -121,6 +148,7 @@ class Tracks:
         for job in self.jobs:
             job.cancel()
         self.targets.clear()
+        self.device_until = 0.
 
     def close(self):
         self.stop()
@@ -128,6 +156,7 @@ class Tracks:
             writer.close()
         self.incoming.clear()
         self.formats.clear()
+        self.receiver_busy.clear()
         self.room = None
         self.error = ""
 
@@ -185,6 +214,7 @@ class Tracks:
         desc = description({"v": VERSION, "id": secrets.token_hex(16), "source": source, "format": fmt, "codec": "vp8"})
         targets = [(p, self.member(p["id"])) for p in self.lobby.roster if p["id"] != self.lobby.me["id"]]
         check(0 < len(targets) <= 7 and all(m and self.lobby.known[p["id"]][0] == p for p,m in targets))
+        self.quality = Quality()
         self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
         for peer, member in targets:
             queue = Pictures()
@@ -207,14 +237,21 @@ class Tracks:
             if await asyncio.wait_for(reader.readexactly(1), 8) != b"A":
                 raise ValueError("unsupported")
             outstanding = deque()
+            oldest_rtt = float("inf")
             credit = asyncio.Event()
             credit.set()
 
             async def feedback():
+                nonlocal oldest_rtt
                 while active():
                     ack = await reader.readexactly(1)
                     check(outstanding and ack in (b"A", b"K"))
-                    outstanding.popleft()
+                    _, sent = outstanding.popleft()
+                    now = time.monotonic()
+                    rtt = now - sent
+                    oldest_rtt = min(oldest_rtt, rtt)
+                    if ack == b"K" or (len(outstanding) >= 2 and rtt > oldest_rtt + .25):
+                        queue.pressure_until = now + 1.
                     if ack == b"K":
                         queue.clear()
                         queue.dropped = True
@@ -227,15 +264,17 @@ class Tracks:
                         continue
                     # Ограничиваем окно и по количеству кадров, и по байтам.
                     # Несколько кадров могут лететь без ожидания полного RTT.
-                    if len(outstanding) >= 18 or sum(outstanding)+len(queue.frames[0][1]) > MAX_QUEUE:
+                    if len(outstanding) >= 18 or sum(size for size,_ in outstanding)+len(queue.frames[0][1]) > MAX_QUEUE:
+                        queue.pressure_until = time.monotonic()+1.
                         credit.clear()
                         await asyncio.wait_for(credit.wait(), 6)
                         continue
                     stamp, data = queue.pop()
-                    outstanding.append(len(data))
+                    outstanding.append((len(data), time.monotonic()))
                     writer.write(HEADER.pack(stamp, len(data)))
                     for at in range(0, len(data), 4096):
                         while active() and member[2] is not None and member[2].qsize() >= 3:
+                            queue.pressure_until = time.monotonic()+1.
                             await asyncio.sleep(.01)
                         if not active():
                             return
@@ -266,6 +305,17 @@ class Tracks:
         for queue in self.targets.values():
             queue.put(stamp, data, key)
 
+    def adapt(self, device_busy=False):
+        now = time.monotonic()
+        if device_busy:
+            self.device_until = now + 1.
+        for queue in self.targets.values():
+            if queue.dropped or len(queue.frames) >= 5:
+                queue.pressure_until = now + 1.
+            queue.dropped = False
+        return self.quality.observe(now < self.device_until or
+                                    any(now < q.pressure_until for q in self.targets.values()), now)
+
     def push(self, arg):
         check(self.local and arg.get("id") == self.local["id"] and self.room == self.lobby.room)
         frames = arg.get("frames")
@@ -275,10 +325,8 @@ class Tracks:
             check(isinstance(encoded, str) and len(encoded) <= (MAX_FRAME+2)//3*4)
             data = base64.b64decode(encoded, validate=True)
             self.put(stamp, data)
-        congested = any(q.dropped for q in self.targets.values())
-        for queue in self.targets.values():
-            queue.dropped = False
-        return {"needKey": any(q.need_key for q in self.targets.values()), "congested": congested}
+        level = self.adapt(arg.get("busy") is True)
+        return {"needKey": any(q.need_key for q in self.targets.values()), "congested": level > 0, "level": level}
 
     async def receive(self, who, room, desc, reader, writer):
         desc = description(desc)
@@ -317,13 +365,20 @@ class Tracks:
                 check(last >= 0 or key)
                 last = stamp
                 queue.put(stamp, data, key)
+                # Отложенное подтверждение совместимо с v1 и передаёт давление декодера.
+                if who in self.receiver_busy or len(queue.frames) >= 8:
+                    await asyncio.sleep(.12)
                 writer.write(b"K" if queue.need_key else b"A")
                 await writer.drain()
         finally:
             if self.incoming.get(who, (None,))[0] is desc:
                 self.incoming.pop(who)
 
-    def snapshot(self, formats):
+    def snapshot(self, formats, busy=None):
+        if busy is None:
+            busy = []
+        check(isinstance(busy,list) and len(busy)<=7 and all(isinstance(who,str) for who in busy))
+        self.receiver_busy = self.incoming.keys() & set(busy)
         check(isinstance(formats, list) and len(formats) <= len(FORMATS) and all(isinstance(f, str) and f in FORMATS for f in formats))
         self.formats, self.last_poll, self.room = set(formats), time.monotonic(), self.lobby.room
         available = list(self.incoming.items())
@@ -339,5 +394,5 @@ class Tracks:
                     budget -= len(data)
                     batch.append({"ms": stamp, "data": base64.b64encode(data).decode("ascii")})
                 frames[who] = {"track": desc, "frames": batch}
-        return {"local": self.local, "tracks": frames, "error": self.error}
+        return {"local": self.local, "level": self.quality.level, "tracks": frames, "error": self.error}
 
