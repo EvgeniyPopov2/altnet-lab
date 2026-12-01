@@ -191,6 +191,39 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         slow.update(None,9.1)
         self.assertEqual(slow.video_window(36,24000,9.2),(36,24000))
 
+    def test_screen_credit_tracks_ack_time_and_fresh_audio_headroom(self):
+        audio = PeerPlayout(early_feedback=True)
+        def window(now, size=600, pending=20000, rtt=3.0):
+            return audio.screen_window(36, 24000, size, pending, rtt, 15, now)
+        normal = (36, 24000)
+        audio.update(600, 1, 700)
+        self.assertEqual(window(1.2), normal)
+        audio.update(600, 1.5, 700)
+        frames, size = window(1.6)
+        self.assertEqual(frames,52)
+        self.assertTrue(24000 < size <= 48000)
+        self.assertEqual(window(1.6, pending=48000), normal)
+        self.assertEqual(window(1.6, size=13000), normal)
+        self.assertEqual(window(1.6, rtt=.1), normal)
+        audio.update(320,2,700)
+        self.assertEqual(window(2.1), normal)
+        frames, size = window(2.6)
+        self.assertEqual(frames,48)
+        self.assertLessEqual(size,32000)
+        self.assertEqual(window(5.1), normal)
+        audio.update(600,6,700)
+        self.assertEqual(window(6.1), normal)
+        audio.update(40,6.2)
+        self.assertEqual(window(6.9), normal)
+        self.assertEqual(audio.video_window(*normal,6.9),(2,4000))
+        audio.update(160,7)
+        self.assertEqual(window(7.5), normal)
+        audio.update(None,8)
+        self.assertEqual(window(8.5), normal)
+        legacy=PeerPlayout()
+        legacy.update(600,1,700)
+        self.assertEqual(legacy.screen_window(36,24000,600,20000,3.,15,2),normal)
+
     def test_quality_probe_requires_all_receivers_and_expires(self):
         track=endpoint("a","abc")
         track.local={"v":2}
@@ -441,6 +474,57 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             replies.feed_data(track_ack(False,220))
             await reach("acked",1)
             self.assertEqual(sender.stages["noticeLeadSamples"],1)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+    async def test_screen_sends_past_original_byte_credit_until_audio_runs_low(self):
+        sender = endpoint("a","ab")
+        sender.snapshot(["720p30"])
+        desc = {"v":3, "id":"a"*32, "source":"screen", "codec":"vp8", "format":"720p30"}
+        sender.local = desc
+        sender.quality.level = 4
+        queue = Pictures(screen=True)
+        replies = asyncio.StreamReader()
+        offered = asyncio.Event()
+        class Writer:
+            def write(self, data): offered.set()
+            async def drain(self): pass
+            def close(self): pass
+        async def stream(*args): return replies, Writer()
+        sender.media_stream = stream
+        async def reach(field, count):
+            async def wait():
+                while sender.stages[field] < count: await asyncio.sleep(.002)
+            await asyncio.wait_for(wait(),2)
+        delta=picture("720p30",False)+bytes(3000)
+        queue.put(0,picture("720p30")+bytes(3000),True)
+        task=asyncio.create_task(sender.send({"id":"b"},sender.member("b"),desc,queue,playout_events=True))
+        try:
+            await asyncio.wait_for(offered.wait(),1)
+            await asyncio.sleep(.5)
+            replies.feed_data(b"A")
+            await reach("sent",1)
+            replies.feed_data(track_ack(False,600))
+            await reach("acked",1)
+            queue.put(1,delta,False)
+            await reach("sent",2)
+            await asyncio.sleep(.55)
+            replies.feed_data(track_ack(False,600))
+            await reach("acked",2)
+            for i in range(2,12):
+                queue.put(i,delta,False)
+            await reach("sent",12)
+            self.assertEqual(sender.stages["acked"],2)
+            self.assertGreater(sender.stages["wideByBytes"],0)
+            self.assertGreater(sender.stages["wideOver24k"],0)
+            replies.feed_data(b"L")
+            await reach("noticeLow",1)
+            queue.put(12,delta,False)
+            await asyncio.sleep(.04)
+            self.assertEqual(sender.stages["sent"],12)
+            replies.feed_data(track_ack(False,40)*10)
+            await reach("sent",13)
         finally:
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)

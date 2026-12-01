@@ -127,7 +127,9 @@ def sample(ui,phase):
     audio=ui("av_sweep_speech",checkParts=True,traceEdges=True)
     assert 0<=coalesced<=drawn and 0<=distinct<=drawn,(phase,drawn,distinct,coalesced)
     keys=("encoded","sent","sentBytes","acked","roundTripMs","creditMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy")
-    for optional in ("voiceWindowMs", "staleScreenFrames", "screenSourceSkips",
+    for optional in ("wideScreenFrames", "wideByCount", "wideByBytes", "wideDepthSum",
+                     "wideBytesSum", "wideOver36", "wideOver24k",
+                     "voiceWindowMs", "staleScreenFrames", "screenSourceSkips",
                      "noticeLow", "noticeHigh", "resumeByNotice", "resumeByAck",
                      "noticeLeadSamples", "noticeLeadMs", "resumeFrameSamples", "resumeFrameMs"):
         if optional in before and optional in after:
