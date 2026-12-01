@@ -75,6 +75,31 @@ def budget(geometry, level):
     return min(maximum, FPS_LIMIT[level]), max(12000, round(width*height*maximum*.05*RATE_FACTOR[level]))
 
 
+class FramePacer:
+    """Выбирает свежие кадры источника по часам выбранного режима."""
+    def __init__(self):
+        self.fps = None
+        self.last = None
+        self.deadline = 0.
+
+    def accept(self, now, fps):
+        period = 1 / fps
+        if fps != self.fps:
+            self.deadline = now if self.last is None else self.last + period
+            self.fps = fps
+        # Небольшой разброс времени захвата допустим у границы интервала.
+        earliest = self.deadline if self.last is None else max(self.deadline, self.last + period / 2)
+        if now + min(.002, period * .05) < earliest:
+            return False
+        if now - self.deadline >= period:
+            # После паузы начинаем с текущего кадра, без накопленного долга.
+            self.deadline = now + period
+        else:
+            self.deadline += period
+        self.last = now
+        return True
+
+
 def worker(settings):
     # Один открытый дескриптор выбранного устройства/окна на весь показ.
     # При смене бюджета заменяется только локальный VP8-кодировщик.
@@ -85,7 +110,7 @@ def worker(settings):
     control = sys.stdin.fileno()
     start = time.monotonic()
     previous = -1
-    next_frame = start
+    pacer = FramePacer()
     active_level = None
     level = 0
     encoder = graph = None
@@ -99,10 +124,9 @@ def worker(settings):
                 level = commands[-1] & 7
                 key |= any(b & 8 for b in commands)
             now = time.monotonic()
-            if now < next_frame or int((now-start)*1000) <= previous:
-                continue
             fps, rate = budget(geometry, level)
-            next_frame = max(now, next_frame) + 1/fps - min(.002, .05/fps)
+            if int((now-start)*1000) <= previous or not pacer.accept(now, fps):
+                continue
             if active_level != level:
                 encoder = av.CodecContext.create("libvpx", "w")
                 encoder.width, encoder.height, encoder.pix_fmt = width, height, "yuv420p"

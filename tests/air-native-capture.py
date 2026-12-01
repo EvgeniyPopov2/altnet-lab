@@ -1,4 +1,4 @@
-"""Run under xvfb-run. Capture only the disposable test display, using production FFmpeg/IVF."""
+"""Run under xvfb-run. Capture only the disposable test display, using the native VP8 encoder."""
 import asyncio
 import os
 from pathlib import Path
@@ -12,6 +12,29 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
 import air_capture
 from air_tracks import FORMATS, MAX_FRAME, keyframe
+
+
+class CaptureCadence(unittest.TestCase):
+    def test_fractional_source_rates_and_jitter(self):
+        for source in (24, 25, 30, 59.94):
+            for target in (1, 4, 10, 20, 30, 60):
+                with self.subTest(source=source, target=target):
+                    pacer = air_capture.FramePacer()
+                    times = [(i / source) + (.001 if i % 2 else 0)
+                             for i in range(round(12 * source))]
+                    accepted = [t for t in times if pacer.accept(t, target)]
+                    self.assertLessEqual(abs(len(accepted) - 12 * min(source, target)), 1)
+
+    def test_pause_and_quality_change(self):
+        pacer = air_capture.FramePacer()
+        self.assertTrue(pacer.accept(0, 20))
+        self.assertTrue(pacer.accept(8, 20))
+        self.assertFalse(pacer.accept(8.02, 20))
+        self.assertTrue(pacer.accept(8.05, 20))
+        self.assertFalse(pacer.accept(8.11, 1))
+        self.assertTrue(pacer.accept(9.05, 1))
+        self.assertTrue(pacer.accept(9.10, 20))
+        self.assertFalse(pacer.accept(9.11, 20))
 
 
 class NativeCapture(unittest.IsolatedAsyncioTestCase):
@@ -65,7 +88,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
                 if stamp>=7000:
                     self.stop()
             def adapt(self,busy):
-                return 3 if 1500<=self.stamps[-1]<4500 else 0
+                return 3 if 1500<=self.stamps[-1]<4500 else 1
         view=Viewer()
         with patch.object(air_capture,"screen_input",return_value=["-f","x11grab","-framerate","30","-i",air_capture.display_name()]) as picker:
             await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME),18)
@@ -76,6 +99,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(low,3)
         self.assertLessEqual(low,9)
         self.assertGreater(recovered,2*low)
+        self.assertLessEqual(recovered,42)
         self.assertTrue(all(b>a for a,b in zip(view.stamps,view.stamps[1:])))
 
     async def test_x11(self):
