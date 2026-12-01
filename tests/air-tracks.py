@@ -89,10 +89,12 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen,["trackQ.1.device","trackQ.0.recover"])
 
     def test_pacing_needs_queue_and_rising_delay(self):
-        self.assertEqual(pacing_rate(40000,2,2.1,2,12),0)
-        self.assertEqual(pacing_rate(40000,2,3.8,1,1),0)
-        self.assertEqual(pacing_rate(40000,2,3.8,1,8),16000)
-        self.assertEqual(pacing_rate(1000,2,3.8,1,8),6000)
+        self.assertEqual(pacing_rate(40000,2,1,2.1,2,12,24000),0)
+        self.assertEqual(pacing_rate(40000,2,1,3.8,1,1,24000),0)
+        self.assertEqual(pacing_rate(40000,2,1,3.8,1,8,24000),16000)
+        self.assertEqual(pacing_rate(1000,2,1,3.8,1,8,24000),6000)
+        self.assertEqual(pacing_rate(40000,2,2,3.8,1,8,24000),0)
+        self.assertEqual(pacing_rate(40000,2,1,3.8,1,8,4000),0)
 
     def test_select_common_mode(self):
         both = FORMAT_BITS["720p60"] | FORMAT_BITS["1080p30"]

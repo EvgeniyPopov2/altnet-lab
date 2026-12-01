@@ -312,7 +312,15 @@ class Panel:
                 const tile=win.document.createElement('canvas');tile.width=32;tile.height=18;
                 const ctx=tile.getContext('2d',{willReadFrequently:true});
                 let previous=null,count=0,draws=0,target=null,original=null,hook=null;
-                stage.dataset.qaFrames=stage.dataset.qaDraws='0';
+                let decoded=null,distinct=0,drawsSinceRefresh=0,coalesced=0;
+                stage.dataset.qaFrames=stage.dataset.qaDraws=stage.dataset.qaDistinct=stage.dataset.qaCoalesced='0';
+                function fingerprint(canvas){
+                    ctx.drawImage(canvas,0,0,32,18);
+                    const pixels=ctx.getImageData(0,0,32,18).data;
+                    let hash=0;for(let i=0;i<pixels.length;i+=4)
+                        hash=(Math.imul(hash,31)+((pixels[i]>>4)<<8)+((pixels[i+1]>>4)<<4)+(pixels[i+2]>>4))>>>0;
+                    return hash;
+                }
                 function detach(){
                     if(target && target.drawImage===hook)delete target.drawImage;
                 }
@@ -323,6 +331,10 @@ class Panel:
                     hook=Cu.exportFunction(function(...params){
                         const result=Reflect.apply(original,context,params);
                         stage.dataset.qaDraws=String(++draws);
+                        const hash=fingerprint(canvas);
+                        if(decoded!==null && decoded!==hash)stage.dataset.qaDistinct=String(++distinct);
+                        decoded=hash;
+                        if(drawsSinceRefresh++>0)stage.dataset.qaCoalesced=String(++coalesced);
                         return result;
                     },win);
                     context.drawImage=hook;
@@ -330,12 +342,10 @@ class Panel:
                 function scan(){
                     const picture=stage.querySelector('canvas');
                     if(picture){
-                        watch(picture);ctx.drawImage(picture,0,0,32,18);
-                        const pixels=ctx.getImageData(0,0,32,18).data;
-                        let hash=0;for(let i=0;i<pixels.length;i+=4)
-                            hash=(Math.imul(hash,31)+((pixels[i]>>4)<<8)+((pixels[i+1]>>4)<<4)+(pixels[i+2]>>4))>>>0;
+                        watch(picture);
+                        const hash=fingerprint(picture);
                         if(previous!==null && previous!==hash)stage.dataset.qaFrames=String(++count);
-                        previous=hash;
+                        previous=hash;drawsSinceRefresh=0;
                     }
                     if(stage.isConnected && win.performance.now()<end)win.requestAnimationFrame(scan);else detach();
                 }
@@ -344,7 +354,7 @@ class Panel:
             return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
                 const c=stage?.querySelector('canvas'), state={visible:!win.document.hidden,
                   receive:win.document.querySelector('select[aria-label="Приём HD до"]')?.value,format:stage?.querySelector('figcaption')?.textContent,
-                  painted:Number(stage?.dataset.qaFrames??0),drawn:Number(stage?.dataset.qaDraws??0),level:stage?.dataset.airLevel??null,hash:0,width:c?.width??0,height:c?.height??0,green:0,purple:0,
+                  painted:Number(stage?.dataset.qaFrames??0),drawn:Number(stage?.dataset.qaDraws??0),distinct:Number(stage?.dataset.qaDistinct??0),coalesced:Number(stage?.dataset.qaCoalesced??0),level:stage?.dataset.airLevel??null,hash:0,width:c?.width??0,height:c?.height??0,green:0,purple:0,
                   common:[...win.document.querySelectorAll('small[role=status]')].map(e=>e.textContent).join(' '),
                   error:[...win.document.querySelectorAll('dialog [role=alert]')].map(e=>e.textContent).join(' ')};
                 if(c){const t=win.document.createElement('canvas');t.width=48;t.height=32;

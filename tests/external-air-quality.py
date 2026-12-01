@@ -110,17 +110,19 @@ def sample(ui,phase):
     view=ui("hd_view")
     frames=view["painted"]
     drawn=view["drawn"]
+    distinct,coalesced=view["distinct"],view["coalesced"]
     after=ui("hd_stages")
     elapsed=time.monotonic()-began
     # Срез записи заканчивается до вычисления корреляции для обоих направлений.
     audio=ui("av_sweep_speech",checkParts=True)
+    assert 0<=coalesced<=drawn and 0<=distinct<=drawn
     assert drawn>0,"Decoder did not draw on the observed canvas"
     assert levels and len(pictures)>=2,(phase,len(pictures),view["error"][:160])
     counts={key:after[key]-value for key,value in before.items()}
     assert all(value>=0 for value in counts.values()) and all(counts[k]>0 for k in ("sent","acked","received","panel"))
     rates={k:round(counts[k]/elapsed,2) for k in ("encoded","sent","received","panel")}
     return dict(levels=levels,pictures=len(pictures),paintedFrames=frames,visibleFps=round(frames/PHASES[phase],2),
-                stageFps=rates,stageCounts=counts,decoderDrawFps=round(drawn/PHASES[phase],2),seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
+                stageFps=rates,stageCounts=counts,decoderDraws=drawn,distinctDecoded=distinct,coalescedDraws=coalesced,decoderDrawFps=round(drawn/PHASES[phase],2),seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
 
 
 def speech_passed(rows):

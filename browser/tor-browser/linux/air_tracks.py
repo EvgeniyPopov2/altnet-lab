@@ -86,10 +86,11 @@ class Quality:
         return self.level
 
 
-def pacing_rate(delivered, elapsed, rtt, best_rtt, pending):
+def pacing_rate(delivered, elapsed, media_seconds, rtt, best_rtt, pending, queued_bytes):
     # Скорость вычисляется по подтверждённым байтам конкретного получателя.
     # Пустую очередь и обычную задержку длинного маршрута не ограничиваем.
-    if elapsed <= 0 or pending < 3 or rtt <= max(.8, best_rtt * 1.4 + .20):
+    if (elapsed <= 0 or media_seconds >= .8*elapsed or pending < 3 or queued_bytes < 8000
+            or rtt <= max(.8, best_rtt * 1.4 + .20)):
         return 0
     return max(6000., .80 * delivered / elapsed)
 
@@ -327,11 +328,12 @@ class Tracks:
                         delivered = 0
                     elif now-window_time >= 2:
                         elapsed = now-window_time
-                        pace = pacing_rate(delivered, elapsed, rtt, oldest_rtt, len(outstanding))
-                        pace_until = now+3.
-                        delivered = 0
                         media_seconds = (stamp-window_stamp)/1000
                         queued_bytes = sum(item[0] for item in outstanding)
+                        pace = pacing_rate(delivered, elapsed, media_seconds, rtt, oldest_rtt,
+                                           len(outstanding), queued_bytes)
+                        pace_until = now + min(2., elapsed)
+                        delivered = 0
                         if (media_seconds < .65*elapsed and queued_bytes >= 24000
                                 and rtt > oldest_rtt+.4 and len(outstanding) >= 3):
                             queue.pressure_reason = "delivery"
