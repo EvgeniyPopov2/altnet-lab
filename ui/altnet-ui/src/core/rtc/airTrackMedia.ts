@@ -10,7 +10,8 @@ export type TrackInfo = {v:1; id:string; source:TrackSource; format:TrackFormat;
 export type Packet = {ms:number; data:string};
 export type TrackBatch = {track:TrackInfo; frames:Packet[]};
 export type NativeCapture = {camera:boolean;screen:boolean};
-export type TrackSnapshot = {local:TrackInfo|null; tracks:Record<string,TrackBatch>; error:string; capture?:NativeCapture};
+export const qualityFPS = [60,20,10,4,1] as const;
+export type TrackSnapshot = {level?:number; local:TrackInfo|null; tracks:Record<string,TrackBatch>; error:string; capture?:NativeCapture};
 const maxFrame = 96 * 1024;
 const byteBudget = 192 * 1024;
 
@@ -50,6 +51,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   let callback=0, forceKey=true, waitingForKey=true, draining=false, buffered=0, inputStamp=-1;
   let lastKey=-2000;
   let maximumBitrate=config.bitrate!;
+  let level=0, deviceBusyUntil=0;
   let currentBitrate=maximumBitrate, lastChange=-10000, lastPressure=-10000;
   const pending:Packet[]=[];
   const stop=()=>{
@@ -81,6 +83,13 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
       forceKey=true;
     }
   }
+  function applyLevel(next:number){
+    if(!encoder || encoder.state!=="configured" || next===level || !Number.isInteger(next) || next<0 || next>4) return;
+    level=next;
+    currentBitrate=Math.max(12000,Math.round(maximumBitrate*[1,.48,.19,.065,.012][level]));
+    encoder.configure({...config,bitrate:currentBitrate,framerate:Math.min(config.framerate!,qualityFPS[level])});
+    forceKey=true;
+  }
   async function drain() {
     if (draining || closed) return;
     draining=true;
@@ -88,8 +97,9 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
       while (!closed && pending.length) {
         const frames=pending.splice(0,6);
         buffered-=frames.reduce((n,f)=>n+f.data.length,0);
-        const reply=await airRequest<{needKey:boolean;congested:boolean}>("airTrackPush",{room,id,frames});
-        adapt(reply.congested);
+        const reply=await airRequest<{needKey:boolean;congested:boolean;level?:number}>("airTrackPush",{room,id,frames,busy:performance.now()<deviceBusyUntil});
+        if(reply.level!==undefined) applyLevel(reply.level);
+        else adapt(reply.congested);
         if (reply.needKey) forceKey=true;
       }
     } catch { error("Передача остановлена. Проверьте соединение с участниками."); }
@@ -142,7 +152,8 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
       if (closed) return;
       if (chunk.byteLength>maxFrame || buffered+4*Math.ceil(chunk.byteLength/3)>byteBudget || pending.length>=12) {
         pending.length=0;buffered=0;forceKey=waitingForKey=true;
-        adapt(true,chunk.byteLength>maxFrame);
+        deviceBusyUntil=performance.now()+1200;
+        if(performance.now()-lastChange>=600){applyLevel(Math.min(level+1,4));lastChange=performance.now();}
         if(chunk.byteLength>maxFrame) return;
       }
       if (waitingForKey && chunk.type!=="key") return;
@@ -158,6 +169,8 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
       if (closed || !encoder || !ctx) return;
       origin??=metadata.mediaTime;
       const ms=Math.max(0,Math.round((metadata.mediaTime-origin)*1000));
+      if(encoder.encodeQueueSize>=2) deviceBusyUntil=performance.now()+1000;
+      const targetFPS=Math.min(fps,qualityFPS[level]);
       if (ms>inputStamp && ms+3>=nextFrame && encoder.encodeQueueSize<2 && video.videoWidth) {
         const scale=Math.min(width/video.videoWidth,height/video.videoHeight);
         const w=Math.round(video.videoWidth*scale),h=Math.round(video.videoHeight*scale);
@@ -169,7 +182,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
           encoder.encode(frame,{keyFrame:key});
           if(key){lastKey=ms;forceKey=false;}
           inputStamp=ms;
-          nextFrame=Math.max(nextFrame+1000/fps,ms+1000/fps/2);
+          nextFrame=Math.max(nextFrame+1000/targetFPS,ms+1000/targetFPS/2);
         } catch {error("Не удалось закодировать видео.");}
         finally {frame.close();}
       }
@@ -184,6 +197,8 @@ export class TrackDisplay {
   readonly canvas=document.createElement("canvas");
   private decoder:VideoDecoder;
   private waitingForKey=true;
+  private pressureUntil=0;
+  get busy(){return performance.now()<this.pressureUntil;}
   readonly info:TrackInfo;
   constructor(info:TrackInfo, failed:()=>void) {
     this.info=info;
@@ -202,7 +217,7 @@ export class TrackDisplay {
       const binary=atob(f.data);
       const data=Uint8Array.from(binary,c=>c.charCodeAt(0));
       const key=(data[0]&1)===0;
-      if(this.decoder.decodeQueueSize>=5){ this.waitingForKey=true; continue; }
+      if(this.decoder.decodeQueueSize>=5){ this.pressureUntil=performance.now()+1000; this.waitingForKey=true; continue; }
       if(this.waitingForKey && !key) continue;
       this.waitingForKey=false;
       this.decoder.decode(new EncodedVideoChunk({type:key?"key":"delta",timestamp:f.ms*1000,data}));

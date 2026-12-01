@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { airRequest } from "../../core/rtc/contactAir";
-import { captureTrack, receiverFormats, TrackDisplay, trackFormats, type TrackFormat, type TrackSource, type TrackSnapshot } from "../../core/rtc/airTrackMedia";
+import { captureTrack, qualityFPS, receiverFormats, TrackDisplay, trackFormats, type TrackFormat, type TrackSource, type TrackSnapshot } from "../../core/rtc/airTrackMedia";
 
 function storedFormat(key:string,fallback:TrackFormat):TrackFormat {
   try {
@@ -20,13 +20,14 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
     return native[kind] || (typeof VideoEncoder==="function" && typeof navigator.mediaDevices?.[kind==="screen"?"getDisplayMedia":"getUserMedia"]==="function");
   }
   const [source,setSource]=useState<TrackSource|null>(null);
+  const [level,setLevel]=useState(0);
   const [actualFormat,setActualFormat]=useState<TrackFormat|null>(null);
   const [error,setError]=useState("");
   const local=useRef<ReturnType<typeof captureTrack>|null>(null);
   const stage=useRef<HTMLDivElement>(null);
   const labels=useRef(names);
   useEffect(()=>{labels.current=names;},[names]);
-  function stop() {local.current?.stop();local.current=null;setSource(null);setActualFormat(null);}
+  function stop() {local.current?.stop();local.current=null;setSource(null);setActualFormat(null);setLevel(0);}
   useEffect(()=>{
     let ended=false, timer=0;
     const displays=new Map<string,TrackDisplay>();
@@ -44,10 +45,11 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
         const observed=local.current, observedId=observed?.id;
         const [width,,fps]=trackFormats[limit.current];
         const accepted=document.hidden?[]:supported.filter(f=>trackFormats[f][0]<=width && trackFormats[f][2]<=fps);
-        const s=await airRequest<TrackSnapshot>("airTrackPoll",{room,formats:accepted});
+        const busy=[...displays].filter(([,display])=>display.busy).map(([who])=>who);
+        const s=await airRequest<TrackSnapshot>("airTrackPoll",{room,formats:accepted,busy});
         if(ended) return;
         if(!nativeSeen){nativeSeen=true;setFormats(supported);setNative(s.capture??{camera:false,screen:false});}
-        if(observedId && observed===local.current && s.local?.id===observedId) setActualFormat(s.local.format);
+        if(observedId && observed===local.current && s.local?.id===observedId) {setActualFormat(s.local.format);setLevel(s.level??0);}
         if(observedId && observed===local.current && s.local?.id!==observedId){
           stop();if(s.error)setError(s.error);
         }
@@ -83,7 +85,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
     } catch(e){setError(e instanceof Error?e.message:"Источник недоступен.");}
   }
   return <>
-    <div ref={stage} className="air-cameras air-track-stage"/>
+    <div ref={stage} data-air-level={source && actualFormat ? level : undefined} className="air-cameras air-track-stage"/>
     {formats.length>0 && <div className="air-media-tools">
       <label>Приём HD до <select aria-label="Приём HD до" value={receiveLimit} onChange={e=>{
         const value=e.target.value as TrackFormat;limit.current=value;setReceiveLimit(value);
@@ -104,6 +106,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
       </>}
     </div>}
     {source && actualFormat && actualFormat!==format && <small role="status">Общий режим участников · {trackFormats[actualFormat][1]}p · {trackFormats[actualFormat][2]} кадров/с</small>}
+    {source && actualFormat && level>0 && <small role="status">Качество снижено · до {Math.min(trackFormats[actualFormat][2],qualityFPS[level])} кадров/с</small>}
     {error&&<p role="alert">{error}</p>}
   </>;
 }

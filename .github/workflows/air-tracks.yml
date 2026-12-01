@@ -29,8 +29,8 @@ jobs:
       - name: Native Ubuntu screen capture on an isolated display
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth x11-utils zenity xdotool
-          XDG_SESSION_TYPE=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24" python3 -B tests/air-native-capture.py
+          sudo apt-get install -y --no-install-recommends ffmpeg python3-av xvfb xauth x11-utils zenity xdotool
+          XDG_SESSION_TYPE=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24" /usr/bin/python3 -B tests/air-native-capture.py
       - name: Build application and verify real VP8 through two native endpoints
         working-directory: ui/altnet-ui
         env:

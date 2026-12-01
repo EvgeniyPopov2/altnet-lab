@@ -1,6 +1,9 @@
 """Local Linux capture for the trusted Air panel. No URLs or shell commands from IPC."""
 import asyncio
-import math
+from fractions import Fraction
+import json
+import select
+import sys
 import os
 from pathlib import Path
 import re
@@ -61,47 +64,117 @@ async def screen_input(fps):
     return args + ["-i", display]
 
 
+# Внутренний канал от изолированного процесса захвата: размер, время кадра, занятость.
+RECORD = struct.Struct("!IIB")
+FPS_LIMIT = (60, 20, 10, 4, 1)
+RATE_FACTOR = (1., .48, .19, .065, .012)
+
+
+def budget(geometry, level):
+    width, height, maximum = geometry
+    return min(maximum, FPS_LIMIT[level]), max(12000, round(width*height*maximum*.05*RATE_FACTOR[level]))
+
+
+def worker(settings):
+    # Один открытый дескриптор выбранного устройства/окна на весь показ.
+    # При смене бюджета заменяется только локальный VP8-кодировщик.
+    import av
+    from av.filter import Graph
+    geometry, kind, source, options, max_frame = settings
+    width, height, _ = geometry
+    control = sys.stdin.fileno()
+    start = time.monotonic()
+    previous = -1
+    next_frame = start
+    active_level = None
+    level = 0
+    encoder = graph = None
+    key = True
+    with av.open(source, format=kind, options=options) as capture:
+        for frame in capture.decode(video=0):
+            if select.select([control], [], [], 0)[0]:
+                commands = os.read(control, 256)
+                if not commands:
+                    return
+                level = commands[-1] & 7
+                key |= any(b & 8 for b in commands)
+            now = time.monotonic()
+            if now < next_frame or int((now-start)*1000) <= previous:
+                continue
+            fps, rate = budget(geometry, level)
+            next_frame = max(now, next_frame) + 1/fps - min(.002, .05/fps)
+            if active_level != level:
+                encoder = av.CodecContext.create("libvpx", "w")
+                encoder.width, encoder.height, encoder.pix_fmt = width, height, "yuv420p"
+                encoder.time_base, encoder.framerate = Fraction(1,1000), Fraction(fps,1)
+                encoder.bit_rate, encoder.gop_size, encoder.thread_count = rate, max(2, fps*2), 2
+                encoder.options = {"deadline":"realtime","cpu-used":"8","lag-in-frames":"0",
+                                   "maxrate":str(rate),"bufsize":str(max(4000,rate//3))}
+                encoder.open()
+                active_level = level
+                key = True
+            if graph is None:
+                graph = Graph()
+                source_filter = graph.add_buffer(template=frame)
+                scale = graph.add("scale", f"{width}:{height}:force_original_aspect_ratio=decrease")
+                pad = graph.add("pad", f"{width}:{height}:(ow-iw)/2:(oh-ih)/2")
+                fmt = graph.add("format", "pix_fmts=yuv420p")
+                sink = graph.add("buffersink")
+                for a,b in ((source_filter,scale),(scale,pad),(pad,fmt),(fmt,sink)):
+                    a.link_to(b)
+                graph.configure()
+            graph.push(frame)
+            output = graph.pull()
+            previous = int((now-start)*1000)
+            output.pts, output.time_base = previous, encoder.time_base
+            output.pict_type = "I" if key else "NONE"
+            for packet in encoder.encode(output):
+                oversize = packet.size > max_frame
+                data = b"" if oversize else bytes(packet)
+                busy = oversize or time.monotonic()-now > .85/fps
+                sys.stdout.buffer.write(RECORD.pack(len(data),previous,busy)+data)
+                sys.stdout.buffer.flush()
+                key = oversize
+
+
 async def run(tracks, desc, geometry, camera, device, max_frame):
-    width,height,fps=geometry
     try:
-        if desc["source"]=="camera":
-            args=camera(device)
-            index=args.index("-i")
-            args=args[:index]+["-framerate",str(fps),"-video_size",f"{width}x{height}"]+args[index:]
+        if desc["source"] == "camera":
+            args = camera(device)
+            kind, source, options = "video4linux2", args[args.index("-i")+1], {}
         else:
-            args=["/usr/bin/ffmpeg","-nostdin","-loglevel","error",*await screen_input(fps)]
-        target=math.ceil(width*height*fps*.05)
-        vf=f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
-        # Passthrough timestamps prevent duplicated pictures when a camera runs slowly.
-        args += ["-an","-vf",vf,"-vsync","vfr","-c:v","libvpx","-pix_fmt","yuv420p",
-                 "-deadline","realtime","-cpu-used","8","-lag-in-frames","0","-threads","2",
-                 "-g",str(fps),"-b:v",str(target),"-maxrate",str(target),"-bufsize",str(target//3),
-                 "-f","ivf","pipe:1"]
-        if tracks.local is not desc: return
-        proc=await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+            args = await screen_input(geometry[2])
+            kind, source, options = "x11grab", args[-1], dict(zip(args[2:-2:2],args[3:-2:2]))
+            options = {k.lstrip("-"):v for k,v in options.items()}
+        if tracks.local is not desc:
+            return
+        settings = json.dumps([geometry,kind,source,options,max_frame])
+        proc = await asyncio.create_subprocess_exec(sys.executable,"-IB",str(Path(__file__).resolve()),settings,
+            stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
         try:
-            header=await asyncio.wait_for(proc.stdout.readexactly(32),10)
-            if header[:4]!=b"DKIF" or header[8:12]!=b"VP80" or struct.unpack_from("<HH",header,12)!=(width,height):
-                raise ValueError("Источник не поддерживает выбранный режим.")
-            rate,scale=struct.unpack_from("<II",header,16)
-            if not rate or not scale: raise ValueError("Некорректные часы видео.")
-            first=None
+            last_command = None
             while tracks.local is desc:
-                h=await asyncio.wait_for(proc.stdout.readexactly(12),8)
-                size,pts=struct.unpack("<IQ",h)
-                if not 3<size<=max_frame:
-                    raise ValueError("Кадр превысил лимит. Выберите меньшее разрешение.")
-                data=await asyncio.wait_for(proc.stdout.readexactly(size),4)
-                if first is None: first=pts
-                if time.monotonic()-tracks.last_poll>4:
-                    raise ValueError("Панель звонка закрыта.")
-                stamp=(pts-first)*1000*scale//rate
-                if stamp>tracks.last_stamp:
-                    tracks.put(stamp,data)
+                header = await asyncio.wait_for(proc.stdout.readexactly(RECORD.size), 10)
+                size, stamp, busy = RECORD.unpack(header)
+                if size > max_frame or time.monotonic()-tracks.last_poll > 4:
+                    raise ValueError("Показ остановлен. Проверьте панель звонка.")
+                if size:
+                    data = await asyncio.wait_for(proc.stdout.readexactly(size), 4)
+                    tracks.put(stamp, data)
+                level = tracks.adapt(bool(busy))
+                request_key = any(q.need_key for q in tracks.targets.values())
+                command = level | (8 if request_key else 0)
+                if command != last_command:
+                    proc.stdin.write(bytes([command]))
+                    await proc.stdin.drain()
+                    last_command = command
         finally:
             await terminate(proc)
     except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError) as exc:
         if tracks.local is desc:
             tracks.stop()
-            tracks.error=str(exc) if isinstance(exc,ValueError) else "Источник видео недоступен. Проверьте устройство и выбранную частоту."
+            tracks.error=str(exc) if isinstance(exc,ValueError) else "Источник видео недоступен. Проверьте выбранное устройство."
 
+
+if __name__ == "__main__":
+    worker(json.loads(sys.argv[1]))

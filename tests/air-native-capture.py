@@ -48,6 +48,36 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
             choice.cancel()
             await asyncio.gather(choice, return_exceptions=True)
 
+    async def test_encoder_changes_budget_without_reopening_screen(self):
+        desc={"source":"screen","format":"720p30"}
+        class Viewer:
+            local=desc
+            last_poll=time.monotonic()
+            targets={}
+            error=""
+            def __init__(self):
+                self.stamps=[]
+            def stop(self):
+                self.local=None
+            def put(self,stamp,data):
+                self.last_poll=time.monotonic()
+                self.stamps.append(stamp)
+                if stamp>=7000:
+                    self.stop()
+            def adapt(self,busy):
+                return 3 if 1500<=self.stamps[-1]<4500 else 0
+        view=Viewer()
+        with patch.object(air_capture,"screen_input",return_value=["-f","x11grab","-framerate","30","-i",air_capture.display_name()]) as picker:
+            await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME),18)
+        self.assertFalse(view.error,view.error)
+        picker.assert_awaited_once()
+        low=sum(2200<=ms<4200 for ms in view.stamps)
+        recovered=sum(4900<=ms<6900 for ms in view.stamps)
+        self.assertGreaterEqual(low,3)
+        self.assertLessEqual(low,9)
+        self.assertGreater(recovered,2*low)
+        self.assertTrue(all(b>a for a,b in zip(view.stamps,view.stamps[1:])))
+
     async def test_x11(self):
         self.assertTrue(air_capture.display_name(),"Run with xvfb-run and XDG_SESSION_TYPE=x11")
         for fmt,geometry in FORMATS.items():
@@ -59,6 +89,8 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
                 error=""
                 count=0
                 started=None
+                targets={}
+                def adapt(self, busy): return 0
                 def stop(self): self.local=None
                 def put(self,stamp,data):
                     if self.count==0:

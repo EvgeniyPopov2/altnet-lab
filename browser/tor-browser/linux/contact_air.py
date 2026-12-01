@@ -527,7 +527,7 @@ class Lobby:
             if op == "airTrackPush":
                 return self.tracks.push(arg)
             if op == "airTrackPoll":
-                return {**self.tracks.snapshot(arg.get("formats")), "capture":capture_module["capabilities"]()}
+                return {**self.tracks.snapshot(arg.get("formats"), arg.get("busy")), "capture":capture_module["capabilities"]()}
             if self.tracks.local and self.tracks.local["id"] == arg.get("id"):
                 self.tracks.stop()
             return None
