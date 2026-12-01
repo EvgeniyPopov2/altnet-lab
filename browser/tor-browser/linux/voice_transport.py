@@ -820,6 +820,10 @@ class PlayoutReserve:
             self.gap_until=0.
 
     def submitted(self, now):
+        # Если вывод задержался, полная очередь декодера сама по себе
+        # не подтверждает, что в это время речь поступала в динамик.
+        if self.started and now - self.output_until >= .06:
+            self.gap_until = now + 2.
         self.started=True
         # Это оценка отданного Pulse остатка. При заблокированной записи
         # новый кадр ещё не учитывается. Задержку устройства не прибавляем.

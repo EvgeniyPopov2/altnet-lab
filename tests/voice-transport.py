@@ -125,8 +125,20 @@ class PlayoutReserveTests(unittest.TestCase):
             reserve.taking(b"b")
         reserve.queued(b"")
         reserve.taking(b"")
-        self.assertIsNone(reserve.feedback_ms(2.))
+        self.assertIsNone(reserve.feedback_ms(3.3))
         self.assertEqual(reserve.gap_until,0.)
+
+    def test_full_decoder_queue_does_not_hide_delayed_audio_output(self):
+        reserve = voice.PlayoutReserve()
+        for _ in range(20):
+            reserve.queued(b"frame")
+        reserve.taking(b"frame")
+        reserve.submitted(1.)
+        reserve.taking(b"frame")
+        reserve.submitted(1.25)
+        self.assertGreater(reserve.milliseconds(1.25), 300)
+        self.assertEqual(reserve.feedback_ms(1.25), 0)
+        self.assertGreater(reserve.feedback_ms(3.26), 300)
 
     def test_burst_writes_do_not_inflate_device_tail(self):
         reserve = voice.PlayoutReserve()

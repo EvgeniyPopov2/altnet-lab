@@ -91,9 +91,8 @@ def picture_window(version, size, pending, budget, rtt, fps, healthy, voice_late
     # На длинном маршруте более крупный опорный кадр раньше возвращал лимит
     # к 18 кадрам посреди потока небольших дельт. Разрешаем продолжить в том
     # же ограниченном числе байт, только пока у адресата есть запас речи.
-    if version == 3 and healthy and not voice_late and rtt >= DISTANT_RTT and fps <= 15 and size <= 8192 and pending + size <= 24000:
-        slots = min(60, max(36, round(rtt * fps) + 4))
-        return slots, max(byte_limit, 24000), True
+    if version == 3 and healthy and not voice_late and rtt >= DISTANT_RTT and fps <= 15 and 1600 < size <= 8192 and pending + size <= 24000:
+        return 36, max(byte_limit, 24000), True
     return slots, byte_limit, small
 
 
@@ -410,13 +409,14 @@ class Tracks:
                 queue.clear()
             outstanding = deque()
             receiver_audio=PeerPlayout()
+            slow_until = 0.
             latest_rtt = oldest_rtt = handshake_rtt
             pace = pace_until = 0.
             credit = asyncio.Event()
             credit.set()
 
             async def feedback():
-                nonlocal latest_rtt, oldest_rtt, pace, pace_until, budget
+                nonlocal latest_rtt, oldest_rtt, pace, pace_until, budget, slow_until
                 delivered = confirmed = 0
                 last_rtt = handshake_rtt
                 window_time = window_stamp = None
@@ -453,6 +453,10 @@ class Tracks:
                                            len(outstanding), queued_bytes)
                         if desc["v"]>=2:
                             fps=spatial_modes(desc["format"])[self.quality.level][2]
+                            # Рост задержки одновременно с потерей темпа доставки
+                            # виден раньше следующего отчёта о запасе речи.
+                            if desc["v"] == 3 and (pace or (queued_bytes >= 4000 and rtt > 1.15*last_rtt+.12 and confirmed < .9*fps*elapsed)):
+                                slow_until = now + 3.
                             healthy=(confirmed>=.78*fps*elapsed and media_seconds>=.85*elapsed
                                      and rtt<=last_rtt*1.25+.15 and queued_bytes<=24000
                                      and not receiver_audio.pressure(member[1],now))
@@ -490,7 +494,7 @@ class Tracks:
                     now = time.monotonic()
                     size = len(queue.frames[0][1])
                     fps = spatial_modes(desc["format"])[self.quality.level][2]
-                    voice_late = receiver_audio.pressure(member[1],now)
+                    voice_late = receiver_audio.pressure(member[1],now) or now < slow_until
                     healthy = receiver_audio.ms is not None and now <= receiver_audio.until and receiver_audio.ms >= 160
                     frame_limit, byte_limit, small = picture_window(desc["v"], size, pending_bytes, budget, latest_rtt, fps, healthy, voice_late)
                     byte_blocked = outstanding and pending_bytes+size > byte_limit

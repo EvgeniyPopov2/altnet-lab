@@ -112,8 +112,8 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
     def test_bounded_keyframe_credit_on_long_route(self):
         def window(version=3, size=3600, pending=16000, rtt=4, fps=12, healthy=True, late=False):
             return picture_window(version, size, pending, 12000, rtt, fps, healthy, late)
-        self.assertEqual(window(), (52, 24000, True))
-        self.assertEqual(window(rtt=12)[0], 60)
+        self.assertEqual(window(), (36, 24000, True))
+        self.assertEqual(window(rtt=12)[0], 36)
         for change in (dict(version=2),dict(healthy=False),dict(late=True),dict(size=9000),
                        dict(pending=21000),dict(fps=30),dict(rtt=.1)):
             self.assertEqual(window(**change), (18, 12000, False))
