@@ -159,6 +159,47 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         c.delivery_window(start+12,False)
         self.assertFalse(c.ready_to_probe(start+12))
 
+    def test_economical_detail_and_legacy_geometry(self):
+        previous = spatial_modes("720p30",2)
+        current = spatial_modes("720p30",3)
+        self.assertEqual(current[3], (640,360,12,62000))
+        self.assertEqual(previous[3], (320,180,12,62000))
+        self.assertEqual(previous[4], current[4])
+        for width,height,*_ in previous + current:
+            data = picture("720p30")[:6]+struct.pack("<HH",width,height)
+            self.assertTrue(keyframe(data,"720p30",3))
+
+    def test_drained_queue_does_not_lower_detail(self):
+        tracks = endpoint("a","ab")
+        tracks.local = {"v":3}
+        tracks.quality.level = 2
+        queue = Pictures()
+        queue.accepted = True
+        tracks.targets = {"b":queue}
+        start = tracks.quality.last_change + 2
+        def observe(seconds):
+            with patch("air_tracks.time.monotonic", return_value=start+seconds):
+                return tracks.adapt()
+        for stamp in range(5):
+            queue.put(stamp,b"x",True)
+        self.assertEqual(observe(0),2)
+        while queue.frames:
+            queue.pop()
+        self.assertEqual(observe(.4),2)
+        queue.waiting_for_credit = True
+        self.assertEqual(observe(.7),2)
+        queue.waiting_for_credit = False
+        self.assertEqual(observe(1.1),2)
+        for stamp in range(5):
+            queue.put(stamp,b"x",True)
+        self.assertEqual(observe(1.2),2)
+        self.assertEqual(observe(1.6),3)
+        self.assertFalse(queue.frames)
+        self.assertEqual(observe(1.7),3)
+        queue.dropped = True
+        self.assertEqual(observe(3),3)
+        self.assertEqual(observe(3.4),4)
+
     def test_select_common_mode(self):
         both = FORMAT_BITS["720p60"] | FORMAT_BITS["1080p30"]
         self.assertEqual(common_format("camera", "1080p60", [both, ALL_FORMATS]), "720p60")
