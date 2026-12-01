@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
-from air_tracks import PeerPlayout, track_ack, read_ack, spatial_modes, Quality, flight_limit, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
+from air_tracks import picture_window, PeerPlayout, track_ack, read_ack, spatial_modes, Quality, flight_limit, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
 
 
 async def offer(writer, value):
@@ -108,6 +108,17 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(flight_limit(64000, 4, .8, 32000, 2), 15200)
         self.assertEqual(flight_limit(16000, 5, .8, 1000, 2), 12000)
         self.assertEqual(flight_limit(MAX_QUEUE, .02, .02, 80000, 2), MAX_QUEUE)
+
+    def test_bounded_keyframe_credit_on_long_route(self):
+        def window(version=3, size=3600, pending=16000, rtt=4, fps=12, healthy=True, late=False):
+            return picture_window(version, size, pending, 12000, rtt, fps, healthy, late)
+        self.assertEqual(window(), (52, 24000, True))
+        self.assertEqual(window(rtt=12)[0], 60)
+        for change in (dict(version=2),dict(healthy=False),dict(late=True),dict(size=9000),
+                       dict(pending=21000),dict(fps=30),dict(rtt=.1)):
+            self.assertEqual(window(**change), (18, 12000, False))
+        self.assertEqual(window(version=2,size=400,healthy=False), (36, 18000, True))
+        self.assertEqual(window(size=400,late=True), (36, 12000, True))
 
     def test_remote_reserve_is_directional_and_expires(self):
         peer=PeerPlayout()
