@@ -173,14 +173,18 @@ def runner(ui,cfg):
                 guest["exchange"](cfg,"avDone"+phase,True)
                 guest["exchange"](cfg,"avAck"+phase)
             print("Received on Ubuntu",phase,json.dumps(result[phase]),flush=True)
-    ui("av_stop")
-    ui("hd_screen",start=False)
-    assert ui("airview")["phase"]=="connected"
+    # Оба участника остаются в комнате, пока хозяин проверяет выключение камеры.
     guest["exchange"](cfg,"avReceipt",True)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
         print("Ubuntu · screen to node1, camera from node1",json.dumps(result),file=out)
     camera_ok=guest["exchange"](cfg,"avAckfinished")
-    guest["exchange"](cfg,"avDonefinished",True)
+    try:
+        ui("hd_screen",start=False)
+        guest["wait"](lambda:ui("hd_view"),lambda s:s["level"] is None,"screen stopped",12)
+        ui("av_stop")
+        assert ui("airview")["phase"]=="connected"
+    finally:
+        guest["exchange"](cfg,"avDonefinished",True)
     assert camera_ok is True,"Node1 did not pass the video and speech checks"
     assert speech_passed(result),"Remote speech on Ubuntu or its microphone missed phrase checks"
     assert verdict(result),"Screen did not lower and regain quality"
@@ -212,11 +216,16 @@ def host(e,slot,wait,mark):
         mark("Received on node1 "+phase+" "+json.dumps(result[phase]))
         wait(lambda:slot("avDone"+phase),bool,"remote sampled: "+phase,100)
         slot("avAck"+phase,True)
-    wait(lambda:slot("avReceipt"),bool,"remote stopped screen",80)
-    ui("av_stop")
-    ui("hd_camera",start=False)
-    assert ui("airview")["phase"]=="connected"
-    slot("avAckfinished",verdict(result) and speech_passed(result))
+    wait(lambda:slot("avReceipt"),bool,"remote recorded all phases",80)
+    stopped=False
+    try:
+        ui("hd_camera",start=False)
+        wait(lambda:ui("hd_view"),lambda s:s["level"] is None,"camera stopped",12)
+        ui("av_stop")
+        stopped=ui("airview")["phase"]=="connected"
+    finally:
+        slot("avAckfinished",stopped and verdict(result) and speech_passed(result))
+    assert stopped,"Camera did not stop in the connected room"
     wait(lambda:slot("avDonefinished"),bool,"receipt for both endpoints",100)
     assert speech_passed(result),"Remote speech on node1 or its microphone missed phrase checks"
     assert verdict(result),"Camera did not lower and regain quality"
