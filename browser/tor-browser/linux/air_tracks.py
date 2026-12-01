@@ -28,7 +28,7 @@ def common_format(source, maximum, masks):
     width,_,fps=FORMATS[maximum]
     choices=[name for name,(w,_,rate) in FORMATS.items()
              if w<=width and rate<=fps and allowed & FORMAT_BITS[name]]
-    if not choices:raise ValueError("У участников нет общего режима HD в выбранных пределах.")
+    if not choices:raise TrackUnavailable("У участников нет общего режима HD в выбранных пределах.")
     def rank(name):
         w,_,rate=FORMATS[name]
         return (w,rate) if source=="screen" else (rate,w)
@@ -57,6 +57,10 @@ def keyframe(data, fmt):
         check(len(data) >= 10 and data[3:6] == b"\x9d\x01\x2a")
         check(struct.unpack_from("<HH", data, 6) == FORMATS[fmt][:2])
     return key
+
+
+class TrackUnavailable(ValueError):
+    """Сообщение для доверенной панели. Тексты задаёт только местный обработчик."""
 
 
 class Quality:
@@ -184,33 +188,38 @@ class Tracks:
         room=self.lobby.room
         peers=[p for p in self.lobby.roster if p["id"]!=self.lobby.me["id"]]
         members=[self.member(p["id"]) for p in peers]
-        check(room and self.lobby.session.phase=="connected" and 0<len(peers)<=7 and all(members))
+        if not (room and self.lobby.session.phase=="connected" and 0<len(peers)<=7 and all(members)):
+            raise TrackUnavailable("Дождитесь подключения звука у всех участников.")
         async def query(peer):
-            known,der=self.lobby.known[peer["id"]]
-            check(known==peer)
+            record=self.lobby.known.get(peer["id"])
+            if not record or record[0]!=peer:
+                raise TrackUnavailable("Участник изменил карточку. Откройте вызов из проверенных контактов.")
+            _,der=record
             reader,writer=await self.lobby.signal_stream(peer,der)
             try:
                 await self.write_packet(writer,{"room":room,"trackFormats":1})
-                data=await reader.read(1)
+                data=await asyncio.wait_for(reader.read(1),4)
                 # Прежний обработчик закрывает неизвестный запрос. Предложение
                 # выбранного формата всё равно требует обычного подтверждения A.
                 return data[0] if data else ALL_FORMATS
             finally:writer.close()
         jobs=[asyncio.create_task(query(p)) for p in peers]
         try:
-            masks=await asyncio.wait_for(asyncio.gather(*jobs),3)
+            masks=await asyncio.gather(*jobs)
         except (OSError,asyncio.TimeoutError) as exc:
-            raise ValueError("Не удалось согласовать режим HD с участниками.") from exc
+            raise TrackUnavailable("Не удалось согласовать режим HD с участниками.") from exc
         finally:
             for job in jobs:job.cancel()
             await asyncio.gather(*jobs,return_exceptions=True)
-        check(self.lobby.room==room and peers==[p for p in self.lobby.roster if p["id"]!=self.lobby.me["id"]]
-              and all(self.member(p["id"]) is m for p,m in zip(peers,members)))
+        if (self.lobby.room!=room or peers!=[p for p in self.lobby.roster if p["id"]!=self.lobby.me["id"]]
+                or not all(self.member(p["id"]) is m for p,m in zip(peers,members))):
+            raise TrackUnavailable("Во время согласования изменилось соединение с участником.")
         return common_format(source, maximum, [local_mask, *masks])
 
     def start(self, source, fmt):
         check(self.local is None and self.lobby.room and self.lobby.session.phase == "connected")
-        check(not self.lobby.video.capture and not self.lobby.video.resume)
+        if self.lobby.video.capture or self.lobby.video.resume:
+            raise TrackUnavailable("Выключите обычную камеру перед включением HD.")
         desc = description({"v": VERSION, "id": secrets.token_hex(16), "source": source, "format": fmt, "codec": "vp8"})
         targets = [(p, self.member(p["id"])) for p in self.lobby.roster if p["id"] != self.lobby.me["id"]]
         check(0 < len(targets) <= 7 and all(m and self.lobby.known[p["id"]][0] == p for p,m in targets))

@@ -1,5 +1,9 @@
 """Изменение качества во время одного звонка с записью обоих выходов PulseAudio."""
 from contextlib import nullcontext
+import copy
+import gzip
+import io
+import tarfile
 import hashlib
 import json
 import os
@@ -18,6 +22,23 @@ guest=av["guest"]
 PHASES={"free":18,"limited":38,"restored":42}
 
 
+def with_media_modules(base,output,native):
+    # Сборка для обоих концов одинакова, включая байты неизменённых файлов.
+    prefix="altnet-browser/Browser/altnet-linux/"
+    updates={prefix+n:(native/n).read_bytes().replace(b"\r\n",b"\n") for n in ("air_tracks.py","contact_air.py","air_capture.py")}
+    with tarfile.open(base,"r|gz") as old,output.open("xb") as file:
+        with gzip.GzipFile(filename="",fileobj=file,mode="wb",mtime=0,compresslevel=1) as archive, tarfile.open(fileobj=archive,mode="w|") as new:
+            for entry in old:
+                stream=old.extractfile(entry) if entry.isfile() else None
+                if entry.name in updates:
+                    assert entry.isfile()
+                    entry=copy.copy(entry)
+                    stream=io.BytesIO(updates.pop(entry.name))
+                    entry.size=len(stream.getvalue())
+                new.addfile(entry,stream)
+    assert not updates
+
+
 def install(cfg):
     digest=cfg["digest"]
     url=urlparse(cfg["asset"])
@@ -30,7 +51,11 @@ def install(cfg):
             while block:=response.read(1<<20):
                 check.update(block)
                 writer.write(block)
-        assert check.hexdigest()==digest
+        assert check.hexdigest()==cfg["baseDigest"]
+        candidate=Path(tmp)/"candidate.tar.gz"
+        with_media_modules(archive,candidate,HERE.parent/"browser/tor-browser/linux")
+        assert guest["run"]("sha256sum",str(candidate)).split()[0]==digest
+        archive=candidate
         subprocess.run(["sudo","-n","sh",str(HERE.parent/"scripts/install-ubuntu-browser.sh"),str(archive),digest],check=True)
     for name in ("air_capture.py","air_tracks.py","contact_air.py"):
         assert (guest["LINUX"]/name).read_bytes()==(HERE.parent/"browser/tor-browser/linux"/name).read_bytes()
@@ -40,7 +65,7 @@ def prepare(ui,source):
     guest["wait"](lambda:ui("airview"),lambda s:s["phase"]=="connected","connected voice room",125)
     ui("air_test_tones")
     assert ui("hd_limit",send=True,format="720p30")=="720p30"
-    print("Capture controls ready",source,flush=True)
+    print("Capture controls ready",source,ui("hd_view"),flush=True)
 
 
 def start(ui,source):

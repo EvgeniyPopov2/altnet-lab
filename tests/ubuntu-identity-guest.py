@@ -281,7 +281,8 @@ class Panel:
                 box.style.backgroundColor=args[0];return true;""",data["color"])
         if op == "hd_view":
             return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
-                const c=stage?.querySelector('canvas'), state={format:stage?.querySelector('figcaption')?.textContent,
+                const c=stage?.querySelector('canvas'), state={visible:!win.document.hidden,
+                  receive:win.document.querySelector('select[aria-label="Приём HD до"]')?.value,format:stage?.querySelector('figcaption')?.textContent,
                   level:stage?.dataset.airLevel??null,hash:0,width:c?.width??0,height:c?.height??0,green:0,purple:0,
                   common:[...win.document.querySelectorAll('small[role=status]')].map(e=>e.textContent).join(' '),
                   error:[...win.document.querySelectorAll('dialog [role=alert]')].map(e=>e.textContent).join(' ')};
