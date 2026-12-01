@@ -11,7 +11,7 @@ export type Packet = {ms:number; data:string};
 export type TrackBatch = {track:TrackInfo; frames:Packet[]};
 export type NativeCapture = {camera:boolean;screen:boolean};
 export const qualityFPS = [60,20,10,4,1] as const;
-export type TrackSnapshot = {level?:number; local:TrackInfo|null; tracks:Record<string,TrackBatch>; error:string; capture?:NativeCapture};
+export type TrackSnapshot = {pending?:boolean;level?:number; local:TrackInfo|null; tracks:Record<string,TrackBatch>; error:string; capture?:NativeCapture};
 const maxFrame = 96 * 1024;
 const byteBudget = 192 * 1024;
 
@@ -21,9 +21,16 @@ function encodeConfig(format:TrackFormat): VideoEncoderConfig {
     bitrate:Math.round(width*height*framerate*.075)};
 }
 
+let knownEncoderModes:TrackFormat[]|undefined;
 export async function receiverFormats():Promise<TrackFormat[]> {
   if (!window.isSecureContext || typeof VideoDecoder !== "function") return [];
   const formats = Object.keys(trackFormats) as TrackFormat[];
+  if(typeof VideoEncoder==="function"){
+    const modes=await Promise.all(formats.map(async name=>{
+      try{return (await VideoEncoder.isConfigSupported(encodeConfig(name))).supported;}catch{return false;}
+    }));
+    knownEncoderModes=formats.filter((_,i)=>modes[i]);
+  }
   const supported = await Promise.all(formats.map(async format=>{
     const [codedWidth,codedHeight] = trackFormats[format];
     try { return (await VideoDecoder.isConfigSupported({codec:"vp8",codedWidth,codedHeight})).supported; }
@@ -107,18 +114,20 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   }
   // Оба запроса стартуют в обработчике нажатия. Источник выбирает только
   // пользователь в системном диалоге; входящий пакет не может включить захват.
-  const candidates=Object.keys(trackFormats) as TrackFormat[];
-  const encoders=native ? Promise.resolve(candidates) : Promise.all(candidates.map(async name=>{
-    try {return (await VideoEncoder.isConfigSupported(encodeConfig(name))).supported;}
-    catch {return false;}
-  })).then(supported=>candidates.filter((_,i)=>supported[i]));
-  const opening=encoders.then(modes=>{
-    if(closed) throw new Error("Передача остановлена.");
-    if(!modes.length) throw new Error("Устройство не поддерживает кодирование VP8.");
-    return airRequest<string|{id:string;format:TrackFormat}>("airTrackOpen",{room,source,format,native,device,negotiate:true,encoders:modes});
-  }).then(reply=>{
+  // Gecko проверяет жест в момент отправки команды, до любого await.
+  const modes=native ? Object.keys(trackFormats) as TrackFormat[] : knownEncoderModes??[format];
+  type Opened={id:string;format:TrackFormat;pending?:boolean};
+  const opening=airRequest<string|Opened>("airTrackOpen",{room,source,format,native,device,negotiate:true,asyncOpen:true,encoders:modes}).then(async reply=>{
     id=typeof reply==="string"?reply:reply.id;
-    const agreed=typeof reply==="string"?format:reply.format;
+    let agreed=typeof reply==="string"?format:reply.format;
+    if(typeof reply!=="string" && reply.pending){
+      while(!closed){
+        const status=await airRequest<{format?:TrackFormat;error?:string;pending?:boolean}>("airTrackPoll",{room,openStatus:id});
+        if(status.error) throw new Error(status.error);
+        if(!status.pending && status.format){agreed=status.format;break;}
+        await new Promise(resolve=>window.setTimeout(resolve,150));
+      }
+    }
     if(!Object.hasOwn(trackFormats,agreed)) throw new Error("Неизвестный режим HD.");
     config=encodeConfig(agreed);
     maximumBitrate=currentBitrate=config.bitrate!;

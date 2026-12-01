@@ -137,13 +137,14 @@ def worker(settings):
                 key = oversize
 
 
-async def run(tracks, desc, geometry, camera, device, max_frame):
+async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen=None):
     try:
         if desc["source"] == "camera":
             args = camera(device)
             kind, source, options = "video4linux2", args[args.index("-i")+1], {}
         else:
-            args = await screen_input(geometry[2])
+            args = list(approved_screen) if approved_screen is not None else await screen_input(geometry[2])
+            args[args.index("-framerate")+1] = str(geometry[2])
             kind, source, options = "x11grab", args[-1], dict(zip(args[2:-2:2],args[3:-2:2]))
             options = {k.lstrip("-"):v for k,v in options.items()}
         if tracks.local is not desc:

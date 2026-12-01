@@ -97,6 +97,26 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 common_format("screen", "1080p60", masks)
 
+    async def test_pending_open_can_be_stopped_while_guest_is_slow(self):
+        track=endpoint("a","ab")
+        pending=asyncio.Event()
+        async def prepare(desc):
+            await pending.wait()
+            track.start("camera","720p30",desc)
+        issued=track.begin("camera","1080p60",prepare)
+        self.assertTrue(track.status(issued["id"])["pending"])
+        self.assertIsNone(track.local)
+        self.assertEqual(track.snapshot(["720p30"])["local"]["id"],issued["id"])
+        track.disconnected("b")
+        pending.set()
+        await asyncio.sleep(0)
+        self.assertIsNone(track.local)
+        self.assertIn("error",track.status(issued["id"]))
+        renewed=track.begin("camera","1080p60",prepare)
+        await asyncio.sleep(0)
+        self.assertEqual(track.status(renewed["id"]),{"format":"720p30","pending":False})
+        track.close()
+
     async def test_capability_scope_and_old_peer(self):
         receiver = endpoint("b", "ab")
         receiver.snapshot(["720p30"])
