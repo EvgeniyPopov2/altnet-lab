@@ -170,8 +170,8 @@ def host(e,slot,wait,mark):
     prepare(ui,"camera")
     wait(lambda:slot("avReadyvideo"),bool,"external controls ready",150)
     slot("avGovideo",True)
-    wait(lambda:slot("avDonevideo"),bool,"remote screen consent",200)
     start(ui,"camera")
+    wait(lambda:slot("avDonevideo"),bool,"remote screen consent",200)
     slot("avAckvideo",True)
     mark("Both sources approved in the connected voice room")
     result={}
