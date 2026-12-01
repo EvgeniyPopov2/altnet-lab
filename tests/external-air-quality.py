@@ -100,7 +100,7 @@ def sample(ui,phase):
     levels=[]
     assert ui("av_mark_sweep")
     before=ui("hd_stages")
-    assert ui("hd_count_frames",seconds=PHASES[phase])
+    video_observed=bool(ui("hd_count_frames",seconds=PHASES[phase]))
     began=time.monotonic()
     progress=[]
     next_sample=0
@@ -121,7 +121,9 @@ def sample(ui,phase):
     detail_frames=view["detailFrames"]
     assert 0<=detail_frames<=frames
     windows=view["windows"]
-    assert len(windows)==7 and sum(sum(b.values()) for b in windows)==frames
+    video_observed=video_observed and len(windows)==7
+    if video_observed:
+        assert sum(sum(b.values()) for b in windows)==frames
     drawn=view["drawn"]
     distinct,coalesced=view["distinct"],view["coalesced"]
     after=ui("hd_stages")
@@ -129,13 +131,17 @@ def sample(ui,phase):
     # Срез записи заканчивается до вычисления корреляции для обоих направлений.
     audio=ui("av_sweep_speech",checkParts=True,traceEdges=True)
     assert 0<=coalesced<=drawn and 0<=distinct<=drawn,(phase,drawn,distinct,coalesced)
-    counts={key:after[key]-value for key,value in before.items()}
-    assert all(value>=0 for value in counts.values())
+    keys=("encoded","sent","sentBytes","acked","roundTripMs","creditMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy")
+    monotone=all(key in before and key in after and after[key]>=before[key] for key in keys)
+    video_observed=video_observed and monotone
+    counts={key:after[key]-before[key] if monotone else 0 for key in keys}
     samples=counts["reserveSamples"]
-    assert 0<samples<=counts["acked"] and counts["reserveLow"]+counts["reserveHealthy"]<=samples, (phase,"missing or inconsistent receiver feedback")
+    # При потере видео голос может восстановиться раньше. Дописываем обе записи;
+    # нулевое число отчётов всё равно отклоняет фазу в итоговой проверке.
+    assert 0<=samples<=counts["acked"] and counts["reserveLow"]+counts["reserveHealthy"]<=samples, (phase,"inconsistent receiver feedback")
     assert counts["reserveTotalMs"]<=1000*samples, (phase,"invalid playout reserve")
     rates={k:round(counts[k]/elapsed,2) for k in ("encoded","sent","received","panel")}
-    return dict(progress=progress,windows=windows,levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,detailFrames=detail_frames,visibleFps=round(frames/PHASES[phase],2),
+    return dict(videoObserved=video_observed,progress=progress,windows=windows,levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,detailFrames=detail_frames,visibleFps=round(frames/PHASES[phase],2),
                 stageFps=rates,stageCounts=counts,decoderDraws=drawn,distinctDecoded=distinct,coalescedDraws=coalesced,decoderDrawFps=round(drawn/PHASES[phase],2),seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
 
 
@@ -151,8 +157,26 @@ def speech_passed(rows):
 
 def verdict(rows):
     # Каждая корзина охватывает шесть секунд. Одинаковые пиксели не добавляют кадр.
-    return all(row["pictures"]>=2 and all(row["stageCounts"][k]>0 for k in ("sent","acked","received","panel"))
+    return all(row["videoObserved"] and row["pictures"]>=2 and all(row["stageCounts"][k]>0 for k in ("sent","acked","received","panel","reserveSamples"))
                and all(sum(b.values())>=60 for b in row["windows"]) for row in rows.values())
+
+
+def stop_source(ui,source):
+    if ui("hd_view")["level"] is not None:
+        ui("hd_"+source,start=False)
+    guest["wait"](lambda:ui("hd_view"),lambda s:s["level"] is None,source+" stopped",12)
+
+
+def voice_control(ui,room):
+    # Та же комната, микрофоны и маршрут. Обе видеодорожки уже выключены.
+    assert ui("air_room")==room and ui("av_mark_sweep")
+    observations=[]
+    began=time.monotonic()
+    while time.monotonic()-began<42:
+        observations.append(dict(seconds=round(time.monotonic()-began,2),**ui("av_audio_progress")))
+        time.sleep(1.5)
+    assert ui("air_room")==room and ui("airview")["phase"]=="connected"
+    return {"speech":ui("av_sweep_speech",checkParts=True,traceEdges=True),"progress":observations}
 
 
 def runner(ui,cfg):
@@ -185,14 +209,19 @@ def runner(ui,cfg):
     guest["exchange"](cfg,"avReceipt",True)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
         print("Ubuntu · screen to node1, camera from node1",json.dumps(result),file=out)
+    stop_source(ui,"screen")
+    guest["exchange"](cfg,"avReadyvoiceOnly",True)
+    guest["exchange"](cfg,"avGovoiceOnly")
+    control=voice_control(ui,room)
+    print("Audio control on Ubuntu",json.dumps(control),flush=True)
+    guest["exchange"](cfg,"avDonevoiceOnly",True)
     camera_ok=guest["exchange"](cfg,"avAckfinished")
     try:
-        ui("hd_screen",start=False)
-        guest["wait"](lambda:ui("hd_view"),lambda s:s["level"] is None,"screen stopped",12)
         ui("av_stop")
         assert ui("airview")["phase"]=="connected"
     finally:
         guest["exchange"](cfg,"avDonefinished",True)
+    assert speech_passed({"control":control}),"Ubuntu audio-only control failed"
     assert camera_ok is True,"Node1 did not pass the video and speech checks"
     assert speech_passed(result),"Remote speech on Ubuntu or its microphone missed phrase checks"
     assert verdict(result),"Visible camera changes on Ubuntu fell below ten per second in a six-second window"
@@ -226,15 +255,22 @@ def host(e,slot,wait,mark):
         slot("avAck"+phase,True)
     wait(lambda:slot("avReceipt"),bool,"remote recorded all phases",80)
     stopped=False
+    control_ok=False
     try:
-        ui("hd_camera",start=False)
-        wait(lambda:ui("hd_view"),lambda s:s["level"] is None,"camera stopped",12)
+        stop_source(ui,"camera")
+        wait(lambda:slot("avReadyvoiceOnly"),bool,"both video sources stopped",100)
+        slot("avGovoiceOnly",True)
+        control=voice_control(ui,room)
+        mark("Audio control on node1 "+json.dumps(control))
+        control_ok=speech_passed({"control":control})
+        wait(lambda:slot("avDonevoiceOnly"),bool,"both audio controls recorded",90)
         ui("av_stop")
         stopped=ui("airview")["phase"]=="connected"
     finally:
-        slot("avAckfinished",stopped and verdict(result) and speech_passed(result))
+        slot("avAckfinished",stopped and control_ok and verdict(result) and speech_passed(result))
     assert stopped,"Camera did not stop in the connected room"
     wait(lambda:slot("avDonefinished"),bool,"receipt for both endpoints",100)
+    assert control_ok,"Node1 audio-only control failed"
     assert speech_passed(result),"Remote speech on node1 or its microphone missed phrase checks"
     assert verdict(result),"Visible screen changes on node1 fell below ten per second in a six-second window"
     return {"node1":result}

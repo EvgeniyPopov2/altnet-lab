@@ -108,42 +108,42 @@ def not_running(pid):
 
 
 class PlayoutReserveTests(unittest.TestCase):
-    def test_only_digital_silence_above_reserve_can_shorten(self):
-        import struct
-        reserve = voice.PlayoutReserve()
-        quiet = struct.pack("<4h", 0,-1,1,-2) * (voice.SAMPLES//4)
-        for _ in range(25):
-            reserve.queued(quiet)
-        self.assertIs(reserve.playback_frame(quiet), quiet)
-        reserve.queued(quiet)
-        for offset in (0, voice.SAMPLES//2, voice.SAMPLES-1):
-            frame = bytearray(quiet)
-            struct.pack_into("<h", frame, 2*offset, -3 if offset else 3)
-            self.assertIs(reserve.playback_frame(frame), frame)
-        rendered = reserve.playback_frame(quiet)
-        self.assertEqual(len(rendered), 2*(voice.SAMPLES-voice.RATE//200))
-        reserve.submitted(1.0, len(rendered)//2)
-        self.assertEqual(reserve.milliseconds(1.0), 26*20+15)
-        reserve.taking(quiet)
-        reserve.queued(b"")
-        for _ in range(30):
-            reserve.queued(quiet)
-        self.assertIs(reserve.playback_frame(quiet), quiet)
+    def test_refill_requires_actual_audio_gap_and_small_queue(self):
+        r = voice.PlayoutReserve()
+        r.submitted(1.)
+        self.assertFalse(r.starved(1.09))
+        r.arriving(1.10)
+        r.queued(b"a")
+        self.assertTrue(r.starved(1.10))
+        for _ in range(7):
+            r.queued(b"a")
+        self.assertFalse(r.starved(1.10))
+        r.taking(b"a")
+        self.assertFalse(r.starved(3.2))
+        r.queued(b"")
+        self.assertFalse(r.starved(1.10))
 
-    def test_backlog_keeps_every_speech_sample_and_shortens_only_pauses(self):
-        import struct
-        reserve = voice.PlayoutReserve()
-        speech = struct.pack("<h", 8) * voice.SAMPLES
-        quiet = bytes(2*voice.SAMPLES)
-        stream = [speech]*8 + [quiet]*20 + [speech]*12 + [quiet]*30
-        for frame in stream:
-            reserve.queued(frame)
-        delivered = []
-        for frame in stream:
-            delivered.append(reserve.playback_frame(frame))
-            reserve.taking(frame)
-        self.assertTrue(all(original is actual for original,actual in zip(stream,delivered) if original is speech))
-        self.assertEqual(sum(len(frame) for frame in stream)-sum(len(frame) for frame in delivered),25*2*(voice.RATE//200))
+    def test_prefill_stops_on_available_samples_mute_or_deadline(self):
+        async def exercise():
+            r=voice.PlayoutReserve()
+            wait=asyncio.create_task(r.prefill(3, 5))
+            await asyncio.sleep(0)
+            r.queued(b"a")
+            await asyncio.sleep(0)
+            self.assertFalse(wait.done())
+            r.queued(b"b")
+            r.queued(b"c")
+            await asyncio.wait_for(wait, .2)
+            await asyncio.wait_for(r.prefill(3, 5), .2)
+            mute=asyncio.create_task(r.prefill(8, 5))
+            await asyncio.sleep(0)
+            r.queued(b"")
+            await asyncio.wait_for(mute, .2)
+            self.assertEqual(list(r.runs), [3,0])
+            empty=voice.PlayoutReserve()
+            await asyncio.wait_for(empty.prefill(8,.025), .25)
+            self.assertEqual(list(empty.runs), [0])
+        asyncio.run(exercise())
 
     def test_gap_between_video_reports_survives_refill_but_not_mute(self):
         reserve = voice.PlayoutReserve()

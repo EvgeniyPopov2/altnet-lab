@@ -794,6 +794,7 @@ class PlayoutReserve:
     """Непрерывный декодированный звук до следующей метки выключенного микрофона."""
     def __init__(self):
         self.runs=deque([0])
+        self.arrival=asyncio.Event()
         self.started=False
         self.output_until=0.
         self.gap_until = 0.
@@ -810,6 +811,23 @@ class PlayoutReserve:
     def queued(self, pcm):
         if pcm:self.runs[-1]+=1
         else:self.runs.append(0)
+        self.arrival.set()
+
+    async def prefill(self, frames, timeout):
+        until = asyncio.get_running_loop().time() + timeout
+        while self.runs[0] < frames and len(self.runs) == 1:
+            self.arrival.clear()
+            remaining = until - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(self.arrival.wait(), remaining)
+            except asyncio.TimeoutError:
+                break
+
+    def starved(self, now):
+        return (self.started and len(self.runs) == 1 and self.runs[0] < 8
+                and now < self.gap_until and now - self.output_until >= .06)
 
     def taking(self, pcm):
         if pcm:self.runs[0]-=1
@@ -819,16 +837,7 @@ class PlayoutReserve:
             self.output_until=0.
             self.gap_until=0.
 
-    def playback_frame(self, pcm):
-        # Оставляем не менее полусекунды декодированных кадров до метки mute.
-        # У Opus цифровой ноль иногда декодируется в значения от -2 до +2.
-        if self.runs[0] <= 25 or sys.byteorder != "little":
-            return pcm
-        if any(sample < -2 or sample > 2 for sample in memoryview(pcm).cast("h")):
-            return pcm
-        return pcm[:-2*(RATE//200)]  # 5 мс из полностью тихого кадра
-
-    def submitted(self, now, samples=SAMPLES):
+    def submitted(self, now):
         # Если вывод задержался, полная очередь декодера сама по себе
         # не подтверждает, что в это время речь поступала в динамик.
         if self.started and now - self.output_until >= .06:
@@ -836,7 +845,7 @@ class PlayoutReserve:
         self.started=True
         # Это оценка отданного Pulse остатка. При заблокированной записи
         # новый кадр ещё не учитывается. Задержку устройства не прибавляем.
-        self.output_until=min(now+.12,max(now,self.output_until)+samples/RATE)
+        self.output_until=min(now+.12,max(now,self.output_until)+SAMPLES/RATE)
 
     def milliseconds(self, now):
         if not self.started:return None
@@ -1434,6 +1443,7 @@ class Session:
                 packet = None
         async def playout():
             deadline = None
+            refill_after = 0.
             first_frame = True
             while True:
                 pcm = await packets.get()
@@ -1442,26 +1452,33 @@ class Session:
                     meter.reset()
                     deadline = None
                     continue
-                rendered = pcm
                 if meter.distant_video:
                     # Оставляем короткий запас настоящей речи, пока сеть читает
                     # следующие пакеты. Pulse получает их по часам аудиокадров.
                     now = time.monotonic()
                     if deadline is None:
-                        await asyncio.sleep(.42)
+                        # Запускаем вывод сразу, если 420 мс звука уже пришли.
+                        await reserve.prefill(21, .60)
                         now = time.monotonic()
                         deadline = now - .12
+                        refill_after = now + 2.
+                    elif now >= refill_after and reserve.starved(now):
+                        # После опустошения вывода даём вернувшимся пакетам
+                        # собрать 160 мс звука. Метка mute сразу прекращает ожидание.
+                        await reserve.prefill(8, .16)
+                        now = time.monotonic()
+                        deadline = now - .06
+                        refill_after = now + 2.
                     elif now - deadline > .6:
                         deadline = now - .12
                     await asyncio.sleep(max(0, deadline - now))
-                    rendered = reserve.playback_frame(pcm)
-                    deadline += len(rendered)/(2*RATE)
+                    deadline += SAMPLES / RATE
                 else:
                     deadline = None
                 reserve.taking(pcm)
                 meter.feed(pcm)
-                await output.play(rendered)
-                reserve.submitted(time.monotonic(), len(rendered)//2)
+                await output.play(pcm)
+                reserve.submitted(time.monotonic())
                 if first_frame:
                     first_frame = False
                     media_diagnostic(event="firstDecoded")
