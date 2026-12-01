@@ -111,6 +111,8 @@ def sample(ui,phase):
         time.sleep(.45)
     view=ui("hd_view")
     frames=view["painted"]
+    detail_frames=view["detailFrames"]
+    assert 0<=detail_frames<=frames
     drawn=view["drawn"]
     distinct,coalesced=view["distinct"],view["coalesced"]
     after=ui("hd_stages")
@@ -124,7 +126,7 @@ def sample(ui,phase):
     assert 0<samples<=counts["acked"] and counts["reserveLow"]+counts["reserveHealthy"]<=samples, (phase,"missing or inconsistent receiver feedback")
     assert counts["reserveTotalMs"]<=1000*samples, (phase,"invalid playout reserve")
     rates={k:round(counts[k]/elapsed,2) for k in ("encoded","sent","received","panel")}
-    return dict(levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,visibleFps=round(frames/PHASES[phase],2),
+    return dict(levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,detailFrames=detail_frames,visibleFps=round(frames/PHASES[phase],2),
                 stageFps=rates,stageCounts=counts,decoderDraws=drawn,distinctDecoded=distinct,coalescedDraws=coalesced,decoderDrawFps=round(drawn/PHASES[phase],2),seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
 
 

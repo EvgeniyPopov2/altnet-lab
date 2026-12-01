@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import sys
 import time
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -101,6 +102,55 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(recovered,2*low)
         self.assertLessEqual(recovered,42)
         self.assertTrue(all(b>a for a,b in zip(view.stamps,view.stamps[1:])))
+
+    async def test_real_detail_at_equal_low_bitrate(self):
+        import av
+        import numpy as np
+        desc = {"source":"screen","format":"720p30"}
+        class Viewer:
+            local = desc
+            targets = {}
+            last_poll = time.monotonic()
+            error = ""
+            def __init__(self,width):
+                self.decoder = av.CodecContext.create("vp8","r")
+                self.width = width
+                self.contrasts = []
+                self.edges = []
+            def stop(self):
+                self.local = None
+            def put(self,stamp,data):
+                self.last_poll = time.monotonic()
+                for frame in self.decoder.decode(av.Packet(data)):
+                    if frame.width == self.width and stamp > 500:
+                        row = frame.to_ndarray(format="gray")[frame.height//2,8:-8].astype(float)
+                        self.contrasts.append(float(np.percentile(row,90)-np.percentile(row,10)))
+                        light = row > 128
+                        self.edges.append(int(np.count_nonzero(light[1:] != light[:-1])))
+                if stamp >= 2000:
+                    self.stop()
+            def adapt(self,busy): return 3
+        with tempfile.TemporaryDirectory() as directory:
+            bitmap = Path(directory)/"lines.xbm"
+            bitmap.write_text("#define lines_width 8\n#define lines_height 1\n"
+                              "static unsigned char lines_bits[] = {\n   0x33 };\n",encoding="ascii")
+            subprocess.run(["xsetroot","-bitmap",str(bitmap),"-fg","white","-bg","black"],check=True)
+            try:
+                results = []
+                args = ["-f","x11grab","-framerate","30","-draw_mouse","0","-video_size","1280x720","-i",air_capture.display_name()]
+                for version in (2,3):
+                    modes = spatial_modes("720p30",version)
+                    view = Viewer(modes[3][0])
+                    await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME,
+                                                          approved_screen=args,modes=modes),12)
+                    self.assertFalse(view.error,view.error)
+                    self.assertGreater(len(view.edges),5)
+                    results.append((int(np.median(view.edges)),round(float(np.median(view.contrasts)),1)))
+            finally:
+                subprocess.run(["xsetroot","-solid","black"],check=True)
+        print("Decoded VP8 at 62000 bit/s and 12 fps (edges, contrast):",results,flush=True)
+        self.assertGreater(results[1][0], 500)
+        self.assertGreater(results[1][1], results[0][1]+30)
 
     async def test_spatial_keyframes_on_the_same_capture(self):
         desc={"source":"screen","format":"720p30"}

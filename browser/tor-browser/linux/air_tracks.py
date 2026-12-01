@@ -48,11 +48,14 @@ def description(value):
     return value
 
 
-def spatial_modes(fmt):
+def spatial_modes(fmt, version=2):
     """Ширина, высота, предел кадров/с и бит/с на каждой ступени."""
     width,height,fps=FORMATS[fmt]
+    # При наличии обратной связи о речи сначала уменьшаем частоту и битрейт,
+    # сохраняя разрешение для текста и мелких деталей на следующей ступени.
+    economical = (640,360,12,62000) if version >= 3 else (320,180,12,62000)
     return ((width,height,fps,round(width*height*fps*.05)),
-            (960,540,20,420000),(640,360,15,145000),(320,180,12,62000),(256,144,10,32000))
+            (960,540,20,420000),(640,360,15,145000),economical,(256,144,10,32000))
 
 
 def track_ack(request_key, reserve):
@@ -166,6 +169,7 @@ class Pictures:
     def __init__(self):
         self.pressure_until = 0.
         self.pressure_reason = ""
+        self.waiting_for_credit = False
         self.recovery_since = None
         self.recovery_until = 0.
         self.accepted = False
@@ -363,7 +367,7 @@ class Tracks:
             return {"error":self.error or "Передача остановлена."}
         status={"format":desc["format"],"pending":desc is self.opening}
         if desc["v"]>=2:
-            status["modes"]=spatial_modes(desc["format"])
+            status["modes"]=spatial_modes(desc["format"],desc["v"])
         return status
 
     def start(self, source, fmt, pending=None, version=1):
@@ -452,7 +456,7 @@ class Tracks:
                         pace = pacing_rate(delivered, elapsed, media_seconds, rtt, oldest_rtt,
                                            len(outstanding), queued_bytes)
                         if desc["v"]>=2:
-                            fps=spatial_modes(desc["format"])[self.quality.level][2]
+                            fps=spatial_modes(desc["format"],desc["v"])[self.quality.level][2]
                             # Рост задержки одновременно с потерей темпа доставки
                             # виден раньше следующего отчёта о запасе речи.
                             if desc["v"] == 3 and (pace or (queued_bytes >= 4000 and rtt > 1.15*last_rtt+.12 and confirmed < .9*fps*elapsed)):
@@ -493,18 +497,24 @@ class Tracks:
                     # кадров за один оборот. Байтовое окно продолжает беречь речь.
                     now = time.monotonic()
                     size = len(queue.frames[0][1])
-                    fps = spatial_modes(desc["format"])[self.quality.level][2]
+                    fps = spatial_modes(desc["format"],desc["v"])[self.quality.level][2]
                     voice_late = receiver_audio.pressure(member[1],now) or now < slow_until
                     healthy = receiver_audio.ms is not None and now <= receiver_audio.until and receiver_audio.ms >= 160
                     frame_limit, byte_limit, small = picture_window(desc["v"], size, pending_bytes, budget, latest_rtt, fps, healthy, voice_late)
                     byte_blocked = outstanding and pending_bytes+size > byte_limit
                     if len(outstanding) >= frame_limit or byte_blocked:
                         if not small or voice_late or len(queue.frames)>=4:
-                            queue.pressure_reason = "credit"
-                            queue.pressure_until = time.monotonic()+.6
+                            if desc["v"] == 3:
+                                queue.waiting_for_credit = True
+                            else:
+                                queue.pressure_reason = "credit"
+                                queue.pressure_until = time.monotonic()+.6
                         credit.clear()
                         began = time.monotonic()
-                        await asyncio.wait_for(credit.wait(), 18)
+                        try:
+                            await asyncio.wait_for(credit.wait(), 18)
+                        finally:
+                            queue.waiting_for_credit = False
                         waited_ms = round(1000*(time.monotonic()-began))
                         self.stages["creditMs"] += waited_ms
                         self.stages["byteWaitMs" if byte_blocked else "frameWaitMs"] += waited_ms
@@ -588,17 +598,27 @@ class Tracks:
             if now - self.previous_busy < 1.1:
                 self.device_until = now + .6
             self.previous_busy = now
+        live = self.local is not None and self.local["v"] == 3
+        pending = ""
         for queue in self.targets.values():
-            if queue.accepted and (queue.dropped or len(queue.frames) >= 5):
-                queue.pressure_reason = "queue"
-                queue.pressure_until = now + .6
+            backlog = queue.accepted and len(queue.frames) >= 5
+            if queue.accepted and (queue.dropped or (backlog and not live)):
+                if queue.dropped:
+                    queue.delivery_window(now, False)
+                if now >= queue.pressure_until or queue.pressure_reason in ("queue","credit"):
+                    queue.pressure_reason = "queue"
+                    queue.pressure_until = now + .6
             queue.dropped = False
+            if backlog or queue.waiting_for_credit:
+                pending = "queue" if backlog else "credit"
+        # Таймер Quality сам проверяет длительность перегрузки. Опустевшая
+        # очередь v3 больше не удерживает сигнал ещё 600 мс после одного всплеска.
         reason = "device" if now < self.device_until else next(
-            (q.pressure_reason for q in self.targets.values() if now < q.pressure_until), "")
+            (q.pressure_reason for q in self.targets.values() if now < q.pressure_until), pending)
         previous = self.quality.level
         recovered = (self.local is not None and self.local["v"]>=2 and previous>=3
                      and now>=self.device_until and bool(self.targets)
-                     and all(q.ready_to_probe(now) and len(q.frames)<5
+                     and all(q.ready_to_probe(now) and not q.waiting_for_credit and len(q.frames)<5
                              and (now>=q.pressure_until or q.pressure_reason in ("credit","queue"))
                              for q in self.targets.values()))
         level = self.quality.observe(bool(reason), now,recovered)
