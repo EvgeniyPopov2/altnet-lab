@@ -547,6 +547,9 @@ class Lobby:
             if op == "airTrackPush":
                 return self.tracks.push(arg)
             if op == "airTrackPoll":
+                if arg.get("stageCounts") is True:
+                    require(self.session.phase=="connected" and self.tracks.room==self.room)
+                    return dict(self.tracks.stages)
                 if "openStatus" in arg:return self.tracks.status(arg["openStatus"])
                 return {**self.tracks.snapshot(arg.get("formats"), arg.get("busy")), "capture":capture_module["capabilities"]()}
             desc=self.tracks.local or self.tracks.opening

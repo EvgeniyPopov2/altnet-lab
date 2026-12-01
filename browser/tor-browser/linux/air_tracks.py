@@ -86,6 +86,27 @@ class Quality:
         return self.level
 
 
+def pacing_rate(delivered, elapsed, media_seconds, rtt, best_rtt, pending, queued_bytes):
+    # Скорость вычисляется по подтверждённым байтам конкретного получателя.
+    # Пустую очередь и обычную задержку длинного маршрута не ограничиваем.
+    if (elapsed <= 0 or media_seconds >= .8*elapsed or pending < 3 or queued_bytes < 8000
+            or rtt <= max(.8, best_rtt * 1.4 + .20)):
+        return 0
+    return max(6000., .80 * delivered / elapsed)
+
+
+# При таком времени оборота пакета применяем речевой режим дальнего маршрута.
+DISTANT_RTT = .45
+
+
+def flight_limit(current, rtt, best, delivered, elapsed):
+    # Даже при позднем первом ответе несколько секунд видео не должны
+    # попасть в очередь сети впереди речи. Рост окна требует новых ACK.
+    if rtt > max(.8, best*1.5+.2):
+        return max(12000, min(current, int(delivered / elapsed * (best+.15))))
+    return min(MAX_QUEUE, current + max(4096, min(16000, delivered//2)))
+
+
 class Pictures:
     """При перегрузке следующий декодируемый участок начинается с опорного кадра."""
     def __init__(self):
@@ -142,6 +163,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
+        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","pacedMs","received","panel"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -165,6 +187,7 @@ class Tracks:
         self.incoming.clear()
         self.formats.clear()
         self.receiver_busy.clear()
+        self.stages.update(dict.fromkeys(self.stages, 0))
         self.room = None
         self.error = ""
 
@@ -276,6 +299,7 @@ class Tracks:
     async def send(self, peer, member, desc, queue):
         writer = None
         who = peer["id"]
+        voice_token = object()
         active = lambda: self.local is desc and self.member(who) is member and self.lobby.room == self.room
         try:
             await queue.ready.wait()
@@ -284,35 +308,53 @@ class Tracks:
             reader, writer = await self.media_stream(peer, self.lobby.known[who][1], self.room, member)
             if not active():
                 return
+            offered = time.monotonic()
             await self.write_packet(writer, {"room": self.room, "track": desc})
             if await asyncio.wait_for(reader.readexactly(1), 8) != b"A":
                 raise ValueError("unsupported")
+            handshake_rtt = time.monotonic()-offered
+            if handshake_rtt >= DISTANT_RTT:
+                member[1].distant_video.add(voice_token)
+            budget = 16000 if handshake_rtt >= DISTANT_RTT else MAX_QUEUE
             queue.accepted = True
             if len(queue.frames)>6:
                 queue.clear()
             outstanding = deque()
-            oldest_rtt = float("inf")
+            oldest_rtt = handshake_rtt
+            pace = pace_until = 0.
             credit = asyncio.Event()
             credit.set()
 
             async def feedback():
-                nonlocal oldest_rtt
+                nonlocal oldest_rtt, pace, pace_until, budget
+                delivered = 0
                 window_time = window_stamp = None
                 while active():
                     ack = await reader.readexactly(1)
                     check(outstanding and ack in (b"A", b"K"))
-                    _, sent, stamp = outstanding.popleft()
+                    size, sent, stamp = outstanding.popleft()
+                    delivered += size
                     now = time.monotonic()
                     rtt = now - sent
+                    if rtt >= DISTANT_RTT:
+                        member[1].distant_video.add(voice_token)
+                    self.stages["acked"] += 1
+                    self.stages["roundTripMs"] += round(1000*rtt)
                     oldest_rtt = min(oldest_rtt, rtt)
                     # По Tor RTT меняется даже на свободном канале. Сравниваем
                     # продвижение подтверждённого видео с прошедшим временем.
                     if window_time is None:
                         window_time, window_stamp = now, stamp
+                        delivered = 0
                     elif now-window_time >= 2:
                         elapsed = now-window_time
                         media_seconds = (stamp-window_stamp)/1000
                         queued_bytes = sum(item[0] for item in outstanding)
+                        pace = pacing_rate(delivered, elapsed, media_seconds, rtt, oldest_rtt,
+                                           len(outstanding), queued_bytes)
+                        budget = flight_limit(budget, rtt, oldest_rtt, delivered, elapsed)
+                        pace_until = now + min(2., elapsed)
+                        delivered = 0
                         if (media_seconds < .65*elapsed and queued_bytes >= 24000
                                 and rtt > oldest_rtt+.4 and len(outstanding) >= 3):
                             queue.pressure_reason = "delivery"
@@ -327,23 +369,34 @@ class Tracks:
                     credit.set()
 
             async def publish():
+                next_write = 0.
                 while active():
                     await queue.ready.wait()
                     if not queue.frames:
                         continue
                     # Ограничиваем окно и по количеству кадров, и по байтам.
                     # Несколько кадров могут лететь без ожидания полного RTT.
-                    if len(outstanding) >= 18 or sum(item[0] for item in outstanding)+len(queue.frames[0][1]) > MAX_QUEUE:
+                    pending_bytes = sum(item[0] for item in outstanding)
+                    if len(outstanding) >= 18 or (outstanding and pending_bytes+len(queue.frames[0][1]) > budget):
                         queue.pressure_reason = "credit"
                         queue.pressure_until = time.monotonic()+.6
                         credit.clear()
+                        began = time.monotonic()
                         await asyncio.wait_for(credit.wait(), 18)
+                        self.stages["creditMs"] += round(1000*(time.monotonic()-began))
                         continue
                     stamp, data = queue.pop()
-                    outstanding.append((len(data), time.monotonic(), stamp))
+                    flight = [len(data), time.monotonic(), stamp]
+                    outstanding.append(flight)
                     writer.write(HEADER.pack(stamp, len(data)))
                     waited = 0.
-                    for at in range(0, len(data), 4096):
+                    at = 0
+                    while at < len(data):
+                        now = time.monotonic()
+                        paced = pace > 0 and now < pace_until
+                        if paced and next_write > now:
+                            await asyncio.sleep(next_write-now)
+                            self.stages["pacedMs"] += round(1000*(time.monotonic()-now))
                         while active() and member[2] is not None and member[2].qsize() >= 3:
                             before = time.monotonic()
                             await asyncio.sleep(.01)
@@ -353,8 +406,16 @@ class Tracks:
                                 queue.pressure_until = time.monotonic()+.6
                         if not active():
                             return
-                        writer.write(data[at:at+4096])
+                        chunk = data[at:at+(1024 if paced else 4096)]
+                        at += len(chunk)
+                        now = time.monotonic()
+                        if at == len(data):
+                            flight[1] = now
+                        next_write = now + len(chunk)/pace if paced and pace > 0 else now
+                        writer.write(chunk)
                         await asyncio.wait_for(writer.drain(), 12)
+                    self.stages["sent"] += 1
+                    self.stages["sentBytes"] += len(data)
 
             tasks = [asyncio.create_task(feedback()), asyncio.create_task(publish())]
             try:
@@ -370,6 +431,7 @@ class Tracks:
                 self.stop()
                 self.error = "Дорожка остановлена. Проверьте связь и поддержку HD у всех участников."
         finally:
+            member[1].distant_video.discard(voice_token)
             if writer:
                 writer.close()
 
@@ -377,6 +439,7 @@ class Tracks:
         check(type(stamp) is int and self.last_stamp < stamp <= 0xffffffff)
         key = keyframe(data, self.local["format"])
         self.last_stamp = stamp
+        self.stages["encoded"] += 1
         for queue in self.targets.values():
             queue.put(stamp, data, key)
 
@@ -425,18 +488,22 @@ class Tracks:
         queue = Pictures()
         self.incoming[who] = (desc, queue, writer)
         last = -1
+        voice_token = object()
         # Даже авторизованный контакт ограничен по частоте и размеру данных.
         width, height, fps = FORMATS[desc["format"]]
         byte_rate = width * height * fps * .12 / 8
         byte_tokens = MAX_QUEUE
         tokens, updated = float(fps), time.monotonic()
         try:
+            accepted = time.monotonic()
             writer.write(b"A")
             await writer.drain()
             while self.member(who) is member and self.lobby.room == room and who in self.incoming:
                 stamp, size = HEADER.unpack(await asyncio.wait_for(reader.readexactly(HEADER.size), 18))
                 check(last < stamp and 3 < size <= MAX_FRAME)
                 now = time.monotonic()
+                if last < 0 and now-accepted >= DISTANT_RTT:
+                    member[1].distant_video.add(voice_token)
                 check(now-self.last_poll <= 4 and desc["format"] in self.formats)
                 elapsed = now - updated
                 tokens = min(fps, tokens + elapsed*fps)
@@ -457,11 +524,15 @@ class Tracks:
                             raise asyncio.IncompleteReadError(bytes(data),size)
                         data.extend(part)
                     return bytes(data)
+                receiving = time.monotonic()
                 data = await asyncio.wait_for(payload(), 30)
+                if time.monotonic()-receiving >= DISTANT_RTT:
+                    member[1].distant_video.add(voice_token)
                 check(self.member(who) is member and self.room == room and self.incoming.get(who, (None,))[0] is desc)
                 key = keyframe(data, desc["format"])
                 check(last >= 0 or key)
                 last = stamp
+                self.stages["received"] += 1
                 queue.put(stamp, data, key)
                 # Отложенное подтверждение совместимо с v1 и передаёт давление декодера.
                 if who in self.receiver_busy or len(queue.frames) >= 8:
@@ -469,6 +540,7 @@ class Tracks:
                 writer.write(b"K" if queue.need_key else b"A")
                 await writer.drain()
         finally:
+            member[1].distant_video.discard(voice_token)
             if self.incoming.get(who, (None,))[0] is desc:
                 self.incoming.pop(who)
 
@@ -491,6 +563,7 @@ class Tracks:
                     stamp, data = queue.pop()
                     budget -= len(data)
                     batch.append({"ms": stamp, "data": base64.b64encode(data).decode("ascii")})
+                self.stages["panel"] += len(batch)
                 frames[who] = {"track": desc, "frames": batch}
         return {"local": self.local or self.opening, "pending": self.opening is not None, "level": self.quality.level, "tracks": frames, "error": self.error}
 

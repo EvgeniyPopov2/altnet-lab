@@ -43,6 +43,18 @@ def check_segment_evidence():
     recording.fill(0)
     assert detect()==[]
 
+    # В удалённом тесте совпадение большей части слова ещё может скрывать обрыв.
+    # Сохраняем две трети каждого третьего слова и проверяем отдельный счётчик.
+    recording=np.zeros(36*rate)
+    for i in range(9):
+        start=(4*i+1)*rate
+        recording[start:start+rate]=words[i%3]
+    assert probe["speech_train"](recording,words,True)["threePartMatches"]==9
+    for i in (2,5,8):
+        start=(4*i+1)*rate
+        recording[start+rate*2//3:start+rate]=0
+    assert probe["speech_train"](recording,words,True)["threePartMatches"]==6
+
 
 def check(name, recording):
     noise = probe["pcm"](recording, 48000, 4)

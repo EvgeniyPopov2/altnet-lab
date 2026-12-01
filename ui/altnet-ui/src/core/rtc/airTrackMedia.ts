@@ -205,6 +205,8 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
 export class TrackDisplay {
   readonly canvas=document.createElement("canvas");
   private decoder:VideoDecoder;
+  private pictures:{frame:VideoFrame; received:number}[]=[];
+  private animation=0;
   private waitingForKey=true;
   private pressureUntil=0;
   get busy(){return performance.now()<this.pressureUntil;}
@@ -215,9 +217,25 @@ export class TrackDisplay {
     this.canvas.width=width;this.canvas.height=height;
     const ctx=this.canvas.getContext("2d",{alpha:false});
     if (!ctx) throw Error("Недоступен вывод видео.");
+    const present=()=>{
+      this.animation=0;
+      const now=performance.now();
+      while(this.pictures.length>1 && now-this.pictures[0].received>100){
+        this.pictures.shift()!.frame.close();
+      }
+      const picture=this.pictures.shift();
+      if(!picture)return;
+      try {ctx.drawImage(picture.frame,0,0,width,height);}
+      finally {picture.frame.close();}
+      if(this.pictures.length) this.animation=requestAnimationFrame(present);
+    };
     this.decoder=new VideoDecoder({error:failed,output:frame=>{
-      try {if(frame.codedWidth===width && frame.codedHeight===height) ctx.drawImage(frame,0,0,width,height);}
-      finally {frame.close();}
+      if(frame.codedWidth!==width || frame.codedHeight!==height){frame.close();return;}
+      // Сетевой пакет может содержать несколько разных кадров. Даём каждому
+      // отдельное обновление экрана, ограничивая задержку и число живых кадров.
+      if(this.pictures.length===3) this.pictures.shift()!.frame.close();
+      this.pictures.push({frame,received:performance.now()});
+      if(!this.animation) this.animation=requestAnimationFrame(present);
     }});
     this.decoder.configure({codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true});
   }
@@ -232,6 +250,13 @@ export class TrackDisplay {
       this.decoder.decode(new EncodedVideoChunk({type:key?"key":"delta",timestamp:f.ms*1000,data}));
     }
   }
-  close(){if(this.decoder.state!=="closed") this.decoder.close();this.canvas.remove();}
+  close(){
+    if(this.decoder.state!=="closed") this.decoder.close();
+    if(this.animation) cancelAnimationFrame(this.animation);
+    this.animation=0;
+    for(const picture of this.pictures) picture.frame.close();
+    this.pictures.length=0;
+    this.canvas.remove();
+  }
 }
 

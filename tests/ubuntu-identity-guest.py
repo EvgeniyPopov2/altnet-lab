@@ -301,6 +301,9 @@ class Panel:
             import os
             changes=sorted(Path(os.environ["ALTNET_AIR_DIAGNOSTICS"]).glob("trackQ.*"),key=lambda p:p.stat().st_mtime)
             return [p.name.split("-")[0] for p in changes[-30:]]
+        if op == "hd_stages":
+            return self.b.panel("""const room=(await win.altNetVoice.air("airPoll","{}")).room;
+                return await win.altNetVoice.air("airTrackPoll",JSON.stringify({room,stageCounts:true}));""")
         if op == "hd_count_frames":
             # Считаем новые изображения на видимом холсте независимо от бюджета кодера.
             return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
@@ -308,26 +311,61 @@ class Panel:
                 const end=win.performance.now()+args[0]*1000;
                 const tile=win.document.createElement('canvas');tile.width=32;tile.height=18;
                 const ctx=tile.getContext('2d',{willReadFrequently:true});
-                let previous=null,count=0;
-                stage.dataset.qaFrames='0';
+                let previous=null,watched=null,lastDraws=null,count=0,tick=0;
+                const round=String(Number(stage.dataset.qaRound||0)+1);
+                stage.dataset.qaRound=stage.dataset.qaDrawing=round;
+                stage.dataset.qaFrames=stage.dataset.qaDraws=stage.dataset.qaDistinct=stage.dataset.qaCoalesced='0';
+                function fingerprint(canvas){
+                    ctx.drawImage(canvas,0,0,32,18);
+                    const pixels=ctx.getImageData(0,0,32,18).data;
+                    let hash=0;for(let i=0;i<pixels.length;i+=4)
+                        hash=(Math.imul(hash,31)+((pixels[i]>>4)<<8)+((pixels[i+1]>>4)<<4)+(pixels[i+2]>>4))>>>0;
+                    return hash;
+                }
+                function watch(canvas){
+                    if(canvas.dataset.qaObserving==='1')return;
+                    const context=canvas.getContext('2d'),original=context.drawImage;
+                    let epoch='',lastTick=null,lastHash=null;
+                    context.drawImage=Cu.exportFunction(function(...params){
+                        const result=Reflect.apply(original,context,params);
+                        const active=stage.dataset.qaDrawing;
+                        if(!active)return result;
+                        if(active!==epoch){epoch=active;lastTick=null;lastHash=null;}
+                        stage.dataset.qaDraws=String(Number(stage.dataset.qaDraws)+1);
+                        const hash=fingerprint(canvas);
+                        if(lastHash!==null && lastHash!==hash)
+                            stage.dataset.qaDistinct=String(Number(stage.dataset.qaDistinct)+1);
+                        const currentTick=stage.dataset.qaRefresh;
+                        if(lastTick!==null && lastTick===currentTick)
+                            stage.dataset.qaCoalesced=String(Number(stage.dataset.qaCoalesced)+1);
+                        lastHash=hash;lastTick=currentTick;
+                        return result;
+                    },win);
+                    canvas.dataset.qaObserving='1';
+                }
                 function scan(){
+                    if(stage.dataset.qaDrawing!==round)return;
+                    stage.dataset.qaRefresh=String(++tick);
                     const picture=stage.querySelector('canvas');
                     if(picture){
-                        ctx.drawImage(picture,0,0,32,18);
-                        const pixels=ctx.getImageData(0,0,32,18).data;
-                        let hash=0;for(let i=0;i<pixels.length;i+=4)
-                            hash=(Math.imul(hash,31)+((pixels[i]>>4)<<8)+((pixels[i+1]>>4)<<4)+(pixels[i+2]>>4))>>>0;
-                        if(previous!==null && previous!==hash)stage.dataset.qaFrames=String(++count);
-                        previous=hash;
+                        const draws=stage.dataset.qaDraws;
+                        // На слабой машине чтение GPU каждую развёртку само отнимает
+                        // время у декодера. Холст меняется только при новой отрисовке.
+                        if(picture!==watched || lastDraws!==draws){
+                            watch(picture);
+                            const hash=fingerprint(picture);
+                            if(previous!==null && previous!==hash)stage.dataset.qaFrames=String(++count);
+                            previous=hash;watched=picture;lastDraws=draws;
+                        }
                     }
-                    if(stage.isConnected && win.performance.now()<end)win.requestAnimationFrame(scan);
+                    if(stage.isConnected && win.performance.now()<end)win.requestAnimationFrame(scan);else delete stage.dataset.qaDrawing;
                 }
                 win.requestAnimationFrame(scan);return true;""",data["seconds"])
         if op == "hd_view":
             return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
                 const c=stage?.querySelector('canvas'), state={visible:!win.document.hidden,
                   receive:win.document.querySelector('select[aria-label="Приём HD до"]')?.value,format:stage?.querySelector('figcaption')?.textContent,
-                  painted:Number(stage?.dataset.qaFrames??0),level:stage?.dataset.airLevel??null,hash:0,width:c?.width??0,height:c?.height??0,green:0,purple:0,
+                  painted:Number(stage?.dataset.qaFrames??0),drawn:Number(stage?.dataset.qaDraws??0),distinct:Number(stage?.dataset.qaDistinct??0),coalesced:Number(stage?.dataset.qaCoalesced??0),level:stage?.dataset.airLevel??null,hash:0,width:c?.width??0,height:c?.height??0,green:0,purple:0,
                   common:[...win.document.querySelectorAll('small[role=status]')].map(e=>e.textContent).join(' '),
                   error:[...win.document.querySelectorAll('dialog [role=alert]')].map(e=>e.textContent).join(' ')};
                 if(c){const t=win.document.createElement('canvas');t.width=48;t.height=32;

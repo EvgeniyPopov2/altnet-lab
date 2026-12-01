@@ -81,7 +81,7 @@ def compare(raw, speech, offsets_only=False):
             "longestPhraseInterval":round(max(b-a for a,b in zip(starts,starts[1:])),2)}
 
 
-def word_evidence(raw,word,expected):
+def word_evidence(raw,word,expected,radius=RATE):
     # Look for separate voiced parts around a missing full-word match. Keep the
     # scores as evidence even when one syllable or the whole phrase is absent.
     span=RATE//8
@@ -93,8 +93,8 @@ def word_evidence(raw,word,expected):
         center=int(np.searchsorted(energy,energy[-1]*fraction))
         offset=max(0,min(center-span//2,len(word)-span))
         piece=word[offset:offset+span]
-        start=max(0,round(expected*RATE)+offset-RATE)
-        end=min(len(raw),round(expected*RATE)+offset+RATE+span)
+        start=max(0,round(expected*RATE)+offset-radius)
+        end=min(len(raw),round(expected*RATE)+offset+radius+span)
         sample=raw[start:end].astype(float)
         if len(sample)<span:
             continue
@@ -126,7 +126,7 @@ def segment_matches(raw,speech,matches):
     return found
 
 
-def speech_train(raw,speech):
+def speech_train(raw,speech,check_parts=False):
     # Overlapping windows cover the transition itself as well as each stable measurement.
     peaks=[]
     for start in range(0,len(raw),8*RATE):
@@ -150,7 +150,19 @@ def speech_train(raw,speech):
             expected=(a[0]+b[0])/2
             gaps.append({"word":word,"expectedSeconds":round(expected,2),
                          "parts":word_evidence(raw,speech[word],expected)})
-    return {"seconds":round(seconds,2),"phrases":len(peaks),
+    detail={}
+    if check_parts:
+        complete=interior=complete_interior=0
+        for stamp,_,word in peaks:
+            parts=word_evidence(raw,speech[word],stamp,RATE//8)
+            starts=[part["start"] for part in parts]
+            matched=len(parts)==3 and min(p["score"] for p in parts)>=.55 and max(starts)-min(starts)<=.12
+            complete+=int(matched)
+            if .125<=stamp and stamp+len(speech[word])/RATE+.125<=seconds:
+                interior+=1
+                complete_interior+=int(matched)
+        detail.update(threePartMatches=complete,interiorPhrases=interior,completeInterior=complete_interior)
+    return {**detail,"seconds":round(seconds,2),"phrases":len(peaks),
             "longestPhraseInterval":round(max(b[0]-a[0] for a,b in zip(peaks,peaks[1:])),2),
             "unmatchedStartSeconds":round(peaks[0][0],2),"unmatchedEndSeconds":round(seconds-peaks[-1][0],2),
             "sequenceBreaks":sum((a[2]+1)%len(speech)!=b[2] for a,b in zip(peaks,peaks[1:])),
@@ -274,7 +286,7 @@ class Probe:
         if op=="av_begin":
             preset=cmd["preset"]
             assert preset in ("off","strong")
-            selector=".air-media-tools label:last-child select"
+            selector='.air-media-tools select:has(option[value="off"])'
             self.ui.dismiss_tips()
             def selected():
                 return panel("""const el=win.document.querySelector(args[0]);
@@ -298,11 +310,14 @@ class Probe:
                     time.sleep(.12)
             assert selected(),"Native noise preset and profile did not agree"
             self.stop()
-            noise=pcm(Path(__file__).with_name("qa-typing.wav"),48000,PERIOD)
-            assert len(noise)==48000*PERIOD
-            # Rotate recording to put active typing before the spoken phrase.
-            noise=np.roll(noise, -int(np.argmax(np.convolve((noise.reshape(-1,480)**2).mean(axis=1),np.ones(35),'same'))*480)+48000)
-            wave=noise * (850/max(1,np.sqrt(np.mean(noise**2))))
+            if cmd.get("speechOnly") is True:
+                wave=np.zeros(48000*PERIOD)
+            else:
+                noise=pcm(Path(__file__).with_name("qa-typing.wav"),48000,PERIOD)
+                assert len(noise)==48000*PERIOD
+                # Rotate recording to put active typing before the spoken phrase.
+                noise=np.roll(noise, -int(np.argmax(np.convolve((noise.reshape(-1,480)**2).mean(axis=1),np.ones(35),'same'))*480)+48000)
+                wave=noise * (850/max(1,np.sqrt(np.mean(noise**2))))
             words=clip(self.name,48000)
             source=self.root/"av-input.pcm"
             # Different spoken words make missed or repeated phrases identifiable
@@ -353,9 +368,9 @@ class Probe:
             return speech_train(raw,self.reference)
         if op=="av_sweep_speech":
             raw=np.memmap(self.output,dtype="<i2",mode="r",offset=self.sweep_offset)
-            result=speech_train(raw,self.reference)
             microphone=np.memmap(self.input_monitor,dtype="<i2",mode="r",offset=self.input_offset)
-            result["localMicrophone"]=speech_train(microphone,self.local_reference)
+            result=speech_train(raw,self.reference,cmd.get("checkParts") is True)
+            result["localMicrophone"]=speech_train(microphone,self.local_reference,cmd.get("checkParts") is True)
             return result
         if op in ("av_measure","av_noise_measure","av_recovery_measure"):
             if time.monotonic()-self.since<14:return {"phrases":0}
