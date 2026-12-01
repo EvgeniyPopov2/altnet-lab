@@ -215,6 +215,8 @@ export class TrackDisplay {
   private decoder:VideoDecoder;
   private pictures:{frame:VideoFrame; received:number}[]=[];
   private animation=0;
+  private encoded:EncodedVideoChunk[]=[];
+  private encodedBytes=0;
   private waitingForKey=true;
   private pressureUntil=0;
   get busy(){return performance.now()<this.pressureUntil;}
@@ -229,7 +231,7 @@ export class TrackDisplay {
     const present=()=>{
       this.animation=0;
       const now=performance.now();
-      while(this.pictures.length>1 && now-this.pictures[0].received>100){
+      while(this.pictures.length>1 && now-this.pictures[0].received>(this.pictures[0].frame.codedWidth<=640?220:100)){
         this.pictures.shift()!.frame.close();
       }
       const picture=this.pictures.shift();
@@ -245,10 +247,12 @@ export class TrackDisplay {
       if(!sizes.has(w+"x"+h) || frame.codedWidth>Math.ceil(w/16)*16 || frame.codedHeight>Math.ceil(h/16)*16){frame.close();return;}
       // Сетевой пакет может содержать несколько разных кадров. Даём каждому
       // отдельное обновление экрана, ограничивая задержку и число живых кадров.
-      if(this.pictures.length===3) this.pictures.shift()!.frame.close();
+      const capacity=w<=640?8:3;
+      while(this.pictures.length>=capacity) this.pictures.shift()!.frame.close();
       this.pictures.push({frame,received:performance.now()});
       if(!this.animation) this.animation=requestAnimationFrame(present);
     }});
+    this.decoder.ondequeue=()=>this.decodePending();
     this.decoder.configure({codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true});
   }
   append(frames:Packet[]) {
@@ -256,13 +260,29 @@ export class TrackDisplay {
       const binary=atob(f.data);
       const data=Uint8Array.from(binary,c=>c.charCodeAt(0));
       const key=(data[0]&1)===0;
-      if(this.decoder.decodeQueueSize>=5){ this.pressureUntil=performance.now()+1000; this.waitingForKey=true; continue; }
+      if(this.encoded.length>=12 || this.encodedBytes+data.byteLength>192*1024){
+        this.encoded.length=0;this.encodedBytes=0;this.waitingForKey=true;
+        this.pressureUntil=performance.now()+1000;
+      }
       if(this.waitingForKey && !key) continue;
       this.waitingForKey=false;
-      this.decoder.decode(new EncodedVideoChunk({type:key?"key":"delta",timestamp:f.ms*1000,data}));
+      this.encoded.push(new EncodedVideoChunk({type:key?"key":"delta",timestamp:f.ms*1000,data}));
+      this.encodedBytes+=data.byteLength;
+      this.decodePending();
+    }
+  }
+  private decodePending(){
+    // Одна пачка из сети может быть длиннее очереди декодера. Продолжаем с
+    // очередной дельты, как только освободится место, сохраняя зависимости VP8.
+    while(this.encoded.length && this.decoder.state==="configured" && this.decoder.decodeQueueSize<5){
+      const chunk=this.encoded.shift()!;
+      this.encodedBytes-=chunk.byteLength;
+      this.decoder.decode(chunk);
     }
   }
   close(){
+    this.decoder.ondequeue=null;
+    this.encoded.length=0;this.encodedBytes=0;
     if(this.decoder.state!=="closed") this.decoder.close();
     if(this.animation) cancelAnimationFrame(this.animation);
     this.animation=0;

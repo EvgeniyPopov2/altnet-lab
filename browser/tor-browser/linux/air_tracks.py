@@ -404,7 +404,10 @@ class Tracks:
                     # Ограничиваем окно и по количеству кадров, и по байтам.
                     # Несколько кадров могут лететь без ожидания полного RTT.
                     pending_bytes = sum(item[0] for item in outstanding)
-                    if len(outstanding) >= 18 or (outstanding and pending_bytes+len(queue.frames[0][1]) > budget):
+                    # При маленьких кадрах дальний маршрут вмещает больше
+                    # кадров за один оборот. Байтовое окно продолжает беречь речь.
+                    frame_limit = 36 if desc["v"]==2 and pending_bytes<=24000 else 18
+                    if len(outstanding) >= frame_limit or (outstanding and pending_bytes+len(queue.frames[0][1]) > budget):
                         queue.pressure_reason = "credit"
                         queue.pressure_until = time.monotonic()+.6
                         credit.clear()
