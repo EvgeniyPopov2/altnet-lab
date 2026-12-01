@@ -397,6 +397,8 @@ class Tracks:
 
             async def publish():
                 next_write = 0.
+                next_picture = 0.
+                previous_stamp = None
                 while active():
                     await queue.ready.wait()
                     if not queue.frames:
@@ -406,19 +408,33 @@ class Tracks:
                     pending_bytes = sum(item[0] for item in outstanding)
                     # При маленьких кадрах дальний маршрут вмещает больше
                     # кадров за один оборот. Байтовое окно продолжает беречь речь.
-                    frame_limit = 36 if desc["v"]==2 and pending_bytes<=24000 else 18
-                    if len(outstanding) >= frame_limit or (outstanding and pending_bytes+len(queue.frames[0][1]) > budget):
-                        queue.pressure_reason = "credit"
-                        queue.pressure_until = time.monotonic()+.6
+                    small = desc["v"]==2 and pending_bytes<=24000 and len(queue.frames[0][1])<=1600
+                    frame_limit = 36 if small else 18
+                    voice_late = small and member[1].audio_delayed(linger=True)
+                    byte_limit = max(budget,18000) if small and not voice_late else budget
+                    if len(outstanding) >= frame_limit or (outstanding and pending_bytes+len(queue.frames[0][1]) > byte_limit):
+                        if not small or voice_late or len(queue.frames)>=4:
+                            queue.pressure_reason = "credit"
+                            queue.pressure_until = time.monotonic()+.6
                         credit.clear()
                         began = time.monotonic()
                         await asyncio.wait_for(credit.wait(), 18)
                         self.stages["creditMs"] += round(1000*(time.monotonic()-began))
                         continue
                     stamp, data = queue.pop()
-                    flight = [len(data), time.monotonic(), stamp]
+                    if small and voice_token in member[1].distant_video and previous_stamp is not None:
+                        # После пачки подтверждений не выталкиваем накопленное видео
+                        # разом перед речью. При задержке звука оставляем больший интервал.
+                        interval=min(.10,max(0.,(stamp-previous_stamp)/1000))
+                        delay=next_picture+interval*(1.6 if voice_late else .80)-time.monotonic()
+                        if delay>0:
+                            await asyncio.sleep(delay)
+                    if not active():return
+                    previous_stamp=stamp
+                    next_picture=time.monotonic()
+                    flight = [len(data), next_picture, stamp]
                     outstanding.append(flight)
-                    writer.write(HEADER.pack(stamp, len(data)))
+                    header=HEADER.pack(stamp, len(data))
                     waited = 0.
                     at = 0
                     while at < len(data):
@@ -442,7 +458,9 @@ class Tracks:
                         if at == len(data):
                             flight[1] = now
                         next_write = now + len(chunk)/pace if paced and pace > 0 else now
-                        writer.write(chunk)
+                        # Для маленьких кадров заголовок и данные идут одной записью TLS.
+                        writer.write(header+chunk if header else chunk)
+                        header=b""
                         await asyncio.wait_for(writer.drain(), 12)
                     self.stages["sent"] += 1
                     self.stages["sentBytes"] += len(data)
@@ -565,7 +583,9 @@ class Tracks:
                 self.stages["received"] += 1
                 queue.put(stamp, data, key)
                 # Отложенное подтверждение совместимо с v1 и передаёт давление декодера.
-                if who in self.receiver_busy or len(queue.frames) >= 8:
+                if desc["v"]==2 and member[1].audio_delayed(linger=False):
+                    await asyncio.sleep(.18)
+                elif who in self.receiver_busy or len(queue.frames) >= 8:
                     await asyncio.sleep(.12)
                 writer.write(b"K" if queue.need_key else b"A")
                 await writer.drain()

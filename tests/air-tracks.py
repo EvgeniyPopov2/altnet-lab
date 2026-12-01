@@ -19,7 +19,7 @@ async def offer(writer, value):
 
 
 def endpoint(me, peers):
-    routes = {who: (who, SimpleNamespace(distant_video=set()), asyncio.Queue()) for who in peers if who != me}
+    routes = {who: (who, SimpleNamespace(distant_video=set(), audio_delayed=lambda linger=True:False), asyncio.Queue()) for who in peers if who != me}
     roster = [{"id": who} for who in peers]
     lobby = SimpleNamespace(room="room", session=SimpleNamespace(phase="connected"), me={"id": me},
                             roster=roster, known={p["id"]: (p, b"pin") for p in roster},
