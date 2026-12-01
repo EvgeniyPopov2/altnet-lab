@@ -152,13 +152,16 @@ def speech_train(raw,speech,check_parts=False):
                          "parts":word_evidence(raw,speech[word],expected)})
     detail={}
     if check_parts:
-        complete=0
+        complete=interior=complete_interior=0
         for stamp,_,word in peaks:
             parts=word_evidence(raw,speech[word],stamp,RATE//8)
             starts=[part["start"] for part in parts]
-            if len(parts)==3 and min(p["score"] for p in parts)>=.55 and max(starts)-min(starts)<=.12:
-                complete+=1
-        detail["threePartMatches"]=complete
+            matched=len(parts)==3 and min(p["score"] for p in parts)>=.55 and max(starts)-min(starts)<=.12
+            complete+=int(matched)
+            if .125<=stamp and stamp+len(speech[word])/RATE+.125<=seconds:
+                interior+=1
+                complete_interior+=int(matched)
+        detail.update(threePartMatches=complete,interiorPhrases=interior,completeInterior=complete_interior)
     return {**detail,"seconds":round(seconds,2),"phrases":len(peaks),
             "longestPhraseInterval":round(max(b[0]-a[0] for a,b in zip(peaks,peaks[1:])),2),
             "unmatchedStartSeconds":round(peaks[0][0],2),"unmatchedEndSeconds":round(seconds-peaks[-1][0],2),

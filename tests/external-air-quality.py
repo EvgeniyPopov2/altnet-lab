@@ -107,23 +107,28 @@ def sample(ui,phase):
         if view["width"]==1280 and view["height"]==720:
             pictures.add(view["hash"])
         time.sleep(.45)
-    frames=ui("hd_view")["painted"]
+    view=ui("hd_view")
+    frames=view["painted"]
+    drawn=view["drawn"]
     after=ui("hd_stages")
     elapsed=time.monotonic()-began
     # Срез записи заканчивается до вычисления корреляции для обоих направлений.
     audio=ui("av_sweep_speech",checkParts=True)
+    assert drawn>0,"Decoder did not draw on the observed canvas"
     assert levels and len(pictures)>=2,(phase,len(pictures),view["error"][:160])
     counts={key:after[key]-value for key,value in before.items()}
     assert all(value>=0 for value in counts.values()) and all(counts[k]>0 for k in ("sent","acked","received","panel"))
     rates={k:round(counts[k]/elapsed,2) for k in ("encoded","sent","received","panel")}
     return dict(levels=levels,pictures=len(pictures),paintedFrames=frames,visibleFps=round(frames/PHASES[phase],2),
-                stageFps=rates,stageCounts=counts,seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
+                stageFps=rates,stageCounts=counts,decoderDrawFps=round(drawn/PHASES[phase],2),seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
 
 
 def speech_passed(rows):
     for row in rows.values():
         for side in (row["speech"],row["speech"]["localMicrophone"]):
             if not av["uninterrupted"](side) or side.get("threePartMatches",0)<max(6,int(side["seconds"]//4)-1):
+                return False
+            if side["interiorPhrases"]!=side["completeInterior"]:
                 return False
     return True
 
@@ -169,7 +174,7 @@ def runner(ui,cfg):
         print("Ubuntu · screen to node1, camera from node1",json.dumps(result),file=out)
     camera_ok=guest["exchange"](cfg,"avAckfinished")
     guest["exchange"](cfg,"avDonefinished",True)
-    assert camera_ok is True,"Camera did not lower and regain quality"
+    assert camera_ok is True,"Node1 did not pass the video and speech checks"
     assert speech_passed(result),"Remote speech on Ubuntu or its microphone missed phrase checks"
     assert verdict(result),"Screen did not lower and regain quality"
 

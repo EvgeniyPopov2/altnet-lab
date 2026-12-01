@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
-from air_tracks import Quality, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
+from air_tracks import Quality, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
 
 
 async def offer(writer, value):
@@ -87,6 +87,12 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(track.quality.level,1)
             self.assertEqual(track.adapt(False),0)
         self.assertEqual(seen,["trackQ.1.device","trackQ.0.recover"])
+
+    def test_pacing_needs_queue_and_rising_delay(self):
+        self.assertEqual(pacing_rate(40000,2,2.1,2,12),0)
+        self.assertEqual(pacing_rate(40000,2,3.8,1,1),0)
+        self.assertEqual(pacing_rate(40000,2,3.8,1,8),16000)
+        self.assertEqual(pacing_rate(1000,2,3.8,1,8),6000)
 
     def test_select_common_mode(self):
         both = FORMAT_BITS["720p60"] | FORMAT_BITS["1080p30"]
@@ -232,13 +238,21 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             await until(lambda:len(receivers["b"].incoming["a"][1].frames)==2)
             self.assertEqual(receivers["b"].snapshot([fmt])["tracks"]["a"]["frames"],batch)
             with self.assertRaises(ValueError): sender.push({"id":track_id,"frames":batch})
+            await until(lambda:sender.stages["acked"]==4)
+            self.assertEqual(sender.stages["encoded"],2)
+            self.assertEqual(sender.stages["sent"],4)
+            for receiver in receivers.values():
+                self.assertEqual(receiver.stages["received"],2)
+                self.assertEqual(receiver.stages["panel"],2)
             sender.disconnected("b")
             self.assertIsNone(sender.local)
             await asyncio.wait_for(asyncio.gather(*(e.wait() for e in finished)),2)
             with self.assertRaises(ValueError): sender.push({"id":track_id,"frames":batch})
         finally:
             sender.close()
-            for peer in receivers.values(): peer.close()
+            for peer in receivers.values():
+                peer.close()
+                self.assertFalse(any(peer.stages.values()))
             for server in servers:
                 server.close()
                 await server.wait_closed()

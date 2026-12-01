@@ -86,6 +86,14 @@ class Quality:
         return self.level
 
 
+def pacing_rate(delivered, elapsed, rtt, best_rtt, pending):
+    # Скорость вычисляется по подтверждённым байтам конкретного получателя.
+    # Пустую очередь и обычную задержку длинного маршрута не ограничиваем.
+    if elapsed <= 0 or pending < 3 or rtt <= max(.8, best_rtt * 1.4 + .20):
+        return 0
+    return max(6000., .80 * delivered / elapsed)
+
+
 class Pictures:
     """При перегрузке следующий декодируемый участок начинается с опорного кадра."""
     def __init__(self):
@@ -142,7 +150,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","received","panel"), 0)
+        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","pacedMs","received","panel"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -294,16 +302,19 @@ class Tracks:
                 queue.clear()
             outstanding = deque()
             oldest_rtt = float("inf")
+            pace = pace_until = 0.
             credit = asyncio.Event()
             credit.set()
 
             async def feedback():
-                nonlocal oldest_rtt
+                nonlocal oldest_rtt, pace, pace_until
+                delivered = 0
                 window_time = window_stamp = None
                 while active():
                     ack = await reader.readexactly(1)
                     check(outstanding and ack in (b"A", b"K"))
-                    _, sent, stamp = outstanding.popleft()
+                    size, sent, stamp = outstanding.popleft()
+                    delivered += size
                     now = time.monotonic()
                     rtt = now - sent
                     self.stages["acked"] += 1
@@ -313,8 +324,12 @@ class Tracks:
                     # продвижение подтверждённого видео с прошедшим временем.
                     if window_time is None:
                         window_time, window_stamp = now, stamp
+                        delivered = 0
                     elif now-window_time >= 2:
                         elapsed = now-window_time
+                        pace = pacing_rate(delivered, elapsed, rtt, oldest_rtt, len(outstanding))
+                        pace_until = now+3.
+                        delivered = 0
                         media_seconds = (stamp-window_stamp)/1000
                         queued_bytes = sum(item[0] for item in outstanding)
                         if (media_seconds < .65*elapsed and queued_bytes >= 24000
@@ -331,6 +346,7 @@ class Tracks:
                     credit.set()
 
             async def publish():
+                next_write = 0.
                 while active():
                     await queue.ready.wait()
                     if not queue.frames:
@@ -346,10 +362,17 @@ class Tracks:
                         self.stages["creditMs"] += round(1000*(time.monotonic()-began))
                         continue
                     stamp, data = queue.pop()
-                    outstanding.append((len(data), time.monotonic(), stamp))
+                    flight = [len(data), time.monotonic(), stamp]
+                    outstanding.append(flight)
                     writer.write(HEADER.pack(stamp, len(data)))
                     waited = 0.
-                    for at in range(0, len(data), 4096):
+                    at = 0
+                    while at < len(data):
+                        now = time.monotonic()
+                        paced = pace > 0 and now < pace_until
+                        if paced and next_write > now:
+                            await asyncio.sleep(next_write-now)
+                            self.stages["pacedMs"] += round(1000*(time.monotonic()-now))
                         while active() and member[2] is not None and member[2].qsize() >= 3:
                             before = time.monotonic()
                             await asyncio.sleep(.01)
@@ -359,7 +382,13 @@ class Tracks:
                                 queue.pressure_until = time.monotonic()+.6
                         if not active():
                             return
-                        writer.write(data[at:at+4096])
+                        chunk = data[at:at+(1024 if paced else 4096)]
+                        at += len(chunk)
+                        now = time.monotonic()
+                        if at == len(data):
+                            flight[1] = now
+                        next_write = now + len(chunk)/pace if paced and pace > 0 else now
+                        writer.write(chunk)
                         await asyncio.wait_for(writer.drain(), 12)
                     self.stages["sent"] += 1
                     self.stages["sentBytes"] += len(data)
