@@ -95,6 +95,7 @@ def start(ui,source):
 
 def sample(ui,phase):
     pictures=set()
+    heights=[]
     levels=[]
     assert ui("av_mark_sweep")
     before=ui("hd_stages")
@@ -104,7 +105,8 @@ def sample(ui,phase):
         view=ui("hd_view")
         if view["level"] is not None:
             levels.append(int(view["level"]))
-        if view["width"]==1280 and view["height"]==720:
+        if (view["width"],view["height"]) in ((1280,720),(960,540),(640,360),(320,180),(256,144)):
+            heights.append(view["height"])
             pictures.add(view["hash"])
         time.sleep(.45)
     view=ui("hd_view")
@@ -119,7 +121,7 @@ def sample(ui,phase):
     counts={key:after[key]-value for key,value in before.items()}
     assert all(value>=0 for value in counts.values())
     rates={k:round(counts[k]/elapsed,2) for k in ("encoded","sent","received","panel")}
-    return dict(levels=levels,pictures=len(pictures),paintedFrames=frames,visibleFps=round(frames/PHASES[phase],2),
+    return dict(levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,visibleFps=round(frames/PHASES[phase],2),
                 stageFps=rates,stageCounts=counts,decoderDraws=drawn,distinctDecoded=distinct,coalescedDraws=coalesced,decoderDrawFps=round(drawn/PHASES[phase],2),seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
 
 
@@ -135,18 +137,19 @@ def speech_passed(rows):
 
 def verdict(rows):
     # Игнорируем переходное начало каждого окна и краткий единичный пробный подъём.
-    def steady(phase):
-        levels=rows[phase]["levels"]
-        return statistics.mean(levels[len(levels)//3:])
+    def steady_height(phase):
+        heights=rows[phase]["heights"]
+        return statistics.mean(heights[len(heights)//3:])
     for row in rows.values():
-        if (not row["levels"] or row["pictures"]<2 or not row["decoderDraws"]
+        if (not row["levels"] or not row["heights"] or row["pictures"]<2 or not row["decoderDraws"]
                 or not all(row["stageCounts"][k]>0 for k in ("sent","acked","received","panel"))):
             return False
-    lower_budget = steady("limited") - max(steady("free"),steady("restored")) >= .35
+    reduced = steady_height("limited") < min(steady_height("free"),steady_height("restored"))
     free = rows["free"]["visibleFps"]
     restored = rows["restored"]["visibleFps"]
     limited = rows["limited"]["visibleFps"]
-    return lower_budget and limited > 0 and min(free,restored) >= 1.25*limited
+    # Пространственная адаптация может сохранить ту же плавность при меньшем кадре.
+    return reduced and limited>0 and min(free,restored)>=10
 
 
 def runner(ui,cfg):

@@ -17,13 +17,15 @@ try {
     await burstPage.goto(`http://127.0.0.1:${server.httpServer.address().port}/tests/fixtures/native-voice.html`);
     const burst=await burstPage.evaluate(async()=>{
       const {TrackDisplay}=await import("/src/core/rtc/airTrackMedia.ts");
-      let deliver,next=0;
+      let deliver,decoder,next=0;
+      const decoded=[];
       const callbacks=new Map();
       window.requestAnimationFrame=fn=>{callbacks.set(++next,fn);return next;};
       window.cancelAnimationFrame=id=>callbacks.delete(id);
       window.VideoDecoder=class{
-        constructor({output}){deliver=output;}
-        configure(){} close(){this.state="closed";}
+        constructor({output}){deliver=output;decoder=this;this.decodeQueueSize=0;}
+        configure(){this.state="configured";} close(){this.state="closed";}
+        decode(chunk){decoded.push(chunk.timestamp);this.decodeQueueSize++;}
       };
       const display=new TrackDisplay({v:1,id:"b",source:"camera",format:"720p30",codec:"vp8"},()=>{});
       const src=document.createElement("canvas");src.width=1280;src.height=720;
@@ -41,13 +43,16 @@ try {
       put(30);put(60);put(90);
       await new Promise(resolve=>setTimeout(resolve,150));
       const afterPause=refresh();
+      display.append(Array.from({length:8},(_,ms)=>({ms,data:btoa(String.fromCharCode(ms===0?16:17,0,0,0))})));
+      const initiallySubmitted=decoded.length;
+      decoder.decodeQueueSize=0;decoder.ondequeue();
       const last=put(180);display.close();
-      return {sequence,afterPause,droppedClosed:first.codedWidth===0,lastClosed:last.codedWidth===0, pending:callbacks.size};
+      return {sequence,afterPause,initiallySubmitted,decoded,droppedClosed:first.codedWidth===0,lastClosed:last.codedWidth===0, pending:callbacks.size};
     });
-    assert.deepEqual(burst,{sequence:[40,80,140],afterPause:90,droppedClosed:true,lastClosed:true,pending:0});
+    assert.deepEqual(burst,{sequence:[40,80,140],afterPause:90,initiallySubmitted:5,decoded:[0,1000,2000,3000,4000,5000,6000,7000],droppedClosed:true,lastClosed:true,pending:0});
   }finally{await burstPage.close();}
-  for(const [format,limit] of [["720p30"],["720p60"],["1080p30"],["1080p60"],["1080p60","720p30"]]){
-    const python=spawn(process.env.PYTHON || "python",["-B",fileURLToPath(new URL("../../../tests/air-track-loopback.py",import.meta.url)),...(limit?["--limit-720"]:[])],
+  for(const [format,limit,spatial] of [["720p30"],["720p60"],["1080p30"],["1080p60"],["1080p60","720p30"],["720p30",undefined,true]]){
+    const python=spawn(process.env.PYTHON || "python",["-B",fileURLToPath(new URL("../../../tests/air-track-loopback.py",import.meta.url)),...(limit?["--limit-720"]:[]),...(spatial?["--spatial"]:[])],
       {stdio:["pipe","pipe","inherit"]});
     const responses=[];
     const lines=createInterface({input:python.stdout});
@@ -86,7 +91,7 @@ try {
           return window.trackRPC(op,arg);
         }};
         let failure="",display,frames=0;
-        const collect=new Set();
+        const collect=new Set(),sizes=[];
         const presented=stages.displayed;
         const request=HTMLVideoElement.prototype.requestVideoFrameCallback;
         HTMLVideoElement.prototype.requestVideoFrameCallback=function(callback){
@@ -100,7 +105,10 @@ try {
         const draw=CanvasRenderingContext2D.prototype.drawImage;
         CanvasRenderingContext2D.prototype.drawImage=function(image,...args){
           const result=draw.call(this,image,...args);
-          if(image instanceof VideoFrame) record("displayed");
+          if(image instanceof VideoFrame){
+            record("displayed");
+            if(sizes.at(-1)!==this.canvas.height)sizes.push(this.canvas.height);
+          }
           return result;
         };
         const capture=captureTrack("room",kind,format,s=>failure=s);
@@ -127,7 +135,7 @@ try {
           const stageFps=Object.fromEntries(Object.entries(stages).map(([name,times])=>[
             name,Math.round(times.filter(t=>t>start && t<=end).length/duration*10)/10
           ]));
-          return {stageFps,width:display?.canvas.width,height:display?.canvas.height,frames,colors:collect.size,
+          return {stageFps,sizes,width:display?.canvas.width,height:display?.canvas.height,frames,colors:collect.size,
             duration,format:display?.info.format,displayed:presented.length,fps:Math.round((presented.length-1)/duration*10)/10};
         }finally{
           capture.stop();display?.close();clearInterval(timer);source.getTracks().forEach(t=>t.stop());
@@ -136,6 +144,7 @@ try {
           CanvasRenderingContext2D.prototype.drawImage=draw;
         }
       },format);
+      if(spatial) assert.deepEqual(measured.sizes,[720,144,720]);
       assert.equal(measured.format,limit??format);
       assert.equal(measured.height,(limit??format).startsWith("1080")?1080:720);
       assert.equal(measured.width,measured.height===1080?1920:1280);

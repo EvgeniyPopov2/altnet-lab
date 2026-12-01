@@ -6,7 +6,8 @@ export const trackFormats = {
 } as const;
 export type TrackFormat = keyof typeof trackFormats;
 export type TrackSource = "camera" | "screen";
-export type TrackInfo = {v:1; id:string; source:TrackSource; format:TrackFormat; codec:"vp8"};
+export type SpatialMode = readonly [number,number,number,number];
+export type TrackInfo = {v:1|2; id:string; source:TrackSource; format:TrackFormat; codec:"vp8"};
 export type Packet = {ms:number; data:string};
 export type TrackBatch = {track:TrackInfo; frames:Packet[]};
 export type NativeCapture = {camera:boolean;screen:boolean};
@@ -59,6 +60,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   let lastKey=-2000;
   let maximumBitrate=config.bitrate!;
   let level=0, deviceBusyUntil=0;
+  let modes:SpatialMode[]|undefined;
   let currentBitrate=maximumBitrate, lastChange=-10000, lastPressure=-10000;
   const pending:Packet[]=[];
   const stop=()=>{
@@ -93,8 +95,10 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   function applyLevel(next:number){
     if(!encoder || encoder.state!=="configured" || next===level || !Number.isInteger(next) || next<0 || next>4) return;
     level=next;
-    currentBitrate=Math.max(12000,Math.round(maximumBitrate*[1,.48,.19,.065,.012][level]));
-    encoder.configure({...config,bitrate:currentBitrate,framerate:Math.min(config.framerate!,qualityFPS[level])});
+    const mode=modes?.[level];
+    currentBitrate=mode?.[3]??Math.max(12000,Math.round(maximumBitrate*[1,.48,.19,.065,.012][level]));
+    encoder.configure({...config,width:mode?.[0]??config.width,height:mode?.[1]??config.height,
+      bitrate:currentBitrate,framerate:mode?.[2]??Math.min(config.framerate!,qualityFPS[level])});
     forceKey=true;
   }
   async function drain() {
@@ -115,28 +119,29 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   // Оба запроса стартуют в обработчике нажатия. Источник выбирает только
   // пользователь в системном диалоге; входящий пакет не может включить захват.
   // Gecko проверяет жест в момент отправки команды, до любого await.
-  const modes=native ? Object.keys(trackFormats) as TrackFormat[] : knownEncoderModes??[format];
+  const encoders=native ? Object.keys(trackFormats) as TrackFormat[] : knownEncoderModes??[format];
   type Opened={id:string;format:TrackFormat;pending?:boolean};
-  const opening=airRequest<string|Opened>("airTrackOpen",{room,source,format,native,device,negotiate:true,asyncOpen:true,encoders:modes}).then(async reply=>{
+  const opening=airRequest<string|Opened>("airTrackOpen",{room,source,format,native,device,negotiate:true,asyncOpen:true,spatial:true,encoders:encoders}).then(async reply=>{
     id=typeof reply==="string"?reply:reply.id;
     let agreed=typeof reply==="string"?format:reply.format;
     if(typeof reply!=="string" && reply.pending){
       while(!closed){
-        const status=await airRequest<{format?:TrackFormat;error?:string;pending?:boolean}>("airTrackPoll",{room,openStatus:id});
+        const status=await airRequest<{format?:TrackFormat;modes?:SpatialMode[];error?:string;pending?:boolean}>("airTrackPoll",{room,openStatus:id});
         if(status.error) throw new Error(status.error);
-        if(!status.pending && status.format){agreed=status.format;break;}
+        if(!status.pending && status.format){agreed=status.format;modes=status.modes;break;}
         await new Promise(resolve=>window.setTimeout(resolve,150));
       }
     }
     if(!Object.hasOwn(trackFormats,agreed)) throw new Error("Неизвестный режим HD.");
     config=encodeConfig(agreed);
+    if(modes) config={...config,bitrate:modes[0][3]};
     maximumBitrate=currentBitrate=config.bitrate!;
     if (closed) void airRequest("airTrackStop",{room,id}).catch(()=>{});
     return agreed;
   });
   if(native){
     const ready=opening.catch(e=>error(e instanceof Error?e.message:"Захват недоступен."));
-    return {stop,ready,get id(){return id;}};
+    return {stop,ready,get modes(){return modes;},get id(){return id;}};
   }
   const permission=(async()=>source==="screen" ? navigator.mediaDevices.getDisplayMedia({video:{frameRate:requested[2]},audio:false})
     : navigator.mediaDevices.getUserMedia({video:{width:{ideal:requested[0]},height:{ideal:requested[1]},frameRate:{ideal:requested[2]}},audio:false}))();
@@ -179,12 +184,15 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
       origin??=metadata.mediaTime;
       const ms=Math.max(0,Math.round((metadata.mediaTime-origin)*1000));
       if(encoder.encodeQueueSize>=2) deviceBusyUntil=performance.now()+1000;
-      const targetFPS=Math.min(fps,qualityFPS[level]);
+      const mode=modes?.[level];
+      const targetFPS=mode?.[2]??Math.min(fps,qualityFPS[level]);
       if (ms>inputStamp && ms+3>=nextFrame && encoder.encodeQueueSize<2 && video.videoWidth) {
-        const scale=Math.min(width/video.videoWidth,height/video.videoHeight);
+        const viewWidth=mode?.[0]??width,viewHeight=mode?.[1]??height;
+        if(canvas.width!==viewWidth || canvas.height!==viewHeight){canvas.width=viewWidth;canvas.height=viewHeight;}
+        const scale=Math.min(viewWidth/video.videoWidth,viewHeight/video.videoHeight);
         const w=Math.round(video.videoWidth*scale),h=Math.round(video.videoHeight*scale);
-        ctx.fillStyle="black";ctx.fillRect(0,0,width,height);
-        ctx.drawImage(video,(width-w)/2,(height-h)/2,w,h);
+        ctx.fillStyle="black";ctx.fillRect(0,0,viewWidth,viewHeight);
+        ctx.drawImage(video,(viewWidth-w)/2,(viewHeight-h)/2,w,h);
         const frame=new VideoFrame(canvas,{timestamp:ms*1000});
         try {
           const key=forceKey || ms-lastKey>=1000;
@@ -199,7 +207,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
     }
     callback=video.requestVideoFrameCallback(draw);
   }).catch(e=>error(e instanceof Error?e.message:"Захват отклонён."));
-  return {stop,ready,get id(){return id;}};
+  return {stop,ready,get modes(){return modes;},get id(){return id;}};
 }
 
 export class TrackDisplay {
@@ -207,36 +215,44 @@ export class TrackDisplay {
   private decoder:VideoDecoder;
   private pictures:{frame:VideoFrame; received:number}[]=[];
   private animation=0;
+  private encoded:EncodedVideoChunk[]=[];
+  private encodedBytes=0;
   private waitingForKey=true;
   private pressureUntil=0;
   get busy(){return performance.now()<this.pressureUntil;}
   readonly info:TrackInfo;
-  constructor(info:TrackInfo, failed:()=>void) {
+  constructor(info:TrackInfo, failed:()=>void, resized?:(height:number)=>void) {
     this.info=info;
     const [width,height]=trackFormats[info.format];
     this.canvas.width=width;this.canvas.height=height;
+    const sizes=new Set([width+"x"+height,...(info.v===2?["960x540","640x360","320x180","256x144"]:[])]);
     const ctx=this.canvas.getContext("2d",{alpha:false});
     if (!ctx) throw Error("Недоступен вывод видео.");
     const present=()=>{
       this.animation=0;
       const now=performance.now();
-      while(this.pictures.length>1 && now-this.pictures[0].received>100){
+      while(this.pictures.length>1 && now-this.pictures[0].received>(this.pictures[0].frame.codedWidth<=640?220:100)){
         this.pictures.shift()!.frame.close();
       }
       const picture=this.pictures.shift();
       if(!picture)return;
-      try {ctx.drawImage(picture.frame,0,0,width,height);}
+      const w=picture.frame.displayWidth||picture.frame.codedWidth,h=picture.frame.displayHeight||picture.frame.codedHeight;
+      if(this.canvas.width!==w || this.canvas.height!==h){this.canvas.width=w;this.canvas.height=h;resized?.(h);}
+      try {ctx.drawImage(picture.frame,0,0,w,h);}
       finally {picture.frame.close();}
       if(this.pictures.length) this.animation=requestAnimationFrame(present);
     };
     this.decoder=new VideoDecoder({error:failed,output:frame=>{
-      if(frame.codedWidth!==width || frame.codedHeight!==height){frame.close();return;}
+      const w=frame.displayWidth||frame.codedWidth,h=frame.displayHeight||frame.codedHeight;
+      if(!sizes.has(w+"x"+h) || frame.codedWidth>Math.ceil(w/16)*16 || frame.codedHeight>Math.ceil(h/16)*16){frame.close();return;}
       // Сетевой пакет может содержать несколько разных кадров. Даём каждому
       // отдельное обновление экрана, ограничивая задержку и число живых кадров.
-      if(this.pictures.length===3) this.pictures.shift()!.frame.close();
+      const capacity=w<=640?8:3;
+      while(this.pictures.length>=capacity) this.pictures.shift()!.frame.close();
       this.pictures.push({frame,received:performance.now()});
       if(!this.animation) this.animation=requestAnimationFrame(present);
     }});
+    this.decoder.ondequeue=()=>this.decodePending();
     this.decoder.configure({codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true});
   }
   append(frames:Packet[]) {
@@ -244,13 +260,29 @@ export class TrackDisplay {
       const binary=atob(f.data);
       const data=Uint8Array.from(binary,c=>c.charCodeAt(0));
       const key=(data[0]&1)===0;
-      if(this.decoder.decodeQueueSize>=5){ this.pressureUntil=performance.now()+1000; this.waitingForKey=true; continue; }
+      if(this.encoded.length>=12 || this.encodedBytes+data.byteLength>192*1024){
+        this.encoded.length=0;this.encodedBytes=0;this.waitingForKey=true;
+        this.pressureUntil=performance.now()+1000;
+      }
       if(this.waitingForKey && !key) continue;
       this.waitingForKey=false;
-      this.decoder.decode(new EncodedVideoChunk({type:key?"key":"delta",timestamp:f.ms*1000,data}));
+      this.encoded.push(new EncodedVideoChunk({type:key?"key":"delta",timestamp:f.ms*1000,data}));
+      this.encodedBytes+=data.byteLength;
+      this.decodePending();
+    }
+  }
+  private decodePending(){
+    // Одна пачка из сети может быть длиннее очереди декодера. Продолжаем с
+    // очередной дельты, как только освободится место, сохраняя зависимости VP8.
+    while(this.encoded.length && this.decoder.state==="configured" && this.decoder.decodeQueueSize<5){
+      const chunk=this.encoded.shift()!;
+      this.encodedBytes-=chunk.byteLength;
+      this.decoder.decode(chunk);
     }
   }
   close(){
+    this.decoder.ondequeue=null;
+    this.encoded.length=0;this.encodedBytes=0;
     if(this.decoder.state!=="closed") this.decoder.close();
     if(this.animation) cancelAnimationFrame(this.animation);
     this.animation=0;

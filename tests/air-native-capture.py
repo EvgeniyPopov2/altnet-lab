@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
 import air_capture
-from air_tracks import FORMATS, MAX_FRAME, keyframe
+from air_tracks import FORMATS, MAX_FRAME, keyframe, spatial_modes
 
 
 class CaptureCadence(unittest.TestCase):
@@ -101,6 +101,35 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(recovered,2*low)
         self.assertLessEqual(recovered,42)
         self.assertTrue(all(b>a for a,b in zip(view.stamps,view.stamps[1:])))
+
+    async def test_spatial_keyframes_on_the_same_capture(self):
+        desc={"source":"screen","format":"720p30"}
+        class Viewer:
+            local=desc
+            targets={}
+            last_poll=time.monotonic()
+            error=""
+            def __init__(self):
+                self.stamp=0
+                self.sizes=[]
+            def stop(self):
+                self.local=None
+            def put(self,stamp,data):
+                self.last_poll=time.monotonic()
+                self.stamp=stamp
+                if keyframe(data,"720p30",2):
+                    size=(int.from_bytes(data[6:8],"little"),int.from_bytes(data[8:10],"little"))
+                    if not self.sizes or self.sizes[-1]!=size:
+                        self.sizes.append(size)
+                if stamp>=5000:self.stop()
+            def adapt(self,busy):
+                return 4 if 1200<=self.stamp<3400 else 0
+        view=Viewer()
+        with patch.object(air_capture,"screen_input",return_value=["-f","x11grab","-framerate","30","-i",air_capture.display_name()]) as picker:
+            await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME,modes=spatial_modes("720p30")),18)
+        picker.assert_awaited_once()
+        self.assertFalse(view.error,view.error)
+        self.assertEqual(view.sizes,[(1280,720),(256,144),(1280,720)])
 
     async def test_x11(self):
         self.assertTrue(air_capture.display_name(),"Run with xvfb-run and XDG_SESSION_TYPE=x11")

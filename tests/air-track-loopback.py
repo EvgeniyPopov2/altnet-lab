@@ -9,12 +9,13 @@ from pathlib import Path
 helpers=runpy.run_path(str(Path(__file__).with_name("air-tracks.py")))
 async def main():
     sender, receiver = (helpers["endpoint"](name, "ab") for name in "ab")
+    spatial = "--spatial" in sys.argv
     formats = ["720p30"] if "--limit-720" in sys.argv else list(helpers["FORMATS"])
     async def accept(reader, writer):
         try:
             hello=json.loads(await reader.readline())
             if hello.get("trackFormats") == 1:
-                writer.write(bytes([receiver.format_mask("a", hello["room"])]))
+                writer.write(bytes([receiver.format_mask("a", hello["room"])])+(b"S" if spatial else b""))
                 await writer.drain()
                 return
             await receiver.receive("a",hello["room"],hello["track"],reader,writer)
@@ -32,17 +33,22 @@ async def main():
             try:
                 op, arg=json.loads(line)
                 if op=="airTrackOpen":
-                    receiver.snapshot(formats)
+                    receiver.snapshot(formats,spatial=spatial)
                     if arg.get("negotiate"):
-                        fmt = await sender.agreed_format(arg["source"], arg["format"], arg["encoders"])
-                        result = {"id": sender.start(arg["source"], fmt), "format": fmt}
+                        fmt,version = await sender.agreed_mode(arg["source"], arg["format"], arg["encoders"],arg.get("spatial"))
+                        track=sender.start(arg["source"],fmt,version=version)
+                        result={"id":track,"format":fmt,"pending":True}
                     else:
                         result = sender.start(arg["source"], arg["format"])
                 elif op=="airTrackStop":
                     sender.stop()
                     result=None
-                elif op=="airTrackPush": result=sender.push(arg)
-                elif op=="airTrackPoll": result=receiver.snapshot(formats)
+                elif op=="airTrackPush":
+                    result=sender.push(arg)
+                    if spatial:
+                        result["level"]=4 if 500<=sender.last_stamp<1700 else 0
+                elif op=="airTrackPoll":
+                    result=sender.status(arg["openStatus"]) if "openStatus" in arg else receiver.snapshot(formats,spatial=spatial)
                 else: raise ValueError("unknown command")
                 print(json.dumps(result),flush=True)
             except (ValueError, KeyError) as e:
