@@ -107,6 +107,23 @@ def not_running(pid):
         return True
 
 
+class PlayoutReserveTests(unittest.TestCase):
+    def test_decoded_frames_mute_boundary_and_output_clock(self):
+        r=voice.PlayoutReserve()
+        for pcm in (b"a",b"b",b"",b"c",b"d"):r.queued(pcm)
+        self.assertIsNone(r.milliseconds(1))
+        r.taking(b"a");r.submitted(1)
+        self.assertEqual(r.milliseconds(1),40)
+        self.assertEqual(r.milliseconds(2),20)
+        r.taking(b"b");r.submitted(2)
+        r.taking(b"")
+        self.assertIsNone(r.milliseconds(2))
+        r.taking(b"c");r.submitted(3)
+        self.assertEqual(r.milliseconds(3),40)
+        r.taking(b"d");r.submitted(3.01)
+        self.assertEqual(r.milliseconds(4),0)
+
+
 class CaptureSelectionTests(unittest.TestCase):
     devices = ("Source #0\n\tName: auto_null.monitor\n\tMonitor of Sink: auto_null\n"
                "Source #1\n\tName: mic.monitor\n\tMonitor of Sink: mic\n"

@@ -2,6 +2,7 @@
 """Native stdin/stdout endpoint for one configured, mutually authenticated voice peer."""
 import asyncio
 import array
+from collections import deque
 import base64
 import ctypes as C
 import errno
@@ -789,11 +790,45 @@ class Opus:
             self.decoder = None
 
 
+class PlayoutReserve:
+    """Непрерывный декодированный звук до следующей метки выключенного микрофона."""
+    def __init__(self):
+        self.runs=deque([0])
+        self.started=False
+        self.output_until=0.
+
+    def queued(self, pcm):
+        if pcm:self.runs[-1]+=1
+        else:self.runs.append(0)
+
+    def taking(self, pcm):
+        if pcm:self.runs[0]-=1
+        else:
+            self.runs.popleft()
+            self.started=False
+            self.output_until=0.
+
+    def submitted(self, now):
+        self.started=True
+        # Это оценка отданного Pulse остатка. При заблокированной записи
+        # новый кадр ещё не учитывается. Задержку устройства не прибавляем.
+        self.output_until=min(now+.12,max(now,self.output_until)+SAMPLES/RATE)
+
+    def milliseconds(self, now):
+        if not self.started:return None
+        return round(1000*(self.runs[0]*SAMPLES/RATE+max(0.,self.output_until-now)))
+
+
 class Meter:
     def __init__(self):
         self.reset()
         self.packet_at = self.late_until = 0.
         self.distant_video=set()
+        self.playout=None
+
+    def reserve_ms(self):
+        if self.playout is None or not self.distant_video:return None
+        return self.playout.milliseconds(time.monotonic())
 
     def packet_received(self):
         now = time.monotonic()
@@ -1360,20 +1395,24 @@ class Session:
         meter = meter or self.remote
         output = output or self.devices
         packets = asyncio.Queue(maxsize=42)
+        reserve=meter.playout=PlayoutReserve()
         async def ingress():
             packet = first_packet
             while True:
                 if packet is None:
                     packet = await read_audio_packet(reader, allow_hangup=allow_hangup)
                 meter.packet_received()
-                await packets.put(packet)
+                pcm=codec.decode(packet) if packet else b""
+                await packets.put(pcm)
+                reserve.queued(pcm)
                 packet = None
         async def playout():
             deadline = None
             first_frame = True
             while True:
-                packet = await packets.get()
-                if not packet:
+                pcm = await packets.get()
+                if not pcm:
+                    reserve.taking(pcm)
                     meter.reset()
                     deadline = None
                     continue
@@ -1391,9 +1430,10 @@ class Session:
                     deadline += SAMPLES / RATE
                 else:
                     deadline = None
-                pcm = codec.decode(packet)
+                reserve.taking(pcm)
                 meter.feed(pcm)
                 await output.play(pcm)
+                reserve.submitted(time.monotonic())
                 if first_frame:
                     first_frame = False
                     media_diagnostic(event="firstDecoded")
@@ -1404,6 +1444,7 @@ class Session:
             for pump in pumps:
                 pump.cancel()
             await asyncio.gather(*pumps, return_exceptions=True)
+            if meter.playout is reserve:meter.playout=None
 
     async def run(self):
         writer, codec, pumps = None, None, []

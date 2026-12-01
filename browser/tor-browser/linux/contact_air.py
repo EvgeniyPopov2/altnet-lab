@@ -248,7 +248,8 @@ class Lobby:
             if isinstance(packet,dict) and set(packet)=={"room","trackFormats"}:
                 require(type(packet["trackFormats"]) is int and packet["trackFormats"]==1)
                 mask=self.tracks.format_mask(sender["id"],packet["room"])
-                writer.write(bytes([mask])+(b"S" if mask and self.tracks.spatial else b""))
+                writer.write(bytes([mask])+(b"S" if mask and self.tracks.spatial else b"")
+                             +(b"R" if mask and self.tracks.reserve_feedback else b""))
                 await writer.drain()
                 return
             if isinstance(packet, dict) and set(packet) == {"track", "room"}:
@@ -522,7 +523,7 @@ class Lobby:
                     async def prepare(pending):
                         # Опрос пиров не занимает очередь команд голоса. Окно
                         # выбора открывается сразу, захват начнётся после согласия.
-                        jobs=[asyncio.create_task(self.tracks.agreed_mode(source,fmt,arg.get("encoders"),arg.get("spatial") is True))]
+                        jobs=[asyncio.create_task(self.tracks.agreed_mode(source,fmt,arg.get("encoders"),arg.get("spatial") is True, arg.get("reserveFeedback") is True))]
                         if native and source=="screen":
                             jobs.append(asyncio.create_task(capture_module["screen_input"](track_module["FORMATS"][fmt][2])))
                         try:
@@ -534,7 +535,7 @@ class Lobby:
                                 self.tracks.job(capture_module["run"](self.tracks,self.tracks.local,
                                     track_module["FORMATS"][selected],video_module["camera_args"],device,
                                     track_module["MAX_FRAME"],answers[1] if len(answers)>1 else None,
-                                    track_module["spatial_modes"](selected) if version==2 else None))
+                                    track_module["spatial_modes"](selected) if version>=2 else None))
                         finally:
                             for job in jobs:job.cancel()
                             await asyncio.gather(*jobs,return_exceptions=True)
@@ -553,7 +554,7 @@ class Lobby:
                     require(self.session.phase=="connected" and self.tracks.room==self.room)
                     return dict(self.tracks.stages)
                 if "openStatus" in arg:return self.tracks.status(arg["openStatus"])
-                return {**self.tracks.snapshot(arg.get("formats"), arg.get("busy"), arg.get("spatial")), "capture":capture_module["capabilities"]()}
+                return {**self.tracks.snapshot(arg.get("formats"), arg.get("busy"), arg.get("spatial"), arg.get("reserveFeedback")), "capture":capture_module["capabilities"]()}
             desc=self.tracks.local or self.tracks.opening
             if desc and desc["id"] == arg.get("id"):
                 self.tracks.stop()
