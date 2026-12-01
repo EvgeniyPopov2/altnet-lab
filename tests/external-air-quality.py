@@ -209,6 +209,15 @@ def runner(ui,cfg):
     guest["exchange"](cfg,"avReceipt",True)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
         print("Ubuntu · screen to node1, camera from node1",json.dumps(result),file=out)
+    guest["exchange"](cfg,"avReadyscreenOnly",True)
+    guest["exchange"](cfg,"avGoscreenOnly")
+    before_screen = ui("hd_stages")
+    screen_only = voice_control(ui,room)
+    after_screen = ui("hd_stages")
+    screen_only["stages"] = {k:after_screen[k]-before_screen[k] for k in ("sent","acked","staleScreenFrames","voiceWindowMs")}
+    print("Screen only on Ubuntu",json.dumps(screen_only),flush=True)
+    guest["exchange"](cfg,"avDonescreenOnly",True)
+    guest["exchange"](cfg,"avAckscreenOnly")
     stop_source(ui,"screen")
     guest["exchange"](cfg,"avReadyvoiceOnly",True)
     guest["exchange"](cfg,"avGovoiceOnly")
@@ -222,6 +231,7 @@ def runner(ui,cfg):
     finally:
         guest["exchange"](cfg,"avDonefinished",True)
     assert speech_passed({"control":control}),"Ubuntu audio-only control failed"
+    assert speech_passed({"screenOnly":screen_only}) and min(screen_only["stages"][k] for k in ("sent","acked"))>0,"Ubuntu lost speech or screen output in the screen-only interval"
     assert camera_ok is True,"Node1 did not pass the video and speech checks"
     assert speech_passed(result),"Remote speech on Ubuntu or its microphone missed phrase checks"
     assert verdict(result),"Visible camera changes on Ubuntu fell below ten per second in a six-second window"
@@ -256,8 +266,17 @@ def host(e,slot,wait,mark):
     wait(lambda:slot("avReceipt"),bool,"remote recorded all phases",80)
     stopped=False
     control_ok=False
+    screen_ok=False
     try:
         stop_source(ui,"camera")
+        wait(lambda:slot("avReadyscreenOnly"),bool,"screen sharing with camera off",100)
+        slot("avGoscreenOnly",True)
+        screen_only=sample(ui,"window1")
+        assert ui("air_room")==room
+        screen_ok = speech_passed({"screenOnly":screen_only}) and screen_only["videoObserved"] and screen_only["stageCounts"]["received"]>0 and screen_only["stageCounts"]["panel"]>0 and all(sum(b.values())>=60 for b in screen_only["windows"])
+        mark("Screen only on node1 "+json.dumps(screen_only))
+        wait(lambda:slot("avDonescreenOnly"),bool,"remote screen-only speech measured",100)
+        slot("avAckscreenOnly",True)
         wait(lambda:slot("avReadyvoiceOnly"),bool,"both video sources stopped",100)
         slot("avGovoiceOnly",True)
         control=voice_control(ui,room)
@@ -267,11 +286,12 @@ def host(e,slot,wait,mark):
         ui("av_stop")
         stopped=ui("airview")["phase"]=="connected"
     finally:
-        slot("avAckfinished",stopped and control_ok and verdict(result) and speech_passed(result))
+        slot("avAckfinished",stopped and control_ok and screen_ok and verdict(result) and speech_passed(result))
     assert stopped,"Camera did not stop in the connected room"
     wait(lambda:slot("avDonefinished"),bool,"receipt for both endpoints",100)
     assert control_ok,"Node1 audio-only control failed"
     assert speech_passed(result),"Remote speech on node1 or its microphone missed phrase checks"
+    assert screen_ok,"Screen-only interval did not meet ten visible fps and duplex speech at node1"
     assert verdict(result),"Visible screen changes on node1 fell below ten per second in a six-second window"
     return {"node1":result}
 

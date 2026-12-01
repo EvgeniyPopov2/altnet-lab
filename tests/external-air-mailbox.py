@@ -18,7 +18,7 @@ OUTGOING.update(name+suffix for suffix in ("Again","Third") for name in ("cut","
 for suffix in ("","Again","Third"):
     INCOMING.update({"recordingBefore"+suffix,"resultBefore"+suffix})
     OUTGOING.update({"playBefore"+suffix,"doneBefore"+suffix})
-for phase in ("video","off","strong","duplex","free","limited","restored","recovery","finished","window1","window2","window3","voiceOnly"):
+for phase in ("video","off","strong","duplex","free","limited","restored","recovery","finished","window1","window2","window3","voiceOnly","screenOnly"):
     INCOMING.update({"avReady"+phase,"avDone"+phase})
     OUTGOING.update({"avGo"+phase,"avAck"+phase})
 state = {}
