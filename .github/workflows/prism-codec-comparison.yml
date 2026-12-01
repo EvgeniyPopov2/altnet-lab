@@ -26,3 +26,23 @@ jobs:
           make -j2 opus_demo
       - name: Compare controlled loss and verify every decoded JPEG XL pixel
         run: /usr/bin/python3 -IB tests/bench-prism-modern.py "$RUNNER_TEMP/opus-1.6.1/opus_demo"
+
+  av2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: AOMediaCodec/avm
+          ref: 966a7d7cd6fcf60360caf5dc413b2aeeb65e144d
+          path: avm_ref
+          persist-credentials: false
+      - name: Build official AV2 1.0 reference encoder and decoder
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nasm ninja-build
+          cmake -S avm_ref -B "$RUNNER_TEMP/av2" -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_TESTS=0 -DENABLE_DOCS=0 -DCONFIG_WEBM_IO=0
+          cmake --build "$RUNNER_TEMP/av2" --parallel 3 --target avmenc avmdec
+      - name: Encode and compare every YUV sample
+        run: /usr/bin/python3 -IB tests/bench-prism-av2.py "$RUNNER_TEMP/av2"
