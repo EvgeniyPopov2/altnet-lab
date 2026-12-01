@@ -1,5 +1,6 @@
 """Дорожки VP8 принятого Эфира поверх уже проверенного сигнального TLS-сокета."""
 import asyncio
+import math
 import base64
 from collections import deque
 import re
@@ -77,12 +78,23 @@ def read_ack(value, version):
 class PeerPlayout:
     def __init__(self, early_feedback=False):
         self.early_feedback = early_feedback
+        self.healthy_since = None
+        self.mean_frame_bytes = 0.
         self.ms=None
         self.low=False
         self.until=0.
         self.settle_until=0.
 
-    def update(self, ms, now):
+    def update(self, ms, now, picture_size=0):
+        if self.early_feedback:
+            if picture_size:
+                self.mean_frame_bytes = ((7*self.mean_frame_bytes + picture_size)/8
+                                         if self.mean_frame_bytes else picture_size)
+            if ms is None or ms < 240:
+                self.healthy_since = None
+            elif (self.healthy_since is None or now > self.until
+                  or (self.ms is not None and self.ms - ms >= 120)):
+                self.healthy_since = now
         self.ms=ms
         self.until=now+3.
         if ms is None:
@@ -105,6 +117,20 @@ class PeerPlayout:
                 return min(frames,12), min(byte_limit,12000)
             return min(frames,6), min(byte_limit,8000)
         return frames, byte_limit
+
+    def screen_window(self, frames, byte_limit, size, pending, rtt, fps, now):
+        # Оценка числа и объёма кадров на один измеренный оборот подтверждения.
+        if (self.healthy_since is None or now - self.healthy_since < .4 or now > self.until
+                or now < self.settle_until or not self.mean_frame_bytes
+                or rtt < DISTANT_RTT or size > 12288):
+            return frames, byte_limit
+        ample = self.ms >= 480
+        slots = min(64 if ample else 48, math.ceil(min(fps,30)*(min(rtt,4.)+.25))+3)
+        capacity = min(48000 if ample else 32000,
+                       max(24000, math.ceil(slots*self.mean_frame_bytes) + size + 4096))
+        if pending + size > capacity:
+            return frames, byte_limit
+        return max(frames,slots), max(byte_limit,capacity)
 
     def pressure(self, meter, now):
         if self.ms is None or now>self.until:return meter.audio_delayed(linger=True)
@@ -292,7 +318,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -523,7 +549,7 @@ class Tracks:
                     confirmed += 1
                     now = time.monotonic()
                     rtt = latest_rtt = now - sent
-                    receiver_audio.update(reserve,now)
+                    receiver_audio.update(reserve,now,picture_size=size)
                     if queue.screen:
                         queue.report_playout(reserve,now)
                     if reserve is not None:
@@ -594,6 +620,10 @@ class Tracks:
                     voice_late = receiver_audio.pressure(member[1],now) or now < slow_until
                     healthy = receiver_audio.ms is not None and now <= receiver_audio.until and receiver_audio.ms >= 160
                     frame_limit, byte_limit, small = picture_window(desc["v"], size, pending_bytes, budget, latest_rtt, fps, healthy, voice_late)
+                    baseline_frames, baseline_bytes = frame_limit, byte_limit
+                    if playout_events and not voice_late and (member[2] is None or member[2].qsize() < 3):
+                        frame_limit, byte_limit = receiver_audio.screen_window(
+                            frame_limit, byte_limit, size, pending_bytes, latest_rtt, fps, now)
                     old_frames, old_bytes = frame_limit, byte_limit
                     frame_limit, byte_limit = receiver_audio.video_window(frame_limit, byte_limit, now)
                     byte_blocked = outstanding and pending_bytes+size > byte_limit
@@ -622,8 +652,11 @@ class Tracks:
                             self.stages["voiceWindowMs"] += waited_ms
                         self.stages["byteWaitMs" if byte_blocked else "frameWaitMs"] += waited_ms
                         continue
-                    stamp, data = queue.pop()
-                    if small and voice_token in member[1].distant_video and previous_stamp is not None:
+                    beyond_frames = len(outstanding) >= baseline_frames
+                    beyond_bytes = bool(outstanding) and pending_bytes + size > baseline_bytes
+                    expanded = beyond_frames or beyond_bytes
+                    stamp, data = queue.frames[0] if playout_events else queue.pop()
+                    if (small or expanded) and voice_token in member[1].distant_video and previous_stamp is not None:
                         # После пачки подтверждений не выталкиваем накопленное видео
                         # разом перед речью. При задержке звука оставляем больший интервал.
                         interval=min(.10,max(0.,(stamp-previous_stamp)/1000))
@@ -632,11 +665,17 @@ class Tracks:
                             before = time.monotonic()
                             await asyncio.sleep(delay)
                             self.stages["picturePaceMs"] += round(1000*(time.monotonic()-before))
+                            # За это время мог прийти сигнал о нехватке звука или свежая опора.
+                            if playout_events:
+                                continue
                     if not active():return
+                    if playout_events:
+                        stamp, data = queue.pop()
                     previous_stamp=stamp
                     next_picture=time.monotonic()
                     flight = [len(data), next_picture, stamp]
                     outstanding.append(flight)
+                    admitted_depth = len(outstanding)
                     header=HEADER.pack(stamp, len(data))
                     waited = 0.
                     at = 0
@@ -672,6 +711,14 @@ class Tracks:
                         resume_before_frame = None
                     self.stages["sent"] += 1
                     self.stages["sentBytes"] += len(data)
+                    if expanded:
+                        self.stages["wideScreenFrames"] += 1
+                        self.stages["wideByCount"] += int(beyond_frames)
+                        self.stages["wideByBytes"] += int(beyond_bytes)
+                        self.stages["wideDepthSum"] += admitted_depth
+                        self.stages["wideBytesSum"] += pending_bytes + len(data)
+                        self.stages["wideOver36"] += int(admitted_depth > 36)
+                        self.stages["wideOver24k"] += int(pending_bytes + len(data) > 24000)
 
             tasks = [asyncio.create_task(feedback()), asyncio.create_task(publish())]
             try:
