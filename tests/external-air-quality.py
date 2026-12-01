@@ -131,7 +131,7 @@ def sample(ui,phase):
     # Срез записи заканчивается до вычисления корреляции для обоих направлений.
     audio=ui("av_sweep_speech",checkParts=True,traceEdges=True)
     assert 0<=coalesced<=drawn and 0<=distinct<=drawn,(phase,drawn,distinct,coalesced)
-    keys=("encoded","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","staleScreenFrames","screenSourceSkips","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy")
+    keys=("noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","staleScreenFrames","screenSourceSkips","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy")
     monotone=all(key in before and key in after and after[key]>=before[key] for key in keys)
     video_observed=video_observed and monotone
     counts={key:after[key]-before[key] if monotone else 0 for key in keys}
@@ -214,7 +214,7 @@ def runner(ui,cfg):
     before_screen = ui("hd_stages")
     screen_only = voice_control(ui,room)
     after_screen = ui("hd_stages")
-    screen_only["stages"] = {k:after_screen[k]-before_screen[k] for k in ("sent","acked","staleScreenFrames","screenSourceSkips","voiceWindowMs")}
+    screen_only["stages"] = {k:after_screen[k]-before_screen[k] for k in ("sent","acked","staleScreenFrames","screenSourceSkips","voiceWindowMs","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs")}
     print("Screen only on Ubuntu",json.dumps(screen_only),flush=True)
     guest["exchange"](cfg,"avDonescreenOnly",True)
     guest["exchange"](cfg,"avAckscreenOnly")
