@@ -20,7 +20,7 @@ from urllib.request import urlopen
 HERE=Path(__file__).resolve().parent
 av=runpy.run_path(str(HERE/"external-air-av.py"))
 guest=av["guest"]
-PHASES={"free":18,"limited":38,"restored":42}
+PHASES={"free":42,"limited":38,"restored":42}
 
 
 def with_media_modules(base,output,native):
@@ -95,7 +95,9 @@ def sample(ui,phase,remote):
     levels=[]
     ui("record")
     try:
-        until=time.monotonic()+PHASES[phase]
+        assert ui("hd_count_frames",seconds=PHASES[phase])
+        began=time.monotonic()
+        until=began+PHASES[phase]
         while time.monotonic()<until:
             s=ui("hd_view")
             if s["level"] is not None:
@@ -105,11 +107,12 @@ def sample(ui,phase,remote):
             if len(stamps)==0 or time.monotonic()-stamps[-1][0]>2:
                 stamps.append((time.monotonic(),ui("marker",hz=remote)))
             time.sleep(.45)
+        frames=ui("hd_view")["painted"]
     finally:
         audio=ui("measure")
     assert levels and len(pictures)>=2,(phase,len(pictures),levels[-5:],s["error"][:160],ui("hd_changes")[-5:])
-    assert audio["Hz"+str(remote)]>700 and any(value>700 for _,value in stamps),(phase,audio)
-    return dict(levels=levels,pictures=len(pictures),speakerChecks=sum(v>700 for _,v in stamps),
+    assert audio["Hz"+str(remote)]>700 and sum(v>700 for _,v in stamps)>=.7*len(stamps),(phase,audio)
+    return dict(levels=levels,pictures=len(pictures),paintedFrames=frames,visibleFps=round(frames/PHASES[phase],2),speakerChecks=sum(v>700 for _,v in stamps),
                 speakerSamples=len(stamps),remoteMarker=audio["Hz"+str(remote)],changes=ui("hd_changes"))
 
 
@@ -149,6 +152,9 @@ def runner(ui,cfg):
     guest["exchange"](cfg,"avReceipt",True)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
         print("Ubuntu · screen to node1, camera from node1",json.dumps(result),file=out)
+    camera_ok=guest["exchange"](cfg,"avAckfinished")
+    guest["exchange"](cfg,"avDonefinished",True)
+    assert camera_ok is True,"Camera did not lower and regain quality"
     assert verdict(result),"Screen did not lower and regain quality"
 
 
@@ -181,6 +187,8 @@ def host(e,slot,wait,mark):
     wait(lambda:slot("avReceipt"),bool,"remote stopped screen",80)
     ui("hd_camera",start=False)
     assert ui("airview")["phase"]=="connected"
+    slot("avAckfinished",verdict(result))
+    wait(lambda:slot("avDonefinished"),bool,"receipt for both endpoints",100)
     assert verdict(result),"Camera did not lower and regain quality"
     return {"node1":result}
 
