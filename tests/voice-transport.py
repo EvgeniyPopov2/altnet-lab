@@ -108,43 +108,6 @@ def not_running(pid):
 
 
 class PlayoutReserveTests(unittest.TestCase):
-    def test_refill_requires_actual_audio_gap_and_small_queue(self):
-        r = voice.PlayoutReserve()
-        r.submitted(1.)
-        self.assertFalse(r.starved(1.09))
-        r.arriving(1.10)
-        r.queued(b"a")
-        self.assertTrue(r.starved(1.10))
-        for _ in range(7):
-            r.queued(b"a")
-        self.assertFalse(r.starved(1.10))
-        r.taking(b"a")
-        self.assertFalse(r.starved(3.2))
-        r.queued(b"")
-        self.assertFalse(r.starved(1.10))
-
-    def test_prefill_stops_on_available_samples_mute_or_deadline(self):
-        async def exercise():
-            r=voice.PlayoutReserve()
-            wait=asyncio.create_task(r.prefill(3, 5))
-            await asyncio.sleep(0)
-            r.queued(b"a")
-            await asyncio.sleep(0)
-            self.assertFalse(wait.done())
-            r.queued(b"b")
-            r.queued(b"c")
-            await asyncio.wait_for(wait, .2)
-            await asyncio.wait_for(r.prefill(3, 5), .2)
-            mute=asyncio.create_task(r.prefill(8, 5))
-            await asyncio.sleep(0)
-            r.queued(b"")
-            await asyncio.wait_for(mute, .2)
-            self.assertEqual(list(r.runs), [3,0])
-            empty=voice.PlayoutReserve()
-            await asyncio.wait_for(empty.prefill(8,.025), .25)
-            self.assertEqual(list(empty.runs), [0])
-        asyncio.run(exercise())
-
     def test_gap_between_video_reports_survives_refill_but_not_mute(self):
         reserve = voice.PlayoutReserve()
         reserve.queued(b"a")

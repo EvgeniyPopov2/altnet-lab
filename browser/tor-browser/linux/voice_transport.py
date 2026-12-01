@@ -794,7 +794,6 @@ class PlayoutReserve:
     """Непрерывный декодированный звук до следующей метки выключенного микрофона."""
     def __init__(self):
         self.runs=deque([0])
-        self.arrival=asyncio.Event()
         self.started=False
         self.output_until=0.
         self.gap_until = 0.
@@ -811,23 +810,6 @@ class PlayoutReserve:
     def queued(self, pcm):
         if pcm:self.runs[-1]+=1
         else:self.runs.append(0)
-        self.arrival.set()
-
-    async def prefill(self, frames, timeout):
-        until = asyncio.get_running_loop().time() + timeout
-        while self.runs[0] < frames and len(self.runs) == 1:
-            self.arrival.clear()
-            remaining = until - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                break
-            try:
-                await asyncio.wait_for(self.arrival.wait(), remaining)
-            except asyncio.TimeoutError:
-                break
-
-    def starved(self, now):
-        return (self.started and len(self.runs) == 1 and self.runs[0] < 8
-                and now < self.gap_until and now - self.output_until >= .06)
 
     def taking(self, pcm):
         if pcm:self.runs[0]-=1
@@ -1443,7 +1425,6 @@ class Session:
                 packet = None
         async def playout():
             deadline = None
-            refill_after = 0.
             first_frame = True
             while True:
                 pcm = await packets.get()
@@ -1457,18 +1438,9 @@ class Session:
                     # следующие пакеты. Pulse получает их по часам аудиокадров.
                     now = time.monotonic()
                     if deadline is None:
-                        # Запускаем вывод сразу, если 420 мс звука уже пришли.
-                        await reserve.prefill(21, .60)
+                        await asyncio.sleep(.42)
                         now = time.monotonic()
                         deadline = now - .12
-                        refill_after = now + 2.
-                    elif now >= refill_after and reserve.starved(now):
-                        # После опустошения вывода даём вернувшимся пакетам
-                        # собрать 160 мс звука. Метка mute сразу прекращает ожидание.
-                        await reserve.prefill(8, .16)
-                        now = time.monotonic()
-                        deadline = now - .06
-                        refill_after = now + 2.
                     elif now - deadline > .6:
                         deadline = now - .12
                     await asyncio.sleep(max(0, deadline - now))

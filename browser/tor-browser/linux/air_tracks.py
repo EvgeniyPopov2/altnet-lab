@@ -75,12 +75,29 @@ class PeerPlayout:
         self.ms=None
         self.low=False
         self.until=0.
+        self.settle_until=0.
 
     def update(self, ms, now):
         self.ms=ms
         self.until=now+3.
-        if ms is None or ms>=160:self.low=False
-        elif ms<=60:self.low=True
+        if ms is None:
+            self.low=False
+            self.settle_until=0.
+        elif ms>=160:
+            if self.low:
+                self.settle_until=now+2.
+            self.low=False
+        elif ms<=60:
+            self.low=True
+
+    def video_window(self, frames, byte_limit, now):
+        # Два изображения продолжают приносить отчёты, пока звук восстанавливается.
+        # Одиночный опорный кадр может пройти и при малом байтовом окне.
+        if self.ms is not None and self.low and now<=self.until:
+            return min(frames,2), min(byte_limit,4000)
+        if self.ms is not None and (self.low or now<self.settle_until):
+            return min(frames,6), min(byte_limit,8000)
+        return frames, byte_limit
 
     def pressure(self, meter, now):
         if self.ms is None or now>self.until:return meter.audio_delayed(linger=True)
@@ -236,7 +253,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -501,6 +518,8 @@ class Tracks:
                     voice_late = receiver_audio.pressure(member[1],now) or now < slow_until
                     healthy = receiver_audio.ms is not None and now <= receiver_audio.until and receiver_audio.ms >= 160
                     frame_limit, byte_limit, small = picture_window(desc["v"], size, pending_bytes, budget, latest_rtt, fps, healthy, voice_late)
+                    old_frames, old_bytes = frame_limit, byte_limit
+                    frame_limit, byte_limit = receiver_audio.video_window(frame_limit, byte_limit, now)
                     byte_blocked = outstanding and pending_bytes+size > byte_limit
                     if len(outstanding) >= frame_limit or byte_blocked:
                         if not small or voice_late or len(queue.frames)>=4:
@@ -509,6 +528,7 @@ class Tracks:
                             else:
                                 queue.pressure_reason = "credit"
                                 queue.pressure_until = time.monotonic()+.6
+                        waiting_for_voice = len(outstanding) < old_frames and pending_bytes+size <= old_bytes
                         credit.clear()
                         began = time.monotonic()
                         try:
@@ -517,6 +537,8 @@ class Tracks:
                             queue.waiting_for_credit = False
                         waited_ms = round(1000*(time.monotonic()-began))
                         self.stages["creditMs"] += waited_ms
+                        if waiting_for_voice:
+                            self.stages["voiceWindowMs"] += waited_ms
                         self.stages["byteWaitMs" if byte_blocked else "frameWaitMs"] += waited_ms
                         continue
                     stamp, data = queue.pop()

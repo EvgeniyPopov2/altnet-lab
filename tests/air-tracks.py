@@ -137,6 +137,24 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):read_ack(track_ack(False,200),2)
         with self.assertRaises(ValueError):read_ack(bytes([191]),3)
 
+    def test_only_listener_with_low_voice_reserve_limits_video_flight(self):
+        slow=PeerPlayout()
+        other=PeerPlayout()
+        self.assertEqual(slow.video_window(36,24000,1.),(36,24000))
+        slow.update(20,1.)
+        self.assertEqual(slow.video_window(36,24000,1.1),(2,4000))
+        self.assertEqual(other.video_window(36,24000,1.1),(36,24000))
+        slow.update(120,1.5)
+        self.assertEqual(slow.video_window(1,2000,2.),(1,2000))
+        self.assertEqual(slow.video_window(36,24000,5.),(6,8000))
+        slow.update(160,6.)
+        self.assertEqual(slow.video_window(36,24000,6.1),(6,8000))
+        slow.update(300,7.)
+        self.assertEqual(slow.video_window(36,24000,8.),(36,24000))
+        slow.update(0,9.)
+        slow.update(None,9.1)
+        self.assertEqual(slow.video_window(36,24000,9.2),(36,24000))
+
     def test_quality_probe_requires_all_receivers_and_expires(self):
         track=endpoint("a","abc")
         track.local={"v":2}
@@ -354,9 +372,15 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.04)
             self.assertEqual(sender.stages["sent"], 22)
             replies.feed_data(track_ack(False, 0)*4)
+            await wait_count("acked", 6)
+            # Дать отправителю снова войти в ожидание уже под голосовым лимитом.
+            await asyncio.sleep(.04)
+            self.assertEqual(sender.stages["sent"], 22)
+            replies.feed_data(track_ack(False, 0)*16)
             await wait_count("sent", 23)
-            self.assertGreater(sender.stages["frameWaitMs"], 0)
-            self.assertEqual(sender.stages["frameWaitMs"], sender.stages["creditMs"])
+            self.assertGreater(sender.stages["voiceWindowMs"], 0)
+            self.assertGreater(sender.stages["byteWaitMs"], 0)
+            self.assertEqual(sender.stages["frameWaitMs"]+sender.stages["byteWaitMs"], sender.stages["creditMs"])
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
