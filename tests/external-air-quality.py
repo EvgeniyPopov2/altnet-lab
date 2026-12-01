@@ -125,7 +125,11 @@ def verdict(rows):
     def steady(phase):
         levels=rows[phase]["levels"]
         return statistics.mean(levels[len(levels)//3:])
-    return steady("limited") - max(steady("free"),steady("restored")) >= .35
+    lower_budget = steady("limited") - max(steady("free"),steady("restored")) >= .35
+    free = rows["free"]["visibleFps"]
+    restored = rows["restored"]["visibleFps"]
+    limited = rows["limited"]["visibleFps"]
+    return lower_budget and limited > 0 and min(free,restored) >= 1.25*limited
 
 
 def runner(ui,cfg):
@@ -170,8 +174,8 @@ def host(e,slot,wait,mark):
     prepare(ui,"camera")
     wait(lambda:slot("avReadyvideo"),bool,"external controls ready",150)
     slot("avGovideo",True)
-    wait(lambda:slot("avDonevideo"),bool,"remote screen consent",200)
     start(ui,"camera")
+    wait(lambda:slot("avDonevideo"),bool,"remote screen consent",200)
     slot("avAckvideo",True)
     mark("Both sources approved in the connected voice room")
     result={}
