@@ -55,6 +55,39 @@ def check_segment_evidence():
         recording[start+rate*2//3:start+rate]=0
     assert probe["speech_train"](recording,words,True)["threePartMatches"]==6
 
+    # Показания на краю записи диагностические. Частичное слово не засчитывается.
+    recording=np.zeros(15*rate)
+    anchors={"phraseSeconds":[1.,5.,9.],"phraseSequence":[0,1,2]}
+    def tail():
+        return probe["edge_evidence"](recording,words,anchors)[0]
+    assert tail()["peak"]==0 and max(p["score"] for p in tail()["parts"])==0
+    for i in range(3):
+        part=words[0,i*rate//3:(i+1)*rate//3]
+        start=13*rate+i*rate//100+i*rate//3
+        recording[start:start+len(part)]=part
+    assert min(p["score"] for p in tail()["parts"])>.7
+    recording[13*rate+2*rate//3:]=0
+    assert min(p["score"] for p in tail()["parts"])<.7
+
+
+
+def check_scoped_voice_counters():
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    # A busy unrelated socket and an unavailable observer must never look like the test peer.
+    rows = ("2 4 example-a example-b ino:83\n    rtt:3/1 bytes_received:321\n"
+            "0 9 example-c example-d ino:97\n    rtt:5.5/2 bytes_received:42 bytes_acked:15\n")
+    with TemporaryDirectory() as folder, patch.dict(os.environ, ALTNET_AIR_DIAGNOSTICS=folder):
+        call = probe["voice_socket"]
+        with patch("subprocess.check_output", return_value=rows) as report:
+            assert call() == {}
+            report.assert_not_called()
+            (Path(folder)/"97").touch()
+            assert call() == {"recvQueue":0, "sendQueue":9, "tcpRttMs":5.5, "bytes_received":42, "bytes_acked":15}
+        with patch("subprocess.check_output", side_effect=FileNotFoundError):
+            assert call() == {}
+
 
 def check(name, recording):
     noise = probe["pcm"](recording, 48000, 4)
@@ -91,5 +124,6 @@ if __name__=="__main__":
     parser.add_argument("second", type=Path)
     args = parser.parse_args()
     check_segment_evidence()
+    check_scoped_voice_counters()
     check("node1", args.first)
     check("node2", args.second)

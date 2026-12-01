@@ -172,6 +172,56 @@ def speech_train(raw,speech,check_parts=False):
             "minimumCorrelation":round(min(score for _,score,_ in peaks),3)}
 
 
+def edge_evidence(raw, words, train):
+    """Diagnose incomplete boundary words; these partial matches never count as a pass."""
+    if not train.get("phraseSeconds"):
+        return []
+    result = []
+    end = len(raw)/RATE
+    for direction, index in ((-1, 0), (1, -1)):
+        origin = train["phraseSeconds"][index]
+        word = train["phraseSequence"][index]
+        for n in range(1, 1 + int(end/PERIOD)):
+            when = origin + direction*n*PERIOD
+            target = (word+direction*n) % len(words)
+            if when < 0 or when+len(words[target])/RATE > end:
+                break
+            parts = word_evidence(raw,words[target],when)
+            area = raw[max(0,round((when-.3)*RATE)):min(len(raw),round((when+.3)*RATE)+len(words[target]))].astype(float)
+            result.append({"expectedSeconds":round(when,2),"word":target,"parts":parts,
+                           "peak":round(float(np.max(np.abs(area))),1)})
+    return result
+
+
+def voice_socket():
+    """Only numeric transport counters from the call socket marked by this test profile."""
+    import re
+    location = os.environ.get("ALTNET_AIR_DIAGNOSTICS")
+    if not location:
+        return {}
+    try:
+        owned = {f.name for f in Path(location).iterdir() if f.name.isdecimal()}
+        if not owned:
+            return {}
+        rows = subprocess.check_output(
+            ["ss", "-H", "-n", "-t", "-i", "-e", "state", "established"],
+            text=True, timeout=1, stderr=subprocess.DEVNULL,
+        ).splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    for i,line in enumerate(rows):
+        inode = re.search(r"\bino:(\d+)",line)
+        if not inode or inode[1] not in owned or i+1 >= len(rows):
+            continue
+        parts = line.split()
+        info = rows[i+1].strip()
+        match = re.search(r"\brtt:([.0-9]+)/",info)
+        counters = {name:int(value) for name,value in re.findall(
+            r"\b(bytes_received|bytes_sent|bytes_acked|bytes_retrans|notsent):(\d+)",info)}
+        return {"recvQueue":int(parts[0]),"sendQueue":int(parts[1]),"tcpRttMs":float(match[1]) if match else None,**counters}
+    return {}
+
+
 class Probe:
     def __init__(self,name,root,stack,ui,media):
         self.name,self.root,self.ui,self.media,self.stack=name,root,ui,media,stack
@@ -190,6 +240,10 @@ class Probe:
 
     def do(self,op,cmd):
         panel=self.ui.b.panel
+        if op=="av_audio_progress":
+            return {"micBytes":self.input_monitor.stat().st_size-self.input_offset,
+                    "speakerBytes":self.output.stat().st_size-self.sweep_offset,
+                    "voiceTcp":voice_socket()}
         if op=="av_enable_resume":
             selector='.air-media-tools input[type=checkbox]'
             assert panel("return win.document.querySelector(args[0])?.checked === false",selector)
@@ -371,6 +425,9 @@ class Probe:
             microphone=np.memmap(self.input_monitor,dtype="<i2",mode="r",offset=self.input_offset)
             result=speech_train(raw,self.reference,cmd.get("checkParts") is True)
             result["localMicrophone"]=speech_train(microphone,self.local_reference,cmd.get("checkParts") is True)
+            if cmd.get("traceEdges"):
+                result["edgeEvidence"]=edge_evidence(raw,self.reference,result)
+                result["localMicrophone"]["edgeEvidence"]=edge_evidence(microphone,self.local_reference,result["localMicrophone"])
             return result
         if op in ("av_measure","av_noise_measure","av_recovery_measure"):
             if time.monotonic()-self.since<14:return {"phrases":0}
