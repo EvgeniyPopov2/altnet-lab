@@ -273,6 +273,53 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(peer.incoming)
         self.assertFalse(voice.distant_video)
 
+    async def test_keyframe_behind_twenty_small_frames(self):
+        sender = endpoint("a", "ab")
+        sender.snapshot(["720p30"])
+        desc = {"v":3, "id":"a"*32, "source":"camera", "codec":"vp8", "format":"720p30"}
+        sender.local = desc
+        sender.quality.level = 4
+        queue = Pictures()
+        replies = asyncio.StreamReader()
+        class Writer:
+            def write(self, data): pass
+            async def drain(self): pass
+            def close(self): pass
+        async def stream(*args): return replies, Writer()
+        sender.media_stream = stream
+        async def wait_count(field, count):
+            async def wait():
+                while sender.stages[field] < count:
+                    await asyncio.sleep(.002)
+            await asyncio.wait_for(wait(), 1)
+        queue.put(0, picture("720p30"), True)
+        task = asyncio.create_task(sender.send({"id":"b"}, sender.member("b"), desc, queue))
+        try:
+            replies.feed_data(b"A")
+            await wait_count("sent", 1)
+            await asyncio.sleep(.50)
+            replies.feed_data(track_ack(False, 220))
+            await wait_count("acked", 1)
+            for i in range(1,21):
+                queue.put(i, picture("720p30",False), False)
+                await wait_count("sent", i+1)
+            key = picture("720p30") + bytes(3500)
+            queue.put(21, key, True)
+            await wait_count("sent", 22)
+            # Адресат израсходовал запас речи. Та же картина теперь ждёт ACK.
+            replies.feed_data(track_ack(False, 0))
+            await wait_count("acked", 2)
+            queue.put(22, key, True)
+            await asyncio.sleep(.04)
+            self.assertEqual(sender.stages["sent"], 22)
+            replies.feed_data(track_ack(False, 0)*4)
+            await wait_count("sent", 23)
+            self.assertGreater(sender.stages["frameWaitMs"], 0)
+            self.assertEqual(sender.stages["frameWaitMs"], sender.stages["creditMs"])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def test_group_voice_priority_and_revocation(self):
         sender = endpoint("a", "abc")
         receivers = {who:endpoint(who, "abc") for who in "bc"}
