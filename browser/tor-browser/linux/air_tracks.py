@@ -53,7 +53,7 @@ def spatial_modes(fmt, version=2):
     width,height,fps=FORMATS[fmt]
     # При наличии обратной связи о речи сначала уменьшаем частоту и битрейт,
     # сохраняя разрешение для текста и мелких деталей на следующей ступени.
-    economical = (640,360,12,62000) if version >= 3 else (320,180,12,62000)
+    economical = (640,360,12,48000) if version >= 3 else (320,180,12,62000)
     return ((width,height,fps,round(width*height*fps*.05)),
             (960,540,20,420000),(640,360,15,145000),economical,(256,144,10,32000))
 
@@ -170,6 +170,7 @@ class Pictures:
         self.pressure_until = 0.
         self.pressure_reason = ""
         self.waiting_for_credit = False
+        self.voice_headroom_until = 0.
         self.recovery_since = None
         self.recovery_until = 0.
         self.accepted = False
@@ -236,6 +237,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
+        self.detail_trial_until = 0.
         self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
@@ -251,6 +253,7 @@ class Tracks:
         for job in self.jobs:
             job.cancel()
         self.targets.clear()
+        self.detail_trial_until = 0.
         self.device_until = 0.
 
     def close(self):
@@ -474,6 +477,10 @@ class Tracks:
                             queue.pressure_reason = "delivery"
                             queue.pressure_until = now+1.
                         window_time, window_stamp = now, stamp
+                    if reserve is not None and reserve >= 160 and now >= slow_until and not request_key:
+                        queue.voice_headroom_until = now + 3.
+                    else:
+                        queue.voice_headroom_until = 0.
                     if request_key:
                         queue.delivery_window(now,False)
                         queue.pressure_reason = "receiver"
@@ -599,6 +606,12 @@ class Tracks:
                 self.device_until = now + .6
             self.previous_busy = now
         live = self.local is not None and self.local["v"] == 3
+        # После выхода из 144p опорный кадр может занять несколько мест
+        # в очереди. Ждём только при свежем запасе речи у каждого адресата.
+        if now < self.detail_trial_until and (now < self.device_until or any(
+                now >= q.voice_headroom_until or q.dropped or len(q.frames) > 8
+                or q.bytes > 12000 or now < q.pressure_until for q in self.targets.values())):
+            self.detail_trial_until = 0.
         pending = ""
         for queue in self.targets.values():
             backlog = queue.accepted and len(queue.frames) >= 5
@@ -609,7 +622,7 @@ class Tracks:
                     queue.pressure_reason = "queue"
                     queue.pressure_until = now + .6
             queue.dropped = False
-            if backlog or queue.waiting_for_credit:
+            if now >= self.detail_trial_until and (backlog or queue.waiting_for_credit):
                 pending = "queue" if backlog else "credit"
         # Таймер Quality сам проверяет длительность перегрузки. Опустевшая
         # очередь v3 больше не удерживает сигнал ещё 600 мс после одного всплеска.
@@ -628,6 +641,10 @@ class Tracks:
                 if queue.accepted and len(queue.frames)>2:
                     queue.clear()
         if level != previous:
+            self.detail_trial_until = 0.
+            if live and previous == 4 and level == 3 and self.targets and all(
+                    q.accepted and now < q.voice_headroom_until for q in self.targets.values()):
+                self.detail_trial_until = now + 2.
             self.lobby.voice.media_diagnostic(event=f"trackQ.{level}.{('probe' if recovered else 'recover') if level<previous else reason}")
         return level
 

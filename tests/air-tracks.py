@@ -162,7 +162,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
     def test_economical_detail_and_legacy_geometry(self):
         previous = spatial_modes("720p30",2)
         current = spatial_modes("720p30",3)
-        self.assertEqual(current[3], (640,360,12,62000))
+        self.assertEqual(current[3], (640,360,12,48000))
         self.assertEqual(previous[3], (320,180,12,62000))
         self.assertEqual(previous[4], current[4])
         for width,height,*_ in previous + current:
@@ -199,6 +199,35 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         queue.dropped = True
         self.assertEqual(observe(3),3)
         self.assertEqual(observe(3.4),4)
+
+    def test_detail_trial_yields_to_one_listeners_audio_and_hard_queue_limit(self):
+        for event in ("low audio","nine frames","byte limit","dropped","elapsed"):
+            with self.subTest(event=event):
+                tracks = endpoint("a","abc")
+                tracks.local = {"v":3}
+                tracks.quality.level = 4
+                start = tracks.quality.last_change + 12
+                b,c = Pictures(),Pictures()
+                tracks.targets = {"b":b,"c":c}
+                for q in (b,c):
+                    q.accepted = True
+                    q.voice_headroom_until = start+3
+                def at(seconds):
+                    with patch("air_tracks.time.monotonic",return_value=start+seconds):
+                        return tracks.adapt()
+                self.assertEqual(at(0),3)
+                for i in range(5): b.put(i,b"x",True)
+                self.assertEqual(at(.4),3)
+                self.assertEqual(at(.8),3)
+                change = 1.
+                if event == "low audio": c.voice_headroom_until = 0.
+                elif event == "nine frames":
+                    for i in range(4): b.put(i+5,b"x",True)
+                elif event == "byte limit": b.put(5,b"x"*12001,True)
+                elif event == "dropped": b.dropped = True
+                else: change = 2.1
+                self.assertEqual(at(change),3)
+                self.assertEqual(at(change+.4),4)
 
     def test_select_common_mode(self):
         both = FORMAT_BITS["720p60"] | FORMAT_BITS["1080p30"]

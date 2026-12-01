@@ -139,7 +139,8 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
                 results = []
                 args = ["-f","x11grab","-framerate","30","-draw_mouse","0","-video_size","1280x720","-i",air_capture.display_name()]
                 for version in (2,3):
-                    modes = spatial_modes("720p30",version)
+                    modes = list(spatial_modes("720p30",version))
+                    modes[3] = (*modes[3][:2],*spatial_modes("720p30",3)[3][2:])
                     view = Viewer(modes[3][0])
                     await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME,
                                                           approved_screen=args,modes=modes),12)
@@ -148,7 +149,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
                     results.append((int(np.median(view.edges)),round(float(np.median(view.contrasts)),1)))
             finally:
                 subprocess.run(["xsetroot","-solid","black"],check=True)
-        print("Decoded VP8 at 62000 bit/s and 12 fps (edges, contrast):",results,flush=True)
+        print("Decoded VP8 at 48000 bit/s and 12 fps (edges, contrast):",results,flush=True)
         self.assertGreater(results[1][0], 500)
         self.assertGreater(results[1][1], results[0][1]+30)
 
