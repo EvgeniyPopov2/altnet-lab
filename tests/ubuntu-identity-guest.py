@@ -301,11 +301,33 @@ class Panel:
             import os
             changes=sorted(Path(os.environ["ALTNET_AIR_DIAGNOSTICS"]).glob("trackQ.*"),key=lambda p:p.stat().st_mtime)
             return [p.name.split("-")[0] for p in changes[-30:]]
+        if op == "hd_count_frames":
+            # Считаем новые изображения на видимом холсте независимо от бюджета кодера.
+            return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
+                if(!stage)return false;
+                const end=win.performance.now()+args[0]*1000;
+                const tile=win.document.createElement('canvas');tile.width=32;tile.height=18;
+                const ctx=tile.getContext('2d',{willReadFrequently:true});
+                let previous=null,count=0;
+                stage.dataset.qaFrames='0';
+                function scan(){
+                    const picture=stage.querySelector('canvas');
+                    if(picture){
+                        ctx.drawImage(picture,0,0,32,18);
+                        const pixels=ctx.getImageData(0,0,32,18).data;
+                        let hash=0;for(let i=0;i<pixels.length;i+=4)
+                            hash=(Math.imul(hash,31)+((pixels[i]>>4)<<8)+((pixels[i+1]>>4)<<4)+(pixels[i+2]>>4))>>>0;
+                        if(previous!==null && previous!==hash)stage.dataset.qaFrames=String(++count);
+                        previous=hash;
+                    }
+                    if(stage.isConnected && win.performance.now()<end)win.requestAnimationFrame(scan);
+                }
+                win.requestAnimationFrame(scan);return true;""",data["seconds"])
         if op == "hd_view":
             return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
                 const c=stage?.querySelector('canvas'), state={visible:!win.document.hidden,
                   receive:win.document.querySelector('select[aria-label="Приём HD до"]')?.value,format:stage?.querySelector('figcaption')?.textContent,
-                  level:stage?.dataset.airLevel??null,hash:0,width:c?.width??0,height:c?.height??0,green:0,purple:0,
+                  painted:Number(stage?.dataset.qaFrames??0),level:stage?.dataset.airLevel??null,hash:0,width:c?.width??0,height:c?.height??0,green:0,purple:0,
                   common:[...win.document.querySelectorAll('small[role=status]')].map(e=>e.textContent).join(' '),
                   error:[...win.document.querySelectorAll('dialog [role=alert]')].map(e=>e.textContent).join(' ')};
                 if(c){const t=win.document.createElement('canvas');t.width=48;t.height=32;
