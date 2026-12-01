@@ -47,7 +47,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
         const [width,,fps]=trackFormats[limit.current];
         const accepted=document.hidden?[]:supported.filter(f=>trackFormats[f][0]<=width && trackFormats[f][2]<=fps);
         const busy=[...displays].filter(([,display])=>display.busy).map(([who])=>who);
-        const s=await airRequest<TrackSnapshot>("airTrackPoll",{room,formats:accepted,busy,spatial:true});
+        const s=await airRequest<TrackSnapshot>("airTrackPoll",{room,formats:accepted,busy,spatial:true,reserveFeedback:true});
         if(ended) return;
         if(!nativeSeen){nativeSeen=true;setFormats(supported);setNative(s.capture??{camera:false,screen:false});}
         if(observedId && observed===local.current && s.local?.id===observedId && !s.pending) {setActualFormat(s.local.format);setLevel(s.level??0);}

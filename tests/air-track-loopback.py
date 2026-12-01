@@ -15,7 +15,7 @@ async def main():
         try:
             hello=json.loads(await reader.readline())
             if hello.get("trackFormats") == 1:
-                writer.write(bytes([receiver.format_mask("a", hello["room"])])+(b"S" if spatial else b""))
+                writer.write(bytes([receiver.format_mask("a", hello["room"])])+(b"SR" if spatial else b""))
                 await writer.drain()
                 return
             await receiver.receive("a",hello["room"],hello["track"],reader,writer)
@@ -33,9 +33,9 @@ async def main():
             try:
                 op, arg=json.loads(line)
                 if op=="airTrackOpen":
-                    receiver.snapshot(formats,spatial=spatial)
+                    receiver.snapshot(formats,spatial=spatial,reserve_feedback=spatial)
                     if arg.get("negotiate"):
-                        fmt,version = await sender.agreed_mode(arg["source"], arg["format"], arg["encoders"],arg.get("spatial"))
+                        fmt,version = await sender.agreed_mode(arg["source"], arg["format"], arg["encoders"],arg.get("spatial"),arg.get("reserveFeedback"))
                         track=sender.start(arg["source"],fmt,version=version)
                         result={"id":track,"format":fmt,"pending":True}
                     else:
@@ -48,7 +48,7 @@ async def main():
                     if spatial:
                         result["level"]=4 if 500<=sender.last_stamp<1700 else 0
                 elif op=="airTrackPoll":
-                    result=sender.status(arg["openStatus"]) if "openStatus" in arg else receiver.snapshot(formats,spatial=spatial)
+                    result=sender.status(arg["openStatus"]) if "openStatus" in arg else receiver.snapshot(formats,spatial=spatial,reserve_feedback=spatial)
                 else: raise ValueError("unknown command")
                 print(json.dumps(result),flush=True)
             except (ValueError, KeyError) as e:

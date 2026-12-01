@@ -5,6 +5,8 @@ on:
     paths:
       - "browser/tor-browser/linux/air_*.py"
       - "browser/tor-browser/linux/contact_air.py"
+      - "browser/tor-browser/linux/voice_transport.py"
+      - "tests/voice-transport.py"
       - "ui/altnet-ui/src/core/rtc/**"
       - "ui/altnet-ui/src/components/rtc/**"
       - "ui/altnet-ui/tests/air-tracks.mjs"
@@ -26,6 +28,7 @@ jobs:
       - name: Protocol, consent, group backpressure and storage accounting
         run: |
           python3 -B tests/air-tracks.py
+          python3 -B tests/voice-transport.py PlayoutReserveTests
           python3 -B tests/network-storage-plan.py
       - name: Native Ubuntu screen capture on an isolated display
         run: |

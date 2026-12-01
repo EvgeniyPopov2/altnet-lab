@@ -107,6 +107,40 @@ def not_running(pid):
         return True
 
 
+class PlayoutReserveTests(unittest.TestCase):
+    def test_burst_writes_do_not_inflate_device_tail(self):
+        reserve = voice.PlayoutReserve()
+        for _ in range(20):
+            reserve.queued(b"frame")
+            reserve.taking(b"frame")
+            reserve.submitted(1.0)
+        self.assertEqual(reserve.milliseconds(1.0), 120)
+        self.assertEqual(reserve.milliseconds(1.2), 0)
+        for frame in (b"", b"", b"next"):
+            reserve.queued(frame)
+        for _ in range(2):
+            reserve.taking(b"")
+            self.assertIsNone(reserve.milliseconds(1.2))
+        reserve.taking(b"next")
+        reserve.submitted(1.2)
+        self.assertEqual(reserve.milliseconds(1.2), 20)
+
+    def test_decoded_frames_mute_boundary_and_output_clock(self):
+        r=voice.PlayoutReserve()
+        for pcm in (b"a",b"b",b"",b"c",b"d"):r.queued(pcm)
+        self.assertIsNone(r.milliseconds(1))
+        r.taking(b"a");r.submitted(1)
+        self.assertEqual(r.milliseconds(1),40)
+        self.assertEqual(r.milliseconds(2),20)
+        r.taking(b"b");r.submitted(2)
+        r.taking(b"")
+        self.assertIsNone(r.milliseconds(2))
+        r.taking(b"c");r.submitted(3)
+        self.assertEqual(r.milliseconds(3),40)
+        r.taking(b"d");r.submitted(3.01)
+        self.assertEqual(r.milliseconds(4),0)
+
+
 class CaptureSelectionTests(unittest.TestCase):
     devices = ("Source #0\n\tName: auto_null.monitor\n\tMonitor of Sink: auto_null\n"
                "Source #1\n\tName: mic.monitor\n\tMonitor of Sink: mic\n"

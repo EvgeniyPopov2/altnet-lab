@@ -42,7 +42,7 @@ def check(condition):
 
 def description(value):
     check(isinstance(value, dict) and set(value) == {"v", "id", "source", "format", "codec"})
-    check(type(value["v"]) is int and value["v"] in (VERSION, 2) and value["codec"] == "vp8")
+    check(type(value["v"]) is int and value["v"] in (VERSION, 2, 3) and value["codec"] == "vp8")
     check(isinstance(value["id"], str) and re.fullmatch("[0-9a-f]{32}", value["id"]))
     check(value["source"] in ("camera", "screen") and isinstance(value["format"], str) and value["format"] in FORMATS)
     return value
@@ -55,6 +55,35 @@ def spatial_modes(fmt):
             (960,540,20,420000),(640,360,15,145000),(320,180,12,62000),(256,144,10,32000))
 
 
+def track_ack(request_key, reserve):
+    if reserve is None:return b"K" if request_key else b"A"
+    return bytes([128 | (64 if request_key else 0) | min(50,max(0,reserve//20))])
+
+
+def read_ack(value, version):
+    if value in (b"A",b"K"):return value==b"K",None
+    code=value[0]
+    check(version==3 and code&128 and (code&63)<=50)
+    return bool(code&64), (code&63)*20
+
+
+class PeerPlayout:
+    def __init__(self):
+        self.ms=None
+        self.low=False
+        self.until=0.
+
+    def update(self, ms, now):
+        self.ms=ms
+        self.until=now+3.
+        if ms is None or ms>=160:self.low=False
+        elif ms<=60:self.low=True
+
+    def pressure(self, meter, now):
+        if self.ms is None or now>self.until:return meter.audio_delayed(linger=True)
+        return self.low
+
+
 def keyframe(data, fmt, version=1):
     check(3 < len(data) <= MAX_FRAME)
     tag = int.from_bytes(data[:3], "little")
@@ -63,7 +92,7 @@ def keyframe(data, fmt, version=1):
     if key:
         check(len(data) >= 10 and data[3:6] == b"\x9d\x01\x2a")
         size = struct.unpack_from("<HH", data, 6)
-        allowed = (mode[:2] for mode in spatial_modes(fmt)) if version==2 else (FORMATS[fmt][:2],)
+        allowed = (mode[:2] for mode in spatial_modes(fmt)) if version>=2 else (FORMATS[fmt][:2],)
         check(size in allowed)
     return key
 
@@ -180,7 +209,7 @@ class Tracks:
         self.targets = {}
         self.jobs = set()
         self.incoming = {}
-        self.spatial = False
+        self.spatial = self.reserve_feedback = False
         self.formats = set()
         self.last_poll = 0.
         self.room = None
@@ -191,7 +220,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","pacedMs","received","panel"), 0)
+        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -213,7 +242,7 @@ class Tracks:
         for _, _, writer in self.incoming.values():
             writer.close()
         self.incoming.clear()
-        self.spatial = False
+        self.spatial = self.reserve_feedback = False
         self.formats.clear()
         self.receiver_busy.clear()
         self.stages.update(dict.fromkeys(self.stages, 0))
@@ -251,7 +280,7 @@ class Tracks:
         fmt,_ = await self.agreed_mode(source,maximum,encoders,False)
         return fmt
 
-    async def agreed_mode(self, source, maximum, encoders, spatial):
+    async def agreed_mode(self, source, maximum, encoders, spatial, reserve_feedback=False):
         check(source in ("camera", "screen") and isinstance(maximum, str) and maximum in FORMATS)
         if encoders is None:
             encoders = list(FORMATS)
@@ -280,6 +309,8 @@ class Tracks:
                     try:
                         if await asyncio.wait_for(reader.read(1),1) == b"S":
                             version = 2
+                            if reserve_feedback and await asyncio.wait_for(reader.read(1),1)==b"R":
+                                version = 3
                     except (asyncio.TimeoutError, ConnectionResetError):
                         pass
                 return (data[0] if data else ALL_FORMATS), version
@@ -319,7 +350,7 @@ class Tracks:
         if not desc or desc["id"]!=track_id:
             return {"error":self.error or "Передача остановлена."}
         status={"format":desc["format"],"pending":desc is self.opening}
-        if desc["v"]==2:
+        if desc["v"]>=2:
             status["modes"]=spatial_modes(desc["format"])
         return status
 
@@ -365,6 +396,7 @@ class Tracks:
             if len(queue.frames)>6:
                 queue.clear()
             outstanding = deque()
+            receiver_audio=PeerPlayout()
             oldest_rtt = handshake_rtt
             pace = pace_until = 0.
             credit = asyncio.Event()
@@ -377,12 +409,19 @@ class Tracks:
                 window_time = window_stamp = None
                 while active():
                     ack = await reader.readexactly(1)
-                    check(outstanding and ack in (b"A", b"K"))
+                    check(outstanding)
+                    request_key,reserve=read_ack(ack,desc["v"])
                     size, sent, stamp = outstanding.popleft()
                     delivered += size
                     confirmed += 1
                     now = time.monotonic()
                     rtt = now - sent
+                    receiver_audio.update(reserve,now)
+                    if reserve is not None:
+                        self.stages["reserveSamples"]+=1
+                        self.stages["reserveTotalMs"]+=reserve
+                        self.stages["reserveLow"]+=int(reserve<=60)
+                        self.stages["reserveHealthy"]+=int(reserve>=160)
                     if rtt >= DISTANT_RTT:
                         member[1].distant_video.add(voice_token)
                     self.stages["acked"] += 1
@@ -399,11 +438,11 @@ class Tracks:
                         queued_bytes = sum(item[0] for item in outstanding)
                         pace = pacing_rate(delivered, elapsed, media_seconds, rtt, oldest_rtt,
                                            len(outstanding), queued_bytes)
-                        if desc["v"]==2:
+                        if desc["v"]>=2:
                             fps=spatial_modes(desc["format"])[self.quality.level][2]
                             healthy=(confirmed>=.78*fps*elapsed and media_seconds>=.85*elapsed
                                      and rtt<=last_rtt*1.25+.15 and queued_bytes<=24000
-                                     and not member[1].audio_delayed(linger=True))
+                                     and not receiver_audio.pressure(member[1],now))
                             queue.delivery_window(now,healthy)
                             last_rtt=rtt
                         budget = flight_limit(budget, rtt, oldest_rtt, delivered, elapsed)
@@ -414,11 +453,10 @@ class Tracks:
                             queue.pressure_reason = "delivery"
                             queue.pressure_until = now+1.
                         window_time, window_stamp = now, stamp
-                    if ack == b"K":
+                    if request_key:
                         queue.delivery_window(now,False)
                         queue.pressure_reason = "receiver"
                         queue.pressure_until = now+.6
-                    if ack == b"K":
                         queue.clear()
                         queue.dropped = True
                     credit.set()
@@ -436,10 +474,11 @@ class Tracks:
                     pending_bytes = sum(item[0] for item in outstanding)
                     # При маленьких кадрах дальний маршрут вмещает больше
                     # кадров за один оборот. Байтовое окно продолжает беречь речь.
-                    small = desc["v"]==2 and pending_bytes<=24000 and len(queue.frames[0][1])<=1600
+                    small = desc["v"]>=2 and pending_bytes<=24000 and len(queue.frames[0][1])<=1600
                     frame_limit = 36 if small else 18
-                    voice_late = small and member[1].audio_delayed(linger=True)
-                    byte_limit = max(budget,18000) if small and not voice_late else budget
+                    voice_late = small and receiver_audio.pressure(member[1],time.monotonic())
+                    reserve_headroom = receiver_audio.ms is not None and time.monotonic()<=receiver_audio.until and receiver_audio.ms>=160
+                    byte_limit = max(budget,24000 if reserve_headroom else 18000) if small and not voice_late else budget
                     if len(outstanding) >= frame_limit or (outstanding and pending_bytes+len(queue.frames[0][1]) > byte_limit):
                         if not small or voice_late or len(queue.frames)>=4:
                             queue.pressure_reason = "credit"
@@ -533,7 +572,7 @@ class Tracks:
         reason = "device" if now < self.device_until else next(
             (q.pressure_reason for q in self.targets.values() if now < q.pressure_until), "")
         previous = self.quality.level
-        recovered = (self.local is not None and self.local["v"]==2 and previous>=3
+        recovered = (self.local is not None and self.local["v"]>=2 and previous>=3
                      and now>=self.device_until and bool(self.targets)
                      and all(q.ready_to_probe(now) and len(q.frames)<5
                              and (now>=q.pressure_until or q.pressure_reason in ("credit","queue"))
@@ -564,7 +603,7 @@ class Tracks:
         desc = description(desc)
         member = self.member(who)
         if (not member or self.lobby.room != room or self.room != room or who in self.incoming or
-                (desc["v"]==2 and not self.spatial) or desc["format"] not in self.formats or time.monotonic()-self.last_poll > 4):
+                (desc["v"]==3 and not self.reserve_feedback) or (desc["v"]>=2 and not self.spatial) or desc["format"] not in self.formats or time.monotonic()-self.last_poll > 4):
             return
         queue = Pictures()
         self.incoming[who] = (desc, queue, writer)
@@ -585,7 +624,8 @@ class Tracks:
                 now = time.monotonic()
                 if last < 0 and now-accepted >= DISTANT_RTT:
                     member[1].distant_video.add(voice_token)
-                check(now-self.last_poll <= 4 and desc["format"] in self.formats and (desc["v"]==1 or self.spatial))
+                check(now-self.last_poll <= 4 and desc["format"] in self.formats and (desc["v"]==1 or self.spatial)
+                      and (desc["v"]!=3 or self.reserve_feedback))
                 elapsed = now - updated
                 tokens = min(fps, tokens + elapsed*fps)
                 byte_tokens = min(MAX_QUEUE, byte_tokens + elapsed*byte_rate)
@@ -616,24 +656,27 @@ class Tracks:
                 self.stages["received"] += 1
                 queue.put(stamp, data, key)
                 # Отложенное подтверждение совместимо с v1 и передаёт давление декодера.
-                if desc["v"]==2 and member[1].audio_delayed(linger=False):
+                reserve=member[1].reserve_ms() if desc["v"]==3 else None
+                low = reserve<=60 if reserve is not None else member[1].audio_delayed(linger=False)
+                if desc["v"]>=2 and low:
                     await asyncio.sleep(.18)
                 elif who in self.receiver_busy or len(queue.frames) >= 8:
                     await asyncio.sleep(.12)
-                writer.write(b"K" if queue.need_key else b"A")
+                writer.write(track_ack(queue.need_key, member[1].reserve_ms() if desc["v"]==3 else None))
                 await writer.drain()
         finally:
             member[1].distant_video.discard(voice_token)
             if self.incoming.get(who, (None,))[0] is desc:
                 self.incoming.pop(who)
 
-    def snapshot(self, formats, busy=None, spatial=False):
+    def snapshot(self, formats, busy=None, spatial=False, reserve_feedback=False):
         if busy is None:
             busy = []
         check(isinstance(busy,list) and len(busy)<=7 and all(isinstance(who,str) for who in busy))
         self.receiver_busy = self.incoming.keys() & set(busy)
         check(isinstance(formats, list) and len(formats) <= len(FORMATS) and all(isinstance(f, str) and f in FORMATS for f in formats))
         self.spatial = spatial is True
+        self.reserve_feedback = self.spatial and reserve_feedback is True
         self.formats, self.last_poll, self.room = set(formats), time.monotonic(), self.lobby.room
         available = list(self.incoming.items())
         frames = {}

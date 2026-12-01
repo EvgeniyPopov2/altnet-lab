@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
-from air_tracks import spatial_modes, Quality, flight_limit, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
+from air_tracks import PeerPlayout, track_ack, read_ack, spatial_modes, Quality, flight_limit, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
 
 
 async def offer(writer, value):
@@ -19,7 +19,7 @@ async def offer(writer, value):
 
 
 def endpoint(me, peers):
-    routes = {who: (who, SimpleNamespace(distant_video=set(), audio_delayed=lambda linger=True:False), asyncio.Queue()) for who in peers if who != me}
+    routes = {who: (who, SimpleNamespace(distant_video=set(), audio_delayed=lambda linger=True:False,reserve_ms=lambda:220), asyncio.Queue()) for who in peers if who != me}
     roster = [{"id": who} for who in peers]
     lobby = SimpleNamespace(room="room", session=SimpleNamespace(phase="connected"), me={"id": me},
                             roster=roster, known={p["id"]: (p, b"pin") for p in roster},
@@ -109,6 +109,23 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(flight_limit(16000, 5, .8, 1000, 2), 12000)
         self.assertEqual(flight_limit(MAX_QUEUE, .02, .02, 80000, 2), MAX_QUEUE)
 
+    def test_remote_reserve_is_directional_and_expires(self):
+        peer=PeerPlayout()
+        reverse=SimpleNamespace(audio_delayed=lambda linger:True)
+        peer.update(220,0)
+        self.assertFalse(peer.pressure(reverse,1))
+        peer.update(40,1)
+        peer.update(100,2)
+        self.assertTrue(peer.pressure(reverse,3))
+        peer.update(180,3)
+        self.assertFalse(peer.pressure(reverse,3))
+        self.assertTrue(peer.pressure(reverse,7))
+        for key in (False,True):
+            for reserve in (None,0,20,840,1000):
+                self.assertEqual(read_ack(track_ack(key,reserve),3),(key,reserve))
+        with self.assertRaises(ValueError):read_ack(track_ack(False,200),2)
+        with self.assertRaises(ValueError):read_ack(bytes([191]),3)
+
     def test_quality_probe_requires_all_receivers_and_expires(self):
         track=endpoint("a","abc")
         track.local={"v":2}
@@ -170,7 +187,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receiver.format_mask("a", "room"), 0)
 
         sender = endpoint("a", "ab")
-        responses = [b"", b"\x01S", b"\x01", bytes([0]), bytes([1]), bytes([15]), bytes([8])]
+        responses = [b"", b"\x01SR", b"\x01S", b"\x01", bytes([0]), bytes([1]), bytes([15]), bytes([8])]
         async def handler(reader, writer):
             query = json.loads(await reader.readline())
             self.assertEqual(query, {"room": "room", "trackFormats": 1})
@@ -194,6 +211,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             sender.lobby.signal_stream = cold_dial
             self.assertEqual(await sender.agreed_format("camera", "1080p60"), "1080p60")
             self.assertEqual(attempts,2)
+            self.assertEqual(await sender.agreed_mode("screen","720p30",None,True,True),("720p30",3))
             self.assertEqual(await sender.agreed_mode("screen","720p30",None,True),("720p30",2))
             self.assertEqual(await sender.agreed_mode("screen","720p30",None,True),("720p30",1))
             with self.assertRaises(ValueError):

@@ -7,7 +7,7 @@ export const trackFormats = {
 export type TrackFormat = keyof typeof trackFormats;
 export type TrackSource = "camera" | "screen";
 export type SpatialMode = readonly [number,number,number,number];
-export type TrackInfo = {v:1|2; id:string; source:TrackSource; format:TrackFormat; codec:"vp8"};
+export type TrackInfo = {v:1|2|3; id:string; source:TrackSource; format:TrackFormat; codec:"vp8"};
 export type Packet = {ms:number; data:string};
 export type TrackBatch = {track:TrackInfo; frames:Packet[]};
 export type NativeCapture = {camera:boolean;screen:boolean};
@@ -121,7 +121,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   // Gecko проверяет жест в момент отправки команды, до любого await.
   const encoders=native ? Object.keys(trackFormats) as TrackFormat[] : knownEncoderModes??[format];
   type Opened={id:string;format:TrackFormat;pending?:boolean};
-  const opening=airRequest<string|Opened>("airTrackOpen",{room,source,format,native,device,negotiate:true,asyncOpen:true,spatial:true,encoders:encoders}).then(async reply=>{
+  const opening=airRequest<string|Opened>("airTrackOpen",{room,source,format,native,device,negotiate:true,asyncOpen:true,spatial:true,reserveFeedback:true,encoders:encoders}).then(async reply=>{
     id=typeof reply==="string"?reply:reply.id;
     let agreed=typeof reply==="string"?format:reply.format;
     if(typeof reply!=="string" && reply.pending){
@@ -225,7 +225,7 @@ export class TrackDisplay {
     this.info=info;
     const [width,height]=trackFormats[info.format];
     this.canvas.width=width;this.canvas.height=height;
-    const sizes=new Set([width+"x"+height,...(info.v===2?["960x540","640x360","320x180","256x144"]:[])]);
+    const sizes=new Set([width+"x"+height,...(info.v>=2?["960x540","640x360","320x180","256x144"]:[])]);
     const ctx=this.canvas.getContext("2d",{alpha:false});
     if (!ctx) throw Error("Недоступен вывод видео.");
     const present=()=>{
