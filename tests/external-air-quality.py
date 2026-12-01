@@ -40,9 +40,20 @@ def prepare(ui,source):
     guest["wait"](lambda:ui("airview"),lambda s:s["phase"]=="connected","connected voice room",125)
     ui("air_test_tones")
     assert ui("hd_limit",send=True,format="720p30")=="720p30"
+    print("Capture controls ready",source,flush=True)
+
+
+def start(ui,source):
+    try:
+        ui("hd_"+source,start=True)
+    except RuntimeError as exc:
+        # Only the disposable media panel is read. Invitations and profile fields stay private.
+        state=ui("hd_view")
+        print("Capture failed",source,"panel alert",state.get("error","")[:240],flush=True)
+        raise
     if source=="screen":
         ui("hd_motion")
-    ui("hd_"+source,start=True)
+    guest["wait"](lambda:ui("hd_view"),lambda s:s["level"] is not None,source+" encoder ready",30)
 
 
 def sample(ui,phase,remote):
@@ -79,6 +90,11 @@ def verdict(rows):
 
 def runner(ui,cfg):
     prepare(ui,"screen")
+    guest["exchange"](cfg,"avReadyvideo",True)
+    guest["exchange"](cfg,"avGovideo")
+    start(ui,"screen")
+    guest["exchange"](cfg,"avDonevideo",True)
+    guest["exchange"](cfg,"avAckvideo")
     result={}
     room=ui("air_room")
     with av["bandwidth_control"]() as limit:
@@ -109,6 +125,12 @@ def host(e,slot,wait,mark):
     wait(lambda:ui("airview"),lambda s:s["phase"]=="invited","incoming call",240)
     ui("airclick",selector='[data-air-action="accept"]')
     prepare(ui,"camera")
+    wait(lambda:slot("avReadyvideo"),bool,"external controls ready",150)
+    slot("avGovideo",True)
+    wait(lambda:slot("avDonevideo"),bool,"remote screen consent",120)
+    start(ui,"camera")
+    slot("avAckvideo",True)
+    mark("Both sources approved in the connected voice room")
     result={}
     room=ui("air_room")
     for phase in PHASES:
