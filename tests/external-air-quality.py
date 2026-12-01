@@ -104,7 +104,7 @@ def sample(ui,phase,remote):
             time.sleep(.45)
     finally:
         audio=ui("measure")
-    assert levels and len(pictures)>=2,(phase,len(pictures),levels[-5:])
+    assert levels and len(pictures)>=2,(phase,len(pictures),levels[-5:],s["error"][:160],ui("hd_changes")[-5:])
     assert audio["Hz"+str(remote)]>700 and any(value>700 for _,value in stamps),(phase,audio)
     return dict(levels=levels,pictures=len(pictures),speakerChecks=sum(v>700 for _,v in stamps),
                 speakerSamples=len(stamps),remoteMarker=audio["Hz"+str(remote)],changes=ui("hd_changes"))
