@@ -48,14 +48,18 @@ def description(value):
     return value
 
 
-def spatial_modes(fmt, version=2):
+def spatial_modes(fmt, version=2, source=None):
     """Ширина, высота, предел кадров/с и бит/с на каждой ступени."""
     width,height,fps=FORMATS[fmt]
     # При наличии обратной связи о речи сначала уменьшаем частоту и битрейт,
     # сохраняя разрешение для текста и мелких деталей на следующей ступени.
-    economical = (640,360,12,62000) if version >= 3 else (320,180,12,62000)
+    screen = version >= 3 and source == "screen"
+    # На младших ступенях часть кадров экрана заменяется свежей опорой.
+    # Даём кодировщику запас частоты при прежнем бюджете байтов.
+    economical = (640,360,15 if screen else 12,62000) if version >= 3 else (320,180,12,62000)
+    smallest = (256,144,15 if screen else 10,32000)
     return ((width,height,fps,round(width*height*fps*.05)),
-            (960,540,20,420000),(640,360,15,145000),economical,(256,144,10,32000))
+            (960,540,20,420000),(640,360,15,145000),economical,smallest)
 
 
 def track_ack(request_key, reserve):
@@ -187,6 +191,7 @@ class Pictures:
         self.screen = screen
         self.refresh_requested = False
         self.last_refresh_ms = -1000
+        self.audio_ready_until = 0.
         self.pressure_until = 0.
         self.pressure_reason = ""
         self.waiting_for_credit = False
@@ -211,6 +216,11 @@ class Pictures:
     def ready_to_probe(self, now):
         return self.recovery_since is not None and self.recovery_since+3<=now<=self.recovery_until
 
+    def report_playout(self, reserve, now):
+        self.audio_ready_until = now + 3. if reserve is not None and reserve >= 160 else 0.
+        if not self.audio_ready_until:
+            self.refresh_requested = False
+
     @property
     def need_key(self):
         return self.waiting_for_key or self.refresh_requested
@@ -224,12 +234,16 @@ class Pictures:
 
     def put(self, stamp, data, key):
         replaced = 0
+        if key and self.screen and not self.waiting_for_key:
+            # Общая опора восстанавливает все очереди этой дорожки.
+            self.last_refresh_ms = stamp
         if self.screen and self.accepted and self.frames and stamp - self.frames[0][0] >= 300:
             if key:
                 # Только опорное изображение может заменить целую цепочку VP8.
                 replaced = len(self.frames)
                 self.clear()
-            elif len(self.frames) >= 2 and stamp - self.last_refresh_ms >= 1000:
+            elif (len(self.frames) >= 2 and stamp - self.last_refresh_ms >= 1000
+                  and time.monotonic() < self.audio_ready_until):
                 # Старую цепочку можно передавать до поступления свежей опоры.
                 self.refresh_requested = True
                 self.last_refresh_ms = stamp
@@ -250,6 +264,7 @@ class Pictures:
         stamp, data = self.frames.popleft()
         self.bytes -= len(data)
         if not self.frames:
+            self.refresh_requested = False
             self.ready.clear()
         return stamp, data
 
@@ -274,7 +289,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("encoded","staleScreenFrames","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -405,7 +420,7 @@ class Tracks:
             return {"error":self.error or "Передача остановлена."}
         status={"format":desc["format"],"pending":desc is self.opening}
         if desc["v"]>=2:
-            status["modes"]=spatial_modes(desc["format"],desc["v"])
+            status["modes"]=spatial_modes(desc["format"],desc["v"],desc["source"])
         return status
 
     def start(self, source, fmt, pending=None, version=1):
@@ -472,6 +487,8 @@ class Tracks:
                     now = time.monotonic()
                     rtt = latest_rtt = now - sent
                     receiver_audio.update(reserve,now)
+                    if queue.screen:
+                        queue.report_playout(reserve,now)
                     if reserve is not None:
                         self.stages["reserveSamples"]+=1
                         self.stages["reserveTotalMs"]+=reserve
@@ -494,7 +511,7 @@ class Tracks:
                         pace = pacing_rate(delivered, elapsed, media_seconds, rtt, oldest_rtt,
                                            len(outstanding), queued_bytes)
                         if desc["v"]>=2:
-                            fps=spatial_modes(desc["format"],desc["v"])[self.quality.level][2]
+                            fps=spatial_modes(desc["format"],desc["v"],desc["source"])[self.quality.level][2]
                             # Рост задержки одновременно с потерей темпа доставки
                             # виден раньше следующего отчёта о запасе речи.
                             if desc["v"] == 3 and (pace or (queued_bytes >= 4000 and rtt > 1.15*last_rtt+.12 and confirmed < .9*fps*elapsed)):
@@ -535,7 +552,7 @@ class Tracks:
                     # кадров за один оборот. Байтовое окно продолжает беречь речь.
                     now = time.monotonic()
                     size = len(queue.frames[0][1])
-                    fps = spatial_modes(desc["format"],desc["v"])[self.quality.level][2]
+                    fps = spatial_modes(desc["format"],desc["v"],desc["source"])[self.quality.level][2]
                     voice_late = receiver_audio.pressure(member[1],now) or now < slow_until
                     healthy = receiver_audio.ms is not None and now <= receiver_audio.until and receiver_audio.ms >= 160
                     frame_limit, byte_limit, small = picture_window(desc["v"], size, pending_bytes, budget, latest_rtt, fps, healthy, voice_late)

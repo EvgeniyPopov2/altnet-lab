@@ -3,6 +3,7 @@ import asyncio
 import base64
 import json
 import struct
+import time
 import sys
 import unittest
 from pathlib import Path
@@ -45,6 +46,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         camera = Pictures()
         for queue in (slow, fast, camera):
             queue.accepted = True
+            queue.report_playout(220, time.monotonic())
         for stamp in (0, 100, 200, 300):
             for queue in (slow, fast, camera):
                 self.assertEqual(queue.put(stamp, b"data", stamp == 0), 0)
@@ -63,10 +65,14 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         for stamp in (600, 700, 800, 900):
             slow.put(stamp, b"data", False)
         self.assertFalse(slow.need_key)
-        slow.put(1300, b"later", False)
+        slow.put(1500, b"later", False)
         self.assertTrue(slow.need_key)
+        slow.report_playout(20, time.monotonic())
+        self.assertFalse(slow.need_key)
+        slow.put(2600, b"later", False)
+        self.assertFalse(slow.need_key)
         slow.clear()
-        self.assertEqual(slow.put(1400, b"delta", False), 0)
+        self.assertEqual(slow.put(2700, b"delta", False), 0)
         self.assertFalse(slow.frames)
 
     def test_formats_and_queue(self):
@@ -206,6 +212,16 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(b.ready_to_probe(start+14))
         c.delivery_window(start+12,False)
         self.assertFalse(c.ready_to_probe(start+12))
+
+    def test_screen_has_cadence_headroom_inside_existing_bitrate(self):
+        for fmt in FORMATS:
+            camera = spatial_modes(fmt, 3, "camera")
+            screen = spatial_modes(fmt, 3, "screen")
+            self.assertEqual(screen[:3], camera[:3])
+            self.assertEqual([m[3] for m in screen], [m[3] for m in camera])
+            self.assertEqual([m[2] for m in screen[-2:]], [15, 15])
+            self.assertEqual([m[2] for m in camera[-2:]], [12, 10])
+            self.assertEqual(spatial_modes(fmt, 2, "screen"), spatial_modes(fmt, 2))
 
     def test_economical_detail_and_legacy_geometry(self):
         previous = spatial_modes("720p30",2)

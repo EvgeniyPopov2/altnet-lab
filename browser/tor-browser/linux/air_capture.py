@@ -100,6 +100,20 @@ class FramePacer:
         return True
 
 
+# Сообщения остаются в локальном канале между захватом и доверенной панелью.
+DEFER_SCREEN = 16
+SKIPPED_SCREEN_FRAME = 2
+
+
+def screen_backlogged(targets):
+    # Один готовый получатель должен продолжить видеть полный поток.
+    return bool(targets) and all(
+        q.accepted and len(q.frames) >= 2 and
+        (q.waiting_for_credit or q.frames[-1][0] - q.frames[0][0] >= 180)
+        for q in targets.values()
+    )
+
+
 def worker(settings):
     # Один открытый дескриптор выбранного устройства/окна на весь показ.
     # При смене бюджета заменяется только локальный VP8-кодировщик.
@@ -113,6 +127,7 @@ def worker(settings):
     previous = -1
     pacer = FramePacer()
     active_level = None
+    defer_screen = False
     level = 0
     encoder = graph = None
     key = True
@@ -123,6 +138,7 @@ def worker(settings):
                 if not commands:
                     return
                 level = commands[-1] & 7
+                defer_screen = bool(commands[-1] & DEFER_SCREEN)
                 key |= any(b & 8 for b in commands)
             now = time.monotonic()
             if modes:
@@ -130,6 +146,13 @@ def worker(settings):
             else:
                 fps, rate = budget(geometry, level)
             if int((now-start)*1000) <= previous or not pacer.accept(now, fps):
+                continue
+            if defer_screen and kind == "x11grab":
+                # До кодирования кадр ещё не служит опорой другим изображениям.
+                # Заголовок без картинки позволяет снять ожидание при освобождении очереди.
+                previous = int((now-start)*1000)
+                sys.stdout.buffer.write(RECORD.pack(0, previous, SKIPPED_SCREEN_FRAME))
+                sys.stdout.buffer.flush()
                 continue
             if active_level != level:
                 encoder = av.CodecContext.create("libvpx", "w")
@@ -192,9 +215,13 @@ async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen
                 if size:
                     data = await asyncio.wait_for(proc.stdout.readexactly(size), 4)
                     tracks.put(stamp, data)
-                level = tracks.adapt(bool(busy))
+                if busy == SKIPPED_SCREEN_FRAME:
+                    tracks.stages["screenSourceSkips"] += 1
+                level = tracks.adapt(busy == 1)
                 request_key = any(q.need_key for q in tracks.targets.values())
                 command = level | (8 if request_key else 0)
+                if desc["source"] == "screen" and desc.get("v", 1) >= 3 and screen_backlogged(tracks.targets):
+                    command |= DEFER_SCREEN
                 if command != last_command:
                     proc.stdin.write(bytes([command]))
                     await proc.stdin.drain()

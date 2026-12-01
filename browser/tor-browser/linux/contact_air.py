@@ -535,7 +535,7 @@ class Lobby:
                                 self.tracks.job(capture_module["run"](self.tracks,self.tracks.local,
                                     track_module["FORMATS"][selected],video_module["camera_args"],device,
                                     track_module["MAX_FRAME"],answers[1] if len(answers)>1 else None,
-                                    track_module["spatial_modes"](selected,version) if version>=2 else None))
+                                    track_module["spatial_modes"](selected,version,source) if version>=2 else None))
                         finally:
                             for job in jobs:job.cancel()
                             await asyncio.gather(*jobs,return_exceptions=True)

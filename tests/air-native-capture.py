@@ -12,7 +12,74 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
 import air_capture
-from air_tracks import FORMATS, MAX_FRAME, keyframe, spatial_modes
+from air_tracks import FORMATS, MAX_FRAME, Pictures, keyframe, spatial_modes
+
+
+class ScreenDependencies(unittest.TestCase):
+    def test_source_can_defer_only_when_all_recipients_are_behind(self):
+        slow, fast = Pictures(screen=True), Pictures(screen=True)
+        slow.accepted = fast.accepted = True
+        slow.put(0, b"key", True)
+        slow.put(100, b"delta", False)
+        self.assertFalse(air_capture.screen_backlogged({"slow": slow}))
+        slow.waiting_for_credit = True
+        self.assertTrue(air_capture.screen_backlogged({"slow": slow}))
+        self.assertFalse(air_capture.screen_backlogged({"slow": slow, "fast": fast}))
+        slow.waiting_for_credit = False
+        slow.put(200, b"delta", False)
+        self.assertTrue(air_capture.screen_backlogged({"slow": slow}))
+        slow.pop()
+        self.assertFalse(air_capture.screen_backlogged({"slow": slow}))
+
+    def test_decoded_pixels_after_skipping_to_a_fresh_keyframe(self):
+        from fractions import Fraction
+        import av
+        import numpy as np
+
+        encoder = av.CodecContext.create("libvpx", "w")
+        encoder.width, encoder.height = 256, 144
+        encoder.pix_fmt = "yuv420p"
+        encoder.time_base = Fraction(1, 10)
+        encoder.gop_size = 100
+        encoder.options = {"deadline": "realtime", "lag-in-frames": "0"}
+        encoder.open()
+        queue = Pictures(screen=True)
+        queue.accepted = True
+        queue.report_playout(220, time.monotonic())
+        reference = av.CodecContext.create("vp8", "r")
+        receiver = av.CodecContext.create("vp8", "r")
+        expected = {}
+        delivered = []
+
+        def consume():
+            stamp, payload = queue.pop()
+            frame, = receiver.decode(av.Packet(payload))
+            np.testing.assert_array_equal(frame.to_ndarray(format="gray"), expected[stamp])
+            delivered.append(stamp)
+
+        dropped = 0
+        for index in range(10):
+            # Смещающийся рисунок делает устаревшие пиксели видимыми в сравнении.
+            pixels = np.zeros((144, 256, 3), dtype=np.uint8)
+            offset = 12 * index
+            pixels[:, offset:offset+36] = (230, 160, 90)
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+            frame.pts = index
+            if index == 0 or queue.need_key:
+                frame.pict_type = av.video.frame.PictureType.I
+            packet, = encoder.encode(frame)
+            payload = bytes(packet)
+            stamp = 100 * index
+            decoded, = reference.decode(av.Packet(payload))
+            expected[stamp] = decoded.to_ndarray(format="gray")
+            dropped += queue.put(stamp, payload, keyframe(payload, "720p30", 3))
+            if index == 0 or index >= 6:
+                while queue.frames:
+                    consume()
+        self.assertGreater(dropped, 0)
+        self.assertEqual(delivered[0], 0)
+        self.assertEqual(delivered[-1], 900)
+        self.assertEqual(len(delivered) + dropped, len(expected))
 
 
 class CaptureCadence(unittest.TestCase):
@@ -39,6 +106,51 @@ class CaptureCadence(unittest.TestCase):
 
 
 class NativeCapture(unittest.IsolatedAsyncioTestCase):
+    async def test_screen_resumes_encoding_after_recipient_catches_up(self):
+        import av
+        desc = {"source":"screen", "format":"720p30", "v":3}
+        pending = Pictures(screen=True)
+        pending.accepted = pending.waiting_for_credit = True
+        pending.put(0, b"key", True)
+        pending.put(100, b"delta", False)
+
+        class Viewer:
+            local = desc
+            targets = {"peer":pending}
+            stages = {"screenSourceSkips":0}
+            last_poll = time.monotonic()
+            error = ""
+            resumed = 0
+
+            def __init__(self):
+                self.decoder = av.CodecContext.create("vp8", "r")
+
+            def put(self, stamp, data):
+                frame, = self.decoder.decode(av.Packet(data))
+                if self.stages["screenSourceSkips"] >= 3:
+                    self.resumed += 1
+                    if self.resumed == 3:
+                        self.stop()
+
+            def adapt(self, busy):
+                self.last_poll = time.monotonic()
+                if self.stages["screenSourceSkips"] >= 3:
+                    while pending.frames:
+                        pending.pop()
+                    pending.waiting_for_credit = False
+                return 4
+
+            def stop(self):
+                self.local = None
+
+        view = Viewer()
+        args = ["-f","x11grab","-framerate","30","-video_size","1280x720","-i",air_capture.display_name()]
+        await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME,
+            approved_screen=args,modes=spatial_modes("720p30",3,"screen")),12)
+        self.assertFalse(view.error, view.error)
+        self.assertGreaterEqual(view.stages["screenSourceSkips"], 3)
+        self.assertEqual(view.resumed, 3)
+
     async def test_source_picker(self):
         with patch.dict(os.environ, {"DISPLAY":"localhost:10","XDG_SESSION_TYPE":"x11"}):
             self.assertIsNone(air_capture.display_name())
