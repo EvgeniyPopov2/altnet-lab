@@ -39,14 +39,33 @@ try {
         const kind=format.endsWith("60")?"screen":"camera";
         const media=navigator.mediaDevices;
         Object.defineProperty(media,kind==="screen"?"getDisplayMedia":"getUserMedia",{value:async()=>source,configurable:true});
-        window.altNetVoice={air:async(op,json)=>window.trackRPC(op,JSON.parse(json))};
+        // Единые часы тестовой страницы позволяют сравнить все этапы за одно окно.
+        const stages={source:[],submitted:[],sent:[],received:[],displayed:[]};
+        const record=(stage,count=1)=>{
+          const now=performance.now();
+          for(let i=0;i<count;i++) stages[stage].push(now);
+        };
+        window.altNetVoice={air:(op,json)=>{
+          const arg=JSON.parse(json);
+          if(op==="airTrackPush") record("sent",arg.frames.length);
+          return window.trackRPC(op,arg);
+        }};
         let failure="",display,frames=0;
         const collect=new Set();
-        const presented=[];
+        const presented=stages.displayed;
+        const request=HTMLVideoElement.prototype.requestVideoFrameCallback;
+        HTMLVideoElement.prototype.requestVideoFrameCallback=function(callback){
+          return request.call(this,(now,metadata)=>{record("source");callback(now,metadata);});
+        };
+        const encode=VideoEncoder.prototype.encode;
+        VideoEncoder.prototype.encode=function(...args){
+          const result=encode.apply(this,args);
+          record("submitted");return result;
+        };
         const draw=CanvasRenderingContext2D.prototype.drawImage;
         CanvasRenderingContext2D.prototype.drawImage=function(image,...args){
           const result=draw.call(this,image,...args);
-          if(image instanceof VideoFrame) presented.push(performance.now());
+          if(image instanceof VideoFrame) record("displayed");
           return result;
         };
         const capture=captureTrack("room",kind,format,s=>failure=s);
@@ -58,6 +77,7 @@ try {
             const batch=tracks.a;
             if(batch){
               display??=new TrackDisplay(batch.track,()=>failure="decode failed");
+              record("received",batch.frames.length);
               frames+=batch.frames.length;display.append(batch.frames);
               const pixel=display.canvas.getContext("2d").getImageData(0,0,1,1).data;
               if(pixel[0]>160 || pixel[2]>160) collect.add(pixel[0]>pixel[2]?"red":"blue");
@@ -67,14 +87,25 @@ try {
           }
           if(failure) throw Error(failure);
           const duration=(presented.at(-1)-presented[0])/1000;
-          return {width:display?.canvas.width,height:display?.canvas.height,frames,colors:collect.size,
+          const start=presented[0],end=presented.at(-1);
+          // Полуоткрытое окно исключает повторный подсчёт кадра на границе.
+          const stageFps=Object.fromEntries(Object.entries(stages).map(([name,times])=>[
+            name,Math.round(times.filter(t=>t>start && t<=end).length/duration*10)/10
+          ]));
+          return {stageFps,width:display?.canvas.width,height:display?.canvas.height,frames,colors:collect.size,
             duration,format:display?.info.format,displayed:presented.length,fps:Math.round((presented.length-1)/duration*10)/10};
-        }finally{CanvasRenderingContext2D.prototype.drawImage=draw;capture.stop();display?.close();clearInterval(timer);source.getTracks().forEach(t=>t.stop());}
+        }finally{
+          capture.stop();display?.close();clearInterval(timer);source.getTracks().forEach(t=>t.stop());
+          HTMLVideoElement.prototype.requestVideoFrameCallback=request;
+          VideoEncoder.prototype.encode=encode;
+          CanvasRenderingContext2D.prototype.drawImage=draw;
+        }
       },format);
       assert.equal(measured.format,limit??format);
       assert.equal(measured.height,(limit??format).startsWith("1080")?1080:720);
       assert.equal(measured.width,measured.height===1080?1920:1280);
       assert.ok(measured.duration>=2.5 && measured.displayed>=8);assert.equal(measured.colors,2);
+      assert.ok(Object.values(measured.stageFps).every(fps=>Number.isFinite(fps) && fps>0));
       console.log(format,JSON.stringify(measured));
     }finally{await page.close();python.stdin.end();lines.close();}
   }

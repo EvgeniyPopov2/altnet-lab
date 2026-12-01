@@ -93,31 +93,39 @@ def start(ui,source):
         ui("hd_motion")
 
 
-def sample(ui,phase,remote):
-    stamps=[]
+def sample(ui,phase):
     pictures=set()
     levels=[]
-    ui("record")
-    try:
-        assert ui("hd_count_frames",seconds=PHASES[phase])
-        began=time.monotonic()
-        until=began+PHASES[phase]
-        while time.monotonic()<until:
-            s=ui("hd_view")
-            if s["level"] is not None:
-                levels.append(int(s["level"]))
-            if s["width"]==1280 and s["height"]==720:
-                pictures.add(s["hash"])
-            if len(stamps)==0 or time.monotonic()-stamps[-1][0]>2:
-                stamps.append((time.monotonic(),ui("marker",hz=remote)))
-            time.sleep(.45)
-        frames=ui("hd_view")["painted"]
-    finally:
-        audio=ui("measure")
-    assert levels and len(pictures)>=2,(phase,len(pictures),levels[-5:],s["error"][:160],ui("hd_changes")[-5:])
-    assert audio["Hz"+str(remote)]>700 and sum(v>700 for _,v in stamps)>=.7*len(stamps),(phase,audio)
-    return dict(levels=levels,pictures=len(pictures),paintedFrames=frames,visibleFps=round(frames/PHASES[phase],2),speakerChecks=sum(v>700 for _,v in stamps),
-                speakerSamples=len(stamps),remoteMarker=audio["Hz"+str(remote)],changes=ui("hd_changes"))
+    assert ui("av_mark_sweep")
+    before=ui("hd_stages")
+    assert ui("hd_count_frames",seconds=PHASES[phase])
+    began=time.monotonic()
+    while time.monotonic()-began<PHASES[phase]:
+        view=ui("hd_view")
+        if view["level"] is not None:
+            levels.append(int(view["level"]))
+        if view["width"]==1280 and view["height"]==720:
+            pictures.add(view["hash"])
+        time.sleep(.45)
+    frames=ui("hd_view")["painted"]
+    after=ui("hd_stages")
+    elapsed=time.monotonic()-began
+    # Срез записи заканчивается до вычисления корреляции для обоих направлений.
+    audio=ui("av_sweep_speech",checkParts=True)
+    assert levels and len(pictures)>=2,(phase,len(pictures),view["error"][:160])
+    counts={key:after[key]-value for key,value in before.items()}
+    assert all(value>=0 for value in counts.values()) and all(counts[k]>0 for k in ("sent","acked","received","panel"))
+    rates={k:round(counts[k]/elapsed,2) for k in ("encoded","sent","received","panel")}
+    return dict(levels=levels,pictures=len(pictures),paintedFrames=frames,visibleFps=round(frames/PHASES[phase],2),
+                stageFps=rates,stageCounts=counts,seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
+
+
+def speech_passed(rows):
+    for row in rows.values():
+        for side in (row["speech"],row["speech"]["localMicrophone"]):
+            if not av["uninterrupted"](side) or side.get("threePartMatches",0)<max(6,int(side["seconds"]//4)-1):
+                return False
+    return True
 
 
 def verdict(rows):
@@ -125,7 +133,11 @@ def verdict(rows):
     def steady(phase):
         levels=rows[phase]["levels"]
         return statistics.mean(levels[len(levels)//3:])
-    return steady("limited") - max(steady("free"),steady("restored")) >= .35
+    lower_budget = steady("limited") - max(steady("free"),steady("restored")) >= .35
+    free = rows["free"]["visibleFps"]
+    restored = rows["restored"]["visibleFps"]
+    limited = rows["limited"]["visibleFps"]
+    return lower_budget and limited > 0 and min(free,restored) >= 1.25*limited
 
 
 def runner(ui,cfg):
@@ -135,22 +147,21 @@ def runner(ui,cfg):
     start(ui,"screen")
     guest["exchange"](cfg,"avDonevideo",True)
     guest["exchange"](cfg,"avAckvideo")
+    ui("av_begin",preset="off",speechOnly=True)
+    ui("av_listen")
     result={}
     room=ui("air_room")
     with av["bandwidth_control"]() as limit:
         for phase in PHASES:
             with limit([180,180]) if phase=="limited" else nullcontext():
-                ui("play_duplex")
-                try:
-                    guest["exchange"](cfg,"avReady"+phase,True)
-                    guest["exchange"](cfg,"avGo"+phase)
-                    result[phase]=sample(ui,phase,440)
-                    assert ui("air_room")==room
-                    guest["exchange"](cfg,"avDone"+phase,True)
-                    guest["exchange"](cfg,"avAck"+phase)
-                finally:
-                    ui("stop")
+                guest["exchange"](cfg,"avReady"+phase,True)
+                guest["exchange"](cfg,"avGo"+phase)
+                result[phase]=sample(ui,phase)
+                assert ui("air_room")==room
+                guest["exchange"](cfg,"avDone"+phase,True)
+                guest["exchange"](cfg,"avAck"+phase)
             print("Received on Ubuntu",phase,json.dumps(result[phase]),flush=True)
+    ui("av_stop")
     ui("hd_screen",start=False)
     assert ui("airview")["phase"]=="connected"
     guest["exchange"](cfg,"avReceipt",True)
@@ -159,10 +170,13 @@ def runner(ui,cfg):
     camera_ok=guest["exchange"](cfg,"avAckfinished")
     guest["exchange"](cfg,"avDonefinished",True)
     assert camera_ok is True,"Camera did not lower and regain quality"
+    assert speech_passed(result),"Remote speech on Ubuntu or its microphone missed phrase checks"
     assert verdict(result),"Screen did not lower and regain quality"
 
 
 def host(e,slot,wait,mark):
+    with e.ssh.open_sftp() as files:
+        files.put(str(HERE/"external-air-av-probe.py"),e.temp+"/external-air-av-probe.py")
     ui=e.cmd
     wait(lambda:slot("avJoined"),bool,"external participant admitted",570)
     wait(lambda:ui("airview"),lambda s:s["phase"]=="invited","incoming call",240)
@@ -172,27 +186,27 @@ def host(e,slot,wait,mark):
     slot("avGovideo",True)
     start(ui,"camera")
     wait(lambda:slot("avDonevideo"),bool,"remote screen consent",200)
+    ui("av_begin",preset="off",speechOnly=True)
+    ui("av_listen")
     slot("avAckvideo",True)
     mark("Both sources approved in the connected voice room")
     result={}
     room=ui("air_room")
     for phase in PHASES:
         wait(lambda:slot("avReady"+phase),bool,"remote ready: "+phase,150)
-        ui("play_duplex")
-        try:
-            slot("avGo"+phase,True)
-            result[phase]=sample(ui,phase,880)
-            assert room==ui("air_room")
-            mark("Received on node1 "+phase+" "+json.dumps(result[phase]))
-            wait(lambda:slot("avDone"+phase),bool,"remote sampled: "+phase,100)
-            slot("avAck"+phase,True)
-        finally:
-            ui("stop")
+        slot("avGo"+phase,True)
+        result[phase]=sample(ui,phase)
+        assert room==ui("air_room")
+        mark("Received on node1 "+phase+" "+json.dumps(result[phase]))
+        wait(lambda:slot("avDone"+phase),bool,"remote sampled: "+phase,100)
+        slot("avAck"+phase,True)
     wait(lambda:slot("avReceipt"),bool,"remote stopped screen",80)
+    ui("av_stop")
     ui("hd_camera",start=False)
     assert ui("airview")["phase"]=="connected"
-    slot("avAckfinished",verdict(result))
+    slot("avAckfinished",verdict(result) and speech_passed(result))
     wait(lambda:slot("avDonefinished"),bool,"receipt for both endpoints",100)
+    assert speech_passed(result),"Remote speech on node1 or its microphone missed phrase checks"
     assert verdict(result),"Camera did not lower and regain quality"
     return {"node1":result}
 

@@ -142,6 +142,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
+        self.stages = dict.fromkeys(("encoded","sent","sentBytes","acked","roundTripMs","creditMs","received","panel"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -165,6 +166,7 @@ class Tracks:
         self.incoming.clear()
         self.formats.clear()
         self.receiver_busy.clear()
+        self.stages.update(dict.fromkeys(self.stages, 0))
         self.room = None
         self.error = ""
 
@@ -304,6 +306,8 @@ class Tracks:
                     _, sent, stamp = outstanding.popleft()
                     now = time.monotonic()
                     rtt = now - sent
+                    self.stages["acked"] += 1
+                    self.stages["roundTripMs"] += round(1000*rtt)
                     oldest_rtt = min(oldest_rtt, rtt)
                     # По Tor RTT меняется даже на свободном канале. Сравниваем
                     # продвижение подтверждённого видео с прошедшим временем.
@@ -337,7 +341,9 @@ class Tracks:
                         queue.pressure_reason = "credit"
                         queue.pressure_until = time.monotonic()+.6
                         credit.clear()
+                        began = time.monotonic()
                         await asyncio.wait_for(credit.wait(), 18)
+                        self.stages["creditMs"] += round(1000*(time.monotonic()-began))
                         continue
                     stamp, data = queue.pop()
                     outstanding.append((len(data), time.monotonic(), stamp))
@@ -355,6 +361,8 @@ class Tracks:
                             return
                         writer.write(data[at:at+4096])
                         await asyncio.wait_for(writer.drain(), 12)
+                    self.stages["sent"] += 1
+                    self.stages["sentBytes"] += len(data)
 
             tasks = [asyncio.create_task(feedback()), asyncio.create_task(publish())]
             try:
@@ -377,6 +385,7 @@ class Tracks:
         check(type(stamp) is int and self.last_stamp < stamp <= 0xffffffff)
         key = keyframe(data, self.local["format"])
         self.last_stamp = stamp
+        self.stages["encoded"] += 1
         for queue in self.targets.values():
             queue.put(stamp, data, key)
 
@@ -462,6 +471,7 @@ class Tracks:
                 key = keyframe(data, desc["format"])
                 check(last >= 0 or key)
                 last = stamp
+                self.stages["received"] += 1
                 queue.put(stamp, data, key)
                 # Отложенное подтверждение совместимо с v1 и передаёт давление декодера.
                 if who in self.receiver_busy or len(queue.frames) >= 8:
@@ -491,6 +501,7 @@ class Tracks:
                     stamp, data = queue.pop()
                     budget -= len(data)
                     batch.append({"ms": stamp, "data": base64.b64encode(data).decode("ascii")})
+                self.stages["panel"] += len(batch)
                 frames[who] = {"track": desc, "frames": batch}
         return {"local": self.local or self.opening, "pending": self.opening is not None, "level": self.quality.level, "tracks": frames, "error": self.error}
 

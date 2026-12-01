@@ -301,6 +301,9 @@ class Panel:
             import os
             changes=sorted(Path(os.environ["ALTNET_AIR_DIAGNOSTICS"]).glob("trackQ.*"),key=lambda p:p.stat().st_mtime)
             return [p.name.split("-")[0] for p in changes[-30:]]
+        if op == "hd_stages":
+            return self.b.panel("""const room=(await win.altNetVoice.air("airPoll","{}")).room;
+                return await win.altNetVoice.air("airTrackPoll",JSON.stringify({room,stageCounts:true}));""")
         if op == "hd_count_frames":
             # Считаем новые изображения на видимом холсте независимо от бюджета кодера.
             return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
