@@ -308,7 +308,9 @@ class Panel:
             # Считаем новые изображения на видимом холсте независимо от бюджета кодера.
             return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
                 if(!stage)return false;
-                const end=win.performance.now()+args[0]*1000;
+                const started=win.performance.now(),end=started+args[0]*1000;
+                const bins=Array.from({length:Math.ceil(args[0]/6)},()=>({}));
+                stage.dataset.qaWindows=JSON.stringify(bins);
                 const tile=win.document.createElement('canvas');tile.width=32;tile.height=18;
                 const ctx=tile.getContext('2d',{willReadFrequently:true});
                 let previous=null,watched=null,lastDraws=null,count=0,tick=0;
@@ -354,8 +356,12 @@ class Panel:
                         if(picture!==watched || lastDraws!==draws){
                             watch(picture);
                             const hash=fingerprint(picture);
-                            if(previous!==null && previous!==hash){
+                            if(previous!==null && previous!==hash && win.performance.now()<end){
                                 stage.dataset.qaFrames=String(++count);
+                                const index=Math.min(bins.length-1,Math.floor((win.performance.now()-started)/6000));
+                                const geometry=picture.width+'x'+picture.height;
+                                bins[index][geometry]=(bins[index][geometry]||0)+1;
+                                stage.dataset.qaWindows=JSON.stringify(bins);
                                 if(picture.height>=360)stage.dataset.qaDetailFrames=String(Number(stage.dataset.qaDetailFrames)+1);
                             }
                             previous=hash;watched=picture;lastDraws=draws;
@@ -368,7 +374,7 @@ class Panel:
             return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
                 const c=stage?.querySelector('canvas'), state={visible:!win.document.hidden,
                   receive:win.document.querySelector('select[aria-label="Приём HD до"]')?.value,format:stage?.querySelector('figcaption')?.textContent,
-                  painted:Number(stage?.dataset.qaFrames??0),detailFrames:Number(stage?.dataset.qaDetailFrames??0),drawn:Number(stage?.dataset.qaDraws??0),distinct:Number(stage?.dataset.qaDistinct??0),coalesced:Number(stage?.dataset.qaCoalesced??0),level:stage?.dataset.airLevel??null,hash:0,width:c?.width??0,height:c?.height??0,green:0,purple:0,
+                  windows:JSON.parse(stage?.dataset.qaWindows??'[]'),painted:Number(stage?.dataset.qaFrames??0),detailFrames:Number(stage?.dataset.qaDetailFrames??0),drawn:Number(stage?.dataset.qaDraws??0),distinct:Number(stage?.dataset.qaDistinct??0),coalesced:Number(stage?.dataset.qaCoalesced??0),level:stage?.dataset.airLevel??null,hash:0,width:c?.width??0,height:c?.height??0,green:0,purple:0,
                   common:[...win.document.querySelectorAll('small[role=status]')].map(e=>e.textContent).join(' '),
                   error:[...win.document.querySelectorAll('dialog [role=alert]')].map(e=>e.textContent).join(' ')};
                 if(c){const t=win.document.createElement('canvas');t.width=48;t.height=32;

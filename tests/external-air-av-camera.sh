@@ -14,7 +14,7 @@ trap cleanup EXIT
 udevadm settle
 test "$(cat /sys/class/video4linux/video43/name)" = AltNetAcceptance
 sudo -n setfacl -m "u:$(id -un):rw" /dev/video43
-/usr/bin/ffmpeg -nostdin -loglevel error -re -f lavfi -i "testsrc2=size=640x360:rate=15,drawbox=x=0:y=0:w=140:h=140:color=$color:t=fill" -c:v rawvideo -threads 1 -pix_fmt yuv420p -f v4l2 /dev/video43 &
+/usr/bin/ffmpeg -nostdin -loglevel error -re -f lavfi -i "testsrc2=size=1920x1080:rate=60,drawbox=x=0:y=0:w=140:h=140:color=$color:t=fill" -c:v rawvideo -threads 1 -pix_fmt yuv420p -f v4l2 /dev/video43 &
 producer=$!
 sleep 1
 kill -0 "$producer"

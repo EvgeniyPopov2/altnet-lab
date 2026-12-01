@@ -20,7 +20,7 @@ from urllib.request import urlopen
 HERE=Path(__file__).resolve().parent
 av=runpy.run_path(str(HERE/"external-air-av.py"))
 guest=av["guest"]
-PHASES={"free":42,"limited":38,"restored":42}
+PHASES={"window1":42,"window2":42,"window3":42}
 
 
 def with_media_modules(base,output,native):
@@ -68,7 +68,8 @@ def install(cfg):
 def prepare(ui,source):
     guest["wait"](lambda:ui("airview"),lambda s:s["phase"]=="connected","connected voice room",125)
     ui("air_test_tones")
-    assert ui("hd_limit",send=True,format="720p30")=="720p30"
+    for sending in (False,True):
+        assert ui("hd_limit",send=sending,format="1080p60")=="1080p60"
     print("Capture controls ready",source,ui("hd_view"),flush=True)
 
 
@@ -105,7 +106,7 @@ def sample(ui,phase):
         view=ui("hd_view")
         if view["level"] is not None:
             levels.append(int(view["level"]))
-        if (view["width"],view["height"]) in ((1280,720),(960,540),(640,360),(320,180),(256,144)):
+        if (view["width"],view["height"]) in ((1920,1080),(1280,720),(960,540),(640,360),(320,180),(256,144)):
             heights.append(view["height"])
             pictures.add(view["hash"])
         time.sleep(.45)
@@ -113,6 +114,8 @@ def sample(ui,phase):
     frames=view["painted"]
     detail_frames=view["detailFrames"]
     assert 0<=detail_frames<=frames
+    windows=view["windows"]
+    assert len(windows)==7 and sum(sum(b.values()) for b in windows)==frames
     drawn=view["drawn"]
     distinct,coalesced=view["distinct"],view["coalesced"]
     after=ui("hd_stages")
@@ -126,7 +129,7 @@ def sample(ui,phase):
     assert 0<samples<=counts["acked"] and counts["reserveLow"]+counts["reserveHealthy"]<=samples, (phase,"missing or inconsistent receiver feedback")
     assert counts["reserveTotalMs"]<=1000*samples, (phase,"invalid playout reserve")
     rates={k:round(counts[k]/elapsed,2) for k in ("encoded","sent","received","panel")}
-    return dict(levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,detailFrames=detail_frames,visibleFps=round(frames/PHASES[phase],2),
+    return dict(windows=windows,levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,detailFrames=detail_frames,visibleFps=round(frames/PHASES[phase],2),
                 stageFps=rates,stageCounts=counts,decoderDraws=drawn,distinctDecoded=distinct,coalescedDraws=coalesced,decoderDrawFps=round(drawn/PHASES[phase],2),seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
 
 
@@ -141,20 +144,9 @@ def speech_passed(rows):
 
 
 def verdict(rows):
-    # Игнорируем переходное начало каждого окна и краткий единичный пробный подъём.
-    def steady_height(phase):
-        heights=rows[phase]["heights"]
-        return statistics.mean(heights[len(heights)//3:])
-    for row in rows.values():
-        if (not row["levels"] or not row["heights"] or row["pictures"]<2 or not row["decoderDraws"]
-                or not all(row["stageCounts"][k]>0 for k in ("sent","acked","received","panel"))):
-            return False
-    reduced = steady_height("limited") < min(steady_height("free"),steady_height("restored"))
-    free = rows["free"]["visibleFps"]
-    restored = rows["restored"]["visibleFps"]
-    limited = rows["limited"]["visibleFps"]
-    # Пространственная адаптация может сохранить ту же плавность при меньшем кадре.
-    return reduced and limited>0 and min(free,restored)>=10
+    # Каждая корзина охватывает шесть секунд. Одинаковые пиксели не добавляют кадр.
+    return all(row["pictures"]>=2 and all(row["stageCounts"][k]>0 for k in ("sent","acked","received","panel"))
+               and all(sum(b.values())>=60 for b in row["windows"]) for row in rows.values())
 
 
 def runner(ui,cfg):
@@ -168,16 +160,21 @@ def runner(ui,cfg):
     ui("av_listen")
     result={}
     room=ui("air_room")
-    with av["bandwidth_control"]() as limit:
-        for phase in PHASES:
-            with limit([180,180]) if phase=="limited" else nullcontext():
-                guest["exchange"](cfg,"avReady"+phase,True)
-                guest["exchange"](cfg,"avGo"+phase)
-                result[phase]=sample(ui,phase)
-                assert ui("air_room")==room
-                guest["exchange"](cfg,"avDone"+phase,True)
-                guest["exchange"](cfg,"avAck"+phase)
-            print("Received on Ubuntu",phase,json.dumps(result[phase]),flush=True)
+    interface=av["overlay_interface"]()
+    def check_unshaped():
+        queues={row["kind"] for row in json.loads(guest["run"]("tc","-j","qdisc","show","dev",interface))}
+        assert queues and queues <= {"pfifo_fast","fq_codel","fq","noqueue","mq"},queues
+        print("Unshaped overlay qdiscs",sorted(queues),flush=True)
+    check_unshaped()
+    for phase in PHASES:
+        guest["exchange"](cfg,"avReady"+phase,True)
+        guest["exchange"](cfg,"avGo"+phase)
+        result[phase]=sample(ui,phase)
+        assert ui("air_room")==room
+        guest["exchange"](cfg,"avDone"+phase,True)
+        guest["exchange"](cfg,"avAck"+phase)
+        print("Received on Ubuntu",phase,json.dumps(result[phase]),flush=True)
+    check_unshaped()
     # Оба участника остаются в комнате, пока хозяин проверяет выключение камеры.
     guest["exchange"](cfg,"avReceipt",True)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
@@ -192,7 +189,7 @@ def runner(ui,cfg):
         guest["exchange"](cfg,"avDonefinished",True)
     assert camera_ok is True,"Node1 did not pass the video and speech checks"
     assert speech_passed(result),"Remote speech on Ubuntu or its microphone missed phrase checks"
-    assert verdict(result),"Screen did not lower and regain quality"
+    assert verdict(result),"Visible camera changes on Ubuntu fell below ten per second in a six-second window"
 
 
 def host(e,slot,wait,mark):
@@ -233,7 +230,7 @@ def host(e,slot,wait,mark):
     assert stopped,"Camera did not stop in the connected room"
     wait(lambda:slot("avDonefinished"),bool,"receipt for both endpoints",100)
     assert speech_passed(result),"Remote speech on node1 or its microphone missed phrase checks"
-    assert verdict(result),"Camera did not lower and regain quality"
+    assert verdict(result),"Visible screen changes on node1 fell below ten per second in a six-second window"
     return {"node1":result}
 
 

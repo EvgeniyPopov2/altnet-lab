@@ -281,7 +281,7 @@ def measure_call(ui, cfg, address, suffix):
 
 def call(cfg, av=None):
     with tempfile.TemporaryDirectory(prefix="alt-air-") as tmp, ExitStack() as stack:
-        proc=subprocess.Popen(["dbus-run-session","--","xvfb-run","-a","-s","-screen 0 1440x1000x24 -nolisten tcp",
+        proc=subprocess.Popen(["dbus-run-session","--","xvfb-run","-a","-s","-screen 0 1920x1080x24 -nolisten tcp",
             "/usr/bin/python3","-Bu",str(HERE/"ubuntu-identity-guest.py"),"node2",tmp+"/audio","--browser",BROWSER],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
         def close():
