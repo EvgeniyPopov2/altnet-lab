@@ -105,7 +105,8 @@ def worker(settings):
     # При смене бюджета заменяется только локальный VP8-кодировщик.
     import av
     from av.filter import Graph
-    geometry, kind, source, options, max_frame = settings
+    geometry, kind, source, options, max_frame, *extra = settings
+    modes = extra[0] if extra else None
     width, height, _ = geometry
     control = sys.stdin.fileno()
     start = time.monotonic()
@@ -124,7 +125,10 @@ def worker(settings):
                 level = commands[-1] & 7
                 key |= any(b & 8 for b in commands)
             now = time.monotonic()
-            fps, rate = budget(geometry, level)
+            if modes:
+                width,height,fps,rate=modes[level]
+            else:
+                fps, rate = budget(geometry, level)
             if int((now-start)*1000) <= previous or not pacer.accept(now, fps):
                 continue
             if active_level != level:
@@ -135,6 +139,8 @@ def worker(settings):
                 encoder.options = {"deadline":"realtime","cpu-used":"8","lag-in-frames":"0",
                                    "maxrate":str(rate),"bufsize":str(max(4000,rate//3))}
                 encoder.open()
+                if modes:
+                    graph = None
                 active_level = level
                 key = True
             if graph is None:
@@ -161,7 +167,7 @@ def worker(settings):
                 key = oversize
 
 
-async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen=None):
+async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen=None, modes=None):
     try:
         if desc["source"] == "camera":
             args = camera(device)
@@ -173,7 +179,7 @@ async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen
             options = {k.lstrip("-"):v for k,v in options.items()}
         if tracks.local is not desc:
             return
-        settings = json.dumps([geometry,kind,source,options,max_frame])
+        settings = json.dumps([geometry,kind,source,options,max_frame,modes])
         proc = await asyncio.create_subprocess_exec(sys.executable,"-IB",str(Path(__file__).resolve()),settings,
             stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
         try:

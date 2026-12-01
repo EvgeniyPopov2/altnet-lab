@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
-from air_tracks import Quality, flight_limit, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
+from air_tracks import spatial_modes, Quality, flight_limit, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
 
 
 async def offer(writer, value):
@@ -47,6 +47,13 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             keyframe(picture("720p60"), "1080p60")
         with self.assertRaises(ValueError):
             description({"v":2})
+        for width,height,*_ in spatial_modes("720p30")[1:]:
+            data=picture("720p30")[:6]+struct.pack("<HH",width,height)
+            self.assertTrue(keyframe(data,"720p30",2))
+            with self.assertRaises(ValueError):
+                keyframe(data,"720p30",1)
+        with self.assertRaises(ValueError):
+            keyframe(picture("1080p60"),"720p30",2)
         q = Pictures()
         for i in range(19):
             q.put(i, b"x", i == 0)
@@ -141,7 +148,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receiver.format_mask("a", "room"), 0)
 
         sender = endpoint("a", "ab")
-        responses = [b"", bytes([0]), bytes([1]), bytes([15]), bytes([8])]
+        responses = [b"", b"\x01S", b"\x01", bytes([0]), bytes([1]), bytes([15]), bytes([8])]
         async def handler(reader, writer):
             query = json.loads(await reader.readline())
             self.assertEqual(query, {"room": "room", "trackFormats": 1})
@@ -165,6 +172,8 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             sender.lobby.signal_stream = cold_dial
             self.assertEqual(await sender.agreed_format("camera", "1080p60"), "1080p60")
             self.assertEqual(attempts,2)
+            self.assertEqual(await sender.agreed_mode("screen","720p30",None,True),("720p30",2))
+            self.assertEqual(await sender.agreed_mode("screen","720p30",None,True),("720p30",1))
             with self.assertRaises(ValueError):
                 await sender.agreed_format("screen", "1080p60")
             self.assertEqual(await sender.agreed_format("screen", "1080p60"), "720p30")
@@ -185,6 +194,8 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         b = endpoint("b", "ab")
         b.snapshot(["720p30"])
         desc = {"v":1,"id":"a"*32,"source":"camera","format":"720p30","codec":"vp8"}
+        await b.receive("a","room",{**desc,"v":2},None,None)
+        self.assertFalse(b.incoming)
         for who, room, fmt in [("unknown","room","720p30"),("a","else","720p30"),("a","room","1080p60")]:
             await b.receive(who,room,{**desc,"format":fmt},None,None)
             self.assertFalse(b.incoming)

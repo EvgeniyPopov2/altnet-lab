@@ -24,6 +24,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
   const [actualFormat,setActualFormat]=useState<TrackFormat|null>(null);
   const [error,setError]=useState("");
   const local=useRef<ReturnType<typeof captureTrack>|null>(null);
+  const mode=local.current?.modes?.[level];
   const stage=useRef<HTMLDivElement>(null);
   const labels=useRef(names);
   useEffect(()=>{labels.current=names;},[names]);
@@ -46,7 +47,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
         const [width,,fps]=trackFormats[limit.current];
         const accepted=document.hidden?[]:supported.filter(f=>trackFormats[f][0]<=width && trackFormats[f][2]<=fps);
         const busy=[...displays].filter(([,display])=>display.busy).map(([who])=>who);
-        const s=await airRequest<TrackSnapshot>("airTrackPoll",{room,formats:accepted,busy});
+        const s=await airRequest<TrackSnapshot>("airTrackPoll",{room,formats:accepted,busy,spatial:true});
         if(ended) return;
         if(!nativeSeen){nativeSeen=true;setFormats(supported);setNative(s.capture??{camera:false,screen:false});}
         if(observedId && observed===local.current && s.local?.id===observedId && !s.pending) {setActualFormat(s.local.format);setLevel(s.level??0);}
@@ -58,9 +59,11 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
           let display=displays.get(who);
           if(display && display.info.id!==track.id){remove(who);display=undefined;}
           if(!display && stage.current){
-            display=new TrackDisplay(track,()=>{remove(who);setError("Декодер ждёт следующий опорный кадр.");});
             const figure=document.createElement("figure"), label=document.createElement("figcaption");
-            label.textContent=(labels.current[who] ?? "Участник")+" · "+(track.source==="screen"?"Экран":"Камера")+" · "+track.format;
+            const prefix=(labels.current[who] ?? "Участник")+" · "+(track.source==="screen"?"Экран":"Камера")+" · ";
+            label.textContent=prefix+track.format;
+            display=new TrackDisplay(track,()=>{remove(who);setError("Декодер ждёт следующий опорный кадр.");},
+              height=>{label.textContent=prefix+height+"p";});
             figure.append(display.canvas,label);stage.current.append(figure);displays.set(who,display);
           }
           display?.append(frames);
@@ -107,7 +110,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
     </div>}
     {source && !actualFormat && <small role="status">Согласуем передачу с участниками…</small>}
     {source && actualFormat && actualFormat!==format && <small role="status">Общий режим участников · {trackFormats[actualFormat][1]}p · {trackFormats[actualFormat][2]} кадров/с</small>}
-    {source && actualFormat && level>0 && <small role="status">Качество снижено · до {Math.min(trackFormats[actualFormat][2],qualityFPS[level])} кадров/с</small>}
+    {source && actualFormat && level>0 && <small role="status">Качество снижено · {mode && mode[1]+"p · "}до {mode?.[2]??Math.min(trackFormats[actualFormat][2],qualityFPS[level])} кадров/с</small>}
     {error&&<p role="alert">{error}</p>}
   </>;
 }

@@ -46,8 +46,8 @@ try {
     });
     assert.deepEqual(burst,{sequence:[40,80,140],afterPause:90,droppedClosed:true,lastClosed:true,pending:0});
   }finally{await burstPage.close();}
-  for(const [format,limit] of [["720p30"],["720p60"],["1080p30"],["1080p60"],["1080p60","720p30"]]){
-    const python=spawn(process.env.PYTHON || "python",["-B",fileURLToPath(new URL("../../../tests/air-track-loopback.py",import.meta.url)),...(limit?["--limit-720"]:[])],
+  for(const [format,limit,spatial] of [["720p30"],["720p60"],["1080p30"],["1080p60"],["1080p60","720p30"],["720p30",undefined,true]]){
+    const python=spawn(process.env.PYTHON || "python",["-B",fileURLToPath(new URL("../../../tests/air-track-loopback.py",import.meta.url)),...(limit?["--limit-720"]:[]),...(spatial?["--spatial"]:[])],
       {stdio:["pipe","pipe","inherit"]});
     const responses=[];
     const lines=createInterface({input:python.stdout});
@@ -86,7 +86,7 @@ try {
           return window.trackRPC(op,arg);
         }};
         let failure="",display,frames=0;
-        const collect=new Set();
+        const collect=new Set(),sizes=[];
         const presented=stages.displayed;
         const request=HTMLVideoElement.prototype.requestVideoFrameCallback;
         HTMLVideoElement.prototype.requestVideoFrameCallback=function(callback){
@@ -100,7 +100,10 @@ try {
         const draw=CanvasRenderingContext2D.prototype.drawImage;
         CanvasRenderingContext2D.prototype.drawImage=function(image,...args){
           const result=draw.call(this,image,...args);
-          if(image instanceof VideoFrame) record("displayed");
+          if(image instanceof VideoFrame){
+            record("displayed");
+            if(sizes.at(-1)!==this.canvas.height)sizes.push(this.canvas.height);
+          }
           return result;
         };
         const capture=captureTrack("room",kind,format,s=>failure=s);
@@ -127,7 +130,7 @@ try {
           const stageFps=Object.fromEntries(Object.entries(stages).map(([name,times])=>[
             name,Math.round(times.filter(t=>t>start && t<=end).length/duration*10)/10
           ]));
-          return {stageFps,width:display?.canvas.width,height:display?.canvas.height,frames,colors:collect.size,
+          return {stageFps,sizes,width:display?.canvas.width,height:display?.canvas.height,frames,colors:collect.size,
             duration,format:display?.info.format,displayed:presented.length,fps:Math.round((presented.length-1)/duration*10)/10};
         }finally{
           capture.stop();display?.close();clearInterval(timer);source.getTracks().forEach(t=>t.stop());
@@ -136,6 +139,7 @@ try {
           CanvasRenderingContext2D.prototype.drawImage=draw;
         }
       },format);
+      if(spatial) assert.deepEqual(measured.sizes,[720,144,720]);
       assert.equal(measured.format,limit??format);
       assert.equal(measured.height,(limit??format).startsWith("1080")?1080:720);
       assert.equal(measured.width,measured.height===1080?1920:1280);

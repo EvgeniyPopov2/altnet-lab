@@ -42,20 +42,29 @@ def check(condition):
 
 def description(value):
     check(isinstance(value, dict) and set(value) == {"v", "id", "source", "format", "codec"})
-    check(type(value["v"]) is int and value["v"] == VERSION and value["codec"] == "vp8")
+    check(type(value["v"]) is int and value["v"] in (VERSION, 2) and value["codec"] == "vp8")
     check(isinstance(value["id"], str) and re.fullmatch("[0-9a-f]{32}", value["id"]))
     check(value["source"] in ("camera", "screen") and isinstance(value["format"], str) and value["format"] in FORMATS)
     return value
 
 
-def keyframe(data, fmt):
+def spatial_modes(fmt):
+    """Ширина, высота, предел кадров/с и бит/с на каждой ступени."""
+    width,height,fps=FORMATS[fmt]
+    return ((width,height,fps,round(width*height*fps*.05)),
+            (960,540,20,420000),(640,360,15,145000),(320,180,12,62000),(256,144,10,32000))
+
+
+def keyframe(data, fmt, version=1):
     check(3 < len(data) <= MAX_FRAME)
     tag = int.from_bytes(data[:3], "little")
     check(tag & 16 and (tag >> 1) & 7 <= 3 and tag >> 5 <= len(data)-3)
     key = not tag & 1
     if key:
         check(len(data) >= 10 and data[3:6] == b"\x9d\x01\x2a")
-        check(struct.unpack_from("<HH", data, 6) == FORMATS[fmt][:2])
+        size = struct.unpack_from("<HH", data, 6)
+        allowed = (mode[:2] for mode in spatial_modes(fmt)) if version==2 else (FORMATS[fmt][:2],)
+        check(size in allowed)
     return key
 
 
@@ -153,6 +162,7 @@ class Tracks:
         self.targets = {}
         self.jobs = set()
         self.incoming = {}
+        self.spatial = False
         self.formats = set()
         self.last_poll = 0.
         self.room = None
@@ -185,6 +195,7 @@ class Tracks:
         for _, _, writer in self.incoming.values():
             writer.close()
         self.incoming.clear()
+        self.spatial = False
         self.formats.clear()
         self.receiver_busy.clear()
         self.stages.update(dict.fromkeys(self.stages, 0))
@@ -219,6 +230,10 @@ class Tracks:
                 await asyncio.sleep(.2)
 
     async def agreed_format(self, source, maximum, encoders=None):
+        fmt,_ = await self.agreed_mode(source,maximum,encoders,False)
+        return fmt
+
+    async def agreed_mode(self, source, maximum, encoders, spatial):
         check(source in ("camera", "screen") and isinstance(maximum, str) and maximum in FORMATS)
         if encoders is None:
             encoders = list(FORMATS)
@@ -241,11 +256,19 @@ class Tracks:
                 data=await asyncio.wait_for(reader.read(1),8)
                 # Прежний обработчик закрывает неизвестный запрос. Предложение
                 # выбранного формата всё равно требует обычного подтверждения A.
-                return data[0] if data else ALL_FORMATS
+                version = 1
+                if data and spatial:
+                    # Старый получатель закроет поток после маски форматов.
+                    try:
+                        if await asyncio.wait_for(reader.read(1),1) == b"S":
+                            version = 2
+                    except (asyncio.TimeoutError, ConnectionResetError):
+                        pass
+                return (data[0] if data else ALL_FORMATS), version
             finally:writer.close()
         jobs=[asyncio.create_task(query(p,m)) for p,m in zip(peers,members)]
         try:
-            masks=await asyncio.gather(*jobs)
+            offers=await asyncio.gather(*jobs)
         except (OSError,asyncio.TimeoutError) as exc:
             raise TrackUnavailable("Не удалось согласовать режим HD с участниками.") from exc
         finally:
@@ -254,7 +277,8 @@ class Tracks:
         if (self.lobby.room!=room or peers!=[p for p in self.lobby.roster if p["id"]!=self.lobby.me["id"]]
                 or not all(self.member(p["id"]) is m for p,m in zip(peers,members))):
             raise TrackUnavailable("Во время согласования изменилось соединение с участником.")
-        return common_format(source, maximum, [local_mask, *masks])
+        masks,versions=zip(*offers)
+        return common_format(source, maximum, [local_mask, *masks]), min(versions)
 
     def begin(self, source, fmt, prepare):
         check(not self.local and not self.opening and self.lobby.room and self.lobby.session.phase=="connected")
@@ -276,14 +300,17 @@ class Tracks:
         desc=self.local or self.opening
         if not desc or desc["id"]!=track_id:
             return {"error":self.error or "Передача остановлена."}
-        return {"format":desc["format"],"pending":desc is self.opening}
+        status={"format":desc["format"],"pending":desc is self.opening}
+        if desc["v"]==2:
+            status["modes"]=spatial_modes(desc["format"])
+        return status
 
-    def start(self, source, fmt, pending=None):
+    def start(self, source, fmt, pending=None, version=1):
         check(self.opening is pending)
         check(self.local is None and self.lobby.room and self.lobby.session.phase == "connected")
         if self.lobby.video.capture or self.lobby.video.resume:
             raise TrackUnavailable("Выключите обычную камеру перед включением HD.")
-        desc = description({"v": VERSION, "id": pending["id"] if pending else secrets.token_hex(16), "source": source, "format": fmt, "codec": "vp8"})
+        desc = description({"v": version, "id": pending["id"] if pending else secrets.token_hex(16), "source": source, "format": fmt, "codec": "vp8"})
         targets = [(p, self.member(p["id"])) for p in self.lobby.roster if p["id"] != self.lobby.me["id"]]
         check(0 < len(targets) <= 7 and all(m and self.lobby.known[p["id"]][0] == p for p,m in targets))
         self.opening=None
@@ -437,7 +464,7 @@ class Tracks:
 
     def put(self, stamp, data):
         check(type(stamp) is int and self.last_stamp < stamp <= 0xffffffff)
-        key = keyframe(data, self.local["format"])
+        key = keyframe(data, self.local["format"], self.local["v"])
         self.last_stamp = stamp
         self.stages["encoded"] += 1
         for queue in self.targets.values():
@@ -483,7 +510,7 @@ class Tracks:
         desc = description(desc)
         member = self.member(who)
         if (not member or self.lobby.room != room or self.room != room or who in self.incoming or
-                desc["format"] not in self.formats or time.monotonic()-self.last_poll > 4):
+                (desc["v"]==2 and not self.spatial) or desc["format"] not in self.formats or time.monotonic()-self.last_poll > 4):
             return
         queue = Pictures()
         self.incoming[who] = (desc, queue, writer)
@@ -504,7 +531,7 @@ class Tracks:
                 now = time.monotonic()
                 if last < 0 and now-accepted >= DISTANT_RTT:
                     member[1].distant_video.add(voice_token)
-                check(now-self.last_poll <= 4 and desc["format"] in self.formats)
+                check(now-self.last_poll <= 4 and desc["format"] in self.formats and (desc["v"]==1 or self.spatial))
                 elapsed = now - updated
                 tokens = min(fps, tokens + elapsed*fps)
                 byte_tokens = min(MAX_QUEUE, byte_tokens + elapsed*byte_rate)
@@ -529,7 +556,7 @@ class Tracks:
                 if time.monotonic()-receiving >= DISTANT_RTT:
                     member[1].distant_video.add(voice_token)
                 check(self.member(who) is member and self.room == room and self.incoming.get(who, (None,))[0] is desc)
-                key = keyframe(data, desc["format"])
+                key = keyframe(data, desc["format"], desc["v"])
                 check(last >= 0 or key)
                 last = stamp
                 self.stages["received"] += 1
@@ -544,12 +571,13 @@ class Tracks:
             if self.incoming.get(who, (None,))[0] is desc:
                 self.incoming.pop(who)
 
-    def snapshot(self, formats, busy=None):
+    def snapshot(self, formats, busy=None, spatial=False):
         if busy is None:
             busy = []
         check(isinstance(busy,list) and len(busy)<=7 and all(isinstance(who,str) for who in busy))
         self.receiver_busy = self.incoming.keys() & set(busy)
         check(isinstance(formats, list) and len(formats) <= len(FORMATS) and all(isinstance(f, str) and f in FORMATS for f in formats))
+        self.spatial = spatial is True
         self.formats, self.last_poll, self.room = set(formats), time.monotonic(), self.lobby.room
         available = list(self.incoming.items())
         frames = {}
