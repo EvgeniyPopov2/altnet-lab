@@ -1,6 +1,7 @@
 """Local Linux capture for the trusted Air panel. No URLs or shell commands from IPC."""
 import asyncio
 import errno
+import gc
 from fractions import Fraction
 import json
 import select
@@ -203,12 +204,27 @@ def open_capture(opener, kind, source, options, fps):
     return opener(source, format=kind, options=options)
 
 
+def capture_graph(frame, width, height, prism=False):
+    # Контексты держат ссылку на Graph. Их локальные ссылки не должны
+    # переживать построение графа и удерживать прежний пул потоков.
+    from av.filter import Graph
+    graph = Graph()
+    source_filter = graph.add_buffer(template=frame)
+    scale = graph.add("scale", f"{width}:{height}:force_original_aspect_ratio=decrease")
+    pad = graph.add("pad", f"{width}:{height}:(ow-iw)/2:(oh-ih)/2")
+    fmt = graph.add("format", "pix_fmts=rgb24" if prism else "pix_fmts=yuv420p")
+    sink = graph.add("buffersink")
+    for a,b in ((source_filter,scale),(scale,pad),(pad,fmt),(fmt,sink)):
+        a.link_to(b)
+    graph.configure()
+    return graph
+
+
 def worker(settings):
     # Один открытый дескриптор выбранного устройства/окна на весь показ.
     # При смене бюджета заменяется только локальный VP8-кодировщик.
     import av
     import runpy
-    from av.filter import Graph
     geometry, kind, source, options, max_frame, *extra = settings
     modes = extra[0] if extra else None
     prism = runpy.run_path(str(Path(__file__).with_name("air_prism.py"))) if len(extra) > 1 and extra[1] else None
@@ -258,20 +274,15 @@ def worker(settings):
                     hardware.close()
                     hardware = None
                 encoder = None
-                if modes:
+                if modes and graph is not None:
                     graph = None
+                    # В PyAV Graph и FilterContext образуют цикл. Освобождаем
+                    # старый пул только при смене режима, а не на каждом кадре.
+                    gc.collect()
                 active_level = level
                 key = True
             if graph is None:
-                graph = Graph()
-                source_filter = graph.add_buffer(template=frame)
-                scale = graph.add("scale", f"{width}:{height}:force_original_aspect_ratio=decrease")
-                pad = graph.add("pad", f"{width}:{height}:(ow-iw)/2:(oh-ih)/2")
-                fmt = graph.add("format", "pix_fmts=rgb24" if prism else "pix_fmts=yuv420p")
-                sink = graph.add("buffersink")
-                for a,b in ((source_filter,scale),(scale,pad),(pad,fmt),(fmt,sink)):
-                    a.link_to(b)
-                graph.configure()
+                graph = capture_graph(frame, width, height, prism is not None)
             graph.push(frame)
             output = graph.pull()
             previous = int((now-start)*1000)

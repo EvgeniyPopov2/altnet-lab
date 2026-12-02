@@ -75,6 +75,65 @@ def priority_capture(inherited):
     return observed
 
 
+def graph_lifetime_capture():
+    import gc
+    import av
+    from av.filter import Graph
+    from fractions import Fraction
+    from io import BytesIO
+    from types import SimpleNamespace
+    snapshots = []
+    class Output(BytesIO):
+        def flush(self):
+            snapshots.append({"graphs": sum(isinstance(o, Graph) for o in gc.get_objects()),
+                              "threads": len(list(Path("/proc/self/task").iterdir()))})
+    output = Output()
+    rd, wr = os.pipe()
+    modes = [(256, 144, 30, 120000), (128, 72, 30, 40000)]
+    class Capture:
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def decode(self, *, video):
+            for i in range(12):
+                os.write(wr, bytes([i % 2]))
+                time.sleep(.04)
+                frame = av.VideoFrame(256, 144, "yuv420p")
+                for plane, value in zip(frame.planes, (40+i*10, 128, 128)):
+                    plane.update(bytes([value])*plane.buffer_size)
+                frame.time_base, frame.pts = Fraction(1, 30), i
+                yield frame
+    gc.collect()
+    initial_threads = len(list(Path("/proc/self/task").iterdir()))
+    with os.fdopen(rd,"rb") as control, os.fdopen(wr,"wb"), patch.object(air_capture.sys,"stdin",control), \
+            patch.object(air_capture.sys,"stdout",SimpleNamespace(buffer=output)), \
+            patch.object(air_capture,"render_devices",return_value=iter(())), \
+            patch.object(av,"open",return_value=Capture()):
+        air_capture.worker([[256,144,30], "video4linux2", "fixture", {}, MAX_FRAME, modes])
+    gc.collect()
+    final_threads = len(list(Path("/proc/self/task").iterdir()))
+    output.seek(0)
+    decoder = av.CodecContext.create("vp8", "r")
+    sizes = []
+    while header := output.read(air_capture.RECORD.size):
+        size, _, _ = air_capture.RECORD.unpack(header)
+        picture, = decoder.decode(av.Packet(output.read(size)))
+        sizes.append([picture.width, picture.height])
+    return {"snapshots": snapshots, "sizes": sizes, "initialThreads": initial_threads, "finalThreads": final_threads}
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Проверка native pools Linux")
+class CaptureGraphLifetime(unittest.TestCase):
+    def test_spatial_changes_release_old_graph_pools_and_keep_valid_frames(self):
+        result = json.loads(subprocess.check_output(
+            [sys.executable, "-IB", __file__, "--graph-probe"], text=True, timeout=20))
+        self.assertEqual(result["sizes"], [[256, 144], [128, 72]] * 6)
+        self.assertEqual(len(result["snapshots"]), 12)
+        self.assertTrue(all(row["graphs"] == 1 for row in result["snapshots"]), result)
+        first = result["snapshots"][0]["threads"]
+        self.assertLessEqual(max(row["threads"] for row in result["snapshots"]), first + 1, result)
+        self.assertEqual(result["finalThreads"], result["initialThreads"])
+
+
 @unittest.skipUnless(sys.platform.startswith("linux"), "Проверка приоритета Linux")
 class CapturePriority(unittest.TestCase):
     def test_video_child_and_codec_threads_yield_to_audio_without_changing_parent(self):
@@ -589,5 +648,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
 if __name__=="__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--priority-probe":
         print(json.dumps(priority_capture(int(sys.argv[2]))), flush=True)
+    elif len(sys.argv) == 2 and sys.argv[1] == "--graph-probe":
+        print(json.dumps(graph_lifetime_capture()), flush=True)
     else:
         unittest.main()

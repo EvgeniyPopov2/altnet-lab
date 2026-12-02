@@ -308,10 +308,10 @@ class Panel:
             # Считаем новые изображения на видимом холсте независимо от бюджета кодера.
             return self.b.panel("""const stage=win.document.querySelector('.air-track-stage');
                 if(!stage)return false;
-                const end=win.performance.now()+args[0]*1000;
+                const start=win.performance.now(),end=start+args[0]*1000;
                 const tile=win.document.createElement('canvas');tile.width=32;tile.height=18;
                 const ctx=tile.getContext('2d',{willReadFrequently:true});
-                let previous=null,watched=null,lastDraws=null,count=0,tick=0,lastChange=null;
+                let previous=null,watched=null,lastDraws=null,count=0,tick=0,lastChange=start;
                 const round=String(Number(stage.dataset.qaRound||0)+1);
                 stage.dataset.qaRound=stage.dataset.qaDrawing=round;
                 stage.dataset.qaFrames=stage.dataset.qaDetailFrames=stage.dataset.qaDraws=stage.dataset.qaDistinct=stage.dataset.qaCoalesced='0';
@@ -371,7 +371,14 @@ class Panel:
                             previous=hash;watched=picture;lastDraws=draws;
                         }
                     }
-                    if(stage.isConnected && win.performance.now()<end)win.requestAnimationFrame(scan);else delete stage.dataset.qaDrawing;
+                    if(stage.isConnected && win.performance.now()<end)win.requestAnimationFrame(scan);
+                    else{
+                        // Неподвижный конец окна тоже является паузой, даже если
+                        // следующего кадра, закрывающего интервал, уже не было.
+                        const tail=Math.max(0,Math.min(end,win.performance.now())-lastChange);
+                        stage.dataset.qaMaxFrameGap=String(Math.max(Number(stage.dataset.qaMaxFrameGap),tail));
+                        delete stage.dataset.qaDrawing;
+                    }
                 }
                 win.requestAnimationFrame(scan);return true;""",data["seconds"])
         if op == "hd_view":
