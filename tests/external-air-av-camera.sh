@@ -4,6 +4,7 @@ set -eu
 case "$1" in red|blue) color=$1;; *) exit 2;; esac
 case "${2:-360p30}" in
     360p30) size=640x360; fps=30; frames=90 ;;
+    720p30) size=1280x720; fps=30; frames=60 ;;
     720p60) size=1280x720; fps=60; frames=60 ;;
     *) exit 2 ;;
 esac
