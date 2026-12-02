@@ -280,7 +280,22 @@ class Panel:
                     time.sleep(.15)
                 if window:break
             if not window:raise RuntimeError("X11 screen picker did not become visible")
-            subprocess.run(["xdotool","windowfocus","--sync",window,"key","--clearmodifiers","End","Return"],check=True)
+            xid=getattr(self,"qa_prism_xid",None)
+            if xid:
+                subprocess.run(["xdotool","windowfocus","--sync",window,"key","--clearmodifiers","Home","Return"],check=True)
+                def picker():
+                    return subprocess.run(["pgrep","-x","xwininfo"],stdout=subprocess.DEVNULL).returncode==0
+                end=time.monotonic()+8
+                while not picker() and time.monotonic()<end:time.sleep(.03)
+                if not picker():raise RuntimeError("Window selection prompt did not open")
+                time.sleep(.15)
+                subprocess.run(["xdotool","mousemove","--window",str(xid),"200","125","click","1"],check=True)
+                end=time.monotonic()+6
+                while picker() and time.monotonic()<end:time.sleep(.05)
+                if picker():raise RuntimeError("Window selection did not finish")
+                subprocess.run(["xdotool","mousemove","4","4"],check=True)
+            else:
+                subprocess.run(["xdotool","windowfocus","--sync",window,"key","--clearmodifiers","End","Return"],check=True)
             return True
         if op == "hd_camera":
             tap(self.b, "button", "HD-камера" if data["start"] else "Выключить HD-камеру")
@@ -288,23 +303,26 @@ class Panel:
         if op == "hd_prism_text":
             import os,select,sys
             child=getattr(self,"qa_prism_surface",None)
-            if child is not None:
-                child.terminate()
-                child.wait(timeout=6)
-                self.qa_prism_surface=None
-            if not data["start"]:return True
-            child=subprocess.Popen([sys.executable,"-IBu","-c",'import sys\nimport tkinter as tk\nroot=tk.Tk()\nwidth,height=root.winfo_screenwidth(),root.winfo_screenheight()\nroot.overrideredirect(True)\nroot.geometry(f"{width}x{height}+0+0")\nroot.attributes("-topmost",True)\nc=tk.Canvas(root,bg="#215385",highlightthickness=0,borderwidth=0)\nc.pack(fill="both",expand=True)\nc.create_rectangle(0,height//2,width,height,outline="",fill="#b53f68")\nc.create_text(width//12,height//6,anchor="w",fill="white",font=("monospace",24),text="AltNet Prism 1")\ncaret=c.create_rectangle(0,height*3//4,width//32,height*4//5,fill="#faf0bc",outline="")\ncounter=c.create_text(width//12,height//4,anchor="w",fill="white",font=("monospace",20),text="")\ndef paint(n):\n    x=width//16+(n%32)*width//40\n    c.coords(caret,x,height*3//4,x+width//32,height*4//5)\n    c.itemconfigure(counter,text="Ubuntu / %06d" % n)\n    root.after(80,paint,n+1)\nroot.update();root.lift();paint(0)\nprint("READY",width,height,flush=True)\nroot.mainloop()\n'],stdout=subprocess.PIPE)
-            self.qa_prism_surface=child
-            if not select.select([child.stdout],[],[],8)[0]:raise RuntimeError("Fullscreen source did not open")
-            ready=child.stdout.readline().decode().split()
-            if len(ready)!=3 or ready[0]!="READY":raise RuntimeError("Fullscreen source failed")
-            width,height=map(int,ready[1:])
+            if child is None:
+                child=subprocess.Popen([sys.executable,"-IBu","-c",'import sys\nimport tkinter as tk\n\nroot=tk.Tk()\nwidth,height=480,270\nroot.overrideredirect(True)\nroot.geometry(f"{width}x{height}+{max(0,root.winfo_screenwidth()-width-8)}+8")\nroot.attributes("-topmost",True)\nc=tk.Canvas(root,bg="#215385",highlightthickness=0,borderwidth=0)\nc.pack(fill="both",expand=True)\nc.create_rectangle(0,height//2,width,height,outline="",fill="#b53f68")\nc.create_text(16,26,anchor="w",fill="white",font=("monospace",16),text="AltNet Prism 1")\ncaret=c.create_rectangle(0,180,12,212,fill="#faf0bc",outline="")\ncounter=c.create_text(16,53,anchor="w",fill="white",font=("monospace",14),text="")\nbars=[c.create_rectangle(0,0,1,1,outline="",fill=col) for col in ("#ffec77","#5b995f","#68d9f8","#483496","#e53483")*5]\nmode="text"\ndef read_mode(file,mask):\n    global mode\n    cmd=file.readline().strip()\n    if cmd not in ("text","motion"):\n        root.quit()\n        return\n    mode=cmd\n    for bar in bars:\n        c.itemconfigure(bar,state="normal" if cmd=="motion" else "hidden")\n    print("OK",cmd,flush=True)\ndef paint(n):\n    x=30+(n%32)*12\n    c.coords(caret,x,180,x+12,212)\n    c.itemconfigure(counter,text="Ubuntu / %06d" % n)\n    if mode=="motion":\n        for i,bar in enumerate(bars):\n            x=(i*27+n*17)%width\n            y=(i*11+n*3)%height\n            c.coords(bar,x,y,x+42,y+63)\n    root.after(70,paint,n+1)\nroot.createfilehandler(sys.stdin,tk.READABLE,read_mode)\nroot.update();paint(0)\nprint("READY",root.winfo_id(),flush=True)\nroot.mainloop()\n'],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+                self.qa_prism_surface=child
+                if not select.select([child.stdout],[],[],8)[0]:raise RuntimeError("QA window timed out")
+                ready=child.stdout.readline().decode().split()
+                if len(ready)!=2 or ready[0]!="READY":raise RuntimeError("QA source failed")
+                self.qa_prism_xid=int(ready[1])
+            mode="text" if data["start"] else "motion"
+            child.stdin.write((mode+"\n").encode())
+            child.stdin.flush()
+            if not select.select([child.stdout],[],[],5)[0] or child.stdout.readline().decode().strip()!="OK "+mode:
+                raise RuntimeError("QA window did not change")
+            if mode=="motion":return True
             sample=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-f","x11grab",
-                "-video_size",f"{width}x{height}","-i",os.environ["DISPLAY"],"-frames:v","1","-threads","1",
+                "-draw_mouse","0","-window_id",str(self.qa_prism_xid),"-i",os.environ["DISPLAY"],"-frames:v","1","-threads","1",
                 "-pix_fmt","rgb24","-f","rawvideo","pipe:1"],capture_output=True,check=True,timeout=8).stdout
+            width,height=480,270
             rgb=lambda y:list(sample[(y*width+width//2)*3:(y*width+width//2)*3+3])
-            if (rgb(height//4),rgb(5*height//8))!=([33,83,133],[181,63,104]):
-                raise RuntimeError("The chosen source does not cover the X11 screen: "+str((rgb(height//4),rgb(5*height//8))))
+            if len(sample)!=width*height*3 or (rgb(height//4),rgb(5*height//8))!=([33,83,133],[181,63,104]):
+                raise RuntimeError("QA source pixel mismatch")
             return {"width":width,"height":height,"rgbVerified":True}
         if op == "hd_prism_marker":
             return self.b.panel("""const c=win.document.querySelector('.air-track-stage canvas');

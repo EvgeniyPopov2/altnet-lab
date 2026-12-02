@@ -181,6 +181,7 @@ def voice_control(ui,room):
 
 def runner(ui,cfg):
     prepare(ui,"screen")
+    assert ui("hd_prism_text",start=False)
     guest["exchange"](cfg,"avReadyvideo",True)
     guest["exchange"](cfg,"avGovideo")
     start(ui,"screen")
@@ -200,7 +201,7 @@ def runner(ui,cfg):
         if phase in ("window2","window3"):
             proof=ui("hd_prism_text",start=phase=="window2")
             assert proof
-            if phase=="window2":print("Verified exact RGB on full Ubuntu desktop",json.dumps(proof),flush=True)
+            if phase=="window2":print("Verified exact RGB on selected Ubuntu window",json.dumps(proof),flush=True)
         guest["exchange"](cfg,"avReady"+phase,True)
         guest["exchange"](cfg,"avGo"+phase)
         result[phase]=sample(ui,phase)
@@ -297,6 +298,7 @@ def host(e,slot,wait,mark):
     assert stopped,"Camera did not stop in the connected room"
     wait(lambda:slot("avDonefinished"),bool,"receipt for both endpoints",100)
     assert control_ok,"Node1 audio-only control failed"
+    assert result["window2"]["exactMarker"] and result["window2"]["stageCounts"]["prismExactReceived"]>0,"Exact colors did not reach node1"
     assert speech_passed(result),"Remote speech on node1 or its microphone missed phrase checks"
     assert screen_ok,"Screen-only interval did not meet ten visible fps and duplex speech at node1"
     assert verdict(result),"Visible screen changes on node1 fell below ten per second in a six-second window"
