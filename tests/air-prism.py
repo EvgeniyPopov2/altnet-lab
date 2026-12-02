@@ -53,6 +53,40 @@ class ExactScreen(unittest.TestCase):
         with self.assertRaises(ValueError):
             prism["panel_record"](packet,sizes,22)
 
+    @unittest.skipUnless(prism["_zstd"](), "Нет системной libzstd")
+    def test_scattered_changes_and_panel_compatibility(self):
+        rng = np.random.default_rng(73)
+        base = rng.integers(0, 256, (144, 256, 3), dtype=np.uint8)
+        updated = base.copy()
+        for x,y in ((1,1),(82,41),(145,92),(236,130)):
+            updated[y:y+5,x:x+3] ^= 235
+        old = prism["exact"](updated, 2, base, 1, 96000)
+        packet = prism["exact"](updated, 2, base, 1, 96000, True)
+        self.assertEqual(packet[3], 128 | prism["TILE_DELTA"])
+        self.assertLess(len(packet),len(old))
+        portable = prism["panel_record"](packet, sizes, 96000)
+        self.assertEqual(portable[3], prism["XOR_DELTA"])
+        self.assertTrue(np.array_equal(updated, prism["restore"](portable, 2, sizes, base, 1)))
+        with self.assertRaises(ValueError):
+            prism["restore"](packet, 2, sizes, base, 0)
+        with self.assertRaises(ValueError):
+            prism["panel_record"](packet, sizes, len(portable)-1)
+
+    @unittest.skipUnless(prism["_zstd"](), "Нет системной libzstd")
+    def test_malformed_tile_lists(self):
+        header = prism["MEDIA"].pack(prism["MAGIC"], 138) + prism["REGION"].pack(256,144,1,0,1,1,17,9)
+        def record(ids, pixels, count=None):
+            encoded = struct.pack("!" + "H"*len(ids), *ids)
+            return header + struct.pack("!H", len(ids) if count is None else count) + prism["zstd_pack"](encoded+pixels)
+        good = record([0], bytes([1])*192)
+        for packet in (good[:3]+bytes([10])+good[4:],good[:-1],good+b"x",
+                       record([0], bytes(192), 0),record([0],bytes(192),513),
+                       record([0],bytes(191)),record([0,0],bytes(384)),record([2,1],bytes(384)),
+                       record([6],bytes(192)),record([5], bytes([1])*192)):
+            with self.subTest(length=len(packet)), self.assertRaises(ValueError):
+                prism["panel_record"](packet, sizes, 96000)
+        self.assertEqual(prism["panel_record"](good, sizes, 96000)[3], prism["XOR_DELTA"])
+
     def test_invalid_headers_and_deflate_output(self):
         a = np.zeros((144,256,3),dtype=np.uint8); good=prism["exact"](a,1)
         for bad in (b"",b"ZZ"+good[2:],good[:10],good[:22]+zlib.compress(bytes(256*144*3+1)),

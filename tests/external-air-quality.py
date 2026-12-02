@@ -20,7 +20,7 @@ from urllib.request import urlopen
 HERE=Path(__file__).resolve().parent
 av=runpy.run_path(str(HERE/"external-air-av.py"))
 guest=av["guest"]
-PHASES={"window1":42,"window2":42,"window3":42}
+PHASES={"window1":42,"window2":42,"window3":42,"regions":42}
 
 
 def with_media_modules(base,output,native):
@@ -138,7 +138,7 @@ def sample(ui,phase,marker=False):
     monotone=all(key in before and key in after and after[key]>=before[key] for key in keys)
     video_observed=video_observed and monotone
     counts={key:after[key]-before[key] if monotone else 0 for key in keys}
-    for key in ("receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames"):
+    for key in ("tileSent","tileReceived","tileBytesSent","tileDenseBytes","receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames"):
         if key in before and key in after and after[key]>=before[key]:
             counts[key]=after[key]-before[key]
     samples=counts["reserveSamples"]
@@ -204,8 +204,8 @@ def runner(ui,cfg):
         print("Unshaped overlay qdiscs",sorted(queues),flush=True)
     check_unshaped()
     for phase in PHASES:
-        if phase in ("window2","window3"):
-            proof=ui("hd_prism_text",start=phase=="window2")
+        if phase in ("window2","window3","regions"):
+            proof=ui("hd_prism_text",start=phase=="window2",regions=phase=="regions")
             assert proof
             if phase=="window2":print("Verified exact RGB on selected Ubuntu window",json.dumps(proof),flush=True)
         guest["exchange"](cfg,"avReady"+phase,True)
@@ -269,9 +269,9 @@ def host(e,slot,wait,mark):
     for phase in PHASES:
         wait(lambda:slot("avReady"+phase),bool,"remote ready: "+phase,150)
         slot("avGo"+phase,True)
-        result[phase]=sample(ui,phase,marker=phase=="window2")
+        result[phase]=sample(ui,phase,marker=phase in ("window2","regions"))
         assert room==ui("air_room")
-        if phase=="window2":
+        if phase in ("window2","regions"):
             result[phase]["exactMarker"]=ui("hd_prism_marker")
             mark("Visible exact RGB fields on node1 "+str(result[phase]["exactMarker"]))
         mark("Received on node1 "+phase+" "+json.dumps(result[phase]))
@@ -304,6 +304,7 @@ def host(e,slot,wait,mark):
     assert stopped,"Camera did not stop in the connected room"
     wait(lambda:slot("avDonefinished"),bool,"receipt for both endpoints",100)
     assert control_ok,"Node1 audio-only control failed"
+    assert result["regions"]["exactMarker"] and result["regions"]["stageCounts"].get("tileReceived",0)>0,"Sparse regions did not reach the screen"
     assert result["window2"]["exactMarker"] and result["window2"]["stageCounts"]["prismExactReceived"]>0,"Exact colors did not reach node1"
     assert speech_passed(result),"Remote speech on node1 or its microphone missed phrase checks"
     assert screen_ok,"Screen-only interval did not meet ten visible fps and duplex speech at node1"
