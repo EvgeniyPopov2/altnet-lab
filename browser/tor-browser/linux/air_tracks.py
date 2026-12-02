@@ -690,7 +690,10 @@ class Tracks:
                     beyond_bytes = bool(outstanding) and pending_bytes + size > baseline_bytes
                     expanded = beyond_frames or beyond_bytes
                     stamp, data = queue.frames[0] if playout_events else queue.pop()
-                    if (small or expanded) and voice_token in member[1].distant_video and previous_stamp is not None:
+                    if ((small or expanded) and voice_token in member[1].distant_video
+                            and latest_rtt >= DISTANT_RTT and previous_stamp is not None):
+                        # Единичная долгая обработка кадра не замедляет весь дальнейший
+                        # звонок после восстановления короткого времени подтверждения.
                         # После пачки подтверждений не выталкиваем накопленное видео
                         # разом перед речью. При задержке звука оставляем больший интервал.
                         interval=min(.10,max(0.,(stamp-previous_stamp)/1000))

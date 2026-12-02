@@ -722,6 +722,51 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    async def test_camera_pacing_recovers_after_a_single_long_ack(self):
+        sender = endpoint("a", "ab")
+        sender.snapshot(["720p30"])
+        desc = {"v":3, "id":"a"*32, "source":"camera", "codec":"vp8", "format":"720p30"}
+        sender.local = desc
+        queue = Pictures()
+        replies = asyncio.StreamReader()
+        class Writer:
+            def write(self, data): pass
+            async def drain(self): pass
+            def close(self): pass
+        async def stream(*args): return replies, Writer()
+        sender.media_stream = stream
+        async def reach(field, count):
+            async def wait():
+                while sender.stages[field] < count:
+                    await asyncio.sleep(.002)
+            await asyncio.wait_for(wait(), 2)
+        queue.put(0, picture("720p30"), True)
+        task = asyncio.create_task(sender.send({"id":"b"}, sender.member("b"), desc, queue))
+        try:
+            replies.feed_data(b"A")
+            await reach("sent", 1)
+            # Один медленный ACK включает дальний режим этой дорожки.
+            await asyncio.sleep(.5)
+            replies.feed_data(track_ack(False, 600))
+            await reach("acked", 1)
+            self.assertTrue(sender.member("b")[1].distant_video)
+            for i in (1, 2):
+                queue.put(i * 100, picture("720p30", False), False)
+            await reach("sent", 3)
+            self.assertGreater(sender.stages["picturePaceMs"], 40)
+            # Следующие ACK приходят быстро в том же потоке, без повторного вызова.
+            replies.feed_data(track_ack(False, 600) * 2)
+            await reach("acked", 3)
+            previous_pacing = sender.stages["picturePaceMs"]
+            for i in (3, 4):
+                queue.put(i * 100, picture("720p30", False), False)
+            await reach("sent", 5)
+            self.assertEqual(sender.stages["picturePaceMs"], previous_pacing)
+            self.assertTrue(sender.member("b")[1].distant_video)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def test_group_voice_priority_and_revocation(self):
         sender = endpoint("a", "abc")
         receivers = {who:endpoint(who, "abc") for who in "bc"}
