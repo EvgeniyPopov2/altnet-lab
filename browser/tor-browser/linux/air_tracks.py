@@ -63,9 +63,12 @@ def spatial_modes(fmt, version=2, source=None):
     # На младших ступенях часть кадров экрана заменяется свежей опорой.
     # Даём кодировщику запас частоты при прежнем бюджете байтов.
     economical = (640,360,15 if screen else 12,62000) if version >= 3 else (320,180,12,62000)
-    smallest = (256,144,15 if screen else 10,32000)
+    camera = version >= 3 and source == "camera"
+    if camera:
+        economical = (640,360,min(20,fps),62000)
+    smallest = (256,144,15 if screen or camera else 10,32000)
     return ((width,height,fps,round(width*height*fps*.05)),
-            (960,540,20,420000),(640,360,15,145000),economical,smallest)
+            (960,540,24 if camera else 20,420000),(640,360,20 if camera else 15,145000),economical,smallest)
 
 
 def track_ack(request_key, reserve):
@@ -331,7 +334,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("tileSent","tileReceived","tileBytesSent","tileDenseBytes","receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("cameraHardwareFrames","cameraHardwareFallbacks","tileSent","tileReceived","tileBytesSent","tileDenseBytes","receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)

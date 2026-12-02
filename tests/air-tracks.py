@@ -250,10 +250,11 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         for fmt in FORMATS:
             camera = spatial_modes(fmt, 3, "camera")
             screen = spatial_modes(fmt, 3, "screen")
-            self.assertEqual(screen[:3], camera[:3])
+            self.assertEqual([m[:2] for m in screen], [m[:2] for m in camera])
+            self.assertEqual([m[2] for m in camera], [FORMATS[fmt][2], 24, 20, 20, 15])
             self.assertEqual([m[3] for m in screen], [m[3] for m in camera])
             self.assertEqual([m[2] for m in screen[-2:]], [15, 15])
-            self.assertEqual([m[2] for m in camera[-2:]], [12, 10])
+            self.assertEqual(spatial_modes(fmt, 2, "camera")[-1][2], 10)
             self.assertEqual(spatial_modes(fmt, 2, "screen"), spatial_modes(fmt, 2))
 
     def test_economical_detail_and_legacy_geometry(self):

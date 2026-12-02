@@ -1,5 +1,6 @@
 """Local Linux capture for the trusted Air panel. No URLs or shell commands from IPC."""
 import asyncio
+import errno
 from fractions import Fraction
 import json
 import select
@@ -8,6 +9,8 @@ import os
 from pathlib import Path
 import re
 import struct
+import stat
+import subprocess
 import time
 
 
@@ -103,6 +106,8 @@ class FramePacer:
 # Сообщения остаются в локальном канале между захватом и доверенной панелью.
 DEFER_SCREEN = 16
 SKIPPED_SCREEN_FRAME = 2
+HARDWARE_FRAME = 4
+HARDWARE_FALLBACK = 8
 
 
 def screen_backlogged(targets):
@@ -112,6 +117,90 @@ def screen_backlogged(targets):
         (q.waiting_for_credit or q.frames[-1][0] - q.frames[0][0] >= 180)
         for q in targets.values()
     )
+
+
+def render_devices():
+    for path in sorted(Path("/dev/dri").glob("renderD[0-9]*")):
+        try:
+            if re.fullmatch(r"renderD[0-9]+", path.name) and stat.S_ISCHR(path.lstat().st_mode) and os.access(path, os.R_OK | os.W_OK):
+                yield path
+        except OSError:
+            continue
+
+
+class HardwareVP8:
+    """One bounded, low-delay IVF stream. Its first real camera picture must decode."""
+
+    def __init__(self, device, width, height, fps, rate):
+        self.width, self.height = width, height
+        self.first = True
+        args = ["/usr/bin/ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-vaapi_device", str(device), "-f", "rawvideo", "-pixel_format", "yuv420p",
+                "-video_size", f"{width}x{height}", "-framerate", str(fps), "-probesize", "32",
+                "-analyzeduration", "0", "-i", "pipe:0", "-an", "-vf", "format=nv12,hwupload",
+                "-c:v", "vp8_vaapi", "-async_depth", "1", "-bf", "0", "-g", str(2 * fps),
+                "-b:v", str(rate), "-maxrate", str(rate), "-bufsize", str(max(4000,rate//3)),
+                "-flush_packets", "1", "-f", "ivf", "pipe:1"]
+        self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, bufsize=0, close_fds=True)
+        for pipe in (self.process.stdin, self.process.stdout):
+            os.set_blocking(pipe.fileno(), False)
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.stdin.close()
+        self.process.stdout.close()
+        self.process.wait()
+
+    def encode(self, frame, limit):
+        import av
+        deadline = time.monotonic() + (1.2 if self.first else .30)
+        inp, out = self.process.stdin.fileno(), self.process.stdout.fileno()
+        def read(size):
+            data = bytearray()
+            while len(data) < size:
+                if not select.select([out], [], [], max(0., deadline-time.monotonic()))[0]:
+                    raise TimeoutError("VP8 hardware output")
+                chunk = os.read(out, size-len(data))
+                if not chunk:
+                    raise OSError("VP8 hardware encoder closed")
+                data.extend(chunk)
+            return bytes(data)
+        raw = memoryview(frame.to_ndarray(format="yuv420p")).cast("B")
+        while raw:
+            if not select.select([], [inp], [], max(0.,deadline-time.monotonic()))[1]:
+                raise TimeoutError("VP8 hardware input")
+            raw = raw[os.write(inp, raw[:65536]):]
+        if self.first:
+            header = read(32)
+            if header[:4] != b"DKIF" or header[8:12] != b"VP80" or struct.unpack_from("<HH",header,12) != (self.width,self.height):
+                raise ValueError("Invalid VP8 IVF stream")
+        size, _ = struct.unpack("<IQ", read(12))
+        if not 0 < size <= limit:
+            raise ValueError("VP8 hardware packet exceeds track budget")
+        data = read(size)
+        key = not data[0] & 1
+        if self.first:
+            if not key:
+                raise ValueError("Hardware encoder did not produce a keyframe")
+            decoder = av.CodecContext.create("vp8","r")
+            decoded = decoder.decode(av.Packet(data))
+            if len(decoded) != 1 or (decoded[0].width, decoded[0].height) != (self.width,self.height):
+                raise ValueError("Hardware keyframe did not decode at negotiated size")
+        self.first = False
+        return data
+
+
+def open_capture(opener, kind, source, options, fps):
+    if kind == "video4linux2":
+        try:
+            return opener(source, format=kind, options={**options, "framerate": str(fps)})
+        except (ValueError, OSError) as exc:
+            if abs(getattr(exc, "errno", 0) or 0) not in (errno.EINVAL, errno.ERANGE, errno.ENOTSUP, errno.ENOSYS):
+                raise
+            # Some drivers expose only their default sampling rate.
+    return opener(source, format=kind, options=options)
 
 
 def worker(settings):
@@ -135,7 +224,13 @@ def worker(settings):
     level = 0
     encoder = graph = None
     key = True
-    with av.open(source, format=kind, options=options) as capture:
+    devices = iter(render_devices()) if kind == "video4linux2" else iter(())
+    device = next(devices, None)
+    hardware = None
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        stack.callback(lambda: hardware.close() if hardware is not None else None)
+        capture = stack.enter_context(open_capture(av.open, kind, source, options, geometry[2]))
         for frame in capture.decode(video=0):
             if select.select([control], [], [], 0)[0]:
                 commands = os.read(control, 256)
@@ -159,13 +254,10 @@ def worker(settings):
                 sys.stdout.buffer.flush()
                 continue
             if active_level != level:
-                encoder = av.CodecContext.create("libvpx", "w")
-                encoder.width, encoder.height, encoder.pix_fmt = width, height, "yuv420p"
-                encoder.time_base, encoder.framerate = Fraction(1,1000), Fraction(fps,1)
-                encoder.bit_rate, encoder.gop_size, encoder.thread_count = rate, max(2, fps*2), 2
-                encoder.options = {"deadline":"realtime","cpu-used":"8","lag-in-frames":"0",
-                                   "maxrate":str(rate),"bufsize":str(max(4000,rate//3))}
-                encoder.open()
+                if hardware is not None:
+                    hardware.close()
+                    hardware = None
+                encoder = None
                 if modes:
                     graph = None
                 active_level = level
@@ -194,6 +286,37 @@ def worker(settings):
                         continue
                 output = output.reformat(format="yuv420p")
                 key |= independent_motion
+            fallback = False
+            if device is not None:
+                try:
+                    if hardware is None or (key and not hardware.first):
+                        if hardware is not None:
+                            hardware.close()
+                            hardware = None
+                        hardware = HardwareVP8(device, width, height, fps, rate)
+                    data = hardware.encode(output, max_frame)
+                except (OSError, ValueError, RuntimeError, EOFError):
+                    if hardware is not None:
+                        hardware.close()
+                        hardware = None
+                    device = next(devices, None)
+                    fallback = True
+                    key = True
+                    encoder = None
+                else:
+                    busy = time.monotonic()-now > .85/fps
+                    sys.stdout.buffer.write(RECORD.pack(len(data),previous,HARDWARE_FRAME | busy)+data)
+                    sys.stdout.buffer.flush()
+                    key = False
+                    continue
+            if encoder is None:
+                encoder = av.CodecContext.create("libvpx", "w")
+                encoder.width, encoder.height, encoder.pix_fmt = width, height, "yuv420p"
+                encoder.time_base, encoder.framerate = Fraction(1,1000), Fraction(fps,1)
+                encoder.bit_rate, encoder.gop_size, encoder.thread_count = rate, max(2, fps*2), 2
+                encoder.options = {"deadline":"realtime","cpu-used":"8","lag-in-frames":"0",
+                                   "maxrate":str(rate),"bufsize":str(max(4000,rate//3))}
+                encoder.open()
             output.pts, output.time_base = previous, encoder.time_base
             output.pict_type = "I" if key else "NONE"
             for packet in encoder.encode(output):
@@ -203,7 +326,8 @@ def worker(settings):
                     data = prism["motion"](data, packet.is_keyframe)
                     independent_motion = False
                 busy = oversize or time.monotonic()-now > .85/fps
-                sys.stdout.buffer.write(RECORD.pack(len(data),previous,busy)+data)
+                flags = busy | (HARDWARE_FALLBACK if fallback else 0)
+                sys.stdout.buffer.write(RECORD.pack(len(data),previous,flags)+data)
                 sys.stdout.buffer.flush()
                 key = oversize
 
@@ -235,7 +359,11 @@ async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen
                     tracks.put(stamp, data)
                 if busy == SKIPPED_SCREEN_FRAME:
                     tracks.stages["screenSourceSkips"] += 1
-                level = tracks.adapt(busy == 1)
+                if busy & HARDWARE_FRAME:
+                    tracks.stages["cameraHardwareFrames"] += 1
+                if busy & HARDWARE_FALLBACK:
+                    tracks.stages["cameraHardwareFallbacks"] += 1
+                level = tracks.adapt(bool(busy & 1))
                 request_key = any(q.need_key for q in tracks.targets.values())
                 command = level | (8 if request_key else 0)
                 if desc["source"] == "screen" and desc.get("v", 1) >= 3 and screen_backlogged(tracks.targets):

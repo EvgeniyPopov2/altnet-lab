@@ -1,5 +1,6 @@
 """Run under xvfb-run. Capture only the disposable test display, using the native VP8 encoder."""
 import asyncio
+import errno
 import os
 from pathlib import Path
 import runpy
@@ -8,11 +9,91 @@ import sys
 import time
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
 import air_capture
 from air_tracks import FORMATS, MAX_FRAME, Pictures, keyframe, spatial_modes
+
+
+class HardwareCameraTests(unittest.TestCase):
+    def test_preferred_camera_rate_and_driver_fallback(self):
+        opener = Mock(side_effect=[OSError(errno.EINVAL, "unsupported rate"), "capture"])
+        self.assertEqual(air_capture.open_capture(opener, "video4linux2", "camera", {}, 60), "capture")
+        self.assertEqual(opener.call_args_list, [
+            call("camera", format="video4linux2", options={"framerate": "60"}),
+            call("camera", format="video4linux2", options={})])
+        opener = Mock(side_effect=PermissionError(errno.EACCES, "camera permission denied"))
+        with self.assertRaises(PermissionError):
+            air_capture.open_capture(opener, "video4linux2", "camera", {}, 30)
+        opener.assert_called_once()
+
+    def test_ivf_pipe_emits_decodable_frames_without_batching(self):
+        import av
+        import numpy as np
+        popen = subprocess.Popen
+        def software_pipe(options, **kwargs):
+            # Exercise the real pipe and IVF reader on machines without a VAAPI device.
+            i = options.index("-vaapi_device")
+            del options[i:i + 2]
+            i = options.index("-vf")
+            del options[i:i + 2]
+            i = options.index("vp8_vaapi")
+            options[i:i + 3] = ["libvpx", "-deadline", "realtime", "-lag-in-frames", "0"]
+            return popen(options, **kwargs)
+        with patch.object(air_capture.subprocess, "Popen", side_effect=software_pipe):
+            encoder = air_capture.HardwareVP8(Path("/dev/dri/renderD128"),256,144,30,145000)
+        try:
+            decoder = av.CodecContext.create("vp8","r")
+            pictures = []
+            for luminance in (30, 200, 80):
+                frame = av.VideoFrame.from_ndarray(np.full((144,256,3), luminance, dtype=np.uint8), format="rgb24")
+                payload = encoder.encode(frame, MAX_FRAME)
+                if not pictures: self.assertFalse(payload[0] & 1)
+                decoded, = decoder.decode(av.Packet(payload))
+                pictures.append(round(decoded.to_ndarray(format="gray").mean()))
+            self.assertGreater(pictures[1]-pictures[0],100)
+            self.assertGreater(pictures[1]-pictures[2],80)
+        finally:
+            encoder.close()
+
+    def test_device_refusal_falls_back_on_the_same_capture(self):
+        import av
+        from fractions import Fraction
+        from io import BytesIO
+        from types import SimpleNamespace
+        import numpy as np
+        class Capture:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def decode(self, *, video):
+                for i in range(3):
+                    time.sleep(.04)
+                    frame = av.VideoFrame.from_ndarray(np.full((144,256,3), 30 + 70*i, dtype=np.uint8), format="rgb24")
+                    frame.time_base, frame.pts = Fraction(1,30), i
+                    yield frame
+        output = BytesIO()
+        rd, wr = os.pipe()
+        with os.fdopen(rd,"rb") as control, os.fdopen(wr,"wb"), patch.object(air_capture.sys,"stdin",control), \
+                patch.object(air_capture.sys,"stdout",SimpleNamespace(buffer=output)), \
+                patch.object(air_capture,"render_devices",return_value=iter([Path("/dev/null")])), \
+                patch.object(av,"open",return_value=Capture()) as opened:
+            air_capture.worker([[256,144,30], "video4linux2", "fixture", {}, MAX_FRAME])
+        opened.assert_called_once()
+        decoder = av.CodecContext.create("vp8","r")
+        output.seek(0)
+        pictures, flags = [], []
+        while header := output.read(air_capture.RECORD.size):
+            size, _, flag = air_capture.RECORD.unpack(header)
+            packet = output.read(size)
+            if not pictures: self.assertFalse(packet[0] & 1)
+            decoded, = decoder.decode(av.Packet(packet))
+            pictures.append(round(decoded.to_ndarray(format="gray").mean()))
+            flags.append(flag)
+        self.assertEqual(len(pictures), 3)
+        self.assertEqual(sum(bool(flag & air_capture.HARDWARE_FALLBACK) for flag in flags),1)
+        self.assertFalse(any(flag & air_capture.HARDWARE_FRAME for flag in flags))
+        self.assertGreater(pictures[-1]-pictures[0],100)
 
 
 class ScreenDependencies(unittest.TestCase):
