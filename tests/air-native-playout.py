@@ -33,7 +33,42 @@ def packets(codec, seconds, sample):
     # The low-level continuous marker distinguishes an output underrun from a silent consonant.
     t = np.arange(seconds * rate) / rate
     audio = 0.50 * np.resize(np.frombuffer(words, "<i2"), len(t)) + 2400 * np.sin(2 * np.pi * 640 * t)
-    return [codec.encode(frame.astype("<i2").tobytes()) for frame in audio.reshape(-1, voice.SAMPLES)]
+    frames = [codec.encode(frame.astype("<i2").tobytes()) for frame in audio.reshape(-1, voice.SAMPLES)]
+    return frames, np.frombuffer(words, "<i2").astype(float)
+
+
+def check_speech(raw, reference, start_sample, seconds):
+    # At 48 kHz one period of the test marker is 75 samples. Remove this
+    # periodic component before comparing speech, or the tone could pass alone.
+    period = 75
+    step = 6
+    recording = (raw[period:] - raw[:-period])[::step]
+    word = (reference[period:] - reference[:-period])[::step]
+    energy = np.cumsum(word * word)
+    fragment = voice.RATE // (8 * step)
+    offsets = [
+        min(len(word) - fragment, max(0, int(np.searchsorted(energy, energy[-1] * q)) - fragment // 2))
+        for q in (0.15, 0.5, 0.85)
+    ]
+    checks = []
+    for pos in range(0, seconds * voice.RATE - len(reference) + 1, len(reference)):
+        if pos < 7 * voice.RATE:
+            continue
+        stamps, scores = [], []
+        for offset in offsets:
+            piece = word[offset : offset + fragment]
+            first = (pos + start_sample) // step + offset
+            region = recording[first : first + voice.RATE // step + fragment]
+            if len(region) < fragment:
+                break
+            power = np.r_[0.0, np.cumsum(region * region)]
+            denom = np.sqrt(np.maximum(1.0, power[fragment:] - power[:-fragment]) * np.dot(piece, piece))
+            corr = np.abs(np.correlate(region, piece, "valid")) / denom
+            best = int(np.argmax(corr))
+            stamps.append(best * step / voice.RATE)
+            scores.append(float(corr[best]))
+        checks.append(len(scores) == 3 and min(scores) >= 0.7 and max(stamps) - min(stamps) <= 0.12)
+    return {"whole": sum(checks), "expected": len(checks)}
 
 
 async def transmit(reader, frames):
@@ -90,7 +125,7 @@ def measure(
         codec = voice.Opus(speech_budget=True)
         stack.callback(codec.close)
         seconds = 27 if adaptive else 8
-        frames = packets(codec, seconds, sample)
+        frames, reference = packets(codec, seconds, sample)
         stream = stack.enter_context((root / "monitor.pcm").open("wb"))
         monitor = room["child"](
             stack,
@@ -154,6 +189,7 @@ def measure(
         (tuple(map(int, path.name.split("-")[1:])) for path in root.glob("playout-*")), key=lambda e: e[-1]
     )
     return {
+        "speechAfterStalls": check_speech(raw, reference, start_sample, seconds) if adaptive else None,
         "targetsAtSeconds": [round((e[-1] - epoch) / 1e9, 2) for e in events],
         "streamCount": len({e[:2] for e in events}),
         "targetsMs": [e[2] for e in events],
@@ -210,7 +246,9 @@ if __name__ == "__main__":
     print(json.dumps(result), flush=True)
     if args.adaptive and not args.measure_only:
         assert result["streamCount"] == 1 and result["targetsMs"] == [140, 700, 420, 140], result
-        assert result["audibleMs"] >= 26400, result  # До 3% ускорения при возврате задержки.
+        speech = result["speechAfterStalls"]
+        assert speech["expected"] > 0 and speech["whole"] == speech["expected"], result
+        assert result["audibleMs"] >= 26400, result  # Учитываем время сокращённых пауз.
         assert result["lastMs"] <= result["firstMs"] + 100, result
         assert not any(t > 3 and gap > 40 for t, gap in zip(result["gapAtSeconds"], result["gapsMs"])), result
     elif not args.measure_only and (result["longestGapMs"] > 40 or result["audibleMs"] < 7700):

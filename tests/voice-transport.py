@@ -109,6 +109,17 @@ def not_running(pid):
 
 
 class PlayoutReserveTests(unittest.TestCase):
+    def test_catchup_preserves_words_and_requires_a_sustained_pause(self):
+        from air_playout import PauseRecovery
+        recovery = PauseRecovery()
+        quiet = bytes(voice.SAMPLES * 2)
+        for _ in range(4):
+            self.assertEqual(recovery.shorten(quiet), quiet)
+        self.assertEqual(len(recovery.shorten(quiet)), len(quiet) - 480)
+        word = array.array("h", [0] * 480 + [14000] + [10] * 479).tobytes()
+        self.assertEqual(recovery.shorten(word), word)
+        self.assertEqual(recovery.shorten(quiet), quiet)
+
     def test_device_reserve_releases_in_stages_and_resets_on_new_speech(self):
         from air_playout import Reserve, SHORT, MEDIUM, LONG
         reserve = Reserve()
