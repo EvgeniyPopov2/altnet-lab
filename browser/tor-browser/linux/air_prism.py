@@ -221,29 +221,48 @@ class ScreenEncoder:
         self.reference = ANCHOR
         self.last_key = -1
         self.next_probe = 0
+        self.probe_sample = None
+        self.last_account = None
+        self.credit = 0.
 
     def choose(self, rgb, stamp, refresh, rate, fps, limit):
+        import numpy as np
         if self.previous is None and stamp < self.next_probe and not refresh:
             return None
+        # A bounded byte reserve covers occasional larger changes on an otherwise quiet screen.
+        # The network scheduler still gates every record on voice playout and peer feedback.
+        burst = min(limit, max(3000, 3 * rate // 16))
+        elapsed = 0 if self.last_account is None else max(0, stamp - self.last_account)
+        self.credit = burst if self.last_account is None else min(burst, self.credit + elapsed * rate / 8000)
+        self.last_account = stamp
         same_size = self.previous is not None and self.previous.shape == rgb.shape
         key = refresh or not same_size or stamp - self.last_key >= 2000
-        # Дешёвая проба экономит время CPU при первой картинке с фотографическим шумом.
+        sample = rgb[::8, ::8]
         if key and rgb.size > 200000:
-            sample = rgb[::12,::12]
             residual = sample[:,1:] - sample[:,:-1]
             if len(zlib.compress(residual.tobytes(),1)) > residual.size * .90:
                 self.previous, self.reference, self.next_probe = None, ANCHOR, stamp + 1000
+                self.probe_sample = None
                 return None
         record = exact(rgb, stamp, None if key else self.previous, ANCHOR if key else self.reference,
                        limit - MEDIA.size - REGION.size if self.allow_zstd else 0)
-        # Первое изображение можно накопить, устойчивый поток укладывается в бюджет кадра.
-        allowance = min(limit, max(3000, rate//16)) if key else min(limit, max(400, rate//(6*fps)))
-        if len(record) > allowance:
-            self.previous = None
-            self.reference = ANCHOR
-            self.next_probe = stamp + 1000
-            return None
+        usual = min(limit, max(3000, rate//16)) if key else min(limit, max(400, rate//(6*fps)))
+        if len(record) > usual:
+            reference_sample = self.previous[::8, ::8] if same_size else self.probe_sample
+            stable = (reference_sample is not None and reference_sample.shape == sample.shape
+                      and np.count_nonzero(np.any(sample != reference_sample, axis=2)) <= sample.shape[0]*sample.shape[1]*.08)
+            allowed = burst if key else min(burst, max(400, rate//24))
+            if not stable or len(record) > min(self.credit, allowed):
+                # Keep only a small sample of a near-budget anchor. A photograph or a large
+                # change keeps the ordinary video fallback and its slower probe interval.
+                probe_soon = key and len(record) <= burst
+                self.probe_sample = sample.copy() if probe_soon else None
+                self.previous, self.reference = None, ANCHOR
+                self.next_probe = stamp + (225 if probe_soon else 1000)
+                return None
         self.previous, self.reference = rgb, stamp
+        self.probe_sample = None
+        self.credit = max(0., self.credit - len(record))
         if key:
             self.last_key = stamp
         return record

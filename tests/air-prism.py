@@ -62,6 +62,29 @@ class ExactScreen(unittest.TestCase):
         with self.assertRaises(ValueError):
             prism["inspect_record"](prism["motion"](b"sample",True),sizes,lambda _:False)
 
+    def test_stable_text_can_pay_for_a_larger_independent_frame(self):
+        # Hard-to-compress glyph detail fills a small portion of an otherwise quiet window.
+        rng = np.random.default_rng(53)
+        image = np.zeros((144,256,3), dtype=np.uint8)
+        image[12:22,16:145] = rng.integers(0,256,(10,129,3),dtype=np.uint8)
+        state = prism["ScreenEncoder"](allow_zstd=bool(prism["_zstd"]()))
+        def choose(frame, stamp):
+            return state.choose(frame, stamp, False, 32000, 15, 96*1024)
+        self.assertIsNone(choose(image, 0))
+        self.assertIsNone(choose(image, 150))
+        key = choose(image, 250)
+        self.assertIsNotNone(key)
+        self.assertTrue(3000 < len(key) <= 6000)
+        restored = prism["restore"](key,250,sizes)
+        self.assertTrue(np.array_equal(restored,image))
+        edit = image.copy()
+        edit[126:130,55:58] = (235,151,18)
+        delta = choose(edit, 320)
+        self.assertTrue(np.array_equal(edit,prism["restore"](delta,320,sizes,restored,250)))
+        motion = rng.integers(0,256,image.shape,dtype=np.uint8)
+        self.assertIsNone(choose(motion, 420))
+        self.assertIsNone(choose(motion, 1500))
+
     def test_switches_only_to_an_independent_picture(self):
         w,h=256,144
         state=prism["ScreenEncoder"]()
