@@ -11,6 +11,7 @@ import select
 import signal
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -219,6 +220,97 @@ class PlayoutReserveTests(unittest.TestCase):
         self.assertEqual(r.milliseconds(3),40)
         r.taking(b"d");r.submitted(3.01)
         self.assertEqual(r.milliseconds(4),0)
+
+
+class ReceiveVideoTransitionTests(unittest.IsolatedAsyncioTestCase):
+    """Включение камеры не разрывает уже идущую речь; новый разговор набирает запас."""
+
+    class Codec:
+        def decode(self, packet):
+            value, = struct.unpack("!H", packet)
+            return struct.pack("<h", value) * voice.SAMPLES
+
+    class Output:
+        def __init__(self):
+            self.frames = []
+            self.changed = asyncio.Event()
+            self.on_frame = lambda count: None
+
+        async def play(self, pcm, *, video, start):
+            value, = struct.unpack("<h", pcm[:2])
+            self.frames.append((time.monotonic(), value, video, start))
+            self.on_frame(len(self.frames))
+            self.changed.set()
+
+        async def count(self, expected, timeout):
+            deadline = time.monotonic() + timeout
+            while len(self.frames) < expected:
+                self.changed.clear()
+                await asyncio.wait_for(self.changed.wait(), deadline - time.monotonic())
+
+    async def asyncSetUp(self):
+        self.session = voice.Session()
+        self.reader = asyncio.StreamReader()
+        self.output = self.Output()
+        self.receiver = asyncio.create_task(self.session.receive(self.reader, self.Codec(), output=self.output))
+
+    async def asyncTearDown(self):
+        # В Python 3.10 отмена может совпасть с завершением внутреннего wait_for.
+        await asyncio.sleep(.01)
+        for _ in range(3):
+            self.receiver.cancel()
+            done, _ = await asyncio.wait((self.receiver,), timeout=.2)
+            if done:
+                await asyncio.gather(self.receiver, return_exceptions=True)
+                break
+        self.assertTrue(self.receiver.done(), "Приёмник не завершился после отмены")
+
+    def feed(self, values):
+        for value in values:
+            packet = struct.pack("!H", value)
+            self.reader.feed_data(struct.pack("!H", len(packet)) + packet)
+
+    async def test_video_transition_preserves_running_speech_without_refill_pause(self):
+        # Пакеты уже доступны: никакой сетевой причины ждать ещё 420 мс нет.
+        def toggle(count):
+            if count in (2, 9):
+                self.session.remote.distant_video.add("camera")
+            elif count == 6:
+                self.session.remote.distant_video.clear()
+        self.output.on_frame = toggle
+        self.feed(range(1, 13))
+        try:
+            await self.output.count(12, .15)
+        except asyncio.TimeoutError:
+            self.fail("Включение камеры прервало уже идущую речь")
+        self.assertEqual([frame[1] for frame in self.output.frames], list(range(1, 13)))
+        self.assertLess(max(b[0]-a[0] for a,b in zip(self.output.frames, self.output.frames[1:])), .10)
+        self.assertEqual([frame[2] for frame in self.output.frames], [False]*2 + [True]*4 + [False]*3 + [True]*3)
+        self.assertEqual([frame[3] for frame in self.output.frames], [True] + [False]*11)
+
+    async def test_first_video_speech_keeps_initial_reserve(self):
+        self.session.remote.distant_video.add("camera")
+        before = time.monotonic()
+        self.feed((1, 2))
+        await self.output.count(2, 1.)
+        self.assertGreaterEqual(self.output.frames[0][0]-before, voice.VIDEO_PLAYOUT_RESERVE-.04)
+        self.assertEqual([frame[1:] for frame in self.output.frames], [(1, True, True), (2, True, False)])
+
+    async def test_unmute_starts_a_new_video_reserve_without_losing_frames(self):
+        self.session.remote.distant_video.add("camera")
+        self.feed((1, 2))
+        await self.output.count(2, 1.)
+        self.reader.feed_data(b"\0\0")
+        deadline = time.monotonic() + .2
+        while self.session.remote.playout.started and time.monotonic() < deadline:
+            await asyncio.sleep(.001)
+        self.assertFalse(self.session.remote.playout.started)
+        before = time.monotonic()
+        self.feed((3, 4))
+        await self.output.count(4, 1.)
+        self.assertGreaterEqual(self.output.frames[2][0]-before, voice.VIDEO_PLAYOUT_RESERVE-.04)
+        self.assertEqual([frame[1] for frame in self.output.frames], [1, 2, 3, 4])
+        self.assertEqual([frame[3] for frame in self.output.frames], [True, False, True, False])
 
 
 class RoomVoiceQueueTests(unittest.IsolatedAsyncioTestCase):

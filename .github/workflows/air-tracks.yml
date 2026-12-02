@@ -8,6 +8,7 @@ on:
       - "browser/tor-browser/linux/voice_transport.py"
       - "tests/voice-transport.py"
       - "tests/ubuntu-voice-room.py"
+      - "tests/ubuntu-identity-guest.py"
       - "ui/altnet-ui/src/core/rtc/**"
       - "ui/altnet-ui/src/components/rtc/**"
       - "ui/altnet-ui/tests/air-tracks.mjs"
@@ -33,7 +34,7 @@ jobs:
           python3 -B tests/air-tracks.py
           python3 -B tests/air-quality-observations.py
           python3 -IB tests/air-word-timeline-test.py
-          python3 -B tests/voice-transport.py PlayoutReserveTests RoomVoiceQueueTests
+          python3 -B tests/voice-transport.py PlayoutReserveTests RoomVoiceQueueTests ReceiveVideoTransitionTests
           python3 -B tests/network-storage-plan.py
       - name: Native Ubuntu screen capture on an isolated display
         run: |

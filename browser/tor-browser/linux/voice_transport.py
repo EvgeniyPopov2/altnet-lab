@@ -1467,7 +1467,9 @@ class Session:
                     continue
                 video = bool(meter.distant_video)
                 if video:
-                    if not video_started:
+                    # Запас набираем перед началом речи. Включение камеры
+                    # во время разговора не должно останавливать готовый звук.
+                    if not video_started and not reserve.started:
                         await asyncio.sleep(VIDEO_PLAYOUT_RESERVE)
                     # Hand decoded audio to the native player while it is writable.
                     # Limit its lead to the same budget used for the initial fill.
