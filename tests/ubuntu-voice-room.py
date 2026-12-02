@@ -41,9 +41,11 @@ def sound(root):
         pulse.mkdir(mode=0o700)
         sock = pulse / "socket"
         conf = pulse / "server.pa"
+        # Мониторы стенда не могут отозвать уже записанные сэмплы при перемотке sink.
+        # Сохраняем неизменяемый звуковой выход для проверки фраз и разрывов.
         conf.write_text(f"load-module module-native-protocol-unix socket={sock} auth-anonymous=1\n"
-                        "load-module module-null-sink sink_name=mic rate=48000 channels=1\n"
-                        "load-module module-null-sink sink_name=speakers rate=48000 channels=1\n"
+                        "load-module module-null-sink sink_name=mic rate=48000 channels=1 norewinds=1\n"
+                        "load-module module-null-sink sink_name=speakers rate=48000 channels=1 norewinds=1\n"
                         "set-default-source mic.monitor\nset-default-sink speakers\n")
         os.environ.update(PULSE_RUNTIME_PATH=str(pulse), PULSE_SERVER="unix:" + str(sock),
                           PULSE_SOURCE="mic.monitor", PULSE_SINK="speakers")
@@ -234,7 +236,7 @@ def serve(browser, root, name, stack):
                 module, = [row.split()[0] for row in modules if "module-null-sink" in row and "sink_name=mic " in row]
                 subprocess.run(["pactl","unload-module",module],check=True)
             elif op == "restore_test_mic":
-                subprocess.check_output(["pactl","load-module","module-null-sink","sink_name=mic","rate=48000","channels=1"])
+                subprocess.check_output(["pactl","load-module","module-null-sink","sink_name=mic","rate=48000","channels=1","norewinds=1"])
             elif op in ("mute","unmute","leave"):
                 tap(browser, "dialog[data-air-phase] button", {"mute":"Выключить микрофон","unmute":"Включить микрофон","leave":"Завершить звонок"}[op])
             elif op == "state":

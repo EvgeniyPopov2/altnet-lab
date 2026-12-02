@@ -7,6 +7,7 @@ on:
       - "browser/tor-browser/linux/contact_air.py"
       - "browser/tor-browser/linux/voice_transport.py"
       - "tests/voice-transport.py"
+      - "tests/ubuntu-voice-room.py"
       - "ui/altnet-ui/src/core/rtc/**"
       - "ui/altnet-ui/src/components/rtc/**"
       - "ui/altnet-ui/tests/air-tracks.mjs"
