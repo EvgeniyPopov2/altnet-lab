@@ -289,6 +289,12 @@ class Panel:
                 while not picker() and time.monotonic()<end:time.sleep(.03)
                 if not picker():raise RuntimeError("Window selection prompt did not open")
                 time.sleep(.15)
+                topology=subprocess.check_output(["xwininfo","-id",str(xid),"-tree"],text=True)
+                m=re.search(r"Parent window id:\s*(0x[0-9a-fA-F]+)",topology)
+                if not m:raise RuntimeError("QA window parent unavailable")
+                self.qa_prism_group={xid,int(m[1],16)}
+                for window_id in (int(m[1],16),xid):
+                    subprocess.run(["xdotool","windowraise",str(window_id)],check=True)
                 subprocess.run(["xdotool","mousemove","--window",str(xid),"200","125","click","1"],check=True)
                 end=time.monotonic()+6
                 while picker() and time.monotonic()<end:time.sleep(.05)
@@ -304,6 +310,12 @@ class Panel:
             import os,select,sys
             child=getattr(self,"qa_prism_surface",None)
             if child is None:
+                display=subprocess.check_output(["xdotool","getdisplaygeometry"],text=True).split()
+                focused=subprocess.check_output(["xdotool","getactivewindow"],text=True).strip()
+                if not focused.isdecimal():raise RuntimeError("QA host window unavailable")
+                width,height=map(int,display)
+                subprocess.run(["wmctrl","-ir",hex(int(focused)),"-b","remove,maximized_vert,maximized_horz"],check=False) if __import__("shutil").which("wmctrl") else None
+                subprocess.run(["xdotool","windowmove",focused,"0","0","windowsize",focused,str(max(640,width-510)),str(max(600,height-60))],check=True)
                 child=subprocess.Popen([sys.executable,"-IBu","-c",'import sys\nimport tkinter as tk\n\nroot=tk.Tk()\nwidth,height=480,270\nroot.overrideredirect(True)\nroot.geometry(f"{width}x{height}+{max(0,root.winfo_screenwidth()-width-8)}+8")\nroot.attributes("-topmost",True)\nc=tk.Canvas(root,bg="#215385",highlightthickness=0,borderwidth=0)\nc.pack(fill="both",expand=True)\nc.create_rectangle(0,height//2,width,height,outline="",fill="#b53f68")\nc.create_text(16,26,anchor="w",fill="white",font=("monospace",16),text="AltNet Prism 1")\ncaret=c.create_rectangle(0,180,12,212,fill="#faf0bc",outline="")\ncounter=c.create_text(16,53,anchor="w",fill="white",font=("monospace",14),text="")\nbars=[c.create_rectangle(0,0,1,1,outline="",fill=col) for col in ("#ffec77","#5b995f","#68d9f8","#483496","#e53483")*5]\nmode="text"\ndef read_mode(file,mask):\n    global mode\n    cmd=file.readline().strip()\n    if cmd not in ("text","motion"):\n        root.quit()\n        return\n    mode=cmd\n    for bar in bars:\n        c.itemconfigure(bar,state="normal" if cmd=="motion" else "hidden")\n    print("OK",cmd,flush=True)\ndef paint(n):\n    x=30+(n%32)*12\n    c.coords(caret,x,180,x+12,212)\n    c.itemconfigure(counter,text="Ubuntu / %06d" % n)\n    if mode=="motion":\n        for i,bar in enumerate(bars):\n            x=(i*27+n*17)%width\n            y=(i*11+n*3)%height\n            c.coords(bar,x,y,x+42,y+63)\n    root.after(70,paint,n+1)\nroot.createfilehandler(sys.stdin,tk.READABLE,read_mode)\nroot.update();paint(0)\nprint("READY",root.winfo_id(),flush=True)\nroot.mainloop()\n'],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
                 self.qa_prism_surface=child
                 if not select.select([child.stdout],[],[],8)[0]:raise RuntimeError("QA window timed out")
@@ -316,14 +328,30 @@ class Panel:
             if not select.select([child.stdout],[],[],5)[0] or child.stdout.readline().decode().strip()!="OK "+mode:
                 raise RuntimeError("QA window did not change")
             if mode=="motion":return True
+            # Verify the exact native worker options of this disposable runner's active call.
+            matches=[]
+            for path in Path("/proc").glob("[0-9]*/cmdline"):
+                try:
+                    args=path.read_bytes().rstrip(b"\0").split(b"\0")
+                except (FileNotFoundError,PermissionError,ProcessLookupError):
+                    continue
+                if len(args)!=4 or args[1]!=b"-IB" or args[2].rsplit(b"/",1)[-1]!=b"air_capture.py":continue
+                cfg=json.loads(args[3])
+                if cfg[1]=="x11grab" and cfg[2]==os.environ["DISPLAY"]:matches.append(cfg)
+            if len(matches)!=1:raise RuntimeError("Expected one native screen worker, got "+str(len(matches)))
+            cfg=matches[0]
+            picked=int(cfg[3].get("window_id",0))
+            if picked not in self.qa_prism_group:
+                raise RuntimeError("The chosen source is not the reference window: "+str((picked,sorted(self.qa_prism_group))))
+            subprocess.run(["xdotool","windowraise",str(picked)],check=True)
             sample=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-f","x11grab",
-                "-draw_mouse","0","-window_id",str(self.qa_prism_xid),"-i",os.environ["DISPLAY"],"-frames:v","1","-threads","1",
+                "-draw_mouse","0","-window_id",str(picked),"-i",os.environ["DISPLAY"],"-frames:v","1","-threads","1",
                 "-pix_fmt","rgb24","-f","rawvideo","pipe:1"],capture_output=True,check=True,timeout=8).stdout
             width,height=480,270
             rgb=lambda y:list(sample[(y*width+width//2)*3:(y*width+width//2)*3+3])
             if len(sample)!=width*height*3 or (rgb(height//4),rgb(5*height//8))!=([33,83,133],[181,63,104]):
                 raise RuntimeError("QA source pixel mismatch")
-            return {"width":width,"height":height,"rgbVerified":True}
+            return {"width":width,"height":height,"rgbVerified":True,"prismWorker":cfg[6:],"selectedWindow":True}
         if op == "hd_prism_marker":
             return self.b.panel("""const c=win.document.querySelector('.air-track-stage canvas');
                 if(!c||!c.width||!c.height)return false;
