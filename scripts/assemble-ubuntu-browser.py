@@ -14,6 +14,16 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 TOR_SHA256 = "b039d69954c941c3e36fb8139418acad9bc19c11018a9eb6cfcabb5a62fddabe"
 shared = runpy.run_path(str(ROOT / "scripts/prepare-native-workspace-test.py"))
+GRE = {"modules/PageThumbs.sys.mjs": "toolkit/components/thumbnails/PageThumbs.sys.mjs"}
+
+
+def patch_resource(data, source_path):
+    text = data.decode("utf-8")
+    for old, new in shared["chrome_hunks"](source_path):
+        if not old or text.count(old) != 1:
+            raise ValueError("Расхождение с исходным кодом браузера")
+        text = text.replace(old, new, 1)
+    return text.encode("utf-8")
 
 
 def linux_brand_assets(dist):
@@ -45,15 +55,13 @@ def modify_omni(raw, chrome, dist, brand):
             raise ValueError("Изменились пути значков браузера")
         if chrome and not set(shared["CHROME"]).issubset(names):
             raise ValueError("Неизвестная версия адресной строки")
+        patches = shared["CHROME"] if chrome else GRE
+        if not set(patches).issubset(names):
+            raise ValueError("Отсутствует исходный ресурс браузера для патча")
         for name in names:
             data = brand[name] if chrome and name in brand else src.read(name)
-            if chrome and name in shared["CHROME"]:
-                text = data.decode()
-                for old, new in shared["chrome_hunks"](shared["CHROME"][name]):
-                    if not old or text.count(old) != 1:
-                        raise ValueError("Расхождение с исходным кодом браузера")
-                    text = text.replace(old, new)
-                data = text.encode()
+            if name in patches:
+                data = patch_resource(data, patches[name])
             if name.endswith("/branding/brand.ftl"):
                 data = re.sub(rb"(?m)^(-brand-(?:shorter|short|full|product)-name =) [^\r\n]+",rb"\1 AltNet Browser",data)
             dst.writestr(name, data)

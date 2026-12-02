@@ -2043,3 +2043,28 @@ diff --git a/browser/components/urlbar/content/UrlbarInput.mjs b/browser/compone
      }
 
      let queryContext = this.#makeQueryContext({
+diff --git a/toolkit/components/thumbnails/PageThumbs.sys.mjs b/toolkit/components/thumbnails/PageThumbs.sys.mjs
+--- a/toolkit/components/thumbnails/PageThumbs.sys.mjs
++++ b/toolkit/components/thumbnails/PageThumbs.sys.mjs
+@@ -930,3 +930,21 @@
+   notify: function Expiration_notify() {
++    // В пустом кеше нечего удалять. Не запускаем фильтры и отдельный worker
++    // только ради проверки пустого каталога; дисковая проверка асинхронна.
++    const expireIfPresent = async () => {
++      const entries = await IOUtils.getChildren(
++        lazy.PageThumbsStorageService.path,
++        { ignoreAbsent: true }
++      );
++      if (entries.length) {
++        this._notifyWithFiles();
++      }
++    };
++    // nsITimerCallback остаётся void; сбой проверки не создаёт rejected Promise.
++    expireIfPresent().catch(() => {
++      console.error("PageThumbs expiration directory check failed");
++    });
++  },
++
++  _notifyWithFiles: function Expiration_notifyWithFiles() {
+     let urls = [];
+     let filtersToWaitFor = this._filters.length;

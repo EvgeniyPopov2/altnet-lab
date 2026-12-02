@@ -14,6 +14,10 @@ on:
       - "ui/altnet-ui/tests/air-tracks.mjs"
       - "ui/altnet-ui/tests/air-prism.mjs"
       - "tests/air-*.py"
+      - "tests/fixtures/page-thumbs-expiration-esr140.mjs"
+      - "scripts/assemble-ubuntu-browser.py"
+      - "scripts/prepare-native-workspace-test.py"
+      - "browser/tor-browser/patches/0001-about-altnet.patch"
       - "tests/external-air-av-probe.py"
       - "tests/external-air-quality.py"
       - ".github/workflows/air-tracks.yml"
@@ -33,6 +37,7 @@ jobs:
         run: |
           python3 -B tests/air-tracks.py
           python3 -B tests/air-quality-observations.py
+          python3 -IB tests/air-thumbnail-maintenance.py
           python3 -IB tests/air-word-timeline-test.py
           python3 -B tests/voice-transport.py PlayoutReserveTests PlaybackBudgetTests RoomVoiceQueueTests ReceiveVideoTransitionTests
           python3 -B tests/network-storage-plan.py
