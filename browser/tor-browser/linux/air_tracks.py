@@ -330,7 +330,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -882,7 +882,9 @@ class Tracks:
                 byte_tokens = min(MAX_QUEUE, byte_tokens + elapsed*byte_rate)
                 delay = max(0., (1-tokens)/fps, (size-byte_tokens)/byte_rate)
                 if delay:
+                    before = time.monotonic()
                     await asyncio.sleep(delay)
+                    self.stages["receiveRateHoldMs"] += round(1000*(time.monotonic()-before))
                 tokens = min(fps, tokens + delay*fps) - 1
                 byte_tokens = min(MAX_QUEUE, byte_tokens + delay*byte_rate) - size
                 updated = time.monotonic()
@@ -898,7 +900,9 @@ class Tracks:
                     return bytes(data)
                 receiving = time.monotonic()
                 data = await asyncio.wait_for(payload(), 30)
-                if time.monotonic()-receiving >= DISTANT_RTT:
+                transfer = time.monotonic()-receiving
+                self.stages["receivePayloadMs"] += round(1000*transfer)
+                if transfer >= DISTANT_RTT:
                     member[1].distant_video.add(voice_token)
                 check(self.member(who) is member and self.room == room and self.incoming.get(who, (None,))[0] is desc)
                 key = track_key(data, desc)
@@ -906,7 +910,9 @@ class Tracks:
                 last = stamp
                 if desc["codec"] == "altnet-prism-1" and data[3] & 128:
                     sizes = {mode[:2] for mode in spatial_modes(desc["format"], desc["v"], "screen")}
+                    converting = time.monotonic()
                     data = await asyncio.to_thread(PRISM["panel_record"], data, sizes, MAX_FRAME)
+                    self.stages["receivePrismMs"] += round(1000*(time.monotonic()-converting))
                     if self.member(who) is not member or self.room != room or self.incoming.get(who,(None,))[0] is not desc:
                         return
                     self.stages["prismZstdReceived"] += 1
@@ -914,13 +920,19 @@ class Tracks:
                 if desc["codec"] == "altnet-prism-1":
                     self.stages["prismExactReceived" if data[3] >= 2 else "prismMotionReceived"] += 1
                 queue.put(stamp, data, key)
-                # Отложенное подтверждение совместимо с v1 и передаёт давление декодера.
-                reserve=member[1].reserve_ms() if desc["v"]==3 else None
-                low = reserve<=60 if reserve is not None else member[1].audio_delayed(linger=False)
-                if desc["v"]>=2 and low:
+                # Отправитель v3 сразу сужает окно по остатку звука в подтверждении.
+                # Для прежних участников задержка подтверждения остаётся сигналом перегрузки.
+                reserve = member[1].reserve_ms() if desc["v"] == 3 else None
+                if reserve is not None and reserve <= 60:
+                    self.stages["lowReserveFrames"] += 1
+                if desc["v"] >= 2 and reserve is None and member[1].audio_delayed(linger=False):
+                    before = time.monotonic()
                     await asyncio.sleep(.18)
+                    self.stages["receiveVoiceHoldMs"] += round(1000*(time.monotonic()-before))
                 elif who in self.receiver_busy or len(queue.frames) >= 8:
+                    before = time.monotonic()
                     await asyncio.sleep(.12)
+                    self.stages["receivePanelHoldMs"] += round(1000*(time.monotonic()-before))
                 reserve = member[1].reserve_ms() if desc["v"]==3 else None
                 if playout_events:
                     transition(reserve)

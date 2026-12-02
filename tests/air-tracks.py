@@ -416,6 +416,33 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(peer.incoming)
         self.assertFalse(voice.distant_video)
 
+    async def test_explicit_audio_reserve_is_returned_for_each_frame_without_a_serial_hold(self):
+        for busy in (False, True):
+            with self.subTest(busy=busy):
+                peer = endpoint("b", "ab")
+                peer.snapshot(["720p30"], spatial=True, reserve_feedback=True)
+                peer.member("a")[1].reserve_ms = lambda: 40
+                if busy:
+                    peer.receiver_busy.add("a")
+                reader = asyncio.StreamReader()
+                data = picture("720p30")[:6] + struct.pack("<HH", 256, 144)
+                for stamp in (10, 110, 210):
+                    reader.feed_data(struct.pack("!II", stamp, len(data)) + data)
+                reader.feed_eof()
+                replies = []
+                class Writer:
+                    def write(self, data): replies.append(data)
+                    async def drain(self): pass
+
+                desc = {"v":3, "id":"a"*32, "source":"camera", "format":"720p30", "codec":"vp8"}
+                with patch("air_tracks.asyncio.sleep", new_callable=unittest.mock.AsyncMock) as hold:
+                    with self.assertRaises(asyncio.IncompleteReadError):
+                        await peer.receive("a", "room", desc, reader, Writer())
+                self.assertEqual(replies, [b"A"] + [track_ack(False,40)]*3)
+                self.assertEqual([call.args for call in hold.await_args_list], [(.12,)]*3 if busy else [])
+                self.assertEqual(peer.stages["lowReserveFrames"], 3)
+                self.assertEqual(peer.stages["receiveVoiceHoldMs"], 0)
+
     async def test_playout_changes_while_receiver_has_no_video_frames(self):
         peer = endpoint("b", "ab")
         peer.snapshot(["720p30"], spatial=True, reserve_feedback=True)
