@@ -71,7 +71,7 @@ def instrument(source):
         ("                meter.packet_received()", "                read_at = time.monotonic_ns()\n                meter.packet_received()"),
         ("                await packets.put(pcm)", "                await packets.put((pcm, packet, read_at, time.monotonic_ns()))"),
         ("                pcm = await packets.get()", "                pcm, packet, read_at, decoded = await packets.get()"),
-        ("                await output.play(pcm)", "                begin = time.monotonic_ns()\n                await output.play(pcm)"),
+        ("                await output.play(pcm, video=video, start=not reserve.started)", "                begin = time.monotonic_ns()\n                await output.play(pcm, video=video, start=not reserve.started)"),
         ("                if first_frame:\n", "                qa_frame('play', packet, pcm, read_at, decoded, begin, round(now*1e9), round(reserve.output_until*1e9), packets.qsize())\n                if first_frame:\n"),
     ]
     for anchor, replacement in hooks:

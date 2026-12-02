@@ -52,8 +52,9 @@ def device(kind, cert):
             time.sleep(.020)
     else:
         with path.with_suffix(".decoded").open("wb", buffering=0) as out:
-            while frame := sys.stdin.buffer.read(voice.SAMPLES * 2):
-                out.write(frame)
+            while frame := sys.stdin.buffer.read(voice.SAMPLES * 2 + 1):
+                assert len(frame) == voice.SAMPLES * 2 + 1 and frame[0] <= 3
+                out.write(frame[1:])
 
 
 class Endpoint:
@@ -108,6 +109,28 @@ def not_running(pid):
 
 
 class PlayoutReserveTests(unittest.TestCase):
+    def test_device_reserve_releases_in_stages_and_resets_on_new_speech(self):
+        from air_playout import Reserve, SHORT, MEDIUM, LONG
+        reserve = Reserve()
+        def tick(t, video=True, start=False, underrun=False):
+            return reserve.observe(t, video=video, start=start, underrun=underrun)
+        self.assertEqual(tick(0, start=True), SHORT)
+        self.assertEqual(tick(.12), MEDIUM)
+        self.assertEqual(tick(.32), LONG)
+        self.assertEqual(tick(.33, underrun=True), LONG)
+        for i in range(1, 405):
+            tick(.33 + i * .02)
+        self.assertEqual(reserve.target, MEDIUM)
+        self.assertEqual(tick(8.60), MEDIUM)
+        for i in range(1, 410):
+            tick(8.60 + i * .02)
+        self.assertEqual(reserve.target, SHORT)
+        self.assertEqual(tick(17.5, underrun=True), LONG)
+        self.assertEqual(tick(20, start=True), SHORT)
+        self.assertEqual(tick(20.3), LONG)
+        self.assertEqual(tick(22, video=False), SHORT)
+        self.assertFalse(reserve.recovering)
+
     def test_speaking_ring_follows_buffered_speech_and_mute(self):
         meter = voice.Meter()
         speech = array.array("h", [8000] * voice.SAMPLES).tobytes()
@@ -208,7 +231,7 @@ class CaptureSelectionTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True), patch.object(voice, "pactl", side_effect=responses), \
                 patch.object(voice, "start_audio") as start:
             devices = voice.Pulse()
-            self.assertIn("--device=speakers", start.call_args.args[0])
+            self.assertEqual(start.call_args.args, ([sys.executable, "-IB", str(Path(voice.__file__).with_name("air_playout.py")), "speakers"], False))
             voice.audio_process("/usr/bin/parec", recording=True, sink=devices.sink)
             self.assertIn("--device=alsa_input.usb", start.call_args.args[0])
 

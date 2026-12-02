@@ -964,10 +964,11 @@ def microphone_for(sink):
 
 
 def audio_process(program, *, recording, sink):
-    device = microphone_for(sink) if recording else sink
-    latency = 40 if recording else 140
+    if not recording:
+        return start_audio([program, "-IB", str(Path(__file__).with_name("air_playout.py")), sink], False)
+    device = microphone_for(sink)
     args = [program, "--device=" + device, "--raw", f"--rate={RATE}", "--channels=1", "--format=s16le",
-            f"--latency-msec={latency}", "--process-time-msec=20"]
+            "--latency-msec=40", "--process-time-msec=20"]
     return start_audio(args, recording)
 
 
@@ -1042,7 +1043,7 @@ class Pulse:
     def __init__(self, playback=True):
         self.capture, self.waiter = None, None
         self.sink = pulse_device("sink")
-        self.playback = audio_process("/usr/bin/pacat", recording=False, sink=self.sink) if playback else None
+        self.playback = audio_process(sys.executable, recording=False, sink=self.sink) if playback else None
 
     def mute(self):
         if self.waiter and not self.waiter.done():
@@ -1073,10 +1074,11 @@ class Pulse:
             data.extend(part)
         return bytes(data)
 
-    async def play(self, frame):
+    async def play(self, frame, *, video, start):
         if self.playback.poll() is not None:
             raise VoiceError("Аудиовыход недоступен.")
         fd = self.playback.stdin.fileno()
+        frame = bytes([int(video) | (int(start) << 1)]) + frame
         while frame:
             try:
                 n = os.write(fd, frame)
@@ -1469,7 +1471,7 @@ class Session:
                         await asyncio.sleep(delay)
                 video_started = video
                 reserve.taking(pcm)
-                await output.play(pcm)
+                await output.play(pcm, video=video, start=not reserve.started)
                 now = time.monotonic()
                 meter.feed(pcm, reserve.output_until if video else 0.)
                 reserve.submitted(now, VIDEO_PLAYOUT_RESERVE if video else .12)

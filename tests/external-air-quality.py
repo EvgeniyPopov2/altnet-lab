@@ -26,7 +26,7 @@ PHASES={"free":42,"limited":38,"restored":42}
 def with_media_modules(base,output,native):
     # Сборка для обоих концов одинакова, включая байты неизменённых файлов.
     prefix="altnet-browser/Browser/altnet-linux/"
-    updates={prefix+n:(native/n).read_bytes().replace(b"\r\n",b"\n") for n in ("air_prism.py","air_tracks.py","contact_air.py","air_capture.py","voice_transport.py")}
+    updates={prefix+n:(native/n).read_bytes().replace(b"\r\n",b"\n") for n in ("air_prism.py","air_tracks.py","contact_air.py","air_capture.py","voice_transport.py","air_playout.py")}
     with tarfile.open(base,"r|gz") as old,output.open("xb") as file:
         with gzip.GzipFile(filename="",fileobj=file,mode="wb",mtime=0,compresslevel=1) as archive, tarfile.open(fileobj=archive,mode="w|") as new:
             for entry in old:
@@ -37,10 +37,11 @@ def with_media_modules(base,output,native):
                     stream=io.BytesIO(updates.pop(entry.name))
                     entry.size=len(stream.getvalue())
                 new.addfile(entry,stream)
-            # Эталонный архив старой версии ещё не содержит модуль Призмы.
-            if prefix+"air_prism.py" in updates:
-                payload=updates.pop(prefix+"air_prism.py")
-                info=tarfile.TarInfo(prefix+"air_prism.py")
+            for filename in ("air_prism.py", "air_playout.py"):
+                if prefix + filename not in updates:
+                    continue
+                payload = updates.pop(prefix + filename)
+                info = tarfile.TarInfo(prefix + filename)
                 info.mode,info.size=0o644,len(payload)
                 new.addfile(info,io.BytesIO(payload))
     assert not updates
@@ -67,7 +68,7 @@ def install(cfg):
         assert guest["run"]("sha256sum",str(candidate)).split()[0]==digest
         archive=candidate
         subprocess.run(["sudo","-n","sh",str(HERE.parent/"scripts/install-ubuntu-browser.sh"),str(archive),digest],check=True)
-    for name in ("air_prism.py","air_capture.py","air_tracks.py","contact_air.py","voice_transport.py"):
+    for name in ("air_prism.py","air_capture.py","air_tracks.py","contact_air.py","voice_transport.py","air_playout.py"):
         assert (guest["LINUX"]/name).read_bytes()==(HERE.parent/"browser/tor-browser/linux"/name).read_bytes()
 
 

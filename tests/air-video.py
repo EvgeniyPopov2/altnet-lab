@@ -79,7 +79,7 @@ class TestPulse:
         self.pos += 1920
         return pcm
 
-    async def play(self, pcm):
+    async def play(self, pcm, **_):
         playback[self.side].append(time.monotonic())
         if max(array.array("h",pcm))>100: heard[self.side] += 1
 

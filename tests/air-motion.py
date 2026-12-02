@@ -125,7 +125,7 @@ class Motion(unittest.IsolatedAsyncioTestCase):
         meter = voice.Meter()
         meter.distant_video.add(object())
         played = []
-        async def play(data):
+        async def play(data, **_):
             played.append((data, time.monotonic()))
         output = SimpleNamespace(play=play)
         codec = Mock(decode=lambda data: data * voice.SAMPLES*2)
@@ -140,8 +140,9 @@ class Motion(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(finished(),2)
             self.assertEqual([data[0] for data,_ in played],list(range(1,25)))
             self.assertLess(max(b[1]-a[1] for a,b in zip(played,played[1:])),.08)
-            # Первые 120 мс передаются в буфер устройства одним блоком.
-            self.assertGreater(played[-1][1]-played[0][1],.30)
+            # Без задержек самого устройства опережение ограничено запасом видеозвонка.
+            for index, (_, stamp) in enumerate(played):
+                self.assertLessEqual(index * .020 - (stamp - played[0][1]), voice.VIDEO_PLAYOUT_RESERVE + .021)
         finally:
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
