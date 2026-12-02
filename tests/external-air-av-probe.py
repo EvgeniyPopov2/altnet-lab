@@ -395,12 +395,14 @@ class Probe:
             source=self.root/"av-input.pcm"
             # Different spoken words make missed or repeated phrases identifiable
             # even when the codec or resampler changes the waveform phase.
-            cycle=bytearray()
-            for word in words:
-                samples=wave.copy()
-                samples[72000:72000+len(word)]+=word
-                cycle.extend(np.clip(samples,-32768,32767).astype("<i2").tobytes())
-            source.write_bytes(cycle)
+            # Семь циклов длиннее окна измерения. Разная громкость отличает
+            # два произнесения одного слова по пакетам без изменения протокола.
+            with source.open("wb") as target:
+                for gain in (.74,.94,.80,1.,.86,.97,.90):
+                    for word in words:
+                        samples=wave.copy()
+                        samples[72000:72000+len(word)]+=gain*word
+                        target.write(np.clip(samples,-32768,32767).astype("<i2").tobytes())
             self.preset=preset
             # The network can take minutes to recover. Keep the three-word source
             # playing until the preset changes or the call ends, at constant disk cost.
@@ -418,6 +420,10 @@ class Probe:
             self.output=self.root/("av-received-"+self.preset+".pcm")
             with self.output.open("wb") as out:
                 self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=speakers.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
+            self.second_monitor=self.root/"av-second-speaker.pcm"
+            with self.second_monitor.open("wb") as out:
+                self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=speakers.monitor",
+                    "--rate=16000","--channels=1","--format=s16le","--latency-msec=20"],stdout=out))
             self.input_monitor=self.root/("av-test-microphone-"+self.preset+".pcm")
             with self.input_monitor.open("wb") as out:
                 self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=mic.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
@@ -435,6 +441,7 @@ class Probe:
                 self.word_timer = self.media["child"](self.stack,[sys.executable,"-IB",str(Path(__file__).with_name("air-word-timeline.py")),"--timer",str(self.word_dir)])
             self.word_start = self.word_tools["offsets"](self.word_dir)
             self.word_epoch = time.monotonic_ns()
+            self.second_start = self.second_monitor.stat().st_size//2*2
             self.sweep_offset=self.output.stat().st_size//2*2
             self.input_offset=self.input_monitor.stat().st_size//2*2
             return True
@@ -452,6 +459,12 @@ class Probe:
             result["localMicrophone"]=speech_train(microphone,self.local_reference,cmd.get("checkParts") is True)
             result["timeline"] = self.word_tools["analyze"](self.word_dir, self.word_start, word_end, self.word_epoch,
                                                         self.local_reference, self.reference, result, word_evidence)
+            second=np.memmap(self.second_monitor,dtype="<i2",mode="r",offset=self.second_start)
+            result["timeline"]["secondMonitor"]=[
+                {"word":word,"primarySeconds":stamp,"parts":word_evidence(second,self.reference[word],stamp,RATE)}
+                for stamp,word in zip(result.get("phraseSeconds",[]),result.get("phraseSequence",[]))]
+            result["timeline"]["originNs"]=self.word_epoch
+            result["timeline"]["monitorOffset"]=self.sweep_offset
             if cmd.get("traceEdges"):
                 result["edgeEvidence"]=edge_evidence(raw,self.reference,result)
                 result["localMicrophone"]["edgeEvidence"]=edge_evidence(microphone,self.local_reference,result["localMicrophone"])
