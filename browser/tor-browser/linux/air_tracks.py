@@ -331,7 +331,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("tileSent","tileReceived","tileBytesSent","tileDenseBytes","receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -428,6 +428,8 @@ class Tracks:
                                         version = 5
                                         if await asyncio.wait_for(reader.read(1),1) == b"T":
                                             version = 6
+                                            if await asyncio.wait_for(reader.read(1),1) == b"M":
+                                                version = 7
                     except (asyncio.TimeoutError, ConnectionResetError):
                         pass
                 return (data[0] if data else ALL_FORMATS), version
@@ -480,7 +482,8 @@ class Tracks:
         targets = [(p, self.member(p["id"])) for p in self.lobby.roster if p["id"] != self.lobby.me["id"]]
         check(0 < len(targets) <= 7 and all(m and self.lobby.known[p["id"]][0] == p for p,m in targets))
         self.opening=None
-        self.prism_zstd = version == 6
+        self.prism_zstd = version >= 6
+        self.prism_tiles = version >= 7
         self.quality = Quality()
         self.previous_busy = -10.
         self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
@@ -729,6 +732,9 @@ class Tracks:
                         resume_before_frame = None
                     self.stages["sent"] += 1
                     if desc["codec"] == "altnet-prism-1":
+                        if data[3] == (128 | PRISM["TILE_DELTA"]):
+                            self.stages["tileSent"] += 1
+                            self.stages["tileBytesSent"] += len(data)
                         self.stages["prismZstdSent"] += int(bool(data[3] & 128))
                         self.stages["prismExactSent" if data[3] >= 2 else "prismMotionSent"] += 1
                     self.stages["sentBytes"] += len(data)
@@ -912,11 +918,15 @@ class Tracks:
                 if desc["codec"] == "altnet-prism-1" and data[3] & 128:
                     sizes = {mode[:2] for mode in spatial_modes(desc["format"], desc["v"], "screen")}
                     converting = time.monotonic()
+                    tiled = data[3] == (128 | PRISM["TILE_DELTA"])
                     data = await asyncio.to_thread(PRISM["panel_record"], data, sizes, MAX_FRAME)
                     self.stages["receivePrismMs"] += round(1000*(time.monotonic()-converting))
                     if self.member(who) is not member or self.room != room or self.incoming.get(who,(None,))[0] is not desc:
                         return
                     self.stages["prismZstdReceived"] += 1
+                    if tiled:
+                        self.stages["tileReceived"] += 1
+                        self.stages["tileDenseBytes"] += len(data)
                 self.stages["received"] += 1
                 if desc["codec"] == "altnet-prism-1":
                     self.stages["prismExactReceived" if data[3] >= 2 else "prismMotionReceived"] += 1

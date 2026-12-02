@@ -9,8 +9,11 @@ REGION = struct.Struct("!HHIhHHHH")
 MOTION_KEY, MOTION_DELTA, EXACT_KEY, EXACT_DELTA = range(4)
 LEFT_KEY, LEFT_DELTA, UP_KEY, UP_DELTA = range(4,8)
 XOR_DELTA = 9
+TILE_DELTA = 10
+TILE = 8
+MAX_TILES = 512
 KEYS = (EXACT_KEY, LEFT_KEY, UP_KEY)
-EXACT = (*KEYS, EXACT_DELTA, LEFT_DELTA, UP_DELTA, XOR_DELTA)
+EXACT = (*KEYS, EXACT_DELTA, LEFT_DELTA, UP_DELTA, XOR_DELTA, TILE_DELTA)
 
 
 # Альтернативный энтропийный кодер. Вызов происходит только на доверенной Ubuntu;
@@ -66,17 +69,68 @@ def zstd_read(data, expected):
     return output.raw
 
 
+def sparse_payload(residual, changed):
+    """Упаковывает только изменившиеся плитки ограниченной разреженной области."""
+    import numpy as np
+    h, w = changed.shape
+    if changed.size < 512 or np.count_nonzero(changed) * 8 > changed.size:
+        return None
+    ys = np.arange(0, h, TILE)
+    xs = np.arange(0, w, TILE)
+    occupied = np.logical_or.reduceat(np.logical_or.reduceat(changed, ys, axis=0), xs, axis=1)
+    rows, cols = np.nonzero(occupied)
+    count = len(rows)
+    if not 1 <= count <= MAX_TILES or count*TILE*TILE >= changed.size:
+        return None
+    indices = (rows * len(xs) + cols).astype(">u2")
+    y = rows[:,None,None]*TILE + np.arange(TILE)[None,:,None]
+    x = cols[:,None,None]*TILE + np.arange(TILE)[None,None,:]
+    blocks = residual[np.minimum(y,h-1),np.minimum(x,w-1)]
+    blocks[(y>=h) | (x>=w)] = 0
+    packed = zstd_pack(indices.tobytes() + blocks.tobytes())
+    return struct.pack("!H", count) + packed if packed is not None else None
+
+
+def expand_sparse(data, width, height):
+    import numpy as np
+    if len(data) < 3:
+        raise ValueError("Неполный список плиток.")
+    count, = struct.unpack_from("!H", data)
+    cols, rows = (width+TILE-1)//TILE, (height+TILE-1)//TILE
+    if not 1 <= count <= min(MAX_TILES, cols*rows):
+        raise ValueError("Некорректное число плиток.")
+    raw = zstd_read(data[2:], count*(2 + TILE*TILE*3))
+    ids = np.frombuffer(raw, dtype=">u2", count=count).astype(np.int32)
+    if ids[-1] >= cols*rows or np.any(ids[1:] <= ids[:-1]):
+        raise ValueError("Индексы плиток вне порядка или размера области.")
+    blocks = np.frombuffer(raw, np.uint8, offset=2*count).reshape(count,TILE,TILE,3)
+    surface = np.zeros((rows*TILE,cols*TILE,3), dtype=np.uint8)
+    tiles = surface.reshape(rows,TILE,cols,TILE,3).transpose(0,2,1,3,4)
+    tiles[ids//cols,ids%cols] = blocks
+    if np.any(surface[height:]) or np.any(surface[:height,width:]):
+        raise ValueError("Данные вне границы области.")
+    return surface[:height,:width].tobytes()
+
+
 def panel_record(data, sizes, limit):
     """В локальном IPC тот же прямоугольник передаётся в поддерживаемом браузером DEFLATE."""
+    if len(data) >= 4 and data[3] == TILE_DELTA:
+        raise ValueError("Плитки требуют записи Zstandard.")
     if len(data)<4 or not data[3]&128:
         return data
     inspect_record(data,sizes,lambda _:False)
     _,_,_,_,_,_,w,h = REGION.unpack_from(data,MEDIA.size)
     offset = MEDIA.size+REGION.size
-    payload = zlib.compress(zstd_read(data[offset:],w*h*3),1)
+    kind = data[3] & 127
+    if kind == TILE_DELTA:
+        raw = expand_sparse(data[offset:],w,h)
+        kind = XOR_DELTA
+    else:
+        raw = zstd_read(data[offset:],w*h*3)
+    payload = zlib.compress(raw,1)
     if offset+len(payload)>limit:
         raise ValueError("Превышен размер кадра панели.")
-    return data[:3]+bytes([data[3]&127])+data[4:offset]+payload
+    return data[:3]+bytes([kind])+data[4:offset]+payload
 
 
 def inspect_record(data, sizes, vp8_key):
@@ -98,6 +152,8 @@ def inspect_record(data, sizes, vp8_key):
             or x + rw > width or y + rh > height or bool(rw) != bool(rh)
             or has_pixels != bool(rw) or (not rw and (x or y or flags & 128))):
         raise ValueError("Область за пределами экрана.")
+    if kind == TILE_DELTA and (not rw or not flags & 128):
+        raise ValueError("Плитки требуют непустой записи Zstandard.")
     if kind in KEYS:
         if (reference, dy, x, y, rw, rh) != (ANCHOR, 0, 0, 0, width, height):
             raise ValueError("Неполный опорный кадр.")
@@ -122,7 +178,7 @@ def shifted(rgb, dy):
     return dest
 
 
-def exact(rgb, stamp, previous=None, reference=ANCHOR, zstd_limit=0):
+def exact(rgb, stamp, previous=None, reference=ANCHOR, zstd_limit=0, allow_tiles=False):
     """RGB8 после захвата в выбранном разрешении. Самостоятельная запись или точная дельта."""
     import numpy as np
     height, width, channels = rgb.shape
@@ -161,11 +217,16 @@ def exact(rgb, stamp, previous=None, reference=ANCHOR, zstd_limit=0):
             portable = zlib.compress(raw, 1)
             # Получатель может пережать данные для панели. Обе формы должны
             # укладываться в бюджет очереди. Небольшие записи дешевле оставить как есть.
-            if zstd_limit and len(portable) <= zstd_limit and len(portable)>96:
+            best_mode, best = mode, portable
+            if zstd_limit and 96 < len(portable) <= zstd_limit:
                 alternate = zstd_pack(raw)
-                if alternate is not None and len(alternate)+8 < len(portable):
-                    return mode | 128, alternate
-            return mode, portable
+                if alternate is not None and len(alternate)+8 < len(best):
+                    best_mode, best = mode | 128, alternate
+                if allow_tiles and mode == XOR_DELTA and len(best) > 64:
+                    sparse = sparse_payload(array, changed[y:y+rh,x:x+rw])
+                    if sparse is not None and len(sparse)+8 < len(best):
+                        best_mode, best = TILE_DELTA | 128, sparse
+            return best_mode, best
         candidates = [candidate(kind,pixels)]
         if pixels.size >= 256:
             for axis, key_kind in ((1, LEFT_KEY), (0, UP_KEY)):
@@ -215,8 +276,9 @@ def restore(data, stamp, sizes, previous=None, reference=None):
 
 class ScreenEncoder:
     """Стоимость новой опоры и текущий бюджет решают, когда вернуться к видео."""
-    def __init__(self, allow_zstd=False):
+    def __init__(self, allow_zstd=False, allow_tiles=False):
         self.allow_zstd = allow_zstd
+        self.allow_tiles = allow_zstd and allow_tiles
         self.previous = None
         self.reference = ANCHOR
         self.last_key = -1
@@ -245,7 +307,7 @@ class ScreenEncoder:
                 self.probe_sample = None
                 return None
         record = exact(rgb, stamp, None if key else self.previous, ANCHOR if key else self.reference,
-                       limit - MEDIA.size - REGION.size if self.allow_zstd else 0)
+                       limit - MEDIA.size - REGION.size if self.allow_zstd else 0, self.allow_tiles)
         usual = min(limit, max(3000, rate//16)) if key else min(limit, max(400, rate//(6*fps)))
         if len(record) > usual:
             reference_sample = self.previous[::8, ::8] if same_size else self.probe_sample

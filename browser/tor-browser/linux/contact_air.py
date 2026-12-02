@@ -251,7 +251,7 @@ class Lobby:
                 writer.write(bytes([mask])+(b"S" if mask and self.tracks.spatial else b"")
                              +(b"RP" if mask and self.tracks.reserve_feedback else b"")
                              +(b"Z" if mask and self.tracks.prism else b"")
-                             +(b"T" if mask and self.tracks.prism and track_module["PRISM"]["_zstd"]() else b""))
+                             +(b"TM" if mask and self.tracks.prism and track_module["PRISM"]["_zstd"]() else b""))
                 await writer.drain()
                 return
             if isinstance(packet, dict) and set(packet) in ({"track", "room"}, {"trackPlayout", "room"}):
