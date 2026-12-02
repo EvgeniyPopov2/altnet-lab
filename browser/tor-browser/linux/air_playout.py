@@ -33,6 +33,31 @@ def queued_frames(fd):
         return 0
 
 
+class InputWait:
+    """Ожидание полной входящей записи, исключая занятый выход PulseAudio."""
+
+    def __init__(self):
+        self.started = None
+        self.elapsed = 0.0
+
+    def unavailable(self, now):
+        if self.started is None:
+            self.started = now
+
+    def output_blocked(self, now):
+        if self.started is not None:
+            self.elapsed += now - self.started
+            self.started = None
+
+    def complete_record(self, now):
+        if self.started is not None:
+            self.elapsed += now - self.started
+        elapsed = self.elapsed
+        self.started = None
+        self.elapsed = 0.0
+        return elapsed
+
+
 class Reserve:
     def __init__(self):
         self.target = SHORT
@@ -42,8 +67,10 @@ class Reserve:
         self.ignore_gap_until = 0.0
         self.recovering = False
 
-    def observe(self, now, *, video, start, underrun):
-        gap = 0.0 if self.last is None else now - self.last
+    def observe(self, now, *, video, start, underrun, input_wait=None):
+        # Native-путь передаёт только наблюдаемое ожидание входа при свободном
+        # выходе. Это локальная доступность PCM, не измеритель сетевого RTT.
+        gap = (0.0 if self.last is None else now - self.last) if input_wait is None else input_wait
         self.last = now
         self.video = video
         # Камера не начинает речь заново: сохраняем уже выбранный запас
@@ -268,6 +295,7 @@ def play(sink):
             raise OSError("PulseAudio connection")
 
     policy = Reserve()
+    input_wait = InputWait()
     applied = SHORT
     pending = None
     retry_at = 0.0
@@ -334,10 +362,13 @@ def play(sink):
             capacity = lib.pa_stream_writable_size(stream)
             if capacity == C.c_size_t(-1).value:
                 raise OSError("PulseAudio size")
+            if (capacity < 2 or audio) and input_wait.started is not None:
+                input_wait.output_blocked(time.monotonic())
             if capacity >= 2 and not audio:
                 try:
                     chunk = os.read(0, FRAME_BYTES + 1 - len(record))
                 except BlockingIOError:
+                    input_wait.unavailable(time.monotonic())
                     chunk = None
                 if chunk == b"":
                     if record:
@@ -345,13 +376,16 @@ def play(sink):
                     return
                 if chunk:
                     record.extend(chunk)
+                    if len(record) < FRAME_BYTES + 1:
+                        input_wait.unavailable(time.monotonic())
                 if len(record) == FRAME_BYTES + 1:
                     flags = record[0]
                     if flags > 3:
                         raise ValueError("Неизвестный тип аудиокадра")
                     now = time.monotonic()
                     target = policy.observe(
-                        now, video=bool(flags & 1), start=bool(flags & 2), underrun=underrun
+                        now, video=bool(flags & 1), start=bool(flags & 2), underrun=underrun,
+                        input_wait=input_wait.complete_record(now)
                     )
                     underrun = False
                     if target != applied and pending is None and now >= retry_at:

@@ -2,6 +2,7 @@
 """Linux regression test. Two isolated processes use real TLS, Opus and synthetic PCM pipes."""
 import array
 import asyncio
+from collections import deque
 from contextlib import ExitStack
 import json
 import math
@@ -18,7 +19,7 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "browser/tor-browser/linux"))
@@ -111,6 +112,117 @@ def not_running(pid):
 
 
 class PlayoutReserveTests(unittest.TestCase):
+    def input_wait_trace(self, *, output_block=None, input_block=None, underrun_at=None, seconds=3):
+        from air_playout import InputWait, Reserve
+        # Производитель, FIFO и доступность выхода имеют независимые часы.
+        frames = list(range(seconds * 50))
+        pending = deque((input_block[1] if input_block and input_block[0] <= n * 20 < input_block[1]
+                         else n * 20, n) for n in frames)
+        fifo, consumed, trace = deque(), [], []
+        reserve, wait = Reserve(), InputWait()
+        underrun_seen, maximum_queue = False, 0
+        for tick in range(seconds * 1000 + 1):
+            now = tick / 1000
+            while pending and pending[0][0] <= tick:
+                fifo.append(pending.popleft()[1])
+            maximum_queue = max(maximum_queue, len(fifo))
+            if output_block and output_block[0] <= tick < output_block[1]:
+                wait.output_blocked(now)
+                continue
+            if not fifo:
+                wait.unavailable(now)
+                continue
+            while fifo:
+                elapsed = wait.complete_record(now)
+                underrun = underrun_at is not None and tick >= underrun_at and not underrun_seen
+                underrun_seen |= underrun
+                target = reserve.observe(now, video=True, start=not consumed, underrun=underrun,
+                                         input_wait=elapsed)
+                trace.append((tick, elapsed, target))
+                consumed.append(fifo.popleft())
+        self.assertEqual(consumed, frames, "Входные записи нельзя терять или переставлять")
+        self.assertLessEqual(maximum_queue, 32)
+        return trace
+
+    def test_output_backpressure_is_not_input_starvation(self):
+        from air_playout import SHORT
+        trace = self.input_wait_trace(output_block=(1000, 1240))
+        self.assertEqual(max(target for _, _, target in trace), SHORT)
+
+    def test_output_pause_excluded_but_real_input_wait_kept(self):
+        from air_playout import MEDIUM
+        trace = self.input_wait_trace(output_block=(1000, 1100), input_block=(1000, 1240))
+        _, wait, target = next(row for row in trace if row[0] == 1240)
+        self.assertAlmostEqual(wait, .159)
+        self.assertEqual(target, MEDIUM)
+
+    def test_input_starvation_and_underrun_still_select_long(self):
+        from air_playout import LONG
+        for scenario in ({"input_block": (1000, 1240)},
+                         {"output_block": (1000, 1240), "underrun_at": 1240}):
+            with self.subTest(scenario=scenario):
+                trace = self.input_wait_trace(**scenario)
+                self.assertEqual(next(row[2] for row in trace if row[0] == 1240), LONG)
+
+    def test_input_wait_recovery_keeps_eight_second_steps(self):
+        from air_playout import SHORT, MEDIUM, LONG
+        trace = self.input_wait_trace(input_block=(1000, 1240), seconds=20)
+        changes = []
+        for row in trace:
+            if not changes or changes[-1][2] != row[2]:
+                changes.append(row)
+        self.assertEqual([row[2] for row in changes], [SHORT, LONG, MEDIUM, SHORT])
+        self.assertGreaterEqual(changes[2][0] - changes[1][0], 8000)
+        self.assertGreaterEqual(changes[3][0] - changes[2][0], 8000)
+
+    def test_partial_record_wait_in_actual_play_loop_without_eagain(self):
+        import ctypes as C
+        import air_playout as ap
+        clock, output, targets = [0.0], [], []
+        first, second = b"\x01\x20" * 960, b"\x02\x30" * 960
+        chunks = iter((b"\x02" + first, b"\x00", second, b""))
+        lib = Mock()
+        lib.pa_mainloop_new.return_value = 1
+        lib.pa_mainloop_get_api.return_value = SimpleNamespace(contents=Mock(io_new=Mock(return_value=1)))
+        lib.pa_context_new.return_value = 1
+        lib.pa_context_connect.return_value = 0
+        lib.pa_context_get_state.return_value = 4
+        lib.pa_stream_new.return_value = 1
+        lib.pa_stream_connect_playback.return_value = 0
+        lib.pa_stream_get_state.return_value = 2
+        lib.pa_stream_get_buffer_attr.return_value = C.pointer(ap.attributes(ap.SHORT))
+        lib.pa_stream_get_index.return_value = 0
+        lib.pa_stream_writable_size.return_value = ap.FRAME_BYTES
+
+        def write(_stream, data, count, *_args):
+            output.append(data[:count])
+            if len(output) == 1:
+                clock[0] = .02
+            return 0
+
+        def iterate(*_args):
+            # Первый read сразу дал заголовок; EAGAIN вообще не было.
+            # Обычный блокирующий mainloop ждёт оставшиеся PCM 240 мс.
+            self.assertEqual(clock[0], .02)
+            clock[0] = .26
+            return 0
+
+        def resize(_stream, attr, *_args):
+            targets.append(C.cast(attr, C.POINTER(ap.BufferAttr)).contents.tlength // 96)
+            return 1
+
+        lib.pa_stream_write.side_effect = write
+        lib.pa_mainloop_iterate.side_effect = iterate
+        lib.pa_stream_set_buffer_attr.side_effect = resize
+        with patch.object(ap, "library", return_value=lib), patch.object(ap, "report"), \
+             patch.object(ap.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(ap.os, "set_blocking"), patch.object(ap.os, "read", side_effect=lambda *_: next(chunks)):
+            ap.play("test-output")
+        self.assertEqual(output, [first, second])
+        self.assertEqual(targets, [ap.LONG], "Ожидание хвоста записи нельзя пропускать без EAGAIN")
+        lib.pa_mainloop_iterate.assert_called_once()
+        lib.pa_mainloop_free.assert_called_once_with(1)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "Проверяется очередь Linux pipe")
     def test_paced_silence_never_spends_the_device_reserve(self):
         from air_playout import PauseRecovery
