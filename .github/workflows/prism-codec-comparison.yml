@@ -15,6 +15,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libjxl-tools ffmpeg espeak-ng python3-pil python3-numpy
+      - name: Compare low-delay camera encoders on the same recorded face
+        run: |
+          curl --fail --location --retry 2 -o "$RUNNER_TEMP/foreman.y4m" https://media.xiph.org/video/derf/y4m/foreman_cif.y4m
+          /usr/bin/python3 -IB tests/bench-prism-camera.py < "$RUNNER_TEMP/foreman.y4m"
       - name: Build verified Xiph Opus 1.6.1 with deep redundancy
         run: |
           cd "$RUNNER_TEMP"
