@@ -1,5 +1,6 @@
 """Проигрыватель одного участника. Один поток PulseAudio на весь звонок."""
 
+from array import array
 import ctypes as C
 import os
 from pathlib import Path
@@ -12,11 +13,9 @@ SHORT, MEDIUM, LONG = 140, 420, 700
 STABLE_SECONDS = 8.0
 DEFAULT = 0xFFFFFFFF
 ADJUST_LATENCY = 0x2000
-VARIABLE_RATE = 0x0400
 AUTO_TIMING_UPDATE = 0x0008
 INTERPOLATE_TIMING = 0x0002
 RATE = 48000
-CATCHUP_RATE = 49440  # До 3% только при накопившемся звуке.
 
 
 class Reserve:
@@ -53,6 +52,59 @@ class Reserve:
                 self.target = MEDIUM if self.target == LONG else SHORT
             self.stable_since = now
         return self.target
+
+
+class PauseRecovery:
+    """Убирает до 5 мс из середины тихой паузы, сохраняя речь и частоту звука."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.background_frames = 0
+
+    @staticmethod
+    def removable(samples):
+        peak = max(max(samples), -min(samples))
+        if peak <= 160:  # Ниже -46 dBFS.
+            return RATE // 200
+        if peak > 4096:
+            return 0
+        # Для слабого периодического фона сшиваем только одинаковую фазу.
+        # Проверяем совпадение по всему кадру, чтобы защитить начала согласных.
+        middle = len(samples) // 2
+        crossings = [i for i in range(middle - RATE // 200, middle + 1) if samples[i - 1] <= 0 < samples[i]]
+        if len(crossings) < 2:
+            return 0
+        lag = crossings[-1] - crossings[0]
+        if lag < 48:
+            return 0
+        # Opus может сместить пересечение нуля на отсчёт или два.
+        positions = range(lag + 2, len(samples), 4)
+        energy = sum(samples[i] ** 2 for i in positions)
+        if not energy:
+            return 0
+        for shift in (0, -1, 1, -2, 2):
+            distance = lag + shift
+            if distance > RATE // 200:
+                continue
+            error = sum((samples[i] - samples[i - distance]) ** 2 for i in positions)
+            if error < energy * .006:
+                return distance
+        return 0
+
+    def shorten(self, frame):
+        samples = array("h", frame)
+        count = self.removable(samples)
+        self.background_frames = self.background_frames + 1 if count else 0
+        if self.background_frames < 5:
+            return frame
+        middle = len(samples) // 2 - count // 2
+        fade = 48
+        for i in range(fade):
+            samples[middle + i] = (samples[middle + i] * (fade - i) + samples[middle + count + i] * i) // fade
+        del samples[middle + fade : middle + fade + count]
+        return samples.tobytes()
 
 
 class SampleSpec(C.Structure):
@@ -109,7 +161,6 @@ def library():
         "stream_set_buffer_attr": (P, [P, attr, Success, P]),
         "stream_get_buffer_attr": (attr, [P]),
         "stream_get_latency": (C.c_int, [P, C.POINTER(C.c_uint64), C.POINTER(C.c_int)]),
-        "stream_update_sample_rate": (P, [P, C.c_uint32, Success, P]),
         "stream_get_index": (C.c_uint32, [P]),
         "operation_unref": (None, [P]),
         "stream_disconnect": (C.c_int, [P]),
@@ -158,19 +209,7 @@ def play(sink):
     retry_at = 0.0
     underrun = False
 
-    rate = RATE
-    rate_pending = None
-    rate_retry_at = 0.0
-
-    @Success
-    def rate_changed(_stream, success, _user):
-        nonlocal rate, rate_pending, rate_retry_at
-        if success:
-            rate = rate_pending
-            rate_retry_at = time.monotonic() + 0.25
-        else:
-            rate_retry_at = time.monotonic() + 2.0
-        rate_pending = None
+    pauses = PauseRecovery()
 
     @Notify
     def underflow(_stream, _user):
@@ -208,7 +247,7 @@ def play(sink):
                 stream,
                 os.fsencode(sink),
                 C.byref(attributes(SHORT)),
-                ADJUST_LATENCY | VARIABLE_RATE | AUTO_TIMING_UPDATE | INTERPOLATE_TIMING,
+                ADJUST_LATENCY | AUTO_TIMING_UPDATE | INTERPOLATE_TIMING,
                 None,
                 None,
             )
@@ -263,8 +302,10 @@ def play(sink):
                             retry_at = now + 2.0
                     if flags & 2 or origin is None:
                         origin, frame_index = now, 0
-                    desired_rate = RATE
-                    if policy.recovering:
+                    audio = bytes(record[1:])
+                    if flags & 2 or not policy.recovering:
+                        pauses.reset()
+                    else:
                         latency, negative = C.c_uint64(), C.c_int()
                         if (
                             lib.pa_stream_get_latency(stream, C.byref(latency), C.byref(negative)) == 0
@@ -273,18 +314,11 @@ def play(sink):
                             lead = latency.value / 1e6
                             extra = now - origin - frame_index * 0.02 + lead
                             margin = 0.045 if flags & 1 else 0.09
-                            if extra > margin + (0.0 if rate == CATCHUP_RATE else 0.04) and lead > 0.035:
-                                desired_rate = CATCHUP_RATE
-                    if desired_rate != rate and rate_pending is None and now >= rate_retry_at:
-                        rate_pending = desired_rate
-                        op = lib.pa_stream_update_sample_rate(stream, desired_rate, rate_changed, None)
-                        if op:
-                            lib.pa_operation_unref(op)
-                        else:
-                            rate_pending = None
-                            rate_retry_at = now + 2.0
+                            if extra > margin and lead > 0.035:
+                                audio = pauses.shorten(audio)
+                            else:
+                                pauses.reset()
                     frame_index += 1
-                    audio = bytes(record[1:])
                     record.clear()
             if capacity >= 2 and audio:
                 count = min(capacity & ~1, len(audio))
