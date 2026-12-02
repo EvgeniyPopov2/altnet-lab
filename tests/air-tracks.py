@@ -439,9 +439,44 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(asyncio.IncompleteReadError):
                         await peer.receive("a", "room", desc, reader, Writer())
                 self.assertEqual(replies, [b"A"] + [track_ack(False,40)]*3)
-                self.assertEqual([call.args for call in hold.await_args_list], [(.12,)]*3 if busy else [])
+                hold.assert_not_awaited()
+                self.assertEqual(peer.stages["panelWaits"], 3 if busy else 0)
+                self.assertEqual(peer.stages["panelEarlyAcks"], 0)
                 self.assertEqual(peer.stages["lowReserveFrames"], 3)
                 self.assertEqual(peer.stages["receiveVoiceHoldMs"], 0)
+
+    async def test_panel_grants_credit_only_when_its_decoder_is_ready(self):
+        peer = endpoint("b", "ab")
+        def poll(busy):
+            return peer.snapshot(["720p30"], busy=busy, spatial=True, reserve_feedback=True)
+        poll([])
+        desc = {"v":3,"id":"a"*32,"source":"camera","format":"720p30","codec":"vp8"}
+        reader = asyncio.StreamReader()
+        replies = asyncio.Queue()
+        class Writer:
+            def write(self, data): replies.put_nowait(data)
+            async def drain(self): pass
+        task = asyncio.create_task(peer.receive("a","room",desc,reader,Writer()))
+        try:
+            self.assertEqual(await asyncio.wait_for(replies.get(),1),b"A")
+            poll(["a"])
+            data = picture("720p30")[:6] + struct.pack("<HH",256,144)
+            reader.feed_data(struct.pack("!II",10,len(data))+data)
+            queue = peer.incoming["a"][1]
+            async def pending():
+                while queue.panel_drained is None:
+                    await asyncio.sleep(0)
+            await asyncio.wait_for(pending(),1)
+            blocked = queue.panel_drained
+            self.assertEqual(len(poll(["a"])["tracks"]["a"]["frames"]), 1)
+            self.assertFalse(blocked.done())
+            poll([])
+            self.assertTrue(blocked.done())
+            self.assertEqual(await asyncio.wait_for(replies.get(),1),track_ack(False,220))
+            self.assertEqual(peer.stages["panelEarlyAcks"],1)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def test_playout_changes_while_receiver_has_no_video_frames(self):
         peer = endpoint("b", "ab")
