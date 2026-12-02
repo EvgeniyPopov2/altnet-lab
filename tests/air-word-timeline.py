@@ -61,6 +61,8 @@ def qa_sent(packet):
 def instrument(source):
     functions = [fixture_dir, qa_write, qa_frame, qa_sent]
     hooks = [
+        ("    latency = 40 if recording else 140",
+         "    latency = 40 if recording else 140\n    if not recording:\n        fixture_dir()\n        latency = 700"),
         ("class VoiceError(", "\n".join(inspect.getsource(fn) for fn in functions) + "\n\nclass VoiceError("),
         ("                    pcm = self.session.noise.process(pcm)",
          "                    captured_at = time.monotonic_ns()\n                    pcm = self.session.noise.process(pcm)"),
