@@ -131,7 +131,7 @@ def sample(ui,phase):
     # Срез записи заканчивается до вычисления корреляции для обоих направлений.
     audio=ui("av_sweep_speech",checkParts=True,traceEdges=True)
     assert 0<=coalesced<=drawn and 0<=distinct<=drawn,(phase,drawn,distinct,coalesced)
-    keys=("prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","staleScreenFrames","screenSourceSkips","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy")
+    keys=("prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","staleScreenFrames","screenSourceSkips","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy")
     monotone=all(key in before and key in after and after[key]>=before[key] for key in keys)
     video_observed=video_observed and monotone
     counts={key:after[key]-before[key] if monotone else 0 for key in keys}
@@ -197,6 +197,8 @@ def runner(ui,cfg):
         print("Unshaped overlay qdiscs",sorted(queues),flush=True)
     check_unshaped()
     for phase in PHASES:
+        if phase in ("window2","window3"):
+            assert ui("hd_prism_text",start=phase=="window2")
         guest["exchange"](cfg,"avReady"+phase,True)
         guest["exchange"](cfg,"avGo"+phase)
         result[phase]=sample(ui,phase)
@@ -260,6 +262,9 @@ def host(e,slot,wait,mark):
         slot("avGo"+phase,True)
         result[phase]=sample(ui,phase)
         assert room==ui("air_room")
+        if phase=="window2":
+            result[phase]["exactMarker"]=ui("hd_prism_marker")
+            mark("Visible exact RGB fields on node1 "+str(result[phase]["exactMarker"]))
         mark("Received on node1 "+phase+" "+json.dumps(result[phase]))
         wait(lambda:slot("avDone"+phase),bool,"remote sampled: "+phase,100)
         slot("avAck"+phase,True)

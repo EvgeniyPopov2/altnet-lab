@@ -13,11 +13,78 @@ KEYS = (EXACT_KEY, LEFT_KEY, UP_KEY)
 EXACT = (*KEYS, EXACT_DELTA, LEFT_DELTA, UP_DELTA, XOR_DELTA)
 
 
+# Альтернативный энтропийный кодер. Вызов происходит только на доверенной Ubuntu;
+# длина одного кадра, ожидаемый размер результата и рабочая память ограничены.
+import ctypes
+import ctypes.util
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def _zstd():
+    c = ctypes
+    name = c.util.find_library("zstd")
+    if not name:
+        return None
+    try:
+        lib = c.CDLL(name)
+        for func, args, result in (
+                ("ZSTD_compressBound",[c.c_size_t],c.c_size_t),
+                ("ZSTD_compress",[c.c_void_p,c.c_size_t,c.c_void_p,c.c_size_t,c.c_int],c.c_size_t),
+                ("ZSTD_decompress",[c.c_void_p,c.c_size_t,c.c_void_p,c.c_size_t],c.c_size_t),
+                ("ZSTD_getFrameContentSize",[c.c_void_p,c.c_size_t],c.c_ulonglong),
+                ("ZSTD_findFrameCompressedSize",[c.c_void_p,c.c_size_t],c.c_size_t),
+                ("ZSTD_isError",[c.c_size_t],c.c_uint)):
+            routine = getattr(lib,func)
+            routine.argtypes, routine.restype = args,result
+        return lib
+    except (AttributeError,OSError):
+        return None
+
+
+def zstd_pack(raw):
+    lib = _zstd()
+    if not lib:
+        return None
+    output = ctypes.create_string_buffer(lib.ZSTD_compressBound(len(raw)))
+    n = lib.ZSTD_compress(output,len(output),raw,len(raw),1)
+    if lib.ZSTD_isError(n):
+        raise ValueError("Ошибка сжатия области.")
+    return ctypes.string_at(output,n)
+
+
+def zstd_read(data, expected):
+    lib = _zstd()
+    if not lib or not 0 < expected <= 1920*1080*3 or not data:
+        raise ValueError("Неподдерживаемая область Zstandard.")
+    if lib.ZSTD_getFrameContentSize(data,len(data))!=expected or lib.ZSTD_findFrameCompressedSize(data,len(data))!=len(data):
+        raise ValueError("Неверная длина записи Zstandard.")
+    output = ctypes.create_string_buffer(expected)
+    n = lib.ZSTD_decompress(output,expected,data,len(data))
+    if n!=expected or lib.ZSTD_isError(n):
+        raise ValueError("Неполный кадр Zstandard.")
+    return output.raw
+
+
+def panel_record(data, sizes, limit):
+    """В локальном IPC тот же прямоугольник передаётся в поддерживаемом браузером DEFLATE."""
+    if len(data)<4 or not data[3]&128:
+        return data
+    inspect_record(data,sizes,lambda _:False)
+    _,_,_,_,_,_,w,h = REGION.unpack_from(data,MEDIA.size)
+    offset = MEDIA.size+REGION.size
+    payload = zlib.compress(zstd_read(data[offset:],w*h*3),1)
+    if offset+len(payload)>limit:
+        raise ValueError("Превышен размер кадра панели.")
+    return data[:3]+bytes([data[3]&127])+data[4:offset]+payload
+
+
 def inspect_record(data, sizes, vp8_key):
     if len(data) <= MEDIA.size:
         raise ValueError("Короткая запись Призмы.")
-    magic, kind = MEDIA.unpack_from(data)
-    if magic != MAGIC or kind not in (*EXACT, MOTION_KEY, MOTION_DELTA):
+    magic, flags = MEDIA.unpack_from(data)
+    kind = flags & 127
+    if magic != MAGIC or kind not in (*EXACT, MOTION_KEY, MOTION_DELTA) or (flags & 128 and kind not in EXACT):
         raise ValueError("Неизвестный формат Призмы.")
     if kind in (MOTION_KEY, MOTION_DELTA):
         if vp8_key(data[MEDIA.size:]) != (kind == MOTION_KEY):
@@ -29,7 +96,7 @@ def inspect_record(data, sizes, vp8_key):
     has_pixels = len(data) > MEDIA.size + REGION.size
     if ((width, height) not in sizes or abs(dy) > 32 or abs(dy) >= height
             or x + rw > width or y + rh > height or bool(rw) != bool(rh)
-            or has_pixels != bool(rw) or (not rw and (x or y))):
+            or has_pixels != bool(rw) or (not rw and (x or y or flags & 128))):
         raise ValueError("Область за пределами экрана.")
     if kind in KEYS:
         if (reference, dy, x, y, rw, rh) != (ANCHOR, 0, 0, 0, width, height):
@@ -55,7 +122,7 @@ def shifted(rgb, dy):
     return dest
 
 
-def exact(rgb, stamp, previous=None, reference=ANCHOR):
+def exact(rgb, stamp, previous=None, reference=ANCHOR, zstd_limit=0):
     """RGB8 после захвата в выбранном разрешении. Самостоятельная запись или точная дельта."""
     import numpy as np
     height, width, channels = rgb.shape
@@ -89,21 +156,26 @@ def exact(rgb, stamp, previous=None, reference=ANCHOR):
         raise ValueError("Неверный номер независимой опоры.")
     payload = b""
     if rw:
-        def compressed(array):
-            return zlib.compress(array.tobytes(), 1)
-        payload = compressed(pixels)
+        def candidate(mode, array):
+            raw = array.tobytes()
+            portable = zlib.compress(raw, 1)
+            # Получатель может пережать данные для панели. Обе формы должны
+            # укладываться в бюджет очереди. Небольшие записи дешевле оставить как есть.
+            if zstd_limit and len(portable) <= zstd_limit and len(portable)>96:
+                alternate = zstd_pack(raw)
+                if alternate is not None and len(alternate)+8 < len(portable):
+                    return mode | 128, alternate
+            return mode, portable
+        candidates = [candidate(kind,pixels)]
         if pixels.size >= 256:
-            # Пропускаем три полных прохода по несжимаемому шуму при живом захвате
-            # через отдельную оценку бюджета в ScreenEncoder.
-            candidates = [(kind, payload)]
             for axis, key_kind in ((1, LEFT_KEY), (0, UP_KEY)):
                 predicted = pixels.copy()
                 if axis == 1: predicted[:,1:] -= pixels[:,:-1]
                 else: predicted[1:] -= pixels[:-1]
-                candidates.append((key_kind + int(kind == EXACT_DELTA), compressed(predicted)))
+                candidates.append(candidate(key_kind + int(kind == EXACT_DELTA),predicted))
             if kind == EXACT_DELTA:
-                candidates.append((XOR_DELTA, compressed(pixels ^ base[y:y+rh,x:x+rw])))
-            kind, payload = min(candidates, key=lambda pair: len(pair[1]))
+                candidates.append(candidate(XOR_DELTA,pixels ^ base[y:y+rh,x:x+rw]))
+        kind, payload = min(candidates, key=lambda pair: len(pair[1]))
     header = MEDIA.pack(MAGIC, kind) + REGION.pack(width, height, reference, dy, x, y, rw, rh)
     return header + payload
 
@@ -111,8 +183,9 @@ def exact(rgb, stamp, previous=None, reference=ANCHOR):
 def restore(data, stamp, sizes, previous=None, reference=None):
     """Эталон для независимой проверки декодера панели и передачи пиксель в пиксель."""
     import numpy as np
-    if len(data) < 4 or data[3] not in EXACT:
+    if len(data) < 4 or (data[3]&127) not in EXACT:
         raise ValueError("Ожидалась точная область.")
+    data = panel_record(data, sizes, 1920*1080*3+65536)
     key = inspect_record(data, sizes, lambda _: False)
     w, h, parent, dy, x, y, rw, rh = REGION.unpack_from(data, MEDIA.size)
     if not 0 <= stamp < ANCHOR:
@@ -142,7 +215,8 @@ def restore(data, stamp, sizes, previous=None, reference=None):
 
 class ScreenEncoder:
     """Стоимость новой опоры и текущий бюджет решают, когда вернуться к видео."""
-    def __init__(self):
+    def __init__(self, allow_zstd=False):
+        self.allow_zstd = allow_zstd
         self.previous = None
         self.reference = ANCHOR
         self.last_key = -1
@@ -160,7 +234,8 @@ class ScreenEncoder:
             if len(zlib.compress(residual.tobytes(),1)) > residual.size * .90:
                 self.previous, self.reference, self.next_probe = None, ANCHOR, stamp + 1000
                 return None
-        record = exact(rgb, stamp, None if key else self.previous, ANCHOR if key else self.reference)
+        record = exact(rgb, stamp, None if key else self.previous, ANCHOR if key else self.reference,
+                       limit - MEDIA.size - REGION.size if self.allow_zstd else 0)
         # Первое изображение можно накопить, устойчивый поток укладывается в бюджет кадра.
         allowance = min(limit, max(3000, rate//16)) if key else min(limit, max(400, rate//(6*fps)))
         if len(record) > allowance:

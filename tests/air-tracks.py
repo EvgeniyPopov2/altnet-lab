@@ -336,7 +336,7 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receiver.format_mask("a", "room"), 0)
 
         sender = endpoint("a", "ab")
-        responses = [b"", b"\x01SRP", b"\x01SRP", b"\x01SR", b"\x01S", b"\x01", bytes([0]), bytes([1]), bytes([15]), bytes([8])]
+        responses = [b"", b"\x01SRPZT", b"\x01SRPZ", b"\x01SRP", b"\x01SRPZT", b"\x01SRP", b"\x01SRP", b"\x01SR", b"\x01S", b"\x01", bytes([0]), bytes([1]), bytes([15]), bytes([8])]
         async def handler(reader, writer):
             query = json.loads(await reader.readline())
             self.assertEqual(query, {"room": "room", "trackFormats": 1})
@@ -360,6 +360,9 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             sender.lobby.signal_stream = cold_dial
             self.assertEqual(await sender.agreed_format("camera", "1080p60"), "1080p60")
             self.assertEqual(attempts,2)
+            for expected in (6,5,4):
+                self.assertEqual(await sender.agreed_mode("screen","720p30",None,True,True,True),("720p30",expected))
+            self.assertEqual(await sender.agreed_mode("screen","720p30",None,True,True,False),("720p30",4))
             self.assertEqual(await sender.agreed_mode("screen","720p30",None,True,True),("720p30",4))
             self.assertEqual(await sender.agreed_mode("camera","720p30",None,True,True),("720p30",3))
             self.assertEqual(await sender.agreed_mode("screen","720p30",None,True,True),("720p30",3))

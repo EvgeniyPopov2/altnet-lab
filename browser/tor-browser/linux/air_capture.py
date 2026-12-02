@@ -123,7 +123,7 @@ def worker(settings):
     geometry, kind, source, options, max_frame, *extra = settings
     modes = extra[0] if extra else None
     prism = runpy.run_path(str(Path(__file__).with_name("air_prism.py"))) if len(extra) > 1 and extra[1] else None
-    exact_screen = prism["ScreenEncoder"]() if prism else None
+    exact_screen = prism["ScreenEncoder"](len(extra)>2 and extra[2]) if prism else None
     independent_motion = True
     width, height, _ = geometry
     control = sys.stdin.fileno()
@@ -220,7 +220,7 @@ async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen
             options = {k.lstrip("-"):v for k,v in options.items()}
         if tracks.local is not desc:
             return
-        settings = json.dumps([geometry,kind,source,options,max_frame,modes,desc.get("codec")=="altnet-prism-1"])
+        settings = json.dumps([geometry,kind,source,options,max_frame,modes,desc.get("codec")=="altnet-prism-1",getattr(tracks,"prism_zstd",False)])
         proc = await asyncio.create_subprocess_exec(sys.executable,"-IB",str(Path(__file__).resolve()),settings,
             stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
         try:

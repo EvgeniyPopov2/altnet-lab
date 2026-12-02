@@ -285,6 +285,28 @@ class Panel:
         if op == "hd_camera":
             tap(self.b, "button", "HD-камера" if data["start"] else "Выключить HD-камеру")
             return True
+        if op == "hd_prism_text":
+            return self.b.panel("""const d=win.document;
+                if(win.__qaPrism){win.clearInterval(win.__qaPrism.timer);win.__qaPrism.box.remove();delete win.__qaPrism;}
+                if(!args[0])return true;
+                const box=d.createElement('div'), label=d.createElement('pre'), caret=d.createElement('span');
+                box.style.cssText='position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:linear-gradient(to bottom,#215385 50%,#b53f68 50%);color:white;overflow:hidden';
+                label.style.cssText='font:32px monospace;margin:4%;white-space:pre';
+                caret.style.cssText='position:absolute;width:3%;height:4%;top:75%;background:#faf0bc';
+                box.append(label,caret);(d.querySelector('dialog[open]')??d.body).append(box);
+                let n=0;const paint=()=>{n++;label.textContent='AltNet Prism 1 / Ubuntu '+String(n).padStart(6,'0')+' — Живой текст';caret.style.left=(5+(n%34)*2.5)+'%';};
+                paint();win.__qaPrism={box,timer:win.setInterval(paint,80)};return true;""",data["start"])
+        if op == "hd_prism_marker":
+            return self.b.panel("""const c=win.document.querySelector('.air-track-stage canvas');
+                if(!c||!c.width||!c.height)return false;
+                const ctx=c.getContext('2d',{willReadFrequently:true});
+                const a=[33,83,133],b=[181,63,104];let na=0,nb=0;
+                for(let y=.15;y<.95;y+=.1)for(let x=.15;x<.95;x+=.1){
+                    const p=ctx.getImageData(Math.floor(x*c.width),Math.floor(y*c.height),1,1).data;
+                    if(a.every((v,i)=>v===p[i]))na++;
+                    if(b.every((v,i)=>v===p[i]))nb++;
+                }
+                return na>=5&&nb>=5;""")
         if op == "hd_motion":
             return self.b.panel("""const d=win.document, box=d.createElement('div'), style=d.createElement('style');
               box.dataset.qaMotion='';style.textContent='@keyframes qaPan {to {background-position: 79px 49px}}';

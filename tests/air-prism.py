@@ -36,6 +36,21 @@ class ExactScreen(unittest.TestCase):
                     prism["restore"](same,80,sizes,first,17)
                 self.assertTrue(np.array_equal(b,prism["restore"](prism["exact"](b,95),95,sizes)))
 
+    @unittest.skipUnless(prism["_zstd"](),"Нет системной libzstd")
+    def test_zstd_negotiation_and_bounded_local_conversion(self):
+        a=np.zeros((144,256,3),dtype=np.uint8)
+        a[30:68,16:145]=(21,170,252)
+        packet=prism["exact"](a,17,zstd_limit=96*1024-22)
+        self.assertTrue(packet[3]&128)
+        portable=prism["panel_record"](packet,sizes,96*1024)
+        self.assertFalse(portable[3]&128)
+        self.assertTrue(np.array_equal(a,prism["restore"](portable,17,sizes)))
+        for damaged in (packet+b"z",packet[:-1],packet[:22]+prism["zstd_pack"](b"short")):
+            with self.assertRaises(ValueError):
+                prism["panel_record"](damaged,sizes,96*1024)
+        with self.assertRaises(ValueError):
+            prism["panel_record"](packet,sizes,22)
+
     def test_invalid_headers_and_deflate_output(self):
         a = np.zeros((144,256,3),dtype=np.uint8); good=prism["exact"](a,1)
         for bad in (b"",b"ZZ"+good[2:],good[:10],good[:22]+zlib.compress(bytes(256*144*3+1)),
