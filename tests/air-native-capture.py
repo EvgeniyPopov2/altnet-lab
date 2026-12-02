@@ -129,8 +129,13 @@ class CaptureGraphLifetime(unittest.TestCase):
         self.assertEqual(result["sizes"], [[256, 144], [128, 72]] * 6)
         self.assertEqual(len(result["snapshots"]), 12)
         self.assertTrue(all(row["graphs"] == 1 for row in result["snapshots"]), result)
-        first = result["snapshots"][0]["threads"]
-        self.assertLessEqual(max(row["threads"] for row in result["snapshots"]), first + 1, result)
+        # Масштабирование может иметь дополнительный пул по сравнению
+        # с кадром исходного размера. Проверяем отсутствие накопления
+        # при возврате к той же геометрии, а не равенство разных пулов.
+        pools = {}
+        for size, row in zip(result["sizes"], result["snapshots"]):
+            initial = pools.setdefault(tuple(size), row["threads"])
+            self.assertLessEqual(row["threads"], initial + 1, result)
         self.assertEqual(result["finalThreads"], result["initialThreads"])
 
 
