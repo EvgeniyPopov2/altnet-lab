@@ -1184,15 +1184,20 @@ class Room:
         while True:
             first=await queue.get()
             group=[first]
-            if meter.distant_video and first!=b"\x00\x00":
-                # На дальнем маршруте пять исходных 20-мс кадров могут разделить
-                # один заголовок TLS/TCP. Граница каждого кадра сохраняется.
-                deadline=time.monotonic()+.084
-                while len(group)<5:
-                    try:
-                        group.append(await asyncio.wait_for(queue.get(),deadline-time.monotonic()))
-                    except asyncio.TimeoutError:
-                        break
+            deadline = time.monotonic() + .084 if meter.distant_video and first != b"\x00\x00" else None
+            # После паузы захвата готовые кадры забираем одной ограниченной пачкой.
+            # Это позволяет передатчику догнать микрофон без удаления речи из очереди.
+            # На быстром маршруте ожидание дополнительных кадров отсутствует.
+            while len(group) < 5:
+                if not queue.empty():
+                    group.append(queue.get_nowait())
+                    continue
+                if deadline is None:
+                    break
+                try:
+                    group.append(await asyncio.wait_for(queue.get(), deadline - time.monotonic()))
+                except asyncio.TimeoutError:
+                    break
             writer.write(b"".join(group))
             await asyncio.wait_for(writer.drain(), 5)
 

@@ -32,7 +32,7 @@ jobs:
           python3 -B tests/air-tracks.py
           python3 -B tests/air-quality-observations.py
           python3 -IB tests/air-word-timeline-test.py
-          python3 -B tests/voice-transport.py PlayoutReserveTests
+          python3 -B tests/voice-transport.py PlayoutReserveTests RoomVoiceQueueTests
           python3 -B tests/network-storage-plan.py
       - name: Native Ubuntu screen capture on an isolated display
         run: |

@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -218,6 +219,139 @@ class PlayoutReserveTests(unittest.TestCase):
         self.assertEqual(r.milliseconds(3),40)
         r.taking(b"d");r.submitted(3.01)
         self.assertEqual(r.milliseconds(4),0)
+
+
+class RoomVoiceQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def stop_jobs(self, jobs):
+        # В Python 3.10 отмена может совпасть с завершением wait_for(drain).
+        # Даём готовой записи завершиться и ограниченно повторяем отмену,
+        # проверяя фактическое завершение каждой задачи.
+        await asyncio.sleep(.01)
+        pending = set(jobs)
+        for _ in range(3):
+            for task in pending:
+                task.cancel()
+            done, pending = await asyncio.wait(pending, timeout=.2)
+            await asyncio.gather(*done, return_exceptions=True)
+            if not pending:
+                break
+        self.assertFalse(pending, "Голосовые задачи не завершились после отмены")
+
+    class Codec:
+        def __init__(self, **kwargs): pass
+        def encode(self, pcm): return pcm[:8]
+        def close(self): pass
+
+    class Writer:
+        def __init__(self, expected, blocked=False):
+            self.expected = expected
+            self.records = []
+            self.batch_sizes = []
+            self.complete = asyncio.Event()
+            self.release = asyncio.Event()
+            if not blocked:
+                self.release.set()
+
+        def write(self, data):
+            count = 0
+            while data:
+                size = int.from_bytes(data[:2], "big")
+                if len(data) < size + 2:
+                    raise AssertionError("Неполный голосовой пакет")
+                self.records.append(data[2:size + 2])
+                data = data[size + 2:]
+                count += 1
+            self.batch_sizes.append(count)
+            if len(self.records) >= self.expected:
+                self.complete.set()
+
+        async def drain(self):
+            await self.release.wait()
+
+    async def burst(self, *, distant, capture_pause=False, blocked_peer=False):
+        frames = [bytes([i]) * (voice.SAMPLES * 2) for i in range(100)]
+        source_done = asyncio.Event()
+        class Device:
+            index = 0
+            async def read(self):
+                if self.index == len(frames):
+                    source_done.set()
+                    await asyncio.Event().wait()
+                if capture_pause and self.index in (25, 50, 75):
+                    await asyncio.sleep(.01)
+                frame = frames[self.index]
+                self.index += 1
+                return frame
+        session = SimpleNamespace(muted=False, devices=Device(),
+                                  noise=SimpleNamespace(process=lambda pcm: pcm),
+                                  local=SimpleNamespace(feed=lambda pcm: None))
+        room = voice.Room(session, ([({"selfName":"test"}, None, None, "test")], b"test"))
+        meter = voice.Meter()
+        if distant:
+            meter.distant_video.add(object())
+        queue = asyncio.Queue(maxsize=28)
+        room.members["fast"] = ("fast", meter, queue)
+        fast = self.Writer(len(frames))
+        jobs = []
+        if blocked_peer:
+            blocked_queue = asyncio.Queue(maxsize=28)
+            slow = self.Writer(len(frames), blocked=True)
+            room.members["slow"] = ("slow", meter, blocked_queue)
+            jobs.append(asyncio.create_task(room.transmit(slow, blocked_queue, meter)))
+        room.ready.set()
+        wait_for = asyncio.wait_for
+        async def scheduled_wait(awaitable, timeout):
+            # Python 3.10 создаёт отдельную задачу даже для уже готового drain.
+            # Сохраняем это планирование и на новых версиях Python в CI.
+            return await wait_for(asyncio.ensure_future(awaitable), timeout)
+        with patch.object(voice, "Opus", self.Codec), patch.object(asyncio, "wait_for", scheduled_wait):
+            jobs += [asyncio.create_task(room.broadcast()),
+                     asyncio.create_task(room.transmit(fast, queue, meter))]
+            try:
+                await wait_for(source_done.wait(), 2)
+                # После окончания источника ждём все кадры или тихую очередь.
+                # Старый передатчик терял пакеты, поэтому не ждём только счётчик.
+                for _ in range(100):
+                    if fast.complete.is_set(): break
+                    await asyncio.sleep(.005)
+                self.assertEqual(fast.records, [pcm[:8] for pcm in frames])
+                self.assertTrue(all(1 <= count <= 5 for count in fast.batch_sizes))
+                if blocked_peer:
+                    self.assertLessEqual(blocked_queue.qsize(), 28)
+                    self.assertLessEqual(len(slow.records), 5)
+                    self.assertFalse(slow.release.is_set())
+            finally:
+                await self.stop_jobs(jobs)
+
+    async def test_microphone_burst_keeps_every_frame_on_fast_and_distant_routes(self):
+        for distant in (False, True):
+            with self.subTest(distant=distant):
+                await self.burst(distant=distant)
+
+    async def test_capture_pauses_preserve_frame_order(self):
+        for distant in (False, True):
+            with self.subTest(distant=distant):
+                await self.burst(distant=distant, capture_pause=True)
+
+    async def test_stalled_peer_stays_bounded_without_losing_fast_peer_speech(self):
+        await self.burst(distant=False, blocked_peer=True)
+
+    async def test_grouping_preserves_silence_markers(self):
+        for distant in (False, True):
+            with self.subTest(distant=distant):
+                records = [b"voice-before", b"", b"voice-after"]
+                queue = asyncio.Queue(maxsize=28)
+                for packet in records:
+                    queue.put_nowait(len(packet).to_bytes(2, "big") + packet)
+                meter = SimpleNamespace(distant_video={1} if distant else set())
+                writer = self.Writer(len(records))
+                task = asyncio.create_task(voice.Room.transmit(None, writer, queue, meter))
+                try:
+                    await asyncio.wait_for(writer.complete.wait(), 1)
+                    self.assertEqual(writer.records, records)
+                    self.assertTrue(all(1 <= count <= 5 for count in writer.batch_sizes))
+                finally:
+                    await self.stop_jobs([task])
 
 
 class CaptureSelectionTests(unittest.TestCase):
