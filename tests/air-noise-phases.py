@@ -53,7 +53,19 @@ def check_segment_evidence():
     for i in (2,5,8):
         start=(4*i+1)*rate
         recording[start+rate*2//3:start+rate]=0
-    assert probe["speech_train"](recording,words,True)["threePartMatches"]==6
+    damaged = probe["speech_train"](recording,words,True)
+    assert damaged["threePartMatches"]==6
+    assert len(damaged["incomplete"])==3
+    assert all("lateTailMs" not in word for word in damaged["incomplete"])
+
+    # Те же окончания приходят на 300 мс позже. Пауза всё ещё проваливает строгую проверку.
+    for i in (2,5,8):
+        start = (4*i+1)*rate + 2*rate//3 + 3*rate//10
+        tail = words[i%3,2*rate//3:]
+        recording[start:start+len(tail)] = tail
+    late = probe["speech_train"](recording,words,True)
+    assert late["threePartMatches"]==6 and late["completeInterior"]==6
+    assert [word.get("lateTailMs") for word in late["incomplete"]] == [300]*3
 
     # Показания на краю записи диагностические. Частичное слово не засчитывается.
     recording=np.zeros(15*rate)

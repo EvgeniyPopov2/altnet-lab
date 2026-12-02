@@ -106,6 +106,17 @@ def word_evidence(raw,word,expected,radius=RATE):
     return rows
 
 
+def delayed_word_evidence(raw, word, stamp):
+    # Отдельный диагноз для уже не прошедшего слова. Поиск ограничен одной фразой.
+    parts = word_evidence(raw, word, stamp, RATE//2)
+    result = {"parts": parts}
+    if len(parts) == 3 and min(p["score"] for p in parts) >= .70:
+        first, middle, last = (p["start"] for p in parts)
+        if middle >= first-.04 and last >= middle-.04 and last-first > .12:
+            result["lateTailMs"] = round((last-first)*1000)
+    return result
+
+
 def segment_matches(raw,speech,matches):
     # A single delayed Opus block can shift the second half of an intact word
     # relative to the first. Require all three voiced segments, independently
@@ -152,6 +163,7 @@ def speech_train(raw,speech,check_parts=False):
                          "parts":word_evidence(raw,speech[word],expected)})
     detail={}
     if check_parts:
+        incomplete=[]
         complete=interior=complete_interior=0
         for stamp,_,word in peaks:
             parts=word_evidence(raw,speech[word],stamp,RATE//8)
@@ -161,7 +173,10 @@ def speech_train(raw,speech,check_parts=False):
             if .125<=stamp and stamp+len(speech[word])/RATE+.125<=seconds:
                 interior+=1
                 complete_interior+=int(matched)
-        detail.update(threePartMatches=complete,interiorPhrases=interior,completeInterior=complete_interior)
+                if not matched:
+                    incomplete.append({"seconds":round(stamp,2),"word":word,
+                                       **delayed_word_evidence(raw,speech[word],stamp)})
+        detail.update(threePartMatches=complete,interiorPhrases=interior,completeInterior=complete_interior,incomplete=incomplete)
     return {**detail,"seconds":round(seconds,2),"phrases":len(peaks),
             "longestPhraseInterval":round(max(b[0]-a[0] for a,b in zip(peaks,peaks[1:])),2),
             "unmatchedStartSeconds":round(peaks[0][0],2),"unmatchedEndSeconds":round(seconds-peaks[-1][0],2),
