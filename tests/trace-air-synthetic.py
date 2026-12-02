@@ -6,7 +6,82 @@ import subprocess
 import sys
 
 HEADER = struct.Struct("!QI")
-STAGES = ("capture", "wire", "arrival", "play", "drop")
+STAGES = ("capture", "wire", "arrival", "play", "drop", "buffer")
+
+
+def qa_monitor(folder):
+    import asyncio
+    import os
+    import sys
+    import threading
+    import time
+    main_thread = threading.get_ident()
+    loop = asyncio.get_running_loop()
+    stats = Path(f"/proc/self/task/{os.getpid()}/schedstat")
+    # Stored only in the private, synthetic Pulse fixture. Count runnable wait separately from CPU.
+    def frames(frame):
+        parts = []
+        while frame and len(parts) < 12:
+            parts.append(f"{Path(frame.f_code.co_filename).name}:{frame.f_code.co_name}:{frame.f_lineno}")
+            frame = frame.f_back
+        return "|".join(parts)
+    def sample():
+        with (folder / "synthetic-scheduler").open("a", buffering=1) as log:
+            while not loop.is_closed():
+                cpu, wait, _ = stats.read_text().split()
+                top = sys._current_frames().get(main_thread)
+                print(time.monotonic_ns(),cpu,wait,frames(top),file=log)
+                time.sleep(.025)
+    threading.Thread(target=sample, daemon=True).start()
+    original = asyncio.events.Handle._run
+    log = (folder / "synthetic-callbacks").open("a", buffering=1)
+    def observed(handle):
+        cb = handle._callback
+        target = getattr(cb, "__self__", None)
+        coroutine = target.get_coro() if isinstance(target, asyncio.Task) else None
+        name = getattr(coroutine, "__qualname__", None) or getattr(cb, "__qualname__", type(cb).__name__)
+        before = time.monotonic_ns()
+        cpu = time.thread_time_ns()
+        try:
+            return original(handle)
+        finally:
+            after = time.monotonic_ns()
+            if after-before > 50_000_000:
+                print(before,after,time.thread_time_ns()-cpu,name,file=log)
+    asyncio.events.Handle._run = observed
+
+
+def scheduler_window(folder, start, end, stalls):
+    samples = []
+    for line in (folder / "synthetic-scheduler").read_text().splitlines():
+        bits=line.split(" ",3)
+        if len(bits)==4 and start-100_000_000 <= int(bits[0]) <= end+100_000_000:
+            samples.append((int(bits[0]),int(bits[1]),int(bits[2]),bits[3]))
+    callbacks = []
+    for line in (folder / "synthetic-callbacks").read_text().splitlines():
+        bits=line.split(" ",3)
+        if len(bits)==4 and start <= int(bits[1]) <= end:
+            callbacks.append((int(bits[0]),int(bits[1]),int(bits[2]),bits[3]))
+    result=[]
+    for seconds,duration in sorted(stalls,key=lambda x:-x[1])[:10]:
+        hi = start+round(seconds*1e9)
+        lo = hi-duration*1_000_000
+        # Samples either side bound the CPU and run-queue accounting error.
+        earlier = [s for s in samples if s[0]<=lo]
+        later = [s for s in samples if s[0]>=hi]
+        if not earlier or not later:continue
+        x,y=earlier[-1],later[0]
+        stacks={}
+        times=[]
+        for t,_,_,stack in samples:
+            if x[0]<=t<=y[0]:
+                stacks[stack]=stacks.get(stack,0)+1
+                times.append(t)
+        result.append(dict(sec=seconds,gapMs=duration,spanMs=round((y[0]-x[0])/1e6),cpuMs=round((y[1]-x[1])/1e6),runnableWaitMs=round((y[2]-x[2])/1e6),
+            samplerGapMs=max([round((b-a)/1e6) for a,b in zip(times,times[1:])] or [0]),
+            stacks=sorted(stacks.items(),key=lambda v:-v[1])[:3],
+            callbacks=[[round((b-a)/1e6),round(cpu/1e6),name] for a,b,cpu,name in callbacks if a<=hi and b>=lo][:8]))
+    return result
 
 
 def qa_audio(stage, data=b""):
@@ -25,6 +100,7 @@ def qa_audio(stage, data=b""):
                 and stat.S_ISSOCK((runtime / "socket").stat().st_mode)
                 and folder.stat().st_uid == os.geteuid() and folder.stat().st_mode & 0o077 == 0):
             qa_audio.folder = folder
+            qa_monitor(folder)
     if qa_audio.folder is None:
         return
     if stage not in qa_audio.files:
@@ -36,12 +112,12 @@ def qa_audio(stage, data=b""):
 def instrument(source):
     import inspect
     insertions = [
-        ("class VoiceError(Exception):", inspect.getsource(qa_audio) + "\n\nclass VoiceError(Exception):"),
+        ("class VoiceError(Exception):", inspect.getsource(qa_monitor) + "\n\n" + inspect.getsource(qa_audio) + "\n\nclass VoiceError(Exception):"),
         ("                    pcm = self.session.noise.process(pcm)", '                    qa_audio("capture", pcm)\n                    pcm = self.session.noise.process(pcm)'),
         ("                    if queue.full():\n                        queue.get_nowait()", '                    if queue.full():\n                        qa_audio("drop")\n                        queue.get_nowait()'),
         ('            writer.write(b"".join(group))', '            for record in group:\n                qa_audio("wire", record[2:])\n            writer.write(b"".join(group))'),
         ("                meter.packet_received()\n", '                qa_audio("arrival", packet)\n                meter.packet_received()\n'),
-        ("                await output.play(pcm)\n", '                await output.play(pcm)\n                qa_audio("play", pcm)\n'),
+        ("                await output.play(pcm)\n", '                await output.play(pcm)\n                qa_audio("play", pcm)\n                qa_audio("buffer", struct.pack("!HH",packets.qsize(), reserve.milliseconds(time.monotonic()) or 0))\n'),
     ]
     for key, replacement in insertions:
         if source.count(key) != 1:
@@ -104,6 +180,11 @@ def inspect_interval(folder, initial, end, started, local, remote, train, codec_
             continue
         stamps = [s for s,_ in rows]
         r["stalls"] = [[round((b-started)/1e9, 3), round((b-a)/1e6)] for a,b in zip(stamps,stamps[1:]) if b-a>100_000_000][:100]
+        if stage == "buffer":
+            queue = [(t, *struct.unpack("!HH", data)) for t,data in rows]
+            r["aroundStalls"] = [[round((b[0]-started)/1e9,3), round((b[0]-a[0])/1e6), *a[1:], *b[1:]]
+                 for a,b in zip(queue,queue[1:]) if b[0]-a[0]>100_000_000][:100]
+            continue
         if stage == "drop":
             continue
         if stage in ("wire", "arrival"):
@@ -123,6 +204,7 @@ def inspect_interval(folder, initial, end, started, local, remote, train, codec_
                                  input=pcm,stdout=subprocess.PIPE,check=True).stdout
         reference = remote if stage == "play" else local
         r["speech"] = train(np.frombuffer(samples,dtype="<i2"), reference, True)
+    result["scheduling"] = scheduler_window(folder, started, __import__("time").monotonic_ns(), result["play"].get("stalls",[]))
     return result
 
 
