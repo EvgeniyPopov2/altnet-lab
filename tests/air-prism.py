@@ -1,4 +1,6 @@
 """AltNet Призма 1 — эталонная реконструкция, ограничения и восстановление."""
+import asyncio
+import struct
 from pathlib import Path
 import runpy
 import sys
@@ -74,6 +76,57 @@ class ExactScreen(unittest.TestCase):
         self.assertIsNone(pick(text,210))
         self.assertIn(pick(text,1200)[3],prism["KEYS"])
         self.assertIn(pick(text,1250,True)[3],prism["KEYS"])
+
+
+class ReceivingEndpoint(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(prism["_zstd"](), "Нет системной libzstd")
+    async def test_native_receiver_delivers_exact_pixels_to_panel_after_wire_conversion(self):
+        endpoint = runpy.run_path(str(Path(__file__).with_name("air-tracks.py")))["endpoint"]
+        peer = endpoint("b", "ab")
+        def poll():
+            return peer.snapshot(["720p30"], spatial=True, reserve_feedback=True, prism=True)
+        poll()
+        reader = asyncio.StreamReader()
+        replies = asyncio.Queue()
+        class Writer:
+            def write(self, data): replies.put_nowait(data)
+            async def drain(self): pass
+            def close(self): pass
+
+        desc = {"v":3, "id":"a"*32, "source":"screen", "format":"720p30", "codec":"altnet-prism-1"}
+        task = asyncio.create_task(peer.receive("a", "room", desc, reader, Writer(), playout_events=True))
+        try:
+            self.assertEqual(await asyncio.wait_for(replies.get(), 2), b"A")
+            frame = np.zeros((144,256,3), dtype=np.uint8)
+            frame[30:68,16:145] = (21,170,252)
+            previous = None
+            previous_stamp = anchor
+            for stamp in (10, 110, 210):
+                if stamp == 110:
+                    frame[90:98,70:120] = (201,13,91)
+                encoded = prism["exact"](frame, stamp, previous, previous_stamp, zstd_limit=96*1024-22)
+                reader.feed_data(struct.pack("!II", stamp, len(encoded)) + encoded)
+                async def delivered():
+                    while True:
+                        view = poll()["tracks"].get("a")
+                        if view and view["frames"]:
+                            return view["frames"]
+                        if task.done():
+                            await task
+                            raise AssertionError("Native receiver disconnected")
+                        await asyncio.sleep(.01)
+                items = await asyncio.wait_for(delivered(), 2)
+                self.assertEqual([item["ms"] for item in items], [stamp])
+                local = base64.b64decode(items[0]["data"], validate=True)
+                self.assertFalse(local[3] & 128)
+                previous = prism["restore"](local, stamp, sizes, previous, previous_stamp)
+                previous_stamp = stamp
+                self.assertTrue(np.array_equal(previous, frame))
+            self.assertGreater(peer.stages["prismZstdReceived"], 0)
+            self.assertEqual(peer.stages["prismExactReceived"], 3)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 def browser_vectors():

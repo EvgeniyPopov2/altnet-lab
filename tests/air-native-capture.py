@@ -304,22 +304,85 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
             previous = None
             targets = {}
             stages = {"screenSourceSkips": 0}
+            zstd_count = 0
             count = 0
             def adapt(self, busy): return 0
             def stop(self): self.local=None
             def put(self, stamp, data):
                 self.last_poll=time.monotonic()
+                if data[3] & 128: self.zstd_count += 1
                 self.previous=prism["restore"](data,stamp,{(1280,720)},self.previous,self.last)
                 self.last=stamp
                 self.count+=1
                 if self.count>=3:self.stop()
-        view=Viewer()
-        await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME,
-            approved_screen=["-f","x11grab","-framerate","30","-i",air_capture.display_name()],
-            modes=spatial_modes("720p30",3,"screen")),15)
-        self.assertFalse(view.error,view.error)
-        self.assertGreaterEqual(view.count,3)
-        self.assertTrue(np.all(view.previous[40,40]==(32,80,128)),view.previous[40,40])
+        modes = (False, True) if prism["_zstd"]() else (False,)
+        for negotiated_zstd in modes:
+            with self.subTest(zstd=negotiated_zstd):
+                view=Viewer()
+                view.prism_zstd=negotiated_zstd
+                await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME,
+                    approved_screen=["-f","x11grab","-framerate","30","-i",air_capture.display_name()],
+                    modes=spatial_modes("720p30",3,"screen")),15)
+                self.assertFalse(view.error,view.error)
+                self.assertGreaterEqual(view.count,3)
+                self.assertTrue(np.all(view.previous[40,40]==(32,80,128)),view.previous[40,40])
+                self.assertEqual(view.zstd_count > 0, negotiated_zstd)
+
+    async def test_native_window_shares_only_the_selected_pixels_at_low_rate(self):
+        import numpy as np
+        import ctypes as c
+        from ctypes.util import find_library
+
+        x11 = c.CDLL(find_library("X11"))
+        ptr, xid, uint = c.c_void_p, c.c_ulong, c.c_uint
+        def bind(name, result, *params):
+            fn = getattr(x11, name)
+            fn.argtypes, fn.restype = params, result
+            return fn
+        display = bind("XOpenDisplay", ptr, c.c_char_p)(None)
+        self.assertTrue(display)
+        close = bind("XCloseDisplay", c.c_int, ptr)
+        try:
+            root = bind("XDefaultRootWindow", xid, ptr)(display)
+            make = bind("XCreateSimpleWindow", xid, ptr, xid, c.c_int, c.c_int, uint, uint, uint, xid, xid)
+            target = make(display, root, 40, 30, 480, 270, 0, 0, 0x215385)
+            lower = make(display, target, 0, 135, 480, 135, 0, 0, 0xb53f68)
+            show = bind("XMapWindow", c.c_int, ptr, xid)
+            show(display, target)
+            show(display, lower)
+            bind("XSync", c.c_int, ptr, c.c_int)(display, 0)
+            prism = runpy.run_path(str(Path(air_capture.__file__).with_name("air_prism.py")))
+            desc = {"source":"screen","format":"1080p60","codec":"altnet-prism-1","v":3}
+            class Viewer:
+                local, last_poll, error = desc, time.monotonic(), ""
+                targets = {}
+                stages = {"screenSourceSkips": 0}
+                prism_zstd = bool(prism["_zstd"]())
+                restored = None
+                stamp = None
+                def adapt(self, busy): return 4
+                def stop(self): self.local = None
+                def put(self, stamp, data):
+                    self.last_poll = time.monotonic()
+                    if (data[3] & 127) not in prism["EXACT"]:
+                        return
+                    width,height = prism["REGION"].unpack_from(data, 4)[:2]
+                    if (width,height) == (256,144):
+                        self.restored = prism["restore"](data, stamp, {(width,height)}, self.restored, self.stamp)
+                        self.stamp = stamp
+                        self.stop()
+            async def select_window(args):
+                return b"window\n" if args[0].endswith("zenity") else f"xwininfo: Window id: {target} known\n".encode()
+            view=Viewer()
+            with patch.object(air_capture,"selection",select_window):
+                await asyncio.wait_for(air_capture.run(view,desc,FORMATS["1080p60"],None,"",MAX_FRAME,
+                    modes=spatial_modes("1080p60",3,"screen")),12)
+            self.assertFalse(view.error,view.error)
+            self.assertIsNotNone(view.restored)
+            self.assertTrue(np.all(view.restored[36,128] == (33,83,133)),view.restored[36,128])
+            self.assertTrue(np.all(view.restored[98,128] == (181,63,104)),view.restored[98,128])
+        finally:
+            close(display)
 
     async def test_x11(self):
         self.assertTrue(air_capture.display_name(),"Run with xvfb-run and XDG_SESSION_TYPE=x11")
@@ -357,4 +420,3 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
 
 if __name__=="__main__":
     unittest.main()
-
