@@ -16,8 +16,14 @@ test "$(cat /sys/class/video4linux/video43/name)" = AltNetAcceptance
 sudo -n setfacl -m "u:$(id -un):rw" /dev/video43
 /usr/bin/ffmpeg -nostdin -loglevel error -re -f lavfi -i "testsrc2=size=1920x1080:rate=60,drawbox=x=0:y=0:w=140:h=140:color=$color:t=fill" -c:v rawvideo -threads 1 -pix_fmt yuv420p -f v4l2 /dev/video43 &
 producer=$!
-sleep 1
-kill -0 "$producer"
+# FFmpeg may still be opening the device while its process is already alive.
+attempt=0
+while ! grep -q '^YU12:1920x1080@' /sys/class/video4linux/video43/format; do
+    kill -0 "$producer"
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 100 ] || exit 1
+    sleep .1
+done
 v4l2-ctl -d /dev/video43 --set-parm=60 >/dev/null
 python3 - <<'PY'
 from fractions import Fraction

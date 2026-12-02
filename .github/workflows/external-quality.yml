@@ -21,4 +21,15 @@ jobs:
       - name: Accept invitation and measure duplex screen, camera and sparse updates
         env:
           QA_TRANSFER: ${{ secrets.ALTNET_UNSHAPED_20261201 }}
-        run: /usr/bin/python3 -IBu tests/external-air-quality.py call
+        run: |
+          set -eu
+          target=/opt/altnet-browser/Browser/altnet-linux/voice_transport.py
+          cp "$target" "$RUNNER_TEMP/voice-before.py"
+          python3 -B tests/trace-air-synthetic.py "$target" "$RUNNER_TEMP/voice-synthetic.py"
+          restore() {
+            sudo install -m 0644 "$RUNNER_TEMP/voice-before.py" "$target"
+            cmp "$target" "$RUNNER_TEMP/voice-before.py"
+          }
+          trap restore EXIT
+          sudo install -m 0644 "$RUNNER_TEMP/voice-synthetic.py" "$target"
+          /usr/bin/python3 -IBu tests/external-air-quality.py call
