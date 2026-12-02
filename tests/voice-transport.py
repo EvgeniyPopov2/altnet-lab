@@ -639,6 +639,69 @@ class RoomVoiceQueueTests(unittest.IsolatedAsyncioTestCase):
     async def test_stalled_peer_stays_bounded_without_losing_fast_peer_speech(self):
         await self.burst(distant=False, blocked_peer=True)
 
+    async def immediate_frames(self, video_modes):
+        # A future microphone frame is deliberately unavailable until this one
+        # has been written. This tests causality, not a fragile wall-clock limit:
+        # waiting for a future frame after taking a ready one is the regression.
+        changed = asyncio.Event()
+        outer = self
+        class Writer(self.Writer):
+            def write(self, data):
+                super().write(data)
+                changed.set()
+        writer = Writer(len(video_modes))
+        class SourceQueue(asyncio.Queue):
+            expected_written = 0
+            async def get(self):
+                if self.empty() and len(writer.records) < self.expected_written:
+                    raise AssertionError("Готовый голосовой кадр ждёт ещё не захваченного кадра")
+                return await super().get()
+        queue = SourceQueue(maxsize=28)
+        meter = SimpleNamespace(distant_video=set())
+        task = asyncio.create_task(voice.Room.transmit(None, writer, queue, meter))
+        try:
+            for number, video in enumerate(video_modes, 1):
+                meter.distant_video = {1} if video else set()
+                changed.clear()
+                queue.expected_written = number
+                packet = bytes([number]) * 8
+                queue.put_nowait(len(packet).to_bytes(2, "big") + packet)
+                ready = asyncio.create_task(changed.wait())
+                try:
+                    done, _ = await asyncio.wait((task, ready), timeout=1, return_when=asyncio.FIRST_COMPLETED)
+                    if task in done:
+                        task.result()
+                    outer.assertIn(ready, done, "Готовый кадр не был отправлен")
+                finally:
+                    ready.cancel()
+                    await asyncio.gather(ready, return_exceptions=True)
+                self.assertEqual(writer.records[-1], packet)
+                self.assertEqual(len(writer.records), number)
+            self.assertEqual(writer.batch_sizes, [1] * len(video_modes))
+        finally:
+            await self.stop_jobs([task])
+
+    async def test_ready_distant_voice_does_not_wait_for_future_microphone_frame(self):
+        await self.immediate_frames([True])
+
+    async def test_camera_mode_changes_do_not_hold_ready_voice(self):
+        await self.immediate_frames([False, True, False, True, True, False])
+
+    async def test_already_queued_audio_keeps_bounded_catchup_batches(self):
+        packets = [bytes([number]) * 8 for number in range(12)]
+        queue = asyncio.Queue(maxsize=28)
+        for packet in packets:
+            queue.put_nowait(len(packet).to_bytes(2, "big") + packet)
+        meter = SimpleNamespace(distant_video={1})
+        writer = self.Writer(len(packets))
+        task = asyncio.create_task(voice.Room.transmit(None, writer, queue, meter))
+        try:
+            await asyncio.wait_for(writer.complete.wait(), 1)
+            self.assertEqual(writer.records, packets)
+            self.assertEqual(writer.batch_sizes, [5, 5, 2])
+        finally:
+            await self.stop_jobs([task])
+
     async def test_grouping_preserves_silence_markers(self):
         for distant in (False, True):
             with self.subTest(distant=distant):
