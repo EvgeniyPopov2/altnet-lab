@@ -87,6 +87,23 @@ class ExactScreen(unittest.TestCase):
                 prism["panel_record"](packet, sizes, 96000)
         self.assertEqual(prism["panel_record"](good, sizes, 96000)[3], prism["XOR_DELTA"])
 
+    @unittest.skipUnless(prism["_zstd"](), "Нет системной libzstd")
+    def test_tile_coordinates_channels_and_partial_edges(self):
+        surface = np.zeros((144, 256, 3), dtype=np.uint8)
+        expected = surface.copy()
+        expected[4, 3] = (1, 2, 3)
+        expected[12, 19] = (73, 127, 229)
+        first = bytearray(192)
+        first[:3] = bytes([1, 2, 3])
+        last = bytearray(192)
+        last[:3] = bytes([73, 127, 229])
+        # Region (3,4) of size 17x9 has 3 columns. Tile 5 contains only its top left pixel.
+        header = prism["MEDIA"].pack(prism["MAGIC"], 138) + prism["REGION"].pack(256,144,1,0,3,4,17,9)
+        blocks = struct.pack("!HH", 0, 5) + first + last
+        packet = header + struct.pack("!H", 2) + prism["zstd_pack"](blocks)
+        restored = prism["restore"](packet, 2, sizes, surface, 1)
+        self.assertTrue(np.array_equal(restored, expected))
+
     def test_invalid_headers_and_deflate_output(self):
         a = np.zeros((144,256,3),dtype=np.uint8); good=prism["exact"](a,1)
         for bad in (b"",b"ZZ"+good[2:],good[:10],good[:22]+zlib.compress(bytes(256*144*3+1)),
@@ -154,14 +171,21 @@ class ReceivingEndpoint(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(peer.receive("a", "room", desc, reader, Writer(), playout_events=True))
         try:
             self.assertEqual(await asyncio.wait_for(replies.get(), 2), b"A")
-            frame = np.zeros((144,256,3), dtype=np.uint8)
+            tile = np.random.default_rng(42).integers(10,125,(8,8,3),dtype=np.uint8)
+            frame = np.tile(tile, (18,32,1))
             frame[30:68,16:145] = (21,170,252)
             previous = None
             previous_stamp = anchor
-            for stamp in (10, 110, 210):
+            for stamp in (10, 110, 210, 310):
                 if stamp == 110:
                     frame[90:98,70:120] = (201,13,91)
-                encoded = prism["exact"](frame, stamp, previous, previous_stamp, zstd_limit=96*1024-22)
+                if stamp == 310:
+                    for x, y in ((1,1),(82,41),(145,92),(236,130)):
+                        frame[y:y+5,x:x+3] ^= 235
+                encoded = prism["exact"](frame, stamp, previous, previous_stamp,
+                                         zstd_limit=96*1024-22, allow_tiles=True)
+                if stamp == 310:
+                    self.assertEqual(encoded[3], 128 | prism["TILE_DELTA"])
                 reader.feed_data(struct.pack("!II", stamp, len(encoded)) + encoded)
                 async def delivered():
                     while True:
@@ -180,7 +204,8 @@ class ReceivingEndpoint(unittest.IsolatedAsyncioTestCase):
                 previous_stamp = stamp
                 self.assertTrue(np.array_equal(previous, frame))
             self.assertGreater(peer.stages["prismZstdReceived"], 0)
-            self.assertEqual(peer.stages["prismExactReceived"], 3)
+            self.assertEqual(peer.stages["prismExactReceived"], 4)
+            self.assertEqual(peer.stages["tileReceived"], 1)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
