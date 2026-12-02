@@ -27,6 +27,9 @@ import time
 CONFIG = Path("/etc/altnet-browser/voice.json")
 NODES = ipaddress.IPv6Network("200::/8")
 RATE, SAMPLES, MAX_PACKET = 48000, 960, 1275
+# Reuse the distant-video jitter buffer as native playout headroom.
+# Voice-only calls keep the audio device's normal buffering.
+VIDEO_PLAYOUT_RESERVE = .42
 PREFACE = b"ALTNET-VOICE\x01"
 FIELDS = {"interface", "source", "peer", "port", "mode", "selfName", "peerName", "cert", "key", "peerCert"}
 
@@ -819,7 +822,7 @@ class PlayoutReserve:
             self.output_until=0.
             self.gap_until=0.
 
-    def submitted(self, now):
+    def submitted(self, now, limit=.12):
         # Если вывод задержался, полная очередь декодера сама по себе
         # не подтверждает, что в это время речь поступала в динамик.
         if self.started and now - self.output_until >= .06:
@@ -827,7 +830,7 @@ class PlayoutReserve:
         self.started=True
         # Это оценка отданного Pulse остатка. При заблокированной записи
         # новый кадр ещё не учитывается. Задержку устройства не прибавляем.
-        self.output_until=min(now+.12,max(now,self.output_until)+SAMPLES/RATE)
+        self.output_until=min(now+limit,max(now,self.output_until)+SAMPLES/RATE)
 
     def milliseconds(self, now):
         if not self.started:return None
@@ -836,6 +839,7 @@ class PlayoutReserve:
 
 class Meter:
     def __init__(self):
+        self.pending_levels = deque()
         self.reset()
         self.packet_at = self.late_until = 0.
         self.distant_video=set()
@@ -856,20 +860,40 @@ class Meter:
         return bool(self.packet_at and ((linger and now < self.late_until) or now-self.packet_at > .24))
 
     def reset(self):
+        self.pending_levels.clear()
         self.level, self.last, self.voice = 0., 0., 0.
 
-    def feed(self, pcm):
+    def _advance(self, now):
+        while self.pending_levels and self.pending_levels[0][0] <= now:
+            stamp, rms = self.pending_levels.popleft()
+            if rms is None:
+                self.level, self.last, self.voice = 0., 0., 0.
+            else:
+                self.last = stamp
+                self.level = min(1., rms * 4)
+                if rms >= .018:
+                    self.voice = stamp
+
+    def _queue_level(self, rms, play_at):
+        now = time.monotonic()
+        # A profile change can coincide with the last already-submitted frames.
+        stamp = max(now, play_at, self.pending_levels[-1][0] if self.pending_levels else 0.)
+        self.pending_levels.append((stamp, rms))
+        self._advance(now)
+
+    def mute_at(self, play_at):
+        self._queue_level(None, play_at)
+
+    def feed(self, pcm, play_at=0.):
         samples = array.array("h", pcm)
         if sys.byteorder != "little":
             samples.byteswap()
         rms = math.sqrt(sum(x * x for x in samples) / SAMPLES) / 32768
-        self.last = time.monotonic()
-        self.level = min(1., rms * 4)
-        if rms >= 0.018:
-            self.voice = self.last
+        self._queue_level(rms, play_at)
 
     def snapshot(self):
         now = time.monotonic()
+        self._advance(now)
         return (round(self.level, 3) if now - self.last < .30 else 0., now - self.voice < .19)
 
 
@@ -1424,33 +1448,31 @@ class Session:
                 reserve.queued(pcm)
                 packet = None
         async def playout():
-            deadline = None
+            video_started = False
             first_frame = True
             while True:
                 pcm = await packets.get()
                 if not pcm:
+                    if reserve.started:
+                        meter.mute_at(reserve.output_until if video_started else 0.)
                     reserve.taking(pcm)
-                    meter.reset()
-                    deadline = None
+                    video_started = False
                     continue
-                if meter.distant_video:
-                    # Оставляем короткий запас настоящей речи, пока сеть читает
-                    # следующие пакеты. Pulse получает их по часам аудиокадров.
-                    now = time.monotonic()
-                    if deadline is None:
-                        await asyncio.sleep(.42)
-                        now = time.monotonic()
-                        deadline = now - .12
-                    elif now - deadline > .6:
-                        deadline = now - .12
-                    await asyncio.sleep(max(0, deadline - now))
-                    deadline += SAMPLES / RATE
-                else:
-                    deadline = None
+                video = bool(meter.distant_video)
+                if video:
+                    if not video_started:
+                        await asyncio.sleep(VIDEO_PLAYOUT_RESERVE)
+                    # Hand decoded audio to the native player while it is writable.
+                    # Limit its lead to the same budget used for the initial fill.
+                    delay = reserve.output_until + SAMPLES / RATE - time.monotonic() - VIDEO_PLAYOUT_RESERVE
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                video_started = video
                 reserve.taking(pcm)
-                meter.feed(pcm)
                 await output.play(pcm)
-                reserve.submitted(time.monotonic())
+                now = time.monotonic()
+                meter.feed(pcm, reserve.output_until if video else 0.)
+                reserve.submitted(now, VIDEO_PLAYOUT_RESERVE if video else .12)
                 if first_frame:
                     first_frame = False
                     media_diagnostic(event="firstDecoded")

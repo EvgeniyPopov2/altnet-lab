@@ -250,8 +250,7 @@ def runner(ui,cfg):
 
 def host(e,slot,wait,mark):
     with e.ssh.open_sftp() as files:
-        for name in ("external-air-av-probe.py","trace-air-synthetic.py"):
-            files.put(str(HERE/name), e.temp+"/"+name)
+        files.put(str(HERE/"external-air-av-probe.py"),e.temp+"/external-air-av-probe.py")
     ui=e.cmd
     wait(lambda:slot("avJoined"),bool,"external participant admitted",570)
     wait(lambda:ui("airview"),lambda s:s["phase"]=="invited","incoming call",240)

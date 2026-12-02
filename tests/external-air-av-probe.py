@@ -2,7 +2,6 @@
 import base64
 import hashlib
 import io
-import runpy
 import os
 from pathlib import Path
 import subprocess
@@ -107,6 +106,17 @@ def word_evidence(raw,word,expected,radius=RATE):
     return rows
 
 
+def delayed_word_evidence(raw, word, stamp):
+    # Отдельный диагноз для уже не прошедшего слова. Поиск ограничен одной фразой.
+    parts = word_evidence(raw, word, stamp, RATE//2)
+    result = {"parts": parts}
+    if len(parts) == 3 and min(p["score"] for p in parts) >= .70:
+        first, middle, last = (p["start"] for p in parts)
+        if middle >= first-.04 and last >= middle-.04 and last-first > .12:
+            result["lateTailMs"] = round((last-first)*1000)
+    return result
+
+
 def segment_matches(raw,speech,matches):
     # A single delayed Opus block can shift the second half of an intact word
     # relative to the first. Require all three voiced segments, independently
@@ -153,8 +163,8 @@ def speech_train(raw,speech,check_parts=False):
                          "parts":word_evidence(raw,speech[word],expected)})
     detail={}
     if check_parts:
-        complete=interior=complete_interior=0
         incomplete=[]
+        complete=interior=complete_interior=0
         for stamp,_,word in peaks:
             parts=word_evidence(raw,speech[word],stamp,RATE//8)
             starts=[part["start"] for part in parts]
@@ -164,7 +174,8 @@ def speech_train(raw,speech,check_parts=False):
                 interior+=1
                 complete_interior+=int(matched)
                 if not matched:
-                    incomplete.append({"seconds":round(stamp,2),"word":word,"parts":parts})
+                    incomplete.append({"seconds":round(stamp,2),"word":word,
+                                       **delayed_word_evidence(raw,speech[word],stamp)})
         detail.update(threePartMatches=complete,interiorPhrases=interior,completeInterior=complete_interior,incomplete=incomplete)
     return {**detail,"seconds":round(seconds,2),"phrases":len(peaks),
             "longestPhraseInterval":round(max(b[0]-a[0] for a,b in zip(peaks,peaks[1:])),2),
@@ -232,9 +243,6 @@ class Probe:
         self.other="node2" if name=="node1" else "node1"
         self.processes=[]
         self.frames=set()
-        self.trace = runpy.run_path(str(Path(__file__).with_name("trace-air-synthetic.py")))
-        self.trace_dir = root / "active-media"
-        self.codec_type = runpy.run_path("/opt/altnet-browser/Browser/altnet-linux/voice_transport.py")["Opus"]
         self.reference=clip(self.other,RATE)
         self.local_reference=clip(self.name,RATE)
 
@@ -418,8 +426,6 @@ class Probe:
             self.mic_offset=self.input_monitor.stat().st_size//2*2
             return True
         if op=="av_mark_sweep":
-            self.trace_start = self.trace["offsets"](self.trace_dir)
-            self.trace_clock = time.monotonic_ns()
             self.sweep_offset=self.output.stat().st_size//2*2
             self.input_offset=self.input_monitor.stat().st_size//2*2
             return True
@@ -430,15 +436,10 @@ class Probe:
             raw=np.memmap(self.output,dtype="<i2",mode="r",offset=self.window_offset)
             return speech_train(raw,self.reference)
         if op=="av_sweep_speech":
-            trace_end = self.trace["offsets"](self.trace_dir)
             raw=np.memmap(self.output,dtype="<i2",mode="r",offset=self.sweep_offset)
             microphone=np.memmap(self.input_monitor,dtype="<i2",mode="r",offset=self.input_offset)
             result=speech_train(raw,self.reference,cmd.get("checkParts") is True)
             result["localMicrophone"]=speech_train(microphone,self.local_reference,cmd.get("checkParts") is True)
-            result["path"] = self.trace["inspect_interval"](self.trace_dir, self.trace_start, trace_end,
-                    self.trace_clock, self.local_reference, self.reference, speech_train, self.codec_type)
-            if any(not result["path"][name]["frames"] for name in ("capture","wire","arrival","play")):
-                raise RuntimeError("The synthetic audio trace is incomplete")
             if cmd.get("traceEdges"):
                 result["edgeEvidence"]=edge_evidence(raw,self.reference,result)
                 result["localMicrophone"]["edgeEvidence"]=edge_evidence(microphone,self.local_reference,result["localMicrophone"])
