@@ -465,6 +465,9 @@ class Probe:
                 for stamp,word in zip(result.get("phraseSeconds",[]),result.get("phraseSequence",[]))]
             result["timeline"]["originNs"]=self.word_epoch
             result["timeline"]["monitorOffset"]=self.sweep_offset
+            events = sorted((tuple(map(int, p.name.split("-")[1:])) for p in self.word_dir.glob("playout-*-*-*-*-*")), key=lambda e:e[-1])
+            result["timeline"]["outputReserves"] = [{"process":pid, "stream":index, "targetMs":target, "actualMs":actual,
+                "relativeMs":round((ts-self.word_epoch)/1e6)} for pid,index,target,actual,ts in events]
             if cmd.get("traceEdges"):
                 result["edgeEvidence"]=edge_evidence(raw,self.reference,result)
                 result["localMicrophone"]["edgeEvidence"]=edge_evidence(microphone,self.local_reference,result["localMicrophone"])

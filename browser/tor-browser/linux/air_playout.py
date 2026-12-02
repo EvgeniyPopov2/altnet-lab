@@ -1,0 +1,311 @@
+"""Проигрыватель одного участника. Один поток PulseAudio на весь звонок."""
+
+import ctypes as C
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+
+FRAME_BYTES = 1920
+SHORT, MEDIUM, LONG = 140, 420, 700
+STABLE_SECONDS = 8.0
+DEFAULT = 0xFFFFFFFF
+ADJUST_LATENCY = 0x2000
+VARIABLE_RATE = 0x0400
+AUTO_TIMING_UPDATE = 0x0008
+INTERPOLATE_TIMING = 0x0002
+RATE = 48000
+CATCHUP_RATE = 49440  # До 3% только при накопившемся звуке.
+
+
+class Reserve:
+    def __init__(self):
+        self.target = SHORT
+        self.last = None
+        self.stable_since = None
+        self.video = False
+        self.ignore_gap_until = 0.0
+        self.recovering = False
+
+    def observe(self, now, *, video, start, underrun):
+        gap = 0.0 if self.last is None else now - self.last
+        self.last = now
+        if start or self.video != video:
+            self.video = video
+            self.stable_since = now
+            self.target = SHORT
+            self.recovering = False
+            self.ignore_gap_until = now
+        elif (gap >= 0.18 and now >= self.ignore_gap_until) or underrun:
+            # При большом пропуске запас нужен уже для следующего слова.
+            self.target = LONG
+            self.recovering = False
+            self.stable_since = now
+        elif gap >= 0.11 and now >= self.ignore_gap_until:
+            self.target = max(self.target, MEDIUM)
+            self.stable_since = now
+        elif self.stable_since is not None and now - self.stable_since >= STABLE_SECONDS:
+            if self.target != SHORT:
+                # После уменьшения буфера сервер временно перестаёт запрашивать кадры.
+                self.ignore_gap_until = now + 0.65
+                self.recovering = True
+                self.target = MEDIUM if self.target == LONG else SHORT
+            self.stable_since = now
+        return self.target
+
+
+class SampleSpec(C.Structure):
+    _fields_ = [("format", C.c_int), ("rate", C.c_uint32), ("channels", C.c_uint8)]
+
+
+class BufferAttr(C.Structure):
+    _fields_ = [(name, C.c_uint32) for name in ("maxlength", "tlength", "prebuf", "minreq", "fragsize")]
+
+
+def attributes(ms):
+    return BufferAttr(DEFAULT, 96 * ms, DEFAULT, FRAME_BYTES, DEFAULT)
+
+
+P = C.c_void_p
+Notify = C.CFUNCTYPE(None, P, P)
+Request = C.CFUNCTYPE(None, P, C.c_size_t, P)
+Success = C.CFUNCTYPE(None, P, C.c_int, P)
+IoCallback = C.CFUNCTYPE(None, P, P, C.c_int, C.c_int, P)
+
+
+class LoopApi(C.Structure):
+    # Начало публичной структуры pa_mainloop_api из mainloop-api.h.
+    _fields_ = [
+        ("userdata", P),
+        ("io_new", C.CFUNCTYPE(P, P, C.c_int, C.c_int, IoCallback, P)),
+        ("io_enable", C.CFUNCTYPE(None, P, C.c_int)),
+        ("io_free", C.CFUNCTYPE(None, P)),
+    ]
+
+
+def library():
+    lib = C.CDLL("libpulse.so.0")
+    attr = C.POINTER(BufferAttr)
+    spec = C.POINTER(SampleSpec)
+    api = C.POINTER(LoopApi)
+    signatures = {
+        "mainloop_new": (P, []),
+        "mainloop_get_api": (api, [P]),
+        "mainloop_iterate": (C.c_int, [P, C.c_int, P]),
+        "mainloop_free": (None, [P]),
+        "context_new": (P, [api, C.c_char_p]),
+        "context_connect": (C.c_int, [P, C.c_char_p, C.c_int, P]),
+        "context_get_state": (C.c_int, [P]),
+        "context_disconnect": (None, [P]),
+        "context_unref": (None, [P]),
+        "stream_new": (P, [P, C.c_char_p, spec, P]),
+        "stream_get_state": (C.c_int, [P]),
+        "stream_connect_playback": (C.c_int, [P, C.c_char_p, attr, C.c_int, P, P]),
+        "stream_writable_size": (C.c_size_t, [P]),
+        "stream_write": (C.c_int, [P, P, C.c_size_t, P, C.c_int64, C.c_int]),
+        "stream_set_write_callback": (None, [P, Request, P]),
+        "stream_set_underflow_callback": (None, [P, Notify, P]),
+        "stream_set_buffer_attr": (P, [P, attr, Success, P]),
+        "stream_get_buffer_attr": (attr, [P]),
+        "stream_get_latency": (C.c_int, [P, C.POINTER(C.c_uint64), C.POINTER(C.c_int)]),
+        "stream_update_sample_rate": (P, [P, C.c_uint32, Success, P]),
+        "stream_get_index": (C.c_uint32, [P]),
+        "operation_unref": (None, [P]),
+        "stream_disconnect": (C.c_int, [P]),
+        "stream_unref": (None, [P]),
+    }
+    for name, (result, args) in signatures.items():
+        fn = getattr(lib, "pa_" + name)
+        fn.restype, fn.argtypes = result, args
+    return lib
+
+
+def report(index, target, actual):
+    # Только числовые изменения уровня в уже разрешённой локальной диагностике.
+    directory = os.environ.get("ALTNET_AIR_DIAGNOSTICS")
+    if directory:
+        try:
+            path = Path(directory)
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077:
+                event = f"playout-{os.getpid()}-{index}-{target}-{actual}-{time.monotonic_ns()}"
+                (path / event).touch(mode=0o600, exist_ok=False)
+        except OSError:
+            pass
+
+
+def play(sink):
+    lib = library()
+    loop = lib.pa_mainloop_new()
+    if not loop:
+        raise RuntimeError("PulseAudio mainloop")
+    ctx = stream = event = None
+
+    def iterate():
+        if lib.pa_mainloop_iterate(loop, 1, None) < 0:
+            raise OSError("PulseAudio mainloop")
+
+    def ready(state, target):
+        while state() < target:
+            iterate()
+        if state() != target:
+            raise OSError("PulseAudio connection")
+
+    policy = Reserve()
+    applied = SHORT
+    pending = None
+    retry_at = 0.0
+    underrun = False
+
+    rate = RATE
+    rate_pending = None
+    rate_retry_at = 0.0
+
+    @Success
+    def rate_changed(_stream, success, _user):
+        nonlocal rate, rate_pending, rate_retry_at
+        if success:
+            rate = rate_pending
+            rate_retry_at = time.monotonic() + 0.25
+        else:
+            rate_retry_at = time.monotonic() + 2.0
+        rate_pending = None
+
+    @Notify
+    def underflow(_stream, _user):
+        nonlocal underrun
+        underrun = True
+
+    @Success
+    def changed(_stream, success, _user):
+        nonlocal applied, pending, retry_at
+        if success:
+            applied = pending
+            attr = lib.pa_stream_get_buffer_attr(stream)
+            if attr:
+                report(lib.pa_stream_get_index(stream), applied, round(attr.contents.tlength / 96))
+        else:
+            retry_at = time.monotonic() + 2.0
+        pending = None
+
+    # pa_mainloop_iterate возвращается после события. Сами записи выполняются в одном месте.
+    writable = Request(lambda *_: None)
+    readable = IoCallback(lambda *_: None)
+    try:
+        api = lib.pa_mainloop_get_api(loop)
+        ctx = lib.pa_context_new(api, b"AltNet Air")
+        if not ctx or lib.pa_context_connect(ctx, None, 0, None) < 0:
+            raise OSError("PulseAudio context")
+        ready(lambda: lib.pa_context_get_state(ctx), 4)
+        stream = lib.pa_stream_new(ctx, "Эфир".encode(), C.byref(SampleSpec(3, 48000, 1)), None)
+        if not stream:
+            raise OSError("PulseAudio stream")
+        lib.pa_stream_set_write_callback(stream, writable, None)
+        lib.pa_stream_set_underflow_callback(stream, underflow, None)
+        if (
+            lib.pa_stream_connect_playback(
+                stream,
+                os.fsencode(sink),
+                C.byref(attributes(SHORT)),
+                ADJUST_LATENCY | VARIABLE_RATE | AUTO_TIMING_UPDATE | INTERPOLATE_TIMING,
+                None,
+                None,
+            )
+            < 0
+        ):
+            raise OSError("PulseAudio playback")
+        ready(lambda: lib.pa_stream_get_state(stream), 2)
+        report(
+            lib.pa_stream_get_index(stream),
+            SHORT,
+            round(lib.pa_stream_get_buffer_attr(stream).contents.tlength / 96),
+        )
+        os.set_blocking(0, False)
+        event = api.contents.io_new(api, 0, 1, readable, None)
+        if not event:
+            raise OSError("PulseAudio input")
+        record = bytearray()
+        audio = b""
+        origin = None
+        frame_index = 0
+        while lib.pa_stream_get_state(stream) == 2:
+            capacity = lib.pa_stream_writable_size(stream)
+            if capacity == C.c_size_t(-1).value:
+                raise OSError("PulseAudio size")
+            if capacity >= 2 and not audio:
+                try:
+                    chunk = os.read(0, FRAME_BYTES + 1 - len(record))
+                except BlockingIOError:
+                    chunk = None
+                if chunk == b"":
+                    if record:
+                        raise ValueError("Неполный аудиокадр")
+                    return
+                if chunk:
+                    record.extend(chunk)
+                if len(record) == FRAME_BYTES + 1:
+                    flags = record[0]
+                    if flags > 3:
+                        raise ValueError("Неизвестный тип аудиокадра")
+                    now = time.monotonic()
+                    target = policy.observe(
+                        now, video=bool(flags & 1), start=bool(flags & 2), underrun=underrun
+                    )
+                    underrun = False
+                    if target != applied and pending is None and now >= retry_at:
+                        pending = target
+                        op = lib.pa_stream_set_buffer_attr(stream, C.byref(attributes(target)), changed, None)
+                        if op:
+                            lib.pa_operation_unref(op)
+                        else:
+                            pending = None
+                            retry_at = now + 2.0
+                    if flags & 2 or origin is None:
+                        origin, frame_index = now, 0
+                    desired_rate = RATE
+                    if policy.recovering:
+                        latency, negative = C.c_uint64(), C.c_int()
+                        if (
+                            lib.pa_stream_get_latency(stream, C.byref(latency), C.byref(negative)) == 0
+                            and not negative.value
+                        ):
+                            lead = latency.value / 1e6
+                            extra = now - origin - frame_index * 0.02 + lead
+                            margin = 0.045 if flags & 1 else 0.09
+                            if extra > margin + (0.0 if rate == CATCHUP_RATE else 0.04) and lead > 0.035:
+                                desired_rate = CATCHUP_RATE
+                    if desired_rate != rate and rate_pending is None and now >= rate_retry_at:
+                        rate_pending = desired_rate
+                        op = lib.pa_stream_update_sample_rate(stream, desired_rate, rate_changed, None)
+                        if op:
+                            lib.pa_operation_unref(op)
+                        else:
+                            rate_pending = None
+                            rate_retry_at = now + 2.0
+                    frame_index += 1
+                    audio = bytes(record[1:])
+                    record.clear()
+            if capacity >= 2 and audio:
+                count = min(capacity & ~1, len(audio))
+                if lib.pa_stream_write(stream, audio, count, None, 0, 0) < 0:
+                    raise OSError("PulseAudio write")
+                audio = audio[count:]
+                continue
+            api.contents.io_enable(event, 1 if capacity >= 2 and not audio else 0)
+            iterate()
+        raise OSError("PulseAudio stream ended")
+    finally:
+        if event:
+            api.contents.io_free(event)
+        if stream:
+            lib.pa_stream_disconnect(stream)
+            lib.pa_stream_unref(stream)
+        if ctx:
+            lib.pa_context_disconnect(ctx)
+            lib.pa_context_unref(ctx)
+        lib.pa_mainloop_free(loop)
+
+
+if __name__ == "__main__":
+    play(sys.argv[1])
