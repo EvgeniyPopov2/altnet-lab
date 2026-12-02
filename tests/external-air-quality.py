@@ -138,7 +138,7 @@ def sample(ui,phase,marker=False):
     monotone=all(key in before and key in after and after[key]>=before[key] for key in keys)
     video_observed=video_observed and monotone
     counts={key:after[key]-before[key] if monotone else 0 for key in keys}
-    for key in ("receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","receiveRateHoldMs","lowReserveFrames"):
+    for key in ("receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames"):
         if key in before and key in after and after[key]>=before[key]:
             counts[key]=after[key]-before[key]
     samples=counts["reserveSamples"]

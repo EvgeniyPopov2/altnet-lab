@@ -230,6 +230,7 @@ class Pictures:
     """При перегрузке следующий декодируемый участок начинается с опорного кадра."""
     def __init__(self, screen=False):
         self.screen = screen
+        self.panel_drained = None
         self.refresh_requested = False
         self.last_refresh_ms = -1000
         self.audio_ready_until = 0.
@@ -330,7 +331,7 @@ class Tracks:
         self.device_until = 0.
         self.previous_busy = -10.
         self.receiver_busy = set()
-        self.stages = dict.fromkeys(("receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -931,8 +932,23 @@ class Tracks:
                     self.stages["receiveVoiceHoldMs"] += round(1000*(time.monotonic()-before))
                 elif who in self.receiver_busy or len(queue.frames) >= 8:
                     before = time.monotonic()
-                    await asyncio.sleep(.12)
+                    self.stages["panelWaits"] += 1
+                    if reserve is None:
+                        await asyncio.sleep(.12)
+                    else:
+                        # Доверенная панель сама видит, когда декодер снова готов.
+                        queue.panel_drained = asyncio.get_running_loop().create_future()
+                        try:
+                            await asyncio.wait_for(queue.panel_drained, .12)
+                            self.stages["panelEarlyAcks"] += 1
+                        except asyncio.TimeoutError:
+                            pass
+                        finally:
+                            queue.panel_drained = None
                     self.stages["receivePanelHoldMs"] += round(1000*(time.monotonic()-before))
+                if (self.member(who) is not member or self.lobby.room != room
+                        or self.incoming.get(who,(None,))[0] is not desc or desc["format"] not in self.formats):
+                    return
                 reserve = member[1].reserve_ms() if desc["v"]==3 else None
                 if playout_events:
                     transition(reserve)
@@ -968,6 +984,10 @@ class Tracks:
                     stamp, data = queue.pop()
                     budget -= len(data)
                     batch.append({"ms": stamp, "data": base64.b64encode(data).decode("ascii")})
+                waiter = queue.panel_drained
+                if (waiter is not None and not waiter.done() and who not in self.receiver_busy
+                        and len(queue.frames) <= 4 and desc["format"] in self.formats):
+                    waiter.set_result(None)
                 self.stages["panel"] += len(batch)
                 frames[who] = {"track": desc, "frames": batch}
         return {"local": self.local or self.opening, "pending": self.opening is not None, "level": self.quality.level, "tracks": frames, "error": self.error}
