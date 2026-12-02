@@ -103,7 +103,10 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(q.need_key)
 
     def test_transient_and_sustained_pressure(self):
-        q = Quality()
+        # Целые интервалы восстановления не должны зависеть от округления
+        # случайного uptime при переходе границы точности float.
+        with patch("air_tracks.time.monotonic", return_value=0.0):
+            q = Quality()
         start = q.last_change
         self.assertEqual(q.observe(True,start+1),0)
         self.assertEqual(q.observe(False,start+1.1),0)
