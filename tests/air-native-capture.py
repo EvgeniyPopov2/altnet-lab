@@ -162,15 +162,19 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
             with patch.object(air_capture,"selection",denied):
                 with self.assertRaisesRegex(ValueError,"cancelled"): await air_capture.screen_input(30)
 
+    @patch.dict(os.environ, {"GDK_BACKEND": "x11", "GSK_RENDERER": "cairo"})
     async def test_real_picker_accepts_russian_labels(self):
         choice = asyncio.create_task(air_capture.screen_input(30))
         try:
-            for _ in range(100):
+            deadline = time.monotonic() + 35
+            while time.monotonic() < deadline:
                 await asyncio.sleep(.1)
                 if choice.done():
                     await choice
                     self.fail("screen selected without user action")
-                found = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "zenity"], capture_output=True)
+                found = subprocess.run(
+                    ["xdotool", "search", "--onlyvisible", "--name", "^Что показать участникам Эфира[?]$"],
+                    capture_output=True, env={**os.environ, "LC_ALL": "C.UTF-8"})
                 if found.returncode == 0:
                     window = found.stdout.splitlines()[-1].decode()
                     subprocess.run(["xdotool","windowfocus","--sync",window,"key","--clearmodifiers","End","Return"],check=True)
