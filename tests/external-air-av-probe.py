@@ -240,6 +240,10 @@ def voice_socket():
 class Probe:
     def __init__(self,name,root,stack,ui,media):
         self.name,self.root,self.ui,self.media,self.stack=name,root,ui,media,stack
+        import runpy
+        self.word_tools = runpy.run_path(str(Path(__file__).with_name("air-word-timeline.py")))
+        self.word_dir = self.word_tools["fixture_dir"]()
+        self.word_timer = None
         self.other="node2" if name=="node1" else "node1"
         self.processes=[]
         self.frames=set()
@@ -426,6 +430,11 @@ class Probe:
             self.mic_offset=self.input_monitor.stat().st_size//2*2
             return True
         if op=="av_mark_sweep":
+            import sys
+            if self.word_timer is None:
+                self.word_timer = self.media["child"](self.stack,[sys.executable,"-IB",str(Path(__file__).with_name("air-word-timeline.py")),"--timer",str(self.word_dir)])
+            self.word_start = self.word_tools["offsets"](self.word_dir)
+            self.word_epoch = time.monotonic_ns()
             self.sweep_offset=self.output.stat().st_size//2*2
             self.input_offset=self.input_monitor.stat().st_size//2*2
             return True
@@ -436,10 +445,13 @@ class Probe:
             raw=np.memmap(self.output,dtype="<i2",mode="r",offset=self.window_offset)
             return speech_train(raw,self.reference)
         if op=="av_sweep_speech":
+            word_end = self.word_tools["offsets"](self.word_dir)
             raw=np.memmap(self.output,dtype="<i2",mode="r",offset=self.sweep_offset)
             microphone=np.memmap(self.input_monitor,dtype="<i2",mode="r",offset=self.input_offset)
             result=speech_train(raw,self.reference,cmd.get("checkParts") is True)
             result["localMicrophone"]=speech_train(microphone,self.local_reference,cmd.get("checkParts") is True)
+            result["timeline"] = self.word_tools["analyze"](self.word_dir, self.word_start, word_end, self.word_epoch,
+                                                        self.local_reference, self.reference, result, word_evidence)
             if cmd.get("traceEdges"):
                 result["edgeEvidence"]=edge_evidence(raw,self.reference,result)
                 result["localMicrophone"]["edgeEvidence"]=edge_evidence(microphone,self.local_reference,result["localMicrophone"])
