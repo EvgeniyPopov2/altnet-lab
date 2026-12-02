@@ -21,7 +21,7 @@ def main(directory):
         encoder=directory/'avmenc';decoder=directory/'avmdec'
         start=time.perf_counter()
         subprocess.run([encoder,'--ivf','--threads=2','--cpu-used=9','--lossless=1','--lag-in-frames=0',
-                        '--min-q=0','--max-q=0','--bit-depth=8','-o',stream,source],check=True,timeout=240)
+                        '--bit-depth=8','-o',stream,source],check=True,timeout=240)
         encode=time.perf_counter()-start;start=time.perf_counter()
         subprocess.run([decoder,'--rawvideo','--output-bit-depth=8','-o',output,stream],check=True,timeout=90)
         decode=time.perf_counter()-start
