@@ -143,6 +143,9 @@ def sample(ui,phase):
             keys += (optional,)
     monotone=all(key in before and key in after and after[key]>=before[key] for key in keys)
     counts={key:after[key]-before[key] if monotone else 0 for key in keys}
+    for key in ("receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","receiveRateHoldMs","lowReserveFrames"):
+        if key in before and key in after and after[key]>=before[key]:
+            counts[key]=after[key]-before[key]
     video_observed=video_observed and monotone
     samples=counts["reserveSamples"]
     # При пропаже видео сохраняем проверку речи до конца звонка.
