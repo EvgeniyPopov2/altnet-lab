@@ -198,7 +198,9 @@ def runner(ui,cfg):
     check_unshaped()
     for phase in PHASES:
         if phase in ("window2","window3"):
-            assert ui("hd_prism_text",start=phase=="window2")
+            proof=ui("hd_prism_text",start=phase=="window2")
+            assert proof
+            if phase=="window2":print("Verified exact RGB on full Ubuntu desktop",json.dumps(proof),flush=True)
         guest["exchange"](cfg,"avReady"+phase,True)
         guest["exchange"](cfg,"avGo"+phase)
         result[phase]=sample(ui,phase)

@@ -286,16 +286,26 @@ class Panel:
             tap(self.b, "button", "HD-камера" if data["start"] else "Выключить HD-камеру")
             return True
         if op == "hd_prism_text":
-            return self.b.panel("""const d=win.document;
-                if(win.__qaPrism){win.clearInterval(win.__qaPrism.timer);win.__qaPrism.box.remove();delete win.__qaPrism;}
-                if(!args[0])return true;
-                const box=d.createElement('div'), label=d.createElement('pre'), caret=d.createElement('span');
-                box.style.cssText='position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:linear-gradient(to bottom,#215385 50%,#b53f68 50%);color:white;overflow:hidden';
-                label.style.cssText='font:32px monospace;margin:4%;white-space:pre';
-                caret.style.cssText='position:absolute;width:3%;height:4%;top:75%;background:#faf0bc';
-                box.append(label,caret);(d.querySelector('dialog[open]')??d.body).append(box);
-                let n=0;const paint=()=>{n++;label.textContent='AltNet Prism 1 / Ubuntu '+String(n).padStart(6,'0')+' — Живой текст';caret.style.left=(5+(n%34)*2.5)+'%';};
-                paint();win.__qaPrism={box,timer:win.setInterval(paint,80)};return true;""",data["start"])
+            import os,select,sys
+            child=getattr(self,"qa_prism_surface",None)
+            if child is not None:
+                child.terminate()
+                child.wait(timeout=6)
+                self.qa_prism_surface=None
+            if not data["start"]:return True
+            child=subprocess.Popen([sys.executable,"-IBu","-c",'import sys\nimport tkinter as tk\nroot=tk.Tk()\nwidth,height=root.winfo_screenwidth(),root.winfo_screenheight()\nroot.overrideredirect(True)\nroot.geometry(f"{width}x{height}+0+0")\nroot.attributes("-topmost",True)\nc=tk.Canvas(root,bg="#215385",highlightthickness=0,borderwidth=0)\nc.pack(fill="both",expand=True)\nc.create_rectangle(0,height//2,width,height,outline="",fill="#b53f68")\nc.create_text(width//12,height//6,anchor="w",fill="white",font=("monospace",24),text="AltNet Prism 1")\ncaret=c.create_rectangle(0,height*3//4,width//32,height*4//5,fill="#faf0bc",outline="")\ncounter=c.create_text(width//12,height//4,anchor="w",fill="white",font=("monospace",20),text="")\ndef paint(n):\n    x=width//16+(n%32)*width//40\n    c.coords(caret,x,height*3//4,x+width//32,height*4//5)\n    c.itemconfigure(counter,text="Ubuntu / %06d" % n)\n    root.after(80,paint,n+1)\nroot.update();root.lift();paint(0)\nprint("READY",width,height,flush=True)\nroot.mainloop()\n'],stdout=subprocess.PIPE)
+            self.qa_prism_surface=child
+            if not select.select([child.stdout],[],[],8)[0]:raise RuntimeError("Fullscreen source did not open")
+            ready=child.stdout.readline().decode().split()
+            if len(ready)!=3 or ready[0]!="READY":raise RuntimeError("Fullscreen source failed")
+            width,height=map(int,ready[1:])
+            sample=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-f","x11grab",
+                "-video_size",f"{width}x{height}","-i",os.environ["DISPLAY"],"-frames:v","1","-threads","1",
+                "-pix_fmt","rgb24","-f","rawvideo","pipe:1"],capture_output=True,check=True,timeout=8).stdout
+            rgb=lambda y:list(sample[(y*width+width//2)*3:(y*width+width//2)*3+3])
+            if (rgb(height//4),rgb(5*height//8))!=([33,83,133],[181,63,104]):
+                raise RuntimeError("The chosen source does not cover the X11 screen: "+str((rgb(height//4),rgb(5*height//8))))
+            return {"width":width,"height":height,"rgbVerified":True}
         if op == "hd_prism_marker":
             return self.b.panel("""const c=win.document.querySelector('.air-track-stage canvas');
                 if(!c||!c.width||!c.height)return false;
