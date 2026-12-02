@@ -108,6 +108,19 @@ def not_running(pid):
 
 
 class PlayoutReserveTests(unittest.TestCase):
+    def test_speaking_ring_follows_buffered_speech_and_mute(self):
+        meter = voice.Meter()
+        speech = array.array("h", [8000] * voice.SAMPLES).tobytes()
+        with patch.object(voice.time, "monotonic", return_value=10.) as clock:
+            meter.feed(speech, 10.30)
+            meter.mute_at(10.32)
+            self.assertEqual(meter.snapshot(), (0., False))
+            clock.return_value = 10.31
+            self.assertTrue(meter.snapshot()[1])
+            clock.return_value = 10.33
+            self.assertEqual(meter.snapshot(), (0., False))
+            self.assertFalse(meter.pending_levels)
+
     def test_gap_between_video_reports_survives_refill_but_not_mute(self):
         reserve = voice.PlayoutReserve()
         reserve.queued(b"a")
