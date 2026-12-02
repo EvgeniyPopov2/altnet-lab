@@ -94,7 +94,8 @@ def start(ui,source):
         ui("hd_motion")
 
 
-def sample(ui,phase):
+def sample(ui,phase,marker=False):
+    marker_readings=[]
     pictures=set()
     heights=[]
     levels=[]
@@ -107,6 +108,8 @@ def sample(ui,phase):
     while time.monotonic()-began<PHASES[phase]:
         view=ui("hd_view")
         elapsed=time.monotonic()-began
+        if marker and len(marker_readings)<2 and elapsed >= (15,35)[len(marker_readings)]:
+            marker_readings.append(dict(seconds=round(elapsed,2),exact=ui("hd_prism_marker"),counts=ui("hd_stages")))
         if elapsed>=next_sample:
             progress.append(dict(seconds=round(elapsed,2),**ui("av_audio_progress"),video=ui("hd_stages")))
             next_sample=elapsed+1.5
@@ -141,7 +144,7 @@ def sample(ui,phase):
     assert 0<=samples<=counts["acked"] and counts["reserveLow"]+counts["reserveHealthy"]<=samples, (phase,"inconsistent receiver feedback")
     assert counts["reserveTotalMs"]<=1000*samples, (phase,"invalid playout reserve")
     rates={k:round(counts[k]/elapsed,2) for k in ("encoded","sent","received","panel")}
-    return dict(videoObserved=video_observed,progress=progress,windows=windows,levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,detailFrames=detail_frames,visibleFps=round(frames/PHASES[phase],2),
+    return dict(markerReadings=marker_readings,videoObserved=video_observed,progress=progress,windows=windows,levels=levels,heights=heights,pictures=len(pictures),paintedFrames=frames,detailFrames=detail_frames,visibleFps=round(frames/PHASES[phase],2),
                 stageFps=rates,stageCounts=counts,decoderDraws=drawn,distinctDecoded=distinct,coalescedDraws=coalesced,decoderDrawFps=round(drawn/PHASES[phase],2),seconds=round(elapsed,2),speech=audio,changes=ui("hd_changes"))
 
 
@@ -263,7 +266,7 @@ def host(e,slot,wait,mark):
     for phase in PHASES:
         wait(lambda:slot("avReady"+phase),bool,"remote ready: "+phase,150)
         slot("avGo"+phase,True)
-        result[phase]=sample(ui,phase)
+        result[phase]=sample(ui,phase,marker=phase=="window2")
         assert room==ui("air_room")
         if phase=="window2":
             result[phase]["exactMarker"]=ui("hd_prism_marker")
