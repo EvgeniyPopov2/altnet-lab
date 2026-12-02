@@ -20,7 +20,7 @@ from urllib.request import urlopen
 HERE=Path(__file__).resolve().parent
 av=runpy.run_path(str(HERE/"external-air-av.py"))
 guest=av["guest"]
-PHASES={"window1":42,"window2":42,"window3":42,"regions":42}
+PHASES = dict.fromkeys(runpy.run_path(str(HERE/"external-air-mailbox.py"))["QUALITY_PHASES"], 42)
 
 
 def with_media_modules(base,output,native):
