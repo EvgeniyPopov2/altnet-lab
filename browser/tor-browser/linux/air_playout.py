@@ -2,6 +2,7 @@
 
 from array import array
 import ctypes as C
+import math
 import os
 from pathlib import Path
 import stat
@@ -16,6 +17,20 @@ ADJUST_LATENCY = 0x2000
 AUTO_TIMING_UPDATE = 0x0008
 INTERPOLATE_TIMING = 0x0002
 RATE = 48000
+
+
+def queued_frames(fd):
+    # Считаем только уже полученные полные записи: байт флагов + 20 мс PCM.
+    # Оценка по часам включает запас звукового устройства и может принять
+    # его за лишнюю задержку, постепенно опустошив исправно играющий поток.
+    try:
+        import fcntl
+        import termios
+        size = array("i", [0])
+        fcntl.ioctl(fd, termios.FIONREAD, size, True)
+        return max(0, size[0] // (FRAME_BYTES + 1))
+    except (ImportError, OSError, ValueError):
+        return 0
 
 
 class Reserve:
@@ -64,6 +79,19 @@ class PauseRecovery:
 
     def reset(self):
         self.background_frames = 0
+
+    def recover(self, frame, fd, *, lead_ms=None, target_ms=None):
+        # Непрерывность тишины не зависит от того, удалось ли уже сократить её.
+        # Считаем общий запас устройства и pipe, исключая текущий кадр.
+        # Обычный приход нескольких кадров пачкой не является лишней задержкой.
+        shortened = self.shorten(frame)
+        queued = queued_frames(fd)
+        if (queued and lead_ms is not None and target_ms is not None
+                and math.isfinite(lead_ms) and math.isfinite(target_ms)
+                and lead_ms >= 0 and target_ms >= 0
+                and lead_ms + queued * 20 > target_ms + 20):
+            return shortened
+        return frame
 
     @staticmethod
     def removable(samples):
@@ -117,6 +145,22 @@ class BufferAttr(C.Structure):
     _fields_ = [(name, C.c_uint32) for name in ("maxlength", "tlength", "prebuf", "minreq", "fragsize")]
 
 
+class Timeval(C.Structure):
+    _fields_ = [("seconds", C.c_long), ("microseconds", C.c_long)]
+
+
+class TimingInfo(C.Structure):
+    # Начало публичной pa_timing_info из def.h. Дальнейшие поля не читаем.
+    _fields_ = [
+        ("timestamp", Timeval), ("synchronized_clocks", C.c_int),
+        ("sink_usec", C.c_uint64), ("source_usec", C.c_uint64),
+        ("transport_usec", C.c_uint64), ("playing", C.c_int),
+        ("write_index_corrupt", C.c_int), ("write_index", C.c_int64),
+        ("read_index_corrupt", C.c_int), ("read_index", C.c_int64),
+        ("configured_sink_usec", C.c_uint64),
+    ]
+
+
 def attributes(ms):
     return BufferAttr(DEFAULT, 96 * ms, DEFAULT, FRAME_BYTES, DEFAULT)
 
@@ -163,6 +207,7 @@ def library():
         "stream_set_buffer_attr": (P, [P, attr, Success, P]),
         "stream_get_buffer_attr": (attr, [P]),
         "stream_get_latency": (C.c_int, [P, C.POINTER(C.c_uint64), C.POINTER(C.c_int)]),
+        "stream_get_timing_info": (C.POINTER(TimingInfo), [P]),
         "stream_get_index": (C.c_uint32, [P]),
         "operation_unref": (None, [P]),
         "stream_disconnect": (C.c_int, [P]),
@@ -172,6 +217,23 @@ def library():
         fn = getattr(lib, "pa_" + name)
         fn.restype, fn.argtypes = result, args
     return lib
+
+
+def playback_budget(lib, stream, requested):
+    latency, negative = C.c_uint64(), C.c_int()
+    if lib.pa_stream_get_latency(stream, C.byref(latency), C.byref(negative)) != 0 or negative.value:
+        return None, None
+    attr = lib.pa_stream_get_buffer_attr(stream)
+    timing = lib.pa_stream_get_timing_info(stream)
+    if not attr or not timing or attr.contents.tlength == DEFAULT:
+        return None, None
+    info = timing.contents
+    if not info.playing or info.write_index_corrupt or info.read_index_corrupt:
+        return None, None
+    # ADJUST_LATENCY включает устройство в запрос, но get_buffer_attr возвращает
+    # только серверный буфер. Сохраняем также фактический минимум устройства.
+    target = max(requested, attr.contents.tlength / 96 + info.configured_sink_usec / 1000)
+    return latency.value / 1000, target
 
 
 def report(index, target, actual):
@@ -268,8 +330,6 @@ def play(sink):
             raise OSError("PulseAudio input")
         record = bytearray()
         audio = b""
-        origin = None
-        frame_index = 0
         while lib.pa_stream_get_state(stream) == 2:
             capacity = lib.pa_stream_writable_size(stream)
             if capacity == C.c_size_t(-1).value:
@@ -302,25 +362,12 @@ def play(sink):
                         else:
                             pending = None
                             retry_at = now + 2.0
-                    if flags & 2 or origin is None:
-                        origin, frame_index = now, 0
                     audio = bytes(record[1:])
                     if flags & 2 or not policy.recovering:
                         pauses.reset()
                     else:
-                        latency, negative = C.c_uint64(), C.c_int()
-                        if (
-                            lib.pa_stream_get_latency(stream, C.byref(latency), C.byref(negative)) == 0
-                            and not negative.value
-                        ):
-                            lead = latency.value / 1e6
-                            extra = now - origin - frame_index * 0.02 + lead
-                            margin = 0.045 if flags & 1 else 0.09
-                            if extra > margin and lead > 0.035:
-                                audio = pauses.shorten(audio)
-                            else:
-                                pauses.reset()
-                    frame_index += 1
+                        lead_ms, target_ms = playback_budget(lib, stream, applied)
+                        audio = pauses.recover(audio, 0, lead_ms=lead_ms, target_ms=target_ms)
                     record.clear()
             if capacity >= 2 and audio:
                 count = min(capacity & ~1, len(audio))

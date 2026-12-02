@@ -34,7 +34,7 @@ jobs:
           python3 -B tests/air-tracks.py
           python3 -B tests/air-quality-observations.py
           python3 -IB tests/air-word-timeline-test.py
-          python3 -B tests/voice-transport.py PlayoutReserveTests RoomVoiceQueueTests ReceiveVideoTransitionTests
+          python3 -B tests/voice-transport.py PlayoutReserveTests PlaybackBudgetTests RoomVoiceQueueTests ReceiveVideoTransitionTests
           python3 -B tests/network-storage-plan.py
       - name: Native Ubuntu screen capture on an isolated display
         run: |
@@ -43,6 +43,7 @@ jobs:
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --adaptive --stall-player
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --steady --voice-only
+          /usr/bin/python3 -IB tests/air-native-recovery.py --artifacts "$RUNNER_TEMP/altnet-air-recovery"
           /usr/bin/python3 -IB tests/air-prism.py
           XDG_SESSION_TYPE=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24 -noreset" /usr/bin/python3 -B tests/air-native-capture.py
       - name: Detect truncated speech in a known recording
@@ -63,4 +64,15 @@ jobs:
           npx playwright install --with-deps chromium
           node tests/air-tracks.mjs
           PYTHON=/usr/bin/python3 node tests/air-prism.mjs
+      - name: Preserve native reserve regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-reserve-recovery
+          path: |
+            ${{ runner.temp }}/altnet-air-recovery/*.json
+            ${{ runner.temp }}/altnet-air-recovery/*.pcm
+            ${{ runner.temp }}/altnet-air-recovery/player.log
+          if-no-files-found: ignore
+          retention-days: 3
 

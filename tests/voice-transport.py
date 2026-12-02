@@ -111,6 +111,134 @@ def not_running(pid):
 
 
 class PlayoutReserveTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Проверяется очередь Linux pipe")
+    def test_paced_silence_never_spends_the_device_reserve(self):
+        from air_playout import PauseRecovery
+        quiet = bytes(voice.SAMPLES * 2)
+        recovery = PauseRecovery()
+        with ExitStack() as stack:
+            rd, wr = os.pipe()
+            stack.callback(os.close, rd)
+            stack.callback(os.close, wr)
+            output = []
+            for _ in range(500):
+                os.write(wr, b"\1" + quiet)
+                record = os.read(rd, len(quiet) + 1)
+                output.append(recovery.recover(record[1:], rd, lead_ms=140, target_ms=140))
+            self.assertEqual(b"".join(output), quiet * 500)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Проверяется очередь Linux pipe")
+    def test_recovery_requires_complete_queued_frames_and_preserves_words(self):
+        from air_playout import PauseRecovery, queued_frames
+        quiet = bytes(voice.SAMPLES * 2)
+        record = b"\1" + quiet
+        recovery = PauseRecovery()
+        with ExitStack() as stack:
+            rd, wr = os.pipe()
+            stack.callback(os.close, rd)
+            stack.callback(os.close, wr)
+            os.write(wr, record[:-1])
+            self.assertEqual(queued_frames(rd), 0)
+            for _ in range(10):
+                self.assertEqual(recovery.recover(quiet, rd, lead_ms=160, target_ms=140), quiet)
+            os.write(wr, record[-1:])
+            self.assertEqual(queued_frames(rd), 1)
+            # Тишина уже длится 200 мс. Закрытый прежде бюджет не сбрасывает
+            # её счётчик; неполная запись не должна считаться будущим кадром.
+            self.assertEqual(len(recovery.recover(quiet, rd, lead_ms=160, target_ms=140)), len(quiet) - 480)
+            word = array.array("h", [0] * 480 + [14000] + [10] * 479).tobytes()
+            self.assertEqual(recovery.recover(word, rd, lead_ms=700, target_ms=140), word)
+            self.assertEqual(os.read(rd, len(record)), record)
+            self.assertEqual(recovery.recover(quiet, rd, lead_ms=700, target_ms=140), quiet)
+
+    def test_unavailable_queue_measurement_preserves_audio(self):
+        from air_playout import PauseRecovery, queued_frames
+        quiet = bytes(voice.SAMPLES * 2)
+        self.assertEqual(queued_frames(-1), 0)
+        recovery = PauseRecovery()
+        for _ in range(10):
+            self.assertEqual(recovery.recover(quiet, -1, lead_ms=700, target_ms=140), quiet)
+
+    def test_unknown_or_invalid_device_budget_preserves_audio(self):
+        from air_playout import PauseRecovery
+        quiet = bytes(voice.SAMPLES * 2)
+        for lead, target in ((None, 140), (700, None), (-1, 140), (700, -1),
+                             (math.nan, 140), (math.inf, 140), (700, math.nan), (700, math.inf)):
+            with self.subTest(lead=lead, target=target), patch("air_playout.queued_frames", return_value=3):
+                recovery = PauseRecovery()
+                output = [recovery.recover(quiet, -1, lead_ms=lead, target_ms=target) for _ in range(10)]
+                self.assertEqual(b"".join(output), quiet * 10)
+
+    def test_regular_20_40_100ms_bursts_never_consume_the_playing_reserve(self):
+        from air_playout import PauseRecovery
+        quiet = bytes(voice.SAMPLES * 2)
+        word = array.array("h", [0] * 480 + [14000] + [10] * 479).tobytes()
+        # Отдельная модель устройства: реальные 48 кГц / s16 / mono,
+        # часы проигрывания двигаются на полный интервал между пачками,
+        # а очередь содержит только ещё не обработанные записи этой пачки.
+        # Сокращение любой тихой паузы здесь уменьшило бы начальный запас.
+        for batch_size in (1, 2, 5):
+            with self.subTest(batch_ms=batch_size * 20):
+                recovery, lead_ms, output = PauseRecovery(), 140., []
+                incoming = ([quiet] * 49 + [word]) * 10
+                for start in range(0, len(incoming), batch_size):
+                    batch = incoming[start:start + batch_size]
+                    lead_ms -= len(batch) * 20
+                    self.assertGreaterEqual(lead_ms, 0)
+                    for index, frame in enumerate(batch):
+                        queued = len(batch) - index - 1
+                        with patch("air_playout.queued_frames", return_value=queued):
+                            played = recovery.recover(frame, -1, lead_ms=lead_ms, target_ms=140)
+                        output.append(played)
+                        lead_ms += len(played) / 96
+                    self.assertEqual(lead_ms, 140)
+                self.assertEqual(b"".join(output), b"".join(incoming))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Проверяется ёмкость Linux pipe")
+    def test_small_pipe_releases_a_real_backlog_and_preserves_final_speech(self):
+        import fcntl
+        from air_playout import PauseRecovery, queued_frames
+        quiet = bytes(voice.SAMPLES * 2)
+        word = array.array("h", [0] * 480 + [14000] + [10] * 479).tobytes()
+        incoming = [quiet] * 50 + [word]
+        recovery = PauseRecovery()
+        with ExitStack() as stack:
+            rd, wr = os.pipe()
+            stack.callback(os.close, rd)
+            stack.callback(os.close, wr)
+            fcntl.fcntl(wr, fcntl.F_SETPIPE_SZ, 8192)
+            capacity = fcntl.fcntl(rd, fcntl.F_GETPIPE_SZ)
+            if capacity != 8192:
+                self.skipTest(f"Ядро округлило pipe до {capacity} байт")
+            self.assertEqual(capacity, 8192)
+            os.set_blocking(wr, False)
+            os.set_blocking(rd, False)
+            sent, output, future_frames = 0, [], []
+            # Писатель всегда имеет готовую очередь. Каждое чтение забирает
+            # одну запись; затем писатель пополняет только реальную ёмкость
+            # pipe. EAGAIN сохраняем: свободные хвосты страниц не считаем
+            # местом для очередной атомарной записи размером 1921 байт.
+            while len(output) < len(incoming):
+                while sent < len(incoming):
+                    packet = b"\1" + incoming[sent]
+                    try:
+                        size = os.write(wr, packet)
+                    except BlockingIOError:
+                        break
+                    self.assertEqual(size, len(packet))
+                    sent += 1
+                packet = os.read(rd, len(quiet) + 1)
+                self.assertEqual(len(packet), len(quiet) + 1)
+                future_frames.append(queued_frames(rd))
+                output.append(recovery.recover(packet[1:], rd, lead_ms=140, target_ms=140))
+            self.assertEqual(sent, len(incoming))
+            self.assertEqual(output[-1], word)
+            self.assertEqual(queued_frames(rd), 0)
+            self.assertTrue(all(len(quiet) - 480 <= len(frame) <= len(quiet) for frame in output[:-1]))
+            self.assertTrue(all(set(frame) <= {0} for frame in output[:-1]))
+            self.assertLess(sum(map(len, output)), sum(map(len, incoming)),
+                            f"Настоящая очередь не сокращается; ёмкость={capacity}, будущие кадры={future_frames}")
+
     def test_catchup_preserves_words_and_requires_a_sustained_pause(self):
         from air_playout import PauseRecovery
         recovery = PauseRecovery()
@@ -247,6 +375,62 @@ class PlayoutReserveTests(unittest.TestCase):
         self.assertEqual(r.milliseconds(3),40)
         r.taking(b"d");r.submitted(3.01)
         self.assertEqual(r.milliseconds(4),0)
+
+
+class PlaybackBudgetTests(unittest.TestCase):
+    @staticmethod
+    def library(*, latency=230000, negative=0, status=0, tlength=62400,
+                configured=50000, sink=17000, playing=1, write_corrupt=0,
+                read_corrupt=0, missing_attr=False, missing_timing=False):
+        import ctypes as C
+        from air_playout import BufferAttr, TimingInfo
+        attr = BufferAttr(0xFFFFFFFF, tlength, 0xFFFFFFFF, 1920, 0xFFFFFFFF)
+        timing = TimingInfo()
+        timing.playing, timing.write_index_corrupt, timing.read_index_corrupt = playing, write_corrupt, read_corrupt
+        timing.sink_usec, timing.configured_sink_usec = sink, configured
+        def get_latency(_stream, value, is_negative):
+            C.cast(value, C.POINTER(C.c_uint64)).contents.value = latency
+            C.cast(is_negative, C.POINTER(C.c_int)).contents.value = negative
+            return status
+        return SimpleNamespace(pa_stream_get_latency=get_latency,
+                               pa_stream_get_buffer_attr=lambda _stream: None if missing_attr else C.pointer(attr),
+                               pa_stream_get_timing_info=lambda _stream: None if missing_timing else C.pointer(timing))
+
+    def test_device_floor_includes_configured_hardware_latency(self):
+        from air_playout import playback_budget
+        lib = self.library()
+        # Сервер хранит 650 мс, устройство требует 50 мс. Текущие 17 мс
+        # заполнения sink не заменяют его согласованный минимум.
+        self.assertEqual(playback_budget(lib, None, 420), (230, 700))
+        self.assertEqual(playback_budget(lib, None, 900), (230, 900))
+        self.assertEqual(playback_budget(self.library(tlength=8640, latency=0), None, 140), (0, 140))
+
+    def test_unknown_or_corrupt_timing_never_grants_a_recovery_budget(self):
+        from air_playout import playback_budget
+        for failure in ({"status": -1}, {"negative": 1}, {"missing_attr": True},
+                        {"missing_timing": True}, {"tlength": 0xFFFFFFFF},
+                        {"playing": 0}, {"write_corrupt": 1}, {"read_corrupt": 1}):
+            with self.subTest(failure=failure):
+                self.assertEqual(playback_budget(self.library(**failure), None, 140), (None, None))
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and sys.maxsize > 2**32,
+                         "Публичный ABI PulseAudio LP64")
+    def test_public_timing_info_prefix_reads_distinct_abi_values(self):
+        import ctypes as C
+        from air_playout import TimingInfo, playback_budget
+        # Независимая последовательность байт публичного LP64 pa_timing_info.
+        # Дополнительную проверку offsetof по установленному C header выполняет
+        # native QA; здесь важны смещения до configured_sink_usec включительно.
+        raw = struct.pack("=qqi4xQQQiiqi4xqQ", 1, 2, 1, 17000, 23000,
+                          31000, 1, 0, 120000, 0, 96000, 50000)
+        self.assertEqual(C.sizeof(TimingInfo), len(raw))
+        timing = TimingInfo.from_buffer_copy(raw)
+        self.assertEqual((timing.sink_usec, timing.source_usec, timing.transport_usec,
+                          timing.write_index, timing.read_index, timing.configured_sink_usec),
+                         (17000, 23000, 31000, 120000, 96000, 50000))
+        lib = self.library()
+        lib.pa_stream_get_timing_info = lambda _stream: C.pointer(timing)
+        self.assertEqual(playback_budget(lib, None, 140), (230, 700))
 
 
 class ReceiveVideoTransitionTests(unittest.IsolatedAsyncioTestCase):
