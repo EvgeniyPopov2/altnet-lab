@@ -31,13 +31,14 @@ jobs:
         run: |
           python3 -B tests/air-tracks.py
           python3 -B tests/air-quality-observations.py
+          python3 -IB tests/air-word-timeline-test.py
           python3 -B tests/voice-transport.py PlayoutReserveTests
           python3 -B tests/network-storage-plan.py
       - name: Native Ubuntu screen capture on an isolated display
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg alsa-utils pulseaudio pulseaudio-utils python3-av python3-numpy python3-pil xvfb xauth x11-utils x11-xserver-utils zenity xdotool
-          /usr/bin/python3 -IB tests/air-native-playout.py
+          dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py
           /usr/bin/python3 -IB tests/air-prism.py
           XDG_SESSION_TYPE=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24 -noreset" /usr/bin/python3 -B tests/air-native-capture.py
       - name: Detect truncated speech in a known recording
