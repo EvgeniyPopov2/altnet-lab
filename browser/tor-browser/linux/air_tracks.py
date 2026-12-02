@@ -145,10 +145,15 @@ class PeerPlayout:
         return self.low
 
 
-def picture_window(version, size, pending, budget, rtt, fps, healthy, voice_late):
+def picture_window(version, size, pending, budget, rtt, fps, healthy, voice_late, camera_reserve=0):
     small = version >= 2 and pending <= 24000 and size <= 1600
     slots = 36 if small else 18
     byte_limit = max(budget, 24000 if healthy else 18000) if small and not voice_late else budget
+    # More small camera deltas may travel during one measured acknowledgement round trip.
+    # This never extends the existing byte allowance or the low-audio window.
+    if (version == 3 and small and healthy and not voice_late and camera_reserve >= 320
+            and rtt >= DISTANT_RTT and fps <= 20 and pending + size <= min(24000, byte_limit)):
+        slots = max(slots, min(64, math.ceil(min(rtt, 4.) * fps) + 2))
     # На длинном маршруте более крупный опорный кадр раньше возвращал лимит
     # к 18 кадрам посреди потока небольших дельт. Разрешаем продолжить в том
     # же ограниченном числе байт, только пока у адресата есть запас речи.
@@ -643,9 +648,12 @@ class Tracks:
                     fps = spatial_modes(desc["format"],desc["v"],desc["source"])[self.quality.level][2]
                     voice_late = receiver_audio.pressure(member[1],now) or now < slow_until
                     healthy = receiver_audio.ms is not None and now <= receiver_audio.until and receiver_audio.ms >= 160
-                    frame_limit, byte_limit, small = picture_window(desc["v"], size, pending_bytes, budget, latest_rtt, fps, healthy, voice_late)
+                    voice_queue_ready = member[2] is None or member[2].qsize() < 3
+                    camera_reserve = receiver_audio.ms if desc["source"] == "camera" and healthy and voice_queue_ready else 0
+                    frame_limit, byte_limit, small = picture_window(
+                        desc["v"], size, pending_bytes, budget, latest_rtt, fps, healthy, voice_late, camera_reserve)
                     baseline_frames, baseline_bytes = frame_limit, byte_limit
-                    if playout_events and not voice_late and (member[2] is None or member[2].qsize() < 3):
+                    if playout_events and not voice_late and voice_queue_ready:
                         frame_limit, byte_limit = receiver_audio.screen_window(
                             frame_limit, byte_limit, size, pending_bytes, latest_rtt, fps, now)
                     old_frames, old_bytes = frame_limit, byte_limit

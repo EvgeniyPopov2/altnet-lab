@@ -156,6 +156,15 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(window(version=2,size=400,healthy=False), (36, 18000, True))
         self.assertEqual(window(size=400,late=True), (36, 12000, True))
 
+    def test_small_camera_frames_follow_ack_delay_inside_the_same_byte_limit(self):
+        def window(rtt=4, fps=15, reserve=400, healthy=True, late=False, version=3, pending=16000):
+            return picture_window(version, 400, pending, 12000, rtt, fps, healthy, late, reserve)
+        self.assertEqual(window(), (62, 24000, True))
+        self.assertEqual(window(rtt=20, fps=20), (64, 24000, True))
+        for change in (dict(rtt=.02), dict(fps=30), dict(reserve=300), dict(healthy=False),
+                       dict(late=True), dict(version=2), dict(pending=23950)):
+            self.assertEqual(window(**change)[0], 36)
+
     def test_remote_reserve_is_directional_and_expires(self):
         peer=PeerPlayout()
         reverse=SimpleNamespace(audio_delayed=lambda linger:True)
