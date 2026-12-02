@@ -124,12 +124,77 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             for busy in [True,False,False,False]:
                 self.assertEqual(track.adapt(busy),0)
         self.assertFalse(seen)
-        with patch("air_tracks.time.monotonic", side_effect=[start+3,start+3.1,start+3.3,start+3.5,start+10]):
-            for busy in [True,True,True,True]:
+        with patch("air_tracks.time.monotonic", side_effect=[start+3,start+3.1,start+3.3,start+3.5,start+3.7,start+10]):
+            for busy in [True,True,True,True,True]:
                 track.adapt(busy)
             self.assertEqual(track.quality.level,1)
             self.assertEqual(track.adapt(False),0)
         self.assertEqual(seen,["trackQ.1.device","trackQ.0.recover"])
+
+    def test_sparse_device_stalls_keep_camera_quality(self):
+        for fps in (30, 60):
+            with self.subTest(fps=fps):
+                track = endpoint("a", "ab")
+                start = track.quality.last_change + 1
+                for frame in range(3 * fps):
+                    # Два длинных кадра за секунду, остальные успевают вовремя.
+                    busy = frame in (0, round(.8 * fps), round(1.6 * fps))
+                    with patch("air_tracks.time.monotonic", return_value=start + frame / fps):
+                        self.assertEqual(track.adapt(busy), 0)
+
+    def test_sustained_device_pressure_reduces_and_recovers(self):
+        for fps in (1, 2, 4, 30, 60):
+            with self.subTest(fps=fps):
+                track = endpoint("a", "ab")
+                start = track.quality.last_change + 1
+                for frame in range(6 * fps):
+                    with patch("air_tracks.time.monotonic", return_value=start + frame / fps):
+                        track.adapt(True)
+                self.assertGreaterEqual(track.quality.level, 2)
+                for frame in range(30 * fps):
+                    with patch("air_tracks.time.monotonic", return_value=start + 6 + frame / fps):
+                        track.adapt(False)
+                self.assertEqual(track.quality.level, 0)
+
+    def test_device_pressure_expires_after_capture_pause(self):
+        track = endpoint("a", "ab")
+        start = track.quality.last_change + 1
+        for stamp in (start, start + .1):
+            with patch("air_tracks.time.monotonic", return_value=stamp):
+                track.adapt(True)
+        for frame in range(60):
+            with patch("air_tracks.time.monotonic", return_value=start + 10 + frame / 30):
+                self.assertEqual(track.adapt(frame == 0), 0)
+
+    async def test_device_pressure_does_not_cross_track_restart(self):
+        track = endpoint("a", "ab")
+        start = track.quality.last_change + 1
+        for frame in range(30):
+            with patch("air_tracks.time.monotonic", return_value=start + frame / 30):
+                track.adapt(True)
+        self.assertGreater(track.quality.level, 0)
+        track.stop()
+        self.assertFalse(track.device_samples)
+        self.assertEqual(track.device_until, 0)
+        def discard_job(work):
+            work.close()
+        with patch.object(track, "job", side_effect=discard_job):
+            track.start("camera", "720p60", version=3)
+        with patch("air_tracks.time.monotonic", return_value=start + 1):
+            self.assertEqual(track.adapt(False), 0)
+        track.stop()
+
+    def test_queue_pressure_still_reduces_with_a_fast_device(self):
+        track = endpoint("a", "ab")
+        queue = Pictures()
+        queue.accepted = True
+        queue.waiting_for_credit = True
+        track.targets["b"] = queue
+        start = track.quality.last_change + 1
+        for frame in range(60):
+            with patch("air_tracks.time.monotonic", return_value=start + frame / 60):
+                track.adapt(False)
+        self.assertGreaterEqual(track.quality.level, 1)
 
     def test_pacing_needs_queue_and_rising_delay(self):
         self.assertEqual(pacing_rate(40000,2,1,2.1,2,12,24000),0)

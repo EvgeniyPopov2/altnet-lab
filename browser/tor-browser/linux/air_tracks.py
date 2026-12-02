@@ -337,7 +337,7 @@ class Tracks:
         self.cursor = 0
         self.quality = Quality()
         self.device_until = 0.
-        self.previous_busy = -10.
+        self.device_samples = deque(maxlen=128)
         self.receiver_busy = set()
         self.stages = dict.fromkeys(("cameraHardwareFrames","cameraHardwareFallbacks","tileSent","tileReceived","tileBytesSent","tileDenseBytes","receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
@@ -355,6 +355,7 @@ class Tracks:
             job.cancel()
         self.targets.clear()
         self.device_until = 0.
+        self.device_samples.clear()
 
     def close(self):
         self.stop()
@@ -493,7 +494,8 @@ class Tracks:
         self.prism_zstd = version >= 6
         self.prism_tiles = version >= 7
         self.quality = Quality()
-        self.previous_busy = -10.
+        self.device_samples.clear()
+        self.device_until = 0.
         self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
         for peer, member in targets:
             queue = Pictures(screen=source == "screen" and version >= 3)
@@ -786,10 +788,21 @@ class Tracks:
 
     def adapt(self, device_busy=False):
         now = time.monotonic()
-        if device_busy:
-            if now - self.previous_busy < 1.1:
-                self.device_until = now + .6
-            self.previous_busy = now
+        if self.device_samples and now - self.device_samples[-1][0] > 2:
+            self.device_samples.clear()
+            self.device_until = 0.
+        self.device_samples.append((now, bool(device_busy)))
+        while len(self.device_samples) > 3 and now - self.device_samples[0][0] > .5:
+            self.device_samples.popleft()
+        count = len(self.device_samples)
+        span = now - self.device_samples[0][0]
+        # Редкие задержки опорного кадра не означают устойчивую перегрузку.
+        # Проверяем долю медленных кадров за полсекунды, включая быстрые.
+        # При медленном захвате сохраняем три последних образца для реакции
+        # на устройство, которое успевает обработать лишь 1–2 кадра/с.
+        if count >= 3 and span >= .15 and sum(slow for _, slow in self.device_samples) * 2 >= count:
+            interval = span / (count - 1)
+            self.device_until = now + min(.6, max(.1, 2 * interval))
         live = self.local is not None and self.local["v"] == 3
         pending = ""
         for queue in self.targets.values():
