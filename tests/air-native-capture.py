@@ -1,6 +1,7 @@
 """Run under xvfb-run. Capture only the disposable test display, using the native VP8 encoder."""
 import asyncio
 import errno
+import json
 import os
 from pathlib import Path
 import runpy
@@ -14,6 +15,88 @@ from unittest.mock import Mock, call, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
 import air_capture
 from air_tracks import FORMATS, MAX_FRAME, Pictures, keyframe, spatial_modes
+
+
+def priority_capture(inherited):
+    import builtins
+    capture_path = Path(air_capture.__file__)
+    from fractions import Fraction
+    import select
+    from types import SimpleNamespace
+    if os.nice(0) < inherited:
+        os.nice(inherited-os.nice(0))
+    initial = os.nice(0)
+    observed = {}
+    original_import = builtins.__import__
+    original_stdout = sys.stdout
+    class Finished(Exception): pass
+    class Output:
+        data = bytearray()
+        def write(self, data):
+            self.data.extend(data)
+        def flush(self):
+            observed['threadNice'] = [os.getpriority(os.PRIO_PROCESS,int(t.name)) for t in Path('/proc/self/task').iterdir()]
+            observed['childNice'] = os.nice(0)
+            raise Finished
+    output = Output()
+    def importing(name, *args, **kwargs):
+        if name != 'av':
+            return original_import(name,*args,**kwargs)
+        observed['niceBeforeAvImport'] = os.nice(0)
+        builtins.__import__ = original_import
+        av = original_import(name,*args,**kwargs)
+        frame = av.VideoFrame(256,144,'yuv420p')
+        for plane in frame.planes: plane.update(bytes(plane.buffer_size))
+        frame.time_base = Fraction(1,1000)
+        class Capture:
+            def __enter__(self):return self
+            def __exit__(self,*_):pass
+            def decode(self,**_):yield frame
+        av.open = lambda *a,**kw:Capture()
+        # Устройства и входные команды синтетические; граф и кодек настоящие.
+        sys._getframe(1).f_globals['render_devices'] = lambda:iter(())
+        select.select = lambda *a:([],[],[])
+        observed['budget720p30'] = sys._getframe(1).f_globals['budget']((1280,720,30),0)
+        observed['budget720p60'] = sys._getframe(1).f_globals['budget']((1280,720,60),0)
+        return av
+    sys.argv = [str(capture_path),json.dumps([[256,144,30],'video4linux2','fixture',{},1_000_000])]
+    sys.stdout = SimpleNamespace(buffer=output)
+    builtins.__import__ = importing
+    try:
+        runpy.run_path(str(capture_path),run_name='__main__')
+        raise AssertionError('The real encoder did not emit a packet')
+    except Finished:
+        pass
+    finally:
+        builtins.__import__ = original_import
+        sys.stdout = original_stdout
+    observed['inheritedNice'] = initial
+    observed['encodedBytes'] = len(output.data)
+    return observed
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Проверка приоритета Linux")
+class CapturePriority(unittest.TestCase):
+    def test_video_child_and_codec_threads_yield_to_audio_without_changing_parent(self):
+        initial = os.nice(0)
+        def sibling():
+            return int(subprocess.check_output([sys.executable, "-IB", "-c", "import os;print(os.nice(0))"], text=True))
+        self.assertEqual(sibling(), initial)
+        for inherited in (initial, max(initial, 10)):
+            with self.subTest(inherited=inherited):
+                report = json.loads(subprocess.check_output(
+                    [sys.executable, "-IB", __file__, "--priority-probe", str(inherited)], text=True, timeout=20))
+                expected = max(inherited, 5)
+                self.assertEqual(report["niceBeforeAvImport"], expected)
+                self.assertEqual(report["childNice"], expected)
+                self.assertTrue(report["threadNice"])
+                self.assertTrue(all(n == expected for n in report["threadNice"]), report)
+                self.assertGreater(report["encodedBytes"], air_capture.RECORD.size)
+                self.assertEqual(report["budget720p30"], [30, 1382400])
+                self.assertEqual(report["budget720p60"], [60, 2764800])
+                self.assertEqual(os.nice(0), initial)
+        # Соседние процессы, включая голосовой helper, не наследуют nice видеопотомка.
+        self.assertEqual(sibling(), initial)
 
 
 class HardwareCameraTests(unittest.TestCase):
@@ -504,4 +587,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__=="__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--priority-probe":
+        print(json.dumps(priority_capture(int(sys.argv[2]))), flush=True)
+    else:
+        unittest.main()

@@ -30,8 +30,10 @@ class Reserve:
     def observe(self, now, *, video, start, underrun):
         gap = 0.0 if self.last is None else now - self.last
         self.last = now
-        if start or self.video != video:
-            self.video = video
+        self.video = video
+        # Камера не начинает речь заново: сохраняем уже выбранный запас
+        # и не скрываем опустошение выхода при смене видеорежима.
+        if start:
             self.stable_since = now
             self.target = SHORT
             self.recovering = False

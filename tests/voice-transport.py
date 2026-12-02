@@ -141,7 +141,34 @@ class PlayoutReserveTests(unittest.TestCase):
         self.assertEqual(tick(17.5, underrun=True), LONG)
         self.assertEqual(tick(20, start=True), SHORT)
         self.assertEqual(tick(20.3), LONG)
-        self.assertEqual(tick(22, video=False), SHORT)
+        self.assertEqual(tick(22, video=False), LONG)
+        self.assertEqual(tick(22.02, video=False, start=True), SHORT)
+        self.assertFalse(reserve.recovering)
+
+    def test_video_toggle_does_not_hide_device_underrun(self):
+        from air_playout import Reserve, SHORT, LONG
+        for video in (False, True):
+            with self.subTest(initial_video=video):
+                reserve = Reserve()
+                self.assertEqual(reserve.observe(0, video=video, start=True, underrun=False), SHORT)
+                self.assertEqual(reserve.observe(.02, video=not video, start=False, underrun=True), LONG)
+                self.assertEqual(reserve.observe(.04, video=video, start=False, underrun=False), LONG)
+
+    def test_video_toggles_preserve_audio_reserve_and_recovery(self):
+        from air_playout import Reserve, SHORT, MEDIUM, LONG
+        reserve = Reserve()
+        reserve.observe(0, video=False, start=True, underrun=False)
+        self.assertEqual(reserve.observe(.2, video=False, start=False, underrun=True), LONG)
+        # Восемь секунд непрерывной речи: камера включается и выключается,
+        # но выход звука остаётся тем же и запас снижается в обычный срок.
+        for i in range(1, 406):
+            now = .2 + i * .02
+            reserve.observe(now, video=bool((i // 100) % 2), start=False, underrun=False)
+        self.assertEqual(reserve.target, MEDIUM)
+        self.assertTrue(reserve.recovering)
+        self.assertEqual(reserve.observe(now + .02, video=True, start=False, underrun=False), MEDIUM)
+        self.assertTrue(reserve.recovering)
+        self.assertEqual(reserve.observe(now + .04, video=True, start=True, underrun=False), SHORT)
         self.assertFalse(reserve.recovering)
 
     def test_speaking_ring_follows_buffered_speech_and_mute(self):

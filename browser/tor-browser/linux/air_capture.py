@@ -381,4 +381,9 @@ async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen
 
 
 if __name__ == "__main__":
+    # Видео уступает процессор голосу. Меняем только дочерний процесс,
+    # до создания потоков кодека; уже пониженный приоритет сохраняем.
+    current_nice = os.nice(0)
+    if current_nice < 5:
+        os.nice(5 - current_nice)
     worker(json.loads(sys.argv[1]))
