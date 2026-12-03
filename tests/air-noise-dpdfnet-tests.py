@@ -6,6 +6,8 @@ import hashlib
 import json
 import runpy
 import tempfile
+import sys
+import shutil
 import unittest
 from unittest.mock import patch
 
@@ -223,6 +225,66 @@ class Streaming(unittest.TestCase):
         source=(HERE/'air-noise-dpdfnet-stream.py').read_text()
         self.assertNotIn('trust_remote_code',source)
         self.assertNotIn('InferenceSession(',source)  # only exact upstream definition owns session
+
+    def test_actual_preparation_reaches_offline_preflight_with_frozen_manifests(self):
+        # Run the real main through every preparation stage with external actions mocked.
+        # The old strict-download call for SHA-only keyboard rows fails this test.
+        manifest=json.loads((HERE/'fixtures/air-noise-dpdfnet-upstream.json').read_bytes())
+        fixtures=json.loads((HERE/'fixtures/air-noise-manifest.json').read_bytes())
+        self.assertTrue(all('bytes' not in row for row in fixtures['recordedKeyboards']))
+        strict,legacy,children,copies=[],[],[],[]
+        original_copy=shutil.copyfile
+        def exact_download(row,destination,deadline):
+            self.assertIs(type(row['bytes']),int)  # Real strict model/runtime contract.
+            self.assertGreater(row['bytes'],0)
+            self.assertEqual(len(row['sha256']),64)
+            strict.append(row['url']);destination.write_bytes(b'verified-public-data')
+        def keyboard_download(row,destination,deadline):
+            self.assertIn(row,fixtures['recordedKeyboards'])
+            self.assertNotIn('bytes',row)
+            legacy.append(row);destination.write_bytes(b'verified-keyboard')
+        def copy_file(source,destination):
+            copies.append(Path(source).name)
+            if str(source)=='/usr/share/doc/alsa-utils/copyright':Path(destination).write_bytes(b'license')
+            else:original_copy(source,destination)
+        def child(command,**kwargs):
+            label=kwargs['label'];children.append(label)
+            if label=='runtime-install':
+                self.assertIn('--no-index',command);self.assertIn('--no-deps',command)
+                self.assertEqual(len([v for v in command if v.endswith('.whl')]),9)
+                return {'exitCode':0,'terminationReason':None}
+            self.assertEqual(label,'offline-preflight')
+            self.assertEqual(command[:5],['unshare','--user','--map-root-user','--net','--'])
+            self.assertTrue(kwargs['memory_limit']);self.assertEqual(kwargs['timeout'],15)
+            self.assertEqual(kwargs['env']['ALTNET_AIR_TRACE'],'0')
+            self.assertIn('numpy.__version__=="1.26.4"',command[-1])
+            self.assertIn('onnxruntime.__version__=="1.20.1"',command[-1])
+            # Stop before every native render; the production main retains this failure.
+            return {'exitCode':7,'terminationReason':None}
+        old_sha=R['sha']
+        def sha(path):
+            return fixtures['speech'].get(Path(path).name) or old_sha(path)
+        parent=dict(system_inventory=lambda:{'mock':True},git_baseline=lambda *a:{'mock':True},
+            child=child,download=keyboard_download)
+        with tempfile.TemporaryDirectory() as tmp:
+            work,output=Path(tmp)/'work',Path(tmp)/'out'
+            argv=['runner','--execute','--work',str(work),'--output',str(output),'--repository',str(HERE)]
+            with (patch.object(sys,'argv',argv), patch.dict(R['main'].__globals__,
+                sys=SimpleNamespace(platform='linux',version_info=(3,10),executable='/usr/bin/python3'),
+                runpy=SimpleNamespace(run_path=lambda p:parent),subprocess=SimpleNamespace(run=lambda *a,**k:None),
+                download=exact_download,sha=sha), patch('os.readlink',return_value='net:[123]'),
+                patch('shutil.copyfile',side_effect=copy_file)):
+                with self.assertRaises(SystemExit) as stopped:R['main']()
+            self.assertEqual(stopped.exception.code,1)
+            saved=json.loads((output/'run.json').read_bytes())
+            self.assertFalse(saved['diagnosticValid']);self.assertFalse(saved['accepted'])
+            self.assertEqual(saved['failureReason'],'Offline runtime preflight failed')
+            self.assertTrue((output/'artifact/run.json').is_file())
+            self.assertEqual(json.loads((output/'artifact/run.json').read_bytes()),saved)
+        self.assertEqual(strict,[manifest['model']['url'],*[r['url'] for r in manifest['wheels']],manifest['keyboardsLicense']['url']])
+        self.assertEqual(legacy,fixtures['recordedKeyboards'])
+        self.assertEqual(children,['runtime-install','offline-preflight'])
+        self.assertTrue({'LICENSE','model-card.md','copyright'} <= set(copies))
 
 
 if __name__=='__main__':unittest.main()

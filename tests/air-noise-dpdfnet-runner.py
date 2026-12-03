@@ -154,7 +154,7 @@ def main():
         shutil.copyfile('/usr/share/doc/alsa-utils/copyright',licenses/'alsa-utils-copyright')
         fixture=json.loads((HERE/'fixtures/air-noise-manifest.json').read_bytes())
         keys=args.work/'keyboards';keys.mkdir()
-        for row in fixture['recordedKeyboards']:download(row,keys/row['name'],deadline)
+        for row in fixture['recordedKeyboards']:parent['download'](row,keys/row['name'],deadline)
         speech=Path('/usr/share/sounds/alsa')
         require(all(sha(speech/n)==v for n,v in fixture['speech'].items()),'Speech fixture changed')
         host_net=os.readlink('/proc/self/ns/net')
