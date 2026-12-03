@@ -311,7 +311,7 @@ def main():
         shutil.copyfile(alsa_license, args.work / 'licenses/alsa-utils-copyright')
         rustup = shutil.which('rustup')
         require(rustup is not None, 'GitHub runner rustup missing')
-        report['build']['toolchainInstall'] = child([rustup, 'toolchain', 'install', TOOLCHAIN, '--profile', 'minimal'],
+        report['build']['toolchainInstall'] = child([rustup, 'toolchain', 'install', TOOLCHAIN, '--profile', 'minimal', '--no-self-update'],
             cwd=source, env=env, output=args.output, label='toolchain', timeout=150, deadline=deadline)
         require(report['build']['toolchainInstall']['exitCode'] == 0, 'Pinned Rust setup failed')
         for name in ('rustc', 'cargo'):

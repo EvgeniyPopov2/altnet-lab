@@ -1,5 +1,6 @@
 """Pure C ABI/method/runner guards. No model execution, network or Rust build."""
 from pathlib import Path
+import ast
 import copy
 import ctypes as C
 import hashlib
@@ -198,6 +199,32 @@ class Acceptance(unittest.TestCase):
 
 
 class BuildGuards(unittest.TestCase):
+    def test_isolated_toolchain_install_disables_only_automatic_self_update(self):
+        tree = ast.parse((HERE / 'air-noise-dfn-runner.py').read_text(encoding='utf-8'))
+        commands = [node.args[0] for node in ast.walk(tree) if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name) and node.func.id == 'child'
+            and node.args and isinstance(node.args[0], ast.List)
+            and any(isinstance(item, ast.Constant) and item.value == 'toolchain'
+                for item in node.args[0].elts)]
+        self.assertEqual(len(commands), 1)
+        actual = eval(compile(ast.Expression(commands[0]), '<actual-install-command>', 'eval'),
+            {'rustup': '/public/installed/rustup', 'TOOLCHAIN': runner.TOOLCHAIN})
+        self.assertEqual(actual, ['/public/installed/rustup', 'toolchain', 'install',
+            '1.79.0', '--profile', 'minimal', '--no-self-update'])
+        # Исходный инцидент: toolchain installed, затем self-update ищет binary
+        # в изолированном CARGO_HOME. Запрещаем именно этот последующий шаг.
+        self.assertEqual(actual.count('--no-self-update'), 1)
+        self.assertNotIn('--force', actual)
+
+    def test_toolchain_fix_is_exact_one_flag_against_failed_published_runner(self):
+        raw = (HERE / 'air-noise-dfn-runner.py').read_bytes()
+        token = b", '--no-self-update'"
+        self.assertEqual(raw.count(token), 1)
+        restored = raw.replace(token, b'')
+        self.assertEqual(hashlib.sha256(restored).hexdigest(),
+            '81bcfe2e473c3ac457d8f664a7a532083dfba56492d2e2a2568c032017c434f4')
+        self.assertNotEqual(hashlib.sha256(raw).digest(), hashlib.sha256(restored).digest())
+
     def test_artifact_overflow_persists_failed_gate_and_only_small_receipt(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
