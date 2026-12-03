@@ -10,6 +10,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 BASE='903776cb3dfab6de6d8e8a8f4966f0e79a0f6313'
+PARENT='0d6c018fe9920a1f031b5c86391498e6b26e3563'
 PINS=ROOT/'tests/fixtures/strong-pilot/pins.json'
 
 
@@ -20,7 +21,7 @@ def git(*args):
 def main(commit):
     assert re.fullmatch('[0-9a-f]{40}',commit)
     assert git('rev-parse','HEAD').decode().strip()==commit
-    assert git('rev-parse',commit+'^').decode().strip()==BASE
+    assert git('rev-parse',commit+'^').decode().strip()==PARENT
     pins=json.loads(PINS.read_bytes())
     assert pins['baseCommit']==BASE
     paths=set(pins['files'])|{'tests/fixtures/strong-pilot/pins.json'}

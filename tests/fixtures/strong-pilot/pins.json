@@ -3,8 +3,8 @@
   "files": {
     ".github/workflows/air-strong-pilot.yml": "4346550e4c0f63f5ac977c77d49b2cb632a550aa03a65bc4b8f57ea783518074",
     "tests/air-strong-native.py": "e4d06b6ef04903d0b8c2a91ccb91de70046351b9404f95538dfea77f2ab9112c",
-    "tests/air-strong-transitions.py": "a2e27396fad94838703f37123cdd1f595a8ff3bc017b1c76725f41d4b261e840",
-    "tests/air-strong-verify.py": "250ffe506cd633b48e20aee50667ba423697f4f8c18e6b792325fbaa0d66c78d",
+    "tests/air-strong-transitions.py": "9222eec3e7054649be7c89a0ceb266a54f67fe333dc7f2527c23a4056eb78585",
+    "tests/air-strong-verify.py": "2adda9f580b998dd212fe890da156a644da80c8d5c67d912f12c2c4a48854a3e",
     "tests/fixtures/strong-pilot/air_dpdf.py": "2065569f6e14282c7bbc810d2cfe01622c4f5a106146d7afa26bb62b9e076fda",
     "tests/fixtures/strong-pilot/air_dpdf_ceiling.py": "31f6d67be8e8d8322ab8a8fc19ae8c34151c6a79b4f88c864fc71285c54cfe10",
     "tests/fixtures/strong-pilot/air_noise_ceiling.py": "0bc3c00fd53feffc55e865affe6af6ebd918e77c9d3e5488a688217201e89cc8",

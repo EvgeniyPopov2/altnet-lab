@@ -192,9 +192,11 @@ class ActualPaths(unittest.IsolatedAsyncioTestCase):
         if worker is None:s=ns['Session']()
         else:s=ns['Session'](strong_factory=lambda factory:Pipeline(factory,worker))
         s.noise.configure(mode);s.phase='connected';source=asyncio.Queue();codec=WireCodec();done=asyncio.Event();frames=[]
+        waiting_for_more=asyncio.Event()
         for i in range(count):source.put_nowait(record(i))
         async def read():
             if mutate:mutate(s,len(frames))
+            if source.empty():waiting_for_more.set()
             return await source.get()
         s.devices=SimpleNamespace(read=read,mute=Mock())
         def write(raw):
@@ -202,7 +204,11 @@ class ActualPaths(unittest.IsolatedAsyncioTestCase):
             if len(frames)==count:done.set()
         async def drain():await asyncio.sleep(0)
         task=asyncio.create_task(s.send(SimpleNamespace(write=write,drain=drain),codec))
-        try:await asyncio.wait_for(done.wait(),1)
+        try:
+            await asyncio.wait_for(done.wait(),1)
+            # Cancel inside the real pending capture read, not in the Py3.10
+            # wait_for race where a completed drain can consume cancellation.
+            await asyncio.wait_for(waiting_for_more.wait(),1)
         finally:
             task.cancel();await asyncio.wait_for(asyncio.gather(task,return_exceptions=True),1)
         return frames,codec,s
