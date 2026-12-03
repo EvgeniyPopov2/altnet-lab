@@ -1,0 +1,35 @@
+name: Air quiet speech transient check
+on:
+  push:
+    branches: [qa/air-quiet-transients-20261204]
+permissions:
+  contents: read
+jobs:
+  quiet:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    env:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install audio analysis tools
+        run: |
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -qy install alsa-utils ffmpeg libopus0 python3-venv python3-pil
+      - name: Verify the recorded inputs and offline runtime
+        run: /usr/bin/python3 -IB tests/air-codec-native-inputs.py "$RUNNER_TEMP/speech"
+      - name: Compare original and transient-attenuated microphones offline
+        run: |
+          unshare --user --map-root-user --net -- "$RUNNER_TEMP/speech/venv/bin/python" -IB tests/air-transient-screen.py "$RUNNER_TEMP/speech" "$RUNNER_TEMP/transient-screen"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quiet-transient-check
+          path: ${{ runner.temp }}/transient-screen/screen.json
+          if-no-files-found: error
+          retention-days: 7
