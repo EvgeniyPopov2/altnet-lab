@@ -1,6 +1,7 @@
 """Согласие HD-камеры: настоящий обработчик IPC/дорожки, захват и сеть заменены фикстурой."""
 import ast
 import asyncio
+import ssl
 from pathlib import Path
 import sys
 import struct
@@ -153,6 +154,59 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         await self.fx.flush()
         self.assertEqual(len(self.fx.starts), 1)
         return opened["id"]
+
+    async def test_first_format_timeout_retries_under_original_camera_consent(self):
+        f = self.fx
+        f.next_error = air_tracks.TrackTransient("format query timed out")
+        control = (await f.open())["id"]
+        await f.flush()
+        self.assertFalse(f.starts)
+        self.assertEqual(f.tracks.control_id(), control)
+        state = f.tracks.status(control)
+        self.assertTrue(state["pending"])
+        self.assertEqual(state["reconnecting"], {"id": control, "remainingMs": 90000})
+        deadline = f.tracks.resume.deadline
+        f.next_error = air_tracks.TrackTransient("route still unavailable")
+        await f.tick(.3)
+        self.assertFalse(f.starts)
+        self.assertEqual(f.tracks.resume.deadline, deadline)
+        await f.tick(1.1)
+        self.assertEqual(len(f.starts), 1)
+        self.assertEqual(f.starts[0][1], "video2")
+        self.assertEqual(f.tracks.control_id(), control)
+        self.assertEqual(f.tracks.resume.awaiting, {"b", "c"})
+        for who in ("b", "c"):
+            f.tracks.confirm_frame(who, f.members[who], f.tracks.local)
+        self.assertIsNone(f.tracks.reconnecting())
+
+    async def test_first_format_timeout_respects_cancel_and_opt_out(self):
+        f = self.fx
+        for opt_in in (True, False):
+            with self.subTest(opt_in=opt_in):
+                f.next_error = air_tracks.TrackTransient("format query timed out")
+                control = (await f.open(resume=opt_in))["id"]
+                await f.flush()
+                if opt_in:
+                    self.assertIsNotNone(f.tracks.reconnecting())
+                    await f.command("airTrackStop", {"room": f.lobby.room, "id": control})
+                else:
+                    self.assertIn("error", f.tracks.status(control))
+                await f.tick(1.1)
+                self.assertIsNone(f.tracks.resume)
+                self.assertFalse(f.starts)
+
+    async def test_peer_certificate_failure_does_not_retry_initial_camera(self):
+        f = self.fx
+        async def untrusted_peer(*_):
+            raise ssl.SSLCertVerificationError("untrusted test certificate")
+        f.tracks.agreed_mode = air_tracks.Tracks.agreed_mode.__get__(f.tracks)
+        f.tracks.media_stream = untrusted_peer
+        control = (await f.open())["id"]
+        await f.flush()
+        await f.flush()
+        self.assertIsNone(f.tracks.resume)
+        self.assertIn("сертификат", f.tracks.status(control)["error"].lower())
+        self.assertFalse(f.starts)
 
     async def test_native_reconnect_preserves_control_but_replaces_wire_id_and_releases_capture(self):
         f = self.fx

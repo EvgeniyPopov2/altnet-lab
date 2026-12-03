@@ -6,6 +6,7 @@ import copy
 from collections import deque
 import re
 import secrets
+import ssl
 import struct
 import time
 import runpy
@@ -650,6 +651,8 @@ class Tracks:
         jobs=[asyncio.create_task(query(p,m)) for p,m in zip(peers,members)]
         try:
             offers=await asyncio.gather(*jobs)
+        except ssl.SSLCertVerificationError as exc:
+            raise TrackUnavailable("Не удалось подтвердить сертификат участника.") from exc
         except (OSError,asyncio.TimeoutError) as exc:
             raise TrackTransient("Не удалось согласовать режим HD с участниками.") from exc
         finally:
@@ -675,6 +678,10 @@ class Tracks:
                 await prepare(pending)
             except (ValueError,OSError,asyncio.TimeoutError) as exc:
                 if self.opening is pending:
+                    # The first formats query can lose its route before capture
+                    # starts. Only the opted-in camera owns a bounded retry.
+                    if isinstance(exc, TrackTransient) and self.resume and self.interrupted():
+                        return
                     if self.resume:
                         self.stop()
                     self.error=str(exc) if isinstance(exc,ValueError) else "Не удалось открыть дорожку. Проверьте соединение."
