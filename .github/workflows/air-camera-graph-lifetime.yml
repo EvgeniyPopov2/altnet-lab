@@ -1,0 +1,45 @@
+name: Paired native graph lifetime diagnostic
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/air-camera-graph-lifetime-20261203]
+    paths:
+      - tests/air-camera-graph-lifetime.py
+      - tests/air-camera-graph-lifetime-tests.py
+      - .github/workflows/air-camera-graph-lifetime.yml
+permissions:
+  contents: read
+concurrency:
+  group: altnet-paired-graph-lifetime
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.ref == 'refs/heads/qa/air-camera-graph-lifetime-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify unchanged immediate verdict and diagnostic guards
+        run: /usr/bin/python3 -IB tests/air-camera-graph-lifetime-tests.py
+      - name: Install same distribution native Python codec
+        run: |
+          timeout 90s sudo apt-get update -qq
+          timeout 120s sudo apt-get install -y --no-install-recommends python3-av python3-numpy libpulse0 libopus0
+      - name: Compare original probes then supplementary bounded observations
+        timeout-minutes: 4
+        run: >-
+          /usr/bin/python3 -IB tests/air-camera-graph-lifetime.py --execute
+          --repository "$GITHUB_WORKSPACE"
+          --output "$RUNNER_TEMP/altnet-camera-graph-lifetime"
+      - name: Retain evidence including immediate failures without changing their verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: altnet-camera-graph-lifetime-${{ github.run_id }}
+          path: ${{ runner.temp }}/altnet-camera-graph-lifetime/artifact/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
