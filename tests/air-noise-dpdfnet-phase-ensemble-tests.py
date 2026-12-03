@@ -198,7 +198,7 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(R['MAX_SECONDS'],1050);self.assertEqual(R['ARTIFACT_LIMIT'],128<<20)
         workflow=(HERE.parent/'.github/workflows/noise-dpdfnet-phase-ensemble.yml').read_text(encoding='utf8')
         self.assertIn('timeout-minutes: 20',workflow)
-        self.assertIn('qa/air-noise-dpdfnet-phase-ensemble-20261203',workflow)
+        self.assertIn('qa/air-noise-dpdfnet-phase-ensemble-retry-20261203',workflow)
         self.assertIn('persist-credentials: false',workflow)
         source=(HERE/'air-noise-dpdfnet-phase-ensemble-runner.py').read_text(encoding='utf8')
         self.assertIn("isolate=['unshare','--user','--map-root-user','--net','--']",source)
