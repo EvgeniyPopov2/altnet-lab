@@ -1,643 +1,1113 @@
 {
-  "schema": "altnet-media-status-v2",
+  "schema": "altnet-media-status-v3",
   "asOfDate": "2026-12-03",
-  "editorialState": "final-measured-not-accepted",
+  "editorialState": "draft-current-measured-not-accepted",
   "overallAccepted": false,
   "release": {
-    "sourceCommit": "b9610fda0f1b73c294d165600fc07da13a14e1e6",
-    "archiveSha256": "0c9a00e74fe0783fdbd7918dc9982d1b1cd60c94c4eba2aa09fa7c8d051b5dbb",
-    "installedNode": "node1",
+    "sourceCommit": "ccba8172f32b8b5936dd650cb1f76480aa675ff9",
+    "sourceUrl": "https://github.com/EvgeniyPopov2/altnet-lab/commit/ccba8172f32b8b5936dd650cb1f76480aa675ff9",
+    "archiveSha256": "ef0846d5cddeccafc6c446cf2d0c6348e8c97dfe32471a61c42af35074e64ce1",
     "installationVerified": true,
     "ci": {
-      "runId": 47061961373,
+      "runId": 47151532969,
       "conclusion": "success",
-      "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47061961373"
+      "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47151532969"
     },
-    "sourceUrl": "https://github.com/EvgeniyPopov2/altnet-lab/commit/b9610fda0f1b73c294d165600fc07da13a14e1e6"
+    "profileFilesPreserved": 60,
+    "fullArchiveMembersVerified": 308,
+    "previousReleaseRollbackRetained": true,
+    "previousSourceCommit": "cc300f0e6d434b63c9c9a45a7e850b371295aa4b",
+    "installReceiptSha256": "f45fdd0a9536ecaabbe69c81466409b0d6e68c8cd0f16671e00c3f849644e5bc",
+    "packageReceiptSha256": "d2d365164dc968f2ec86dcf1f1f353ba8b15545dd27c96457424c8d78e72709b",
+    "currentReleaseWanStatus": "measured-not-accepted"
   },
-  "dataSafety": {
-    "profileFiles": 60,
-    "profileFilesUnchangedAtInstall": true,
-    "profileFilesUnchangedAfterCameraWan": true,
-    "fullReleaseTreeVerified": true,
-    "ordinaryUserAccessVerified": true,
-    "servicePidsUnchangedAtInstall": true,
-    "servicesUnchangedAfterCameraWan": true,
-    "rollbackPriorBuildRetainedAtInstall": true,
-    "cameraWanOwnedCleanupPassed": true,
-    "scope": "60 is the number of user-data/profile files, not separate profiles. Rollback retention is installation evidence, not a fresh rollback execution.",
-    "screenWanOwnedCleanupPassed": true,
-    "offlineNoiseOwnedCleanupPassed": true,
-    "finalUserDataFileCount": 60,
-    "finalProfileFilesAndReleaseUnchanged": true,
-    "finalServiceProcessesUnchanged": true,
-    "windowsAfterAllMediaChecksUnchanged": true,
-    "windowsSecurityUnchanged": true,
-    "personalVpnUnchanged": true,
-    "networkAdaptersAndRoutesUnchanged": true,
-    "windowsRebootPerformed": false,
-    "windowsEvidenceSha256": "be1f7b0c627e3a208ba4da0f67bb6bdd457fec8dc13ebe37db6b97eb88ab77c8"
+  "historicalBaseline": {
+    "file": "air-media-status-baseline-b961.json",
+    "sha256": "03fc75dc799451a209776a433b01ed50aee727e76d47cd2d8669fb0296133efc",
+    "sourceCommit": "b9610fda0f1b73c294d165600fc07da13a14e1e6",
+    "scope": "Unmodified historical b961 report; its camera, screen and noise measurements are not current-release acceptance."
   },
-  "cameraConsent": {
-    "explicitOptInRequired": true,
-    "trustedUserActivationRequired": true,
-    "maximumReconnectWindowSeconds": 90,
-    "authorityInMemoryOnly": true,
-    "boundTo": [
-      "room",
-      "local-profile-and-device-identity",
-      "verified-original-participants",
-      "physical-camera",
-      "requested-quality-limit"
-    ],
-    "revokedBy": [
-      "stop-or-cancel",
-      "leave-room",
-      "profile-or-device-change",
-      "roster-or-key-change",
-      "hidden-panel",
-      "expired-panel-lease",
-      "reconnect-deadline"
-    ],
-    "lateOpenReplyCannotReauthorize": true,
-    "screenInheritsCameraResume": false,
-    "wanGestureRejectionVerifiedBothEndpoints": true
-  },
-  "nativeAudio": {
-    "ciRunId": 47061961373,
-    "scope": "Private Pulse, controlled synthetic PCM and Opus fixtures; no WAN or physical devices.",
-    "replay": {
-      "measurementValid": true,
-      "allNonMarkerFramesUnchanged": true,
-      "wholeSpokenPhrases": 10,
-      "expectedPhrases": 10,
-      "protectedRepeatUnderflowsBefore": 1,
-      "protectedRepeatUnderflowsAfter": 0,
-      "allInputUnderflowsBefore": 4,
-      "allInputUnderflowsAfter": 3,
-      "rawWholeSpanByteIdentity": false,
-      "exactBackgroundMarkerMayShorten": true,
-      "backgroundMarkerHz": 640
+  "installedFixes": [
+    "Periodic route probes do not block the call event loop; stale completions cannot update closed or changed sessions.",
+    "Video queue freshness and voice priority are rechecked after waits.",
+    "Distant video calls may coalesce two ready/next20ms voice records with one25ms deadline; first/resumed/voice-only records remain immediate.",
+    "Playback recovery counts the already-read shortened record while preserving exact speech/background guards.",
+    "Camera sender wakes when its existing settling interval expires.",
+    "An automatic camera resume preserves its authorized adapted level before the first encoded frame; fresh valid frame ACKs are required for quality growth."
+  ],
+  "nativeEvidence": {
+    "scope": "Isolated Linux fixtures, not WAN acceptance.",
+    "coalescing": {
+      "runId": 47109795088,
+      "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47109795088",
+      "cases": 4,
+      "recordsPerCase": 1200,
+      "wholeThreePartPhrasesPerCase": 6,
+      "inputUnderflows": 0,
+      "dataTcpSegmentsBefore": 1200,
+      "dataTcpSegmentsAfter": 601,
+      "measuredAddedPhraseDelayMs": 20,
+      "torWireSavingsMeasured": false
     },
-    "adaptiveLatency": {
-      "fixturePassed": true,
-      "negotiatedReserveMs": 650,
-      "maximumMeasuredPhraseDelayMs": 656.125,
-      "localFixtureLimitMs": 800,
-      "oldFirstPlus100CriterionPassed": false,
-      "wanOrWholePipelineLatencyCapProven": false
-    },
-    "quietRecovery": {
-      "variants": 3,
-      "spokenDelayReductionsMs": [
-        387.5,
-        385.0,
-        445.0
-      ],
-      "wholePhrasesPerVariant": 7,
-      "underflowsPerVariant": 0
-    },
-    "jitter": {
-      "actualInputGapsMs": [
-        110.274,
-        110.229,
-        110.23
-      ],
-      "all600PcmFramesByteEqualPulseWrites": true,
-      "wholePhrases": 4,
-      "underflowsDuringInput": 0
+    "playoutRecovery": {
+      "runId": 47118794479,
+      "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47118794479",
+      "pairedCases": 6,
+      "phrasesPreserved": 42,
+      "smallPipeImprovementMs": {
+        "baseline": 400,
+        "candidate": 415
+      },
+      "ordinaryImprovementMs": {
+        "baseline": 375,
+        "candidate": 397.5
+      },
+      "burstImprovementMs": {
+        "baseline": 445,
+        "candidate": 465
+      },
+      "inputUnderflows": 0,
+      "historicalFailureReproducedOnBaseline": false
     }
   },
-  "cameraWan": {
-    "runId": 47064029801,
-    "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47064029801",
+  "latestWan": {
+    "runId": 47159402221,
+    "qaCommit": "49ee953c208de7c691201a5905b479e77b74a88d",
+    "sourceCommit": "ccba8172f32b8b5936dd650cb1f76480aa675ff9",
+    "archiveSha256": "ef0846d5cddeccafc6c446cf2d0c6348e8c97dfe32471a61c42af35074e64ce1",
     "accepted": false,
-    "syntheticCameras": 2,
+    "measurementCompletedBothEndpoints": true,
+    "nativeTraceEnabled": false,
+    "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47159402221",
+    "workflowConclusion": "failure",
     "requestedFormat": "1280x720@30",
+    "phaseSeconds": [
+      60,
+      60,
+      90
+    ],
     "limitedKbitPerDirection": 95,
-    "numericRuntimeTraceEnabled": false,
-    "phases": {
-      "node1": {
-        "free": {
-          "seconds": 60,
-          "displayedFps": 11.467,
-          "steadyHeight": 144,
-          "maxFrameGapMs": 2814.165,
-          "observationComplete": true
+    "outageSeconds": 22,
+    "recoverySeconds": 120,
+    "isCurrentRelease": true,
+    "endpoints": {
+      "host": {
+        "receives": "github-runner-to-node1",
+        "accepted": false,
+        "phases": {
+          "free": {
+            "seconds": 60,
+            "visibleFps": 15.483333333333333,
+            "maxFrameGapMs": 446.3746720000636,
+            "observedHeights": [
+              144,
+              360
+            ],
+            "steadyHeightArithmeticMedian": 144.0,
+            "speechPassed": true,
+            "speechFailures": [],
+            "counterComplete": true
+          },
+          "limited": {
+            "seconds": 60,
+            "visibleFps": 11.95,
+            "maxFrameGapMs": 1739.1959760000464,
+            "observedHeights": [
+              144,
+              360
+            ],
+            "steadyHeightArithmeticMedian": 144.0,
+            "speechPassed": false,
+            "speechFailures": [
+              "output:edge"
+            ],
+            "counterComplete": true
+          },
+          "restored": {
+            "seconds": 90,
+            "visibleFps": 18.77777777777778,
+            "maxFrameGapMs": 549.5775260000955,
+            "observedHeights": [
+              144,
+              360,
+              540
+            ],
+            "steadyHeightArithmeticMedian": 360,
+            "speechPassed": false,
+            "speechFailures": [
+              "output:edge"
+            ],
+            "counterComplete": true
+          }
         },
-        "limited": {
-          "seconds": 60,
-          "displayedFps": 7.5,
-          "steadyHeight": 144,
-          "maxFrameGapMs": 7138.665,
-          "observationComplete": true
+        "sweepVerdict": {
+          "passed": false,
+          "failures": [
+            "free:smoothness",
+            "limited:speech",
+            "restored:speech",
+            "restored:smoothness",
+            "adaptation:no-reduction",
+            "continuous:speech"
+          ],
+          "steadyHeights": {
+            "free": 144.0,
+            "limited": 144.0,
+            "restored": 360
+          },
+          "minimumFpsIsAcceptanceFloorNotEncoderCap": true
         },
-        "restored": {
-          "seconds": 90,
-          "displayedFps": 12.2,
-          "steadyHeight": 144,
-          "maxFrameGapMs": 1868.788,
-          "observationComplete": true
-        }
+        "continuous": {
+          "passed": false,
+          "failures": [
+            "output:cadence"
+          ],
+          "microphone": {
+            "seconds": 255.05,
+            "phrases": 63,
+            "interiorPhrases": 63,
+            "completeInterior": 63,
+            "threePartMatches": 63,
+            "sequenceBreaks": 0,
+            "maxPhraseIntervalSeconds": 4.000000000000007,
+            "minPhraseIntervalSeconds": 3.9999999999999964,
+            "cadenceViolationIntervals": [],
+            "unmatchedStartSeconds": 3.87,
+            "unmatchedEndSeconds": 3.18,
+            "failedCriteria": []
+          },
+          "output": {
+            "seconds": 255.01,
+            "phrases": 63,
+            "interiorPhrases": 63,
+            "completeInterior": 63,
+            "threePartMatches": 63,
+            "sequenceBreaks": 0,
+            "maxPhraseIntervalSeconds": 4.900000000000006,
+            "minPhraseIntervalSeconds": 3.999999999999986,
+            "cadenceViolationIntervals": [
+              {
+                "index": 19,
+                "seconds": 4.900000000000006
+              }
+            ],
+            "unmatchedStartSeconds": 3.86,
+            "unmatchedEndSeconds": 2.25,
+            "failedCriteria": [
+              "cadence"
+            ]
+          }
+        },
+        "recovery": {
+          "passed": true,
+          "measurementValid": true,
+          "wholeWindowSeconds": 120,
+          "wholeWindowFps": 9.041666666666666,
+          "wholeWindowMaximumFrameGapMs": 33212.830624999944,
+          "wholeWindowIncludesIntentionalOutage": true,
+          "tailWindowSeconds": [
+            90,
+            120
+          ],
+          "tailFps": 17.29192882953101,
+          "tailObservedHeights": [
+            144,
+            360,
+            540
+          ],
+          "tailSpeech": {
+            "passed": true,
+            "failures": [],
+            "microphone": {
+              "seconds": 29.34,
+              "phrases": 7,
+              "interiorPhrases": 7,
+              "completeInterior": 7,
+              "threePartMatches": 7,
+              "sequenceBreaks": 0,
+              "maxPhraseIntervalSeconds": 4.000000000000002,
+              "minPhraseIntervalSeconds": 3.999999999999999,
+              "cadenceViolationIntervals": [],
+              "unmatchedStartSeconds": 1.19,
+              "unmatchedEndSeconds": 4.15,
+              "failedCriteria": []
+            },
+            "output": {
+              "seconds": 29.29,
+              "phrases": 7,
+              "interiorPhrases": 7,
+              "completeInterior": 7,
+              "threePartMatches": 7,
+              "sequenceBreaks": 0,
+              "maxPhraseIntervalSeconds": 4.0,
+              "minPhraseIntervalSeconds": 3.9999999999999982,
+              "cadenceViolationIntervals": [],
+              "unmatchedStartSeconds": 1.15,
+              "unmatchedEndSeconds": 4.14,
+              "failedCriteria": []
+            }
+          },
+          "tailMaximumFromRetainedWorstGapsMs": null,
+          "tailMaximumUpperBoundFromTop10Ms": 567.172005000175,
+          "finalSize": [
+            256,
+            144
+          ],
+          "wholeOutageSpeech": {
+            "microphone": {
+              "seconds": 120.06,
+              "phrases": 29,
+              "interiorPhrases": 29,
+              "completeInterior": 29,
+              "threePartMatches": 29,
+              "sequenceBreaks": 0
+            },
+            "output": {
+              "seconds": 120.07,
+              "phrases": 23,
+              "interiorPhrases": 23,
+              "completeInterior": 23,
+              "threePartMatches": 23,
+              "sequenceBreaks": 1
+            }
+          },
+          "bothHeardWithin10SecondsProven": false
+        },
+        "consentPreflight": {
+          "gestureRejected": true,
+          "nativeInactive": true
+        },
+        "mediaCleanupPassed": true
       },
-      "githubUbuntu": {
-        "free": {
-          "seconds": 60,
-          "displayedFps": 12.167,
-          "steadyHeight": 144,
-          "maxFrameGapMs": 1949.938,
-          "observationComplete": true
+      "runner": {
+        "receives": "node1-to-github-runner",
+        "accepted": false,
+        "phases": {
+          "free": {
+            "seconds": 60,
+            "visibleFps": 19.9,
+            "maxFrameGapMs": 732.8306740000262,
+            "observedHeights": [
+              144,
+              360,
+              540,
+              720
+            ],
+            "steadyHeightArithmeticMedian": 540.0,
+            "speechPassed": false,
+            "speechFailures": [
+              "microphone:edge"
+            ],
+            "counterComplete": true
+          },
+          "limited": {
+            "seconds": 60,
+            "visibleFps": 10.433333333333334,
+            "maxFrameGapMs": 1883.2769640000188,
+            "observedHeights": [
+              144
+            ],
+            "steadyHeightArithmeticMedian": 144.0,
+            "speechPassed": false,
+            "speechFailures": [
+              "output:cadence",
+              "output:edge",
+              "microphone:edge"
+            ],
+            "counterComplete": true
+          },
+          "restored": {
+            "seconds": 90,
+            "visibleFps": 18.544444444444444,
+            "maxFrameGapMs": 650.0261030000402,
+            "observedHeights": [
+              144,
+              360,
+              540,
+              720
+            ],
+            "steadyHeightArithmeticMedian": 360,
+            "speechPassed": true,
+            "speechFailures": [],
+            "counterComplete": true
+          }
         },
-        "limited": {
-          "seconds": 60,
-          "displayedFps": 6.45,
-          "steadyHeight": 144,
-          "maxFrameGapMs": 3766.569,
-          "observationComplete": true
+        "sweepVerdict": {
+          "passed": false,
+          "failures": [
+            "free:speech",
+            "free:smoothness",
+            "limited:speech",
+            "restored:smoothness",
+            "adaptation:not-restored",
+            "continuous:speech"
+          ],
+          "steadyHeights": {
+            "free": 540.0,
+            "limited": 144.0,
+            "restored": 360
+          },
+          "minimumFpsIsAcceptanceFloorNotEncoderCap": true
         },
-        "restored": {
-          "seconds": 90,
-          "displayedFps": 12.556,
-          "steadyHeight": 144,
-          "maxFrameGapMs": 1383.658,
-          "observationComplete": true
-        }
+        "continuous": {
+          "passed": false,
+          "failures": [
+            "output:cadence",
+            "output:edge"
+          ],
+          "microphone": {
+            "seconds": 255.63,
+            "phrases": 64,
+            "interiorPhrases": 64,
+            "completeInterior": 64,
+            "threePartMatches": 64,
+            "sequenceBreaks": 0,
+            "maxPhraseIntervalSeconds": 4.000000000000001,
+            "minPhraseIntervalSeconds": 3.999999999999986,
+            "cadenceViolationIntervals": [],
+            "unmatchedStartSeconds": 1.64,
+            "unmatchedEndSeconds": 1.99,
+            "failedCriteria": []
+          },
+          "output": {
+            "seconds": 255.68,
+            "phrases": 62,
+            "interiorPhrases": 62,
+            "completeInterior": 62,
+            "threePartMatches": 62,
+            "sequenceBreaks": 0,
+            "maxPhraseIntervalSeconds": 5.760000000000005,
+            "minPhraseIntervalSeconds": 3.999999999999999,
+            "cadenceViolationIntervals": [
+              {
+                "index": 21,
+                "seconds": 5.760000000000005
+              },
+              {
+                "index": 25,
+                "seconds": 5.099999999999994
+              }
+            ],
+            "unmatchedStartSeconds": 3.61,
+            "unmatchedEndSeconds": 5.21,
+            "failedCriteria": [
+              "cadence",
+              "edge"
+            ]
+          }
+        },
+        "recovery": {
+          "passed": false,
+          "measurementValid": true,
+          "wholeWindowSeconds": 120,
+          "wholeWindowFps": 9.741666666666667,
+          "wholeWindowMaximumFrameGapMs": 34016.03342400014,
+          "wholeWindowIncludesIntentionalOutage": true,
+          "tailWindowSeconds": [
+            90,
+            120
+          ],
+          "tailFps": 16.090470589305113,
+          "tailObservedHeights": [
+            144,
+            360,
+            540
+          ],
+          "tailSpeech": {
+            "passed": false,
+            "failures": [
+              "output:edge"
+            ],
+            "microphone": {
+              "seconds": 29.57,
+              "phrases": 7,
+              "interiorPhrases": 7,
+              "completeInterior": 7,
+              "threePartMatches": 7,
+              "sequenceBreaks": 0,
+              "maxPhraseIntervalSeconds": 4.0,
+              "minPhraseIntervalSeconds": 3.9999999999999982,
+              "cadenceViolationIntervals": [],
+              "unmatchedStartSeconds": 2.83,
+              "unmatchedEndSeconds": 2.74,
+              "failedCriteria": []
+            },
+            "output": {
+              "seconds": 29.59,
+              "phrases": 7,
+              "interiorPhrases": 7,
+              "completeInterior": 7,
+              "threePartMatches": 7,
+              "sequenceBreaks": 0,
+              "maxPhraseIntervalSeconds": 4.000000000000001,
+              "minPhraseIntervalSeconds": 4.0,
+              "cadenceViolationIntervals": [],
+              "unmatchedStartSeconds": 0.8,
+              "unmatchedEndSeconds": 4.79,
+              "failedCriteria": [
+                "edge"
+              ]
+            }
+          },
+          "tailMaximumFromRetainedWorstGapsMs": 766.4377139999997,
+          "tailMaximumUpperBoundFromTop10Ms": null,
+          "finalSize": [
+            640,
+            360
+          ],
+          "wholeOutageSpeech": {
+            "microphone": {
+              "seconds": 120.02,
+              "phrases": 30,
+              "interiorPhrases": 30,
+              "completeInterior": 30,
+              "threePartMatches": 30,
+              "sequenceBreaks": 0
+            },
+            "output": {
+              "seconds": 120.02,
+              "phrases": 23,
+              "interiorPhrases": 23,
+              "completeInterior": 23,
+              "threePartMatches": 23,
+              "sequenceBreaks": 1
+            }
+          },
+          "bothHeardWithin10SecondsProven": false
+        },
+        "consentPreflight": {
+          "gestureRejected": true,
+          "nativeInactive": true
+        },
+        "mediaCleanupPassed": true
       }
     },
-    "sourcePhraseCadenceSeconds": 4,
-    "maximumContinuousOutputPhraseIntervalsSeconds": {
-      "node1": 4.74,
-      "githubUbuntu": 7.55
-    },
-    "recognizedPreOutageSpeechPartsWholeAndOrdered": true,
-    "sampleExactSpeechConservationProven": false,
-    "windowEdgeFailuresKeptSeparateFromLossClaims": true,
-    "blackout": {
-      "seconds": 22,
-      "bothCamerasReturnedWithoutNewInviteOrManualReopen": true,
-      "sameRoomAndBrowserSession": true,
-      "runnerThreeNewFramesAfterRestoreSeconds": 16.111,
-      "tailFps": {
-        "node1": 9.312,
-        "githubUbuntu": 12.839
+    "crossEndpoint": {
+      "passed": false,
+      "directions": {
+        "free": {
+          "node1ToRunner": {
+            "passed": true,
+            "matched": 14,
+            "received": 15,
+            "microphone": 15,
+            "boundaryTolerancePhrases": 2
+          },
+          "runnerToNode1": {
+            "passed": true,
+            "matched": 13,
+            "received": 15,
+            "microphone": 14,
+            "boundaryTolerancePhrases": 2
+          }
+        },
+        "limited": {
+          "node1ToRunner": {
+            "passed": true,
+            "matched": 14,
+            "received": 14,
+            "microphone": 15,
+            "boundaryTolerancePhrases": 2
+          },
+          "runnerToNode1": {
+            "passed": true,
+            "matched": 13,
+            "received": 14,
+            "microphone": 14,
+            "boundaryTolerancePhrases": 2
+          }
+        },
+        "restored": {
+          "node1ToRunner": {
+            "passed": true,
+            "matched": 22,
+            "received": 22,
+            "microphone": 23,
+            "boundaryTolerancePhrases": 2
+          },
+          "runnerToNode1": {
+            "passed": true,
+            "matched": 21,
+            "received": 22,
+            "microphone": 22,
+            "boundaryTolerancePhrases": 2
+          }
+        },
+        "continuous": {
+          "node1ToRunner": {
+            "passed": true,
+            "matched": 62,
+            "received": 62,
+            "microphone": 63,
+            "boundaryTolerancePhrases": 2
+          },
+          "runnerToNode1": {
+            "passed": true,
+            "matched": 63,
+            "received": 63,
+            "microphone": 64,
+            "boundaryTolerancePhrases": 2
+          }
+        }
       },
-      "overallRecoveryAccepted": false,
-      "speechDuringBlackoutPreserved": false,
-      "speechPreservationStatus": "not-established",
-      "recognizedOutputPhrasesPerSide": 23,
-      "microphonePhrasesPerSide": 30,
-      "lateOutputBeyondWindowExcluded": false
+      "outageAcceptanceSeparate": true
     },
-    "adaptation": "Steady144p in all phases leaves reduction test unexercised; brief promotion attempts return to queue pressure. Camera reconnection is not restoration of HD quality.",
-    "causalAttribution": "No controlled A/B against previous live WAN; queue/route/voice-feedback contributions are not localized."
-  },
-  "screen": {
-    "componentPreflight": {
-      "passed": true,
-      "selectedOwnedWindowVerified": true,
-      "pickerCancelVerified": true,
-      "desktopCapture": false,
-      "decodedFrames": 12,
-      "distinctDecodedFrames": 12,
-      "width": 1280,
-      "height": 720,
-      "codec": "vp8",
-      "captureAndFixtureCleanupPassed": true,
-      "componentOnly": true,
-      "uiRoomConsentNotTested": true,
-      "networkNegotiationNotTested": true,
-      "windowLowering": {
-        "legacyCommandUnsupported": true,
-        "ownedWindowVerified": true,
-        "lowerRequested": true,
-        "stackOrderChanged": true,
-        "privateDisplayVerified": true
+    "recoveryTailCrossSequence": {
+      "node1ToRunner": {
+        "passed": true,
+        "matched": 7,
+        "received": 7,
+        "microphone": 7,
+        "boundaryTolerancePhrases": 2
+      },
+      "runnerToNode1": {
+        "passed": true,
+        "matched": 6,
+        "received": 7,
+        "microphone": 7,
+        "boundaryTolerancePhrases": 2
       }
     },
-    "wan": {
-      "status": "completed-not-accepted",
-      "accepted": false,
-      "screenMustNotAutoResumeAfterOutage": true,
-      "measurementComplete": true,
-      "previousAttempts": [
-        {
-          "phase": "before-measurement-begin",
-          "measurementAvailable": false
-        },
-        {
-          "phase": "delivery-guard",
-          "measurementAvailable": false,
-          "cleanupStatus": "confirmed"
-        },
-        {
-          "phase": "trusted-tap-before-capture",
-          "runId": 47078151000,
-          "measurementAvailable": false,
-          "nativeCode": "command-failed",
-          "nativeElapsedMs": 34,
-          "peerAbortReceived": true,
-          "bothEndpointMediaCleanupPassed": true,
-          "deliveryCleanupConfirmed": true
-        },
-        {
-          "phase": "selected-window-start",
-          "runId": 47080853720,
-          "measurementAvailable": false,
-          "cancelVerified": true,
-          "captureProofSeconds": 45.504,
-          "nativeWorkerObserved": false,
-          "uiAlertPresent": true,
-          "failureCause": "not-established",
-          "bothEndpointMediaCleanupPassed": true,
-          "deliveryCleanupConfirmed": true
-        }
-      ],
-      "runId": 47084534003,
-      "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47084534003",
-      "qaCommit": "d37d06f01aa594d40eddc8122ad3a8af256c7350",
-      "bothEndpointScenariosCompleted": true,
-      "requestedFormat": "1280x720@30",
-      "limitedKbitPerDirection": 95,
-      "numericRuntimeTraceEnabled": false,
-      "consent": {
-        "nonGestureOpenRejectedBoth": true,
-        "selectedWindowVerified": true,
-        "desktopCapture": false,
-        "cancelAndStopBeforeFreshSelectionVerified": true,
-        "reverseCameraPresentedBeforeScreenStart": {
-          "frames": 9,
-          "distinct": 9,
-          "width": 256,
-          "height": 144,
-          "complete": true,
-          "restored": true
-        }
-      },
-      "screenNode1ToUbuntu": {
-        "free": {
-          "seconds": 60,
-          "presentedFrames": 500,
-          "visibleFps": 8.333,
-          "maximumGapMs": 4450.28,
-          "gapsOver100ms": 158,
-          "gapsOver250ms": 34,
-          "sampledHeights": {
-            "144": 52,
-            "360": 8
-          },
-          "steadyHeight": 144.0,
-          "observerComplete": true,
-          "observerRestored": true,
-          "movingSourceVerified": true,
-          "sameRoomAndBrowser": true
-        },
-        "limited": {
-          "seconds": 60,
-          "presentedFrames": 151,
-          "visibleFps": 2.517,
-          "maximumGapMs": 10584.23,
-          "gapsOver100ms": 39,
-          "gapsOver250ms": 28,
-          "sampledHeights": {
-            "144": 60
-          },
-          "steadyHeight": 144.0,
-          "observerComplete": true,
-          "observerRestored": true,
-          "movingSourceVerified": true,
-          "sameRoomAndBrowser": true
-        },
-        "restored": {
-          "seconds": 90,
-          "presentedFrames": 962,
-          "visibleFps": 10.689,
-          "maximumGapMs": 2700.092,
-          "gapsOver100ms": 273,
-          "gapsOver250ms": 63,
-          "sampledHeights": {
-            "144": 74,
-            "360": 16
-          },
-          "steadyHeight": 144,
-          "observerComplete": true,
-          "observerRestored": true,
-          "movingSourceVerified": true,
-          "sameRoomAndBrowser": true
-        }
-      },
-      "reverseCameraUbuntuToNode1": {
-        "free": {
-          "seconds": 60,
-          "presentedFrames": 628,
-          "visibleFps": 10.467,
-          "maximumGapMs": 3952.969,
-          "gapsOver100ms": 124,
-          "gapsOver250ms": 51,
-          "sampledHeights": {
-            "144": 51,
-            "360": 9
-          },
-          "steadyHeight": 144.0,
-          "observerComplete": true,
-          "observerRestored": true,
-          "movingSourceVerified": true,
-          "sameRoomAndBrowser": true
-        },
-        "limited": {
-          "seconds": 60,
-          "presentedFrames": 304,
-          "visibleFps": 5.067,
-          "maximumGapMs": 9365.624,
-          "gapsOver100ms": 63,
-          "gapsOver250ms": 37,
-          "sampledHeights": {
-            "144": 60
-          },
-          "steadyHeight": 144.0,
-          "observerComplete": true,
-          "observerRestored": true,
-          "movingSourceVerified": true,
-          "sameRoomAndBrowser": true
-        },
-        "restored": {
-          "seconds": 90,
-          "presentedFrames": 1177,
-          "visibleFps": 13.078,
-          "maximumGapMs": 1379.585,
-          "gapsOver100ms": 241,
-          "gapsOver250ms": 94,
-          "sampledHeights": {
-            "144": 71,
-            "360": 19
-          },
-          "steadyHeight": 144,
-          "observerComplete": true,
-          "observerRestored": true,
-          "movingSourceVerified": true,
-          "sameRoomAndBrowser": true
-        }
-      },
-      "sourcePhraseCadenceSeconds": 4,
-      "crossSequenceChecks": {
-        "total": 10,
-        "passed": 10,
-        "fullSpeechConservationProven": false
-      },
-      "independentAssessmentSha256": "4dd287111492c56791b71395299b21b6ad846f2f59cbd410188f1dc63b25647d",
-      "speech": {
-        "node1": {
-          "accepted": false,
-          "sourceRecognizedPhrases": 57,
-          "outputRecognizedPhrases": 56,
-          "outputCompleteInteriorPhrases": 55,
-          "maximumContinuousPhraseIntervalSeconds": 7.59,
-          "incompleteInteriorPhrases": 1,
-          "maximumRecoveryTailPhraseIntervalSeconds": 8.4,
-          "recoveryAccepted": false,
-          "sameSessionAndWorkersDuringOutage": true
-        },
-        "githubUbuntu": {
-          "accepted": false,
-          "sourceRecognizedPhrases": 57,
-          "outputRecognizedPhrases": 55,
-          "outputCompleteInteriorPhrases": 55,
-          "maximumContinuousPhraseIntervalSeconds": 6.78,
-          "incompleteInteriorPhrases": 0,
-          "maximumRecoveryTailPhraseIntervalSeconds": 7.19,
-          "recoveryAccepted": false,
-          "sameSessionAndWorkersDuringOutage": true
-        }
-      },
-      "speechLimits": [
-        "Incomplete interior phrase is a measured reference-part failure, not proof of sample destruction by a particular stage.",
-        "Window-end truncation remains separate from interior phrase and cadence failures.",
-        "Late output beyond a recording window is not excluded by phrase counts."
-      ],
-      "blackout": {
-        "sameRoomAndBrowserBoth": true,
-        "newScreenConsentPerformed": false,
-        "screenCaptureStoppedAndStayedOffInSamples": true,
-        "samples": 123,
-        "maximumSamplingIntervalSeconds": 1.0348,
-        "subSecondCaptureExcluded": false,
-        "reverseCameraFinalWindow": {
-          "seconds": 30,
-          "frames": 342,
-          "visibleFps": 11.4,
-          "maximumGapMs": 10000.132,
-          "finalHeight": 360,
-          "movingSourceVerified": true,
-          "observerComplete": true
-        },
-        "actualSeconds": 22.04,
-        "overallRecoveryAccepted": false,
-        "exactCaptureStopLatencyFromNetworkCutEstablished": false,
-        "observationScope": "123 sampled states; 109 inactive including the first observed stop, with no later restart observed. Independent endpoint clock origins are not calibrated.",
-        "inactiveSamplesIncludingFirstStop": 109
-      },
-      "route": {
-        "kind": "yggdrasil-over-tor-onion-entry",
-        "directYggdrasilPerformanceMeasured": false,
-        "guardEvidence": [
-          "successful Tor streams",
-          "built onion rendezvous circuit",
-          "pinned Yggdrasil peer"
-        ],
-        "continuousPerPacketAuditPerformed": false,
-        "allStallsAttributedToTor": false,
-        "assessmentSha256": "90794b8498d65d203e788210c3d234adadf535a26ad4ebb81173e371bbc1090a"
-      },
-      "cleanup": {
-        "hostMedia": true,
-        "hostScreenFixture": true,
-        "runnerMedia": true,
-        "runnerCameraFixture": true,
-        "allOwnedHostCleanup": true,
-        "unchangedProfileAndBuildReadback": true,
-        "sameServicesAndBoot": true,
-        "timerAssistValidAndStopped": true,
-        "deliverySecretRemoved": true,
-        "draftReleaseRemoved": true,
-        "deliveryErrors": []
-      },
-      "previousCaptureTimeoutCause": "not-established; successful changed-readiness run is not controlled causal evidence"
+    "dataAndCleanupPassed": true,
+    "profileFilesPreserved": 60,
+    "routeScope": {
+      "configuredTopology": "This test harness uses configured onion entries; no continuous per-packet media-path audit was performed.",
+      "continuousPerPacketPathAudit": false,
+      "directYggdrasilPerformanceMeasured": false,
+      "allStallsAttributedToTor": false
     },
-    "scope": {
-      "platform": "Linux/X11",
-      "otherWindowSystemsTested": false,
-      "physicalDesktopTested": false,
-      "waylandPortalImplemented": false,
-      "systemAudioCaptureImplemented": false
+    "artifactSha256": "33e1a61df79432fa30967f256e0bed117139ded3796547c6dca781a06e074e32",
+    "independentSummarySha256": "cbcb3f08371c8810b0f8075958990ab70030b02e1e99d71778093b80cab3d042",
+    "jointAcceptanceSha256": "2a88b9726127e827f555eb0d94920a721224e689436d3905440acae29ae40d5c",
+    "limits": [
+      "This is an untraced synthetic-camera WAN run, not physical-device acceptance.",
+      "720p30 is requested maximum; actual heights and cadence are reported separately.",
+      "Host free median144p already reached the minimum; no-reduction criterion remains failed but does not prove missing adaptation.",
+      "Runner recovered median360p below free540p; original not-restored criterion remains failed.",
+      "All recorded interior output phrases have three matching parts; observed cadence and edge failures remain failures.",
+      "Whole120s blackout windows contain23 recognized output phrases with a sequence break on both sides; this does not prove destruction of every absent PCM sample.",
+      "Whole-window outage frame gaps include the deliberate22s interruption; tail90-120s is separate.",
+      "Host and runner local recording clocks are not synchronized; no cross-host one-way latency claim.",
+      "This run and previous cc300 WAN are not a controlled A/B; differences do not establish fix causality.",
+      "Lab VirtualBox timer assistance was active during this run and cleaned up afterwards; ordinary unassisted operation remains unaccepted."
+    ],
+    "environmentPreservation": {
+      "windowsChecksPassed": 17,
+      "windowsChecksTotal": 17,
+      "windowsBaselineUnchanged": true,
+      "windowsComparisonSha256": "26ecece9961b6d3243e46950fe952bf790e117c8d5d2ce02ab3c9bdf183c0c9d",
+      "outerCleanupGroupsPassed": 7,
+      "labTimer": {
+        "labOnly": true,
+        "active": false,
+        "valid": true,
+        "cleanupComplete": true
+      },
+      "productOrSecuritySettingsChanged": false
     }
   },
   "noise": {
-    "preliminarySynthetic": {
-      "overallAccepted": false,
-      "validPassedCases": 12,
-      "inconclusiveInvalidInputCases": 4,
-      "totalCases": 16,
-      "syntheticKeyboardOnly": true,
-      "referenceThreePartPhrasesPerValidCase": 9,
-      "noiseWindowReductionDbRange": [
-        14.46,
-        40.68
+    "accepted": false,
+    "newDspInstalled": false,
+    "criteriaUnchanged": true,
+    "codecLevelExperiment": {
+      "runId": 47139334476,
+      "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47139334476",
+      "casesPerVariant": 56,
+      "classificationOrder": [
+        "passed",
+        "filter-failed",
+        "source-control-invalid"
       ],
-      "measurementScope": "Offline pinned RNNoise+Opus; preliminary analyser and synthetic fixtures, no physical microphone or network.",
-      "largestIndividualWordProjectionLossDb": 0.85,
-      "projectionIsRmsLoudness": false
-    },
-    "strictV2": {
-      "status": "measured-input-invalid",
-      "accepted": false,
-      "totalCases": 56,
-      "inputInvalidCases": 56,
-      "clippedInputSamplesPerCase": 18,
-      "filterAcceptanceInferred": false,
-      "originalFailedEvidencePreserved": true
-    },
-    "krispParityTested": false,
-    "strictV3": {
-      "status": "measured-not-accepted",
-      "accepted": false,
-      "totalCases": 56,
-      "classifications": {
-        "passed": 35,
-        "filter-failed": 17,
-        "source-control-invalid": 4
-      },
-      "resultSha256": "31f8b8e4cf665bb9a2d387a60f0a703f803069b86e83b4ed35dff3ca4fbe32dd",
-      "recordedKeyboardFixtures": 2,
-      "physicalMicrophoneTested": false,
-      "headroom": {
-        "version": "whole-corpus-headroom-v1",
-        "valid": true,
-        "preflightBeforeNativeDSP": true,
-        "ceilingPCM16": 30000.0,
-        "wholeCorpusUnscaledPeak": 37359.06544084188,
-        "commonScale": 0.8030179461396065,
-        "commonAttenuationDb": -1.9054949768096598,
-        "sameScaleForSpeechAndNoise": true,
-        "scaleSelectedUsing": "all source peaks only; no codec/filter/acceptance results",
-        "floatSnrPreserved": true,
-        "quantizationNote": "PCM16 truncation remains <1LSB; no claim of bit-exact SNR after quantization."
-      },
-      "allInputClippingZero": true,
-      "cleanOpusControls": {
-        "total": 14,
-        "passed": 13,
-        "invalid": 1,
-        "affectedCases": 4,
-        "reason": "individual coherent projection below -6dB"
-      },
-      "allOutputsNineWholeWordsInOrder": true,
-      "maximumWholeWordIntervalSeconds": 4.0,
-      "casesFailingThreePartCompleteness": 12,
-      "missingEntireWordsProven": false,
-      "projectionIsRmsLoudness": false,
-      "fixedWindowRmsAndCorrelationDiagnosticOnly": true,
-      "perSegmentRealignmentAllowed": false,
-      "thresholdsChanged": false,
-      "criteria": {
-        "partsPerPhrase": 3,
-        "phrasesPerCase": 9,
-        "minimumPartCorrelation": 0.55,
-        "maximumTimingSpreadSeconds": 0.12,
-        "minimumIndividualProjectionDb": -6,
-        "minimumGainCompensatedNoiseReductionDb": 6
-      },
-      "negativeControls": [
-        "no-op",
-        "uniform attenuation"
-      ],
-      "retainedPcmFiles": 10,
-      "retainedPcmBytes": 34560440,
-      "cleanup": {
-        "dataServicesUnchanged": true,
-        "ownedFixtureRemoved": true,
-        "profileFiles": 60
-      },
-      "limitations": [
-        "Noise benefit in fixed speech-free windows, not all overlapping noise.",
-        "Projection includes decorrelation; it is not RMS loudness.",
-        "One invalid clean Opus condition is not attributed to RNNoise.",
-        "No physical microphone, subjective intelligibility, live network DSP or Krisp comparison."
-      ]
-    },
-    "nativeSettings": {
-      "rnnoiseContactPresetWired": true,
-      "rnnoiseAnonymousPresetWired": false,
-      "anonymousDefaultMode": "off",
-      "nativeAecSettingWired": false,
-      "nativeAgcSettingWired": false,
-      "nativeDtxSettingWired": false,
-      "browserMicTestAecAgcSeparate": true,
-      "externalOsOrDeviceProcessingAudited": false
-    },
-    "portableQa": {
-      "files": {
-        "tests/air-noise-headroom.py": {
-          "sha256": "58aaadc2399355a5af3d9785a386b03026018e6af8fcced258e8b822f1715fc5",
-          "bytes": 3832
+      "variants": {
+        "1": {
+          "counts": {
+            "passed": 36,
+            "filter-failed": 16,
+            "source-control-invalid": 4
+          },
+          "decodedClippedSamplesBeforeInverse": 0
         },
-        "tests/air-noise-offline-tests.py": {
-          "sha256": "6408ed8228415242da93bf1d2658985a820f3e6895112e83156323899c792cf5",
-          "bytes": 21287
+        "4": {
+          "counts": {
+            "passed": 35,
+            "filter-failed": 21,
+            "source-control-invalid": 0
+          },
+          "decodedClippedSamplesBeforeInverse": 3
         },
-        "tests/air-noise-offline.py": {
-          "sha256": "e03cb88ef2e1e3188d142527c01d9974791c4906bbc4bce87cd6621b142f4c33",
-          "bytes": 17688
-        },
-        "tests/air-noise-reference.py": {
-          "sha256": "48240bd8c90af38f1d325fdfa143df9480f536c33970a7de8473f137ed85509f",
-          "bytes": 9576
-        },
-        "tests/fixtures/air-noise-manifest.json": {
-          "sha256": "d92d3570faee023a0fc95a28fef88835e11ef9d0200bf3aa1e7ad393b20540d4",
-          "bytes": 1655
-        },
-        "tests/fixtures/noise-reference-v2.py": {
-          "sha256": "b4067d27c0aca4d6b07d3b954d3898fce797c0b0d20fcd996c59c050a4873f61",
-          "bytes": 9040
+        "16": {
+          "counts": {
+            "passed": 35,
+            "filter-failed": 21,
+            "source-control-invalid": 0
+          },
+          "decodedClippedSamplesBeforeInverse": 3
         }
       },
-      "pureTestsPassed": 22,
-      "independentPureTestsPassed": 22,
-      "thirdPartyWavEmbedded": false,
-      "explicitInputPathsRequired": true,
-      "newOutputDirectoryRequired": true,
-      "sourceLocationsAndShaInManifest": true,
-      "networkOrMicrophoneOpenedByHarness": false,
-      "maximumPcmExportBytes": 41943040,
-      "maximumRetainedCases": 2,
-      "numericImplementationUnchangedByPorting": true,
-      "portableCopyNativeRerun": false
+      "accepted": false,
+      "futurePeakUsedForGain": true,
+      "realtimeAgcImplemented": false
+    },
+    "dfnAttenuationExperiment": {
+      "runId": 47146825910,
+      "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47146825910",
+      "casesPerVariant": 8,
+      "full56AcceptanceExecuted": false,
+      "variants": [
+        "RNNoise",
+        "DFN100",
+        "DFN35",
+        "DFN20",
+        "DFN12"
+      ],
+      "countsEach": {
+        "passed": 2,
+        "filter-failed": 4,
+        "source-control-invalid": 2
+      },
+      "newQuietCasePasses": 0,
+      "accepted": false
+    },
+    "inputSnrAnalysis": {
+      "diagnosticOnly": true,
+      "newDspExecuted": false,
+      "oldFailuresReclassified": false,
+      "snrIsNotIntelligibilityCriterion": true,
+      "cases26and27RemainSourceControlInvalid": true,
+      "fixedProblemPartSnrDb": {
+        "cases22and23": -17.66,
+        "cases26and27": -29.7,
+        "cases54and55": -10.53
+      },
+      "window": {
+        "part": 2,
+        "durationMs": 125,
+        "allWindowMinimumClaimed": false
+      }
+    },
+    "projectionIsRmsLoudness": false,
+    "perPartRealignmentAllowed": false,
+    "physicalMicrophoneTested": false,
+    "dpdfnetPilot": {
+      "originalRunId": 47160645409,
+      "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47160645409",
+      "sourceCommit": "82f19158f8d1a5a2cbb15691ed01dc09b68e2fd1",
+      "technicalRenderPassesCompleted": 112,
+      "retainedWavFiles": 60,
+      "casesPerVariant": 8,
+      "originalQualityClassificationsInvalid": 16,
+      "accepted": false,
+      "newDspInstalled": false,
+      "cause": "Calibration clean reference was36s while causal output included the fixed160ms trailer.",
+      "originalReportsUnchanged": true,
+      "full36sCorrectedVerdictRecoverableFromRetainedClips": false,
+      "full36sRecognition": {
+        "cases22and23": {
+          "rnnoiseThreePartPhrases": 6,
+          "dpdfnetThreePartPhrases": 9
+        },
+        "doesNotOverrideInvalidQualityCalibration": true
+      },
+      "retainedPrefixDiagnostic": {
+        "seconds": 12,
+        "cases22and23ProjectionDb": -9.312829654464403,
+        "cases22and23RmsGainDb": -6.494691550818496,
+        "thresholdPassed": false,
+        "full36sAcceptanceClaimed": false,
+        "perPartRealignment": false
+      },
+      "calibrationCorrection": {
+        "sourceCommit": "97bb344573ff82e385670f3c18878efe4d5bcb20",
+        "status": "completed-measured",
+        "qualityThresholdsChanged": false,
+        "newAcousticOutcomeClaimed": true,
+        "runId": 47163402280
+      },
+      "originalQualityAcceptanceComplete": false,
+      "correctedMeasurement": {
+        "runId": 47163402280,
+        "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47163402280",
+        "sourceCommit": "97bb344573ff82e385670f3c18878efe4d5bcb20",
+        "artifactSha256": "ffc8d1974ca0036a021830e1656c22c779c13142edfd9171bc3c0a93dc8fcf40",
+        "independentAnalysisSha256": "3f5bf9c78ddc0eb338d095d01f9d037c26633cfd11c9280660ffbc41fc0f8e10",
+        "technicalRenderPassesCompleted": 112,
+        "retainedWavFiles": 60,
+        "full36sCasesMeasured": true,
+        "allCalibrationBranchesValid": true,
+        "variants": {
+          "rnnoise": {
+            "counts": {
+              "passed": 2,
+              "filter-failed": 4,
+              "source-control-invalid": 2
+            },
+            "caseVerdicts": [
+              {
+                "case": 0,
+                "classification": "passed",
+                "passed": true,
+                "filterFailures": []
+              },
+              {
+                "case": 1,
+                "classification": "passed",
+                "passed": true,
+                "filterFailures": []
+              },
+              {
+                "case": 22,
+                "classification": "filter-failed",
+                "passed": false,
+                "filterFailures": [
+                  "filtered:speech:threePartMatches",
+                  "filtered:speech:completeInterior",
+                  "filtered:speech:order-or-incomplete",
+                  "filtered:speech:part-1",
+                  "filtered:speech:part-4",
+                  "filtered:speech:part-7",
+                  "filtered:speech:individual-fixed-gain-below-minus6dB"
+                ]
+              },
+              {
+                "case": 23,
+                "classification": "filter-failed",
+                "passed": false,
+                "filterFailures": [
+                  "filtered:speech:threePartMatches",
+                  "filtered:speech:completeInterior",
+                  "filtered:speech:order-or-incomplete",
+                  "filtered:speech:part-1",
+                  "filtered:speech:part-4",
+                  "filtered:speech:part-7",
+                  "filtered:speech:individual-fixed-gain-below-minus6dB"
+                ]
+              },
+              {
+                "case": 26,
+                "classification": "source-control-invalid",
+                "passed": false,
+                "filterFailures": [
+                  "filtered:speech:threePartMatches",
+                  "filtered:speech:completeInterior",
+                  "filtered:speech:order-or-incomplete",
+                  "filtered:speech:part-1",
+                  "filtered:speech:part-4",
+                  "filtered:speech:part-7",
+                  "filtered:speech:individual-fixed-gain-below-minus6dB",
+                  "noise:reduction-below6dB-0",
+                  "noise:reduction-below6dB-1",
+                  "noise:reduction-below6dB-2",
+                  "noise:reduction-below6dB-3",
+                  "noise:reduction-below6dB-4",
+                  "noise:reduction-below6dB-5",
+                  "noise:reduction-below6dB-6",
+                  "noise:reduction-below6dB-7",
+                  "noise:reduction-below6dB-8"
+                ]
+              },
+              {
+                "case": 27,
+                "classification": "source-control-invalid",
+                "passed": false,
+                "filterFailures": [
+                  "filtered:speech:threePartMatches",
+                  "filtered:speech:completeInterior",
+                  "filtered:speech:order-or-incomplete",
+                  "filtered:speech:part-1",
+                  "filtered:speech:part-4",
+                  "filtered:speech:part-7",
+                  "filtered:speech:individual-fixed-gain-below-minus6dB"
+                ]
+              },
+              {
+                "case": 54,
+                "classification": "filter-failed",
+                "passed": false,
+                "filterFailures": [
+                  "filtered:speech:threePartMatches",
+                  "filtered:speech:completeInterior",
+                  "filtered:speech:order-or-incomplete",
+                  "filtered:speech:part-1",
+                  "filtered:speech:part-4",
+                  "filtered:speech:part-7"
+                ]
+              },
+              {
+                "case": 55,
+                "classification": "filter-failed",
+                "passed": false,
+                "filterFailures": [
+                  "filtered:speech:threePartMatches",
+                  "filtered:speech:completeInterior",
+                  "filtered:speech:order-or-incomplete",
+                  "filtered:speech:part-1",
+                  "filtered:speech:part-4",
+                  "filtered:speech:part-7"
+                ]
+              }
+            ]
+          },
+          "dpdfnet": {
+            "counts": {
+              "passed": 4,
+              "filter-failed": 2,
+              "source-control-invalid": 2
+            },
+            "caseVerdicts": [
+              {
+                "case": 0,
+                "classification": "passed",
+                "passed": true,
+                "filterFailures": []
+              },
+              {
+                "case": 1,
+                "classification": "passed",
+                "passed": true,
+                "filterFailures": []
+              },
+              {
+                "case": 22,
+                "classification": "filter-failed",
+                "passed": false,
+                "filterFailures": [
+                  "filtered:speech:individual-fixed-gain-below-minus6dB"
+                ]
+              },
+              {
+                "case": 23,
+                "classification": "filter-failed",
+                "passed": false,
+                "filterFailures": [
+                  "filtered:speech:individual-fixed-gain-below-minus6dB"
+                ]
+              },
+              {
+                "case": 26,
+                "classification": "source-control-invalid",
+                "passed": false,
+                "filterFailures": [
+                  "filtered:speech:threePartMatches",
+                  "filtered:speech:completeInterior",
+                  "filtered:speech:order-or-incomplete",
+                  "filtered:speech:part-1",
+                  "filtered:speech:part-4",
+                  "filtered:speech:part-7",
+                  "filtered:speech:individual-fixed-gain-below-minus6dB"
+                ]
+              },
+              {
+                "case": 27,
+                "classification": "source-control-invalid",
+                "passed": false,
+                "filterFailures": [
+                  "filtered:speech:threePartMatches",
+                  "filtered:speech:completeInterior",
+                  "filtered:speech:order-or-incomplete",
+                  "filtered:speech:part-1",
+                  "filtered:speech:part-4",
+                  "filtered:speech:part-7",
+                  "filtered:speech:individual-fixed-gain-below-minus6dB"
+                ]
+              },
+              {
+                "case": 54,
+                "classification": "passed",
+                "passed": true,
+                "filterFailures": []
+              },
+              {
+                "case": 55,
+                "classification": "passed",
+                "passed": true,
+                "filterFailures": []
+              }
+            ]
+          }
+        },
+        "newPassingCases": [
+          54,
+          55
+        ],
+        "projectionFailureCases": [
+          22,
+          23
+        ],
+        "sourceControlInvalidCases": [
+          26,
+          27
+        ],
+        "pairedLabelsMayShareTheSameInput": true,
+        "full56AcceptanceExecuted": false,
+        "accepted": false,
+        "productModified": false,
+        "case22WorstPostWindow": {
+          "occurrence": 7,
+          "word": 1,
+          "region": "part2",
+          "sourceStartSample": 480726,
+          "samples": 2000,
+          "projectionDb": -9.454213801189407,
+          "diagnosticRmsGainDb": -6.204339074123561,
+          "diagnosticFixedCorrelation": 0.6878698330946444
+        },
+        "case22WorstPreWindow": {
+          "occurrence": 7,
+          "word": 1,
+          "region": "part2",
+          "sourceStartSample": 480726,
+          "samples": 2000,
+          "projectionDb": -10.961619865691535,
+          "diagnosticRmsGainDb": -7.037887906388972,
+          "diagnosticFixedCorrelation": 0.6365219755831966
+        },
+        "cleanMeasuredDelayMs": {
+          "beforeOpus": 50,
+          "afterOpusMinimum": 56.3125,
+          "afterOpusMaximum": 56.375
+        },
+        "wholeCallLatencyClaimed": false,
+        "independentPeerRetainedWindowsRecomputed": 72,
+        "newLagFitOrDspInPeer": false
+      }
     }
   },
-  "lab": {
-    "virtualBoxTimerProblemResolved": false,
-    "temporaryLabOnlyTimerAssistUsed": true,
-    "cameraWanTimerAssistValid": true,
-    "cameraWanTimerAssistCleanupPassed": true,
-    "timerAssistShippedInProduct": false,
-    "unassistedVirtualBoxAcceptance": false,
-    "physicalCameraMicrophoneSpeakerTestsCompleted": false,
-    "screenWanTimerAssistValid": true,
-    "screenWanTimerAssistCleanupPassed": true
+  "acceptance": {
+    "criteriaUnchanged": true,
+    "requestedFormat": "1280x720@30",
+    "freeAndRestoredMinimumVisibleFps": 10,
+    "freeAndRestoredMaximumFrameGapMs": 250,
+    "limitedPhase250msGateApplied": false,
+    "sourcePhraseCadenceSeconds": 4,
+    "maximumCadenceErrorSeconds": 0.1,
+    "partsPerPhrase": 3,
+    "noiseMinimumPartCorrelation": 0.55,
+    "noiseMaximumPartTimingSpreadSeconds": 0.12,
+    "noiseMinimumIndividualProjectionDb": -6,
+    "noiseMinimumCompensatedReductionDb": 6,
+    "minimumFpsIsNotEncoderCap": true
+  },
+  "physicalValidation": {
+    "mandatoryBeforeRelease": true,
+    "complete": false,
+    "syntheticMovingCamerasAndRecordedSpeechUsed": true,
+    "unassistedVirtualBoxAccepted": false,
+    "temporaryLabTimerShippedInProduct": false,
+    "physicalCamerasMicrophonesSpeakersAndTargetDevicesRequired": true
   },
   "remaining": [
-    "Diagnose video queue pressure and speech gaps without relaxing acceptance; distinguish Tor-carried and direct Yggdrasil routes.",
-    "Improve DSP against recorded keyboard and quiet-speech failures; preserve clean-Opus control limitations.",
-    "Connect and independently test native AEC, AGC, DTX and anonymous-profile RNNoise settings.",
-    "Implement and test supported-platform screen capture and system audio; preserve explicit selection and no automatic screen reopen.",
-    "Repeat two-way voice/video WAN with steady quality, frame-gap and phrase-cadence acceptance.",
-    "Test physical cameras, microphones, loudspeakers and target devices before release."
+    "Resolve measured WAN video stalls, transition cadence delays and recording-edge failures under unchanged criteria.",
+    "Pass complete two-way video adaptation and strict recovery on both endpoints; the latest runner recovery still fails its output edge check.",
+    "Preserve quiet speech and suppress recorded keyboard noise under unchanged criteria; DPDF passes two additional selected cases but still fails cases22/23, and the full56-case corpus is untested.",
+    "Repeat current-release screen WAN and complete physical camera, microphone, speaker and target-device checks before a release-quality claim."
   ],
-  "status": "not-accepted",
-  "verificationFollowup": {
-    "sourceCommit": "ac459ad909e8fdf9051bccd42db53f680777f717",
-    "ciRunId": 47078333335,
-    "conclusion": "success",
-    "installedProductUnchanged": true,
-    "jobId": 144155358441
+  "updateRule": "Bind each release to its exact source/archive/CI/install receipts and each WAN to its measured source/archive. The latest measured WAN may describe an earlier release; isCurrentRelease must then remain false. Retain the b961 historical file. Successful CI and installation are not WAN acceptance.",
+  "latestInstalledChange": {
+    "sourceCommit": "ccba8172f32b8b5936dd650cb1f76480aa675ff9",
+    "sourceUrl": "https://github.com/EvgeniyPopov2/altnet-lab/commit/ccba8172f32b8b5936dd650cb1f76480aa675ff9",
+    "installed": true,
+    "wanAccepted": false,
+    "scope": "Same still-authorized camera resume keeps its adapted level before first child-encoded frame; quality growth requires fresh real-frame ACKs. Fresh consent and screen capture do not inherit it.",
+    "fullCi": {
+      "runId": 47151532969,
+      "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47151532969",
+      "status": "completed",
+      "successVerified": true,
+      "conclusion": "success",
+      "jobId": 144414004785
+    },
+    "replayVerdict": {
+      "qaOnlyChange": true,
+      "requiresCandidateProtectedRepeatUnderflows": 0,
+      "requiresWholeSpeechAndBaselineMutationControl": true,
+      "requiresNoTotalUnderflowCountRegression": true,
+      "strictImprovementReportedSeparately": true,
+      "retainedPriorResult": {
+        "baselineProtected": 0,
+        "candidateProtected": 0,
+        "totalBaseline": 3,
+        "totalCandidate": 3,
+        "strictImprovementObserved": false,
+        "oldFailurePreserved": true,
+        "sourceCommit": "fd96f06166bf991b9bc92c9c6641f91315976019",
+        "runId": 47148178951,
+        "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47148178951"
+      },
+      "currentCiResult": {
+        "sourceCommit": "ccba8172f32b8b5936dd650cb1f76480aa675ff9",
+        "runId": 47151532969,
+        "measurementValid": true,
+        "baselineProtected": 1,
+        "candidateProtected": 0,
+        "totalBaseline": 4,
+        "totalCandidate": 3,
+        "strictImprovementObserved": true,
+        "baselineKnownSpeechMutationReproduced": true,
+        "candidateSpokenContentPreserved": true,
+        "passed": true
+      }
+    },
+    "resumeBudgetTests": {
+      "sourceCommit": "ccba8172f32b8b5936dd650cb1f76480aa675ff9",
+      "runId": 47151532969,
+      "passed": 11,
+      "logicTests": 10,
+      "realFirstFrameEncodeDecodeTests": 1,
+      "realFirstFrameDecodeIncluded": true
+    },
+    "installedArchiveSha256": "ef0846d5cddeccafc6c446cf2d0c6348e8c97dfe32471a61c42af35074e64ce1",
+    "wanStatus": "measured-not-accepted",
+    "wanRunId": 47159402221
+  },
+  "previousWanComparison": {
+    "runId": 47141961077,
+    "sourceCommit": "cc300f0e6d434b63c9c9a45a7e850b371295aa4b",
+    "archiveSha256": "4cd0dc5456ffd7ba6ac706e803cbb5505d9203e4204f71869d964de3468cf474",
+    "accepted": false,
+    "controlledAB": false,
+    "scope": "Retained descriptive comparison only; old measurements are not assigned to the current source.",
+    "phaseComparison": {
+      "host": {
+        "free": {
+          "previousFps": 13.65,
+          "currentFps": 15.483333333333333,
+          "previousMaxGapMs": 1616.3106149999658,
+          "currentMaxGapMs": 446.3746720000636
+        },
+        "limited": {
+          "previousFps": 10.233333333333333,
+          "currentFps": 11.95,
+          "previousMaxGapMs": 2783.626793000032,
+          "currentMaxGapMs": 1739.1959760000464
+        },
+        "restored": {
+          "previousFps": 17.711111111111112,
+          "currentFps": 18.77777777777778,
+          "previousMaxGapMs": 449.7397500000079,
+          "currentMaxGapMs": 549.5775260000955
+        }
+      },
+      "runner": {
+        "free": {
+          "previousFps": 16.216666666666665,
+          "currentFps": 19.9,
+          "previousMaxGapMs": 984.2271090000286,
+          "currentMaxGapMs": 732.8306740000262
+        },
+        "limited": {
+          "previousFps": 8.316666666666666,
+          "currentFps": 10.433333333333334,
+          "previousMaxGapMs": 3299.696226,
+          "currentMaxGapMs": 1883.2769640000188
+        },
+        "restored": {
+          "previousFps": 18.566666666666666,
+          "currentFps": 18.544444444444444,
+          "previousMaxGapMs": 383.2204630000051,
+          "currentMaxGapMs": 650.0261030000402
+        }
+      }
+    }
   }
 }
