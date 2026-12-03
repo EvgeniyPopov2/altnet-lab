@@ -64,7 +64,33 @@ def install(cfg):
     stage("Installed verified archive; system transports active; zero initial peers")
 
 
-def exchange(cfg, slot, value=None, timeout=180):
+def peek_exchange(cfg, slot):
+    # Один последовательный GET; отсутствие записи не запускает обычный polling.
+    # Ошибка транспорта — неизвестность, а не подтверждённая отмена.
+    assert re.fullmatch(r"[a-z2-7]{56}\.onion",cfg["onion"]) and re.fullmatch(r"[A-Za-z0-9_-]{40,50}",cfg["token"])
+    assert re.fullmatch(r"av[A-Za-z]{1,40}", slot)
+    options = 'url = "http://'+cfg['onion']+'/'+slot+'"\nheader = "Authorization: Bearer '+cfg['token']+'"\n'
+    if 'coordinator' in cfg:
+        isolation = cfg.setdefault('control_isolation', secrets.token_hex(12))
+        options += 'proxy-user = "'+isolation+':x"\n'
+    try:
+        reply = subprocess.run(['curl','-q','--noproxy','','--socks5-hostname',
+            '127.0.0.1:'+str(cfg.get('control_port',9050)),'--silent','--fail',
+            '--max-time','3','--write-out','\n%{http_code}','--config','-'],
+            input=options,text=True,capture_output=True,timeout=4)
+        if reply.returncode or len(reply.stdout)>4096:return {'qaPeekUnknown':True}
+        body, code = reply.stdout.rsplit('\n',1)
+        if code=='204' and not body:return None
+        if code!='200':return {'qaPeekUnknown':True}
+        return json.loads(body)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {'qaPeekUnknown':True}
+
+
+def exchange(cfg, slot, value=None, timeout=180, *, peek=False):
+    if peek:
+        assert value is None
+        return peek_exchange(cfg, slot)
     assert re.fullmatch(r"[a-z2-7]{56}\.onion",cfg["onion"]) and re.fullmatch(r"[A-Za-z0-9_-]{40,50}",cfg["token"])
     # Передаём заголовок и адрес только на stdin curl. Никаких приглашений в журнале Actions.
     opts = 'url = "http://'+cfg["onion"]+'/'+slot+'"\nheader = "Authorization: Bearer '+cfg["token"]+'"\n'

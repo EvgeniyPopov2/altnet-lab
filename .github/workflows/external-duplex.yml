@@ -1,11 +1,11 @@
-name: AltNet installed duplex cameras over WAN
+name: AltNet selected window and reverse camera over WAN
 on:
   push:
-    branches: [qa/air-hd-resume-wan-20261203]
+    branches: [qa/air-screen-capture-wan-20261203]
 permissions:
   contents: read
 concurrency:
-  group: altnet-hd-resume-wan-20261203
+  group: altnet-screen-capture-wan-20261203
   cancel-in-progress: false
 jobs:
   duplex:
@@ -17,11 +17,14 @@ jobs:
           persist-credentials: false
       - name: Validate frame and speech acceptance criteria
         run: |
-          /usr/bin/python3 -IBu tests/external-air-duplex-tests.py
+          /usr/bin/python3 -IBu tests/external-air-screen-tests.py
+          /usr/bin/python3 -IBu tests/external-air-screen-preflight-tests.py
+          /usr/bin/python3 -IBu tests/external-air-screen-diagnostics-tests.py
+          /usr/bin/python3 -IBu tests/external-air-screen-lowering-tests.py
           /usr/bin/python3 -IBu tests/air-audio-trace-collect-tests.py
       - name: Install exact tested Ubuntu archive without repacking
         env:
-          QA_TRANSFER: ${{ secrets.ALTNET_HD_RESUME_WAN_20261203 }}
+          QA_TRANSFER: ${{ secrets.ALTNET_SCREEN_CAPTURE_WAN_20261203 }}
         run: /usr/bin/python3 -IBu tests/external-air-duplex.py install
       - name: Prepare disposable display, audio and camera
         run: |
@@ -35,7 +38,7 @@ jobs:
           fi
       - name: Measure both cameras and speakers through degradation and recovery
         env:
-          QA_TRANSFER: ${{ secrets.ALTNET_HD_RESUME_WAN_20261203 }}
+          QA_TRANSFER: ${{ secrets.ALTNET_SCREEN_CAPTURE_WAN_20261203 }}
           ALTNET_QA_RESULT: duplex-results.json
         run: /usr/bin/python3 -IBu tests/external-air-duplex.py call
       - name: Retain sanitized measurements even on failure
