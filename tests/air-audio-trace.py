@@ -2,7 +2,8 @@
 """Числовая opt-in диагностика: приватность, квоты и неизменность аудиопути.
 
 Проверки каталогов исполняются на Linux; остальные также работают без Pulse.
-Сравнение AST закрепляет алгоритмы published cecd2861 до вставки наблюдений.
+Сравнение AST закрепляет алгоритмы published cecd2861 до вставки наблюдений;
+отдельная небольшая фикстура закрепляет принятый Room.transmit с coalescing.
 Это не проверка задержки WAN и не доказательство отсутствия native underrun.
 """
 import ast
@@ -28,6 +29,7 @@ BASELINE_SHA = {
     "voice_transport.py": "45575063905b939e251206f17405625fc3ad4a573b1b2fa362e4d3f852e36a01",
     "air_playout.py": "bb8931a232f05cc875c28f02fd936570954c40aec53b50ec1fe464bc8fcd591d",
 }
+TRANSMIT_FIXTURE_SHA = "c80849d304943eba6bb7ec567d352ca07f0a04efc3d4a29723f1e37f71b8e76c"
 sys.path.insert(0, str(ROOT))
 import air_audio_trace as diag
 import air_playout
@@ -90,7 +92,20 @@ def observation_algorithm(tree, name):
     if name == "air_playout.py":
         tree.body = [node for node in tree.body
                      if not (isinstance(node, ast.ClassDef) and node.name in ("Reserve", "PauseRecovery"))]
+    elif name == "voice_transport.py":
+        # Исключаем только отдельно закреплённый transmit, не весь Room.
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == "Room":
+                node.body = [method for method in node.body if not (
+                    isinstance(method, ast.AsyncFunctionDef) and method.name == "transmit")]
     return ast.dump(tree, include_attributes=False)
+
+
+def transmit_fixture():
+    data = (BASELINE / "room-transmit-coalescing.py").read_bytes()
+    if hashlib.sha256(data).hexdigest() != TRANSMIT_FIXTURE_SHA:
+        raise ValueError("Reviewed Room.transmit fixture differs")
+    return ast.parse(data.decode("utf-8")).body[0]
 
 
 def memory_trace():
@@ -142,6 +157,38 @@ else:raise AssertionError('missing marker')
         budget.body = ast.parse("return None").body
         self.assertNotEqual(observation_algorithm(original, "air_playout.py"),
                             observation_algorithm(changed, "air_playout.py"))
+
+    def test_exact_reviewed_room_transmit_without_observation(self):
+        tree = ast.parse((ROOT / "voice_transport.py").read_bytes())
+        room = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Room")
+        method = next(n for n in room.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "transmit")
+        self.assertEqual(ast.dump(StripTrace().visit(method), include_attributes=False),
+                         ast.dump(transmit_fixture(), include_attributes=False))
+
+    def test_transmit_fixture_byte_change_is_rejected(self):
+        with patch.object(Path, "read_bytes", return_value=b"async def transmit(): pass\n"):
+            with self.assertRaises(ValueError):
+                transmit_fixture()
+
+    def test_observation_guard_detects_changes_outside_room_transmit(self):
+        for class_name, method_name in (("Room", "broadcast"), ("Pulse", "play")):
+            with self.subTest(class_name=class_name, method_name=method_name):
+                original = baseline_tree("voice_transport.py")
+                changed = baseline_tree("voice_transport.py")
+                owner = next(n for n in changed.body if isinstance(n, ast.ClassDef) and n.name == class_name)
+                method = next(n for n in owner.body if isinstance(n, ast.AsyncFunctionDef) and n.name == method_name)
+                method.body = ast.parse("return None").body
+                self.assertNotEqual(observation_algorithm(original, "voice_transport.py"),
+                                    observation_algorithm(changed, "voice_transport.py"))
+
+    def test_reviewed_transmit_guard_detects_changed_deadline(self):
+        original = transmit_fixture()
+        changed = copy.deepcopy(original)
+        timeout = next(n for n in ast.walk(changed) if isinstance(n, ast.keyword)
+                       and n.arg == "timeout")
+        timeout.value = ast.Constant(.1)
+        self.assertNotEqual(ast.dump(original, include_attributes=False),
+                            ast.dump(changed, include_attributes=False))
 
     def test_baseline_byte_change_is_rejected(self):
         with patch.object(Path,"read_bytes",return_value=b"pass\n"):
@@ -325,13 +372,97 @@ class TransportHooks(unittest.IsolatedAsyncioTestCase):
             def write(self,data):sent.append(data);ready.set()
             async def drain(self):await blocked.wait()
         room=voice.Room.__new__(voice.Room)
-        task=asyncio.create_task(room.transmit(Writer(),queue,None))
+        task=asyncio.create_task(room.transmit(Writer(),queue,SimpleNamespace(distant_video=set())))
         try:
             await asyncio.wait_for(ready.wait(),1)
             self.assertEqual(sent,[b"\x00\x01A"])
             self.assertTrue(queue.empty())
         finally:
             task.cancel();await asyncio.gather(task,return_exceptions=True)
+
+    async def test_transmit_trace_enabled_and_disabled_preserve_framing_waits_and_cancel(self):
+        async def run(enabled):
+            trace = memory_trace() if enabled else None
+            voice._AUDIO_TRACE = trace
+            now = [10.]
+            queue = asyncio.Queue()
+            arrivals = asyncio.Queue()
+            writes, waits, pending, drain_deadlines = [], [], [], []
+            entered = asyncio.Event()
+
+            class Writer:
+                def write(self, data):
+                    writes.append(data)
+                    arrivals.put_nowait(data)
+                async def drain(self):
+                    return None
+
+            async def observed_wait(tasks, *, timeout):
+                waits.append(timeout)
+                pending.extend(tasks)
+                entered.set()
+                # Передаём тот же deadline настоящему asyncio.wait. Продюсер
+                # освобождается событием входа, не догадкой о числе loop ticks.
+                return await asyncio.wait(tasks, timeout=timeout)
+
+            async def observed_drain(awaitable, timeout):
+                drain_deadlines.append(timeout)
+                return await asyncio.wait_for(awaitable, timeout)
+
+            def trace_clock():
+                if not enabled:
+                    raise AssertionError("disabled trace sampled clock")
+                return 200_000_000
+
+            proxy = SimpleNamespace(create_task=asyncio.create_task, wait=observed_wait,
+                                    gather=asyncio.gather, wait_for=observed_drain)
+            clock = SimpleNamespace(monotonic=lambda: now[0], monotonic_ns=trace_clock)
+            room = voice.Room.__new__(voice.Room)
+            meter = SimpleNamespace(distant_video={"camera"})
+            frame = lambda number: b"\x00\x01" + bytes([number])
+            with patch.object(voice, "asyncio", proxy), patch.object(voice, "time", clock), \
+                    patch.object(diag.time, "monotonic_ns", return_value=200_000_000):
+                task = asyncio.create_task(room.transmit(Writer(), queue, meter))
+                try:
+                    queue.put_nowait(frame(1))
+                    self.assertEqual(await asyncio.wait_for(arrivals.get(), 1), frame(1))
+                    self.assertEqual(waits, [])
+                    now[0] += .02
+                    queue.put_nowait(frame(2))
+                    await asyncio.wait_for(entered.wait(), 1)
+                    self.assertEqual(writes, [frame(1)])
+                    queue.put_nowait(frame(3))
+                    self.assertEqual(await asyncio.wait_for(arrivals.get(), 1), frame(2) + frame(3))
+                    now[0] += .12
+                    for number in range(4, 9):
+                        queue.put_nowait(frame(number))
+                    self.assertEqual(await asyncio.wait_for(arrivals.get(), 1),
+                                     b"".join(frame(number) for number in range(4, 9)))
+                    queue.put_nowait(b"\x00\x00")
+                    self.assertEqual(await asyncio.wait_for(arrivals.get(), 1), b"\x00\x00")
+                    queue.put_nowait(frame(9))
+                    self.assertEqual(await asyncio.wait_for(arrivals.get(), 1), frame(9))
+                    entered.clear()
+                    now[0] += .02
+                    queue.put_nowait(frame(10))
+                    await asyncio.wait_for(entered.wait(), 1)
+                    task.cancel()
+                    result = await asyncio.gather(task, return_exceptions=True)
+                    self.assertIsInstance(result[0], asyncio.CancelledError)
+                    self.assertEqual(len(writes), 5, "cancel must not flush held audio")
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            self.assertTrue(all(child.done() for child in pending))
+            self.assertEqual(waits, [.025, .025])
+            self.assertEqual(drain_deadlines, [5] * 5)
+            if enabled:
+                self.assertEqual(trace.counts[(diag.STAGES["send"], 1)], 5)
+                self.assertEqual(trace.errors, 0)
+                self.assertNotIn("PCM", json.dumps(trace.events))
+            return writes, waits, drain_deadlines
+
+        self.assertEqual(await run(False), await run(True))
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"),"Linux ownership/dirfd checks")
