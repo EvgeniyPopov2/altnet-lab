@@ -28,6 +28,20 @@ def checked_file(path, maximum, uid=None):
     return info
 
 
+def private_pcm(path):
+    """Create the recorder/export inode private before any child can use it."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600,
+                'New PCM inode must be owned and mode0600')
+        return os.fdopen(fd, 'wb')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def stop_owned(processes):
     errors = []
     for proc in reversed(processes):
@@ -115,7 +129,7 @@ def extend_probe(base):
                     volumes[sink] = subprocess.check_output(['pactl', 'get-sink-volume', sink], text=True, timeout=5).strip()
                     require('100%' in volumes[sink], 'Private sink level did not apply')
                 for name, sink in zip(NAMES, ('speakers.monitor', 'mic.monitor')):
-                    with (self.root / name).open('xb') as output:
+                    with private_pcm(self.root / name) as output:
                         self.noise_recorders.append(self.media['child'](self.stack,
                             ['parec', '--raw', '--device=' + sink, '--rate=16000', '--channels=1', '--format=s16le'], stdout=output))
                 self.noise_started, self.noise_stopped = True, False
@@ -188,9 +202,8 @@ def extend_probe(base):
                 for name in NAMES:
                     path = self.root / name
                     checked_file(path, MAX_PCM, os.geteuid())
-                    with path.open('rb') as source, (destination / name).open('xb') as output:
+                    with path.open('rb') as source, private_pcm(destination / name) as output:
                         shutil.copyfileobj(source, output, 1 << 20)
-                    os.chmod(destination / name, 0o600)
                 return {'exported': True, 'files': list(NAMES), 'publicFixturesOnly': True}
             return super().do(op, cmd)
     return NoiseProbe
