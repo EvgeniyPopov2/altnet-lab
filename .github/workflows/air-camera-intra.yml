@@ -1,0 +1,39 @@
+name: Air camera fixed intra budget
+on:
+  push:
+    branches: [qa/air-camera-intra-rate-20261204]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Native dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-av python3-numpy python3-scipy python3-pil ffmpeg
+      - name: Exact source and metric controls
+        run: |
+          /usr/bin/python3 -IB tests/air-camera-intra/verify.py "$GITHUB_WORKSPACE" "$RUNNER_TEMP/intra-source.json"
+          /usr/bin/python3 -IB tests/air-camera-intra/tests.py -v
+      - name: Actual libvpx two-scene comparison
+        timeout-minutes: 3
+        run: |
+          umask 077
+          timeout --signal=TERM --kill-after=5s 160s /usr/bin/python3 -IB tests/air-camera-intra/native.py --source "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/intra-results"
+      - name: Bounded synthetic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: air-camera-intra-pair
+          path: |
+            ${{ runner.temp }}/intra-source.json
+            ${{ runner.temp }}/intra-results/result.json
+            ${{ runner.temp }}/intra-results/*.png
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,15 @@
+{
+  "baseCommit": "903776cb3dfab6de6d8e8a8f4966f0e79a0f6313",
+  "qaFiles": {
+    ".github/workflows/air-camera-intra.yml": "c9649d5ffacc6c522821199fc9a883d545b382654598f151a0f9230719039c69",
+    "tests/air-camera-intra/camera_fixture.py": "716f338b72efaafa1987267c6fdbe131d2c565c141b2d810ad7c5c0ef837f83d",
+    "tests/air-camera-intra/native.py": "9077ebb7a4b0ecdb82b6ba0fb8d3bae96f3e958d8f992ebd35b87f846ed111e3",
+    "tests/air-camera-intra/tests.py": "45a883737a1deadb54c85d8b434faf2583580b053694670dedfaf8512c6a81db",
+    "tests/air-camera-intra/verify.py": "65acb537da72b7063835a0c33c46664c1ae421ce0a4354340c3a7885af489db8"
+  },
+  "sourceFiles": {
+    "browser/tor-browser/linux/air_capture.py": "1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36",
+    "browser/tor-browser/linux/air_prism.py": "7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3",
+    "browser/tor-browser/linux/air_tracks.py": "8f806322b113064c7a4e71e56e4bfc14ecc71ba03d2aaad5279f23a606796454"
+  }
+}
