@@ -73,6 +73,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg alsa-utils pulseaudio pulseaudio-utils python3-av python3-numpy python3-pil xvfb xauth x11-utils x11-xserver-utils zenity xdotool
+          /usr/bin/python3 -IB tests/air-resume-budget.py --require-native
           /usr/bin/python3 -IB tests/air-noise-offline-tests.py
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py
           dbus-run-session -- /usr/bin/python3 -IB tests/air-reserve-replay.py --artifacts "$RUNNER_TEMP/altnet-reserve-replay"

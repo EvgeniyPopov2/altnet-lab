@@ -215,6 +215,8 @@ class CameraResume:
         self.retry_at = 0.
         self.members = {}
         self.awaiting = set()
+        self.level = 0
+        self.resumed_quality = False
 
     def valid(self, lobby):
         if (lobby.room != self.room or lobby.me != self.me or lobby.roster != self.roster
@@ -231,13 +233,17 @@ class CameraResume:
 
 class Quality:
     """Частые перегрузки снижают бюджет быстро, устойчивый запас возвращает его по ступени."""
-    def __init__(self):
-        self.level = 0
+    def __init__(self, level=0):
+        check(type(level) is int and 0 <= level < 5)
+        self.level = level
         self.last_change = self.last_pressure = time.monotonic()
         self.since = None
 
-    def observe(self, busy, now, recovered=False):
-        if recovered and self.level>=3 and now-self.last_change>=10:
+    def observe(self, busy, now, recovered=False, recoverable=True):
+        if not recoverable:
+            # Время без свежих подтверждений не считается здоровым наблюдением.
+            self.last_pressure = now
+        if recoverable and recovered and self.level>=3 and now-self.last_change>=10:
             self.level-=1
             self.last_change=self.last_pressure=now
             self.since=None
@@ -250,7 +256,7 @@ class Quality:
                 self.last_change = now
         else:
             self.since = None
-            if self.level and now - max(self.last_change, self.last_pressure) >= 6:
+            if recoverable and self.level and now - max(self.last_change, self.last_pressure) >= 6:
                 self.level -= 1
                 self.last_change = now
         return self.level
@@ -291,6 +297,7 @@ class Pictures:
         self.recovery_since = None
         self.recovery_until = 0.
         self.accepted = False
+        self.acked_until = 0.
         self.frames = deque()
         self.bytes = 0
         self.waiting_for_key = True
@@ -465,6 +472,11 @@ class Tracks:
         if not consent.deadline:
             consent.deadline = now + CameraResume.SECONDS
         consent.retry_at = now + .25
+        if self.local is not None and self.local["source"] == "camera":
+            # Бюджет принадлежит только этому ещё действующему согласию.
+            # Новая явная передача и экран не наследуют прежнюю ступень.
+            consent.level = self.quality.level
+            consent.resumed_quality = True
         self.release()
         self.error = ""
         return True
@@ -673,7 +685,8 @@ class Tracks:
         self.opening=None
         self.prism_zstd = version >= 6
         self.prism_tiles = version >= 7
-        self.quality = Quality()
+        # Возраст наблюдений начинается заново; время обрыва не ускоряет рост.
+        self.quality = Quality(self.resume.level if self.resume else 0)
         self.device_samples.clear()
         self.device_until = 0.
         self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
@@ -776,6 +789,7 @@ class Tracks:
                     self.stages["acked"] += 1
                     self.stages["roundTripMs"] += round(1000*rtt)
                     if not request_key:
+                        queue.acked_until = now + 3.
                         self.confirm_frame(who, member, desc)
                     oldest_rtt = min(oldest_rtt, rtt)
                     # По Tor RTT меняется даже на свободном канале. Сравниваем
@@ -1039,7 +1053,10 @@ class Tracks:
                      and all(q.ready_to_probe(now) and not q.waiting_for_credit and len(q.frames)<5
                              and (now>=q.pressure_until or q.pressure_reason in ("credit","queue"))
                              for q in self.targets.values()))
-        level = self.quality.observe(bool(reason), now,recovered)
+        recoverable = (not (self.resume and self.resume.resumed_quality)
+                       or (not self.resume.awaiting and bool(self.targets)
+                           and all(now <= q.acked_until for q in self.targets.values())))
+        level = self.quality.observe(bool(reason), now, recovered, recoverable)
         if level > previous:
             # Пропускаем уже устаревшие дельты. Новая ступень начинается с опорного кадра.
             for queue in self.targets.values():

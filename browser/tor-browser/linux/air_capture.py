@@ -237,7 +237,9 @@ def worker(settings):
     pacer = FramePacer()
     active_level = None
     defer_screen = False
-    level = 0
+    level = extra[4] if len(extra) > 4 else 0
+    if type(level) is not int or not 0 <= level < 5 or (modes and level >= len(modes)):
+        raise ValueError("Некорректная начальная ступень захвата.")
     encoder = graph = None
     key = True
     devices = iter(render_devices()) if kind == "video4linux2" else iter(())
@@ -355,7 +357,7 @@ async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen
             options = {k.lstrip("-"):v for k,v in options.items()}
         if tracks.local is not desc:
             return
-        settings = json.dumps([geometry,kind,source,options,max_frame,modes,desc.get("codec")=="altnet-prism-1",getattr(tracks,"prism_zstd",False),getattr(tracks,"prism_tiles",False)])
+        settings = json.dumps([geometry,kind,source,options,max_frame,modes,desc.get("codec")=="altnet-prism-1",getattr(tracks,"prism_zstd",False),getattr(tracks,"prism_tiles",False),tracks.quality.level])
         proc = await asyncio.create_subprocess_exec(sys.executable,"-IB",str(Path(__file__).resolve()),settings,
             stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
         try:

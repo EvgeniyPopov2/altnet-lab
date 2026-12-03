@@ -14,7 +14,7 @@ from unittest.mock import Mock, call, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
 import air_capture
-from air_tracks import FORMATS, MAX_FRAME, Pictures, keyframe, spatial_modes
+from air_tracks import FORMATS, MAX_FRAME, Pictures, keyframe, spatial_modes, Quality
 
 
 def priority_capture(inherited):
@@ -343,6 +343,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
         pending.put(100, b"delta", False)
 
         class Viewer:
+            quality = Quality()
             local = desc
             targets = {"peer":pending}
             stages = {"screenSourceSkips":0}
@@ -419,6 +420,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
     async def test_encoder_changes_budget_without_reopening_screen(self):
         desc={"source":"screen","format":"720p30"}
         class Viewer:
+            quality = Quality()
             local=desc
             last_poll=time.monotonic()
             targets={}
@@ -452,6 +454,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
         import numpy as np
         desc = {"source":"screen","format":"720p30"}
         class Viewer:
+            quality = Quality()
             local = desc
             targets = {}
             last_poll = time.monotonic()
@@ -499,6 +502,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
     async def test_spatial_keyframes_on_the_same_capture(self):
         desc={"source":"screen","format":"720p30"}
         class Viewer:
+            quality = Quality()
             local=desc
             targets={}
             last_poll=time.monotonic()
@@ -531,6 +535,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
         desc={"source":"screen","format":"720p30","codec":"altnet-prism-1","v":3}
         subprocess.run(["xsetroot","-solid","#205080"],check=True)
         class Viewer:
+            quality = Quality()
             local, last_poll, error = desc, time.monotonic(), ""
             last = None
             previous = None
@@ -586,6 +591,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
             prism = runpy.run_path(str(Path(air_capture.__file__).with_name("air_prism.py")))
             desc = {"source":"screen","format":"1080p60","codec":"altnet-prism-1","v":3}
             class Viewer:
+                quality = Quality()
                 local, last_poll, error = desc, time.monotonic(), ""
                 targets = {}
                 stages = {"screenSourceSkips": 0}
@@ -621,6 +627,7 @@ class NativeCapture(unittest.IsolatedAsyncioTestCase):
         for fmt,geometry in FORMATS.items():
             desc={"source":"screen","format":fmt}
             class Viewer:
+                quality = Quality()
                 local=desc
                 last_poll=time.monotonic()
                 last_stamp=-1
