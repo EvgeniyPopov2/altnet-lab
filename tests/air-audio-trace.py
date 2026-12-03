@@ -84,12 +84,10 @@ def baseline_tree(name):
     if hashlib.sha256(original).hexdigest() != BASELINE_SHA[name]:
         raise ValueError("Published audio baseline differs")
     if name == "air_playout.py":
-        original = original.replace(b"def attributes(ms):", b"def attributes(ms, *, refill=False):")
-        original = original.replace(
-            b"    return BufferAttr(DEFAULT, 96 * ms, DEFAULT, FRAME_BYTES, DEFAULT)",
-            b"    prebuffer = 96 * MEDIUM if refill and ms == LONG else DEFAULT\n"
-            b"    return BufferAttr(DEFAULT, 96 * ms, prebuffer, FRAME_BYTES, DEFAULT)")
-        original = original.replace(b"C.byref(attributes(target))", b"C.byref(attributes(target, refill=True))")
+        scope = Path(__file__).with_name("fixtures") / "air-prebuffer-scope.py"
+        if hashlib.sha256(scope.read_bytes()).hexdigest() != "80a49da4d92546122584febdcecdced96bd13f27db4fcddbe5f61f7acad97c21":
+            raise ValueError("Approved native refill scope changed")
+        return ast.parse(runpy.run_path(str(scope))["with_refill"](original.decode("utf-8")))
     return ast.parse(original.decode("utf-8"))
 
 

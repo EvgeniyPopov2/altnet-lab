@@ -26,17 +26,12 @@ def save(path, value):
 
 
 def player(directory, candidate):
-    module = RECOVERY["load_subject"](SUBJECT)
+    subject = SUBJECT if candidate else HERE/"fixtures/prebuffer-baseline/air_playout.py"
+    module = RECOVERY["load_subject"](subject)
     original_library = module.library
-    requested = module.attributes
     notifications = []
     events = []
     writes = bytearray()
-
-    def attributes(ms, *, refill=False):
-        # The control uses the previous automatic refill. The candidate uses
-        # the product implementation directly, including its initial setup.
-        return requested(ms, refill=refill and candidate)
 
     class ObservedLibrary:
         def __init__(self):
@@ -77,7 +72,7 @@ def player(directory, candidate):
         if len([v for v in events if v[1] == "target"]) == 1:
             print("ready", flush=True)
 
-    with patch.object(module, "attributes", attributes), patch.object(module, "library", ObservedLibrary), patch.object(module, "report", report):
+    with patch.object(module, "library", ObservedLibrary), patch.object(module, "report", report):
         module.play("speakers")
     (directory / "written.pcm").write_bytes(writes)
     save(directory / "player.json", events)
@@ -148,7 +143,7 @@ def run_case(directory, candidate, scenario):
                          "effectiveTargetMs":tlength/96,"effectivePrebufferMs":prebuf/96})
             last_stop = None
     result = dict(policy="cap-long-restart" if candidate else "unchanged", profile=scenario,
-        subjectSha256=hashlib.sha256(SUBJECT.read_bytes()).hexdigest(),
+        subjectSha256=hashlib.sha256((SUBJECT if candidate else HERE/"fixtures/prebuffer-baseline/air_playout.py").read_bytes()).hexdigest(),
         exactWritten=exact, expectedSpoken=len(positions), speech=heard, underflows=pairs,
         heardLagMs=[round(1000*(r["heardSeconds"]-r["sourceSeconds"]),1) for r in heard if r["whole"]],
         maximumDeliveryLatenessMs=max(1000*(t-target(i)) for i,t in enumerate(arrivals)),

@@ -422,6 +422,7 @@ def play(sink, *, feedback=False):
     pending = None
     retry_at = 0.0
     underrun = False
+    had_underflow = applied_refill = pending_refill = False
     feedback_state = None
 
     pauses = PauseRecovery()
@@ -457,9 +458,9 @@ def play(sink, *, feedback=False):
 
     @Success
     def changed(_stream, success, _user):
-        nonlocal applied, pending, retry_at
+        nonlocal applied, applied_refill, pending, retry_at
         if success:
-            applied = pending
+            applied, applied_refill = pending, pending_refill
             attr = lib.pa_stream_get_buffer_attr(stream)
             if attr:
                 report(lib.pa_stream_get_index(stream), applied, round(attr.contents.tlength / 96))
@@ -562,12 +563,14 @@ def play(sink, *, feedback=False):
                         trace.point("record", values=(flags, round(waited * 1e9), trace_blocked_ns,
                             capacity, queued_frames(0), target, applied, int(underrun)))
                         trace_blocked_ns = 0
+                    had_underflow = not (flags & 2) and (had_underflow or underrun)
                     underrun = False
-                    if target != applied and pending is None and now >= retry_at:
-                        pending = target
+                    refill = had_underflow and target == LONG
+                    if (target, refill) != (applied, applied_refill) and pending is None and now >= retry_at:
+                        pending, pending_refill = target, refill
                         if trace is not None:
                             trace_state("resize")
-                        op = lib.pa_stream_set_buffer_attr(stream, C.byref(attributes(target, refill=True)), changed, None)
+                        op = lib.pa_stream_set_buffer_attr(stream, C.byref(attributes(target, refill=refill)), changed, None)
                         if op:
                             lib.pa_operation_unref(op)
                         else:

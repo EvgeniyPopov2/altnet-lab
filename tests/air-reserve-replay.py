@@ -35,7 +35,7 @@ SECONDS=50
 INTERVENTIONS=((1.6,.320,"seed"),(19.4,.338,"failed-decay"),
                (37.4,.253,"protected-repeat"),(44.4,.750,"beyond-capacity"))
 BASELINE_SHA="c98a9d4f2d9343ab81b8e6547ddd3f2b7f1a514382f0d06c7e6066f957771ba8"
-CANDIDATE_SHA="f8962ab40500a4e47a16fc0ddcd8fc85e3556e04237034834a8a3a691f61025f"
+CANDIDATE_SHA="4a1af36d811b8414e6d77ef9698cef867b63a5f4755c4316e4e21e5a471fd8b6"
 ROOT=Path(__file__).resolve().parents[1]
 
 def due_seconds(index):
@@ -63,16 +63,10 @@ def verify_sources(baseline,candidate):
     for path in (baseline,candidate):
         text=path.read_text("utf-8")
         if path == baseline:
-            # Keep the actual negative control byte-for-byte historical. Align
-            # only the reviewed refill policy in this *static* scope comparison.
-            changes=(('def attributes(ms):','def attributes(ms, *, refill=False):'),
-                     ('    return BufferAttr(DEFAULT, 96 * ms, DEFAULT, FRAME_BYTES, DEFAULT)',
-                      '    prebuffer = 96 * MEDIUM if refill and ms == LONG else DEFAULT\n'
-                      '    return BufferAttr(DEFAULT, 96 * ms, prebuffer, FRAME_BYTES, DEFAULT)'),
-                     ('C.byref(attributes(target))','C.byref(attributes(target, refill=True))'))
-            for previous, approved in changes:
-                if text.count(previous)!=1: raise ValueError("Historical refill scope changed")
-                text=text.replace(previous,approved)
+            scope = Path(__file__).with_name("fixtures") / "air-prebuffer-scope.py"
+            if hashlib.sha256(scope.read_bytes()).hexdigest() != "80a49da4d92546122584febdcecdced96bd13f27db4fcddbe5f61f7acad97c21":
+                raise ValueError("Approved native refill scope changed")
+            text = runpy.run_path(str(scope))["with_refill"](text)
         tree=ast.parse(text)
         strip_feedback=runpy.run_path(str(Path(__file__).with_name('air-playout-feedback-scope.py')))['strip_feedback']
         tree=strip_feedback(tree, 'air_playout.py')

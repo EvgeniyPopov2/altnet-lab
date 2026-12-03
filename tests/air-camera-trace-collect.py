@@ -20,7 +20,7 @@ import time
 BASE = "/opt/altnet-browser/Browser/altnet-linux/"
 SOURCE_SHA = {
     "transport": "190ecad2237d4cedbc4d3949c3aa62042b72393c73a5eac8b55b44963a4a3dec",
-    "player": "f8962ab40500a4e47a16fc0ddcd8fc85e3556e04237034834a8a3a691f61025f",
+    "player": "4a1af36d811b8414e6d77ef9698cef867b63a5f4755c4316e4e21e5a471fd8b6",
     "capture": '1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36',
 }
 STAGES = {"capture":1,"encode":2,"send":3,"drain":4,"receive":5,"decode":6,

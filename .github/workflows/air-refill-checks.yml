@@ -5,6 +5,8 @@ on:
     paths:
       - browser/tor-browser/linux/air_playout.py
       - tests/air-prebuffer-pair.py
+      - tests/fixtures/prebuffer-baseline/air_playout.py
+      - tests/fixtures/air-prebuffer-scope.py
       - tests/air-reserve-replay.py
       - tests/fixtures/reserve-replay-baseline/air_playout.py
       - .github/workflows/air-refill-checks.yml
