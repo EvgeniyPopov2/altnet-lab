@@ -76,6 +76,47 @@ class Schema(unittest.TestCase):
             self.assertEqual(c.confirmed_serial(42,STEM,0,READY),1)
             self.assertIsNone(c.confirmed_serial(42,STEM,1,READY))
 
+    def test_pins_match_actual_current_native_modules(self):
+        native=PATH.parents[1]/'browser/tor-browser/linux'
+        for role,name in (('player','air_playout.py'),('transport','voice_transport.py')):
+            with self.subTest(role=role):
+                self.assertEqual(c.SOURCE_SHA[role],hashlib.sha256((native/name).read_bytes()).hexdigest())
+
+    def test_stale_media_pins_reject_actual_current_source(self):
+        for role,name,old in (
+            ('player','air_playout.py','c98a9d4f2d9343ab81b8e6547ddd3f2b7f1a514382f0d06c7e6066f957771ba8'),
+            ('transport','voice_transport.py','65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8'),
+        ):
+            with self.subTest(role=role):
+                self.check_stale_media_pin(role,name,old)
+
+    def check_stale_media_pin(self,role,name,old):
+        # В WAN старый pin закрывал signal всем новым player. Не ослабляем
+        # identity-проверку: правильные байты принимаются, старый pin — нет.
+        script=(PATH.parents[1]/'browser/tor-browser/linux'/name).read_bytes()
+        ready={**READY,'role':role,'originNs':1_000_000_000}
+        def read_bytes(path):
+            if path.name=='cmdline':
+                suffix='\0speakers\0' if role=='player' else '\0'
+                return ('/usr/bin/python3\0-IB\0'+c.BASE+name+suffix).encode()
+            if path.name=='environ':return b'ALTNET_AIR_TRACE=1\0ALTNET_AIR_DIAGNOSTICS=/tmp/private\0PULSE_SERVER=unix:/tmp/pulse\0'
+            return script
+        def read_text(path):
+            if path.name=='status':return 'Uid:\t1000\t1000\t1000\t1000\n'
+            fields=['S']+['0']*19;fields[19]='10'
+            return '123 (python3) '+' '.join(fields)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(os,'geteuid',return_value=1000,create=True))
+            stack.enter_context(patch.object(os,'sysconf',return_value=100,create=True))
+            stack.enter_context(patch.object(os,'readlink',return_value='/usr/bin/python3.10'))
+            stack.enter_context(patch.object(Path,'stat',return_value=SimpleNamespace(st_uid=1000)))
+            stack.enter_context(patch.object(Path,'lstat',return_value=SimpleNamespace(st_uid=0,st_mode=stat.S_IFREG|0o644)))
+            stack.enter_context(patch.object(Path,'read_bytes',read_bytes))
+            stack.enter_context(patch.object(Path,'read_text',read_text))
+            c.process_matches(ready,'/tmp/private')
+            with patch.dict(c.SOURCE_SHA,{role:old}):
+                with self.assertRaises(ValueError):c.process_matches(ready,'/tmp/private')
+
     def test_exact_process_environment_owner_starttime_and_source_gate(self):
         ready={**READY,'originNs':1_000_000_000}
         script=b'public fixture'
