@@ -54,7 +54,7 @@ def result(variant):
     parity=32 if variant=='rnnoise' else 16
     gain=R['VARIANT_GAINS'][variant]
     rows=[]
-    for c in R['CASES']:
+    for c in R['shard_cases'](0):
         for b in ('clean-opus','noisy-off','clean-filter','filtered'):
             native=variant!='rnnoise' and b in ('clean-filter','filtered')
             pcm=dict(domain='quantized-pcm16',samples=1735680,source36sSamples=1728000,
@@ -70,13 +70,14 @@ def result(variant):
                 samples=1735680,sourceSamples=1728000,fixedTrailerSamples=7680,numericLevels=level))
     return dict(status='measured',diagnosticValid=True,accepted=False,variant=variant,
         networkIsolated=True,criterionChange=False,full56AcceptanceExecuted=False,numpyVersion='1.26.4',
+        shardIndex=0,caseIds=R['shard_cases'](0),qaSourceCommit='a'*40,referenceSha256='same-reference',driverSha256='same-driver',
         fixedMakeupGain=gain,makeupUsesFutureSamples=False,makeupDryBlend=False,makeupAutomaticGain=False,
         makeupLevelValid=True,allEightQualityPassed=False,
         codecGainPositionControl=dict(realNativeOpus=True,exactPreAndPost=True,sourceSeconds=1,
             recordsPerPass=58,nativePasses=2,gain=gain,modelInference=False),
         headroom={'commonScale':.8},fixtures=[],criteriaSha256='same',headroomPlannerSha256='same',
         cases=[dict(case=c,source={'valid':True},cleanOpus={'same':True},classification='filter-failed',
-                    passed=False,filterFailures=['parts']) for c in R['CASES']],
+                    passed=False,filterFailures=['parts']) for c in R['shard_cases'](0)],
         nativeProof=dict(renders=rows,originalParityRenders=parity,
             originalParityRecordsPreAndPost=parity*1808*2,hops=57856,startupZeroSamples=7680),
         modelProof=dict(modelSha256=S['MODEL_SHA'],externalData=False,customOperators=False,intraThreads=1,interThreads=1,
@@ -84,6 +85,40 @@ def result(variant):
 
 
 class Streaming(unittest.TestCase):
+    def test_exact_full56_shards_and_reference_order(self):
+        self.assertEqual([x for i in range(7) for x in R['shard_cases'](i)],list(range(56)))
+        for i in range(7):self.assertEqual(tuple(R['shard_cases'](i)),D['shard_cases'](i))
+        for bad in (-1,7,True,0.0,'0'):
+            for fn in (D['shard_cases'],R['shard_cases']):
+                with self.assertRaises(ValueError):fn(bad)
+        ref=json.loads((HERE/'fixtures/air-noise-dpdfnet-full56-reference.json').read_bytes())
+        self.assertEqual([r['case'] for r in ref['cases']],list(range(56)))
+        self.assertEqual(ref['commonScale'],0.8030179461396065)
+        self.assertEqual(ref['referenceInputHashesChecked'],56)
+        harness=runpy.run_path(str(HERE/'air-noise-offline.py'))
+        expected=[]
+        for speaker in harness['SPEAKERS']:
+            for offset,scale in harness['VARIANTS']:
+                for keyboard in (0,1):
+                    for mode in ('balanced','strong'):
+                        expected.append((speaker,keyboard,mode,offset,scale))
+        self.assertEqual([(r['speaker'],r['keyboard'],r['mode'],r['offsetSamples'],r['voiceScale']) for r in ref['cases']],expected)
+        old=json.loads((HERE/'fixtures/air-noise-attenuation-reference.json').read_bytes())
+        for row in old['cases']:
+            for key in ('cleanInputSha256','noisyInputSha256'):
+                self.assertEqual(ref['cases'][row['case']][key],row[key])
+        self.assertEqual(R['VARIANTS'],('rnnoise','dpdfnet','dpdfnet-2'))
+
+    def test_cross_shard_and_source_mix_rejected(self):
+        results={v:result(v) for v in R['VARIANTS']}
+        runs={v:dict(exitCode=0,terminationReason=None) for v in R['VARIANTS']}
+        for change in (lambda r:r['dpdfnet-2'].update(shardIndex=1),
+                lambda r:r['dpdfnet-2'].update(qaSourceCommit='b'*40),
+                lambda r:r['dpdfnet-2'].update(referenceSha256='foreign'),
+                lambda r:r['dpdfnet-2'].update(driverSha256='foreign')):
+            mutated=copy.deepcopy(results);change(mutated)
+            self.assertFalse(R['compare'](mutated,runs)['diagnosticValid'])
+
     def test_exact_native_codec_calibration_and_acoustic_loop_unchanged(self):
         # Both parse with the same interpreter; no cross-version AST digest.
         raw=(HERE/'fixtures/dpdfnet-makeup-baseline.py').read_bytes()
@@ -172,14 +207,14 @@ class Streaming(unittest.TestCase):
             self.assertEqual(events[-116:-58],events[-58:])
             self.assertEqual(result['recordsPerPass'],58)
 
-    def test_four_variant_raw_model_and_saturation_validity_gates(self):
+    def test_three_variant_raw_model_and_saturation_validity_gates(self):
         results={v:result(v) for v in R['VARIANTS']}
         runs={v:dict(exitCode=0,terminationReason=None) for v in R['VARIANTS']}
         self.assertTrue(R['compare'](results,runs)['sameRawModelOutputBeforeFixedGain'])
         for change in (
-            lambda x:x['dpdfnet-1.5']['nativeProof']['renders'][2]['numericLevels'].update(rawModelOutputSha256='b'*64),
+            lambda x:x['dpdfnet-2']['nativeProof']['renders'][2]['numericLevels'].update(rawModelOutputSha256='b'*64),
             lambda x:x['dpdfnet-2']['nativeProof']['renders'][2]['numericLevels'].update(afterGainFloatPeak=float('nan')),
-            lambda x:x['dpdfnet-1.5'].update(makeupUsesFutureSamples=True),
+            lambda x:x['dpdfnet-2'].update(makeupUsesFutureSamples=True),
             lambda x:x['dpdfnet-2']['codecGainPositionControl'].update(exactPreAndPost=False)):
             mutant=copy.deepcopy(results);change(mutant)
             self.assertFalse(R['compare'](mutant,runs)['diagnosticValid'])
@@ -425,10 +460,11 @@ class Streaming(unittest.TestCase):
             explicit_copy=Path(tmp)/'keyword-copy'
             copy_file(HERE/'fixtures/air-noise-dpdfnet/LICENSE',explicit_copy,follow_symlinks=False)
             self.assertEqual(explicit_copy.read_bytes(),(HERE/'fixtures/air-noise-dpdfnet/LICENSE').read_bytes())
-            argv=['runner','--execute','--work',str(work),'--output',str(output),'--repository',str(HERE)]
+            argv=['runner','--execute','--work',str(work),'--output',str(output),'--repository',str(HERE),
+                '--shard','0','--source-commit','a'*40]
             with (patch.object(sys,'argv',argv), patch.dict(R['main'].__globals__,
                 sys=SimpleNamespace(platform='linux',version_info=(3,10),executable='/usr/bin/python3'),
-                runpy=SimpleNamespace(run_path=lambda p:parent),subprocess=SimpleNamespace(run=lambda *a,**k:None),
+                runpy=SimpleNamespace(run_path=lambda p:parent),subprocess=SimpleNamespace(run=lambda *a,**k:SimpleNamespace(stdout='a'*40+'\n')),
                 download=exact_download,sha=sha), patch('os.readlink',return_value='net:[123]'),
                 patch('shutil.copyfile',side_effect=copy_file)):
                 with self.assertRaises(SystemExit) as stopped:R['main']()

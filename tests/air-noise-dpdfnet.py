@@ -14,8 +14,8 @@ import wave
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-CASES = (0, 1, 22, 23, 26, 27, 54, 55)
-VARIANT_GAINS = {'rnnoise': 1., 'dpdfnet': 1., 'dpdfnet-1.5': 1.5, 'dpdfnet-2': 2.}
+CASES = tuple(range(56))
+VARIANT_GAINS = {'rnnoise': 1., 'dpdfnet': 1., 'dpdfnet-2': 2.}
 VARIANTS = tuple(VARIANT_GAINS)
 TAIL_SAMPLES = 7680  # fixed160ms zero trailer, same for all branches; never future peak
 RATE = 48000
@@ -30,6 +30,11 @@ def sha(path):
 def require(value, message):
     if not value:
         raise ValueError(message)
+
+
+def shard_cases(index):
+    require(type(index) is int and 0<=index<7,'Expected shard0..6')
+    return tuple(range(index*8,index*8+8))
 
 
 def load_helpers():
@@ -192,9 +197,12 @@ def run(args, report):
     harness = driver['load_harness']()
     args.corpus = 'recorded'
     manifest, prepared = harness['prepare'](args)
-    reference = json.loads((HERE / 'fixtures/air-noise-attenuation-reference.json').read_text(encoding='utf-8'))
+    reference = json.loads((HERE / 'fixtures/air-noise-dpdfnet-full56-reference.json').read_text(encoding='utf-8'))
     require(tuple(x['case'] for x in reference['cases']) == CASES, 'Fixed cases differ')
-    report['referenceSha256'] = sha(HERE / 'fixtures/air-noise-attenuation-reference.json')
+    selected=shard_cases(args.shard)
+    reference={**reference,'cases':[x for x in reference['cases'] if x['case'] in selected]}
+    report.update(shardIndex=args.shard,caseIds=list(selected),qaSourceCommit=args.source_commit)
+    report['referenceSha256'] = sha(HERE / 'fixtures/air-noise-dpdfnet-full56-reference.json')
     report['historicalFailureResolved'] = False
     core = runpy.run_path(str(HERE / 'air-noise-reference.py'))
     headroom = runpy.run_path(str(HERE / 'air-noise-headroom.py'))
@@ -326,6 +334,8 @@ def run(args, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--variant', choices=VARIANTS, required=True)
+    parser.add_argument('--shard',type=int,choices=range(7),required=True)
+    parser.add_argument('--source-commit',required=True)
     for name in ('native', 'probe', 'speech-dir', 'keyboards-dir', 'output'):
         parser.add_argument('--'+name, type=Path, required=True)
     for name in ('model',):
@@ -334,7 +344,7 @@ def main():
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args()
     if not args.execute:
-        print(json.dumps({'status': 'prepared-not-executed', 'accepted': False, 'cases': CASES}))
+        print(json.dumps({'status': 'prepared-not-executed', 'accepted': False, 'cases': shard_cases(args.shard)}))
         return
     require(not args.output.exists(), 'New owned output required')
     os.umask(0o077); args.output.mkdir(mode=0o700)

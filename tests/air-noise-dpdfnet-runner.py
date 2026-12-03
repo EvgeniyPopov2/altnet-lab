@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -14,8 +15,8 @@ import urllib.request
 from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
-CASES = [0,1,22,23,26,27,54,55]
-VARIANT_GAINS = {'rnnoise':1.,'dpdfnet':1.,'dpdfnet-1.5':1.5,'dpdfnet-2':2.}
+CASES = list(range(56))
+VARIANT_GAINS = {'rnnoise':1.,'dpdfnet':1.,'dpdfnet-2':2.}
 VARIANTS = tuple(VARIANT_GAINS)
 MAX_SECONDS = 1050
 ARTIFACT_LIMIT = 128 << 20
@@ -28,6 +29,11 @@ def require(value,message):
 
 def sha(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def dump(path,value): path.write_text(json.dumps(value,indent=2,allow_nan=False)+'\n',encoding='utf-8',newline='\n')
+
+
+def shard_cases(index):
+    require(type(index) is int and 0<=index<7,'Expected shard0..6')
+    return list(range(index*8,index*8+8))
 
 
 def approved(url):
@@ -51,8 +57,11 @@ def download(row,path,deadline):
 
 
 def complete(result,child,variant):
+    shard=result.get('shardIndex')
+    if type(shard) is not int or not 0<=shard<7:return False
+    cases=shard_cases(shard)
     proof=result.get('nativeProof',{});rows=proof.get('renders',[])
-    expected=[(c,b) for c in CASES for b in ('clean-opus','noisy-off','clean-filter','filtered')]
+    expected=[(c,b) for c in cases for b in ('clean-opus','noisy-off','clean-filter','filtered')]
     parity=32 if variant=='rnnoise' else 16
     valid=(child.get('exitCode')==0 and child.get('terminationReason') is None
         and result.get('status')=='measured' and result.get('diagnosticValid') is True
@@ -60,7 +69,9 @@ def complete(result,child,variant):
         and result.get('networkIsolated') is True and result.get('criterionChange') is False
         and result.get('numpyVersion')=='1.26.4'
         and result.get('full56AcceptanceExecuted') is False
-        and [x.get('case') for x in result.get('cases',[])]==CASES
+        and result.get('caseIds')==cases
+        and isinstance(result.get('qaSourceCommit'),str) and re.fullmatch(r'[0-9a-f]{40}',result['qaSourceCommit']) is not None
+        and [x.get('case') for x in result.get('cases',[])]==cases
         and [(x.get('case'),x.get('branch')) for x in rows]==expected
         and all(x.get('samples')==1735680 and x.get('sourceSamples')==1728000
             and x.get('fixedTrailerSamples')==7680 for x in rows)
@@ -123,7 +134,8 @@ def compare(results,runs):
         a=results['rnnoise']
         for variant in VARIANTS[1:]:
             b=results[variant]
-            valid=valid and all(a.get(k)==b.get(k) for k in ('headroom','fixtures','criteriaSha256','headroomPlannerSha256'))
+            valid=valid and all(a.get(k)==b.get(k) for k in ('headroom','fixtures','criteriaSha256','headroomPlannerSha256',
+                'shardIndex','caseIds','qaSourceCommit','referenceSha256','driverSha256'))
             valid=valid and all(x['source']==y['source'] and x['cleanOpus']==y['cleanOpus'] for x,y in zip(a['cases'],b['cases']))
             for x,y,z in zip(a['nativeProof']['renders'],b['nativeProof']['renders'],results['dpdfnet']['nativeProof']['renders']):
                 valid=valid and all(x[k]==y[k] for k in ('case','branch','inputSha256'))
@@ -163,14 +175,19 @@ def stage(output,report):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ('work','output','repository'):parser.add_argument('--'+name,type=Path,required=True)
+    parser.add_argument('--shard',type=int,choices=range(7),required=True)
+    parser.add_argument('--source-commit',required=True)
     parser.add_argument('--execute',action='store_true');args=parser.parse_args()
+    require(re.fullmatch(r'[0-9a-f]{40}',args.source_commit) is not None,'Expected exact QA source commit')
     manifest=json.loads((HERE/'fixtures/air-noise-dpdfnet-upstream.json').read_bytes())
     if not args.execute:
-        print(json.dumps({'status':'prepared-not-executed','cases':CASES,'variants':VARIANTS,
-            'full36sNativePasses':208,'additionalOneSecondCodecPasses':8,'wallBudgetSeconds':MAX_SECONDS,'accepted':False,'networkDuringDsp':False,
-            'expectedWavFiles':92,'artifactBytesLimit':ARTIFACT_LIMIT,'artifactFileLimit':128}));return
+        print(json.dumps({'status':'prepared-not-executed','shardIndex':args.shard,'cases':shard_cases(args.shard),'variants':VARIANTS,
+            'full36sNativePasses':160,'additionalOneSecondCodecPasses':6,'wallBudgetSeconds':MAX_SECONDS,'accepted':False,'networkDuringDsp':False,
+            'expectedWavFiles':76,'artifactBytesLimit':ARTIFACT_LIMIT,'artifactFileLimit':128}));return
     require(sys.platform.startswith('linux') and sys.version_info[:2]==(3,10),'Ubuntu22 Python3.10 required')
     require(not args.work.exists() and not args.output.exists(),'Owned fresh directories required')
+    checkout=subprocess.run(['git','-C',str(args.repository),'rev-parse','HEAD'],check=True,capture_output=True,text=True,timeout=15)
+    require(checkout.stdout.strip()==args.source_commit,'Actual checkout commit differs')
     require(sha(HERE/'air-noise-attenuation-runner.py')==PARENT_SHA,'Audited lifecycle helper changed')
     parent=runpy.run_path(str(HERE/'air-noise-attenuation-runner.py'))
     child=parent['child'];os.umask(0o077)
@@ -178,7 +195,11 @@ def main():
     budget=min(MAX_SECONDS,float(os.environ.get('ALTNET_DPDF_STOP_UNIX',time.time()+MAX_SECONDS))-time.time())
     require(math.isfinite(budget) and budget>0,'Preparation budget exhausted');deadline=time.monotonic()+budget
     report={'schema':'altnet-dpdfnet-pilot-run-v1','status':'preparing','accepted':False,'diagnosticValid':False,
-        'manifestSha256':sha(HERE/'fixtures/air-noise-dpdfnet-upstream.json'),'runs':{},'privateVmInputs':False}
+        'manifestSha256':sha(HERE/'fixtures/air-noise-dpdfnet-upstream.json'),'runs':{},'privateVmInputs':False,
+        'shardIndex':args.shard,'caseIds':shard_cases(args.shard),'qaSourceCommit':args.source_commit,
+        'referenceSha256':sha(HERE/'fixtures/air-noise-dpdfnet-full56-reference.json'),
+        'helperSha256':{name:sha(HERE/name) for name in ('air-noise-dpdfnet.py','air-noise-dpdfnet-runner.py',
+            'air-noise-dpdfnet-stream.py','air-noise-reference.py','air-noise-headroom.py','air-noise-offline.py')}}
     env={k:v for k,v in os.environ.items() if k in ('PATH','LANG')}
     env.update(HOME=str(args.work),TMPDIR=str(args.work),OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',
         MKL_NUM_THREADS='1',NUMEXPR_NUM_THREADS='1',ALTNET_AIR_TRACE='0',LANG='C.UTF-8')
@@ -221,6 +242,7 @@ def main():
                 '--native',str(args.work/'native'),'--probe',str(args.work/'external-air-av-probe.py'),
                 '--speech-dir',str(speech),'--keyboards-dir',str(keys),'--output',str(args.output/variant),
                 '--host-network-namespace',host_net]
+            cmd+=['--shard',str(args.shard),'--source-commit',args.source_commit]
             if variant!='rnnoise':cmd+=['--model',str(model)]
             report['status']='measuring-'+variant;dump(args.output/'run.json',report)
             run=report['runs'][variant]=child(cmd,cwd=HERE,env=env,output=args.output,label=variant,
