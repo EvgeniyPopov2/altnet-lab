@@ -1,0 +1,49 @@
+name: Air strong speech on shipped codec profiles
+on:
+  push:
+    branches: [qa/air-strong-shipped-codecs-20261204]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 903776cb3dfab6de6d8e8a8f4966f0e79a0f6313
+          path: installed
+          persist-credentials: false
+          sparse-checkout: browser/tor-browser/linux
+      - name: Install public audio analysis dependencies
+        run: |
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -qy install alsa-utils ffmpeg libopus0 python3-venv python3-pil
+      - name: Verify the recorded inputs and offline runtime
+        run: /usr/bin/python3 -IB tests/air-codec-native-inputs.py "$RUNNER_TEMP/speech"
+      - name: Compare both filters against the installed off setting
+        run: |
+          unshare --user --map-root-user --net -- "$RUNNER_TEMP/speech/venv/bin/python" -IB \
+            tests/air-strong-shipped-codecs.py "$RUNNER_TEMP/speech" \
+            "$PWD/installed/browser/tor-browser/linux/voice_transport.py" "${{ matrix.shard }}" "$RUNNER_TEMP/cases"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shipped-codecs-${{ matrix.shard }}
+          path: ${{ runner.temp }}/cases/*.json
+          if-no-files-found: warn
+          retention-days: 7
