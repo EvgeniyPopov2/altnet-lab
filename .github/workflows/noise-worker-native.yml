@@ -24,8 +24,8 @@ jobs:
           persist-credentials: false
       - name: Pure lifecycle and unchanged default audio checks
         run: |
-          python3 -IB tests/air-noise-worker.py
-          python3 -IB tests/air-noise-worker-native.py --self-test
+          timeout --kill-after=5s 30s python3 -IB tests/air-noise-worker.py -v
+          timeout --kill-after=5s 15s python3 -IB tests/air-noise-worker-native.py --self-test
       - name: Real private subprocess pipes and parent-death cleanup
         run: timeout --kill-after=5s 90s python3 -IB tests/air-noise-worker-native.py --execute --output "$RUNNER_TEMP/air-noise-worker-proof"
       - name: Verify bounded numeric evidence

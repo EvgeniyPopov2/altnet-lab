@@ -249,12 +249,18 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_actual_send_mute_while_processing_never_encodes_old_frame(self):
         api, session, gate, entered = self.fixture()
-        writer = SimpleNamespace(write=Mock(), drain=AsyncMock())
+        draining = asyncio.Event()
+        async def blocked_drain():
+            draining.set()
+            await asyncio.Event().wait()
+        writer = SimpleNamespace(write=Mock(), drain=AsyncMock(side_effect=blocked_drain))
         codec = SimpleNamespace(encode=Mock(return_value=b'encoded'))
         task = asyncio.create_task(session.send(writer, codec))
         await entered.wait(); session.mute(True); gate.set()
-        await asyncio.sleep(0); await asyncio.sleep(0)
-        task.cancel(); await asyncio.gather(task, return_exceptions=True)
+        # Cancel a genuinely pending write, not wait_for's already-completed
+        # drain race (CPython3.10 bpo-42130). The muted path is now observed.
+        await asyncio.wait_for(draining.wait(), .25)
+        task.cancel(); await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), .25)
         codec.encode.assert_not_called()
         self.assertTrue(all(call.args[0] == b'\0\0' for call in writer.write.call_args_list))
 
