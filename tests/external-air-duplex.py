@@ -20,8 +20,8 @@ from urllib.parse import urlparse
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-DIGEST = '0c9a00e74fe0783fdbd7918dc9982d1b1cd60c94c4eba2aa09fa7c8d051b5dbb'
-SOURCE = 'b9610fda0f1b73c294d165600fc07da13a14e1e6'
+DIGEST = 'ef0846d5cddeccafc6c446cf2d0c6348e8c97dfe32471a61c42af35074e64ce1'
+SOURCE = 'ccba8172f32b8b5936dd650cb1f76480aa675ff9'
 PHASES = {"free": 60, "limited": 60, "restored": 90}
 FORMAT = "720p30"
 LIMIT_KBIT = 95
@@ -36,7 +36,7 @@ STAGE_COUNTERS = (
 )
 OUTAGE_SECONDS = 22
 RECOVERY_WINDOW = 120
-CRITICAL = {'Browser/altnet-linux/air_capture.py': '6508c6f0b270a98842578dd0c9709631dc84bfc9360ff76f8fdb514d45bf2856', 'Browser/altnet-linux/air_tracks.py': 'be5836a5afe28394e239ca4dbc777c304a9077b7a2e2285d83d0d43086a85df6', 'Browser/altnet-linux/air_playout.py': 'a1b83efe5cc996322b2b85129a36b96f200182792606880ed296f3c99ab2b370', 'Browser/altnet-linux/voice_transport.py': '65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8', 'Browser/altnet-linux/contact_air.py': '44ff67c2f67234b4133ed71f4ca61b1c9448701948d9b582c7ca28d21e64ba50', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '8ae9b512c3d283ba33c0021379d329ce93a8f8ca4f7a7bb7a4347d269d9365b9'}
+CRITICAL = {'Browser/altnet-linux/air_capture.py': 'c3825e24991533c06368340c17f2fa999830e2bbb37e563fd4956dfb7e7e6c09', 'Browser/altnet-linux/air_tracks.py': '6c9e0469f05e8ed2520d1d1d198c460aca7e53d2e89ac14962d397461c5bb3bf', 'Browser/altnet-linux/air_playout.py': '785c17ec3a7acc0e4958608273ed7b08bc7a33800a52b8c832da55df366343e4', 'Browser/altnet-linux/voice_transport.py': '5f53d2df37ad9a1dd3462f227c623a0a23965aa50c6c4468aaa9590e08b8eb37', 'Browser/altnet-linux/contact_air.py': 'f75d5d828601cc75004c92c48971e6ad5a3e4edaa6977849d25046df6ea5609b', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '8ae9b512c3d283ba33c0021379d329ce93a8f8ca4f7a7bb7a4347d269d9365b9'}
 PRESENTED_COUNTER = r"""
 // Browser.panel body. QA only: args[0] is the measurement duration in seconds.
 let stage = win.document.querySelector('.air-track-stage');
@@ -216,8 +216,8 @@ function scan() {
   animation=win.requestAnimationFrame(scan);
 }
 const first=stage.querySelector('canvas');
-if(!first)fail('No production video canvas');
-watch(first); publish();
+if(!first && !allowMissing)fail('No production video canvas');
+if(first)watch(first); publish();
 animation=win.requestAnimationFrame(scan);
 return true;
 """
@@ -287,7 +287,7 @@ def instrument_identity(source):
         '        if op.startswith("duplex_"):\n'
         '            if not hasattr(self, "_duplex_qa"):\n'
         '                self._duplex_qa = runpy.run_path(str(Path(__file__).with_name("external-air-duplex.py")))\n'
-        '            return self._duplex_qa["panel_command"](self, op, data)\n')
+        '            return self._duplex_qa["panel_command"](self, op, data, tap)\n')
     probe = '                    av_probe = probe(args.name,root,stack,ui,media)'
     require(source.count(probe) == 1, "PCM probe hook changed")
     source = source.replace(probe,
@@ -299,7 +299,7 @@ def instrument_identity(source):
     return source
 
 
-def panel_command(panel, op, data):
+def panel_command(panel, op, data, trusted_tap=None):
     if op == "duplex_trace":
         require(TRACE_DIAGNOSTICS and data.get("tag") in (*PHASES, "final"), "Unknown trace checkpoint")
         diag = Path(os.environ["ALTNET_AIR_DIAGNOSTICS"])
@@ -325,12 +325,25 @@ def panel_command(panel, op, data):
           return {gestureRejected,nativeInactive:inactive};""")
     if op == "duplex_counter_start":
         return panel.b.panel(PRESENTED_COUNTER, data["seconds"], bool(data.get("allowMissing")))
+    if op == "duplex_camera_cancel_recovery":
+        # Re-read immediately before the existing trusted physical click. Never
+        # substitute a broad native stop if the UI owner/state has changed.
+        state = panel.b.panel("""const buttons=[...win.document.querySelectorAll('button')];
+          const count=t=>buttons.filter(b=>b.textContent.trim()===t).length;
+          return {stages:win.document.querySelectorAll('.air-track-stage').length,
+            cancel:count('Отменить восстановление HD-камеры'),
+            stop:count('Выключить HD-камеру'),screen:count('Остановить показ экрана')};""")
+        require(state == {"stages": 1, "cancel": 1, "stop": 0, "screen": 0}
+                and callable(trusted_tap), "Recovery control owner changed")
+        trusted_tap(panel.b, "button", "Отменить восстановление HD-камеры")
+        return True
     if op == "duplex_camera_state":
         state = panel.b.panel("""const stage=win.document.querySelector('.air-track-stage');
           const buttons=[...win.document.querySelectorAll('button')];
           const named=t=>buttons.filter(b=>b.textContent.trim()===t);
           return {stagePresent:!!stage, hasLocalLevel:!!stage?.hasAttribute('data-air-level'),
             startButtons:named('HD-камера').length, stopButtons:named('Выключить HD-камеру').length,
+            cancelRecoveryButtons:named('Отменить восстановление HD-камеры').length,
             screenStopButtons:named('Остановить показ экрана').length};""")
         # Подтверждение относится только к захвату текущего частного Pulse-сеанса.
         tag = b"PULSE_SERVER=" + os.environ["PULSE_SERVER"].encode()
@@ -349,7 +362,26 @@ def panel_command(panel, op, data):
         state.update(nativeCaptureWorkers=captures, nativeInspectionComplete=inspected)
         state["inactiveVerified"] = bool(inspected and captures == 0 and state["stagePresent"] and
             not state["hasLocalLevel"] and state["startButtons"] == 1 and
-            state["stopButtons"] == 0 and state["screenStopButtons"] == 0)
+            state["stopButtons"] == 0 and state["cancelRecoveryButtons"] == 0 and state["screenStopButtons"] == 0)
+        if data.get("verifyNative"):
+            # Cleanup only, after the explicit UI stop/cancel. An empty formats
+            # list would itself revoke consent and hide a failed handler.
+            native = panel.b.panel("""try {
+              const call=await win.altNetVoice.air('airPoll','{}');
+              if (!call.room || call.airError) return {nativeReadbackComplete:false};
+              const s=await win.altNetVoice.air('airTrackPoll',JSON.stringify({room:call.room,
+                formats:['720p30'],spatial:true,reserveFeedback:true}));
+              if (!s || s.airError || !Object.hasOwn(s,'controlId') ||
+                  !Object.hasOwn(s,'local') || typeof s.pending!=='boolean' ||
+                  !Object.hasOwn(s,'reconnecting')) return {nativeReadbackComplete:false};
+              return {nativeReadbackComplete:true,nativeControlPresent:!!s.controlId,
+                nativeLocalActive:!!s.local,nativePending:s.pending,nativeReconnecting:!!s.reconnecting};
+            } catch {return {nativeReadbackComplete:false};}""")
+            state.update(native)
+            state["inactiveVerified"] = bool(state["inactiveVerified"] and
+                native.get("nativeReadbackComplete") is True and
+                all(native.get(k) is False for k in ("nativeControlPresent", "nativeLocalActive",
+                                                     "nativePending", "nativeReconnecting")))
         return state
     if op == "duplex_view":
         # Без чтения пикселей на каждом опросе; независимый аудит движения <=1 Гц.
@@ -512,7 +544,7 @@ def capture_window(ui, seconds, *, allow_missing=False, interrupt=None, tail_mar
 
 def phase_sample(ui, phase, original):
     ui("av_duplex_mark", name=phase + "-start")
-    row = capture_window(ui, PHASES[phase])
+    row = capture_window(ui, PHASES[phase], allow_missing=True)
     ui("av_duplex_mark", name=phase + "-end")
     current = identity(ui)
     row["sameSession"] = current[:2] == original[:2]
@@ -654,12 +686,19 @@ def shutdown_media(ui, report):
     try:
         state = ui("duplex_camera_state")
         if not state["inactiveVerified"]:
-            require(state["stopButtons"] == 1, "Camera state cannot be safely stopped")
-            ui("hd_camera", start=False)
+            ordinary = state["stopButtons"] == 1 and state.get("cancelRecoveryButtons", 0) == 0
+            recovering = state["stopButtons"] == 0 and state.get("cancelRecoveryButtons", 0) == 1
+            require(ordinary or recovering, "Camera state cannot be safely stopped")
+            if recovering:
+                ui("duplex_camera_cancel_recovery")
+            else:
+                ui("hd_camera", start=False)
         deadline = time.monotonic() + 3
         while True:
-            state = ui("duplex_camera_state")
-            if state["inactiveVerified"]:
+            state = ui("duplex_camera_state", verifyNative=True)
+            if state["inactiveVerified"] and state.get("nativeReadbackComplete") is True and all(
+                    state.get(k) is False for k in ("nativeControlPresent", "nativeLocalActive",
+                                                   "nativePending", "nativeReconnecting")):
                 break
             require(time.monotonic() < deadline, "Camera remained active after stop")
             time.sleep(.1)
@@ -674,6 +713,46 @@ def shutdown_media(ui, report):
     report["passed"] = (report.get("completed") is True and not errors and
         report.get("sweepVerdict", {}).get("passed") is True and
         report.get("outage", {}).get("recoveryVerdict", {}).get("passed") is True)
+
+
+class ObservedBandwidth:
+    def __init__(self, manager, report):
+        self.manager = manager
+        self.timeline = report.setdefault("bandwidthTimeline", {
+            "schema": "altnet-bandwidth-context-clock-v1", "events": [], "dropped": 0,
+            "maximumEvents": 8, "tcImplementationUnchanged": True})
+
+    def mark(self, stage, outcome=0, body_raised=False):
+        events = self.timeline["events"]
+        if len(events) >= 8:
+            self.timeline["dropped"] += 1
+            return
+        began = time.monotonic_ns()
+        epoch = time.time_ns()
+        sampled = time.monotonic_ns()
+        row = [stage, began, epoch, sampled, outcome, int(body_raised), 0]
+        events.append(row)
+        row[6] = time.monotonic_ns()-began
+
+    def __enter__(self):
+        self.mark(1)
+        returned = False
+        try:
+            value = self.manager.__enter__()
+            returned = True
+            return value
+        finally:
+            self.mark(2, 1 if returned else -1)
+
+    def __exit__(self, kind, value, traceback):
+        self.mark(3, body_raised=kind is not None)
+        returned = False
+        try:
+            result = self.manager.__exit__(kind, value, traceback)
+            returned = True
+            return result
+        finally:
+            self.mark(4, 1 if returned else -1, kind is not None)
 
 
 def runner(ui, cfg):
@@ -691,7 +770,7 @@ def runner(ui, cfg):
         ui("av_duplex_mark", name="all-start")
         with av["bandwidth_control"]() as limit:
             for phase in PHASES:
-                with limit([LIMIT_KBIT] * 2) if phase == "limited" else nullcontext():
+                with ObservedBandwidth(limit([LIMIT_KBIT] * 2), report) if phase == "limited" else nullcontext():
                     exchange("avReady" + phase, True)
                     exchange("avGo" + phase)
                     with av["voice_octets"]() as voice_bytes:
