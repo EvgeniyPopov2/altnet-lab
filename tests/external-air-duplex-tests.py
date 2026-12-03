@@ -15,6 +15,11 @@ qa = runpy.run_path(str(Path(__file__).with_name("external-air-duplex.py")))
 scope = qa["runner"].__globals__
 
 
+
+def native_inactive():
+    return {"nativeReadbackComplete": True, "nativeControlPresent": False,
+            "nativeLocalActive": False, "nativePending": False, "nativeReconnecting": False}
+
 def train(seconds=60):
     n = seconds // 4
     return {"seconds": seconds, "phrases": n, "phraseSequence": [i % 3 for i in range(n)],
@@ -235,7 +240,7 @@ class FinishAndCleanupTests(unittest.TestCase):
         calls = []
         def ui(op, **kwargs):
             calls.append(op)
-            if op == "duplex_camera_state": return {"inactiveVerified": True, "stopButtons": 0}
+            if op == "duplex_camera_state": return {"inactiveVerified": True, "stopButtons": 0, **native_inactive()}
             if op == "av_stop": return True
             raise AssertionError("Should not click an absent camera button")
         value = report()
@@ -255,7 +260,7 @@ class FinishAndCleanupTests(unittest.TestCase):
                 calls.append(op)
                 if op == "duplex_camera_state":
                     inactive = stopped and not remains_active
-                    return {"inactiveVerified": inactive, "stopButtons": 0 if inactive else 1}
+                    return {"inactiveVerified": inactive, "stopButtons": 0 if inactive else 1, **native_inactive()}
                 if op == "hd_camera": stopped = True
                 return True
             value = report()
@@ -427,7 +432,7 @@ class TraceDiagnosticTests(unittest.TestCase):
                         raise failure("secret-trace-identity")
                     return {"summary": {"complete": True}, "privateDirectory": "/private/not-exported"}
                 if op == "av_duplex_speech": return speech(240)
-                if op == "duplex_camera_state": return {"inactiveVerified": True, "stopButtons": 0}
+                if op == "duplex_camera_state": return {"inactiveVerified": True, "stopButtons": 0, **native_inactive()}
                 return True
             @contextmanager
             def controller(): yield lambda rates: nullcontext()
@@ -613,6 +618,264 @@ process.stdout.write(JSON.stringify({passed:3}));
                                 text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"passed": 3})
+
+
+class BandwidthContextFixture:
+    def __init__(self, enter=None, exit=None, failure=None, enter_failure=None):
+        self.enter_value, self.exit_value = enter, exit
+        self.failure, self.enter_failure = failure, enter_failure
+        self.calls = []
+    def __enter__(self):
+        self.calls.append('enter')
+        if self.enter_failure: raise self.enter_failure
+        return self.enter_value
+    def __exit__(self, *args):
+        self.calls.append(args)
+        if self.failure: raise self.failure
+        return self.exit_value
+
+class BandwidthObservationTests(unittest.TestCase):
+    def setUp(self):
+        current = [100]
+        def mono():
+            current[0] += 1
+            return current[0]
+        clock = types.SimpleNamespace(monotonic_ns=mono, time_ns=lambda: 1000000+current[0])
+        swap = patch.dict(scope, time=clock)
+        swap.start()
+        self.addCleanup(swap.stop)
+
+    def test_normal_values_and_exact_context_call_order(self):
+        token = object(); manager = BandwidthContextFixture(enter=token); report = {}
+        with qa["ObservedBandwidth"](manager, report) as value:
+            self.assertIs(value, token)
+            self.assertEqual(manager.calls, ['enter'])
+        self.assertEqual(manager.calls, ['enter', (None, None, None)])
+        self.assertEqual([x[0] for x in report['bandwidthTimeline']['events']], [1, 2, 3, 4])
+        self.assertEqual([x[4] for x in report['bandwidthTimeline']['events']], [0, 1, 0, 1])
+        self.assertTrue(all(x[3] >= x[1] and x[6] >= x[3]-x[1] for x in report['bandwidthTimeline']['events']))
+
+    def test_body_exception_identity_and_traceback_forwarded(self):
+        error = RuntimeError('synthetic'); manager = BandwidthContextFixture(); report = {}
+        with self.assertRaises(RuntimeError) as caught:
+            with qa["ObservedBandwidth"](manager, report): raise error
+        self.assertIs(caught.exception, error)
+        kind, value, tb = manager.calls[-1]
+        self.assertIs(kind, RuntimeError); self.assertIs(value, error); self.assertIsNotNone(tb)
+        self.assertEqual(report['bandwidthTimeline']['events'][-1][4:6], [1, 1])
+
+    def test_existing_suppression_and_exit_return_identity_preserved(self):
+        marker = object(); manager = BandwidthContextFixture(exit=marker); report = {}; wrap = qa["ObservedBandwidth"](manager, report)
+        self.assertIs(wrap.__exit__(None, None, None), marker)
+        with qa["ObservedBandwidth"](BandwidthContextFixture(exit=True), {}): raise ValueError('synthetic')
+
+    def test_enter_failure_does_not_invent_exit(self):
+        error = RuntimeError('synthetic'); manager = BandwidthContextFixture(enter_failure=error); report = {}
+        with self.assertRaises(RuntimeError) as caught:
+            with qa["ObservedBandwidth"](manager, report): self.fail('body entered')
+        self.assertIs(caught.exception, error); self.assertEqual(manager.calls, ['enter'])
+        self.assertEqual([x[0] for x in report['bandwidthTimeline']['events']], [1, 2])
+        self.assertEqual(report['bandwidthTimeline']['events'][-1][4], -1)
+
+    def test_exit_failure_identity_and_original_body_args_preserved(self):
+        error = RuntimeError('synthetic'); manager = BandwidthContextFixture(failure=error); report = {}
+        with self.assertRaises(RuntimeError) as caught:
+            with qa["ObservedBandwidth"](manager, report): pass
+        self.assertIs(caught.exception, error)
+        self.assertEqual(report['bandwidthTimeline']['events'][-1][4], -1)
+
+    def test_bounded_numeric_only_no_exception_text(self):
+        report = {}; wrap = qa["ObservedBandwidth"](BandwidthContextFixture(), report)
+        for _ in range(10): wrap.mark(1)
+        timeline = report['bandwidthTimeline']
+        self.assertEqual(len(timeline['events']), 8); self.assertEqual(timeline['dropped'], 2)
+        self.assertTrue(all(type(v) is int for row in timeline['events'] for v in row))
+
+
+class CameraRecoveryCleanupTests(unittest.TestCase):
+    class Clock:
+        def __init__(self): self.now=0.
+        def monotonic(self): return self.now
+        def sleep(self,delay): self.now+=delay
+
+    def test_pending_recovery_is_explicitly_cancelled_then_native_readback_is_required(self):
+        calls=[];cancelled=False
+        def ui(op,**kwargs):
+            nonlocal cancelled
+            calls.append((op,kwargs))
+            if op=='duplex_camera_state':
+                return {'inactiveVerified':cancelled,'stopButtons':0,
+                        'cancelRecoveryButtons':0 if cancelled else 1,
+                        **(native_inactive() if cancelled else {'nativeControlPresent':True})}
+            if op=='duplex_camera_cancel_recovery':cancelled=True;return True
+            if op=='av_stop':return True
+            raise AssertionError('The ordinary missing stop control must not be clicked')
+        result=report();qa['shutdown_media'](ui,result)
+        self.assertTrue(result['mediaCleanup']['passed'])
+        self.assertEqual([op for op,_ in calls],['duplex_camera_state','duplex_camera_cancel_recovery','duplex_camera_state','av_stop'])
+        self.assertEqual(calls[2][1],{'verifyNative':True})
+
+    def test_stale_handler_cannot_pass_even_after_ui_clears_and_capture_is_zero(self):
+        for field in ('nativeControlPresent','nativeLocalActive','nativePending','nativeReconnecting','nativeReadbackComplete'):
+            with self.subTest(field=field):
+                calls=[];clock=self.Clock()
+                def ui(op,**kwargs):
+                    calls.append(op)
+                    if op=='duplex_camera_state':
+                        state={'inactiveVerified':True,'stopButtons':0,**native_inactive()}
+                        state[field]=False if field=='nativeReadbackComplete' else True
+                        return state
+                    return True
+                result=report()
+                with patch.dict(scope,time=clock):qa['shutdown_media'](ui,result)
+                self.assertFalse(result['mediaCleanup']['passed'])
+                self.assertIn('av_stop',calls)
+                self.assertLess(clock.now,3.2)
+
+    def test_shared_or_ambiguous_stop_controls_are_not_clicked(self):
+        for ordinary,recovery in ((1,1),(0,2),(2,0),(0,0)):
+            calls=[]
+            def ui(op,**kwargs):
+                calls.append(op)
+                if op=='duplex_camera_state':return {'inactiveVerified':False,'stopButtons':ordinary,'cancelRecoveryButtons':recovery}
+                return True
+            result=report();qa['shutdown_media'](ui,result)
+            self.assertFalse(result['mediaCleanup']['passed'])
+            self.assertEqual(calls,['duplex_camera_state','av_stop'])
+
+    def test_actual_cancel_command_uses_existing_trusted_click_after_fresh_ownership_check(self):
+        calls=[]
+        bridge=types.SimpleNamespace(panel=lambda script:{'stages':1,'cancel':1,'stop':0,'screen':0})
+        panel=types.SimpleNamespace(b=bridge)
+        self.assertTrue(qa['panel_command'](panel,'duplex_camera_cancel_recovery',{},lambda *args:calls.append(args)))
+        self.assertEqual(calls,[(bridge,'button','Отменить восстановление HD-камеры')])
+        for state in ({'stages':1,'cancel':0,'stop':1,'screen':0},
+                      {'stages':2,'cancel':1,'stop':0,'screen':0},
+                      {'stages':1,'cancel':1,'stop':0,'screen':1}):
+            calls.clear();bridge.panel=lambda script:state
+            with self.assertRaises(RuntimeError):qa['panel_command'](panel,'duplex_camera_cancel_recovery',{},lambda *args:calls.append(args))
+            self.assertEqual(calls,[])
+
+    def state(self,*,workers=0,native=None,inspection=True,cancel=0):
+        base={'stagePresent':True,'hasLocalLevel':False,'startButtons':1,'stopButtons':0,
+              'cancelRecoveryButtons':cancel,'screenStopButtons':0}
+        scripts=[]
+        def panel(script):
+            scripts.append(script)
+            return base.copy() if len(scripts)==1 else (native or native_inactive()).copy()
+        class File:
+            def __init__(self,name):self.name=name
+            def read_bytes(self):
+                if not inspection:raise PermissionError()
+                return (b'/usr/bin/python3\0/opt/altnet-browser/Browser/altnet-linux/air_capture.py\0' if self.name=='cmdline'
+                        else b'PULSE_SERVER=unix:/private-fixture/pulse\0')
+        class Process:
+            def __truediv__(self,name):return File(name)
+        class Proc:
+            def glob(self,_):return [Process() for _ in range(max(workers,0) or (0 if inspection else 1))]
+        context={'Path':lambda path:Proc(),'os':types.SimpleNamespace(environ={'PULSE_SERVER':'unix:/private-fixture/pulse'})}
+        with patch.dict(scope,**context):
+            result=qa['panel_command'](types.SimpleNamespace(b=types.SimpleNamespace(panel=panel)),
+                                       'duplex_camera_state',{'verifyNative':True})
+        return result,scripts
+
+    def test_native_state_readback_does_not_itself_revoke_pending_consent(self):
+        state,scripts=self.state()
+        self.assertTrue(state['inactiveVerified'])
+        self.assertIn("formats:['720p30']",scripts[1])
+        self.assertNotIn('airTrackStop',scripts[1]);self.assertNotIn('formats:[]',scripts[1])
+        self.assertNotIn('cancelPending',scripts[1])
+        for field in ('nativeControlPresent','nativeLocalActive','nativePending','nativeReconnecting'):
+            native=native_inactive();native[field]=True
+            state,_=self.state(native=native)
+            self.assertFalse(state['inactiveVerified'])
+
+    def test_active_workers_unknown_native_or_process_inspection_cannot_pass(self):
+        for change in ({'workers':1},{'inspection':False},{'cancel':1},
+                       {'native':{'nativeReadbackComplete':False}},
+                       {'native':{'nativeReadbackComplete':True}}):
+            state,_=self.state(**change)
+            self.assertFalse(state['inactiveVerified'])
+
+    def test_instrumented_identity_passes_only_existing_trusted_tap(self):
+        source=(Path(__file__).with_name('ubuntu-identity-guest.py')).read_text(encoding='utf-8')
+        modified=qa['instrument_identity'](source)
+        self.assertIn('["panel_command"](self, op, data, tap)',modified)
+        self.assertNotIn('tap=None',modified)
+
+
+class MissingCanvasBoundaryTests(unittest.TestCase):
+    def test_actual_counter_initial_final_and_whole_window_gaps_remain_measured(self):
+        harness = r"""
+const assert=require('node:assert/strict');let text='';
+process.stdin.setEncoding('utf8');process.stdin.on('data',v=>text+=v);process.stdin.on('end',()=>{
+function fixture(initial=false, allow=true) {
+ let ms=100, rafs=[], canvas=null, colour=0;
+ const original=function(){};
+ function makeCanvas(){return {width:1280,height:720,dataset:{},ctx:{drawImage:original},getContext(){return this.ctx}};}
+ if(initial)canvas=makeCanvas();
+ const stage={dataset:{},isConnected:true,querySelector:()=>canvas};
+ class VideoFrame{constructor(t){this.timestamp=t;this.codedWidth=1280;this.codedHeight=720;}}
+ const win={VideoFrame,performance:{now:()=>ms},cancelAnimationFrame(){},requestAnimationFrame(fn){rafs.push(fn);return rafs.length},
+ document:{hidden:false,querySelector:()=>stage,createElement:()=>({getContext:()=>({drawImage(){},getImageData(){return {data:new Uint8Array(32*18*4).fill(++colour)}}})})}};
+ const Cu={exportFunction:f=>f,unwaiveXrays:f=>f},ChromeUtils={now:()=>ms+=.0001};
+ new Function('win','Cu','ChromeUtils','args',text)(win,Cu,ChromeUtils,[1,allow]);
+ return {stage,original,ctx:()=>canvas&&canvas.ctx,draw(t){canvas.ctx.drawImage(new VideoFrame(t))},
+   tick(delta){ms+=delta;const q=rafs;rafs=[];q.forEach(f=>f())},
+   arrive(){canvas=makeCanvas()},remove(){canvas=null}};
+}
+assert.throws(()=>fixture(false,false),/No production video canvas/);
+const results=[];
+{
+ const f=fixture(false,true); f.tick(350);f.arrive();f.tick(0);f.draw(1);f.tick(1);
+ const first=JSON.parse(f.stage.dataset.qaWorstGaps)[0];
+ assert(first.fromMs===0 && first.toMs>=350 && first.previousFrame===null);
+ f.draw(2);f.tick(50);f.remove();f.tick(700);
+ const d=f.stage.dataset,w=JSON.parse(d.qaWorstGaps);
+ assert.equal(d.qaCounterComplete,'true');assert.equal(d.qaCounterRestored,'true');
+ assert(Number(d.qaMaxFrameGap)>=598 && Number(d.qaMaxFrameGap)<=601);
+ assert(w.some(r=>r.tail && r.toMs===1000 && r.gapMs>=598));
+ assert.equal(Number(d.qaFrames),2);
+ results.push({maxGap:Number(d.qaMaxFrameGap),frames:Number(d.qaFrames),complete:true});
+}
+{
+ const f=fixture(false,true);f.tick(1001);const d=f.stage.dataset;
+ assert.equal(d.qaCounterComplete,'true');assert.equal(d.qaCounterRestored,'true');
+ assert.equal(d.qaMotionVerified,'false');assert.equal(Number(d.qaFrames),0);
+ assert.equal(Number(d.qaMaxFrameGap),1000);
+ results.push({maxGap:1000,frames:0,complete:true});
+}
+{
+ const f=fixture(true,true);f.draw(1);f.tick(100);f.remove();f.tick(1001);
+ const d=f.stage.dataset;assert.equal(d.qaCounterComplete,'true');
+ assert(Number(d.qaMaxFrameGap)>899 && Number(d.qaMaxFrameGap)<901);
+ results.push({maxGap:Number(d.qaMaxFrameGap),frames:Number(d.qaFrames),complete:true});
+}
+process.stdout.write(JSON.stringify(results));
+});
+"""
+        result=subprocess.run(['node','-e',harness],input=qa['PRESENTED_COUNTER'],text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+        rows=json.loads(result.stdout)
+        self.assertEqual(len(rows),3)
+        # A complete observation is not smooth-video acceptance. Initial/tail
+        # holes must fail the SAME existing 250 ms gate even at high mean FPS.
+        for observed in rows:
+            data=report();row=data['phases']['restored']
+            row['observationComplete']=observed['complete']
+            row['video']['maxFrameGapMs']=observed['maxGap']
+            self.assertIn('restored:smoothness',qa['verdict'](data)['failures'])
+
+    def test_phase_arms_existing_allow_missing_without_changing_duration_or_speech(self):
+        for phase,seconds in qa['PHASES'].items():
+            calls=[]
+            def window(ui,duration,**kwargs):
+                calls.append((duration,kwargs));return {'video':{},'observationComplete':True}
+            ui=lambda op,**kwargs:speech(seconds) if op=='av_duplex_speech' else True
+            with patch.dict(scope,capture_window=window,identity=lambda ui:('a','b','c')):
+                row=qa['phase_sample'](ui,phase,('a','b','c'))
+            self.assertEqual(calls,[(seconds,{'allow_missing':True})])
+            self.assertTrue(row['speechVerdict']['passed'])
 
 
 if __name__ == "__main__":
