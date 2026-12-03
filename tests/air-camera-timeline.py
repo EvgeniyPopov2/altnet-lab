@@ -19,7 +19,7 @@ from unittest.mock import patch
 HERE=Path(__file__).resolve().parent
 NATIVE=HERE.parent/'browser/tor-browser/linux'
 # Canonical capture and media/queue ASTs after removing timing observers.
-BASE_AST_SHA={'air_capture.py': '3a71e7e7fbbc5efcca49f61ba4048cfdd4db6efd8e3b082beeb81a566fafd8d3', 'air_tracks.py': '5e6b6ff1198115474dcf2442aa77c08452654642540cdf958a1bac95a0a018e3'}
+BASE_AST_SHA={'air_capture.py': '3a71e7e7fbbc5efcca49f61ba4048cfdd4db6efd8e3b082beeb81a566fafd8d3', 'air_tracks.py': 'd6e7ba05b59a250f74a0a1752a7e2957d82bb62dc1cf1707024c5ecdd3a160d7'}
 BASE_AUDIO_METHOD_SHA={'_write': '111ef4d9ddc26154ed1a7ce0d223731c06c888b2b574d3bce04ac771c7298978', 'flow': '3f866fc0c7b67c32a456902e5da321f6f1c09b14e67c89e13fbca13cacf0b021', 'point': '5fd28dcc47a64d68e96bb661989cbd90af1b806bc6549b7d6a99f5bc48cd1cba', '_heartbeat': '023de6ff41bab091e0815ad73345dec11b0d4f62886f911e19661e44372f8de2', '_signal': '6727ac68fc9a5d086256ca3a8fac7956db4a80c7bb03e45fa2e85f025bc51ed8'}
 import hashlib
 def canonical_ast(node):

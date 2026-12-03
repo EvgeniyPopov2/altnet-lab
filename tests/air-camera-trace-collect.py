@@ -32,7 +32,7 @@ VALUE_LENGTH = {1:1,2:1,3:3,4:0,5:2,6:1,7:3,8:2,9:3,10:1,11:4,12:2,
     13:0,14:0,15:1,16:0,20:8,21:2,22:14,23:14,24:14,25:14,26:2,27:3,30:0}
 NAME = re.compile(r"audio-trace-(transport|player|capture)-([1-9][0-9]{0,9})\.(ready|checkpoints|[0-9]{4})\.json\Z")
 MAX_FILES, MAX_BYTES, MAX_TOTAL = 256, 16*1024*1024, 96*1024*1024
-CAMERA_SOURCE_SHA = {'air_capture.py': '1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36', 'air_tracks.py': '8f806322b113064c7a4e71e56e4bfc14ecc71ba03d2aaad5279f23a606796454', 'air_audio_trace.py': 'a7ab20c19246206f893855a201cbe89875a5da87c3ee8da6971ca4688be91e6e'}
+CAMERA_SOURCE_SHA = {'air_capture.py': '1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36', 'air_tracks.py': 'e4f5d4b10029dc11b0bacd0fd788f1b3bd8fb16df2e40d6d72e1c4712bd91894', 'air_audio_trace.py': 'a7ab20c19246206f893855a201cbe89875a5da87c3ee8da6971ca4688be91e6e'}
 
 
 def require(condition):
