@@ -243,10 +243,10 @@ class Streaming(unittest.TestCase):
             self.assertIn(row,fixtures['recordedKeyboards'])
             self.assertNotIn('bytes',row)
             legacy.append(row);destination.write_bytes(b'verified-keyboard')
-        def copy_file(source,destination):
+        def copy_file(source,destination,*,follow_symlinks=True):
             copies.append(Path(source).name)
             if str(source)=='/usr/share/doc/alsa-utils/copyright':Path(destination).write_bytes(b'license')
-            else:original_copy(source,destination)
+            else:original_copy(source,destination,follow_symlinks=follow_symlinks)
         def child(command,**kwargs):
             label=kwargs['label'];children.append(label)
             if label=='runtime-install':
@@ -268,6 +268,10 @@ class Streaming(unittest.TestCase):
             child=child,download=keyboard_download)
         with tempfile.TemporaryDirectory() as tmp:
             work,output=Path(tmp)/'work',Path(tmp)/'out'
+            # Python3.10 copy2 forwards this keyword; exercise it on every host.
+            explicit_copy=Path(tmp)/'keyword-copy'
+            copy_file(HERE/'fixtures/air-noise-dpdfnet/LICENSE',explicit_copy,follow_symlinks=False)
+            self.assertEqual(explicit_copy.read_bytes(),(HERE/'fixtures/air-noise-dpdfnet/LICENSE').read_bytes())
             argv=['runner','--execute','--work',str(work),'--output',str(output),'--repository',str(HERE)]
             with (patch.object(sys,'argv',argv), patch.dict(R['main'].__globals__,
                 sys=SimpleNamespace(platform='linux',version_info=(3,10),executable='/usr/bin/python3'),
