@@ -192,8 +192,11 @@ class TimingInfo(C.Structure):
     ]
 
 
-def attributes(ms):
-    return BufferAttr(DEFAULT, 96 * ms, DEFAULT, FRAME_BYTES, DEFAULT)
+def attributes(ms, *, refill=False):
+    # Keep the long steady-state capacity. After starvation Pulse can restart
+    # as soon as the medium reserve is present, even while the target is long.
+    prebuffer = 96 * MEDIUM if refill and ms == LONG else DEFAULT
+    return BufferAttr(DEFAULT, 96 * ms, prebuffer, FRAME_BYTES, DEFAULT)
 
 
 P = C.c_void_p
@@ -446,7 +449,7 @@ def play(sink):
                         pending = target
                         if trace is not None:
                             trace_state("resize")
-                        op = lib.pa_stream_set_buffer_attr(stream, C.byref(attributes(target)), changed, None)
+                        op = lib.pa_stream_set_buffer_attr(stream, C.byref(attributes(target, refill=True)), changed, None)
                         if op:
                             lib.pa_operation_unref(op)
                         else:

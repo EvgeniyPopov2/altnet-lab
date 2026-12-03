@@ -83,6 +83,13 @@ def baseline_tree(name):
     original = (BASELINE / name).read_bytes()
     if hashlib.sha256(original).hexdigest() != BASELINE_SHA[name]:
         raise ValueError("Published audio baseline differs")
+    if name == "air_playout.py":
+        original = original.replace(b"def attributes(ms):", b"def attributes(ms, *, refill=False):")
+        original = original.replace(
+            b"    return BufferAttr(DEFAULT, 96 * ms, DEFAULT, FRAME_BYTES, DEFAULT)",
+            b"    prebuffer = 96 * MEDIUM if refill and ms == LONG else DEFAULT\n"
+            b"    return BufferAttr(DEFAULT, 96 * ms, prebuffer, FRAME_BYTES, DEFAULT)")
+        original = original.replace(b"C.byref(attributes(target))", b"C.byref(attributes(target, refill=True))")
     return ast.parse(original.decode("utf-8"))
 
 
@@ -208,6 +215,11 @@ else:raise AssertionError('missing marker')
         self.assertEqual((air_playout.SHORT, air_playout.MEDIUM, air_playout.LONG), (220, 420, 700))
         a = air_playout.attributes(700)
         self.assertEqual((a.tlength, a.prebuf, a.minreq), (67200, air_playout.DEFAULT, 1920))
+        for target in (air_playout.SHORT, air_playout.MEDIUM, air_playout.LONG):
+            requested = air_playout.attributes(target, refill=True)
+            self.assertEqual(requested.tlength, 96 * target)
+            self.assertEqual(requested.minreq, air_playout.FRAME_BYTES)
+            self.assertEqual(requested.prebuf, 40320 if target == 700 else air_playout.DEFAULT)
         policy = air_playout.Reserve()
         self.assertEqual(policy.observe(0, video=False, start=True, underrun=False, input_wait=0), 220)
         self.assertEqual(policy.observe(1, video=False, start=False, underrun=True, input_wait=.03), 700)

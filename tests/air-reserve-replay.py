@@ -34,8 +34,8 @@ SECONDS=50
 # delivered in order at release; no network, codec or frame data is simulated.
 INTERVENTIONS=((1.6,.320,"seed"),(19.4,.338,"failed-decay"),
                (37.4,.253,"protected-repeat"),(44.4,.750,"beyond-capacity"))
-BASELINE_SHA="c98a9d4f2d9343ab81b8e6547ddd3f2b7f1a514382f0d06c7e6066f957771ba8"
-CANDIDATE_SHA="2c5995e0ed98983f9ffcefd618f9ff5f8b3c8a781ebd84d0b5b56d082e560787"
+BASELINE_SHA="d9b9af27561cd07d06dbab5be5ccb16951e1101d6672c60cd6cbd8baf0c390d4"
+CANDIDATE_SHA="f8962ab40500a4e47a16fc0ddcd8fc85e3556e04237034834a8a3a691f61025f"
 ROOT=Path(__file__).resolve().parents[1]
 
 def due_seconds(index):
