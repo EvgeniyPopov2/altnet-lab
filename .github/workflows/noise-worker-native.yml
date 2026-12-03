@@ -1,0 +1,51 @@
+name: AltNet isolated native noise-worker transport
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [qa/air-noise-worker-20261203]
+    paths:
+      - .github/workflows/noise-worker-native.yml
+      - tests/air-noise-worker*.py
+      - tests/fixtures/noise-worker-candidate/**
+      - tests/fixtures/noise-worker-baseline/**
+
+permissions:
+  contents: read
+
+jobs:
+  native-worker:
+    if: github.ref == 'refs/heads/qa/air-noise-worker-20261203'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pure lifecycle and unchanged default audio checks
+        run: |
+          python3 -IB tests/air-noise-worker.py
+          python3 -IB tests/air-noise-worker-native.py --self-test
+      - name: Real private subprocess pipes and parent-death cleanup
+        run: timeout --kill-after=5s 90s python3 -IB tests/air-noise-worker-native.py --execute --output "$RUNNER_TEMP/air-noise-worker-proof"
+      - name: Verify bounded numeric evidence
+        if: always()
+        shell: python
+        run: |
+          import json, os, pathlib
+          p = pathlib.Path(os.environ['RUNNER_TEMP'])/'air-noise-worker-proof'
+          if p.exists():
+              files = list(p.iterdir())
+              assert {x.name for x in files} <= {'report.json', 'tests.txt'}
+              assert all(x.is_file() and not x.is_symlink() for x in files)
+              assert sum(x.stat().st_size for x in files) <= 65536
+              if (p/'report.json').exists():
+                  r = json.loads((p/'report.json').read_bytes())
+                  assert r['acceptedAudioQuality'] is False and r['modelUsed'] is False
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: altnet-noise-worker-native-${{ github.run_id }}
+          path: ${{ runner.temp }}/air-noise-worker-proof
+          if-no-files-found: warn
+          retention-days: 7
