@@ -23,8 +23,30 @@ for phase in ("video","off","strong","duplex","free","limited","restored","recov
     OUTGOING.update({"avGo"+phase,"avAck"+phase})
 state = {}
 INCOMING.update({"avReceipt","avJoined"})
+INCOMING.add('avAbortRunner')
+OUTGOING.add('avAbortHost')
 lock = threading.Lock()
 token = secrets.token_urlsafe(32)
+
+
+def valid_abort(value, role):
+    return (type(value) is dict and set(value)=={'schema','role','stage','code'} and
+        value.get('schema')=='altnet-screen-preflight-abort-v1' and value.get('role')==role and
+        value.get('stage') in ('prepare','camera-start','screen-start','preflight-wait') and
+        value.get('code')=='local-preflight-failed')
+
+
+def local_request(request):
+    key=request['slot']
+    if 'value' in request:
+        assert key in OUTGOING
+        if key=='avAbortHost':
+            assert valid_abort(request['value'],'node1')
+            # Первичная ошибка сохраняется; другой endpoint пишет отдельный slot.
+            state.setdefault(key,request['value'])
+        else:state[key]=request['value']
+    assert key in OUTGOING|INCOMING
+    return state.get(key)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -65,7 +87,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 2048:
                 raise ValueError
             value = json.loads(self.rfile.read(length))
-            if key == "claim":
+            if key == 'avAbortRunner':
+                valid = valid_abort(value,'github-ubuntu')
+            elif key == "claim":
                 valid = isinstance(value, str) and re.fullmatch(r"[0-9]{6}",value)
             elif key.startswith("result"):
                 valid = isinstance(value, dict) and set(value)=={"Hz440","Hz880","Hz1220","samples"} and all(type(n) is int and 0<=n<=20000000 for n in value.values())
@@ -99,13 +123,8 @@ def main():
             print(json.dumps(dict(onion=match[1].decode()+".onion",token=token)),flush=True)
             for line in sys.stdin:
                 request=json.loads(line)
-                key=request["slot"]
                 with lock:
-                    if "value" in request:
-                        assert key in OUTGOING
-                        state[key]=request["value"]
-                    assert key in OUTGOING|INCOMING
-                    print(json.dumps(state.get(key)),flush=True)
+                    print(json.dumps(local_request(request)),flush=True)
             server.shutdown()
 
 
