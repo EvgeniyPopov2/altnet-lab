@@ -1,0 +1,111 @@
+{
+  "schema": "altnet-rnnoise-vad-observation-reference-v1",
+  "accepted": false,
+  "commonScale": 0.8030179461396065,
+  "cases": [
+    {
+      "case": 0,
+      "speaker": "node1",
+      "keyboard": 0,
+      "offsetSamples": 0,
+      "voiceScale": 1.0,
+      "cleanInputSha256": "15dd94395ca23a18b5e9aea801f724ca98c3b8b02530527d1972458cf29193e4",
+      "noisyInputSha256": "1aed4d898d74098143ef2a8ecd8eb6d0a5f76a473cabc8ab6cc556d6dc60b870",
+      "mode": "balanced",
+      "baselineCleanPreOpusSha256": "3e6d510a6c2f0eb15380653664fdc06e4f87f9eadd9928136fbe2e46e4a0751e",
+      "baselineNoisyPreOpusSha256": "9205f0adc86e84e30c6f49ae226725737b492a9cb20c346f40b25e3d1a849314"
+    },
+    {
+      "case": 1,
+      "speaker": "node1",
+      "keyboard": 0,
+      "offsetSamples": 0,
+      "voiceScale": 1.0,
+      "cleanInputSha256": "15dd94395ca23a18b5e9aea801f724ca98c3b8b02530527d1972458cf29193e4",
+      "noisyInputSha256": "1aed4d898d74098143ef2a8ecd8eb6d0a5f76a473cabc8ab6cc556d6dc60b870",
+      "mode": "strong",
+      "baselineCleanPreOpusSha256": "b113bb16d46d82c028aaaa455f636da93c0b8ad5325ae7b0302e08b05b8abd99",
+      "baselineNoisyPreOpusSha256": "4d3df4a7648665339d1fa480cfe07d4c46aa98cbb8d6e55aeeed13fe513a9339"
+    },
+    {
+      "case": 22,
+      "speaker": "node1",
+      "keyboard": 1,
+      "offsetSamples": 240,
+      "voiceScale": 0.25,
+      "cleanInputSha256": "f250e3e75339e735e2470a26b2afd9cd714da3fd5eb31a1cd351a25dc3afb246",
+      "noisyInputSha256": "c7a7da7e25e8bf7b5af1e1f46b16488c18c9339c0b5aad728bd452ecdc64683f",
+      "mode": "balanced",
+      "baselineCleanPreOpusSha256": "56986b722f456f899b3deed25a50b2770e17efc6332ae7955d631f0074d75fab",
+      "baselineNoisyPreOpusSha256": "77a640e8de1edc66b51decf57082b80a9b1ee229ab06f9c14b8a030fa5277ad0"
+    },
+    {
+      "case": 23,
+      "speaker": "node1",
+      "keyboard": 1,
+      "offsetSamples": 240,
+      "voiceScale": 0.25,
+      "cleanInputSha256": "f250e3e75339e735e2470a26b2afd9cd714da3fd5eb31a1cd351a25dc3afb246",
+      "noisyInputSha256": "c7a7da7e25e8bf7b5af1e1f46b16488c18c9339c0b5aad728bd452ecdc64683f",
+      "mode": "strong",
+      "baselineCleanPreOpusSha256": "41257f2359c8f1f496eaf5e44a0ec599c9f54bbcfa326ef4533fff3a0caeb6d5",
+      "baselineNoisyPreOpusSha256": "db5a697d787837dbdd6793594347f54a87285a4835432d4853839b309fbef0ed"
+    },
+    {
+      "case": 52,
+      "speaker": "node2",
+      "keyboard": 0,
+      "offsetSamples": 240,
+      "voiceScale": 0.0625,
+      "cleanInputSha256": "9ba355450e06309a4b8b0626eb8c1e6d7cd8504c89e8ba616ddd90731942c16b",
+      "noisyInputSha256": "e75fd656aad63a491c115187990a206c8bd477ea44d17899ac27fc478e77bf2e",
+      "mode": "balanced",
+      "baselineCleanPreOpusSha256": "7c18187c39d37ccfe7cd1b0b58bad752760587af27b848e2c731664a56f0074a",
+      "baselineNoisyPreOpusSha256": "b2ca858141ec65cd5027e42d4376fb85eda94c319bdfe2f9dedd031b74eb7df9"
+    },
+    {
+      "case": 53,
+      "speaker": "node2",
+      "keyboard": 0,
+      "offsetSamples": 240,
+      "voiceScale": 0.0625,
+      "cleanInputSha256": "9ba355450e06309a4b8b0626eb8c1e6d7cd8504c89e8ba616ddd90731942c16b",
+      "noisyInputSha256": "e75fd656aad63a491c115187990a206c8bd477ea44d17899ac27fc478e77bf2e",
+      "mode": "strong",
+      "baselineCleanPreOpusSha256": "09dc380d83f31bbc766eae48d347bb58563f84f3a340d61ce81f6bb10827aeb5",
+      "baselineNoisyPreOpusSha256": "d5d320dcb7cd9c911955fbb3495970e56d0dc47e8a57e5f2627fbbbbff1e733a"
+    },
+    {
+      "case": 54,
+      "speaker": "node2",
+      "keyboard": 1,
+      "offsetSamples": 240,
+      "voiceScale": 0.0625,
+      "cleanInputSha256": "9ba355450e06309a4b8b0626eb8c1e6d7cd8504c89e8ba616ddd90731942c16b",
+      "noisyInputSha256": "539a1799fd5b182a65e849cdf3d6a4404d290b11994d4c79cd372f208a5849ae",
+      "mode": "balanced",
+      "baselineCleanPreOpusSha256": "7c18187c39d37ccfe7cd1b0b58bad752760587af27b848e2c731664a56f0074a",
+      "baselineNoisyPreOpusSha256": "52219dc8c01af1f5b13a61f463453d61ffeccc74607df5d61baac3c784f3d4aa"
+    },
+    {
+      "case": 55,
+      "speaker": "node2",
+      "keyboard": 1,
+      "offsetSamples": 240,
+      "voiceScale": 0.0625,
+      "cleanInputSha256": "9ba355450e06309a4b8b0626eb8c1e6d7cd8504c89e8ba616ddd90731942c16b",
+      "noisyInputSha256": "539a1799fd5b182a65e849cdf3d6a4404d290b11994d4c79cd372f208a5849ae",
+      "mode": "strong",
+      "baselineCleanPreOpusSha256": "09dc380d83f31bbc766eae48d347bb58563f84f3a340d61ce81f6bb10827aeb5",
+      "baselineNoisyPreOpusSha256": "f68b0a3af43360b2f3cfd2c101ea9ce58257f8d5a4f80f1167202460ab2344c1"
+    }
+  ],
+  "originalRun": 47115544665,
+  "originalRnnoiseReportSha256": "d3c523f95a9f70d90f1f06472afba179b3ac0cc7b8d19bc4faae31830a6e2d84",
+  "wrapperOriginalSha256": "094a09dfcab7e6186293ffc949d4f5fc7f769d4dceac9b6263f0c1693a54a9d0",
+  "observerSourceSha256": "558f97acfea0c4c7a67cb41d8d27fab2d8d1f72e6261ad3165640157b1b8874a",
+  "headerSha256": "349181117070c20e56c83c26515ef23dba5ad20b1002c1362d1ee62608f7f426",
+  "diagnosticOnly": true,
+  "newMixingPolicy": false,
+  "full56AcceptanceExecuted": false
+}
