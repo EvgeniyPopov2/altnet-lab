@@ -47,6 +47,7 @@ jobs:
         run: |
           python3 -B tests/air-tracks.py
           python3 -IB tests/air-tracks-pacing.py
+          python3 -IB tests/air-tracks-settle.py
           python3 -IB tests/air-voice-coalescing.py
           python3 -IB tests/contact-air-route-scheduling.py
           python3 -IB tests/air-track-resume.py

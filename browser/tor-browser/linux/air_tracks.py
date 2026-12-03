@@ -857,12 +857,19 @@ class Tracks:
                         credit.clear()
                         began = time.monotonic()
                         settle = receiver_audio.settle_until - began
-                        wake_on_recovery = playout_events and not receiver_audio.low and waiting_for_voice and 0 < settle < 18
+                        wake_on_recovery = not receiver_audio.low and waiting_for_voice and 0 < settle < 18
                         try:
                             await asyncio.wait_for(credit.wait(), settle if wake_on_recovery else 18)
                         except asyncio.TimeoutError:
                             if not wake_on_recovery:
                                 raise
+                            # Просроченный отчёт о речи не даёт нового разрешения:
+                            # после задержки таймера ждём ACK в прежнем общем сроке.
+                            if time.monotonic() > receiver_audio.until:
+                                remaining = began + 18 - time.monotonic()
+                                if remaining <= 0:
+                                    raise
+                                await asyncio.wait_for(credit.wait(), remaining)
                         finally:
                             queue.waiting_for_credit = False
                         waited_ms = round(1000*(time.monotonic()-began))
