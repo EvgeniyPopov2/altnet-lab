@@ -77,12 +77,56 @@ class ReplayChecks(unittest.TestCase):
                 bad = copy.deepcopy(good); bad[endpoint][key] = value
                 self.assertFalse(Q["compare"](bad)["passed"])
 
-    def test_healthy_baseline_and_wrong_native_level_do_not_prove_fix(self):
-        for target, baseline_count, candidate_count in ((420, 0, 0), (220, 1, 0), (420, 1, 1)):
+    def test_wrong_native_level_and_any_protected_underflow_fail(self):
+        for target, baseline_count, candidate_count in ((420, 0, 1), (220, 1, 0), (420, 1, 1), (420, 2, 1)):
             with self.subTest(target=target, baseline=baseline_count, candidate=candidate_count):
                 result = Q["compare"]({"baseline": case(220, baseline_count, baseline=True),
                                        "candidate": case(target, candidate_count)})
                 self.assertFalse(result["passed"])
+
+    def test_zero_to_zero_accepts_absolute_protection_without_claiming_improvement(self):
+        data = {"baseline": case(220, 0, baseline=True), "candidate": case(420, 0)}
+        data["baseline"]["underflowsDuringInput"] = [1, 2, 3]
+        result = Q["compare"](data)
+        self.assertTrue(result["passed"])
+        self.assertTrue(result["protectedRepeatWithoutUnderflow"])
+        self.assertTrue(result["baselineKnownSpeechMutationReproduced"])
+        self.assertFalse(result["fewerPreventableUnderruns"])
+        self.assertFalse(result["strictImprovementObserved"])
+
+    def test_one_to_zero_retains_strict_improvement_observation(self):
+        result = Q["compare"]({"baseline": case(220, 1, baseline=True), "candidate": case(420, 0)})
+        self.assertTrue(result["passed"])
+        self.assertTrue(result["protectedRepeatWithoutUnderflow"])
+        self.assertTrue(result["fewerPreventableUnderruns"])
+        self.assertTrue(result["strictImprovementObserved"])
+
+    def test_zero_to_zero_still_requires_both_speech_controls_and_no_total_regression(self):
+        good = {"baseline": case(220, 0, baseline=True), "candidate": case(420, 0)}
+        for endpoint in ("baseline", "candidate"):
+            with self.subTest(speech=endpoint):
+                bad = copy.deepcopy(good)
+                bad[endpoint]["spokenContent"]["allNonMarkerFramesUnchanged"] = endpoint == "baseline"
+                self.assertFalse(Q["compare"](bad)["passed"])
+        bad = copy.deepcopy(good)
+        bad["baseline"]["exactSpokenPcm"]["phrases"][0]["byteIdentical"] = True
+        self.assertFalse(Q["compare"](bad)["passed"])
+        bad = copy.deepcopy(good)
+        bad["candidate"]["underflowsDuringInput"] = list(range(5))
+        self.assertFalse(Q["compare"](bad)["passed"])
+
+    def test_zero_to_zero_retains_schedule_and_history_guards(self):
+        good = {"baseline": case(220, 0, baseline=True), "candidate": case(420, 0)}
+        for endpoint in ("baseline", "candidate"):
+            bad = copy.deepcopy(good)
+            bad[endpoint]["controlledInputScheduleValid"] = False
+            self.assertFalse(Q["compare"](bad)["passed"])
+            bad = copy.deepcopy(good)
+            bad[endpoint]["underflowsBeforeSeed"] = [1]
+            self.assertFalse(Q["compare"](bad)["passed"])
+        bad = copy.deepcopy(good)
+        bad["candidate"]["plannedJitter"][0]["actualBufferBefore"] = {"target": 220}
+        self.assertFalse(Q["compare"](bad)["passed"])
 
     def test_marker_only_cut_preserves_every_speech_sample(self):
         period = [int(1200 * math.sin(2 * math.pi * i / 75)) for i in range(75)]

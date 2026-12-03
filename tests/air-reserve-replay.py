@@ -443,6 +443,9 @@ def compare(results):
     if actual_levels:
         actual_levels=b['actualBufferBefore']['target']==220 and c['actualBufferBefore']['target']>=420
     improvement=bool(b['underflows']) and not c['underflows']
+    # Acceptance requires absolute protection, not an incidental baseline failure.
+    # The known baseline speech mutation remains a separate mandatory control.
+    protected_without_underflow=not c['underflows']
     counts={k:len(v['underflowsDuringInput']) for k,v in results.items()}
     no_count_regression=counts['candidate']<=counts['baseline']
     protected_word=next((x for x in candidate['speech'].get('words',[]) if x['sourceStartSeconds']==37.2),None)
@@ -451,13 +454,14 @@ def compare(results):
     return {'measurementValid':measurement,'baselineKnownSpeechMutationReproduced':negative_control,
             'allCandidateSpokenContentPreserved':quality,'actualDifferentReserveBeforeRepeat':actual_levels,
             'baselineProtectedRepeatUnderruns':len(b['underflows']),'candidateProtectedRepeatUnderruns':len(c['underflows']),
-            'fewerPreventableUnderruns':improvement,'totalUnderflowsDuringInput':counts,
+            'fewerPreventableUnderruns':improvement,'strictImprovementObserved':improvement,
+            'protectedRepeatWithoutUnderflow':protected_without_underflow,'totalUnderflowsDuringInput':counts,
             'noTotalUnderflowCountRegression':no_count_regression,'protectedWordIntact':protected_intact,
             'pauseTotalsMs':{k:v['nativePauseTotalMs'] for k,v in results.items()},
             'pauseMaximaMs':{k:v['nativePauseMaxMs'] for k,v in results.items()},
-            'passed':bool(measurement and negative_control and quality and actual_levels and improvement
+            'passed':bool(measurement and negative_control and quality and actual_levels and protected_without_underflow
                           and no_count_regression and protected_intact),
-            'scope':'Combined conservative speech-preservation and failed-decay-history regression. Raw whole-span identity remains separate. Seed/first-failed-decay/750ms holes remain reported, not required to disappear.'}
+            'scope':'Combined conservative speech-preservation and failed-decay-history regression. Candidate protected-repeat requires zero underflows; a strict reduction is reported separately. Raw whole-span identity remains separate. Seed/first-failed-decay/750ms holes remain reported, not required to disappear.'}
 
 
 def main(args):
