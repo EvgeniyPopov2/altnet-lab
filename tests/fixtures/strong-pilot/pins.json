@@ -1,0 +1,110 @@
+{
+  "baseCommit": "903776cb3dfab6de6d8e8a8f4966f0e79a0f6313",
+  "files": {
+    ".github/workflows/air-strong-pilot.yml": "4346550e4c0f63f5ac977c77d49b2cb632a550aa03a65bc4b8f57ea783518074",
+    "tests/air-strong-native.py": "e4d06b6ef04903d0b8c2a91ccb91de70046351b9404f95538dfea77f2ab9112c",
+    "tests/air-strong-transitions.py": "a2e27396fad94838703f37123cdd1f595a8ff3bc017b1c76725f41d4b261e840",
+    "tests/air-strong-verify.py": "250ffe506cd633b48e20aee50667ba423697f4f8c18e6b792325fbaa0d66c78d",
+    "tests/fixtures/strong-pilot/air_dpdf.py": "2065569f6e14282c7bbc810d2cfe01622c4f5a106146d7afa26bb62b9e076fda",
+    "tests/fixtures/strong-pilot/air_dpdf_ceiling.py": "31f6d67be8e8d8322ab8a8fc19ae8c34151c6a79b4f88c864fc71285c54cfe10",
+    "tests/fixtures/strong-pilot/air_noise_ceiling.py": "0bc3c00fd53feffc55e865affe6af6ebd918e77c9d3e5488a688217201e89cc8",
+    "tests/fixtures/strong-pilot/air_noise_worker.py": "bfa59c20c107175cda0bdcb6692167a8ebd43e11292dd7ee7de95124078d9d21",
+    "tests/fixtures/strong-pilot/air_strong.py": "5e33654bf88916277cc0735f8984f640b800338fd2e594fe1ae2e72303066bd9",
+    "tests/fixtures/strong-pilot/voice_transport.baseline.py": "190ecad2237d4cedbc4d3949c3aa62042b72393c73a5eac8b55b44963a4a3dec",
+    "tests/fixtures/strong-pilot/voice_transport.py": "0f660238d2e8dd96a81281be6cdce0af1452c54a3f16a49ae6e8ad77ad0a3c09",
+    "tests/qa-strong-inputs/air-codec-native-inputs.py": "91b063acb7ba53eb57db285cfdef2afb3b3c0140676b7009c8c346cd0d676dd0",
+    "tests/qa-strong-inputs/air-noise-dpdfnet-runner.py": "2d68f689356b08ec83944e10f618d2a7c531fcef5012ca7905e891eb13b4c031",
+    "tests/qa-strong-inputs/air-noise-gate.py": "7d8076536614021c255fad446f88e38fddad2ec30197bd64fee767bc1d63c0fd",
+    "tests/qa-strong-inputs/air-noise-headroom.py": "58aaadc2399355a5af3d9785a386b03026018e6af8fcced258e8b822f1715fc5",
+    "tests/qa-strong-inputs/air-noise-offline.py": "e03cb88ef2e1e3188d142527c01d9974791c4906bbc4bce87cd6621b142f4c33",
+    "tests/qa-strong-inputs/air-noise-reference.py": "48240bd8c90af38f1d325fdfa143df9480f536c33970a7de8473f137ed85509f",
+    "tests/qa-strong-inputs/external-air-av-probe.py": "1d585202080a8e8799d82e6df68fd362d4f7c25629cbe2ea45b0b6bd9b75042e",
+    "tests/qa-strong-inputs/fixtures/air-noise-dpdfnet-full56-reference.json": "3ec6532be9dbd16ab285967705538903686caf1b6d7cdfa85814f994158056f0",
+    "tests/qa-strong-inputs/fixtures/air-noise-dpdfnet-upstream.json": "19bcdf86a90d8b7aa1f1c4c279ff88dd7ad18b4115c4d358075d45b9818f733e",
+    "tests/qa-strong-inputs/fixtures/air-noise-manifest.json": "d92d3570faee023a0fc95a28fef88835e11ef9d0200bf3aa1e7ad393b20540d4",
+    "tests/qa-strong-inputs/fixtures/licenses/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "tests/qa-strong-inputs/fixtures/licenses/model-card.md": "2c4866591f488f690d6997969f313a32c93b107ac1c2dc84984513601f122af3"
+  },
+  "inherited": {
+    "tests/fixtures/strong-pilot/voice_transport.baseline.py": {
+      "commit": "903776cb3dfab6de6d8e8a8f4966f0e79a0f6313",
+      "path": "browser/tor-browser/linux/voice_transport.py",
+      "sha256": "190ecad2237d4cedbc4d3949c3aa62042b72393c73a5eac8b55b44963a4a3dec"
+    },
+    "tests/fixtures/strong-pilot/air_noise_worker.py": {
+      "commit": "344f416f2cad95c5624a8bc2ed73112ddad82d52",
+      "path": "tests/fixtures/noise-worker-candidate/air_noise_worker.py",
+      "sha256": "bfa59c20c107175cda0bdcb6692167a8ebd43e11292dd7ee7de95124078d9d21"
+    },
+    "tests/fixtures/strong-pilot/air_dpdf.py": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/fixtures/air-native-speech/air_dpdf.py",
+      "sha256": "2065569f6e14282c7bbc810d2cfe01622c4f5a106146d7afa26bb62b9e076fda"
+    },
+    "tests/fixtures/strong-pilot/air_noise_ceiling.py": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/air-noise-wet-ceiling-core.py",
+      "sha256": "0bc3c00fd53feffc55e865affe6af6ebd918e77c9d3e5488a688217201e89cc8"
+    },
+    "tests/qa-strong-inputs/air-codec-native-inputs.py": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/air-codec-native-inputs.py",
+      "sha256": "91b063acb7ba53eb57db285cfdef2afb3b3c0140676b7009c8c346cd0d676dd0"
+    },
+    "tests/qa-strong-inputs/air-noise-dpdfnet-runner.py": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/air-noise-dpdfnet-runner.py",
+      "sha256": "2d68f689356b08ec83944e10f618d2a7c531fcef5012ca7905e891eb13b4c031"
+    },
+    "tests/qa-strong-inputs/air-noise-reference.py": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/air-noise-reference.py",
+      "sha256": "48240bd8c90af38f1d325fdfa143df9480f536c33970a7de8473f137ed85509f"
+    },
+    "tests/qa-strong-inputs/air-noise-offline.py": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/air-noise-offline.py",
+      "sha256": "e03cb88ef2e1e3188d142527c01d9974791c4906bbc4bce87cd6621b142f4c33"
+    },
+    "tests/qa-strong-inputs/air-noise-headroom.py": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/air-noise-headroom.py",
+      "sha256": "58aaadc2399355a5af3d9785a386b03026018e6af8fcced258e8b822f1715fc5"
+    },
+    "tests/qa-strong-inputs/air-noise-gate.py": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/air-noise-gate.py",
+      "sha256": "7d8076536614021c255fad446f88e38fddad2ec30197bd64fee767bc1d63c0fd"
+    },
+    "tests/qa-strong-inputs/external-air-av-probe.py": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/external-air-av-probe.py",
+      "sha256": "1d585202080a8e8799d82e6df68fd362d4f7c25629cbe2ea45b0b6bd9b75042e"
+    },
+    "tests/qa-strong-inputs/fixtures/air-noise-dpdfnet-upstream.json": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/fixtures/air-noise-dpdfnet-upstream.json",
+      "sha256": "19bcdf86a90d8b7aa1f1c4c279ff88dd7ad18b4115c4d358075d45b9818f733e"
+    },
+    "tests/qa-strong-inputs/fixtures/air-noise-manifest.json": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/fixtures/air-noise-manifest.json",
+      "sha256": "d92d3570faee023a0fc95a28fef88835e11ef9d0200bf3aa1e7ad393b20540d4"
+    },
+    "tests/qa-strong-inputs/fixtures/air-noise-dpdfnet-full56-reference.json": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/fixtures/air-noise-dpdfnet-full56-reference.json",
+      "sha256": "3ec6532be9dbd16ab285967705538903686caf1b6d7cdfa85814f994158056f0"
+    },
+    "tests/qa-strong-inputs/fixtures/licenses/LICENSE": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/fixtures/air-noise-dpdfnet/LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    "tests/qa-strong-inputs/fixtures/licenses/model-card.md": {
+      "commit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+      "path": "tests/fixtures/air-noise-dpdfnet/model-card.md",
+      "sha256": "2c4866591f488f690d6997969f313a32c93b107ac1c2dc84984513601f122af3"
+    }
+  }
+}

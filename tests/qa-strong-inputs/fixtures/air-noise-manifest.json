@@ -1,0 +1,36 @@
+{
+  "schema": "altnet-noise-clean-reference-fixtures-v3",
+  "speech": {
+    "Front_Center.wav": "0d61518bcd3f13b0c709a5298e939caf698b80d31d71d50475365ee0e5536cc9",
+    "Front_Left.wav": "9f97e8458785da2f0aa0ec60bf9cc81520cbf80a4683e83eca9cb5f2958e9fef",
+    "Rear_Center.wav": "9343207e3298813fdc4d26b7948e15a38533c37a9f232c3eff809b565398b330",
+    "Rear_Right.wav": "12828d125f692faa75c7445d52125dcc2c36f82c4f7a3ef49b8ae6afd74ada9d",
+    "Side_Left.wav": "03dc7c641d7825417d2a261831715e945e95d87343fb037db910e7ce4f87a2a1",
+    "Side_Right.wav": "ecdd0329945f355960796a56f8126d5080ed93fdd2437c7eaddbbbd56137d7e9"
+  },
+  "recordedKeyboards": [
+    {
+      "name": "Typing_1.wav",
+      "sha256": "47980660888977fb45e5cdfd4a14d6585139e90267c0e61a01eeadb4a5891222",
+      "url": "https://raw.githubusercontent.com/microsoft/MS-SNSD/master/noise_test/Typing_1.wav"
+    },
+    {
+      "name": "Typing_2.wav",
+      "sha256": "d4907dea2f84cc04a440ad3f57374428c5b6b54a931017eda474b5e56bcb822c",
+      "url": "https://raw.githubusercontent.com/microsoft/MS-SNSD/master/noise_test/Typing_2.wav"
+    }
+  ],
+  "syntheticKeyboards": [
+    {
+      "name": "synthetic-keyboard-1769.wav",
+      "sha256": "235a50583b4889648985d0ef40c04d0ad9d4be701f4da34820cf3a909b608852"
+    },
+    {
+      "name": "synthetic-keyboard-4027.wav",
+      "sha256": "c348ec89b5a8e8ac753a1556e3318583c9b9e7799cf8aedced067e6c6d3a2669"
+    }
+  ],
+  "datasetSource": "https://github.com/microsoft/MS-SNSD",
+  "speechInstallationDirectory": "/usr/share/sounds/alsa",
+  "syntheticNote": "Optional generated regression assets are intentionally not embedded; the recorded corpus is the default."
+}

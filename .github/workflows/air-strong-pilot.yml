@@ -1,0 +1,60 @@
+name: AltNet Strong-only owned native pilot
+
+on:
+  push:
+    branches:
+      - qa/air-strong-only-pilot-20261204
+    paths:
+      - tests/air-strong-*.py
+      - tests/fixtures/strong-pilot/**
+      - tests/qa-strong-inputs/**
+      - .github/workflows/air-strong-pilot.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: altnet-strong-only-pilot
+  cancel-in-progress: false
+
+jobs:
+  native:
+    if: github.ref == 'refs/heads/qa/air-strong-only-pilot-20261204'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact source and transition controls
+        run: |
+          /usr/bin/python3 -IB tests/air-strong-verify.py "$GITHUB_SHA"
+          /usr/bin/python3 -IB tests/air-strong-transitions.py
+      - name: Install public native dependencies
+        run: |
+          timeout 90s sudo apt-get update -qq
+          timeout 120s sudo apt-get install -y --no-install-recommends python3-numpy python3-pil python3-venv ffmpeg alsa-utils libopus0
+      - name: Prepare pinned offline runtime and public source
+        run: >-
+          timeout 300s /usr/bin/python3 -IB tests/qa-strong-inputs/air-codec-native-inputs.py
+          "$RUNNER_TEMP/strong-work"
+      - name: Actual owned child and send paths in both Opus budgets
+        run: >-
+          timeout -k 5s 430s unshare --user --map-root-user --net --
+          "$RUNNER_TEMP/strong-work/venv/bin/python" -IB tests/air-strong-native.py
+          "$RUNNER_TEMP/strong-work" "$RUNNER_TEMP/strong-results"
+      - name: Keep bounded numeric and public PCM evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: altnet-strong-pilot-${{ github.run_id }}
+          path: ${{ runner.temp }}/strong-results/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
