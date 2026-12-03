@@ -1,0 +1,225 @@
+{
+  "schema": "altnet-final-duplex-acceptance-v1",
+  "checkedUtc": "2026-12-03T03:51:34.085700+00:00",
+  "status": "accepted-in-assisted-two-vm-lab-scope",
+  "acceptedForAssistedLabScope": true,
+  "unassistedVmOperationAccepted": false,
+  "universalOrInternetReadinessAssessed": false,
+  "archiveSha256": "3c202c96ebe90279dd5bca4e7df9eb6e69af48b1c16598dc1e11f2b499f0dff1",
+  "sourceCommit": "5f0798c7dd4ed4c6f61e9acec94ee90161c84f57",
+  "moduleSha256": "45575063905b939e251206f17405625fc3ad4a573b1b2fa362e4d3f852e36a01",
+  "ci": {
+    "id": 47027536265,
+    "head_sha": "5f0798c7dd4ed4c6f61e9acec94ee90161c84f57",
+    "status": "completed",
+    "conclusion": "success",
+    "path": ".github/workflows/air-tracks.yml",
+    "html_url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47027536265"
+  },
+  "scope": "Two separate300-second calls on installed AltNet, two Ubuntu VMs on one Windows host, private Yggdrasil route, synthetic720p30 cameras and known three-part speech. Laboratory COM timer assist and relay TCP_NODELAY active; no temporary native/browser candidate overlays.",
+  "runs": [
+    {
+      "run": 54,
+      "label": "direct-hd30-both-queued-installed-nodelay-54",
+      "seconds": 300,
+      "permanentInstallation": true,
+      "nativeOrBrowserDiagnosticOverlay": false,
+      "timerAssist": true,
+      "relayTcpNoDelay": true,
+      "qualityChanges": [],
+      "assistCleanupPassed": true,
+      "nodes": {
+        "1": {
+          "receivedFromNode": "2",
+          "completeThreePartPhrases": 75,
+          "expectedPhrases": 75,
+          "oppositeInputPhrases": 75,
+          "sequenceMatchesOppositeInput": true,
+          "allPhraseIntervalsSeconds": 4,
+          "maxAddedPhraseSpacingMs": 0.0,
+          "presentedFrames": 8958,
+          "meanPresentedFps": 29.86,
+          "maxFrameGapMs": 131.84570500001428,
+          "gapsOver100ms": 4,
+          "gapsOver250ms": 0,
+          "motionEvidenceVerified": true,
+          "preciseClockVerified": true
+        },
+        "2": {
+          "receivedFromNode": "1",
+          "completeThreePartPhrases": 75,
+          "expectedPhrases": 75,
+          "oppositeInputPhrases": 75,
+          "sequenceMatchesOppositeInput": true,
+          "allPhraseIntervalsSeconds": 4,
+          "maxAddedPhraseSpacingMs": 0.0,
+          "presentedFrames": 8998,
+          "meanPresentedFps": 29.993333333333332,
+          "maxFrameGapMs": 149.37546599996858,
+          "gapsOver100ms": 4,
+          "gapsOver250ms": 0,
+          "motionEvidenceVerified": true,
+          "preciseClockVerified": true
+        }
+      }
+    },
+    {
+      "run": 55,
+      "label": "direct-hd30-both-queued-installed-nodelay-55",
+      "seconds": 300,
+      "permanentInstallation": true,
+      "nativeOrBrowserDiagnosticOverlay": false,
+      "timerAssist": true,
+      "relayTcpNoDelay": true,
+      "qualityChanges": [],
+      "assistCleanupPassed": true,
+      "nodes": {
+        "1": {
+          "receivedFromNode": "2",
+          "completeThreePartPhrases": 75,
+          "expectedPhrases": 75,
+          "oppositeInputPhrases": 75,
+          "sequenceMatchesOppositeInput": true,
+          "allPhraseIntervalsSeconds": 4,
+          "maxAddedPhraseSpacingMs": 0.0,
+          "presentedFrames": 9000,
+          "meanPresentedFps": 30.0,
+          "maxFrameGapMs": 130.61749299999792,
+          "gapsOver100ms": 3,
+          "gapsOver250ms": 0,
+          "motionEvidenceVerified": true,
+          "preciseClockVerified": true
+        },
+        "2": {
+          "receivedFromNode": "1",
+          "completeThreePartPhrases": 75,
+          "expectedPhrases": 75,
+          "oppositeInputPhrases": 75,
+          "sequenceMatchesOppositeInput": true,
+          "allPhraseIntervalsSeconds": 4,
+          "maxAddedPhraseSpacingMs": 0.0,
+          "presentedFrames": 8974,
+          "meanPresentedFps": 29.913333333333334,
+          "maxFrameGapMs": 153.62808699999005,
+          "gapsOver100ms": 3,
+          "gapsOver250ms": 0,
+          "motionEvidenceVerified": true,
+          "preciseClockVerified": true
+        }
+      }
+    }
+  ],
+  "perDirectionTotals": {
+    "1": {
+      "completeThreePartPhrases": 150,
+      "expectedPhrases": 150,
+      "inputPhrases": 150,
+      "maxAddedPhraseSpacingMs": 0,
+      "sequenceBreaks": 0,
+      "presentedFrames": 17958,
+      "gapsOver100ms": 7,
+      "gapsOver250ms": 0,
+      "maxFrameGapMs": 131.84570500001428,
+      "seconds": 600,
+      "meanPresentedFps": 29.93
+    },
+    "2": {
+      "completeThreePartPhrases": 150,
+      "expectedPhrases": 150,
+      "inputPhrases": 150,
+      "maxAddedPhraseSpacingMs": 0,
+      "sequenceBreaks": 0,
+      "presentedFrames": 17972,
+      "gapsOver100ms": 7,
+      "gapsOver250ms": 0,
+      "maxFrameGapMs": 153.62808699999005,
+      "seconds": 600,
+      "meanPresentedFps": 29.953333333333333
+    }
+  },
+  "dataPreservation": {
+    "1": {
+      "profileFiles": 60,
+      "profileBytesMatchSavedBackup": true,
+      "freshInstalledBuildAndModuleCheck": true,
+      "fullReleaseTreeVerifiedAtInstallation": true,
+      "sameVmBootSincePreparation": true,
+      "torAndYggdrasilActiveWithUnchangedPids": true,
+      "rollbackRetainedAndRootOwned": true,
+      "freshRollbackFilesHashed": 3,
+      "freshRollbackFullTreeRehashed": false,
+      "ownedAirCadenceDirectoryRemoved": true,
+      "cleanupOpenReferences": false,
+      "cleanupMountReferences": false
+    },
+    "2": {
+      "profileFiles": 57,
+      "profileBytesMatchSavedBackup": true,
+      "freshInstalledBuildAndModuleCheck": true,
+      "fullReleaseTreeVerifiedAtInstallation": true,
+      "sameVmBootSincePreparation": true,
+      "torAndYggdrasilActiveWithUnchangedPids": true,
+      "rollbackRetainedAndRootOwned": true,
+      "freshRollbackFilesHashed": 3,
+      "freshRollbackFullTreeRehashed": false,
+      "ownedAirCadenceDirectoryRemoved": true,
+      "cleanupOpenReferences": false,
+      "cleanupMountReferences": false
+    }
+  },
+  "windowsSecurity": {
+    "SameWindowsBoot": true,
+    "SameWindowsVersionBuild": true,
+    "SameHypervisorPresent": true,
+    "SameVBSStatus": true,
+    "SameConfiguredSecurity": true,
+    "SameRunningSecurity": true,
+    "SameAntivirusRegistration": true,
+    "SameAdapterDescriptionStatus": true,
+    "SameDefender": true,
+    "AmneziaAdapterUp": true,
+    "AmneziaActiveRoutes": true,
+    "errors": [],
+    "hvciRegistryBaselineComparisonVerified": false,
+    "allRoutesUnchangedComparisonVerified": false,
+    "externalVpnInternetConnectivityTested": false
+  },
+  "cleanupScope": "Only the two recorded owned air-cadence QA directories; original backups and release rollback directories are outside this cleanup scope. This is not a claim that every temporary directory or all H: data were deleted.",
+  "remainingUnassistedLimitation": {
+    "run": 53,
+    "accepted": false,
+    "temporaryHostTimerAssistUsed": false,
+    "longestSpeechIntervalSeconds": [
+      4.97,
+      5.0
+    ],
+    "maxFrameGapMs": [
+      996.1208570000017,
+      964.0130589999972
+    ],
+    "interpretation": "Unassisted VM scheduling remains unresolved. This result is retained; the assisted tests do not establish that VirtualBox was permanently fixed or that the helper belongs in AltNet."
+  },
+  "limitations": [
+    "Synthetic speech and video verify this lab path; no fresh WAN/Tor, physical microphone/camera, screen sharing, or noise-suppression-quality acceptance is claimed.",
+    "Three to four frame intervals above100ms remain per direction in each300s call; zero above250ms meets the existing criterion but does not mean perfectly uniform motion. Optical scanout was not measured.",
+    "Final rollback readback verifies its owned directory/build marker and three module hashes. Full-tree preservation is installation-time evidence, not a second final full-tree rehash.",
+    "Windows VBS/security/AV state and Amnezia adapter/routes are compared or observed as stated; HVCI registry baseline and prior route inventory were unavailable, and VPN internet connectivity was not separately tested.",
+    "Historical pending flags in independent54/55 reports are preserved snapshots; fresh final/Windows/cleanup evidence above resolves only those specified checks."
+  ],
+  "inputSha256": {
+    "final-transport-lab-check.json": "7721e77eed8c4401d927342fe428a2473895acc656a38bda4cb1543fe43675c3",
+    "windows-security-comparison.json": "b471d3df16bdbcdda6264e227ba029a916abc678fb8ff945b5dad539b70188a1",
+    "qa-cleanup-check.json": "9b14dfd768c6908edaa83018904193e644e329fbd995df587cd54dd66268aa53",
+    "transport-nodelay-fix-install.json": "e8cb9519929e3eccafcba2fc3a47f1d98f904109402b6c673ccda8d3a1b8a8df",
+    "package-transport-nodelay-fix.json": "5a27bb62942d7d5a02cb3ff2776f707dfbb1277b3c6756d6a87ec926590c9e98",
+    "unassisted53-independent-assessment.json": "6aa2e4ff43dbacc2dad903f03b0cf89991bfe0285c8477c709550c50b17168ad",
+    "direct-hd30-both-queued-installed-nodelay-54.json": "d81b766fa85b6b9454aa2c15ecc0a1cb083d82dab18e40f85b5c7740cc31a29e",
+    "direct-hd30-both-queued-installed-nodelay-54-speech.json": "15b0dce8ffa08ee33cf67daa717d194b4c32b923ae7c0835f4dbccab9b388033",
+    "direct-hd30-both-queued-installed-nodelay-54-assist-validation.json": "f3f105bc60a54bc9d086c14f728b33ccfe8339c2b220883993fbb3ca3974219a",
+    "direct-hd30-both-queued-installed-nodelay-55.json": "d42ca526db2bc15ad2543ba76803f4c159f3276044c7953ef892119d868252da",
+    "direct-hd30-both-queued-installed-nodelay-55-speech.json": "52c9994c9e2aad57997199dc1ad8aea1c445f287f92bec9bee5ecee164a31647",
+    "direct-hd30-both-queued-installed-nodelay-55-assist-validation.json": "f3f105bc60a54bc9d086c14f728b33ccfe8339c2b220883993fbb3ca3974219a"
+  },
+  "auditPerformedLocallyFromSavedEvidenceOnly": true,
+  "vmCallsOrTestsRepeatedByThisAudit": false
+}
