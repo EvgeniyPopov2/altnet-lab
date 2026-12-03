@@ -756,10 +756,10 @@ class RoomVoiceQueueTests(unittest.IsolatedAsyncioTestCase):
     async def test_stalled_peer_stays_bounded_without_losing_fast_peer_speech(self):
         await self.burst(distant=False, blocked_peer=True)
 
-    async def immediate_frames(self, video_modes):
-        # A future microphone frame is deliberately unavailable until this one
-        # has been written. This tests causality, not a fragile wall-clock limit:
-        # waiting for a future frame after taking a ready one is the regression.
+    async def immediate_frames(self, video_modes, *, mute_indices=()):
+        # Первый кадр, voice-only, mute и возобновление после mute не вправе
+        # ждать будущий кадр. Он недоступен до фактической записи текущего.
+        # Продолжающееся видео имеет отдельный ограниченный контракт ниже.
         changed = asyncio.Event()
         outer = self
         class Writer(self.Writer):
@@ -781,7 +781,7 @@ class RoomVoiceQueueTests(unittest.IsolatedAsyncioTestCase):
                 meter.distant_video = {1} if video else set()
                 changed.clear()
                 queue.expected_written = number
-                packet = bytes([number]) * 8
+                packet = b"" if number in mute_indices else bytes([number]) * 8
                 queue.put_nowait(len(packet).to_bytes(2, "big") + packet)
                 ready = asyncio.create_task(changed.wait())
                 try:
@@ -801,8 +801,79 @@ class RoomVoiceQueueTests(unittest.IsolatedAsyncioTestCase):
     async def test_ready_distant_voice_does_not_wait_for_future_microphone_frame(self):
         await self.immediate_frames([True])
 
-    async def test_camera_mode_changes_do_not_hold_ready_voice(self):
-        await self.immediate_frames([False, True, False, True, True, False])
+    async def test_voice_only_ready_frames_never_wait_for_future(self):
+        await self.immediate_frames([False] * 6)
+
+    async def test_camera_mute_and_resumed_speech_remain_immediate(self):
+        await self.immediate_frames([True] * 5, mute_indices=(2, 4))
+
+    async def test_camera_mode_changes_allow_only_one_25ms_future_wait(self):
+        # Будущий кадр намеренно появляется только после записи текущего.
+        # Продолжающееся видео должно пройти один deadline=.025, а затем
+        # отправить готовую запись. Остальные режимы не ждут будущих кадров.
+        # Логические часы определяют eligibility; реальный asyncio.wait
+        # проверяет истечение deadline и завершение собственного waiter.
+        modes = [False, True, False, True, True, False]
+        changed = asyncio.Event()
+        waits, future_reads, pending = [], [], []
+        position, now = [0], [10.]
+        outer = self
+
+        class Writer(self.Writer):
+            def write(self, data):
+                super().write(data)
+                changed.set()
+
+        writer = Writer(len(modes))
+
+        class SourceQueue(asyncio.Queue):
+            async def get(self):
+                if self.empty() and len(writer.records) < position[0]:
+                    outer.assertTrue(modes[position[0] - 1], "Voice-only ждёт будущий кадр")
+                    future_reads.append(position[0])
+                return await super().get()
+
+        async def bounded_wait(tasks, *, timeout):
+            outer.assertEqual(timeout, .025, "Срок ожидания будущего кадра изменился")
+            outer.assertEqual(len(tasks), 1)
+            waits.append((position[0], timeout))
+            pending.extend(tasks)
+            return await asyncio.wait(tasks, timeout=timeout)
+
+        queue = SourceQueue(maxsize=28)
+        meter = SimpleNamespace(distant_video=set())
+        proxy = SimpleNamespace(create_task=asyncio.create_task, wait=bounded_wait,
+                                gather=asyncio.gather, wait_for=asyncio.wait_for)
+        clock = SimpleNamespace(monotonic=lambda: now[0])
+        with patch.object(voice, "asyncio", proxy), patch.object(voice, "time", clock):
+            task = asyncio.create_task(voice.Room.transmit(None, writer, queue, meter))
+            try:
+                for number, video in enumerate(modes, 1):
+                    position[0] = number
+                    now[0] = 10. + number * .02
+                    meter.distant_video = {1} if video else set()
+                    changed.clear()
+                    packet = bytes([number]) * 8
+                    queue.put_nowait(len(packet).to_bytes(2, "big") + packet)
+                    ready = asyncio.create_task(changed.wait())
+                    try:
+                        done, _ = await asyncio.wait((task, ready), timeout=1,
+                                                     return_when=asyncio.FIRST_COMPLETED)
+                        if task in done:
+                            task.result()
+                        self.assertIn(ready, done, "Кадр не отправлен после deadline")
+                    finally:
+                        ready.cancel()
+                        await asyncio.gather(ready, return_exceptions=True)
+                    self.assertEqual(writer.records[-1], packet)
+                    self.assertEqual(len(writer.records), number)
+                    self.assertTrue(all(child.done() for child in pending))
+                self.assertEqual(writer.batch_sizes, [1] * len(modes))
+                self.assertEqual(waits, [(2, .025), (4, .025), (5, .025)])
+                self.assertEqual(future_reads, [2, 4, 5])
+                self.assertTrue(all(child.cancelled() for child in pending))
+            finally:
+                await self.stop_jobs([task])
 
     async def test_already_queued_audio_keeps_bounded_catchup_batches(self):
         packets = [bytes([number]) * 8 for number in range(12)]
