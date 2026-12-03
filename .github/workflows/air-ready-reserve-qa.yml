@@ -1,0 +1,59 @@
+name: Air ready reserve QA
+on:
+  push:
+    branches: [qa/air-ready-reserve-20261203]
+    paths:
+      - tests/qa-ready-reserve/**
+      - .github/workflows/air-ready-reserve-qa.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: air-ready-reserve-qa
+  cancel-in-progress: false
+jobs:
+  native-pair:
+    if: github.ref == 'refs/heads/qa/air-ready-reserve-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the exact isolated QA inputs
+        run: /usr/bin/python3 -IB tests/qa-ready-reserve/verify_inputs.py
+      - name: Install native test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dbus ffmpeg alsa-utils pulseaudio pulseaudio-utils python3-numpy
+      - name: Check post-cut reserve boundaries and speech guards
+        run: /usr/bin/python3 -IB tests/qa-ready-reserve/air-ready-reserve.py --subject tests/qa-ready-reserve/air_playout.candidate.py -v
+      - name: Measure six recovery cases and the existing history replay
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          umask 077
+          own="$RUNNER_TEMP/altnet-ready-reserve"
+          mkdir -m700 "$own"
+          /usr/bin/python3 -IB tests/qa-ready-reserve/verify_inputs.py > "$own/source-verification.json"
+          timeout --signal=TERM --kill-after=10s 540s dbus-run-session -- /usr/bin/python3 -IB tests/qa-ready-reserve/run_pair.py --artifacts "$own/results" > "$own/native.stdout.log" 2> "$own/native.stderr.log"
+      - name: Preserve synthetic PCM and numeric evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ready-reserve
+          path: |
+            ${{ runner.temp }}/altnet-ready-reserve/source-verification.json
+            ${{ runner.temp }}/altnet-ready-reserve/native.stdout.log
+            ${{ runner.temp }}/altnet-ready-reserve/native.stderr.log
+            ${{ runner.temp }}/altnet-ready-reserve/results/**/*.json
+            ${{ runner.temp }}/altnet-ready-reserve/results/**/*.pcm
+            ${{ runner.temp }}/altnet-ready-reserve/results/**/*.log
+            ${{ runner.temp }}/altnet-ready-reserve/results/**/player-write.bin
+          if-no-files-found: warn
+          retention-days: 3
