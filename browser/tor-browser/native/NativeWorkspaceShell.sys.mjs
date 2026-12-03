@@ -6,6 +6,30 @@ const BUNDLED_PATH = "altnet-workspace-client/";
 let bundledUsers = 0;
 let bundledURI = null;
 
+// Открываем базу браузера до появления клиента, чтобы её первая подготовка
+// не задерживала звонок при последующем плановом обслуживании Places.
+// Состояние общее для окон процесса; историю и настройки приватности не меняем.
+let browserStoragePreparation = 0; // 0=не начато, 1=подготовка, 2=готово, 3=недоступно
+function prepareWorkspaceBrowserStorage() {
+  if (Services.appinfo.OS !== "Linux") return;
+  // Вложенный цикл событий при восстановлении базы не должен открывать второй
+  // клиент до окончания подготовки. Последующие окна не повторяют попытку.
+  if (browserStoragePreparation === 1) throw new Error("Подготовка браузера ещё выполняется");
+  if (browserStoragePreparation !== 0) return;
+  browserStoragePreparation = 1;
+  try {
+    const status = Cc["@mozilla.org/browser/nav-history-service;1"]
+      .getService(Ci.nsINavHistoryService).databaseStatus;
+    // Открытием, миграцией и восстановлением управляет штатный API браузера.
+    // LOCKED (4) может возвращаться без исключения; это не успешная подготовка.
+    browserStoragePreparation = Number.isInteger(status) && status >= 0 && status < 4 ? 2 : 3;
+  } catch {
+    // Недоступная Places не блокирует независимые записи, профиль и связь AltNet.
+    // Штатные правила восстановления базы и обслуживания остаются прежними.
+    browserStoragePreparation = 3;
+  }
+}
+
 /** Routes pasted contact cards directly to the authenticated application panel. */
 export function bindContactPreview(panel) {
   const mm = panel.messageManager;
@@ -131,6 +155,7 @@ export function createBundledWorkspace(window, { session, attachInstalled = fals
   const records = hasRecords && ChromeUtils.importESModule("moz-src:///browser/components/abouttor/WorkspaceRecords.sys.mjs");
   let shell, releaseRecords, releaseAccount, contacts;
   try {
+    prepareWorkspaceBrowserStorage();
     shell = createWorkspaceShell(window);
     contacts = bindContactPreview(shell.client);
     if (!records && Services.appinfo.OS === "WINNT") {

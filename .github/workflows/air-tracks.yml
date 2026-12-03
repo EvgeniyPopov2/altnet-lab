@@ -6,6 +6,7 @@ on:
       - "browser/tor-browser/linux/air_*.py"
       - "browser/tor-browser/linux/contact_air.py"
       - "browser/tor-browser/linux/voice_transport.py"
+      - "browser/tor-browser/native/NativeWorkspaceShell.sys.mjs"
       - "tests/voice-transport.py"
       - "tests/ubuntu-voice-room.py"
       - "tests/ubuntu-identity-guest.py"
@@ -14,6 +15,7 @@ on:
       - "ui/altnet-ui/tests/air-tracks.mjs"
       - "ui/altnet-ui/tests/air-prism.mjs"
       - "tests/air-*.py"
+      - "tests/air-browser-storage-startup.cjs"
       - "tests/fixtures/page-thumbs-expiration-esr140.mjs"
       - "scripts/assemble-ubuntu-browser.py"
       - "scripts/prepare-native-workspace-test.py"
@@ -38,6 +40,7 @@ jobs:
           python3 -B tests/air-tracks.py
           python3 -B tests/air-quality-observations.py
           python3 -IB tests/air-thumbnail-maintenance.py
+          node --test tests/air-browser-storage-startup.cjs
           python3 -IB tests/air-word-timeline-test.py
           python3 -B tests/voice-transport.py PlayoutReserveTests PlaybackBudgetTests RoomVoiceQueueTests ReceiveVideoTransitionTests
           python3 -B tests/network-storage-plan.py
