@@ -1,0 +1,49 @@
+name: Air installed RNNoise Opus hint FULL56
+on:
+  push:
+    branches: [qa/air-rnnoise-opus-hint-20261204]
+    paths:
+      - 'tests/air-rnnoise-opus-hint*.py'
+      - 'tests/fixtures/air-rnnoise-opus*/**'
+      - 'tests/fixtures/air-rnnoise-opus-pins.json'
+      - '.github/workflows/noise-rnnoise-opus-hint.yml'
+permissions:
+  contents: read
+jobs:
+  paired-rnnoise:
+    if: github.ref == 'refs/heads/qa/air-rnnoise-opus-hint-20261204'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6]
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install public audio analysis dependencies
+        run: |
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -qy install alsa-utils ffmpeg libopus0 python3-venv python3-numpy python3-pil
+      - name: Test causal codec and setup contracts
+        run: |
+          /usr/bin/python3 -IB tests/air-rnnoise-opus-hint-tests.py
+          /usr/bin/python3 -IB tests/air-noise-offline-tests.py
+      - name: Paired installed RNNoise and actual constrained Opus offline
+        run: |
+          /usr/bin/python3 -IB tests/air-rnnoise-opus-hint-runner.py --work "$RUNNER_TEMP/rnnoise-opus-work" --artifact "$RUNNER_TEMP/rnnoise-opus-artifact" --shard '${{ matrix.shard }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rnnoise-opus-${{ github.run_id }}-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/rnnoise-opus-artifact/
+          if-no-files-found: warn
+          retention-days: 7

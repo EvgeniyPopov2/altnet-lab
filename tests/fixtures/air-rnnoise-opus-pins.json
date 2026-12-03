@@ -1,0 +1,65 @@
+{
+  "schema": "altnet-rnnoise-opus-hint-pins-v1",
+  "baseCommit": "4b6a247a0dab3cbcbf82a0bb9a9de072796e0765",
+  "installedSourceCommit": "86d5e5594a2bc77c00c74e592f5d4d5524d44c17",
+  "installedVoiceSha256": "190ecad2237d4cedbc4d3949c3aa62042b72393c73a5eac8b55b44963a4a3dec",
+  "nativeClassesExactFromBase": true,
+  "nativeClassSha256": {
+    "Opus": "c060e5ad749bb9ededef39f53644132bfa8c74f18da93a4eebc0b9a27a572339",
+    "MicrophoneFilter": "9af2639e3e59357f1d9f7b4cfd40a4531c8f1d13a9d6f409d48d874be2cf56c8"
+  },
+  "rnnoisePath": "browser/tor-browser/linux/rnnoise/librnnoise.so",
+  "rnnoiseSha256": "1456306983a5d9ea2846e9d817738420db7e20340216547375ffdd4f773966b5",
+  "rnnoiseBytes": 1495984,
+  "inheritedFiles": {
+    "tests/air-noise-gate.py": {
+      "sha256": "7d8076536614021c255fad446f88e38fddad2ec30197bd64fee767bc1d63c0fd",
+      "bytes": 14155
+    },
+    "tests/air-noise-offline.py": {
+      "sha256": "e03cb88ef2e1e3188d142527c01d9974791c4906bbc4bce87cd6621b142f4c33",
+      "bytes": 17688
+    },
+    "tests/air-noise-headroom.py": {
+      "sha256": "58aaadc2399355a5af3d9785a386b03026018e6af8fcced258e8b822f1715fc5",
+      "bytes": 3832
+    },
+    "tests/air-noise-reference.py": {
+      "sha256": "48240bd8c90af38f1d325fdfa143df9480f536c33970a7de8473f137ed85509f",
+      "bytes": 9576
+    },
+    "tests/air-noise-offline-tests.py": {
+      "sha256": "6408ed8228415242da93bf1d2658985a820f3e6895112e83156323899c792cf5",
+      "bytes": 21287
+    },
+    "tests/external-air-av-probe.py": {
+      "sha256": "1d585202080a8e8799d82e6df68fd362d4f7c25629cbe2ea45b0b6bd9b75042e",
+      "bytes": 23863
+    },
+    "tests/fixtures/air-noise-manifest.json": {
+      "sha256": "d92d3570faee023a0fc95a28fef88835e11ef9d0200bf3aa1e7ad393b20540d4",
+      "bytes": 1655
+    },
+    "tests/fixtures/air-noise-dpdfnet-full56-reference.json": {
+      "sha256": "3ec6532be9dbd16ab285967705538903686caf1b6d7cdfa85814f994158056f0",
+      "bytes": 34660
+    },
+    "tests/fixtures/air-noise-dpdfnet-upstream.json": {
+      "sha256": "19bcdf86a90d8b7aa1f1c4c279ff88dd7ad18b4115c4d358075d45b9818f733e",
+      "bytes": 6981
+    },
+    "browser/tor-browser/linux/rnnoise/librnnoise.so": {
+      "sha256": "1456306983a5d9ea2846e9d817738420db7e20340216547375ffdd4f773966b5",
+      "bytes": 1495984
+    },
+    "browser/tor-browser/linux/rnnoise/COPYING": {
+      "sha256": "45d37ca1cdb278c088e1aa85e0e65ca3a534ed86a28dcc96ca16810248a61d35",
+      "bytes": 1612
+    },
+    "tests/fixtures/noise-reference-v2.py": {
+      "sha256": "b4067d27c0aca4d6b07d3b954d3898fce797c0b0d20fcd996c59c050a4873f61",
+      "bytes": 9040
+    }
+  },
+  "fixtureVoicePath": "tests/fixtures/air-rnnoise-opus/voice_transport.py"
+}
