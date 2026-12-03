@@ -1,0 +1,224 @@
+"""Pure, mocked streaming checks; never load ONNX Runtime or native DSP."""
+from pathlib import Path
+from types import SimpleNamespace
+import copy
+import hashlib
+import json
+import runpy
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+HERE=Path(__file__).resolve().parent
+S=runpy.run_path(str(HERE/'air-noise-dpdfnet-stream.py'))
+D=runpy.run_path(str(HERE/'air-noise-dpdfnet.py'))
+R=runpy.run_path(str(HERE/'air-noise-dpdfnet-runner.py'))
+
+
+def proof():
+    return dict(hops=0,hopTotalNs=0,hopMaxNs=0,hopOver10ms=0,
+        preSaturationSamples=0,startupZeroSamples=0)
+
+
+class IdentitySession:
+    def get_inputs(self): return [SimpleNamespace(shape=[1,1,481,2])]
+    def run(self,names,feed):
+        return feed['spec'].copy(),feed['state']+np.float32(1)
+
+
+def original_stream():
+    scope=S['upstream_scope']()
+    runtime=SimpleNamespace(session=IdentitySession(),init_state=np.zeros(56436,np.float32),
+        out_spec_name='out',out_state_name='new_state',in_spec_name='spec',in_state_name='state')
+    scope.update(resolve_model=lambda **k:SimpleNamespace(onnx_path=Path('fixed.onnx'),info=SimpleNamespace(sample_rate=48000)),
+        build_runtime_model=lambda p:runtime)
+    return scope['StreamEnhancer']()
+
+
+def serial(value):
+    out=bytearray()
+    while value>127:out.append((value&127)|128);value>>=7
+    out.append(value);return bytes(out)
+
+
+def field(number,value):
+    return serial(number*8+2)+serial(len(value))+value
+
+
+def result(variant):
+    parity=32 if variant=='rnnoise' else 16
+    return dict(status='measured',diagnosticValid=True,accepted=False,variant=variant,
+        networkIsolated=True,criterionChange=False,full56AcceptanceExecuted=False,numpyVersion='1.26.4',
+        headroom={'commonScale':.8},fixtures=[],criteriaSha256='same',headroomPlannerSha256='same',
+        cases=[dict(case=c,source={'valid':True},cleanOpus={'same':True},classification='filter-failed',
+                    filterFailures=['parts']) for c in R['CASES']],
+        nativeProof=dict(renders=[dict(case=c,branch=b,inputSha256='input',preOpusSha256='pre',outputSha256='post',
+            samples=1735680,sourceSamples=1728000,fixedTrailerSamples=7680) for c in R['CASES']
+            for b in ('clean-opus','noisy-off','clean-filter','filtered')],originalParityRenders=parity,
+            originalParityRecordsPreAndPost=parity*1808*2,hops=57856,startupZeroSamples=7680),
+        modelProof=dict(modelSha256=S['MODEL_SHA'],externalData=False,customOperators=False,intraThreads=1,interThreads=1,
+            runtime='1.20.1',provider='CPUExecutionProvider'))
+
+
+class Streaming(unittest.TestCase):
+    def test_upstream_pins_and_class_loading(self):
+        scope=S['upstream_scope']()
+        self.assertIn('StreamEnhancer',scope)
+        manifest=json.loads((HERE/'fixtures/air-noise-dpdfnet-upstream.json').read_bytes())
+        for row in manifest['sourceFiles']:
+            raw=(HERE/'fixtures/air-noise-dpdfnet'/row['name']).read_bytes()
+            self.assertEqual(len(raw),row['bytes'])
+            self.assertEqual(hashlib.sha256(raw).hexdigest(),row['sha256'])
+        self.assertLess(sum(x['bytes'] for x in manifest['wheels']),48<<20)
+
+    def test_exact_upstream_causal_identity(self):
+        stream=original_stream()
+        a=np.arange(480,dtype=np.float32)/1000
+        self.assertEqual(len(stream.process(a,48000)),0)
+        b=stream.process(a,48000)
+        c=stream.process(a,48000)
+        self.assertEqual(len(b),480)
+        np.testing.assert_allclose(c,a,atol=1e-7)
+        self.assertEqual(stream._state[0],2)
+
+    def test_fresh_state_and_no_future_dependency(self):
+        a,b=original_stream(),original_stream()
+        prefix=np.linspace(-.2,.2,960,dtype=np.float32)
+        np.testing.assert_array_equal(a.process(prefix,48000),b.process(prefix,48000))
+        self.assertFalse(np.shares_memory(a._state,b._state))
+        a.process(np.ones(480,np.float32),48000)
+        self.assertEqual(b._state[0],1)
+        a.reset();self.assertEqual(a._state[0],0)
+        self.assertEqual(len(a.process(np.zeros(480,np.float32),48000)),0)
+
+    def test_adapter_arrival_axis_and_exact_duration(self):
+        p=proof();adapter=S['FrameAdapter'](original_stream(),p)
+        source=np.full(960,1000,dtype='<i2').tobytes()
+        first=np.frombuffer(adapter.process(source),'<i2')
+        self.assertTrue(np.all(first[:480]==0))
+        self.assertEqual(p['startupZeroSamples'],480)
+        self.assertEqual(p['hops'],2)
+        second=np.frombuffer(adapter.process(source),'<i2')
+        np.testing.assert_array_equal(second,np.full(960,1000))
+
+    def test_frame_shape_nan_missing_and_saturation(self):
+        class Output:
+            def __init__(self,value):self.value=value
+            def process(self,*a,**k):return self.value
+        for output in (np.full(480,np.nan),np.zeros(479)):
+            with self.assertRaises(ValueError):S['FrameAdapter'](Output(output),proof()).process(bytes(1920))
+        adapter=S['FrameAdapter'](Output(np.zeros(0)),proof())
+        with self.assertRaises(ValueError):adapter.process(bytes(1920))
+        with self.assertRaises(ValueError):adapter.process(bytes(960))
+        p=proof();out=S['FrameAdapter'](Output(np.full(480,2.,np.float32)),p).process(bytes(1920))
+        self.assertEqual(p['preSaturationSamples'],960)
+        self.assertTrue(np.all(np.frombuffer(out,'<i2')==32767))
+
+    def test_bounded_hops(self):
+        adapter=S['FrameAdapter'](original_stream(),proof());adapter.hops=3616
+        # A nonempty mock output makes the upper bound itself fail, not startup.
+        adapter.stream=SimpleNamespace(process=lambda *a,**k:np.zeros(480,np.float32))
+        with self.assertRaisesRegex(ValueError,'bound'):adapter.process(bytes(1920))
+
+    def test_resampling_prohibited(self):
+        with self.assertRaisesRegex(ValueError,'Resampling'):
+            original_stream().process(np.zeros(480,np.float32),16000)
+
+    def test_fixed_tail_keeps_delayed_last_word_on_original_time_axis(self):
+        class Delayed(IdentitySession):
+            def __init__(self):self.queue=[]
+            def run(self,names,feed):
+                self.queue.append(feed['spec'].copy())
+                spec=self.queue.pop(0) if len(self.queue)>4 else np.zeros_like(feed['spec'])
+                return spec,feed['state']+np.float32(1)
+        stream=original_stream();stream._runtime.session=Delayed()
+        adapter=S['FrameAdapter'](stream,proof())
+        source=np.zeros(6*960,dtype='<i2');source[-960:]=1000
+        padded=np.concatenate((source,np.zeros(D['TAIL_SAMPLES'],dtype='<i2')))
+        output=np.frombuffer(b''.join(adapter.process(f.tobytes()) for f in padded.reshape(-1,960)),'<i2')
+        self.assertEqual(len(output),len(padded))
+        self.assertTrue(np.all(output[:len(source)]==0))
+        self.assertGreater(np.max(output[len(source):]),990)
+
+    def test_external_data_and_custom_ops_rejected(self):
+        for graph in (field(5,field(13,b'path')),field(1,field(7,b'evil.remote')),
+                      field(1,field(5,field(6,field(5,field(13,b'file')))))):
+            with self.assertRaises(ValueError):S['inspect_graph'](graph,{'nodes':0,'tensors':0})
+        p={'nodes':0,'tensors':0};S['inspect_graph'](field(5,b'')+field(1,field(7,b'ai.onnx')),p)
+        self.assertEqual(p,{'nodes':1,'tensors':1})
+
+    def test_bad_wire_and_model_pin_fail_closed(self):
+        with self.assertRaises(ValueError):list(S['fields'](b'\x0a\x7fA'))
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'fake.onnx';path.write_bytes(b'not-model')
+            with self.assertRaisesRegex(ValueError,'Pinned model'):S['inspect_model'](path)
+
+    def test_actual_render_parity_tail_and_cleanup(self):
+        events=[]
+        class Codec:
+            def __init__(self,**k):pass
+            def encode(self,x):return x
+            def decode(self,x):return x
+            def close(self):events.append('close')
+        class Mic:
+            def configure(self,mode):self.mode=mode
+            def process(self,x):return x
+            def reset(self):events.append('reset')
+        native={'Opus':Codec,'MicrophoneFilter':Mic}
+        source=np.zeros(36*48000,dtype='<i2');source[-480:]=123
+        actual=D['native_render'](source,native,'balanced')
+        original=D['original_interleaved'](source,native,'balanced')
+        for a,b in zip(actual,original):self.assertEqual(D['exact_records'](a,b),1808)
+        self.assertEqual(events,['reset','close','reset','close'])
+        self.assertEqual(actual[0][-15360:],bytes(15360))
+        self.assertIn(np.full(480,123,dtype='<i2').tobytes(),actual[0])
+        mutant=bytearray(actual[0]);mutant[-1]=1
+        with self.assertRaises(ValueError):D['exact_records'](actual[0],mutant)
+        class Broken:
+            def __init__(self):raise RuntimeError('init')
+        for fn in ('native_render','original_interleaved'):
+            with self.assertRaises(RuntimeError):D[fn](source,{'Opus':Codec,'MicrophoneFilter':Broken},'off')
+            self.assertEqual(events[-1],'close')
+
+    def test_invalid_pre_delay_never_measured_as_zero(self):
+        def forbidden():raise AssertionError('must not measure')
+        self.assertTrue(D['pre_opus_measurement']({'valid':False},forbidden)['notAssessed'])
+
+    def test_complete_comparison_and_failure_gates(self):
+        results={v:result(v) for v in R['VARIANTS']}
+        runs={v:dict(exitCode=0,terminationReason=None) for v in R['VARIANTS']}
+        answer=R['compare'](results,runs)
+        self.assertTrue(answer['diagnosticValid']);self.assertFalse(answer['accepted'])
+        for mutate in (
+            lambda x:x['dpdfnet']['nativeProof']['renders'][0].update(outputSha256='changed'),
+            lambda x:x['dpdfnet']['cases'][0]['cleanOpus'].update(same=False),
+            lambda x:x['dpdfnet']['nativeProof'].update(originalParityRenders=0),
+            lambda x:x['dpdfnet']['modelProof'].update(externalData=True),
+            lambda x:x['rnnoise'].update(networkIsolated=False)):
+            modified=copy.deepcopy(results);mutate(modified)
+            self.assertFalse(R['compare'](modified,runs)['diagnosticValid'])
+        runs['rnnoise']['exitCode']=1
+        self.assertFalse(R['compare'](results,runs)['diagnosticValid'])
+
+    def test_quota_failure_overrides_stale_diagnostic_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output=Path(tmp);(output/'payload').write_bytes(bytes(100))
+            report=dict(diagnosticValid=True,status='complete',accepted=False)
+            with patch.dict(R['stage'].__globals__,ARTIFACT_LIMIT=100):
+                self.assertFalse(R['stage'](output,report))
+            retained=json.loads((output/'artifact/run.json').read_text())
+            self.assertFalse(retained['diagnosticValid'])
+            self.assertEqual([p.name for p in (output/'artifact').iterdir()],['run.json'])
+
+    def test_download_hosts_and_no_model_remote_code(self):
+        for url in ('http://huggingface.co/x','https://huggingface.co.attacker/x','file:///x'):
+            self.assertFalse(R['approved'](url))
+        self.assertTrue(R['approved']('https://cas-bridge.xethub.hf.co/x'))
+        source=(HERE/'air-noise-dpdfnet-stream.py').read_text()
+        self.assertNotIn('trust_remote_code',source)
+        self.assertNotIn('InferenceSession(',source)  # only exact upstream definition owns session
+
+
+if __name__=='__main__':unittest.main()

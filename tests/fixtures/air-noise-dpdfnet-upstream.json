@@ -1,0 +1,152 @@
+{
+  "schema": "altnet-dpdfnet-stream-pilot-upstream-v1",
+  "sourceCommit": "9bd9844a227bb6aa57e55588d8d0e961fcff1c46",
+  "model": {
+    "url": "https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/dpdfnet2_48khz_hr.onnx",
+    "bytes": 10493337,
+    "sha256": "7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b",
+    "revision": "dd6818d00f50c836fed43a6243ebe49116de5964"
+  },
+  "sourceFiles": [
+    {
+      "name": "stream.py",
+      "path": "package/src/dpdfnet/stream.py",
+      "url": "https://raw.githubusercontent.com/ceva-ip/DPDFNet/9bd9844a227bb6aa57e55588d8d0e961fcff1c46/package/src/dpdfnet/stream.py",
+      "bytes": 8069,
+      "sha256": "0926e33beda8a29a16c40476aead3b7879a0adc7e45b2c10fbdffc3698c23cd6"
+    },
+    {
+      "name": "audio.py",
+      "path": "package/src/dpdfnet/audio.py",
+      "url": "https://raw.githubusercontent.com/ceva-ip/DPDFNet/9bd9844a227bb6aa57e55588d8d0e961fcff1c46/package/src/dpdfnet/audio.py",
+      "bytes": 4261,
+      "sha256": "98a466c88967d50fdcd89ea9e82936b1b50f88c0d2b5bf383d0e6d3e870dc2e9"
+    },
+    {
+      "name": "onnx_backend.py",
+      "path": "package/src/dpdfnet/onnx_backend.py",
+      "url": "https://raw.githubusercontent.com/ceva-ip/DPDFNet/9bd9844a227bb6aa57e55588d8d0e961fcff1c46/package/src/dpdfnet/onnx_backend.py",
+      "bytes": 3578,
+      "sha256": "29a0e4c6b2881d30907f164b0351c5c34d1b040a0be9ffe16733b0bbdb9520d0"
+    },
+    {
+      "name": "LICENSE",
+      "path": "LICENSE",
+      "url": "https://raw.githubusercontent.com/ceva-ip/DPDFNet/9bd9844a227bb6aa57e55588d8d0e961fcff1c46/LICENSE",
+      "bytes": 11357,
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "name": "model-card.md",
+      "url": "https://huggingface.co/Ceva-IP/DPDFNet/raw/dd6818d00f50c836fed43a6243ebe49116de5964/README.md",
+      "bytes": 4970,
+      "sha256": "2c4866591f488f690d6997969f313a32c93b107ac1c2dc84984513601f122af3"
+    }
+  ],
+  "baselineCommit": "b9610fda0f1b73c294d165600fc07da13a14e1e6",
+  "baselineFiles": {
+    "browser/tor-browser/linux/voice_transport.py": {
+      "destination": "native/voice_transport.py",
+      "sha256": "65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8"
+    },
+    "browser/tor-browser/linux/rnnoise/librnnoise.so": {
+      "destination": "native/rnnoise/librnnoise.so",
+      "sha256": "1456306983a5d9ea2846e9d817738420db7e20340216547375ffdd4f773966b5"
+    },
+    "browser/tor-browser/linux/rnnoise/COPYING": {
+      "destination": "licenses/rnnoise-COPYING",
+      "sha256": "45d37ca1cdb278c088e1aa85e0e65ca3a534ed86a28dcc96ca16810248a61d35"
+    },
+    "tests/external-air-av-probe.py": {
+      "destination": "external-air-av-probe.py",
+      "sha256": "1d585202080a8e8799d82e6df68fd362d4f7c25629cbe2ea45b0b6bd9b75042e"
+    }
+  },
+  "keyboardsLicense": {
+    "url": "https://raw.githubusercontent.com/microsoft/MS-SNSD/master/LICENSE",
+    "sha256": "9906940f61b1f0b533fa7d99baf55178b2808fbe113ea51dfbfad8572ccd5f2b",
+    "bytes": 1162
+  },
+  "runtime": {
+    "onnxruntime": "1.20.1",
+    "numpy": "1.26.4",
+    "python": "3.10",
+    "executionProvider": "CPUExecutionProvider",
+    "intraOpThreads": 1,
+    "interOpThreads": 1
+  },
+  "wheels": [
+    {
+      "distribution": "onnxruntime",
+      "version": "1.20.1",
+      "name": "onnxruntime-1.20.1-cp310-cp310-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/63/47/3dc0b075ab539f16b3d8b09df6b504f51836086ee709690a6278d791737d/onnxruntime-1.20.1-cp310-cp310-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "bytes": 13330452,
+      "sha256": "d82daaec24045a2e87598b8ac2b417b1cce623244e80e663882e9fe1aae86410"
+    },
+    {
+      "distribution": "numpy",
+      "version": "1.26.4",
+      "name": "numpy-1.26.4-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/4b/d7/ecf66c1cd12dc28b4040b15ab4d17b773b87fa9d29ca16125de01adb36cd/numpy-1.26.4-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "bytes": 18240889,
+      "sha256": "ffa75af20b44f8dba823498024771d5ac50620e6915abac414251bd971b4529f"
+    },
+    {
+      "distribution": "flatbuffers",
+      "version": "24.3.25",
+      "name": "flatbuffers-24.3.25-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/41/f0/7e988a019bc54b2dbd0ad4182ef2d53488bb02e58694cd79d61369e85900/flatbuffers-24.3.25-py2.py3-none-any.whl",
+      "bytes": 26784,
+      "sha256": "8dbdec58f935f3765e4f7f3cf635ac3a77f83568138d6a2311f524ec96364812"
+    },
+    {
+      "distribution": "packaging",
+      "version": "24.2",
+      "name": "packaging-24.2-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/88/ef/eb23f262cca3c0c4eb7ab1933c3b1f03d021f2c48f54763065b6f0e321be/packaging-24.2-py3-none-any.whl",
+      "bytes": 65451,
+      "sha256": "09abb1bccd265c01f4a3aa3f7a7db064b36514d2cba19a2f694fe6150451a759"
+    },
+    {
+      "distribution": "protobuf",
+      "version": "5.29.2",
+      "name": "protobuf-5.29.2-cp38-abi3-manylinux2014_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/90/4d/c3d61e698e0e41d926dbff6aa4e57428ab1a6fc3b5e1deaa6c9ec0fd45cf/protobuf-5.29.2-cp38-abi3-manylinux2014_x86_64.whl",
+      "bytes": 319662,
+      "sha256": "b6b0d416bbbb9d4fbf9d0561dbfc4e324fd522f61f7af0fe0f282ab67b22477e"
+    },
+    {
+      "distribution": "sympy",
+      "version": "1.13.3",
+      "name": "sympy-1.13.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/99/ff/c87e0622b1dadea79d2fb0b25ade9ed98954c9033722eb707053d310d4f3/sympy-1.13.3-py3-none-any.whl",
+      "bytes": 6189483,
+      "sha256": "54612cf55a62755ee71824ce692986f23c88ffa77207b30c1368eda4a7060f73"
+    },
+    {
+      "distribution": "mpmath",
+      "version": "1.3.0",
+      "name": "mpmath-1.3.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl",
+      "bytes": 536198,
+      "sha256": "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c"
+    },
+    {
+      "distribution": "coloredlogs",
+      "version": "15.0.1",
+      "name": "coloredlogs-15.0.1-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/a7/06/3d6badcf13db419e25b07041d9c7b4a2c331d3f4e7134445ec5df57714cd/coloredlogs-15.0.1-py2.py3-none-any.whl",
+      "bytes": 46018,
+      "sha256": "612ee75c546f53e92e70049c9dbfcc18c935a2b9a53b66085ce9ef6a6e5c0934"
+    },
+    {
+      "distribution": "humanfriendly",
+      "version": "10.0",
+      "name": "humanfriendly-10.0-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/f0/0f/310fb31e39e2d734ccaa2c0fb981ee41f7bd5056ce9bc29b2248bd569169/humanfriendly-10.0-py2.py3-none-any.whl",
+      "bytes": 86794,
+      "sha256": "1697e1a8a8f550fd43c2865cd84542fc175a61dcb779b6fee18cf6b6ccba1477"
+    }
+  ]
+}
