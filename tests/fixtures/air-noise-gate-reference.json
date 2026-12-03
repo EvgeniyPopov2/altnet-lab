@@ -1,0 +1,64 @@
+{
+  "schema": "altnet-dfn-hardgate-pilot-reference-v1",
+  "diagnosticOnly": true,
+  "accepted": false,
+  "originalRun": 47115544665,
+  "originalDfnReportSha256": "5ff6d16fc03935c282df03ad1a65a1a08b6d023b751a51dd0fd5876362acc5cb",
+  "commonScale": 0.8030179461396065,
+  "cases": [
+    {
+      "case": 0,
+      "speaker": "node1",
+      "keyboard": 0,
+      "offsetSamples": 0,
+      "voiceScale": 1.0,
+      "cleanInputSha256": "15dd94395ca23a18b5e9aea801f724ca98c3b8b02530527d1972458cf29193e4",
+      "noisyInputSha256": "1aed4d898d74098143ef2a8ecd8eb6d0a5f76a473cabc8ab6cc556d6dc60b870",
+      "defaultCleanPreOpusSha256": "615e99a76b47f9c7a3f8c7e9346a8c49d47e23d5e0ccba6e208d29f131fcbeb7",
+      "defaultNoisyPreOpusSha256": "e6e722367663124a6da0b549d02188fedfbbf7f37f9f25f520f1c33b212e65b8"
+    },
+    {
+      "case": 22,
+      "speaker": "node1",
+      "keyboard": 1,
+      "offsetSamples": 240,
+      "voiceScale": 0.25,
+      "cleanInputSha256": "f250e3e75339e735e2470a26b2afd9cd714da3fd5eb31a1cd351a25dc3afb246",
+      "noisyInputSha256": "c7a7da7e25e8bf7b5af1e1f46b16488c18c9339c0b5aad728bd452ecdc64683f",
+      "defaultCleanPreOpusSha256": "8b37b8858a97677d825262f3ed16061ec85c3f9dd54a8fdeb5638f30e8ec7a93",
+      "defaultNoisyPreOpusSha256": "f1e17fb67bbcf365cb0c69038d112b48eb98b66c4e79e4ea51013f31e1bdfdfd"
+    },
+    {
+      "case": 52,
+      "speaker": "node2",
+      "keyboard": 0,
+      "offsetSamples": 240,
+      "voiceScale": 0.0625,
+      "cleanInputSha256": "9ba355450e06309a4b8b0626eb8c1e6d7cd8504c89e8ba616ddd90731942c16b",
+      "noisyInputSha256": "e75fd656aad63a491c115187990a206c8bd477ea44d17899ac27fc478e77bf2e",
+      "defaultCleanPreOpusSha256": "2071cd020cbf0170f27ff6f5ae69851d33756377683684c168769d17cfd808a0",
+      "defaultNoisyPreOpusSha256": "667d9ba5b3bdcc39fec8475b5edaad5345095ee2cd16d2137ecb4c66e7587653"
+    },
+    {
+      "case": 54,
+      "speaker": "node2",
+      "keyboard": 1,
+      "offsetSamples": 240,
+      "voiceScale": 0.0625,
+      "cleanInputSha256": "9ba355450e06309a4b8b0626eb8c1e6d7cd8504c89e8ba616ddd90731942c16b",
+      "noisyInputSha256": "539a1799fd5b182a65e849cdf3d6a4404d290b11994d4c79cd372f208a5849ae",
+      "defaultCleanPreOpusSha256": "2071cd020cbf0170f27ff6f5ae69851d33756377683684c168769d17cfd808a0",
+      "defaultNoisyPreOpusSha256": "f22e06702d6fa5e815a542f4f6b20018b5a498325956de344c9f9e6878cacf6d"
+    }
+  ],
+  "upstreamTractSha256": "ad809ddb10e489990e572a8e97d79394df762c6f9c16a8defc9484d03c94426b",
+  "variants": {
+    "upstream": {"minDbThreshold": -10, "energyEarlyReturnEnabled": true},
+    "min-db-only": {"minDbThreshold": -100, "energyEarlyReturnEnabled": true},
+    "energy-only": {"minDbThreshold": -10, "energyEarlyReturnEnabled": false},
+    "both": {"minDbThreshold": -100, "energyEarlyReturnEnabled": false}
+  },
+  "inputEnergyEarlyGate": 1e-07,
+  "full56CriteriaUnchanged": true,
+  "full56AcceptanceExecuted": false
+}
