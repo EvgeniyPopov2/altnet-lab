@@ -1,0 +1,17 @@
+{
+  "qaFiles": {
+    ".github/workflows/air-network-queue.yml": "b383be520fbe48f698d2255b5c6bdca006de5bf570d6fb195a44b93c89ae4e96",
+    "tests/air-network-queue/abi_probe.c": "a4d4ea65ecd788b798c136e8c0969ede995a2b5d8a0de2973ac8db45ebe8b12d",
+    "tests/air-network-queue/native.py": "91011876cbf58dabd72a24ff45e91f7f1415e930b9ab9d15f0fb05ca4a6684cb",
+    "tests/air-network-queue/observer.py": "4106807c6023cb0f23ada31ced5caf4cd9042f6da40f31b71f78156cb5072e70",
+    "tests/air-network-queue/test_native.py": "d839b36e385db804debf82dc31604e2f3bb94a8d9643b0d61838e6594a713f96",
+    "tests/air-network-queue/test_observer.py": "73646377a21872a454b4834d15236796fffe88a96fb44eb46c70b63c39c42773",
+    "tests/air-network-queue/verify.py": "46638882f1d0ad4f484bb12643b834af5befc27c161493ab469e62cdbfddcc23"
+  },
+  "sourceCommit": "0a825228cfa3c9d0d455c5d3025430c3652a6f78",
+  "sourceFiles": {
+    "browser/tor-browser/linux/air_prism.py": "7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3",
+    "browser/tor-browser/linux/air_tracks.py": "72db7a39b6fd717d9114530941e55999fe5289b4f8327c3705863d7377b321dc",
+    "browser/tor-browser/linux/voice_transport.py": "190ecad2237d4cedbc4d3949c3aa62042b72393c73a5eac8b55b44963a4a3dec"
+  }
+}
