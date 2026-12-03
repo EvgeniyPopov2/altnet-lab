@@ -68,6 +68,16 @@ class Schema(unittest.TestCase):
             self.assertFalse(c.approved_argv(argv,'player'))
             self.assertFalse(c.approved_argv(argv,'transport'))
 
+    def test_feedback_player_has_one_exact_optional_flag(self):
+        prefix=['/usr/bin/python3','-IB',c.BASE+'air_playout.py']
+        for suffix in (['speakers'],['--feedback','speakers']):
+            self.assertTrue(c.approved_argv(prefix+suffix,'player'))
+            self.assertFalse(c.approved_argv(prefix+suffix,'unknown'))
+        for suffix in (['--feedback'],['--unknown','speakers'],['--feedback','0'],
+                       ['speakers','--feedback'],['--feedback','speakers','extra'],
+                       ['--feedback','--feedback','speakers'],['--feedback','../sink']):
+            self.assertFalse(c.approved_argv(prefix+suffix,'player'),suffix)
+
     def test_signal_is_not_checkpoint_confirmation(self):
         with patch.object(c,'read_json',side_effect=FileNotFoundError):
             self.assertIsNone(c.confirmed_serial(42,STEM,0,READY))

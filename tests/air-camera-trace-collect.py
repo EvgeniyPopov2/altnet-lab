@@ -19,8 +19,8 @@ import time
 
 BASE = "/opt/altnet-browser/Browser/altnet-linux/"
 SOURCE_SHA = {
-    "transport": "5f53d2df37ad9a1dd3462f227c623a0a23965aa50c6c4468aaa9590e08b8eb37",
-    "player": "785c17ec3a7acc0e4958608273ed7b08bc7a33800a52b8c832da55df366343e4",
+    "transport": "190ecad2237d4cedbc4d3949c3aa62042b72393c73a5eac8b55b44963a4a3dec",
+    "player": "2c5995e0ed98983f9ffcefd618f9ff5f8b3c8a781ebd84d0b5b56d082e560787",
     "capture": '1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36',
 }
 STAGES = {"capture":1,"encode":2,"send":3,"drain":4,"receive":5,"decode":6,
@@ -235,8 +235,11 @@ def approved_argv(argv, role):
     if role=='transport':
         return args in ([BASE+'voice_transport.py'],[BASE+'voice_transport.py','--contact-air'],
             [BASE+'voice_transport.py','--anonymous-air'])
+    if role!='player':return False
+    if len(args)==3 and args[1]=='--feedback':args=[args[0],args[2]]
     return (len(args)==2 and args[0]==BASE+'air_playout.py'
-        and re.fullmatch(r'[A-Za-z0-9_.-]{1,255}',args[1]) is not None and not args[1].isdecimal())
+        and re.fullmatch(r'[A-Za-z0-9_.-]{1,255}',args[1]) is not None
+        and not args[1].isdecimal() and not args[1].startswith('-'))
 
 
 def process_matches(ready, directory):

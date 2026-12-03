@@ -58,6 +58,7 @@ jobs:
           python3 -IB tests/air-reserve-history.py
           python3 -IB tests/air-pause-recovery.py
           python3 -IB tests/air-ready-reserve.py
+          python3 -IB tests/air-playout-feedback.py
           python3 -IB tests/air-reserve-replay-tests.py
           python3 -IB tests/air-native-playout-acceptance-tests.py
           python3 -IB tests/external-air-duplex-tests.py
@@ -77,7 +78,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg alsa-utils pulseaudio pulseaudio-utils python3-av python3-numpy python3-pil xvfb xauth x11-utils x11-xserver-utils zenity xdotool
           /usr/bin/python3 -IB tests/air-resume-budget.py --require-native
           /usr/bin/python3 -IB tests/air-noise-offline-tests.py
+          /usr/bin/python3 -IB tests/air-playout-feedback-native.py --self-test
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py
+          dbus-run-session -- /usr/bin/python3 -IB tests/air-playout-feedback-native.py --artifacts "$RUNNER_TEMP/altnet-playout-feedback"
           dbus-run-session -- /usr/bin/python3 -IB tests/air-reserve-replay.py --artifacts "$RUNNER_TEMP/altnet-reserve-replay"
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --adaptive --stall-player --artifacts "$RUNNER_TEMP/altnet-adaptive-voice"
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --steady --voice-only
@@ -127,6 +130,11 @@ jobs:
             ${{ runner.temp }}/altnet-air-jitter/*.pcm
             ${{ runner.temp }}/altnet-air-jitter/pulse.log
             ${{ runner.temp }}/altnet-air-tcp/*.json
+            ${{ runner.temp }}/altnet-playout-feedback/*.json
+            ${{ runner.temp }}/altnet-playout-feedback/*.pcm
+            ${{ runner.temp }}/altnet-playout-feedback/*.bin
+            ${{ runner.temp }}/altnet-playout-feedback/legacy/result.json
+            ${{ runner.temp }}/altnet-playout-feedback/legacy/written.pcm
             ${{ runner.temp }}/camera-timeline-overhead.json
           if-no-files-found: ignore
           retention-days: 3

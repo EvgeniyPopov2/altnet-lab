@@ -206,6 +206,16 @@ class CollectorGuards(unittest.TestCase):
             self.assertFalse(collector.approved_argv(prefix+[json.dumps(changed)],'capture'))
         self.assertFalse(collector.approved_argv(prefix+['{}'],'capture'))
         self.assertFalse(collector.approved_argv(prefix+[json.dumps(settings),'extra'],'capture'))
+    def test_feedback_player_has_one_exact_optional_flag(self):
+        prefix=['/usr/bin/python3','-IB',collector.BASE+'air_playout.py']
+        for suffix in (['speakers'],['--feedback','speakers']):
+            self.assertTrue(collector.approved_argv(prefix+suffix,'player'))
+            self.assertFalse(collector.approved_argv(prefix+suffix,'unknown'))
+        for suffix in (['--feedback'],['--unknown','speakers'],['--feedback','0'],
+                       ['speakers','--feedback'],['--feedback','speakers','extra'],
+                       ['--feedback','--feedback','speakers'],['--feedback','../sink']):
+            self.assertFalse(collector.approved_argv(prefix+suffix,'player'),suffix)
+
     def test_collector_source_pins_match_all_three_actual_files(self):
         import hashlib
         self.assertEqual(set(collector.CAMERA_SOURCE_SHA),{'air_tracks.py','air_capture.py','air_audio_trace.py'})

@@ -4,7 +4,8 @@ Private DBus/Pulse only, two unmodified source copies in separate processes.
 50 seconds each: earn LONG, reproduce338ms failed decay, then253ms repeated
 shortage, and retain an explicitly unpreventable750ms comparison. No codec,
 queue, PCM scheduling or policy overrides. Source changes are explicitly limited
-to Reserve and PauseRecovery; this is a combined regression, not attribution of
+to Reserve and PauseRecovery plus separately tested optional feedback plumbing
+(disabled in this legacy replay); this is a combined regression, not attribution of
 the entire difference to one of these changes. Observer wrappers call originals.
 All real attributes, input deadlines, underflow/started events and synthetic
 PCM are retained. The test does not claim internet or hardware acceptance.
@@ -18,6 +19,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import select
 import signal
 import stat
@@ -33,7 +35,7 @@ SECONDS=50
 INTERVENTIONS=((1.6,.320,"seed"),(19.4,.338,"failed-decay"),
                (37.4,.253,"protected-repeat"),(44.4,.750,"beyond-capacity"))
 BASELINE_SHA="c98a9d4f2d9343ab81b8e6547ddd3f2b7f1a514382f0d06c7e6066f957771ba8"
-CANDIDATE_SHA="785c17ec3a7acc0e4958608273ed7b08bc7a33800a52b8c832da55df366343e4"
+CANDIDATE_SHA="2c5995e0ed98983f9ffcefd618f9ff5f8b3c8a781ebd84d0b5b56d082e560787"
 ROOT=Path(__file__).resolve().parents[1]
 
 def due_seconds(index):
@@ -59,7 +61,10 @@ def verify_sources(baseline,candidate):
         result[key]=expected
     trees=[]
     for path in (baseline,candidate):
-        tree=ast.parse(path.read_text("utf-8")); tree.body=[node for node in tree.body if not isinstance(node,ast.ClassDef) or node.name not in ("Reserve","PauseRecovery")]
+        tree=ast.parse(path.read_text("utf-8"))
+        strip_feedback=runpy.run_path(str(Path(__file__).with_name('air-playout-feedback-scope.py')))['strip_feedback']
+        tree=strip_feedback(tree, 'air_playout.py')
+        tree.body=[node for node in tree.body if not isinstance(node,ast.ClassDef) or node.name not in ("Reserve","PauseRecovery")]
         trees.append(ast.dump(tree,include_attributes=False))
     if trees[0]!=trees[1]:raise ValueError("Native comparison changes code outside Reserve/PauseRecovery")
     return result

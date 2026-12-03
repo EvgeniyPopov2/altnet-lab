@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import stat
 import subprocess
@@ -30,6 +31,7 @@ BASELINE_SHA = {
     "air_playout.py": "bb8931a232f05cc875c28f02fd936570954c40aec53b50ec1fe464bc8fcd591d",
 }
 TRANSMIT_FIXTURE_SHA = "c80849d304943eba6bb7ec567d352ca07f0a04efc3d4a29723f1e37f71b8e76c"
+strip_feedback = runpy.run_path(str(Path(__file__).with_name('air-playout-feedback-scope.py')))['strip_feedback']
 sys.path.insert(0, str(ROOT))
 import air_audio_trace as diag
 import air_playout
@@ -85,6 +87,7 @@ def baseline_tree(name):
 
 
 def observation_algorithm(tree, name):
+    tree = strip_feedback(tree, name)
     # Reserve and PauseRecovery now have intentional history/speech-preservation
     # revisions, tested separately and in the real Pulse replay. Keep the original,
     # SHA-pinned player fixture as the pre-fix replay reference; all remaining
@@ -331,6 +334,7 @@ class TransportHooks(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_capture_and_pipe_do_not_sample_clock(self):
         pulse=voice.Pulse.__new__(voice.Pulse)
+        pulse.feedback_expected=False;pulse.feedback=None
         pulse.capture=SimpleNamespace(stdout=SimpleNamespace(fileno=lambda:42))
         pulse.playback=SimpleNamespace(poll=lambda:None,stdin=SimpleNamespace(fileno=lambda:43))
         frame=b"\x05\x00"*960
@@ -344,6 +348,7 @@ class TransportHooks(unittest.IsolatedAsyncioTestCase):
     async def test_enabled_capture_and_pipe_preserve_pcm_and_emit_only_counts(self):
         t=memory_trace();voice._AUDIO_TRACE=t
         pulse=voice.Pulse.__new__(voice.Pulse)
+        pulse.feedback_expected=False;pulse.feedback=None
         pulse.capture=SimpleNamespace(stdout=SimpleNamespace(fileno=lambda:42))
         pulse.playback=SimpleNamespace(pid=123,poll=lambda:None,stdin=SimpleNamespace(fileno=lambda:43))
         frame=b"\x05\x00"*960

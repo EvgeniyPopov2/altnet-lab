@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import stat
+import struct
 import sys
 import time
 
@@ -21,6 +22,8 @@ ADJUST_LATENCY = 0x2000
 AUTO_TIMING_UPDATE = 0x0008
 INTERPOLATE_TIMING = 0x0002
 RATE = 48000
+PLAYOUT_FEEDBACK = struct.Struct("!4sIQQQQQQ")
+PLAYOUT_FEEDBACK_MAX_AGE_NS = 200_000_000
 
 
 def queued_frames(fd):
@@ -263,8 +266,10 @@ def library():
         "stream_get_buffer_attr": (attr, [P]),
         "stream_get_latency": (C.c_int, [P, C.POINTER(C.c_uint64), C.POINTER(C.c_int)]),
         "stream_get_timing_info": (C.POINTER(TimingInfo), [P]),
+        "stream_update_timing_info": (P, [P, Success, P]),
         "stream_get_index": (C.c_uint32, [P]),
         "operation_unref": (None, [P]),
+        "operation_cancel": (None, [P]),
         "stream_disconnect": (C.c_int, [P]),
         "stream_unref": (None, [P]),
     }
@@ -305,7 +310,89 @@ def report(index, target, actual):
             pass
 
 
-def play(sink):
+class PulseFeedback:
+    """Optional nonblocking numerical stdout; never waits in the PCM path."""
+    def __init__(self, lib, stream, fd=1):
+        if (not stat.S_ISFIFO(os.fstat(fd).st_mode)
+                or os.fpathconf(fd, "PC_PIPE_BUF") < PLAYOUT_FEEDBACK.size):
+            raise ValueError("Feedback requires an owned pipe")
+        os.set_blocking(fd, False)
+        self.lib, self.stream, self.fd = lib, stream, fd
+        self.operation = None
+        self.closed = self.broken = False
+        self.next_request = self.requested = self.sequence = 0
+        self.underflow_at = self.underflows = 0
+        self.callback = Success(self.completed)
+
+    def underflow(self):
+        self.underflow_at = time.monotonic_ns()
+        self.underflows += 1
+
+    def emit(self, valid, ready_us, now, timing_age):
+        if self.closed or self.broken:
+            return
+        self.sequence += 1
+        data = PLAYOUT_FEEDBACK.pack(b"APF1", int(valid), self.sequence, now,
+            ready_us if valid else 0, self.underflow_at, self.underflows, max(0, timing_age))
+        try:
+            if os.write(self.fd, data) != len(data):
+                self.broken = True
+        except BlockingIOError:
+            pass  # An older sample expires; never hold audio for diagnostics.
+        except OSError:
+            self.broken = True
+
+    def completed(self, _stream, success, _user):
+        if self.closed:
+            return
+        operation, self.operation = self.operation, None
+        now = time.monotonic_ns()
+        self.next_request = max(self.next_request, now+40_000_000)
+        elapsed = now-self.requested
+        valid, ready = False, 0
+        try:
+            if success and 0 <= elapsed <= PLAYOUT_FEEDBACK_MAX_AGE_NS:
+                timing = self.lib.pa_stream_get_timing_info(self.stream)
+                latency, negative = C.c_uint64(), C.c_int()
+                result = self.lib.pa_stream_get_latency(self.stream, C.byref(latency), C.byref(negative))
+                if (self.lib.pa_stream_get_state(self.stream) == 2 and result == 0 and not negative.value
+                        and timing and timing.contents.playing
+                        and not timing.contents.write_index_corrupt and not timing.contents.read_index_corrupt
+                        and timing.contents.write_index >= timing.contents.read_index):
+                    valid = True
+                    # Indices are PCM bytes (48 kHz, mono s16le). Exclude device
+                    # latency and cap the smooth interpolator by actual server
+                    # fill, then deduct the entire local timing request interval.
+                    server_us = ((timing.contents.write_index-timing.contents.read_index)
+                                 * 1_000_000 // (RATE*2))
+                    ready = max(0, min(4_000_000, latency.value, server_us)-(elapsed+999)//1000)
+            self.emit(valid, ready, now, elapsed)
+        except Exception:
+            self.emit(False, 0, now, max(0, elapsed))
+        finally:
+            if operation is not None:
+                self.lib.pa_operation_unref(operation)
+
+    def poll(self):
+        now = time.monotonic_ns()
+        if self.closed or self.broken or self.operation is not None or now < self.next_request:
+            return
+        self.requested = now
+        self.next_request = now+40_000_000
+        self.operation = self.lib.pa_stream_update_timing_info(self.stream, self.callback, None)
+        if not self.operation:
+            self.operation = None
+            self.emit(False, 0, now, 0)
+
+    def close(self):
+        self.closed = True
+        if self.operation is not None:
+            self.lib.pa_operation_cancel(self.operation)
+            self.lib.pa_operation_unref(self.operation)
+            self.operation = None
+
+
+def play(sink, *, feedback=False):
     trace = None
     if os.environ.get("ALTNET_AIR_TRACE") == "1":
         import runpy
@@ -332,6 +419,7 @@ def play(sink):
     pending = None
     retry_at = 0.0
     underrun = False
+    feedback_state = None
 
     pauses = PauseRecovery()
     trace_blocked = None
@@ -359,6 +447,8 @@ def play(sink):
     def underflow(_stream, _user):
         nonlocal underrun
         underrun = True
+        if feedback_state is not None:
+            feedback_state.underflow()
         if trace is not None:
             trace_state("underflow")
 
@@ -408,6 +498,8 @@ def play(sink):
         ):
             raise OSError("PulseAudio playback")
         ready(lambda: lib.pa_stream_get_state(stream), 2)
+        if feedback:
+            feedback_state = PulseFeedback(lib, stream)
         report(
             lib.pa_stream_get_index(stream),
             SHORT,
@@ -422,6 +514,8 @@ def play(sink):
         record = bytearray()
         audio = b""
         while lib.pa_stream_get_state(stream) == 2:
+            if feedback_state is not None:
+                feedback_state.poll()
             if trace is not None:
                 trace.poll()
             capacity = lib.pa_stream_writable_size(stream)
@@ -503,6 +597,8 @@ def play(sink):
                 trace.point("iterate", begin=trace_begin, values=(capacity, len(audio), len(record)))
         raise OSError("PulseAudio stream ended")
     finally:
+        if feedback_state is not None:
+            feedback_state.close()
         if event:
             api.contents.io_free(event)
         if stream:
@@ -515,4 +611,9 @@ def play(sink):
 
 
 if __name__ == "__main__":
-    play(sys.argv[1])
+    if len(sys.argv) == 3 and sys.argv[1] == "--feedback":
+        play(sys.argv[2], feedback=True)
+    elif len(sys.argv) == 2:
+        play(sys.argv[1])
+    else:
+        raise ValueError("Invalid player arguments")

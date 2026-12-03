@@ -32,6 +32,8 @@ RATE, SAMPLES, MAX_PACKET = 48000, 960, 1275
 # Reuse the distant-video jitter buffer as native playout headroom.
 # Voice-only calls keep the audio device's normal buffering.
 VIDEO_PLAYOUT_RESERVE = .42
+PLAYOUT_FEEDBACK = struct.Struct("!4sIQQQQQQ")
+PLAYOUT_FEEDBACK_MAX_AGE_NS = 200_000_000
 PREFACE = b"ALTNET-VOICE\x01"
 FIELDS = {"interface", "source", "peer", "port", "mode", "selfName", "peerName", "cert", "key", "peerCert"}
 
@@ -813,11 +815,112 @@ class Opus:
             self.decoder = None
 
 
+class PlayerFeedback:
+    """One fixed, bounded observation from the owned native player's stdout."""
+    def __init__(self):
+        self.buffer = bytearray()
+        self.sample = None
+        self.sequence = self.last_stamp = self.underflow_at = self.underflows = 0
+        self.failed = False
+
+    def invalidate(self):
+        self.failed = True
+        self.sample = None
+        self.buffer.clear()
+
+    def close(self):
+        self.invalidate()
+
+    def feed(self, data, now_ns):
+        if self.failed:
+            return
+        if not data or len(data) > PLAYOUT_FEEDBACK.size * 16:
+            self.invalidate()
+            return
+        self.buffer.extend(data)
+        while len(self.buffer) >= PLAYOUT_FEEDBACK.size:
+            record = PLAYOUT_FEEDBACK.unpack(self.buffer[:PLAYOUT_FEEDBACK.size])
+            del self.buffer[:PLAYOUT_FEEDBACK.size]
+            magic, flags, sequence, stamp, ready_us, underflow_at, underflows, timing_age = record
+            if (magic != b"APF1" or flags not in (0, 1) or not self.sequence < sequence < 2**63
+                    or not self.last_stamp <= stamp <= now_ns or not stamp
+                    or ready_us > 4_000_000 or (not flags and ready_us)
+                    or not self.underflow_at <= underflow_at <= stamp
+                    or not self.underflows <= underflows < 2**63
+                    or bool(underflow_at) != bool(underflows)
+                    or (underflows == self.underflows and underflow_at != self.underflow_at)
+                    or timing_age > stamp or (flags and timing_age > PLAYOUT_FEEDBACK_MAX_AGE_NS)):
+                self.invalidate()
+                return
+            self.sequence, self.last_stamp = sequence, stamp
+            self.underflow_at, self.underflows = underflow_at, underflows
+            self.sample = (flags, stamp, ready_us, timing_age)
+
+    def reserve_ms(self, started_at, queued_ms, now):
+        if self.failed or self.sample is None or not math.isfinite(now) or not math.isfinite(started_at):
+            return 0
+        if type(queued_ms) is not int or not 0 <= queued_ms <= 44*20 or queued_ms % 20:
+            return 0
+        flags, stamp, ready_us, timing_age = self.sample
+        now_ns, started_ns = round(now*1e9), round(started_at*1e9)
+        age = now_ns-stamp
+        if (not flags or not 0 < started_ns <= now_ns or age < 0
+                or age + timing_age > PLAYOUT_FEEDBACK_MAX_AGE_NS):
+            return 0
+        if self.underflow_at >= started_ns and now_ns-self.underflow_at < 2_000_000_000:
+            return 0
+        # Child ready already excludes its timing-request age. Do not count the
+        # unread pipe, the child's current frame or the parent's output_until.
+        ready = max(0, ready_us-(age+999)//1000)//1000
+        return min(4000, ready+queued_ms)
+
+
+class PlaybackFeedback(PlayerFeedback):
+    def __init__(self, owner, process):
+        super().__init__()
+        self.owner, self.process = owner, process
+        self.loop = asyncio.get_running_loop()
+        self.fd = process.stdout.fileno()
+        self.closed = False
+        self.loop.add_reader(self.fd, self.drain)
+
+    def owned(self):
+        return (not self.closed and not self.loop.is_closed() and self.owner.playback is self.process
+                and self.process.poll() is None)
+
+    def drain(self):
+        if not self.owned():
+            self.close()
+            return
+        try:
+            data = os.read(self.fd, PLAYOUT_FEEDBACK.size*16)
+        except BlockingIOError:
+            return
+        except OSError:
+            self.close()
+            return
+        self.feed(data, time.monotonic_ns())
+        if self.failed:
+            self.close()
+
+    def reserve_ms(self, started_at, queued_ms, now):
+        return super().reserve_ms(started_at, queued_ms, now) if self.owned() else 0
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            if not self.loop.is_closed():
+                self.loop.remove_reader(self.fd)
+        self.invalidate()
+
+
 class PlayoutReserve:
     """Непрерывный декодированный звук до следующей метки выключенного микрофона."""
-    def __init__(self):
+    def __init__(self, native_feedback=None):
         self.runs=deque([0])
         self.started=False
+        self.started_at=0.
+        self.native_feedback=native_feedback
         self.output_until=0.
         self.gap_until = 0.
 
@@ -827,6 +930,10 @@ class PlayoutReserve:
             self.gap_until = now + 2.
 
     def feedback_ms(self, now):
+        if self.started and self.native_feedback is not None:
+            actual = self.native_feedback(self.started_at, self.runs[0]*20, now)
+            if actual is not None:
+                return actual
         current = self.milliseconds(now)
         return 0 if current is not None and now < self.gap_until else current
 
@@ -839,6 +946,7 @@ class PlayoutReserve:
         else:
             self.runs.popleft()
             self.started=False
+            self.started_at=0.
             self.output_until=0.
             self.gap_until=0.
 
@@ -847,6 +955,8 @@ class PlayoutReserve:
         # не подтверждает, что в это время речь поступала в динамик.
         if self.started and now - self.output_until >= .06:
             self.gap_until = now + 2.
+        if not self.started:
+            self.started_at=now
         self.started=True
         # Это оценка отданного Pulse остатка. При заблокированной записи
         # новый кадр ещё не учитывается. Задержку устройства не прибавляем.
@@ -926,10 +1036,14 @@ def start_audio(args, recording):
     def child_lifetime():
         if _LIBC.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent_pid:
             os._exit(1)
+    feedback = not recording and "--feedback" in args
     proc = subprocess.Popen(args, stdin=subprocess.DEVNULL if recording else subprocess.PIPE,
-                            stdout=subprocess.PIPE if recording else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE if recording or feedback else subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, bufsize=0, close_fds=True, preexec_fn=child_lifetime)
     os.set_blocking((proc.stdout if recording else proc.stdin).fileno(), False)
+    proc.air_feedback = feedback
+    if feedback:
+        os.set_blocking(proc.stdout.fileno(), False)
     return proc
 
 
@@ -985,7 +1099,7 @@ def microphone_for(sink):
 
 def audio_process(program, *, recording, sink):
     if not recording:
-        return start_audio([program, "-IB", str(Path(__file__).with_name("air_playout.py")), sink], False)
+        return start_audio([program, "-IB", str(Path(__file__).with_name("air_playout.py")), "--feedback", sink], False)
     device = microphone_for(sink)
     args = [program, "--device=" + device, "--raw", f"--rate={RATE}", "--channels=1", "--format=s16le",
             "--latency-msec=40", "--process-time-msec=20"]
@@ -1068,6 +1182,8 @@ class Pulse:
         self.capture, self.waiter = None, None
         self.sink = pulse_device("sink")
         self.playback = audio_process(sys.executable, recording=False, sink=self.sink) if playback else None
+        self.feedback_expected = getattr(self.playback, "air_feedback", False) is True
+        self.feedback = None
 
     def mute(self):
         if self.waiter and not self.waiter.done():
@@ -1107,6 +1223,12 @@ class Pulse:
             trace_begin = time.monotonic_ns()
         if self.playback.poll() is not None:
             raise VoiceError("Аудиовыход недоступен.")
+        if self.feedback_expected and self.feedback is None:
+            try:
+                self.feedback = PlaybackFeedback(self, self.playback)
+            except (OSError, ValueError, RuntimeError, NotImplementedError):
+                self.feedback = PlayerFeedback()
+                self.feedback.invalidate()
         fd = self.playback.stdin.fileno()
         frame = bytes([int(video) | (int(start) << 1)]) + frame
         while frame:
@@ -1119,8 +1241,16 @@ class Pulse:
             _AUDIO_TRACE.point("pipe", _AUDIO_TRACE.flow(self), begin=trace_begin,
                 values=(self.playback.pid, int(video), int(start)))
 
+    def reserve_feedback(self, started_at, queued_ms, now):
+        if not self.feedback_expected:
+            return None
+        return self.feedback.reserve_ms(started_at, queued_ms, now) if self.feedback is not None else 0
+
     def close(self):
         self.mute()
+        if self.feedback is not None:
+            self.feedback.close()
+            self.feedback = None
         stop_process(self.playback)
         self.playback = None
 
@@ -1501,7 +1631,7 @@ class Session:
         meter = meter or self.remote
         output = output or self.devices
         packets = asyncio.Queue(maxsize=42)
-        reserve=meter.playout=PlayoutReserve()
+        reserve=meter.playout=PlayoutReserve(getattr(output, "reserve_feedback", None))
         if _AUDIO_TRACE is not None:
             _AUDIO_TRACE.point("link", _AUDIO_TRACE.flow(packets), values=(
                 _AUDIO_TRACE.flow(reader), _AUDIO_TRACE.flow(codec), _AUDIO_TRACE.flow(output),
