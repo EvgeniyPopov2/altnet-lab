@@ -260,7 +260,7 @@ async def case(mode,label,voice,tracks,abi,shaper,contexts,fixtures):
             'mediaTaskFailures':media_task_failures(named),'writeJournalSummary':journal.report(),
             'headers':headers,'headerColumns':['monotonicNs','sourceDirection','headerBytes','ordinal','waitNs'],
             'sockets':[o.report() for o in observers],'writeJournal':journal.rows,'producerLatenessUs':producer_late,
-            'phaseMarks':markers,'captureIsPreencoded':True,'encoderAdaptationExercised':False,'nativePulseExercised':False,
+            'phaseMarks':markers,'voiceWrites':voice_writes,'captureIsPreencoded':True,'encoderAdaptationExercised':False,'nativePulseExercised':False,
             'cameraFrameLossIsReportedNotAccepted':True,'aggregateSharedLowerLink':True,'publicSpeechSourceSha256':speech_source}
     except Exception as error:
         return {'mode':mode,'subject':label,'stage':phase,'diagnosticCompleted':False,'productAccepted':False,'errorType':type(error).__name__,

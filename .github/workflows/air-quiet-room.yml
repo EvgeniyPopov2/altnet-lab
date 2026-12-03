@@ -1,7 +1,7 @@
-name: Air quiet room records pair
+name: Air voice dispatch under camera pressure
 on:
   push:
-    branches: [qa/air-quiet-room-records]
+    branches: [qa/air-voice-dispatch-pressure]
 permissions:
   contents: read
 jobs:
@@ -44,7 +44,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: air-quiet-records-pair
+          name: air-voice-pressure-pair
           path: |
             ${{ runner.temp }}/queue-source.json
             ${{ runner.temp }}/queue-result.json

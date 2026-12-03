@@ -1292,10 +1292,6 @@ def load_room():
     return routes, b"ALTNET-ROOM\x01" + roster
 
 
-class QuietRoomRecord(bytes):
-    """Unchanged Opus record for a distant camera after exact PCM silence."""
-
-
 class Room:
     """One microphone/encoder, one pinned TLS stream and one playback/meter per peer."""
     def __init__(self, session, config):
@@ -1315,8 +1311,6 @@ class Room:
 
     async def broadcast(self):
         codecs = {}
-        zero_frame = bytes(SAMPLES * 2)
-        quiet_frames = 0
         try:
             while True:
                 await self.ready.wait()
@@ -1330,7 +1324,6 @@ class Room:
                         continue
                     pcm = self.session.noise.process(pcm)
                     self.session.local.feed(pcm)
-                quiet_frames = min(5, quiet_frames + 1) if pcm == zero_frame else 0
                 for _, meter, queue in self.members.values():
                     distant = bool(meter.distant_video)
                     if distant not in frames:
@@ -1339,8 +1332,7 @@ class Room:
                             if distant not in codecs:
                                 codecs[distant] = Opus(speech_budget=distant)
                             packet = codecs[distant].encode(pcm)
-                        record = struct.pack("!H", len(packet)) + packet
-                        frames[distant] = QuietRoomRecord(record) if distant and quiet_frames >= 5 else record
+                        frames[distant] = struct.pack("!H", len(packet)) + packet
                     if queue.full():
                         if _AUDIO_TRACE is not None:
                             _AUDIO_TRACE.point("drop", _AUDIO_TRACE.flow(queue), values=(queue.qsize(),), force=True)
@@ -1367,24 +1359,19 @@ class Room:
             # A 25 ms deadline tolerates a small producer scheduling offset; it
             # is never extended by another record or a slow writer.
             now = time.monotonic()
-            if (meter.distant_video and speech_started and first != b"\x00\x00"
+            if (meter.distant_video and speech_started and not meter.audio_delayed() and first != b"\x00\x00"
                     and last_sent is not None and now - last_sent < .04 and queue.empty()):
-                quiet = isinstance(first, QuietRoomRecord)
-                limit = 4 if quiet else 2
-                deadline = now + (.065 if quiet else .025)
-                while len(group) < limit:
-                    following = asyncio.create_task(queue.get())
-                    try:
-                        ready, _ = await asyncio.wait((following,), timeout=max(0.,deadline-time.monotonic()))
-                        if not ready:
-                            break
+                following = asyncio.create_task(queue.get())
+                try:
+                    ready, _ = await asyncio.wait((following,), timeout=.025)
+                    if ready:
                         group.append(following.result())
-                    finally:
-                        if not following.done():
-                            following.cancel()
-                        await asyncio.gather(following, return_exceptions=True)
-                    if not isinstance(group[-1], QuietRoomRecord):
-                        break
+                finally:
+                    if not following.done():
+                        following.cancel()
+                    await asyncio.gather(following, return_exceptions=True)
+                # Cancellation intentionally sends nothing: leaving/locking a
+                # room revokes this stream's authority, including held audio.
             # Already queued records retain the original bounded drain/order.
             while len(group) < 5 and not queue.empty():
                 group.append(queue.get_nowait())
