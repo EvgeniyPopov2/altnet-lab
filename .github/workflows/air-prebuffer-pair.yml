@@ -1,0 +1,35 @@
+name: Air native restart buffer
+on:
+  push:
+    branches: [qa/air-native-restart-buffer-20261203]
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [paced, repeated-stall]
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native audio tools
+        run: |
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -qy install alsa-utils dbus ffmpeg pulseaudio pulseaudio-utils python3-numpy
+      - name: Compare original and limited restart buffering with a private speaker
+        run: |
+          dbus-run-session -- /usr/bin/python3 -IB tests/air-prebuffer-pair.py "$RUNNER_TEMP/air-pair" "${{ matrix.profile }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: restart-${{ matrix.profile }}
+          path: ${{ runner.temp }}/air-pair/comparison.json
+          if-no-files-found: error
+          retention-days: 7
