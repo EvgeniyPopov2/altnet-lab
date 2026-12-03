@@ -4,7 +4,7 @@ Private DBus/Pulse only, two unmodified source copies in separate processes.
 50 seconds each: earn LONG, reproduce338ms failed decay, then253ms repeated
 shortage, and retain an explicitly unpreventable750ms comparison. No codec,
 queue, PCM scheduling or policy overrides. Source changes are explicitly limited
-to Reserve and PauseRecovery plus separately tested optional feedback plumbing
+to Reserve, PauseRecovery, the verified long refill policy and optional feedback plumbing
 (disabled in this legacy replay); this is a combined regression, not attribution of
 the entire difference to one of these changes. Observer wrappers call originals.
 All real attributes, input deadlines, underflow/started events and synthetic
@@ -34,7 +34,7 @@ SECONDS=50
 # delivered in order at release; no network, codec or frame data is simulated.
 INTERVENTIONS=((1.6,.320,"seed"),(19.4,.338,"failed-decay"),
                (37.4,.253,"protected-repeat"),(44.4,.750,"beyond-capacity"))
-BASELINE_SHA="d9b9af27561cd07d06dbab5be5ccb16951e1101d6672c60cd6cbd8baf0c390d4"
+BASELINE_SHA="c98a9d4f2d9343ab81b8e6547ddd3f2b7f1a514382f0d06c7e6066f957771ba8"
 CANDIDATE_SHA="f8962ab40500a4e47a16fc0ddcd8fc85e3556e04237034834a8a3a691f61025f"
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -61,12 +61,24 @@ def verify_sources(baseline,candidate):
         result[key]=expected
     trees=[]
     for path in (baseline,candidate):
-        tree=ast.parse(path.read_text("utf-8"))
+        text=path.read_text("utf-8")
+        if path == baseline:
+            # Keep the actual negative control byte-for-byte historical. Align
+            # only the reviewed refill policy in this *static* scope comparison.
+            changes=(('def attributes(ms):','def attributes(ms, *, refill=False):'),
+                     ('    return BufferAttr(DEFAULT, 96 * ms, DEFAULT, FRAME_BYTES, DEFAULT)',
+                      '    prebuffer = 96 * MEDIUM if refill and ms == LONG else DEFAULT\n'
+                      '    return BufferAttr(DEFAULT, 96 * ms, prebuffer, FRAME_BYTES, DEFAULT)'),
+                     ('C.byref(attributes(target))','C.byref(attributes(target, refill=True))'))
+            for previous, approved in changes:
+                if text.count(previous)!=1: raise ValueError("Historical refill scope changed")
+                text=text.replace(previous,approved)
+        tree=ast.parse(text)
         strip_feedback=runpy.run_path(str(Path(__file__).with_name('air-playout-feedback-scope.py')))['strip_feedback']
         tree=strip_feedback(tree, 'air_playout.py')
         tree.body=[node for node in tree.body if not isinstance(node,ast.ClassDef) or node.name not in ("Reserve","PauseRecovery")]
         trees.append(ast.dump(tree,include_attributes=False))
-    if trees[0]!=trees[1]:raise ValueError("Native comparison changes code outside Reserve/PauseRecovery")
+    if trees[0]!=trees[1]:raise ValueError("Unexpected native comparison scope beyond reserve, recovery and reviewed refill")
     return result
 
 
