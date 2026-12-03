@@ -49,6 +49,7 @@ jobs:
           python3 -IB tests/air-reserve-history.py
           python3 -IB tests/air-pause-recovery.py
           python3 -IB tests/air-reserve-replay-tests.py
+          python3 -IB tests/air-native-playout-acceptance-tests.py
           python3 -IB tests/external-air-duplex-tests.py
           python3 -B tests/air-quality-observations.py
           python3 -IB tests/air-thumbnail-maintenance.py
@@ -66,10 +67,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg alsa-utils pulseaudio pulseaudio-utils python3-av python3-numpy python3-pil xvfb xauth x11-utils x11-xserver-utils zenity xdotool
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py
           dbus-run-session -- /usr/bin/python3 -IB tests/air-reserve-replay.py --artifacts "$RUNNER_TEMP/altnet-reserve-replay"
-          dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --adaptive --stall-player
+          dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --adaptive --stall-player --artifacts "$RUNNER_TEMP/altnet-adaptive-voice"
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --steady --voice-only
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --jitter-budget --artifacts "$RUNNER_TEMP/altnet-air-jitter"
           /usr/bin/python3 -IB tests/air-native-recovery.py --artifacts "$RUNNER_TEMP/altnet-air-recovery"
+          /usr/bin/python3 -IB tests/air-native-recovery.py --pipe-bytes 8192 --artifacts "$RUNNER_TEMP/altnet-air-recovery-small-pipe"
+          /usr/bin/python3 -IB tests/air-native-recovery.py --burst-frames 5 --artifacts "$RUNNER_TEMP/altnet-air-recovery-burst"
           /usr/bin/python3 -IB tests/air-prism.py
           XDG_SESSION_TYPE=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24 -noreset" /usr/bin/python3 -B tests/air-native-capture.py
       - name: Detect truncated speech in a known recording
@@ -102,6 +105,12 @@ jobs:
             ${{ runner.temp }}/altnet-air-recovery/*.json
             ${{ runner.temp }}/altnet-air-recovery/*.pcm
             ${{ runner.temp }}/altnet-air-recovery/player.log
+            ${{ runner.temp }}/altnet-air-recovery-small-pipe/*.json
+            ${{ runner.temp }}/altnet-air-recovery-small-pipe/*.pcm
+            ${{ runner.temp }}/altnet-air-recovery-burst/*.json
+            ${{ runner.temp }}/altnet-air-recovery-burst/*.pcm
+            ${{ runner.temp }}/altnet-adaptive-voice/*.json
+            ${{ runner.temp }}/altnet-adaptive-voice/*.pcm
             ${{ runner.temp }}/altnet-air-jitter/*.json
             ${{ runner.temp }}/altnet-air-jitter/*.pcm
             ${{ runner.temp }}/altnet-air-jitter/pulse.log
