@@ -1,0 +1,62 @@
+name: Air voice coalescing QA
+on:
+  push:
+    branches: [qa/air-voice-coalescing-20261203]
+    paths:
+      - tests/qa-audio-coalescing/**
+      - .github/workflows/air-coalescing-qa.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: air-voice-coalescing-qa
+  cancel-in-progress: false
+jobs:
+  private-native:
+    if: github.ref == 'refs/heads/qa/air-voice-coalescing-20261203'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the exact isolated QA source
+        run: |
+          /usr/bin/python3 -IB tests/qa-audio-coalescing/verify_inputs.py
+      - name: Install native test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dbus ffmpeg alsa-utils pulseaudio pulseaudio-utils python3-numpy libopus0 openssl
+      - name: Run cancellation, framing and detector regressions
+        run: |
+          /usr/bin/python3 -IB tests/qa-audio-coalescing/test_coalescing.py
+          /usr/bin/python3 -IB tests/qa-audio-coalescing/test_native_coalescing.py
+      - name: Measure four frozen TLS and Pulse cases
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          umask 077
+          own="$RUNNER_TEMP/altnet-coalescing-qa"
+          mkdir -m700 "$own"
+          /usr/bin/python3 -IB tests/qa-audio-coalescing/verify_inputs.py > "$own/source-verification.json"
+          timeout --signal=TERM --kill-after=5s 180s dbus-run-session -- /usr/bin/python3 -IB tests/qa-audio-coalescing/native_coalescing.py --execute --artifacts "$own/results" > "$own/native.stdout.log" 2> "$own/native.stderr.log"
+      - name: Preserve synthetic audio and numeric evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-voice-coalescing
+          path: |
+            ${{ runner.temp }}/altnet-coalescing-qa/source-verification.json
+            ${{ runner.temp }}/altnet-coalescing-qa/native.stdout.log
+            ${{ runner.temp }}/altnet-coalescing-qa/native.stderr.log
+            ${{ runner.temp }}/altnet-coalescing-qa/results/**/*.json
+            ${{ runner.temp }}/altnet-coalescing-qa/results/**/*.pcm
+            ${{ runner.temp }}/altnet-coalescing-qa/results/**/player.log
+            ${{ runner.temp }}/altnet-coalescing-qa/results/**/pulse.log
+          if-no-files-found: warn
+          retention-days: 3
