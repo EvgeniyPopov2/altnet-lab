@@ -54,6 +54,7 @@ jobs:
           python3 -IB tests/air-audio-trace-collect-tests.py
           python3 -IB tests/air-reserve-history.py
           python3 -IB tests/air-pause-recovery.py
+          python3 -IB tests/air-ready-reserve.py
           python3 -IB tests/air-reserve-replay-tests.py
           python3 -IB tests/air-native-playout-acceptance-tests.py
           python3 -IB tests/external-air-duplex-tests.py

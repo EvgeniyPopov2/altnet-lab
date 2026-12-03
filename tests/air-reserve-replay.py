@@ -33,7 +33,7 @@ SECONDS=50
 INTERVENTIONS=((1.6,.320,"seed"),(19.4,.338,"failed-decay"),
                (37.4,.253,"protected-repeat"),(44.4,.750,"beyond-capacity"))
 BASELINE_SHA="c98a9d4f2d9343ab81b8e6547ddd3f2b7f1a514382f0d06c7e6066f957771ba8"
-CANDIDATE_SHA="a1b83efe5cc996322b2b85129a36b96f200182792606880ed296f3c99ab2b370"
+CANDIDATE_SHA="785c17ec3a7acc0e4958608273ed7b08bc7a33800a52b8c832da55df366343e4"
 ROOT=Path(__file__).resolve().parents[1]
 
 def due_seconds(index):

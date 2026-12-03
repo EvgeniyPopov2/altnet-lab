@@ -137,14 +137,15 @@ class PauseRecovery:
 
     def recover(self, frame, fd, *, lead_ms=None, target_ms=None):
         # Непрерывность тишины не зависит от того, удалось ли уже сократить её.
-        # Считаем общий запас устройства и pipe, исключая текущий кадр.
+        # Текущий PCM уже прочитан из pipe, но ещё не записан в устройство.
+        # Считаем его фактическую длину после сокращения, сохраняя запас 20 мс.
         # Обычный приход нескольких кадров пачкой не является лишней задержкой.
         shortened = self.shorten(frame)
         queued = queued_frames(fd)
         if (queued and lead_ms is not None and target_ms is not None
                 and math.isfinite(lead_ms) and math.isfinite(target_ms)
                 and lead_ms >= 0 and target_ms >= 0
-                and lead_ms + queued * 20 > target_ms + 20):
+                and lead_ms + queued * 20 + len(shortened) * 1000 / (RATE * 2) > target_ms + 20):
             return shortened
         return frame
 
