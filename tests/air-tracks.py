@@ -75,6 +75,27 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(slow.put(2700, b"delta", False), 0)
         self.assertFalse(slow.frames)
 
+    def test_live_camera_replaces_stale_unsent_chain_only_at_independent_frame(self):
+        slow, fast, pending = (Pictures(live_camera=True) for _ in range(3))
+        slow.accepted = fast.accepted = True
+        for queue in (slow, fast, pending):
+            queue.put(0, b"key", True)
+            queue.put(100, b"delta", False)
+        fast.pop()
+        fast.pop()
+        self.assertEqual(slow.put(249, b"key2", True), 0)
+        self.assertEqual(slow.put(250, b"delta2", False), 0)
+        self.assertFalse(slow.need_key)
+        self.assertEqual(slow.put(251, b"key3", True), 4)
+        self.assertEqual(slow.bytes, len(b"key3"))
+        self.assertFalse(slow.dropped)
+        self.assertEqual(slow.pop(), (251, b"key3"))
+        self.assertEqual(slow.put(260, b"delta3", False), 0)
+        self.assertEqual(slow.pop(), (260, b"delta3"))
+        self.assertEqual(fast.put(251, b"key3", True), 0)
+        self.assertEqual(pending.put(251, b"key3", True), 0)
+        self.assertEqual(len(pending.frames), 3)
+
     def test_formats_and_queue(self):
         for fmt in FORMATS:
             self.assertTrue(keyframe(picture(fmt), fmt))

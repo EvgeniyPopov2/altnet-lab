@@ -118,6 +118,7 @@ class CameraTimeline:
 
 
 class AudioTrace:
+    event_limit = LIMIT
     """Одна роль/процесс; отказ диагностики не должен останавливать звук."""
 
     def __init__(self, role, directory):
@@ -134,6 +135,8 @@ class AudioTrace:
             self.origin = time.monotonic_ns()
             self.camera = (CameraTimeline(role, self.origin) if role in CAMERA_LIMITS
                            and os.environ.get("ALTNET_AIR_CAMERA_TRACE") == "1" else None)
+            if self.camera is not None and role == "transport":
+                self.event_limit = 32768
             self.wall = time.time_ns()
             self.events, self.counts, self.last, self.saved = [], {}, {}, {}
             self.flows = {}
@@ -226,11 +229,11 @@ class AudioTrace:
             if not (force or count <= 3 or gap >= 50_000_000 or duration >= 50_000_000
                     or now - self.saved.get(key, self.origin) >= 1_000_000_000):
                 return
-            if len(self.events) >= LIMIT:
+            self.saved[key] = now
+            if len(self.events) >= self.event_limit:
                 self.dropped += 1
                 return
             self.events.append([now, code, flow, count, gap, duration, *values])
-            self.saved[key] = now
         except Exception:
             self.errors += 1
 
@@ -268,7 +271,7 @@ class AudioTrace:
                 "dropped": self.dropped, "flowOverflow": self.flow_overflow,
                 "windowFlowOverflow": self.flow_overflow - self.previous_flow_overflow,
                 "errors": self.errors, "expired": self.expired,
-                "checkpoints": list(self.checkpoints), "limit": LIMIT,
+                "checkpoints": list(self.checkpoints), "limit": self.event_limit,
                 "checkpointLimit": CHECKPOINT_LIMIT,
             }
             if self.camera is not None:

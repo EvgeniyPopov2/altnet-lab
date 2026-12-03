@@ -32,7 +32,7 @@ VALUE_LENGTH = {1:1,2:1,3:3,4:0,5:2,6:1,7:3,8:2,9:3,10:1,11:4,12:2,
     13:0,14:0,15:1,16:0,20:8,21:2,22:14,23:14,24:14,25:14,26:2,27:3,30:0}
 NAME = re.compile(r"audio-trace-(transport|player|capture)-([1-9][0-9]{0,9})\.(ready|checkpoints|[0-9]{4})\.json\Z")
 MAX_FILES, MAX_BYTES, MAX_TOTAL = 256, 16*1024*1024, 96*1024*1024
-CAMERA_SOURCE_SHA = {'air_capture.py': '1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36', 'air_tracks.py': '72db7a39b6fd717d9114530941e55999fe5289b4f8327c3705863d7377b321dc', 'air_audio_trace.py': '43e39b1e99eb420b3dde457bd4712caaac1d4f307d420eed7de02bfe0bec9632'}
+CAMERA_SOURCE_SHA = {'air_capture.py': '1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36', 'air_tracks.py': '8f806322b113064c7a4e71e56e4bfc14ecc71ba03d2aaad5279f23a606796454', 'air_audio_trace.py': 'a7ab20c19246206f893855a201cbe89875a5da87c3ee8da6971ca4688be91e6e'}
 
 
 def require(condition):
@@ -178,10 +178,12 @@ def validate(name, value, ready=None):
         and integer(value['throughNs']) and value['windowEndNs']==value['throughNs']
         and type(value['stages']) is dict and value['stages']==STAGES
         and all(type(v) is int for v in value['stages'].values())
-        and type(value['expired']) is bool and value['limit']==8192 and value['checkpointLimit']==16)
+        and type(value['expired']) is bool and type(value['limit']) is int
+        and (value['limit']==8192 or (value['limit']==32768 and role=='transport' and 'cameraTimeline' in value))
+        and value['checkpointLimit']==16)
     for key in ('dropped','flowOverflow','windowFlowOverflow','errors'):require(integer(value[key]))
     counters(value['counts']);counters(value['previousCounts']);checkpoint_rows(value['checkpoints'])
-    require(type(value['events']) is list and len(value['events'])<=8192)
+    require(type(value['events']) is list and len(value['events'])<=value['limit'])
     previous=value['originNs']
     for row in value['events']:
         require(type(row) is list and len(row)>=6 and type(row[1]) is int and row[1] in VALUE_LENGTH)

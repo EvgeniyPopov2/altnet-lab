@@ -285,8 +285,9 @@ def flight_limit(current, rtt, best, delivered, elapsed):
 
 class Pictures:
     """При перегрузке следующий декодируемый участок начинается с опорного кадра."""
-    def __init__(self, screen=False):
+    def __init__(self, screen=False, *, live_camera=False):
         self.screen = screen
+        self.live_camera = live_camera
         self.panel_drained = None
         self.refresh_requested = False
         self.last_refresh_ms = -1000
@@ -334,6 +335,12 @@ class Pictures:
 
     def put(self, stamp, data, key):
         replaced = 0
+        # A newly encoded camera keyframe has no dependency on waiting deltas.
+        # Only replace an unsent backlog on this accepted outgoing camera.
+        if (self.live_camera and self.accepted and key and self.frames
+                and stamp - self.frames[0][0] >= 250):
+            replaced = len(self.frames)
+            self.clear()
         if key and self.screen and not self.waiting_for_key:
             # Общая опора восстанавливает все очереди этой дорожки.
             self.last_refresh_ms = stamp
@@ -391,7 +398,7 @@ class Tracks:
         self.receiver_busy = set()
         self.resume = None
         self.resume_job = None
-        self.stages = dict.fromkeys(("cameraHardwareFrames","cameraHardwareFallbacks","tileSent","tileReceived","tileBytesSent","tileDenseBytes","receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
+        self.stages = dict.fromkeys(("cameraHardwareFrames","cameraHardwareFallbacks","tileSent","tileReceived","tileBytesSent","tileDenseBytes","receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleCameraFrames","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
         task = asyncio.create_task(work)
@@ -694,7 +701,8 @@ class Tracks:
             self.resume.members = {p["id"]: member for p, member in targets}
             self.resume.awaiting = set(self.resume.members) if self.resume.deadline else set()
         for peer, member in targets:
-            queue = Pictures(screen=source == "screen" and version >= 3)
+            queue = Pictures(screen=source == "screen" and version >= 3,
+                             live_camera=source == "camera" and version >= 3)
             self.targets[peer["id"]] = queue
             self.job(self.send(peer, member, desc, queue, playout_events=source == "screen" and version >= 4))
         return desc["id"]
@@ -1056,7 +1064,10 @@ class Tracks:
         if qa_camera:
             qa_camera.point("queuePut", qa_epoch, stamp, len(data), int(key), self.quality.level, len(self.targets))
         for queue in self.targets.values():
-            self.stages["staleScreenFrames"] += queue.put(stamp, data, key)
+            replaced = queue.put(stamp, data, key)
+            if replaced:
+                counter = "staleCameraFrames" if queue.live_camera else "staleScreenFrames"
+                self.stages[counter] += replaced
 
     def adapt(self, device_busy=False):
         now = time.monotonic()

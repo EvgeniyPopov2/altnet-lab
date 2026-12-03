@@ -18,9 +18,9 @@ from unittest.mock import patch
 
 HERE=Path(__file__).resolve().parent
 NATIVE=HERE.parent/'browser/tor-browser/linux'
-# Exact ccba AST; no mutable checkout or network used in CI.
-BASE_AST_SHA={'air_capture.py': '3a71e7e7fbbc5efcca49f61ba4048cfdd4db6efd8e3b082beeb81a566fafd8d3', 'air_tracks.py': '5548d00ea04cbac99c2016520da906d43ea50e3396eae8a4d25ffa50c8e11801'}
-BASE_AUDIO_METHOD_SHA={'_write': '111ef4d9ddc26154ed1a7ce0d223731c06c888b2b574d3bce04ac771c7298978', 'flow': '3f866fc0c7b67c32a456902e5da321f6f1c09b14e67c89e13fbca13cacf0b021', 'point': 'a985db98e50106ece5ddeba22ba27873c44ff83815984cb18446df7bd2d7b9d4', '_heartbeat': '023de6ff41bab091e0815ad73345dec11b0d4f62886f911e19661e44372f8de2', '_signal': '6727ac68fc9a5d086256ca3a8fac7956db4a80c7bb03e45fa2e85f025bc51ed8'}
+# Canonical capture and media/queue ASTs after removing timing observers.
+BASE_AST_SHA={'air_capture.py': '3a71e7e7fbbc5efcca49f61ba4048cfdd4db6efd8e3b082beeb81a566fafd8d3', 'air_tracks.py': '5e6b6ff1198115474dcf2442aa77c08452654642540cdf958a1bac95a0a018e3'}
+BASE_AUDIO_METHOD_SHA={'_write': '111ef4d9ddc26154ed1a7ce0d223731c06c888b2b574d3bce04ac771c7298978', 'flow': '3f866fc0c7b67c32a456902e5da321f6f1c09b14e67c89e13fbca13cacf0b021', 'point': '5fd28dcc47a64d68e96bb661989cbd90af1b806bc6549b7d6a99f5bc48cd1cba', '_heartbeat': '023de6ff41bab091e0815ad73345dec11b0d4f62886f911e19661e44372f8de2', '_signal': '6727ac68fc9a5d086256ca3a8fac7956db4a80c7bb03e45fa2e85f025bc51ed8'}
 import hashlib
 def canonical_ast(node):
     # Python3.14 ast.dump omits empty fields; normalized JSON is stable across3.10+.
@@ -330,6 +330,21 @@ class ActualCapture(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform=='linux','Actual Linux private directory/pidfd validation requires Linux CI')
 class LinuxGuards(unittest.TestCase):
+    def test_only_opted_in_camera_transport_has_room_for_long_audio_observation(self):
+        for role, flag, expected in (('transport','1',32768), ('transport','0',8192),
+                                     ('player','1',8192), ('capture','1',8192)):
+            with self.subTest(role=role, flag=flag), tempfile.TemporaryDirectory() as name, \
+                    patch.dict(os.environ, {'ALTNET_AIR_CAMERA_TRACE':flag}):
+                trace = diag.AudioTrace(role, name)
+                try:
+                    self.assertEqual(trace.event_limit, expected)
+                    for _ in range(9000):
+                        trace.point('loop', force=True)
+                    self.assertEqual(len(trace.events), min(9000, expected))
+                    self.assertEqual(trace.dropped, max(0, 9000 - expected))
+                finally:
+                    self.close(trace)
+
     def make(self,root):
         return diag.AudioTrace('capture',str(root))
     def close(self,t):
