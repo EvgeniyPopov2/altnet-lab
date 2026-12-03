@@ -1,0 +1,81 @@
+{
+  "sourceCommit": "978576aa8400552a4ce9730838c635aa30db5e61",
+  "release": "v0.5.6",
+  "files": [
+    {
+      "name": "deepfilternet-v0.5.6.tar.gz",
+      "url": "https://codeload.github.com/Rikorose/DeepFilterNet/tar.gz/978576aa8400552a4ce9730838c635aa30db5e61",
+      "bytes": 103726180,
+      "sha256": "61a0e88025b70643805ed1e0c29b9b07693b538be538dd189972fc15c1212075"
+    },
+    {
+      "name": "DeepFilterNet3_onnx.tar.gz",
+      "url": "https://raw.githubusercontent.com/Rikorose/DeepFilterNet/978576aa8400552a4ce9730838c635aa30db5e61/models/DeepFilterNet3_onnx.tar.gz",
+      "bytes": 7983136,
+      "sha256": "c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616"
+    }
+  ],
+  "schema": "altnet-dfn3-native-comparison-v1",
+  "rustToolchain": "1.79.0",
+  "timeLockCompatibility": "time0.3.28: pin pre-Rust1.80; no Cargo.lock update",
+  "baselineCommit": "b9610fda0f1b73c294d165600fc07da13a14e1e6",
+  "keyboardsLicense": {
+    "url": "https://raw.githubusercontent.com/microsoft/MS-SNSD/master/LICENSE",
+    "sha256": "9906940f61b1f0b533fa7d99baf55178b2808fbe113ea51dfbfad8572ccd5f2b",
+    "bytes": 1162
+  },
+  "sourcePins": {
+    "Cargo.lock": "bd24ae608740b97dcfecaecb93d4952a9bab8d0f0e9c72d510a0461187ce3726",
+    "Cargo.toml": "a643ae2ebea97c6b1144d7d24239bd49833a03d9ddf0002581d3712010acfe1d",
+    "libDF/Cargo.toml": "90b361cd67f7bafcbccda5877559730b084f1986796102f4efded80bee2a451d",
+    "libDF/src/capi.rs": "c325381b26f541c221466f62c5f6c2d10a96729d1b971d75aa34417c7802f791",
+    "libDF/src/wav_utils.rs": "045aa96f0716d680e9d2e5c971f23ba79e4ec5be6103748e0673bf75057b21c3",
+    "LICENSE": "f7ef673bf046d823dcd775bdd0768432bd8855f81d0e5e1290a0a48c42e2dca3",
+    "LICENSE-MIT": "24e6bb09c928af8d8e56268082f87413247ce36b39dd5d33add2f9893968065e",
+    "LICENSE-APACHE": "1eaee808c5fb6b4e895ba30425285a5cdc5dd25bba2cd230f264c2200c331aec"
+  },
+  "baselineFiles": {
+    "browser/tor-browser/linux/voice_transport.py": {
+      "destination": "native/voice_transport.py",
+      "sha256": "65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8"
+    },
+    "browser/tor-browser/linux/rnnoise/librnnoise.so": {
+      "destination": "native/rnnoise/librnnoise.so",
+      "sha256": "1456306983a5d9ea2846e9d817738420db7e20340216547375ffdd4f773966b5"
+    },
+    "browser/tor-browser/linux/rnnoise/COPYING": {
+      "destination": "licenses/rnnoise-COPYING",
+      "sha256": "45d37ca1cdb278c088e1aa85e0e65ca3a534ed86a28dcc96ca16810248a61d35"
+    },
+    "tests/external-air-av-probe.py": {
+      "destination": "external-air-av-probe.py",
+      "sha256": "1d585202080a8e8799d82e6df68fd362d4f7c25629cbe2ea45b0b6bd9b75042e"
+    }
+  },
+  "modelMembers": [
+    {
+      "name": "tmp/export/enc.onnx",
+      "type": "0",
+      "bytes": 1954042,
+      "sha256": "7c5399d3da8a50ebef1c1a0ae421b33376aa5e45d0e92df16da7e83c9c131916"
+    },
+    {
+      "name": "tmp/export/erb_dec.onnx",
+      "type": "0",
+      "bytes": 3292397,
+      "sha256": "ab669a1d10afe20911728b33053a452071042317a90581092b325da7b2f9d895"
+    },
+    {
+      "name": "tmp/export/df_dec.onnx",
+      "type": "0",
+      "bytes": 3340803,
+      "sha256": "23114ce3b0f6464b763ee62f7bb8aab6b2a129a21eabd5bcfe59413db05f278a"
+    },
+    {
+      "name": "tmp/export/config.ini",
+      "type": "0",
+      "bytes": 2067,
+      "sha256": "415eb925d44990d938fb739f514aa3662c1ec0ea836cff044fa1291b82cb4290"
+    }
+  ]
+}

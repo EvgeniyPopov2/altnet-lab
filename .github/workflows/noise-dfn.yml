@@ -1,0 +1,60 @@
+name: AltNet isolated DeepFilterNet comparison
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - qa/air-noise-dfn-20261203
+    paths:
+      - tests/air-noise-dfn*.py
+      - tests/fixtures/air-noise-dfn-upstream.json
+      - .github/workflows/noise-dfn.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: altnet-isolated-noise-dfn
+  cancel-in-progress: false
+
+jobs:
+  native-noise:
+    if: github.ref == 'refs/heads/qa/air-noise-dfn-20261203'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      RAYON_NUM_THREADS: '1'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - name: Bound experiment before checkout and dependency installation
+        shell: bash
+        run: echo "ALTNET_DFN_STOP_UNIX=$(( $(date +%s) + 1050 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install public offline analysis dependencies
+        run: |
+          timeout 90s sudo apt-get update -qq
+          timeout 120s sudo apt-get install -y --no-install-recommends python3-numpy python3-pil ffmpeg alsa-utils libopus0 build-essential pkg-config libssl-dev
+      - name: Verify fixed acoustic criteria and native ABI harness
+        run: |
+          /usr/bin/python3 -IB tests/air-noise-offline-tests.py
+          /usr/bin/python3 -IB tests/air-noise-dfn-tests.py
+      - name: Compile pinned C ABI and compare all recorded cases
+        run: >-
+          /usr/bin/python3 -IB tests/air-noise-dfn-runner.py --execute
+          --repository "$GITHUB_WORKSPACE"
+          --work "$RUNNER_TEMP/altnet-dfn-work"
+          --output "$RUNNER_TEMP/altnet-dfn-results"
+      - name: Keep bounded diagnostic evidence even when quality is insufficient
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: altnet-noise-dfn-${{ github.run_id }}
+          path: ${{ runner.temp }}/altnet-dfn-results/artifact/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
