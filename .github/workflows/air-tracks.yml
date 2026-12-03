@@ -44,6 +44,10 @@ jobs:
           python3 -IB tests/air-word-timeline-test.py
           python3 -B tests/voice-transport.py PlayoutReserveTests PlaybackBudgetTests RoomVoiceQueueTests ReceiveVideoTransitionTests
           python3 -B tests/network-storage-plan.py
+      - name: Native media TCP options and TLS loopback
+        run: |
+          mkdir -m700 "$RUNNER_TEMP/altnet-air-tcp"
+          sudo -n /usr/bin/python3 -IB tests/air-tcp-nodelay.py --native --artifacts "$RUNNER_TEMP/altnet-air-tcp"
       - name: Native Ubuntu screen capture on an isolated display
         run: |
           sudo apt-get update -qq
@@ -85,6 +89,7 @@ jobs:
             ${{ runner.temp }}/altnet-air-jitter/*.json
             ${{ runner.temp }}/altnet-air-jitter/*.pcm
             ${{ runner.temp }}/altnet-air-jitter/pulse.log
+            ${{ runner.temp }}/altnet-air-tcp/*.json
           if-no-files-found: ignore
           retention-days: 3
 
