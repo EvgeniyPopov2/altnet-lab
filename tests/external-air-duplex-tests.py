@@ -282,6 +282,88 @@ class FinishAndCleanupTests(unittest.TestCase):
 
 
 
+class StageDiagnosticTests(unittest.TestCase):
+    # Явный контракт, не копия константы измерителя: новые поля обязаны попасть
+    # в настоящий capture_window, а затем пережить сохранение JSON.
+    counters = (
+        "reserveSamples", "reserveTotalMs", "reserveLow", "reserveHealthy",
+        "creditMs", "voiceWindowMs", "frameWaitMs", "byteWaitMs", "picturePaceMs", "voiceWaitMs", "pacedMs",
+        "receiveVoiceHoldMs", "receivePanelHoldMs", "receiveRateHoldMs", "panelWaits", "panelEarlyAcks",
+        "lowReserveFrames",
+    )
+
+    def capture(self, before, after, changes=()):
+        clock = FinishAndCleanupTests.Clock()
+        stages = iter((before, after))
+        calls = []
+        def ui(op, **kwargs):
+            calls.append(op)
+            if op == "duplex_counter_start": return True
+            if op == "hd_stages": return next(stages)
+            if op == "hd_changes": return list(changes)
+            if op == "duplex_view":
+                done = clock.now >= 1
+                return {"complete": done, "error": False, "restored": done,
+                        "frames": min(30, int(clock.now * 30)), "width": 1280, "height": 720, "level": 0}
+            raise AssertionError(op)
+        with patch.dict(scope, time=clock):
+            result = qa["capture_window"](ui, 1)
+        self.assertEqual(calls.count("hd_stages"), 2)
+        self.assertNotIn("duplex_trace", calls)
+        self.assertTrue(result["observationComplete"])
+        return json.loads(json.dumps(result, allow_nan=False))
+
+    def test_existing_pressure_counters_survive_actual_phase_and_json(self):
+        expected = {key: i + 1 for i, key in enumerate(self.counters)}
+        expected.update(encoded=30, sent=29, acked=28, received=27, panel=26,
+                        sentBytes=2000, roundTripMs=3000, receivePayloadMs=17)
+        before = {key: 100 for key in expected}
+        after = {key: 100 + delta for key, delta in expected.items()}
+        result = self.capture(before, after)
+        self.assertEqual(result["stageCounts"], expected)
+        self.assertEqual(result["visibleFps"], 30)
+        self.assertEqual(result["seconds"], 1)
+
+    def test_probe_credit_voice_are_preserved_with_existing_quality_reasons(self):
+        values = ["trackQ.3.probe", "trackQ.4.credit", "trackQ.4.voice", "trackQ.2.device",
+                  "trackQ.1.queue", "trackQ.2.delivery", "trackQ.1.recover", "trackQ.0.start", "trackQ.1.network"]
+        result = self.capture({}, {}, values)
+        self.assertEqual(result["qualityChanges"], values)
+
+    def test_private_unknown_or_non_string_quality_diagnostics_do_not_escape(self):
+        private = "secret-invitation.onion/token"
+        values = ["trackQ.3.probe", "trackQ.1.unknown", "trackQ.4.voice." + private,
+                  "trackQ.4.voice\n" + private, private, None, 1, {"profile": private},
+                  "trackQ.4.voicе", "trackQ.1.voice\n"]  # Кириллическая е не входит в перечисление.
+        result = self.capture({}, {}, values)
+        self.assertEqual(result["qualityChanges"], ["trackQ.3.probe"])
+        self.assertNotIn(private, json.dumps(result))
+
+    def test_unknown_counter_names_and_private_values_do_not_escape(self):
+        private = "secret-invitation.onion/token"
+        result = self.capture({"creditMs": 5, "voiceWaitMs": private, private: 0, "url": 0},
+                              {"creditMs": 12, "voiceWaitMs": private, private: 100, "url": 1})
+        self.assertEqual(result["stageCounts"], {"creditMs": 7})
+        self.assertNotIn(private, json.dumps(result))
+        self.assertNotIn("url", result["stageCounts"])
+
+    def test_only_exact_nonnegative_monotonic_json_integers_are_kept(self):
+        invalid = ((0, True), (False, 1), (0, 1.0), (0, float("nan")),
+                   (0, float("inf")), (0, "1"), (-1, 1), (9, 8), (0, 2**53))
+        for before, after in invalid:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(self.capture({"reserveTotalMs": before},
+                                             {"reserveTotalMs": after})["stageCounts"], {})
+        result = self.capture({"reserveTotalMs": 2**53-2, "creditMs": 8},
+                              {"reserveTotalMs": 2**53-1, "creditMs": 8})
+        self.assertEqual(result["stageCounts"], {"reserveTotalMs": 1, "creditMs": 0})
+
+    def test_missing_or_reset_counter_is_not_forged_as_zero(self):
+        result = self.capture({"creditMs": 20, "frameWaitMs": 9, "byteWaitMs": 5},
+                              {"frameWaitMs": 2, "byteWaitMs": 8, "reserveLow": 100})
+        self.assertEqual(result["stageCounts"], {"byteWaitMs": 3})
+
+
 class TraceDiagnosticTests(unittest.TestCase):
     def test_trace_disabled_does_not_instrument_environment_or_call_ui(self):
         source = Path(__file__).with_name("ubuntu-identity-guest.py").read_text(encoding="utf8")
