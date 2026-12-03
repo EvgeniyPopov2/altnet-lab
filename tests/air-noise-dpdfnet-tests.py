@@ -188,6 +188,32 @@ class Streaming(unittest.TestCase):
         def forbidden():raise AssertionError('must not measure')
         self.assertTrue(D['pre_opus_measurement']({'valid':False},forbidden)['notAssessed'])
 
+    def test_real_frozen_calibrator_matches_exact_fixed_trailer(self):
+        path=HERE/'air-noise-reference.py'
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),
+            '48240bd8c90af38f1d325fdfa143df9480f536c33970a7de8473f137ed85509f')
+        core=runpy.run_path(str(path))
+        source=np.zeros(36*48000,dtype='<i2')
+        source[48000:48000*3]=np.random.default_rng(42).integers(-1000,1001,96000,dtype='<i2')
+        original=hashlib.sha256(source.tobytes()).hexdigest()
+        padded=np.concatenate((source,np.zeros(7680,dtype='<i2')))
+        delay=2400  # Known50ms at48k; no native inference or noisy alignment.
+        output=np.concatenate((np.zeros(delay,dtype='<i2'),padded[:-delay]))
+        with self.assertRaisesRegex(ValueError,'Invalid delay calibration source'):
+            core['calibrate_delay'](source[::3],output[::3])
+        measured=D['calibrate_with_tail'](source,output,core)
+        self.assertTrue(measured['valid']);self.assertEqual(measured['samples'],800)
+        self.assertEqual(measured['seconds'],.05);self.assertAlmostEqual(measured['correlation'],1.)
+        self.assertFalse(measured['perPartRealignment'])
+        self.assertEqual(hashlib.sha256(source.tobytes()).hexdigest(),original)
+        for malformed in (output[:-3],np.r_[output,np.zeros(3,dtype='<i2')],np.zeros_like(output)):
+            self.assertFalse(D['calibrate_with_tail'](source,malformed,core)['valid'])
+        self.assertFalse(D['calibrate_with_tail'](source[:-3],output[:-3],core)['valid'])
+        for seconds in (.120,.150):
+            lag=round(seconds*48000)
+            late=np.concatenate((np.zeros(lag,dtype='<i2'),padded[:-lag]))
+            self.assertFalse(D['calibrate_with_tail'](source,late,core)['valid'])
+
     def test_complete_comparison_and_failure_gates(self):
         results={v:result(v) for v in R['VARIANTS']}
         runs={v:dict(exitCode=0,terminationReason=None) for v in R['VARIANTS']}

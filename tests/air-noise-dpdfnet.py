@@ -104,6 +104,17 @@ def pre_opus_measurement(alignment, measure):
     return {**measure(), 'measurementValid': True}
 
 
+def calibrate_with_tail(source, output, core):
+    """The clean reference includes the identical fixed trailer actually rendered."""
+    try:
+        require(source.ndim == output.ndim == 1 and len(source) == 36*RATE
+            and len(output) == len(source)+TAIL_SAMPLES, 'Unexpected calibration duration')
+        padded = np.concatenate((source, np.zeros(TAIL_SAMPLES, dtype=source.dtype)))
+        return {'valid': True, **core['calibrate_delay'](padded[::3], output[::3])}
+    except ValueError:
+        return {'valid': False, 'samples': 0, 'seconds': None, 'provisionalAlignmentOnly': True}
+
+
 def run(args, report):
     gate, driver = load_helpers()
     harness = driver['load_harness']()
@@ -156,10 +167,7 @@ def run(args, report):
         return measured
 
     def calibrate(source, output):
-        try:
-            return {'valid': True, **core['calibrate_delay'](source[::3], output[::3])}
-        except ValueError:
-            return {'valid': False, 'samples': 0, 'seconds': None, 'provisionalAlignmentOnly': True}
+        return calibrate_with_tail(source, output, core)
 
     for ref in reference['cases']:
         case, offset, scale = ref['case'], ref['offsetSamples'], ref['voiceScale']
