@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import runpy
 import subprocess
+import stat
 import tempfile
 import types
 import unittest
@@ -278,6 +279,200 @@ class FinishAndCleanupTests(unittest.TestCase):
             self.assertFalse(value["passed"])
             self.assertEqual(value["mediaCleanup"]["failedCommands"], ["hd_camera"])
             self.assertIn("av_stop", calls)
+
+
+
+class TraceDiagnosticTests(unittest.TestCase):
+    def test_trace_disabled_does_not_instrument_environment_or_call_ui(self):
+        source = Path(__file__).with_name("ubuntu-identity-guest.py").read_text(encoding="utf8")
+        data = qa["new_report"]("node1")
+        with patch.dict(scope, TRACE_DIAGNOSTICS=False):
+            disabled = qa["instrument_identity"](source)
+            qa["trace_checkpoint"](lambda *a, **k: self.fail("Disabled trace called UI"), data, "final", export=True)
+            with self.assertRaises(RuntimeError): qa["panel_command"](None, "duplex_trace", {"tag": "final"})
+        self.assertNotIn('os.environ["ALTNET_AIR_TRACE"]', disabled)
+        self.assertNotIn("audioTrace", data)
+        compile(disabled, "trace-disabled-identity", "exec")
+        with patch.dict(scope, TRACE_DIAGNOSTICS=True):
+            enabled = qa["instrument_identity"](source)
+        self.assertEqual(enabled.count('os.environ["ALTNET_AIR_TRACE"] = "1"'), 1)
+        self.assertEqual(enabled.replace('\n    os.environ["ALTNET_AIR_TRACE"] = "1"', ""), disabled)
+        compile(enabled, "trace-enabled-identity", "exec")
+
+    def test_failed_checkpoint_contains_only_failure_class(self):
+        data = qa["new_report"]("node1")
+        secret = "private-onion-invitation-token"
+        with patch.dict(scope, TRACE_DIAGNOSTICS=True):
+            qa["trace_checkpoint"](lambda *a, **k: (_ for _ in ()).throw(RuntimeError(secret)), data, "limited")
+        self.assertEqual(data["audioTrace"], [{"tag": "limited", "failureType": "RuntimeError", "complete": False}])
+        self.assertNotIn(secret, json.dumps(data))
+
+    def test_checkpoint_summary_does_not_persist_private_directory(self):
+        data = qa["new_report"]("node1")
+        summary = {"complete": False, "copied": 2, "rawMediaCollected": False}
+        with patch.dict(scope, TRACE_DIAGNOSTICS=True):
+            qa["trace_checkpoint"](lambda *a, **k: {"summary": summary,
+                "privateDirectory": "/private/test-profile/secret-name"}, data, "free")
+        self.assertEqual(data["audioTrace"], [{"tag": "free", "summary": summary}])
+        self.assertNotIn("secret-name", json.dumps(data))
+
+    def test_host_trace_interruption_cannot_skip_media_shutdown(self):
+        for failure in (RuntimeError, KeyboardInterrupt):
+            calls = []
+            endpoint = types.SimpleNamespace(cmd=lambda *a, **k: None)
+            def checkpoint(*a, **k): raise failure("must-not-be-exported")
+            def stop(ui, data):
+                calls.append("shutdown")
+                data["mediaCleanup"] = {"passed": True}
+            with patch.dict(scope, trace_checkpoint=checkpoint, shutdown_media=stop):
+                with self.assertRaises(failure):
+                    qa["host"](endpoint, lambda *a: None,
+                               lambda *a: (_ for _ in ()).throw(ValueError("call failed")), lambda *a: None)
+            self.assertEqual(calls, ["shutdown"])
+            self.assertEqual(endpoint.duplex_report["failureType"], "ValueError")
+            self.assertTrue(endpoint.duplex_report["mediaCleanup"]["passed"])
+            self.assertNotIn("must-not-be-exported", json.dumps(endpoint.duplex_report))
+
+    def test_runner_trace_failure_retains_all_phases_and_cleanup(self):
+        for failure in (RuntimeError, KeyboardInterrupt):
+            data, saved, operations = qa["new_report"]("github-ubuntu"), [], []
+            base = report()
+            def ui(op, **kwargs):
+                operations.append(op)
+                if op == "duplex_trace":
+                    # KeyboardInterrupt только на final: обе ветки проходили один и тот же звонок.
+                    if failure is RuntimeError or kwargs["tag"] == "final":
+                        raise failure("secret-trace-identity")
+                    return {"summary": {"complete": True}, "privateDirectory": "/private/not-exported"}
+                if op == "av_duplex_speech": return speech(240)
+                if op == "duplex_camera_state": return {"inactiveVerified": True, "stopButtons": 0}
+                return True
+            @contextmanager
+            def controller(): yield lambda rates: nullcontext()
+            av = {"bandwidth_control": controller, "voice_octets": lambda: nullcontext(lambda: [1000,1000]),
+                  "wire_counts": lambda: [10000,10000]}
+            with patch.dict(scope, TRACE_DIAGNOSTICS=True,
+                    dependencies=lambda: ({}, av, {"exchange": lambda *a, **k: True}),
+                    prepare=lambda ui: {"gestureRejected": True, "nativeInactive": True},
+                    identity=lambda ui: ("local-room",1,()), begin_camera=lambda ui: None,
+                    phase_sample=lambda ui, phase, original: copy.deepcopy(base["phases"][phase]),
+                    outage_sample=lambda *a, **k: {"recoveryVerdict": {"passed": True}},
+                    persist=lambda value: saved.append(copy.deepcopy(value))):
+                if failure is KeyboardInterrupt:
+                    with self.assertRaises(KeyboardInterrupt): qa["runner"](ui, {"duplex_report": data})
+                else:
+                    qa["runner"](ui, {"duplex_report": data})
+            self.assertEqual(list(data["phases"]), list(qa["PHASES"]))
+            self.assertTrue(data["completed"])
+            self.assertTrue(data["mediaCleanup"]["passed"])
+            self.assertIn("av_stop", operations)
+            self.assertEqual(saved[-1], data)
+            self.assertNotIn("secret-trace-identity", json.dumps(data))
+            if failure is RuntimeError:
+                self.assertEqual([r["tag"] for r in data["audioTrace"]], [*qa["PHASES"], "final"])
+                self.assertTrue(all(r["complete"] is False for r in data["audioTrace"]))
+
+    def test_probe_executes_open_without_activation_and_validates_actual_inactive_snapshot(self):
+        snippets = []
+        panel = types.SimpleNamespace(b=types.SimpleNamespace(panel=lambda text: snippets.append(text)))
+        qa["panel_command"](panel, "duplex_consent_probe", {})
+        harness = r"""
+const assert=require('node:assert/strict');let text='';
+process.stdin.setEncoding('utf8');process.stdin.on('data',v=>text+=v);process.stdin.on('end',async()=>{
+const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+for(const mode of ['secure','bypass','native-error']){
+ const calls=[];let active=false;
+ const win={altNetVoice:{air:async(op,json)=>{
+  const args=JSON.parse(json);calls.push({op,args});
+  if(op==='airPoll')return {room:'private-fixture-room'};
+  if(op==='airTrackOpen'){
+   assert.equal(args.native,true);assert.equal(args.resume,true);assert.equal(args.asyncOpen,true);
+   assert.equal(args.source,'camera');assert.equal(args.format,'720p30');
+   if(mode==='secure')throw Error('Trusted gesture required');
+   if(mode==='native-error')return {airError:'unavailable'};
+   active=true;return {id:'control'};
+  }
+  if(op==='airTrackPoll'){
+   // Этот контракт совпадает с Tracks.snapshot: пропущенный formats отвергается.
+   if(!Array.isArray(args.formats))return {airError:'Missing formats'};
+   return {local:active?{id:'control'}:null,pending:false,reconnecting:null};
+  }
+  if(op==='airTrackStop'){assert.equal(args.cancelPending,true);active=false;return null;}
+  throw Error('Unexpected operation');
+ }}};
+ const result=await new AsyncFunction('win',text)(win);
+ assert.equal(result.gestureRejected,mode==='secure');
+ assert.equal(result.nativeInactive,mode!=='bypass');
+ assert.equal(calls.filter(r=>r.op==='airTrackOpen').length,1);
+ assert.equal(calls.filter(r=>r.op==='airTrackStop').length,mode==='secure'?0:1);
+ assert.equal(active,false);
+}
+process.stdout.write(JSON.stringify({passed:3}));
+}).on('error',()=>process.exit(1));
+"""
+        result = subprocess.run(["node", "-e", harness], input=snippets[0],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"passed": 3})
+
+    def test_collector_rejects_non_numeric_private_payload(self):
+        collector = runpy.run_path(str(Path(__file__).with_name("air-audio-trace-collect.py")))
+        ready = {"schema":"altnet-audio-trace-ready-v1", "pid":7, "role":"transport", "originNs":1, "epochNs":2}
+        self.assertEqual(collector["validate"]("audio-trace-transport-7.ready.json", ready), ready)
+        for extra in ({"url":"secret"}, {"pcm":[1,2]}, {"invite":"secret"}):
+            with self.assertRaises(ValueError):
+                collector["validate"]("audio-trace-transport-7.ready.json", {**ready, **extra})
+
+    def test_final_export_is_bounded_and_rejects_unsafe_entries(self):
+        # Только RAM-модель файловой системы: выполняется настоящий export-код, без chmod на Windows.
+        for case in ("valid", "foreign-name", "symlink", "hardlink", "foreign-owner", "oversize", "foreign-directory", "too-many"):
+            with self.subTest(case=case):
+                copies, modes = [], []
+                files = ["audio-trace-player-7.ready.json", "collection.json"]
+                if case == "foreign-name": files[1] = "synthetic-audio.pcm"
+                if case == "too-many": files = [f"audio-trace-player-7.{i:04d}.json" for i in range(258)]
+                class FakePath:
+                    def __init__(self, value): self.value = str(value).replace('\\', '/')
+                    @property
+                    def name(self): return self.value.rsplit('/',1)[-1]
+                    @property
+                    def parent(self): return FakePath(self.value.rsplit('/',1)[0])
+                    def __truediv__(self, child): return FakePath(self.value+'/'+str(child))
+                    def __str__(self): return self.value
+                    def resolve(self): return self
+                    def exists(self): return False
+                    def is_absolute(self): return self.value.startswith('/')
+                    def is_symlink(self): return False
+                    def mkdir(self, mode): modes.append(mode)
+                    def iterdir(self): return [self/name for name in files]
+                    def lstat(self):
+                        directory = self.value == '/owned/source'
+                        mode = stat.S_IFDIR | 0o700 if directory else stat.S_IFREG | 0o600
+                        owner, links, size = 7, 1, 123
+                        if directory and case == "foreign-directory": mode=stat.S_IFDIR|0o755
+                        if not directory:
+                            if case == "symlink": mode=stat.S_IFLNK|0o777
+                            if case == "hardlink": links=2
+                            if case == "foreign-owner": owner=8
+                            if case == "oversize": size=2*1024*1024+1
+                        return types.SimpleNamespace(st_mode=mode, st_uid=owner, st_nlink=links, st_size=size)
+                data=qa["new_report"]("github-ubuntu")
+                with patch.dict(scope, TRACE_DIAGNOSTICS=True, Path=FakePath), \
+                        patch.object(scope["os"], "geteuid", return_value=7, create=True), \
+                        patch.object(scope["os"], "chmod", side_effect=lambda *a: None), \
+                        patch.object(scope["shutil"], "copyfile", side_effect=lambda a,b: copies.append((str(a),str(b)))), \
+                        patch.dict(scope["os"].environ, ALTNET_QA_RESULT='/owned/result/duplex.json'):
+                    qa["trace_checkpoint"](lambda *a, **k: {"summary":{"complete":True},
+                        "privateDirectory":"/owned/source"}, data, "final", export=True)
+                if case == "valid":
+                    self.assertEqual(data["numericTraceExport"]["files"],2)
+                    self.assertEqual(data["numericTraceExport"]["bytes"],246)
+                    self.assertEqual(len(copies),2)
+                    self.assertEqual(modes,[0o700])
+                else:
+                    self.assertNotIn("numericTraceExport",data)
+                    self.assertFalse(data["audioTrace"][-1]["complete"])
+                self.assertNotIn('/owned/source',json.dumps(data))
 
 
 class PresentedCounterTests(unittest.TestCase):

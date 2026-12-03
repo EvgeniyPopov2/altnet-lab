@@ -82,6 +82,17 @@ def baseline_tree(name):
     return ast.parse(original.decode("utf-8"))
 
 
+def observation_algorithm(tree, name):
+    # Reserve and PauseRecovery now have intentional history/speech-preservation
+    # revisions, tested separately and in the real Pulse replay. Keep the original,
+    # SHA-pinned player fixture as the pre-fix replay reference; all remaining
+    # scheduling, PCM, Pulse and codec code still has to match after trace removal.
+    if name == "air_playout.py":
+        tree.body = [node for node in tree.body
+                     if not (isinstance(node, ast.ClassDef) and node.name in ("Reserve", "PauseRecovery"))]
+    return ast.dump(tree, include_attributes=False)
+
+
 def memory_trace():
     t = diag.AudioTrace.__new__(diag.AudioTrace)
     t.origin = 100_000_000
@@ -120,8 +131,17 @@ else:raise AssertionError('missing marker')
                 tree = StripTrace().visit(ast.parse((ROOT / name).read_text(encoding="utf-8")))
                 # AST fields vary across Python3.10/3.14; parse both exact
                 # source versions in this interpreter rather than pinning a dump.
-                self.assertEqual(ast.dump(tree, include_attributes=False),
-                    ast.dump(baseline_tree(name), include_attributes=False))
+                self.assertEqual(observation_algorithm(tree, name),
+                    observation_algorithm(baseline_tree(name), name))
+
+    def test_observation_guard_still_detects_changed_pulse_budget(self):
+        original = baseline_tree("air_playout.py")
+        changed = baseline_tree("air_playout.py")
+        budget = next(node for node in changed.body if isinstance(node, ast.FunctionDef)
+                      and node.name == "attributes")
+        budget.body = ast.parse("return None").body
+        self.assertNotEqual(observation_algorithm(original, "air_playout.py"),
+                            observation_algorithm(changed, "air_playout.py"))
 
     def test_baseline_byte_change_is_rejected(self):
         with patch.object(Path,"read_bytes",return_value=b"pass\n"):

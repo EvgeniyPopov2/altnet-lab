@@ -24,6 +24,11 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "browser/tor-browser/linux"))
 import voice_transport as voice
+import runpy
+
+# Отдельный чистый набор также входит в полный Linux-прогон этого файла.
+HistoryReserveTests = runpy.run_path(str(Path(__file__).with_name('air-reserve-history.py')))['HistoryReserveTests']
+QuietSpeechRecoveryTests = runpy.run_path(str(Path(__file__).with_name('air-pause-recovery.py')))['QuietSpeechRecoveryTests']
 
 
 def isolated_endpoint(config_file):

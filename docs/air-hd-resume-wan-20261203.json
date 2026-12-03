@@ -1,0 +1,275 @@
+{
+  "schema": "altnet-hd-camera-wan-summary-v1",
+  "date": "2026-12-03",
+  "sourceCommit": "845091b625a6d7dec01e199ef91ae81b5573b063",
+  "qaCommit": "c97d9f315854abf845313e112399faf1047eee08",
+  "archiveSha256": "1589165616ef42f4aee5be196bd31a8bf22a02406cd873bfe3a31e9b8cd8bd3a",
+  "workflow": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47052606145",
+  "overallPassed": false,
+  "syntheticMediaOnly": true,
+  "audioTraceEnabled": true,
+  "freshPhysicalDeviceAcceptance": false,
+  "phases": {
+    "free": {
+      "node1": {
+        "visibleFps": 15.833333333333334,
+        "maxFrameGapMs": 782.6217869999819,
+        "speechVerdict": {
+          "passed": false,
+          "failures": [
+            "output:cadence"
+          ]
+        },
+        "speech": {
+          "output": {
+            "phrases": 15,
+            "interiorPhrases": 15,
+            "completeInterior": 15,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.44,
+            "unmatchedStartSeconds": 0.74,
+            "unmatchedEndSeconds": 3.26
+          },
+          "microphone": {
+            "phrases": 15,
+            "interiorPhrases": 15,
+            "completeInterior": 15,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.0,
+            "unmatchedStartSeconds": 1.19,
+            "unmatchedEndSeconds": 2.89
+          }
+        }
+      },
+      "github-ubuntu": {
+        "visibleFps": 15.133333333333333,
+        "maxFrameGapMs": 1067.2744200000016,
+        "speechVerdict": {
+          "passed": false,
+          "failures": [
+            "output:cadence",
+            "microphone:edge"
+          ]
+        },
+        "speech": {
+          "output": {
+            "phrases": 15,
+            "interiorPhrases": 15,
+            "completeInterior": 15,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.59,
+            "unmatchedStartSeconds": 1.44,
+            "unmatchedEndSeconds": 2.24
+          },
+          "microphone": {
+            "phrases": 14,
+            "interiorPhrases": 14,
+            "completeInterior": 14,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.0,
+            "unmatchedStartSeconds": 3.4,
+            "unmatchedEndSeconds": 4.68
+          }
+        }
+      }
+    },
+    "limited": {
+      "node1": {
+        "visibleFps": 9.616666666666667,
+        "maxFrameGapMs": 2614.114572999999,
+        "speechVerdict": {
+          "passed": false,
+          "failures": [
+            "output:cadence"
+          ]
+        },
+        "speech": {
+          "output": {
+            "phrases": 14,
+            "interiorPhrases": 14,
+            "completeInterior": 14,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.4,
+            "unmatchedStartSeconds": 4.25,
+            "unmatchedEndSeconds": 3.47
+          },
+          "microphone": {
+            "phrases": 14,
+            "interiorPhrases": 14,
+            "completeInterior": 14,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.0,
+            "unmatchedStartSeconds": 3.78,
+            "unmatchedEndSeconds": 4.27
+          }
+        }
+      },
+      "github-ubuntu": {
+        "visibleFps": 9.066666666666666,
+        "maxFrameGapMs": 3182.702271999995,
+        "speechVerdict": {
+          "passed": false,
+          "failures": [
+            "output:cadence",
+            "output:edge"
+          ]
+        },
+        "speech": {
+          "output": {
+            "phrases": 14,
+            "interiorPhrases": 14,
+            "completeInterior": 14,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.0,
+            "unmatchedStartSeconds": 3.53,
+            "unmatchedEndSeconds": 5.0
+          },
+          "microphone": {
+            "phrases": 15,
+            "interiorPhrases": 15,
+            "completeInterior": 15,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.0,
+            "unmatchedStartSeconds": 1.91,
+            "unmatchedEndSeconds": 2.1
+          }
+        }
+      }
+    },
+    "restored": {
+      "node1": {
+        "visibleFps": 18.866666666666667,
+        "maxFrameGapMs": 666.7155040000798,
+        "speechVerdict": {
+          "passed": false,
+          "failures": [
+            "output:cadence"
+          ]
+        },
+        "speech": {
+          "output": {
+            "phrases": 22,
+            "interiorPhrases": 22,
+            "completeInterior": 22,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.0,
+            "unmatchedStartSeconds": 2.94,
+            "unmatchedEndSeconds": 3.32
+          },
+          "microphone": {
+            "phrases": 22,
+            "interiorPhrases": 22,
+            "completeInterior": 22,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.0,
+            "unmatchedStartSeconds": 2.31,
+            "unmatchedEndSeconds": 3.74
+          }
+        }
+      },
+      "github-ubuntu": {
+        "visibleFps": 18.511111111111113,
+        "maxFrameGapMs": 583.7867330000154,
+        "speechVerdict": {
+          "passed": false,
+          "failures": [
+            "output:edge"
+          ]
+        },
+        "speech": {
+          "output": {
+            "phrases": 22,
+            "interiorPhrases": 22,
+            "completeInterior": 22,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.0,
+            "unmatchedStartSeconds": 0.95,
+            "unmatchedEndSeconds": 5.08
+          },
+          "microphone": {
+            "phrases": 22,
+            "interiorPhrases": 22,
+            "completeInterior": 22,
+            "sequenceBreaks": 0,
+            "longestPhraseInterval": 4.0,
+            "unmatchedStartSeconds": 3.84,
+            "unmatchedEndSeconds": 2.2
+          }
+        }
+      }
+    }
+  },
+  "safety": {
+    "dataFilesPreserved": 60,
+    "servicesPreserved": true,
+    "cleanup": true,
+    "secretAndDraftRemoved": true,
+    "windowsSecurityAndPersonalVpnUnchanged": true
+  },
+  "endpoints": {
+    "node1": {
+      "consentPreflight": {
+        "gestureRejected": true,
+        "nativeInactive": true
+      },
+      "sweepVerdict": {
+        "passed": false,
+        "failures": [
+          "free:speech",
+          "free:smoothness",
+          "limited:speech",
+          "restored:speech",
+          "restored:smoothness",
+          "continuous:speech"
+        ],
+        "steadyHeights": {
+          "free": 360.0,
+          "limited": 144.0,
+          "restored": 360
+        },
+        "minimumFpsIsAcceptanceFloorNotEncoderCap": true
+      },
+      "tailFps": 18.360096741500495,
+      "sameSession": true,
+      "sameInternalWorkers": true,
+      "mediaCleanup": true
+    },
+    "github-ubuntu": {
+      "consentPreflight": {
+        "gestureRejected": true,
+        "nativeInactive": true
+      },
+      "sweepVerdict": {
+        "passed": false,
+        "failures": [
+          "free:speech",
+          "free:smoothness",
+          "limited:speech",
+          "restored:speech",
+          "restored:smoothness",
+          "continuous:speech"
+        ],
+        "steadyHeights": {
+          "free": 360.0,
+          "limited": 144.0,
+          "restored": 360
+        },
+        "minimumFpsIsAcceptanceFloorNotEncoderCap": true
+      },
+      "tailFps": 16.259739438051504,
+      "sameSession": true,
+      "sameInternalWorkers": true,
+      "mediaCleanup": true
+    }
+  },
+  "runnerRecovery": {
+    "threeFramesAfterRestoreSeconds": 14.1024010181427,
+    "firstVoicedMonitorAfterRestoreSeconds": 10.040000000000001,
+    "voiceRmsIsNotWordLatency": true
+  },
+  "evidenceSha256": {
+    "host-report.json": "dae2215d158386b442e0273b676ed0b5fb3e56612e3b79bbe68ea1310d49d435",
+    "runner-report.json": "a733e521af02679bb33d53fe45483e59cfb1f8a8737f6a65568339ca29d9a133",
+    "duplex-wan-measurements.zip": "2a3e64fd9f4998b6132c88ac790d178a7cd7b0efe25f6b4d5319c0a73047ffa5"
+  }
+}

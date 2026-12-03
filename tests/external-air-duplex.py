@@ -20,14 +20,15 @@ from urllib.parse import urlparse
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-DIGEST = "3c202c96ebe90279dd5bca4e7df9eb6e69af48b1c16598dc1e11f2b499f0dff1"
-SOURCE = "5f0798c7dd4ed4c6f61e9acec94ee90161c84f57"
+DIGEST = '1589165616ef42f4aee5be196bd31a8bf22a02406cd873bfe3a31e9b8cd8bd3a'
+SOURCE = '845091b625a6d7dec01e199ef91ae81b5573b063'
 PHASES = {"free": 60, "limited": 60, "restored": 90}
 FORMAT = "720p30"
-LIMIT_KBIT = 180
+LIMIT_KBIT = 95
+TRACE_DIAGNOSTICS = True
 OUTAGE_SECONDS = 22
 RECOVERY_WINDOW = 120
-CRITICAL = {'Browser/altnet-linux/air_capture.py': '6508c6f0b270a98842578dd0c9709631dc84bfc9360ff76f8fdb514d45bf2856', 'Browser/altnet-linux/air_tracks.py': 'eaa06edd7fb9c6d49538e72677dd569c23210e100601b2d1bebcf264dae4f6cb', 'Browser/altnet-linux/air_playout.py': 'bb8931a232f05cc875c28f02fd936570954c40aec53b50ec1fe464bc8fcd591d', 'Browser/altnet-linux/voice_transport.py': '45575063905b939e251206f17405625fc3ad4a573b1b2fa362e4d3f852e36a01', 'Browser/altnet-linux/contact_air.py': 'cf9aba9f0f6a124c971067506ebd4b46beb0ed4977ae46f118171e5eca8e5ed9', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '977ff95fad9a68a0906ce74feea64a53b680c31369728a1d3287dc57f65cf68c', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba'}
+CRITICAL = {'Browser/altnet-linux/air_capture.py': '6508c6f0b270a98842578dd0c9709631dc84bfc9360ff76f8fdb514d45bf2856', 'Browser/altnet-linux/air_tracks.py': 'be5836a5afe28394e239ca4dbc777c304a9077b7a2e2285d83d0d43086a85df6', 'Browser/altnet-linux/air_playout.py': 'c98a9d4f2d9343ab81b8e6547ddd3f2b7f1a514382f0d06c7e6066f957771ba8', 'Browser/altnet-linux/voice_transport.py': '65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8', 'Browser/altnet-linux/contact_air.py': '44ff67c2f67234b4133ed71f4ca61b1c9448701948d9b582c7ca28d21e64ba50', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '8ae9b512c3d283ba33c0021379d329ce93a8f8ca4f7a7bb7a4347d269d9365b9'}
 PRESENTED_COUNTER = r"""
 // Browser.panel body. QA only: args[0] is the measurement duration in seconds.
 let stage = win.document.querySelector('.air-track-stage');
@@ -281,11 +282,24 @@ def instrument_identity(source):
         '            return self._duplex_qa["panel_command"](self, op, data)\n')
     probe = '                    av_probe = probe(args.name,root,stack,ui,media)'
     require(source.count(probe) == 1, "PCM probe hook changed")
-    return source.replace(probe,
+    source = source.replace(probe,
         '                    probe = runpy.run_path(str(Path(__file__).with_name("external-air-duplex.py")))["extend_probe"](probe)\n' + probe)
+    if TRACE_DIAGNOSTICS:
+        marker = '    os.environ["ALTNET_AIR_DIAGNOSTICS"] = str(diag)'
+        require(source.count(marker) == 1, "Private diagnostics hook changed")
+        source = source.replace(marker, marker + '\n    os.environ["ALTNET_AIR_TRACE"] = "1"')
+    return source
 
 
 def panel_command(panel, op, data):
+    if op == "duplex_trace":
+        require(TRACE_DIAGNOSTICS and data.get("tag") in (*PHASES, "final"), "Unknown trace checkpoint")
+        diag = Path(os.environ["ALTNET_AIR_DIAGNOSTICS"])
+        target = diag.parent / ("audio-trace-" + data["tag"])
+        collector = runpy.run_path(str(HERE / "air-audio-trace-collect.py"))
+        result = collector["collect"](diag, target)
+        # This private path is consumed only by the local runner, never persisted.
+        return {"summary": result, "privateDirectory": str(target)}
     if op == "duplex_consent_probe":
         # Выполняется до включения камер, вне настоящего события нажатия.
         # Ошибка нативной команды сама по себе не доказывает проверку жеста:
@@ -296,7 +310,7 @@ def panel_command(panel, op, data):
             format:'720p30',native:true,resume:true,negotiate:true,asyncOpen:true,
             spatial:true,reserveFeedback:true,encoders:['720p30']}));}
           catch {gestureRejected=true;}
-          const before=await win.altNetVoice.air('airTrackPoll',JSON.stringify({room}));
+          const before=await win.altNetVoice.air('airTrackPoll',JSON.stringify({room,formats:[]}));
           const inactive=!before.airError && !before.local && !before.pending && !before.reconnecting;
           if(!gestureRejected || !inactive)
             await win.altNetVoice.air('airTrackStop',JSON.stringify({room,cancelPending:true}));
@@ -603,6 +617,8 @@ def compare_endpoints(host, runner):
 
 def new_report(role):
     return {"schema": "altnet-wan-duplex-v1", "role": role, "sourceCommit": SOURCE,
+            "audioTraceEnabled": TRACE_DIAGNOSTICS,
+            "uninstrumentedReleaseAcceptance": False,
             "archiveSha256": DIGEST, "requestedFormat": FORMAT, "phaseSeconds": PHASES,
             "limitKbitPerDirection": [LIMIT_KBIT, LIMIT_KBIT], "phases": {}, "completed": False,
             "criteria": {"steadyMinimumFps": 10, "steadyMaxFrameGapMs": 250,
@@ -670,6 +686,7 @@ def runner(ui, cfg):
                         row["wireKbitPerSecond"] = [(a-b)*8/elapsed/1000 for a,b in zip(av["wire_counts"](), before)]
                         row["voiceWireKbitPerSecond"] = [n*8/elapsed/1000 for n in voice_bytes()]
                     persist(report)
+                    trace_checkpoint(ui, report, phase)
                     exchange("avDone" + phase, True)
                     exchange("avAck" + phase)
         ui("av_duplex_mark", name="all-end")
@@ -689,8 +706,11 @@ def runner(ui, cfg):
         exchange("avDonefinished", True)
         report["completed"] = True
     finally:
-        shutdown_media(ui, report)
-        persist(report)
+        try:
+            trace_checkpoint(ui, report, "final", export=True)
+        finally:
+            shutdown_media(ui, report)
+            persist(report)
     require(endpoint_completed(report) and report["sweepVerdict"]["passed"] and report["peerSweepPassed"] and
             report["outage"]["recoveryVerdict"]["passed"] and report["peerRecoveryPassed"],
             "Duplex call did not meet declared criteria")
@@ -716,6 +736,7 @@ def host(e, slot, wait, mark):
             wait(lambda: slot("avReady" + phase), bool, "external phase ready", 180)
             slot("avGo" + phase, True)
             report["phases"][phase] = phase_sample(ui, phase, original)
+            trace_checkpoint(ui, report, phase)
             wait(lambda: slot("avDone" + phase), bool, "external phase complete", 180)
             slot("avAck" + phase, True)
             mark("Measured duplex phase " + phase)
@@ -735,9 +756,50 @@ def host(e, slot, wait, mark):
     except Exception as exc:
         report["failureType"] = type(exc).__name__
     finally:
-        shutdown_media(ui, report)
+        try:
+            trace_checkpoint(ui, report, "final")
+        finally:
+            shutdown_media(ui, report)
     # Возвращаем отрицательный результат, чтобы orchestrator мог сохранить и сравнить обе стороны.
     return report
+
+
+def trace_checkpoint(ui, report, tag, export=False):
+    if not TRACE_DIAGNOSTICS:
+        return
+    rows = report.setdefault("audioTrace", [])
+    try:
+        result = ui("duplex_trace", tag=tag)
+        rows.append({"tag": tag, "summary": result["summary"]})
+        if export:
+            import shutil
+            import stat
+            import re
+            source = Path(result["privateDirectory"])
+            root = Path(os.environ.get("ALTNET_QA_RESULT", "duplex-results.json")).resolve().parent
+            target = root / "duplex-audio-trace"
+            require(not target.exists(), "Trace export already exists")
+            info = source.lstat()
+            require(source.is_absolute() and not source.is_symlink() and stat.S_ISDIR(info.st_mode)
+                    and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+                    "Trace export ownership differs")
+            target.mkdir(mode=0o700)
+            total = 0
+            paths = list(source.iterdir())
+            require(len(paths) <= 257, "Too many trace exports")
+            for path in paths:
+                require(re.fullmatch(r"(?:audio-trace-(?:transport|player)-[0-9]+\.(?:ready|checkpoints|[0-9]{4})|collection)\.json", path.name),
+                        "Unexpected trace export name")
+                info = path.lstat()
+                require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
+                        and info.st_size <= 2*1024*1024, "Trace export entry differs")
+                total += info.st_size
+                require(total <= 48*1024*1024, "Trace export too large")
+                shutil.copyfile(path, target/path.name)
+                os.chmod(target/path.name, 0o600)
+            report["numericTraceExport"] = {"files": len(paths), "bytes": total, "content": "sanitized numeric events only"}
+    except Exception as exc:
+        rows.append({"tag": tag, "failureType": type(exc).__name__, "complete": False})
 
 
 @contextmanager

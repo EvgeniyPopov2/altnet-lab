@@ -63,6 +63,8 @@ class InputWait:
 
 
 class Reserve:
+    MAX_STABLE_SECONDS = 4 * STABLE_SECONDS
+
     def __init__(self):
         self.target = SHORT
         self.last = None
@@ -70,6 +72,9 @@ class Reserve:
         self.video = False
         self.ignore_gap_until = 0.0
         self.recovering = False
+        self.decay_wait = STABLE_SECONDS
+        self.last_decay = None
+        self.short_since = None
 
     def observe(self, now, *, video, start, underrun, input_wait=None):
         # Native-путь передаёт только наблюдаемое ожидание входа при свободном
@@ -84,7 +89,17 @@ class Reserve:
             self.target = SHORT
             self.recovering = False
             self.ignore_gap_until = now
+            self.decay_wait = STABLE_SECONDS
+            self.last_decay = self.short_since = None
         elif (gap >= 0.18 and now >= self.ignore_gap_until) or underrun:
+            # Если вскоре после уменьшения запаса вход снова опустел,
+            # следующую попытку откладываем: 8 → 16 → 32 с. Сам первый
+            # разрыв не меняет привычное время возврата короткой задержки.
+            if self.last_decay is not None and 0 <= now-self.last_decay <= STABLE_SECONDS:
+                self.decay_wait = min(self.MAX_STABLE_SECONDS, 2 * self.decay_wait)
+            # Один underrun и ожидание того же PCM — один эпизод. Пока
+            # нового уменьшения не было, повторный callback не удваивает срок.
+            self.last_decay = self.short_since = None
             # При большом пропуске запас нужен уже для следующего слова.
             self.target = LONG
             self.recovering = False
@@ -92,13 +107,22 @@ class Reserve:
         elif gap >= 0.11 and now >= self.ignore_gap_until:
             self.target = max(self.target, MEDIUM)
             self.stable_since = now
-        elif self.stable_since is not None and now - self.stable_since >= STABLE_SECONDS:
+            self.short_since = None
+        elif self.stable_since is not None and now - self.stable_since >= self.decay_wait:
             if self.target != SHORT:
                 # После уменьшения буфера сервер временно перестаёт запрашивать кадры.
                 self.ignore_gap_until = now + 0.65
                 self.recovering = True
                 self.target = MEDIUM if self.target == LONG else SHORT
+                self.last_decay = now
+                self.short_since = now if self.target == SHORT else None
             self.stable_since = now
+        # История локальна одному потоку и конечна по времени. Стабильный
+        # короткий режим возвращает исходные 8 с без вечного штрафа задержки.
+        if (self.target == SHORT and self.short_since is not None
+                and now-self.short_since >= self.MAX_STABLE_SECONDS):
+            self.decay_wait = STABLE_SECONDS
+            self.last_decay = self.short_since = None
         return self.target
 
 
@@ -127,10 +151,12 @@ class PauseRecovery:
     @staticmethod
     def removable(samples):
         peak = max(max(samples), -min(samples))
-        if peak <= 160:  # Ниже -46 dBFS.
-            return RATE // 200
         if peak > 4096:
             return 0
+        # Маленькая амплитуда не означает тишину: тихая речь тоже важна.
+        # Нулевой либо неизменный постоянный уровень не содержит переходов.
+        if all(sample == samples[0] for sample in samples):
+            return RATE // 200
         # Для слабого периодического фона сшиваем только одинаковую фазу.
         # Проверяем совпадение по всему кадру, чтобы защитить начала согласных.
         middle = len(samples) // 2
@@ -140,17 +166,14 @@ class PauseRecovery:
         lag = crossings[-1] - crossings[0]
         if lag < 48:
             return 0
-        # Opus может сместить пересечение нуля на отсчёт или два.
-        positions = range(lag + 2, len(samples), 4)
-        energy = sum(samples[i] ** 2 for i in positions)
-        if not energy:
-            return 0
+        # Даже слабая непериодическая составляющая может быть речью поверх
+        # гула. Допуск по энергии и проверка каждого четвёртого отсчёта её
+        # пропускали; теперь требуется точное совпадение всего периода.
         for shift in (0, -1, 1, -2, 2):
             distance = lag + shift
             if distance > RATE // 200:
                 continue
-            error = sum((samples[i] - samples[i - distance]) ** 2 for i in positions)
-            if error < energy * .006:
+            if all(samples[i] == samples[i - distance] for i in range(distance, len(samples))):
                 return distance
         return 0
 
