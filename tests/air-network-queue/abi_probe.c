@@ -2,6 +2,7 @@
  * infer this proof from a Windows mock. No socket or network operations. */
 #include <linux/tcp.h>
 #include <linux/sockios.h>
+#include <sys/ioctl.h>
 #include <stddef.h>
 #include <stdio.h>
 #define F(label, field) printf("\"%s\":%zu,",label,offsetof(struct tcp_info,field))

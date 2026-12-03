@@ -154,7 +154,7 @@ def classify(report):
 
 
 async def case(number,voice,tracks,abi,shaper,contexts):
-    observer=SocketObserver(abi=abi);journal=Journal();server=None;writers=[];tasks=[];helpers=[]
+    observer=SocketObserver(abi=abi);journal=Journal();server=None;writers=[];raw_writers=[];tasks=[];helpers=[]
     # Room.media_loop in the pinned source creates the outgoing queue with28;
     # Session.receive independently retains its real42 decoded-record queue.
     meters=[voice.Meter(),voice.Meter()];route=(None,meters[0],asyncio.Queue(maxsize=28))
@@ -182,6 +182,7 @@ async def case(number,voice,tracks,abi,shaper,contexts):
                 offered=json.loads(await reader.readexactly(size));require(offered=={'room':'fixture','track':desc})
                 rx_ready.set();await receiver.receive('sender','fixture',desc,Reader(reader,4,journal),wrapped)
         def incoming(reader,writer):
+            raw_writers.append(writer) # Own before kind read or task scheduling.
             task=asyncio.create_task(accepted(reader,writer));tasks.append(task)
         server=await asyncio.start_server(incoming,'::1',0,ssl=contexts[0],family=socket.AF_INET6)
         port=server.sockets[0].getsockname()[1]
@@ -194,6 +195,7 @@ async def case(number,voice,tracks,abi,shaper,contexts):
                 await asyncio.get_running_loop().sock_connect(sock,('::1',port))
                 reader,writer=await asyncio.open_connection(sock=sock,ssl=contexts[1],server_hostname='fixture')
             except BaseException:sock.close();raise
+            raw_writers.append(writer)
             require(writer.get_extra_info('ssl_object').version()=='TLSv1.3')
             raw=writer.transport._ssl_protocol._transport
             high=1048576 if number==1 else 1024
@@ -279,11 +281,12 @@ async def case(number,voice,tracks,abi,shaper,contexts):
         done=True
         for task in helpers+tasks:task.cancel()
         await asyncio.gather(*helpers,*tasks,return_exceptions=True)
-        for writer in writers:observer.unregister(writer);writer.close()
-        if writers:
-            try:await asyncio.wait_for(asyncio.gather(*[w.wait_closed() for w in writers],return_exceptions=True),3)
+        for writer in writers:observer.unregister(writer)
+        for writer in raw_writers:writer.close()
+        if raw_writers:
+            try:await asyncio.wait_for(asyncio.gather(*[w.wait_closed() for w in raw_writers],return_exceptions=True),3)
             except asyncio.TimeoutError:
-                for writer in writers:writer.transport.abort()
+                for writer in raw_writers:writer.transport.abort()
         if server:server.close();await server.wait_closed()
         for codec in codecs:codec.close()
 

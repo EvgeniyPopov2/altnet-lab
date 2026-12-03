@@ -1,4 +1,5 @@
 import asyncio
+import ast
 import importlib.util
 from pathlib import Path
 import sys
@@ -63,6 +64,15 @@ class Classification(unittest.TestCase):
              patch.object(subject.os,'stat',return_value=SimpleNamespace(st_ino=12)),patch.object(subject,'command') as run:
             with self.assertRaises(ValueError):subject.assert_private_namespace(12)
             run.assert_not_called()
+    def test_accepted_raw_writer_is_owned_before_scheduling_kind_read(self):
+        tree=ast.parse((HERE/'native.py').read_text(encoding='utf-8'))
+        incoming=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='incoming')
+        self.assertEqual(ast.unparse(incoming.body[0]),'raw_writers.append(writer)')
+        self.assertIn('create_task',ast.unparse(incoming.body[1]))
+        case=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='case')
+        teardown=next(n for n in case.body if isinstance(n,ast.Try)).finalbody
+        self.assertIn('for writer in raw_writers:',ast.unparse(ast.Module(body=teardown,type_ignores=[])))
+
     def test_journal_is_bounded_even_on_failure(self):
         journal=subject.Journal()
         for i in range(16002):journal.point(1,3,i)
