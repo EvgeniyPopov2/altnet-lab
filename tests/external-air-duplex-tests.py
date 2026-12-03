@@ -615,5 +615,77 @@ process.stdout.write(JSON.stringify({passed:3}));
         self.assertEqual(json.loads(result.stdout), {"passed": 3})
 
 
+class BandwidthContextFixture:
+    def __init__(self, enter=None, exit=None, failure=None, enter_failure=None):
+        self.enter_value, self.exit_value = enter, exit
+        self.failure, self.enter_failure = failure, enter_failure
+        self.calls = []
+    def __enter__(self):
+        self.calls.append('enter')
+        if self.enter_failure: raise self.enter_failure
+        return self.enter_value
+    def __exit__(self, *args):
+        self.calls.append(args)
+        if self.failure: raise self.failure
+        return self.exit_value
+
+class BandwidthObservationTests(unittest.TestCase):
+    def setUp(self):
+        current = [100]
+        def mono():
+            current[0] += 1
+            return current[0]
+        clock = types.SimpleNamespace(monotonic_ns=mono, time_ns=lambda: 1000000+current[0])
+        swap = patch.dict(scope, time=clock)
+        swap.start()
+        self.addCleanup(swap.stop)
+
+    def test_normal_values_and_exact_context_call_order(self):
+        token = object(); manager = BandwidthContextFixture(enter=token); report = {}
+        with qa["ObservedBandwidth"](manager, report) as value:
+            self.assertIs(value, token)
+            self.assertEqual(manager.calls, ['enter'])
+        self.assertEqual(manager.calls, ['enter', (None, None, None)])
+        self.assertEqual([x[0] for x in report['bandwidthTimeline']['events']], [1, 2, 3, 4])
+        self.assertEqual([x[4] for x in report['bandwidthTimeline']['events']], [0, 1, 0, 1])
+        self.assertTrue(all(x[3] >= x[1] and x[6] >= x[3]-x[1] for x in report['bandwidthTimeline']['events']))
+
+    def test_body_exception_identity_and_traceback_forwarded(self):
+        error = RuntimeError('synthetic'); manager = BandwidthContextFixture(); report = {}
+        with self.assertRaises(RuntimeError) as caught:
+            with qa["ObservedBandwidth"](manager, report): raise error
+        self.assertIs(caught.exception, error)
+        kind, value, tb = manager.calls[-1]
+        self.assertIs(kind, RuntimeError); self.assertIs(value, error); self.assertIsNotNone(tb)
+        self.assertEqual(report['bandwidthTimeline']['events'][-1][4:6], [1, 1])
+
+    def test_existing_suppression_and_exit_return_identity_preserved(self):
+        marker = object(); manager = BandwidthContextFixture(exit=marker); report = {}; wrap = qa["ObservedBandwidth"](manager, report)
+        self.assertIs(wrap.__exit__(None, None, None), marker)
+        with qa["ObservedBandwidth"](BandwidthContextFixture(exit=True), {}): raise ValueError('synthetic')
+
+    def test_enter_failure_does_not_invent_exit(self):
+        error = RuntimeError('synthetic'); manager = BandwidthContextFixture(enter_failure=error); report = {}
+        with self.assertRaises(RuntimeError) as caught:
+            with qa["ObservedBandwidth"](manager, report): self.fail('body entered')
+        self.assertIs(caught.exception, error); self.assertEqual(manager.calls, ['enter'])
+        self.assertEqual([x[0] for x in report['bandwidthTimeline']['events']], [1, 2])
+        self.assertEqual(report['bandwidthTimeline']['events'][-1][4], -1)
+
+    def test_exit_failure_identity_and_original_body_args_preserved(self):
+        error = RuntimeError('synthetic'); manager = BandwidthContextFixture(failure=error); report = {}
+        with self.assertRaises(RuntimeError) as caught:
+            with qa["ObservedBandwidth"](manager, report): pass
+        self.assertIs(caught.exception, error)
+        self.assertEqual(report['bandwidthTimeline']['events'][-1][4], -1)
+
+    def test_bounded_numeric_only_no_exception_text(self):
+        report = {}; wrap = qa["ObservedBandwidth"](BandwidthContextFixture(), report)
+        for _ in range(10): wrap.mark(1)
+        timeline = report['bandwidthTimeline']
+        self.assertEqual(len(timeline['events']), 8); self.assertEqual(timeline['dropped'], 2)
+        self.assertTrue(all(type(v) is int for row in timeline['events'] for v in row))
+
+
 if __name__ == "__main__":
     unittest.main()

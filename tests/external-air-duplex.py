@@ -20,12 +20,12 @@ from urllib.parse import urlparse
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-DIGEST = '0c9a00e74fe0783fdbd7918dc9982d1b1cd60c94c4eba2aa09fa7c8d051b5dbb'
-SOURCE = 'b9610fda0f1b73c294d165600fc07da13a14e1e6'
+DIGEST = 'eedcdbf25a06f0639540adf013f235a53e46e27d7e9690e08e813739889d537b'
+SOURCE = '0cc1b829b593eb0f1a75c1089a6db4e133ffcbb6'
 PHASES = {"free": 60, "limited": 60, "restored": 90}
 FORMAT = "720p30"
 LIMIT_KBIT = 95
-TRACE_DIAGNOSTICS = False
+TRACE_DIAGNOSTICS = True
 # Только уже существующие суммарные счётчики; новые события или PCM не собираются.
 STAGE_COUNTERS = (
     "encoded", "sent", "acked", "received", "panel", "sentBytes", "roundTripMs", "receivePayloadMs",
@@ -36,7 +36,7 @@ STAGE_COUNTERS = (
 )
 OUTAGE_SECONDS = 22
 RECOVERY_WINDOW = 120
-CRITICAL = {'Browser/altnet-linux/air_capture.py': '6508c6f0b270a98842578dd0c9709631dc84bfc9360ff76f8fdb514d45bf2856', 'Browser/altnet-linux/air_tracks.py': 'be5836a5afe28394e239ca4dbc777c304a9077b7a2e2285d83d0d43086a85df6', 'Browser/altnet-linux/air_playout.py': 'a1b83efe5cc996322b2b85129a36b96f200182792606880ed296f3c99ab2b370', 'Browser/altnet-linux/voice_transport.py': '65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8', 'Browser/altnet-linux/contact_air.py': '44ff67c2f67234b4133ed71f4ca61b1c9448701948d9b582c7ca28d21e64ba50', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '8ae9b512c3d283ba33c0021379d329ce93a8f8ca4f7a7bb7a4347d269d9365b9'}
+CRITICAL = {'Browser/altnet-linux/air_capture.py': '6508c6f0b270a98842578dd0c9709631dc84bfc9360ff76f8fdb514d45bf2856', 'Browser/altnet-linux/air_tracks.py': 'd96ce493c652267e662ed6eec975fd42f69adfa363c52d20fd8c79c72c9ef217', 'Browser/altnet-linux/air_playout.py': '785c17ec3a7acc0e4958608273ed7b08bc7a33800a52b8c832da55df366343e4', 'Browser/altnet-linux/voice_transport.py': '5f53d2df37ad9a1dd3462f227c623a0a23965aa50c6c4468aaa9590e08b8eb37', 'Browser/altnet-linux/contact_air.py': 'f75d5d828601cc75004c92c48971e6ad5a3e4edaa6977849d25046df6ea5609b', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '8ae9b512c3d283ba33c0021379d329ce93a8f8ca4f7a7bb7a4347d269d9365b9'}
 PRESENTED_COUNTER = r"""
 // Browser.panel body. QA only: args[0] is the measurement duration in seconds.
 let stage = win.document.querySelector('.air-track-stage');
@@ -676,6 +676,46 @@ def shutdown_media(ui, report):
         report.get("outage", {}).get("recoveryVerdict", {}).get("passed") is True)
 
 
+class ObservedBandwidth:
+    def __init__(self, manager, report):
+        self.manager = manager
+        self.timeline = report.setdefault("bandwidthTimeline", {
+            "schema": "altnet-bandwidth-context-clock-v1", "events": [], "dropped": 0,
+            "maximumEvents": 8, "tcImplementationUnchanged": True})
+
+    def mark(self, stage, outcome=0, body_raised=False):
+        events = self.timeline["events"]
+        if len(events) >= 8:
+            self.timeline["dropped"] += 1
+            return
+        began = time.monotonic_ns()
+        epoch = time.time_ns()
+        sampled = time.monotonic_ns()
+        row = [stage, began, epoch, sampled, outcome, int(body_raised), 0]
+        events.append(row)
+        row[6] = time.monotonic_ns()-began
+
+    def __enter__(self):
+        self.mark(1)
+        returned = False
+        try:
+            value = self.manager.__enter__()
+            returned = True
+            return value
+        finally:
+            self.mark(2, 1 if returned else -1)
+
+    def __exit__(self, kind, value, traceback):
+        self.mark(3, body_raised=kind is not None)
+        returned = False
+        try:
+            result = self.manager.__exit__(kind, value, traceback)
+            returned = True
+            return result
+        finally:
+            self.mark(4, 1 if returned else -1, kind is not None)
+
+
 def runner(ui, cfg):
     _, av, guest = dependencies()
     report = cfg["duplex_report"]
@@ -691,7 +731,7 @@ def runner(ui, cfg):
         ui("av_duplex_mark", name="all-start")
         with av["bandwidth_control"]() as limit:
             for phase in PHASES:
-                with limit([LIMIT_KBIT] * 2) if phase == "limited" else nullcontext():
+                with ObservedBandwidth(limit([LIMIT_KBIT] * 2), report) if phase == "limited" else nullcontext():
                     exchange("avReady" + phase, True)
                     exchange("avGo" + phase)
                     with av["voice_octets"]() as voice_bytes:
