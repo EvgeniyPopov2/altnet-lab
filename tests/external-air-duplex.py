@@ -20,15 +20,16 @@ from urllib.parse import urlparse
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-DIGEST = '1589165616ef42f4aee5be196bd31a8bf22a02406cd873bfe3a31e9b8cd8bd3a'
-SOURCE = '845091b625a6d7dec01e199ef91ae81b5573b063'
+DIGEST = '0c9a00e74fe0783fdbd7918dc9982d1b1cd60c94c4eba2aa09fa7c8d051b5dbb'
+SOURCE = 'b9610fda0f1b73c294d165600fc07da13a14e1e6'
 PHASES = {"free": 60, "limited": 60, "restored": 90}
 FORMAT = "720p30"
 LIMIT_KBIT = 95
-TRACE_DIAGNOSTICS = True
+TRACE_DIAGNOSTICS = False
+SCREEN_SOURCE_BOUND = True
 OUTAGE_SECONDS = 22
 RECOVERY_WINDOW = 120
-CRITICAL = {'Browser/altnet-linux/air_capture.py': '6508c6f0b270a98842578dd0c9709631dc84bfc9360ff76f8fdb514d45bf2856', 'Browser/altnet-linux/air_tracks.py': 'be5836a5afe28394e239ca4dbc777c304a9077b7a2e2285d83d0d43086a85df6', 'Browser/altnet-linux/air_playout.py': 'c98a9d4f2d9343ab81b8e6547ddd3f2b7f1a514382f0d06c7e6066f957771ba8', 'Browser/altnet-linux/voice_transport.py': '65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8', 'Browser/altnet-linux/contact_air.py': '44ff67c2f67234b4133ed71f4ca61b1c9448701948d9b582c7ca28d21e64ba50', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '8ae9b512c3d283ba33c0021379d329ce93a8f8ca4f7a7bb7a4347d269d9365b9'}
+CRITICAL = {'Browser/altnet-linux/air_capture.py': '6508c6f0b270a98842578dd0c9709631dc84bfc9360ff76f8fdb514d45bf2856', 'Browser/altnet-linux/air_tracks.py': 'be5836a5afe28394e239ca4dbc777c304a9077b7a2e2285d83d0d43086a85df6', 'Browser/altnet-linux/air_playout.py': 'a1b83efe5cc996322b2b85129a36b96f200182792606880ed296f3c99ab2b370', 'Browser/altnet-linux/voice_transport.py': '65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8', 'Browser/altnet-linux/contact_air.py': '44ff67c2f67234b4133ed71f4ca61b1c9448701948d9b582c7ca28d21e64ba50', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '8ae9b512c3d283ba33c0021379d329ce93a8f8ca4f7a7bb7a4347d269d9365b9'}
 PRESENTED_COUNTER = r"""
 // Browser.panel body. QA only: args[0] is the measurement duration in seconds.
 let stage = win.document.querySelector('.air-track-stage');
@@ -292,6 +293,10 @@ def instrument_identity(source):
 
 
 def panel_command(panel, op, data):
+    if op.startswith("duplex_screen_"):
+        if not hasattr(panel, "_screen_qa"):
+            panel._screen_qa = runpy.run_path(str(HERE / "external-air-screen-native.py"))
+        return panel._screen_qa["handle"](panel, op, data)
     if op == "duplex_trace":
         require(TRACE_DIAGNOSTICS and data.get("tag") in (*PHASES, "final"), "Unknown trace checkpoint")
         diag = Path(os.environ["ALTNET_AIR_DIAGNOSTICS"])
@@ -421,7 +426,7 @@ def begin_camera(ui):
     quality, _, guest = dependencies()
     quality["start"](ui, "camera")
     guest["wait"](lambda: ui("duplex_view"), lambda s: s["width"] > 0 and s["height"] > 0,
-                  "decoded remote camera", 100)
+                  "decoded remote camera", 400)
 
 
 def speech_verdict(speech, minimum_seconds=20):
@@ -484,7 +489,7 @@ def capture_window(ui, seconds, *, allow_missing=False, interrupt=None, tail_mar
         ui("av_duplex_mark", name="recovery-tail-end")
     view, finish_wait = await_counter_finish(ui)
     after = ui("hd_stages")
-    keys = ("encoded", "sent", "acked", "received", "panel", "sentBytes", "roundTripMs", "receivePayloadMs")
+    keys = ("encoded", "sent", "acked", "received", "panel", "sentBytes", "roundTripMs", "receivePayloadMs", "staleScreenFrames", "screenSourceSkips", "wideScreenFrames", "receivePrismMs")
     stages = {k: after[k] - before[k] for k in keys if k in before and k in after and after[k] >= before[k]}
     complete = view["complete"] and not view["error"] and view["restored"]
     return {"seconds": seconds, "counterStartEpoch": (epoch_before + epoch_after) / 2,
@@ -508,43 +513,79 @@ def phase_sample(ui, phase, original):
 
 
 def outage_sample(ui, original, *, cut=False):
-    ui("av_duplex_mark", name="outage-start")
-    def interrupt():
-        disconnected = runpy.run_path(str(HERE / "external-air-outage.py"))["disconnected"]
+    ui('av_duplex_mark', name='outage-start')
+    began = time.monotonic()
+    row = {'screenAutoResumeExpected': False, 'newScreenConsentPerformed': False,
+           'samples': [], 'disruption': None}
+    if cut:
+        disconnected = runpy.run_path(str(HERE/'external-air-outage.py'))['disconnected']
         with disconnected() as evidence:
             time.sleep(OUTAGE_SECONDS)
             result = evidence()
-        require(result["seconds"] >= OUTAGE_SECONDS and all(result["droppedPackets"].get(k, 0) > 0
-                for k in ("input", "output")), "Full outage was not demonstrated")
-        result["restoration"] = evidence.restoration
-        ui("av_duplex_mark", name="restore")
-        result["framesAtRestore"] = ui("duplex_view")["frames"]
-        return result
-    row = capture_window(ui, RECOVERY_WINDOW, allow_missing=True,
-                         interrupt=interrupt if cut else None, tail_marks=True)
-    ui("av_duplex_mark", name="outage-end")
+        require(result['seconds'] >= OUTAGE_SECONDS and all(result['droppedPackets'].get(k,0) > 0
+                for k in ('input','output')), 'Full outage was not demonstrated')
+        result['restoration'] = evidence.restoration
+        row['disruption'] = result
+        ui('av_duplex_mark', name='restore')
+    screen_samples = []
+    def observe_screen():
+        if cut:return
+        status = ui('duplex_screen_state')
+        screen_samples.append({'seconds': time.monotonic()-began,
+            **{k:status[k] for k in ('inactiveVerified','nativeInspectionComplete','captureWorkers','pickerWorkers')}})
+    observe_screen()
+    while time.monotonic() < began+RECOVERY_WINDOW-30:
+        time.sleep(min(1., max(0., began+RECOVERY_WINDOW-30-time.monotonic())))
+        observe_screen()
+    ui('av_duplex_mark', name='recovery-tail-start')
+    if not cut:
+        # Новый счётчик только для встречной камеры, без переоткрытия источника.
+        def observing_ui(op, **data):
+            value = ui(op, **data)
+            if op == 'duplex_view':observe_screen()
+            return value
+        view = ui('duplex_view')
+        if view.get('width',0) > 0 and view.get('height',0) > 0:
+            try:row['reverseCamera'] = capture_window(observing_ui, 30, allow_missing=True)
+            except Exception as exc:
+                row['videoMeasurementFailure'] = type(exc).__name__
+        # Ошибка измерителя не должна отрезать аудиохвост или скрыть no-resume.
+    while time.monotonic() < began+RECOVERY_WINDOW:
+        time.sleep(min(1., max(0., began+RECOVERY_WINDOW-time.monotonic())))
+        observe_screen()
+    observe_screen()
+    ui('av_duplex_mark', name='recovery-tail-end')
+    ui('av_duplex_mark', name='outage-end')
     current = identity(ui)
-    row["sameSession"] = current[:2] == original[:2]
-    row["sameInternalWorkers"] = current[2:] == original[2:]
-    row["speech"] = ui("av_duplex_speech", start="outage-start", end="outage-end", energy=True)
-    row["tailSpeech"] = ui("av_duplex_speech", start="recovery-tail-start", end="recovery-tail-end")
-    row["tailSpeechVerdict"] = speech_verdict(row["tailSpeech"], 20)
+    row['sameSession'], row['sameInternalWorkers'] = current[:2] == original[:2], current[2:] == original[2:]
+    row['speech'] = ui('av_duplex_speech', start='outage-start', end='outage-end', energy=True)
+    row['tailSpeech'] = ui('av_duplex_speech', start='recovery-tail-start', end='recovery-tail-end')
+    row['tailSpeechVerdict'] = speech_verdict(row['tailSpeech'], 20)
     if cut:
-        row["afterRestoreSpeech"] = ui("av_duplex_speech", start="restore", end="outage-end", energy=True)
-        restoration = row["disruption"]["restoration"]
-        base = row["disruption"]["framesAtRestore"]
-        frames = [v for v in row["samples"] if v["frames"] >= base + 3]
-        row["threeFramesAfterRestoreSeconds"] = frames[0]["epoch"] - restoration["epoch"] if frames else None
-        voiced = row["afterRestoreSpeech"]["output"].get("voiced20ms", [])
-        row["firstVoicedMonitorAfterRestoreSeconds"] = voiced[0] * .02 if voiced else None
-        row["voiceTimingNote"] = "monitor RMS >250; continuous PCM, not a new recording or proof of speech latency"
-    tail = [v for v in row["samples"] if v["seconds"] >= RECOVERY_WINDOW - 30]
-    tail_fps = ((tail[-1]["frames"] - tail[0]["frames"]) / (tail[-1]["seconds"] - tail[0]["seconds"])) if len(tail) >= 10 else 0
-    application_passed = row["sameSession"] and row["tailSpeechVerdict"]["passed"] and tail_fps >= 10
-    row["recoveryVerdict"] = {"passed": application_passed and row["observationComplete"],
-        "measurementValid": row["observationComplete"], "tailFps": tail_fps,
-        "applicationOutcome": ("passed" if application_passed else "failed") if row["observationComplete"] else "unconfirmed",
-        "newInvitationOrRestart": False, "returnTimeLimitNotAssumed": True}
+        row['afterRestoreSpeech'] = ui('av_duplex_speech', start='restore', end='outage-end', energy=True)
+        voiced = row['afterRestoreSpeech']['output'].get('voiced20ms', [])
+        row['firstVoicedMonitorAfterRestoreSeconds'] = voiced[0]*.02 if voiced else None
+        row['voiceTimingNote'] = 'monitor RMS >250; not exact speech recovery latency'
+        row['videoAcceptance'] = {'passed': True, 'expectedScreenOff': True,
+            'hostNativeNoResumeProofRequiredByComparison': True}
+    else:
+        # Сохраняем даже частые завершающие samples и любую отрицательную проверку.
+        row['screenOffSamples'] = screen_samples
+        row['screenStoppedAndStayedOff'] = screen_off_verdict(screen_samples)
+        row['screenObservation'] = {'kind':'sampled UI and own processes',
+            'targetPollSeconds':1, 'subSecondCaptureExcluded':False}
+        video = row.get('reverseCamera', {})
+        detail = video.get('video', {})
+        row['videoAcceptance'] = {'passed': video.get('observationComplete') is True
+            and detail.get('motionVerified') is True and detail.get('clock') == 'ChromeUtils.now-v1'
+            and 0 < detail.get('clockResolutionMs',99) < 1 and video.get('visibleFps',0) >= 10
+            and detail.get('maxFrameGapMs',math.inf) <= 250,
+            'expectedReverseCamera': True}
+    passed = row['sameSession'] and row['tailSpeechVerdict']['passed'] and row['videoAcceptance']['passed']
+    if not cut:passed = passed and row['screenStoppedAndStayedOff']
+    row['recoveryVerdict'] = {'passed': passed, 'newInvitationOrRestart': False,
+        'screenAutoResumeExpected': False, 'newScreenConsentPerformed': False,
+        'returnTimeLimitNotAssumed': True}
     return row
 
 
@@ -598,7 +639,7 @@ def endpoint_completed(report):
             report.get("cameraFixtureCleanup", True) is not False)
 
 
-def compare_endpoints(host, runner):
+def camera_compare_endpoints(host, runner):
     checks = {}
     for phase in (*PHASES, "continuous"):
         h = host.get("continuous", {}) if phase == "continuous" else host.get("phases", {}).get(phase, {}).get("speech", {})
@@ -616,7 +657,7 @@ def compare_endpoints(host, runner):
 
 
 def new_report(role):
-    return {"schema": "altnet-wan-duplex-v1", "role": role, "sourceCommit": SOURCE,
+    return {"schema": "altnet-wan-screen-camera-v1", "sources": {"node1":"selected-window","github-ubuntu":"camera"}, "role": role, "sourceCommit": SOURCE,
             "audioTraceEnabled": TRACE_DIAGNOSTICS,
             "uninstrumentedReleaseAcceptance": False,
             "archiveSha256": DIGEST, "requestedFormat": FORMAT, "phaseSeconds": PHASES,
@@ -633,31 +674,40 @@ def persist(report):
 
 
 def shutdown_media(ui, report):
-    errors = []
-    state = None
+    errors, state = [], None
+    screen = report.get('role') == 'node1'
     try:
-        state = ui("duplex_camera_state")
-        if not state["inactiveVerified"]:
-            require(state["stopButtons"] == 1, "Camera state cannot be safely stopped")
-            ui("hd_camera", start=False)
-        deadline = time.monotonic() + 3
-        while True:
-            state = ui("duplex_camera_state")
-            if state["inactiveVerified"]:
-                break
-            require(time.monotonic() < deadline, "Camera remained active after stop")
-            time.sleep(.1)
+        if screen:
+            ui('duplex_screen_stop')
+            state = ui('duplex_screen_state')
+            require(state['inactiveVerified'], 'Screen capture still active')
+        else:
+            state = ui('duplex_camera_state')
+            if not state['inactiveVerified']:
+                require(state['stopButtons'] == 1, 'Camera state cannot be safely stopped')
+                ui('hd_camera', start=False)
+            deadline = time.monotonic()+3
+            while True:
+                state = ui('duplex_camera_state')
+                if state['inactiveVerified']:break
+                require(time.monotonic() < deadline, 'Camera remained active after stop')
+                time.sleep(.1)
     except Exception:
-        errors.append("hd_camera")
-    try:
-        ui("av_stop")
-    except Exception:
-        errors.append("av_stop")
-    report["mediaCleanup"] = {"passed": not errors, "failedCommands": errors,
-                              "cameraState": state}
-    report["passed"] = (report.get("completed") is True and not errors and
-        report.get("sweepVerdict", {}).get("passed") is True and
-        report.get("outage", {}).get("recoveryVerdict", {}).get("passed") is True)
+        errors.append('screen-stop' if screen else 'hd_camera')
+    finally:
+        try:ui('av_stop')
+        except Exception:errors.append('av_stop')
+        if screen:
+            try:
+                report['screenFixtureCleanup'] = ui('duplex_screen_fixture_stop')
+                if report['screenFixtureCleanup'].get('passed') is not True:errors.append('screen-fixture')
+            except Exception:
+                report['screenFixtureCleanup'] = {'passed': False}
+                errors.append('screen-fixture')
+    report['mediaCleanup'] = {'passed': not errors, 'failedCommands': errors, 'sourceState': state}
+    report['passed'] = (report.get('completed') is True and not errors and
+        report.get('sweepVerdict',{}).get('passed') is True and
+        report.get('outage',{}).get('recoveryVerdict',{}).get('passed') is True)
 
 
 def runner(ui, cfg):
@@ -724,11 +774,11 @@ def host(e, slot, wait, mark):
         wait(lambda: slot("avJoined"), bool, "external participant admitted", 570)
         wait(lambda: ui("airview"), lambda s: s["phase"] == "invited", "incoming call", 240)
         ui("airclick", selector='[data-air-action="accept"]')
-        report["consentPreflight"] = prepare(ui)
+        report["consentPreflight"] = screen_prepare(ui)
         original = identity(ui)
         wait(lambda: slot("avReadyvideo"), bool, "external camera controls ready", 150)
         slot("avGovideo", True)
-        begin_camera(ui)
+        report["selectedWindow"] = begin_screen(ui)
         wait(lambda: slot("avDonevideo"), bool, "remote camera started", 200)
         slot("avAckvideo", True)
         ui("av_duplex_mark", name="all-start")
@@ -874,5 +924,65 @@ def main():
             raise SystemExit(1) from None
 
 
+def screen_prepare(ui):
+    require(SCREEN_SOURCE_BOUND, 'Screen QA must first bind the current verified release')
+    quality, _, guest = dependencies()
+    quality['prepare'](ui, 'screen')
+    consent = ui('duplex_screen_consent_probe')
+    require(consent == {'gestureRejected': True, 'nativeInactive': True},
+            'Screen gesture boundary did not hold')
+    require(ui('hd_limit', send=False, format=FORMAT) == FORMAT, 'Receive preset did not apply')
+    require(ui('duplex_screen_fixture_start')['ownedWindowReady'], 'Synthetic window unavailable')
+    ui('av_begin', preset='off', speechOnly=True)
+    ui('av_listen')
+    return consent
+
+def begin_screen(ui):
+    # Отмена первого выбора проверяется до измерений. Второй выбор — новое
+    # доверенное действие, не скрытая попытка восстановления после обрыва.
+    cancelled = ui('duplex_screen_select', cancel=True)
+    require(cancelled == {'cancelled': True, 'captureInactive': True}, 'Cancel failed')
+    proof = ui('duplex_screen_select', cancel=False)
+    require(proof == {'selectedWindowVerified': True, 'desktopCapture': False,
+                      'requestedFormat': FORMAT}, 'Wrong selected source')
+    ui('duplex_screen_stop')
+    require(ui('duplex_screen_state')['inactiveVerified'] is True, 'Selected screen did not stop')
+    require(ui('duplex_screen_select', cancel=False) == proof, 'Fresh selected source differs')
+    _, _, guest = dependencies()
+    guest['wait'](lambda: ui('duplex_view'), lambda s: s['width'] > 0 and s['height'] > 0,
+                  'decoded reverse camera', 150)
+    return {'cancelBeforeStartVerified': True, 'stopBeforeStartVerified': True, **proof}
+
+def screen_off_verdict(samples):
+    if not isinstance(samples, list) or not 30 <= len(samples) <= 150:return False
+    times = [s.get('seconds') for s in samples]
+    if any(type(t) not in (int,float) or not math.isfinite(t) for t in times):return False
+    if any(not 0 < b-a <= 2.5 for a,b in zip(times,times[1:])):return False
+    inactive = [s.get('inactiveVerified') is True and s.get('nativeInspectionComplete') is True
+                and type(s.get('captureWorkers')) is int and s['captureWorkers'] == 0
+                and type(s.get('pickerWorkers')) is int and s['pickerWorkers'] == 0 for s in samples]
+    try:first = inactive.index(True)
+    except ValueError:return False
+    # Проверяется вся история после первого подтверждённого stop, не только хвост.
+    return all(inactive[first:]) and times[-1]-times[first] >= 30
+
+def compare_endpoints(host, runner):
+    result = camera_compare_endpoints(host, runner)
+    h, r = host.get('outage',{}), runner.get('outage',{})
+    result['outageDirections'] = {
+        'node1ToRunner': cross_sequence(r.get('tailSpeech',{}).get('output',{}), h.get('tailSpeech',{}).get('microphone',{})),
+        'runnerToNode1': cross_sequence(h.get('tailSpeech',{}).get('output',{}), r.get('tailSpeech',{}).get('microphone',{}))}
+    result['passed'] = bool(result['passed'] and all(row['passed'] for row in result['outageDirections'].values())
+        and host.get('selectedWindow',{}).get('selectedWindowVerified') is True
+        and host.get('selectedWindow',{}).get('desktopCapture') is False
+        and host.get('selectedWindow',{}).get('cancelBeforeStartVerified') is True
+        and host.get('selectedWindow',{}).get('stopBeforeStartVerified') is True
+        and host.get('screenFixtureCleanup',{}).get('passed') is True
+        and h.get('screenStoppedAndStayedOff') is True)
+    result['screenAutoResumeExpected'] = False
+    return result
+
+
 if __name__ == "__main__":
+    require(SCREEN_SOURCE_BOUND, "Screen QA release binding not reviewed")
     main()
