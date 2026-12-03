@@ -120,6 +120,7 @@ def memory_trace():
     t.previous_flow_overflow = 0
     t.checkpoint_quota = False
     t.checkpoints, t.loop = [], None
+    t.camera = None
     return t
 
 
