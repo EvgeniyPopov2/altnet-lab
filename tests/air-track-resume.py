@@ -35,7 +35,8 @@ class Fixture:
         self.now = 100.
         self.physical = {"video2": ("usb-camera", 20, 200, 2000), "video3": ("other", 30, 300, 3000)}
         self.devices = {"video2": "camera", "video3": "other"}
-        self.members = {name: (name, SimpleNamespace(distant_video=set()), asyncio.Queue()) for name in ("b", "c")}
+        self.members = {name: (name, SimpleNamespace(distant_video=set(),
+            audio_delayed=lambda **_: False), asyncio.Queue()) for name in ("b", "c")}
         roster = [{"id": name, "device": name+"-device", "certificate": name+"-cert", "address": name+"-route"} for name in "abc"]
         self.lobby = SimpleNamespace(room="accepted-room", device="own-profile", me=roster[0], roster=roster,
             known={p["id"]: (p.copy(), (p["id"]+"-pin").encode()) for p in roster[1:]},
@@ -45,6 +46,7 @@ class Fixture:
         self.tracks = self.lobby.tracks = air_tracks.Tracks(self.lobby, packet)
         self.tracks.snapshot(["720p30"], spatial=True, reserve_feedback=True)
         self.starts, self.ends, self.camera_checks = [], [], []
+        self.capture_started = asyncio.Queue()
         self.live = set()
         self.overlap = False
         self.open_gate = asyncio.Event()
@@ -82,6 +84,7 @@ class Fixture:
             self.overlap |= bool(self.live)
             self.live.add(desc["id"])
             self.starts.append((desc["id"], device, geometry))
+            self.capture_started.put_nowait(desc["id"])
             try:
                 await asyncio.Event().wait()
             finally:
@@ -524,26 +527,106 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(f.starts), 2)
 
     async def test_unsolicited_ack_without_outstanding_frame_cannot_confirm_recovery(self):
-        f = self.fx
-        await self.started()
-        f.tracks.disconnected("b")
-        await f.tick(1)
-        class Reader:
-            calls = 0
-            async def readexactly(self, count):
-                self.calls += 1
-                return b"A" if self.calls == 1 else air_tracks.track_ack(False, 220)
-        class Writer:
-            def close(self): pass
-            def write(self, data): pass
-            async def drain(self): pass
-        async def signal(*_): return Reader(), Writer()
-        f.lobby.signal_stream = signal
-        f.tracks.targets["b"].put(0, b"not-yet-sent", True)
-        await f.flush()
-        self.assertIsNone(f.tracks.resume)
-        self.assertEqual(f.tracks.stages["acked"], 0)
-        self.assertEqual(len(f.starts), 2)
+        # Control the actual send/feedback boundary, not the number of loop turns.
+        # The positive control proves that the fake peer can really send a frame
+        # and acknowledge it; an unrelated publisher exception must fail this test.
+        for unsolicited in (True, False):
+            with self.subTest(unsolicited=unsolicited):
+                if not unsolicited:
+                    await self.fx.close()
+                    self.fx = Fixture()
+                f = self.fx
+                await f.open()
+                await asyncio.wait_for(f.capture_started.get(), 2)
+                f.tracks.disconnected("b")
+                f.now += 1
+                await f.poll()
+                await asyncio.wait_for(f.capture_started.get(), 2)
+                deadline = f.tracks.resume.deadline
+
+                class Ready:
+                    def __init__(self):
+                        self.event = asyncio.Event()
+                        self.publish_allowed = asyncio.Event()
+                        self.publisher_waiting = asyncio.Event()
+                        self.waits = 0
+                    def set(self): self.event.set()
+                    def clear(self): self.event.clear()
+                    async def wait(self):
+                        self.waits += 1
+                        if self.waits > 1:
+                            self.publisher_waiting.set()
+                            await self.publish_allowed.wait()
+                        await self.event.wait()
+
+                class Reader:
+                    def __init__(self):
+                        self.calls = 0
+                        self.acks = asyncio.Queue()
+                        self.awaiting_ack = asyncio.Event()
+                        self.ack_processed = asyncio.Event()
+                    async def readexactly(self, count):
+                        self.assert_count(count)
+                        self.calls += 1
+                        if self.calls == 1:
+                            return b"A"
+                        self.awaiting_ack.set()
+                        if self.calls > 2:
+                            # feedback has processed the previous byte before
+                            # requesting the next one; no synthetic confirm call.
+                            self.ack_processed.set()
+                        return await self.acks.get()
+                    def assert_count(self, count):
+                        if count != 1:
+                            raise AssertionError("Unexpected signal read")
+
+                class Writer:
+                    def __init__(self):
+                        self.frame_written = asyncio.Event()
+                        self.writes = []
+                        self.closed = False
+                    def close(self): self.closed = True
+                    def write(self, data):
+                        self.writes.append(data)
+                        self.frame_written.set()
+                    async def drain(self): pass
+
+                reader, writer = Reader(), Writer()
+                async def signal(*_): return reader, writer
+                f.lobby.signal_stream = signal
+                queue = air_tracks.Pictures()
+                queue.ready = Ready()
+                queue.put(0, KEY_FRAME, True)
+                peer = next(p for p in f.lobby.roster if p["id"] == "b")
+                task = asyncio.create_task(f.tracks.send(peer, f.members["b"], f.tracks.local, queue))
+                try:
+                    await asyncio.wait_for(queue.ready.publisher_waiting.wait(), 2)
+                    await asyncio.wait_for(reader.awaiting_ack.wait(), 2)
+                    self.assertFalse(writer.writes)
+                    self.assertEqual(f.tracks.resume.awaiting, {"b", "c"})
+                    if unsolicited:
+                        reader.acks.put_nowait(air_tracks.track_ack(False, 220))
+                        await asyncio.wait_for(task, 2)
+                        self.assertIsNone(f.tracks.resume)
+                        self.assertEqual(f.tracks.stages["acked"], 0)
+                        self.assertFalse(writer.writes)
+                        self.assertTrue(writer.closed)
+                    else:
+                        queue.ready.publish_allowed.set()
+                        await asyncio.wait_for(writer.frame_written.wait(), 2)
+                        self.assertEqual(b"".join(writer.writes), air_tracks.HEADER.pack(0, len(KEY_FRAME)) + KEY_FRAME)
+                        reader.acks.put_nowait(air_tracks.track_ack(False, 220))
+                        await asyncio.wait_for(reader.ack_processed.wait(), 2)
+                        self.assertFalse(task.done())
+                        self.assertEqual(f.tracks.stages["acked"], 1)
+                        self.assertEqual(f.tracks.resume.awaiting, {"c"})
+                        self.assertEqual(f.tracks.resume.deadline, deadline)
+                    self.assertEqual(len(f.starts), 2)
+                finally:
+                    if not task.done(): task.cancel()
+                    result = await asyncio.gather(task, return_exceptions=True)
+                    if not isinstance(result[0], asyncio.CancelledError):
+                        self.assertIsNone(result[0])
 
     async def test_cancel_pending_for_other_room_cannot_stop_current_camera(self):
         f = self.fx

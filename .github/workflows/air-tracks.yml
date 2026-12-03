@@ -19,6 +19,8 @@ on:
       - "tests/fixtures/page-thumbs-expiration-esr140.mjs"
       - "tests/fixtures/audio-trace-baseline/**"
       - "tests/fixtures/reserve-replay-baseline/**"
+      - "tests/fixtures/air-noise-manifest.json"
+      - "tests/fixtures/noise-reference-v2.py"
       - "tests/external-air-duplex*.py"
       - "ui/altnet-ui/tests/air-hd-resume.mjs"
       - "ui/altnet-ui/tests/fixtures/air-hd-resume.*"
@@ -65,6 +67,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg alsa-utils pulseaudio pulseaudio-utils python3-av python3-numpy python3-pil xvfb xauth x11-utils x11-xserver-utils zenity xdotool
+          /usr/bin/python3 -IB tests/air-noise-offline-tests.py
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py
           dbus-run-session -- /usr/bin/python3 -IB tests/air-reserve-replay.py --artifacts "$RUNNER_TEMP/altnet-reserve-replay"
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --adaptive --stall-player --artifacts "$RUNNER_TEMP/altnet-adaptive-voice"
