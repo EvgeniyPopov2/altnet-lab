@@ -20,12 +20,12 @@ from urllib.parse import urlparse
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-DIGEST = '0c9a00e74fe0783fdbd7918dc9982d1b1cd60c94c4eba2aa09fa7c8d051b5dbb'
-SOURCE = 'b9610fda0f1b73c294d165600fc07da13a14e1e6'
-PHASES = {"free": 60, "limited": 60, "restored": 90}
+DIGEST = '87e95866687271871131198bc249fdaaea79fc65291b559172b08ffd7953a40d'
+SOURCE = '7eb2cb75c6d09c2586ab7b013f0aca450644fa70'
+PHASES = {"free": 45, "limited": 45, "restored": 60}
 FORMAT = "720p30"
 LIMIT_KBIT = 95
-TRACE_DIAGNOSTICS = False
+TRACE_DIAGNOSTICS = True
 # Только уже существующие суммарные счётчики; новые события или PCM не собираются.
 STAGE_COUNTERS = (
     "encoded", "sent", "acked", "received", "panel", "sentBytes", "roundTripMs", "receivePayloadMs",
@@ -36,7 +36,7 @@ STAGE_COUNTERS = (
 )
 OUTAGE_SECONDS = 22
 RECOVERY_WINDOW = 120
-CRITICAL = {'Browser/altnet-linux/air_capture.py': '6508c6f0b270a98842578dd0c9709631dc84bfc9360ff76f8fdb514d45bf2856', 'Browser/altnet-linux/air_tracks.py': 'be5836a5afe28394e239ca4dbc777c304a9077b7a2e2285d83d0d43086a85df6', 'Browser/altnet-linux/air_playout.py': 'a1b83efe5cc996322b2b85129a36b96f200182792606880ed296f3c99ab2b370', 'Browser/altnet-linux/voice_transport.py': '65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8', 'Browser/altnet-linux/contact_air.py': '44ff67c2f67234b4133ed71f4ca61b1c9448701948d9b582c7ca28d21e64ba50', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '8ae9b512c3d283ba33c0021379d329ce93a8f8ca4f7a7bb7a4347d269d9365b9'}
+CRITICAL = {'Browser/altnet-linux/air_capture.py': '1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36', 'Browser/altnet-linux/air_tracks.py': '72db7a39b6fd717d9114530941e55999fe5289b4f8327c3705863d7377b321dc', 'Browser/altnet-linux/air_playout.py': '785c17ec3a7acc0e4958608273ed7b08bc7a33800a52b8c832da55df366343e4', 'Browser/altnet-linux/voice_transport.py': '5f53d2df37ad9a1dd3462f227c623a0a23965aa50c6c4468aaa9590e08b8eb37', 'Browser/altnet-linux/contact_air.py': 'f75d5d828601cc75004c92c48971e6ad5a3e4edaa6977849d25046df6ea5609b', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '43e39b1e99eb420b3dde457bd4712caaac1d4f307d420eed7de02bfe0bec9632'}
 PRESENTED_COUNTER = r"""
 // Browser.panel body. QA only: args[0] is the measurement duration in seconds.
 let stage = win.document.querySelector('.air-track-stage');
@@ -216,8 +216,8 @@ function scan() {
   animation=win.requestAnimationFrame(scan);
 }
 const first=stage.querySelector('canvas');
-if(!first)fail('No production video canvas');
-watch(first); publish();
+if(!first && !allowMissing)fail('No production video canvas');
+if(first)watch(first); publish();
 animation=win.requestAnimationFrame(scan);
 return true;
 """
@@ -287,7 +287,7 @@ def instrument_identity(source):
         '        if op.startswith("duplex_"):\n'
         '            if not hasattr(self, "_duplex_qa"):\n'
         '                self._duplex_qa = runpy.run_path(str(Path(__file__).with_name("external-air-duplex.py")))\n'
-        '            return self._duplex_qa["panel_command"](self, op, data)\n')
+        '            return self._duplex_qa["panel_command"](self, op, data, tap)\n')
     probe = '                    av_probe = probe(args.name,root,stack,ui,media)'
     require(source.count(probe) == 1, "PCM probe hook changed")
     source = source.replace(probe,
@@ -295,16 +295,16 @@ def instrument_identity(source):
     if TRACE_DIAGNOSTICS:
         marker = '    os.environ["ALTNET_AIR_DIAGNOSTICS"] = str(diag)'
         require(source.count(marker) == 1, "Private diagnostics hook changed")
-        source = source.replace(marker, marker + '\n    os.environ["ALTNET_AIR_TRACE"] = "1"')
+        source = source.replace(marker, marker + '\n    os.environ["ALTNET_AIR_TRACE"] = "1"\n    os.environ["ALTNET_AIR_CAMERA_TRACE"] = "1"')
     return source
 
 
-def panel_command(panel, op, data):
+def panel_command(panel, op, data, trusted_tap=None):
     if op == "duplex_trace":
         require(TRACE_DIAGNOSTICS and data.get("tag") in (*PHASES, "final"), "Unknown trace checkpoint")
         diag = Path(os.environ["ALTNET_AIR_DIAGNOSTICS"])
         target = diag.parent / ("audio-trace-" + data["tag"])
-        collector = runpy.run_path(str(HERE / "air-audio-trace-collect.py"))
+        collector = runpy.run_path(str(HERE / "air-camera-trace-collect.py"))
         result = collector["collect"](diag, target)
         # This private path is consumed only by the local runner, never persisted.
         return {"summary": result, "privateDirectory": str(target)}
@@ -325,12 +325,25 @@ def panel_command(panel, op, data):
           return {gestureRejected,nativeInactive:inactive};""")
     if op == "duplex_counter_start":
         return panel.b.panel(PRESENTED_COUNTER, data["seconds"], bool(data.get("allowMissing")))
+    if op == "duplex_camera_cancel_recovery":
+        # Re-read immediately before the existing trusted physical click. Never
+        # substitute a broad native stop if the UI owner/state has changed.
+        state = panel.b.panel("""const buttons=[...win.document.querySelectorAll('button')];
+          const count=t=>buttons.filter(b=>b.textContent.trim()===t).length;
+          return {stages:win.document.querySelectorAll('.air-track-stage').length,
+            cancel:count('Отменить восстановление HD-камеры'),
+            stop:count('Выключить HD-камеру'),screen:count('Остановить показ экрана')};""")
+        require(state == {"stages": 1, "cancel": 1, "stop": 0, "screen": 0}
+                and callable(trusted_tap), "Recovery control owner changed")
+        trusted_tap(panel.b, "button", "Отменить восстановление HD-камеры")
+        return True
     if op == "duplex_camera_state":
         state = panel.b.panel("""const stage=win.document.querySelector('.air-track-stage');
           const buttons=[...win.document.querySelectorAll('button')];
           const named=t=>buttons.filter(b=>b.textContent.trim()===t);
           return {stagePresent:!!stage, hasLocalLevel:!!stage?.hasAttribute('data-air-level'),
             startButtons:named('HD-камера').length, stopButtons:named('Выключить HD-камеру').length,
+            cancelRecoveryButtons:named('Отменить восстановление HD-камеры').length,
             screenStopButtons:named('Остановить показ экрана').length};""")
         # Подтверждение относится только к захвату текущего частного Pulse-сеанса.
         tag = b"PULSE_SERVER=" + os.environ["PULSE_SERVER"].encode()
@@ -349,7 +362,26 @@ def panel_command(panel, op, data):
         state.update(nativeCaptureWorkers=captures, nativeInspectionComplete=inspected)
         state["inactiveVerified"] = bool(inspected and captures == 0 and state["stagePresent"] and
             not state["hasLocalLevel"] and state["startButtons"] == 1 and
-            state["stopButtons"] == 0 and state["screenStopButtons"] == 0)
+            state["stopButtons"] == 0 and state["cancelRecoveryButtons"] == 0 and state["screenStopButtons"] == 0)
+        if data.get("verifyNative"):
+            # Cleanup only, after the explicit UI stop/cancel. An empty formats
+            # list would itself revoke consent and hide a failed handler.
+            native = panel.b.panel("""try {
+              const call=await win.altNetVoice.air('airPoll','{}');
+              if (!call.room || call.airError) return {nativeReadbackComplete:false};
+              const s=await win.altNetVoice.air('airTrackPoll',JSON.stringify({room:call.room,
+                formats:['720p30'],spatial:true,reserveFeedback:true}));
+              if (!s || s.airError || !Object.hasOwn(s,'controlId') ||
+                  !Object.hasOwn(s,'local') || typeof s.pending!=='boolean' ||
+                  !Object.hasOwn(s,'reconnecting')) return {nativeReadbackComplete:false};
+              return {nativeReadbackComplete:true,nativeControlPresent:!!s.controlId,
+                nativeLocalActive:!!s.local,nativePending:s.pending,nativeReconnecting:!!s.reconnecting};
+            } catch {return {nativeReadbackComplete:false};}""")
+            state.update(native)
+            state["inactiveVerified"] = bool(state["inactiveVerified"] and
+                native.get("nativeReadbackComplete") is True and
+                all(native.get(k) is False for k in ("nativeControlPresent", "nativeLocalActive",
+                                                     "nativePending", "nativeReconnecting")))
         return state
     if op == "duplex_view":
         # Без чтения пикселей на каждом опросе; независимый аудит движения <=1 Гц.
@@ -512,7 +544,7 @@ def capture_window(ui, seconds, *, allow_missing=False, interrupt=None, tail_mar
 
 def phase_sample(ui, phase, original):
     ui("av_duplex_mark", name=phase + "-start")
-    row = capture_window(ui, PHASES[phase])
+    row = capture_window(ui, PHASES[phase], allow_missing=True)
     ui("av_duplex_mark", name=phase + "-end")
     current = identity(ui)
     row["sameSession"] = current[:2] == original[:2]
@@ -634,7 +666,8 @@ def compare_endpoints(host, runner):
 def new_report(role):
     return {"schema": "altnet-wan-duplex-v1", "role": role, "sourceCommit": SOURCE,
             "audioTraceEnabled": TRACE_DIAGNOSTICS,
-            "uninstrumentedReleaseAcceptance": False,
+            "uninstrumentedReleaseAcceptance": False, "productAccepted": False,
+            "diagnosticCompleted": False, "outageExecuted": False, "cameraTimelineEnabled": True,
             "archiveSha256": DIGEST, "requestedFormat": FORMAT, "phaseSeconds": PHASES,
             "limitKbitPerDirection": [LIMIT_KBIT, LIMIT_KBIT], "phases": {}, "completed": False,
             "criteria": {"steadyMinimumFps": 10, "steadyMaxFrameGapMs": 250,
@@ -654,12 +687,19 @@ def shutdown_media(ui, report):
     try:
         state = ui("duplex_camera_state")
         if not state["inactiveVerified"]:
-            require(state["stopButtons"] == 1, "Camera state cannot be safely stopped")
-            ui("hd_camera", start=False)
+            ordinary = state["stopButtons"] == 1 and state.get("cancelRecoveryButtons", 0) == 0
+            recovering = state["stopButtons"] == 0 and state.get("cancelRecoveryButtons", 0) == 1
+            require(ordinary or recovering, "Camera state cannot be safely stopped")
+            if recovering:
+                ui("duplex_camera_cancel_recovery")
+            else:
+                ui("hd_camera", start=False)
         deadline = time.monotonic() + 3
         while True:
-            state = ui("duplex_camera_state")
-            if state["inactiveVerified"]:
+            state = ui("duplex_camera_state", verifyNative=True)
+            if state["inactiveVerified"] and state.get("nativeReadbackComplete") is True and all(
+                    state.get(k) is False for k in ("nativeControlPresent", "nativeLocalActive",
+                                                   "nativePending", "nativeReconnecting")):
                 break
             require(time.monotonic() < deadline, "Camera remained active after stop")
             time.sleep(.1)
@@ -674,6 +714,62 @@ def shutdown_media(ui, report):
     report["passed"] = (report.get("completed") is True and not errors and
         report.get("sweepVerdict", {}).get("passed") is True and
         report.get("outage", {}).get("recoveryVerdict", {}).get("passed") is True)
+
+
+class ObservedBandwidth:
+    def __init__(self, manager, report):
+        self.manager = manager
+        self.timeline = report.setdefault("bandwidthTimeline", {
+            "schema": "altnet-bandwidth-context-clock-v1", "events": [], "dropped": 0,
+            "maximumEvents": 8, "tcImplementationUnchanged": True})
+
+    def mark(self, stage, outcome=0, body_raised=False):
+        events = self.timeline["events"]
+        if len(events) >= 8:
+            self.timeline["dropped"] += 1
+            return
+        began = time.monotonic_ns()
+        epoch = time.time_ns()
+        sampled = time.monotonic_ns()
+        row = [stage, began, epoch, sampled, outcome, int(body_raised), 0]
+        events.append(row)
+        row[6] = time.monotonic_ns()-began
+
+    def __enter__(self):
+        self.mark(1)
+        returned = False
+        try:
+            value = self.manager.__enter__()
+            returned = True
+            return value
+        finally:
+            self.mark(2, 1 if returned else -1)
+
+    def __exit__(self, kind, value, traceback):
+        self.mark(3, body_raised=kind is not None)
+        returned = False
+        try:
+            result = self.manager.__exit__(kind, value, traceback)
+            returned = True
+            return result
+        finally:
+            self.mark(4, 1 if returned else -1, kind is not None)
+
+
+def diagnostic_complete(report):
+    rows = report.get("audioTrace", [])
+    final = [r for r in rows if r.get("tag") == "final" and "summary" in r]
+    trace = final[0]["summary"] if len(final) == 1 else {}
+    return (report.get("completed") is True and not report.get("failureType")
+        and report.get("consentPreflight") == {"gestureRejected": True, "nativeInactive": True}
+        and set(report.get("phases", {})) == set(PHASES)
+        and all(row.get("observationComplete") is True for row in report["phases"].values())
+        and isinstance(report.get("continuous"), dict) and bool(report["continuous"])
+        and isinstance(report.get("sweepVerdict", {}).get("passed"), bool)
+        and report.get("mediaCleanup", {}).get("passed") is True
+        and report.get("cameraFixtureCleanup", True) is not False
+        and len(rows) == 1 and all(trace.get(k) is True for k in
+            ("complete", "cameraRolesComplete", "cameraCoverageComplete")))
 
 
 def runner(ui, cfg):
@@ -691,7 +787,7 @@ def runner(ui, cfg):
         ui("av_duplex_mark", name="all-start")
         with av["bandwidth_control"]() as limit:
             for phase in PHASES:
-                with limit([LIMIT_KBIT] * 2) if phase == "limited" else nullcontext():
+                with ObservedBandwidth(limit([LIMIT_KBIT] * 2), report) if phase == "limited" else nullcontext():
                     exchange("avReady" + phase, True)
                     exchange("avGo" + phase)
                     with av["voice_octets"]() as voice_bytes:
@@ -702,34 +798,25 @@ def runner(ui, cfg):
                         row["wireKbitPerSecond"] = [(a-b)*8/elapsed/1000 for a,b in zip(av["wire_counts"](), before)]
                         row["voiceWireKbitPerSecond"] = [n*8/elapsed/1000 for n in voice_bytes()]
                     persist(report)
-                    trace_checkpoint(ui, report, phase)
                     exchange("avDone" + phase, True)
                     exchange("avAck" + phase)
         ui("av_duplex_mark", name="all-end")
         report["continuous"] = ui("av_duplex_speech", start="all-start", end="all-end")
         report["continuousVerdict"] = speech_verdict(report["continuous"], sum(PHASES.values()) - 2)
         report["sweepVerdict"] = verdict(report)
-        persist(report)
-        # Ухудшение пропускной способности и полный обрыв имеют раздельные критерии.
-        exchange("avReadyrecovery", True)
-        exchange("avGorecovery")
-        report["outage"] = outage_sample(ui, original, cut=True)
-        persist(report)
-        exchange("avDonerecovery", True)
-        report["peerRecoveryPassed"] = exchange("avAckrecovery") is True
-        exchange("avReceipt", True)
-        report["peerSweepPassed"] = exchange("avAckfinished") is True
-        exchange("avDonefinished", True)
         report["completed"] = True
     finally:
         try:
             trace_checkpoint(ui, report, "final", export=True)
         finally:
             shutdown_media(ui, report)
+            report["diagnosticCompleted"] = diagnostic_complete(report)
             persist(report)
-    require(endpoint_completed(report) and report["sweepVerdict"]["passed"] and report["peerSweepPassed"] and
-            report["outage"]["recoveryVerdict"]["passed"] and report["peerRecoveryPassed"],
-            "Duplex call did not meet declared criteria")
+    require(report["diagnosticCompleted"], "Runner diagnostic evidence or media cleanup incomplete")
+    exchange("avReceipt", True)
+    report["peerDiagnosticCompleted"] = exchange("avAckfinished") is True
+    exchange("avDonefinished", True)
+    require(report["peerDiagnosticCompleted"], "Host diagnostic evidence incomplete")
 
 
 def host(e, slot, wait, mark):
@@ -752,22 +839,13 @@ def host(e, slot, wait, mark):
             wait(lambda: slot("avReady" + phase), bool, "external phase ready", 180)
             slot("avGo" + phase, True)
             report["phases"][phase] = phase_sample(ui, phase, original)
-            trace_checkpoint(ui, report, phase)
             wait(lambda: slot("avDone" + phase), bool, "external phase complete", 180)
             slot("avAck" + phase, True)
-            mark("Measured duplex phase " + phase)
+            mark("Measured diagnostic phase " + phase)
         ui("av_duplex_mark", name="all-end")
         report["continuous"] = ui("av_duplex_speech", start="all-start", end="all-end")
         report["continuousVerdict"] = speech_verdict(report["continuous"], sum(PHASES.values()) - 2)
         report["sweepVerdict"] = verdict(report)
-        wait(lambda: slot("avReadyrecovery"), bool, "external full outage ready", 180)
-        slot("avGorecovery", True)
-        report["outage"] = outage_sample(ui, original)
-        wait(lambda: slot("avDonerecovery"), bool, "external full outage complete", 180)
-        slot("avAckrecovery", report["outage"]["recoveryVerdict"]["passed"])
-        wait(lambda: slot("avReceipt"), bool, "external recording complete", 150)
-        slot("avAckfinished", report["sweepVerdict"]["passed"])
-        wait(lambda: slot("avDonefinished"), bool, "external receipt", 100)
         report["completed"] = True
     except Exception as exc:
         report["failureType"] = type(exc).__name__
@@ -776,7 +854,16 @@ def host(e, slot, wait, mark):
             trace_checkpoint(ui, report, "final")
         finally:
             shutdown_media(ui, report)
-    # Возвращаем отрицательный результат, чтобы orchestrator мог сохранить и сравнить обе стороны.
+            report["diagnosticCompleted"] = diagnostic_complete(report)
+    if report["diagnosticCompleted"]:
+        try:
+            wait(lambda: slot("avReceipt"), bool, "external diagnostic and cleanup complete", 150)
+            slot("avAckfinished", True)
+            wait(lambda: slot("avDonefinished"), bool, "external diagnostic receipt", 100)
+            report["peerDiagnosticCompleted"] = True
+        except Exception as exc:
+            report["failureType"] = type(exc).__name__
+            report["diagnosticCompleted"] = False
     return report
 
 
@@ -804,13 +891,14 @@ def trace_checkpoint(ui, report, tag, export=False):
             paths = list(source.iterdir())
             require(len(paths) <= 257, "Too many trace exports")
             for path in paths:
-                require(re.fullmatch(r"(?:audio-trace-(?:transport|player)-[0-9]+\.(?:ready|checkpoints|[0-9]{4})|collection)\.json", path.name),
+                require(re.fullmatch(r"(?:audio-trace-(?:transport|player|capture)-[0-9]+\.(?:ready|checkpoints|[0-9]{4})|collection)\.json", path.name),
                         "Unexpected trace export name")
                 info = path.lstat()
-                require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
-                        and info.st_size <= 2*1024*1024, "Trace export entry differs")
+                require(not path.is_symlink() and stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                        and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+                        and info.st_size <= 16*1024*1024, "Trace export entry differs")
                 total += info.st_size
-                require(total <= 48*1024*1024, "Trace export too large")
+                require(total <= 96*1024*1024, "Trace export too large")
                 shutil.copyfile(path, target/path.name)
                 os.chmod(target/path.name, 0o600)
             report["numericTraceExport"] = {"files": len(paths), "bytes": total, "content": "sanitized numeric events only"}
@@ -864,6 +952,9 @@ def main():
     camera = None
     mode = sys.argv[1] if len(sys.argv) > 1 else "call"
     try:
+        require(type(SOURCE) is str and len(SOURCE) == 40 and set(SOURCE) <= set("0123456789abcdef")
+            and type(DIGEST) is str and len(DIGEST) == 64 and set(DIGEST) <= set("0123456789abcdef"),
+            "Exact new installed diagnostic release is not bound")
         cfg = json.loads(os.environ.pop("QA_TRANSFER"))
         if mode == "install":
             install(cfg)
@@ -884,9 +975,12 @@ def main():
         if camera is not None:
             report["cameraFixtureCleanup"] = close_camera(camera)
         if mode == "call":
-            report["passed"] = endpoint_completed(report) and report.get("cameraFixtureCleanup") is True
+            report["passed"] = False
+            report["diagnosticCompleted"] = (diagnostic_complete(report)
+                and report.get("peerDiagnosticCompleted") is True
+                and report.get("cameraFixtureCleanup") is True)
         persist(report)
-        if mode == "call" and report.get("passed") is not True:
+        if mode == "call" and report.get("diagnosticCompleted") is not True:
             raise SystemExit(1) from None
 
 
