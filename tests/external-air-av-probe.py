@@ -3,6 +3,7 @@ import base64
 import hashlib
 import io
 import os
+import stat
 from pathlib import Path
 import subprocess
 import time
@@ -396,7 +397,7 @@ class Probe:
                 samples=wave.copy()
                 samples[72000:72000+len(word)]+=word
                 cycle.extend(np.clip(samples,-32768,32767).astype("<i2").tobytes())
-            source.write_bytes(cycle)
+            with private_pcm(source) as out: out.write(cycle)
             self.preset=preset
             # The network can take minutes to recover. Keep the three-word source
             # playing until the preset changes or the call ends, at constant disk cost.
@@ -412,10 +413,10 @@ class Probe:
         if op=="av_listen":
             self.offset=0
             self.output=self.root/("av-received-"+self.preset+".pcm")
-            with self.output.open("wb") as out:
+            with private_pcm(self.output) as out:
                 self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=speakers.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
             self.input_monitor=self.root/("av-test-microphone-"+self.preset+".pcm")
-            with self.input_monitor.open("wb") as out:
+            with private_pcm(self.input_monitor) as out:
                 self.processes.append(self.media["child"](self.stack,["parec","--raw","--device=mic.monitor","--rate=16000","--channels=1","--format=s16le"],stdout=out))
             self.since=time.monotonic()
             self.next_noise_scan=self.since+60
@@ -465,3 +466,17 @@ class Probe:
             self.stop()
             return True
         raise ValueError(op)
+
+
+def private_pcm(path):
+    """Create the recorder/export inode private before any child can use it."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        info = os.fstat(fd)
+        if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600):
+            raise ValueError('New PCM inode must be owned and mode0600')
+        return os.fdopen(fd, 'wb')
+    except BaseException:
+        os.close(fd)
+        raise
