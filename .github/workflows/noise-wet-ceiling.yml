@@ -1,0 +1,106 @@
+name: AltNet isolated causal wet ceiling full56 comparison
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - qa/air-noise-wet-ceiling-20261203
+    paths:
+      - tests/air-noise-wet-ceiling*.py
+      - tests/fixtures/air-noise-dpdfnet*.json
+      - tests/fixtures/air-noise-dpdfnet/**
+      - tests/fixtures/dpdfnet-makeup-baseline.py
+      - .github/workflows/noise-wet-ceiling.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: altnet-isolated-noise-wet-ceiling
+  cancel-in-progress: false
+
+jobs:
+  native-noise:
+    if: github.ref == 'refs/heads/qa/air-noise-wet-ceiling-20261203'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6]
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - name: Bound experiment before checkout and dependencies
+        shell: bash
+        run: echo "ALTNET_DPDF_STOP_UNIX=$(( $(date +%s) + 1050 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install public analysis dependencies
+        run: |
+          timeout 90s sudo apt-get update -qq
+          timeout 120s sudo apt-get install -y --no-install-recommends python3-numpy python3-pil python3-venv ffmpeg alsa-utils libopus0
+      - name: Verify unchanged acoustic criteria and causal streaming guards
+        run: |
+          /usr/bin/python3 -IB tests/air-noise-offline-tests.py
+          /usr/bin/python3 -IB tests/air-noise-dpdfnet-tests.py
+          /usr/bin/python3 -IB tests/air-noise-wet-ceiling-tests.py
+      - name: Compare eight assigned cases in offline network namespaces
+        run: >-
+          /usr/bin/python3 -IB tests/air-noise-wet-ceiling-runner.py --execute
+          --repository "$GITHUB_WORKSPACE"
+          --work "$RUNNER_TEMP/altnet-noise-wet-ceiling-work"
+          --output "$RUNNER_TEMP/altnet-noise-wet-ceiling-results"
+          --shard '${{ matrix.shard }}' --source-commit "$GITHUB_SHA"
+      - name: Keep bounded evidence even when quality is insufficient
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: altnet-noise-wet-ceiling-${{ github.run_id }}-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/altnet-noise-wet-ceiling-results/artifact/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
+
+  combine-evidence:
+    if: always() && github.ref == 'refs/heads/qa/air-noise-wet-ceiling-20261203'
+    needs: native-noise
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install analysis dependency without native processing
+        run: |
+          timeout 90s sudo apt-get update -qq
+          timeout 120s sudo apt-get install -y --no-install-recommends python3-numpy
+      - name: Verify fail-closed global coverage rules
+        run: /usr/bin/python3 -IB tests/air-noise-wet-ceiling-join-tests.py
+      - name: Download only this run's seven bounded evidence artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: altnet-noise-wet-ceiling-${{ github.run_id }}-shard-*
+          path: ${{ runner.temp }}/altnet-noise-wet-ceiling-shards
+          merge-multiple: false
+      - name: Require exact coverage and compatible native evidence
+        run: >-
+          /usr/bin/python3 -IB tests/air-noise-wet-ceiling-join.py
+          --inputs "$RUNNER_TEMP/altnet-noise-wet-ceiling-shards"
+          --source-commit "$GITHUB_SHA" --run-id '${{ github.run_id }}'
+          --output "$RUNNER_TEMP/altnet-noise-wet-ceiling-summary.json"
+      - name: Keep the global conclusion even when evidence is incomplete
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: altnet-noise-wet-ceiling-${{ github.run_id }}-summary
+          path: ${{ runner.temp }}/altnet-noise-wet-ceiling-summary.json
+          if-no-files-found: warn
+          retention-days: 7
