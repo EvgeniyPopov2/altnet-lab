@@ -1,0 +1,308 @@
+{
+  "schema": "altnet-air-duplex-wan-evidence-v1",
+  "date": "2026-12-03",
+  "passed": false,
+  "status": "failed",
+  "workflowRunId": 47035178030,
+  "workflowUrl": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47035178030",
+  "qaCommit": "635abead2cbb199d3d47ea9091f8a4ba558a1928",
+  "installedSourceCommit": "5f0798c7dd4ed4c6f61e9acec94ee90161c84f57",
+  "archiveSha256": "3c202c96ebe90279dd5bca4e7df9eb6e69af48b1c16598dc1e11f2b499f0dff1",
+  "frozenHarness": {
+    "gitCommit": "635abead2cbb199d3d47ea9091f8a4ba558a1928",
+    "gitLFsha256": "9e34e363ce327e1b806902856b83a976bd0323c434bfe9398ebf3d4437e5d176",
+    "CRLFsha256MatchingHostEvidence": "1c4b0c8c8304a4d065d27c7e52d0ef319193143bd64370c58e9fc5664498fa96"
+  },
+  "sourceHashes": {
+    "hostReport": "a1c7edb8a3c62a7773aa23221e5f53decc7e9f5876312220b2e5dc1a5f9a6d39",
+    "runnerReport": "d7bc9ce8bad4c51300ad38ffa4864c49a643c955fd93b070876ce0cd36c75c68",
+    "downloadedArtifact": "ed001ed772bcb750165dd3a5f9dd02f8c93ae81a2a614e28d316dd3cc8a07b64",
+    "independentLocalAssessment": "3f5b033de6228ecf1ede7d10a18f1151606568bdbe8d09c1c8ec846addb94f4f",
+    "independentWindowsComparison": "6e887b31c4880f28a14cb0b1a08b8fd17effac6151e95e9268499c98df6c9c38"
+  },
+  "downloadedRunnerBytesVerified": true,
+  "exactCriticalInstalledFilesVerified": true,
+  "scope": {
+    "endpoints": [
+      "node1 Ubuntu in VirtualBox",
+      "ephemeral GitHub-hosted Ubuntu22.04"
+    ],
+    "media": "synthetic three-part speech and moving virtual cameras",
+    "requestedCameraFormat": "1280x720 at30fps",
+    "actual720pMaintained": false,
+    "hostLabTimerAssist": true,
+    "productOverlays": false,
+    "physicalMediaAndNoiseSuppressionTested": false
+  },
+  "criteria": {
+    "freeAndRestoredMinimumFps": 10,
+    "freeAndRestoredMaximumFrameGapMs": 250,
+    "phrasePeriodSeconds": 4,
+    "phrasePeriodToleranceSeconds": 0.1,
+    "limitedKbitPerDirection": 180,
+    "fullOutageSeconds": 22,
+    "recoveryLastWindowSeconds": 30,
+    "recoveryDeadline10SecondsWasNotAnAcceptanceCriterion": true
+  },
+  "phases": {
+    "free": {
+      "node1": {
+        "seconds": 60,
+        "observationFinalized": false,
+        "reportedFps": 12.267,
+        "reportedMaximumFrameGapMs": 4817.088,
+        "reportedGapsOver250ms": 25,
+        "steadyMedianHeight": 144.0,
+        "outputCompleteInteriorPhrases": 14,
+        "outputInteriorPhrases": 14,
+        "outputMaximumPhraseIntervalSeconds": 6.74,
+        "microphoneMaximumPhraseIntervalSeconds": 4.0,
+        "meanApplicationVideoAckMs": 977.706
+      },
+      "githubUbuntu": {
+        "seconds": 60,
+        "observationFinalized": false,
+        "reportedFps": 12.783,
+        "reportedMaximumFrameGapMs": 5216.87,
+        "reportedGapsOver250ms": 27,
+        "steadyMedianHeight": 144.0,
+        "outputCompleteInteriorPhrases": 14,
+        "outputInteriorPhrases": 14,
+        "outputMaximumPhraseIntervalSeconds": 9.05,
+        "microphoneMaximumPhraseIntervalSeconds": 4.0,
+        "meanApplicationVideoAckMs": 1033.852
+      }
+    },
+    "limited": {
+      "node1": {
+        "seconds": 60,
+        "observationFinalized": true,
+        "reportedFps": 15.0,
+        "reportedMaximumFrameGapMs": 1408.222,
+        "reportedGapsOver250ms": 16,
+        "steadyMedianHeight": 144.0,
+        "outputCompleteInteriorPhrases": 15,
+        "outputInteriorPhrases": 15,
+        "outputMaximumPhraseIntervalSeconds": 4.0,
+        "microphoneMaximumPhraseIntervalSeconds": 4.0,
+        "meanApplicationVideoAckMs": 1087.759
+      },
+      "githubUbuntu": {
+        "seconds": 60,
+        "observationFinalized": true,
+        "reportedFps": 14.533,
+        "reportedMaximumFrameGapMs": 1265.766,
+        "reportedGapsOver250ms": 22,
+        "steadyMedianHeight": 144.0,
+        "outputCompleteInteriorPhrases": 14,
+        "outputInteriorPhrases": 14,
+        "outputMaximumPhraseIntervalSeconds": 4.0,
+        "microphoneMaximumPhraseIntervalSeconds": 4.0,
+        "meanApplicationVideoAckMs": 1117.585
+      }
+    },
+    "restored": {
+      "node1": {
+        "seconds": 90,
+        "observationFinalized": true,
+        "reportedFps": 16.7,
+        "reportedMaximumFrameGapMs": 582.803,
+        "reportedGapsOver250ms": 13,
+        "steadyMedianHeight": 144,
+        "outputCompleteInteriorPhrases": 22,
+        "outputInteriorPhrases": 22,
+        "outputMaximumPhraseIntervalSeconds": 4.0,
+        "microphoneMaximumPhraseIntervalSeconds": 4.0,
+        "meanApplicationVideoAckMs": 818.337
+      },
+      "githubUbuntu": {
+        "seconds": 90,
+        "observationFinalized": false,
+        "reportedFps": 18.044,
+        "reportedMaximumFrameGapMs": 483.659,
+        "reportedGapsOver250ms": 18,
+        "steadyMedianHeight": 144,
+        "outputCompleteInteriorPhrases": 22,
+        "outputInteriorPhrases": 22,
+        "outputMaximumPhraseIntervalSeconds": 4.0,
+        "microphoneMaximumPhraseIntervalSeconds": 4.0,
+        "meanApplicationVideoAckMs": 817.864
+      }
+    }
+  },
+  "crossEndpointComparison": {
+    "passed": false,
+    "directions": {
+      "free": {
+        "node1ToRunner": {
+          "passed": true,
+          "matched": 14,
+          "received": 14,
+          "microphone": 15,
+          "boundaryTolerancePhrases": 2
+        },
+        "runnerToNode1": {
+          "passed": true,
+          "matched": 13,
+          "received": 14,
+          "microphone": 14,
+          "boundaryTolerancePhrases": 2
+        }
+      },
+      "limited": {
+        "node1ToRunner": {
+          "passed": true,
+          "matched": 13,
+          "received": 14,
+          "microphone": 14,
+          "boundaryTolerancePhrases": 2
+        },
+        "runnerToNode1": {
+          "passed": true,
+          "matched": 14,
+          "received": 15,
+          "microphone": 15,
+          "boundaryTolerancePhrases": 2
+        }
+      },
+      "restored": {
+        "node1ToRunner": {
+          "passed": true,
+          "matched": 22,
+          "received": 23,
+          "microphone": 23,
+          "boundaryTolerancePhrases": 2
+        },
+        "runnerToNode1": {
+          "passed": true,
+          "matched": 21,
+          "received": 22,
+          "microphone": 22,
+          "boundaryTolerancePhrases": 2
+        }
+      },
+      "continuous": {
+        "node1ToRunner": {
+          "passed": true,
+          "matched": 56,
+          "received": 56,
+          "microphone": 57,
+          "boundaryTolerancePhrases": 2
+        },
+        "runnerToNode1": {
+          "passed": true,
+          "matched": 56,
+          "received": 57,
+          "microphone": 57,
+          "boundaryTolerancePhrases": 2
+        }
+      }
+    },
+    "outageAcceptanceSeparate": true
+  },
+  "continuousSpeech": {
+    "node1": {
+      "output": {
+        "phrases": 57,
+        "interiorPhrases": 57,
+        "completeInterior": 57,
+        "longestPhraseInterval": 6.74,
+        "sequenceBreaks": 0
+      },
+      "microphone": {
+        "phrases": 57,
+        "interiorPhrases": 57,
+        "completeInterior": 57,
+        "longestPhraseInterval": 4.0,
+        "sequenceBreaks": 0
+      }
+    },
+    "githubUbuntu": {
+      "output": {
+        "phrases": 56,
+        "interiorPhrases": 56,
+        "completeInterior": 56,
+        "longestPhraseInterval": 9.05,
+        "sequenceBreaks": 0
+      },
+      "microphone": {
+        "phrases": 57,
+        "interiorPhrases": 57,
+        "completeInterior": 57,
+        "longestPhraseInterval": 4.0,
+        "sequenceBreaks": 0
+      }
+    }
+  },
+  "outage": {
+    "demonstratedBlackoutSeconds": 22.04,
+    "droppedPackets": {
+      "input": 65,
+      "output": 691
+    },
+    "sameRoomBrowserAndWorkers": true,
+    "last30SecondsFps": {
+      "node1": 0,
+      "githubUbuntu": 0
+    },
+    "runnerNativeVideoPacketsReceivedDuring120Seconds": 0,
+    "runnerVideoNotReturnedObservedSecondsAfterRestore": 97.956,
+    "tailSpeechPassed": {
+      "node1": false,
+      "githubUbuntu": false
+    },
+    "tailMaximumPhraseIntervalSeconds": {
+      "node1": 5.67,
+      "githubUbuntu": 4.34
+    },
+    "node1TailCompleteInteriorPhrases": 6,
+    "node1TailInteriorPhrases": 7,
+    "runnerFirstVoicedMonitorAfterRestoreSeconds": 11.46,
+    "rmsTimingIsNotProofOfFreshSpeechLatency": true,
+    "passed": false
+  },
+  "qualifiedFindings": [
+    "Cross-endpoint phrase order matched in all phases and the continuous record, but this does not prove speech continuity: output spacing reached6.74s and9.05s while microphones remained4.0s.",
+    "Completed restored node1 video measurement failed250ms with582.803ms maximum. Incomplete free counters and runner restored counter remain unfinalized observations.",
+    "After network return both final30s tails had no video; runner received/panel counters stayed0 independently of the observer. Audio resumed with cadence/word defects.",
+    "The free baseline was already at144px median height. The180kbit/s cap did not establish a controlled quality reduction from a healthy720p baseline. Average limited wire traffic was131.15/140.64kbit/s; sustained queue congestion was not independently recorded.",
+    "Edge-only speech failures may reflect cropped reference phrases; no acceptance threshold was changed and these are not independently counted as network loss."
+  ],
+  "latencyLimits": [
+    "Windows orchestration and Ubuntu PCM timestamps were not calibrated to each other; no one-way speech latency is claimed.",
+    "Application video ACK averages are not bare network RTT.",
+    "Repeating phrase identities do not uniquely identify absolute latency."
+  ],
+  "cleanup": {
+    "endpointCameraStopCommandPassed": {
+      "node1": false,
+      "githubUbuntu": false
+    },
+    "runnerExternalCameraFixtureCleaned": true,
+    "allOuterOwnedHostResourcesCleaned": true,
+    "temporarySecretAndDraftRemoved": true,
+    "labTimerStopped": true,
+    "privateUserDataPreserved": true,
+    "installedModulesUnchanged": true,
+    "permanentServiceStatesAndPidsUnchanged": true
+  },
+  "windows": {
+    "immediateBeforeAfterEqual": true,
+    "sameBoot": true,
+    "sameVBSConfiguration": true,
+    "sameHVCIRegistryValue": true,
+    "sameAntivirusAndKasperskyState": true,
+    "sameAdapterState": true,
+    "sameRouteCountAndHash": true,
+    "AmneziaAdapterAndRoutesRemainedActive": true,
+    "externalVpnConnectivitySeparatelyTested": false
+  },
+  "qaCorrectionsAfterThisRun": {
+    "boundedObserverFinalizationWait": true,
+    "alreadyInactiveCameraRequiresPrivateCaptureProcessEvidence": true,
+    "localRegressionTestsPassed": 21,
+    "correctedHarnessLiveRetested": false,
+    "productChangedForTheseCorrections": false,
+    "oldRunReclassifiedAsPassed": false
+  }
+}

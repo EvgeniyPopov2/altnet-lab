@@ -1,0 +1,25 @@
+name: Air duplex measurement regressions
+on:
+  push:
+    branches: [feat/air-screen-freshness]
+    paths:
+      - "tests/external-air-duplex.py"
+      - "tests/external-air-duplex-tests.py"
+      - ".github/workflows/air-duplex-checks.yml"
+  pull_request:
+    paths:
+      - "tests/external-air-duplex.py"
+      - "tests/external-air-duplex-tests.py"
+      - ".github/workflows/air-duplex-checks.yml"
+permissions:
+  contents: read
+jobs:
+  measurements:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Frame lifecycle, speech integrity and incomplete evidence
+        run: python3 -IBu tests/external-air-duplex-tests.py

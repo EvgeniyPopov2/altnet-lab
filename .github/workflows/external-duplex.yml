@@ -1,0 +1,46 @@
+name: AltNet installed duplex cameras over WAN
+on:
+  push:
+    branches: [qa/air-duplex-wan-20261203]
+permissions:
+  contents: read
+concurrency:
+  group: altnet-duplex-wan-20261203
+  cancel-in-progress: false
+jobs:
+  duplex:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate frame and speech acceptance criteria
+        run: /usr/bin/python3 -IBu tests/external-air-duplex-tests.py
+      - name: Install exact tested Ubuntu archive without repacking
+        env:
+          QA_TRANSFER: ${{ secrets.ALTNET_DUPLEX_WAN_20261203 }}
+        run: /usr/bin/python3 -IBu tests/external-air-duplex.py install
+      - name: Prepare disposable display, audio and camera
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=90 install -y --no-install-recommends xvfb xauth openbox xdotool pulseaudio espeak-ng dbus-x11 acl v4l-utils alsa-utils alsa-base python3-pil python3-numpy iproute2 ffmpeg nftables kmod
+          if ! sudo modprobe videodev; then
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+          fi
+          if ! modinfo v4l2loopback >/dev/null 2>&1; then
+            sudo apt-get install -y "linux-headers-$(uname -r)" v4l2loopback-dkms
+          fi
+      - name: Measure both cameras and speakers through degradation and recovery
+        env:
+          QA_TRANSFER: ${{ secrets.ALTNET_DUPLEX_WAN_20261203 }}
+          ALTNET_QA_RESULT: duplex-results.json
+        run: /usr/bin/python3 -IBu tests/external-air-duplex.py call
+      - name: Retain sanitized measurements even on failure
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: duplex-wan-measurements
+          path: duplex-results.json
+          if-no-files-found: warn
+          retention-days: 7
