@@ -1,16 +1,16 @@
 {
   "files": {
     ".github/workflows/air-strong-addon.yml": {
-      "bytes": 4645,
-      "sha256": "ddec34204ef46dcd25fb6b9114d965e623ce8f09534b7c39333022e61fce7b88"
+      "bytes": 5281,
+      "sha256": "7ac3bf670030b1775e7f6a398f874c221dcabfcfe0ac736ec0cf2990ab6d6524"
     },
     "tests/strong-addon/build.py": {
       "bytes": 12039,
       "sha256": "bfb83cd640028a81c6865893422d69255cc7a1d48250e76236b3d49b82172182"
     },
     "tests/strong-addon/native.py": {
-      "bytes": 14266,
-      "sha256": "0bc93e09feca84ea90000327d77d5eaf007dcb157509295507ce4fb635724356"
+      "bytes": 16592,
+      "sha256": "a0ff9943c95d236e2f5929073ea617fecd85e88c6a70e783f96589a1f6a584b8"
     },
     "tests/strong-addon/pilot-preparation.json": {
       "bytes": 11356,
@@ -33,8 +33,8 @@
       "sha256": "4895c07a3287b3874921c81c9870a6e62ddcbaa7de68ab6ca00fdc91dfdda3c8"
     },
     "tests/strong-addon/tests.py": {
-      "bytes": 3636,
-      "sha256": "92a8e665bd52cf6353a210288b28e24f6344faea1f0a2f553e51d0d478bad283"
+      "bytes": 5312,
+      "sha256": "25b64c67ca8f10ac65aca49d4c3850ca87ff002f89b6c05b7daf3a479085736f"
     },
     "tests/strong-addon/verify.py": {
       "bytes": 3966,

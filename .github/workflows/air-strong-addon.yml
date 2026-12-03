@@ -3,7 +3,7 @@ name: AltNet optional Strong addon normal Session
 on:
   push:
     branches:
-      - qa/air-strong-addon-20261204
+      - qa/air-strong-addon-path-20261204
     paths:
       - tests/strong-addon/**
       - .github/workflows/air-strong-addon.yml
@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   native:
-    if: github.ref == 'refs/heads/qa/air-strong-addon-20261204'
+    if: github.ref == 'refs/heads/qa/air-strong-addon-path-20261204'
     runs-on: ubuntu-22.04
     timeout-minutes: 14
     env:
@@ -68,11 +68,19 @@ jobs:
           sudo cp /opt/altnet-strong-addon-test/voice_transport.py /opt/altnet-strong-addon-test-missing/voice_transport.py
           sudo chown -R root:root /opt/altnet-strong-addon-test-missing
           sudo chmod -R a+rX,go-w /opt/altnet-strong-addon-test-missing
+          test ! -e /usr/lib/altnet-strong-addon-test
+          test ! -e /usr/lib/altnet-strong-addon-test-stock
+          test ! -e /usr/lib/altnet-strong-addon-test-corrupt
+          test ! -e /usr/lib/altnet-strong-addon-test-missing
+          sudo cp -a /opt/altnet-strong-addon-test /usr/lib/altnet-strong-addon-test
+          sudo cp -a /opt/altnet-strong-addon-test-stock /usr/lib/altnet-strong-addon-test-stock
+          sudo cp -a /opt/altnet-strong-addon-test-corrupt /usr/lib/altnet-strong-addon-test-corrupt
+          sudo cp -a /opt/altnet-strong-addon-test-missing /usr/lib/altnet-strong-addon-test-missing
       - name: Actual nonroot normal Session and owned child offline
         run: >-
           timeout -k 5s 210s sudo unshare --net -- runuser -u "$(id -un)" --
           "$RUNNER_TEMP/strong-addon-inputs/venv/bin/python" -IB tests/strong-addon/native.py
-          /opt/altnet-strong-addon-test "$RUNNER_TEMP/strong-addon-inputs" "$RUNNER_TEMP/strong-addon-results"
+          /usr/lib/altnet-strong-addon-test "$RUNNER_TEMP/strong-addon-inputs" "$RUNNER_TEMP/strong-addon-results"
       - name: Keep bounded numeric and public PCM evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

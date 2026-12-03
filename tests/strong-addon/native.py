@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import runpy
 import signal
@@ -22,6 +23,39 @@ def load_api(app):
     # packages in this test-driver directory or in a user profile.
     sys.path.insert(0, str(app))
     return runpy.run_path(str(app / 'voice_transport.py'))
+
+
+def loader_probe(app, expected_sha):
+    """Finite QA readback, not a bypass of the normal app's trust checks."""
+    path=app/'air_strong_loader.py'
+    raw=path.read_bytes()
+    assert SHA(raw)==expected_sha
+    ns={'__file__':str(path),'__name__':'_addon_guard_probe'}
+    exec(compile(raw,str(path),'exec'),ns)
+    result=dict(python=list(sys.version_info[:2]),architecture=platform.machine(),steps=[])
+    known={'root':Path('/'),'opt':Path('/opt'),'usr':Path('/usr'),'usrLib':Path('/usr/lib'),
+           'osRelease':Path('/usr/lib/os-release'),'python':Path('/usr/bin/python3.10'),'app':app}
+    result['metadata']={label:dict(uid=p.lstat().st_uid,mode=p.lstat().st_mode,size=p.lstat().st_size)
+                        for label,p in known.items()}
+    stage='supported'
+    try:
+        assert ns['supported']()
+        result['steps'].append(stage)
+        stage='parentPayload';small=ns['verify_payload'](parent_only=True);result['steps'].append(stage)
+        stage='pythonMetadata';ns['trusted_read'](ns['PYTHON'],32<<20,metadata_only=True);result['steps'].append(stage)
+        stage='pureNamespaces'
+        for name in ('air_strong.py','air_noise_worker.py'):ns['namespace'](name,small[name])
+        result['steps'].append(stage)
+        stage='loaderRead';ns['trusted_read'](path,65536);result['steps'].append(stage)
+        stage='factory';result['factoryAvailable']=ns['factory']() is not None
+        assert result['factoryAvailable'];result['steps'].append(stage)
+    except Exception as error:
+        result['failedStage']=stage
+        result['errorType']=type(error).__name__
+        code=str(error)
+        result['guardCode']=code if code in ('parent','file','size','changed','manifest','native-proof-pending','quota','member','inventory','digest') else 'other'
+        result['factoryAvailable']=False
+    return result
 
 
 async def ordinary_and_fallback(api, baseline, pcm, label, expect_addon, fail_child=False):
@@ -202,6 +236,11 @@ async def main(app, work, output):
     assert os.geteuid()!=0 and sys.version_info[:2]==(3,10)
     assert os.readlink('/proc/self/ns/net')!=(work/'original-namespace').read_text()
     assert np.__version__=='1.26.4'
+    receipt=json.loads((work.parent/'strong-addon-package/enabled/build-receipt.json').read_bytes())
+    diagnostics={'originalOpt':loader_probe(Path('/opt/altnet-strong-addon-test'),receipt['loaderSha256']),
+                 'protectedStage':loader_probe(app,receipt['loaderSha256'])}
+    (output/'loader-diagnostic.json').write_text(json.dumps(diagnostics,indent=2)+'\n',encoding='utf-8')
+    assert diagnostics['protectedStage']['factoryAvailable'] is True
     api=load_api(app)
     baseline=runpy.run_path(str(app/'voice_transport.baseline.py'))
     source=runpy.run_path(str(TESTS/'air-strong-native.py'))

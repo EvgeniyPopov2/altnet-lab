@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -70,6 +71,30 @@ class Contracts(unittest.TestCase):
     def test_python310_syntax_every_file(self):
         for path in HERE.rglob('*.py'):
             ast.parse(path.read_bytes(),feature_version=(3,10))
+
+    def test_guard_diagnostic_has_finite_error_and_keeps_strict_loader(self):
+        tree=ast.parse((HERE/'native.py').read_bytes())
+        fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='loader_probe')
+        text=ast.unparse(fn)
+        self.assertIn("'guardCode'",text)
+        self.assertIn("'parent'",text)
+        self.assertIn("assert SHA(raw) == expected_sha",text)
+        loader=(HERE/'templates/loader.py').read_bytes()
+        self.assertEqual(hashlib.sha256(loader).hexdigest(),'f55bcaa2a93d822849c2cb94251ea41d0ef612419d97906d343ef4b0ed96d23f')
+
+    def test_real_probe_reports_parent_rejection_without_raw_error(self):
+        tree=ast.parse((HERE/'native.py').read_bytes())
+        fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='loader_probe')
+        ns=dict(Path=Path,sys=sys,platform=SimpleNamespace(machine=lambda:'x86_64'),
+                SHA=lambda raw:hashlib.sha256(raw).hexdigest())
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),'actual-probe','exec'),ns)
+        raw=b'def supported():return True\ndef verify_payload(**kw):raise ValueError("parent")\n'
+        with mock.patch.object(Path,'read_bytes',return_value=raw), mock.patch.object(Path,'lstat',return_value=SimpleNamespace(st_uid=1001,st_mode=0o40755,st_size=4096)):
+            result=ns['loader_probe'](Path('/opt/test'),hashlib.sha256(raw).hexdigest())
+        self.assertEqual(result['failedStage'],'parentPayload')
+        self.assertEqual(result['guardCode'],'parent')
+        self.assertFalse(result['factoryAvailable'])
+        self.assertNotIn('/opt/test',json.dumps(result))
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

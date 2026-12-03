@@ -9,7 +9,8 @@ import subprocess
 HERE=Path(__file__).absolute().parent
 REPO=HERE.parents[1]
 BASE='6aac6492df9ce4c46fb2d645349ee45bf494f203'
-BRANCH='refs/heads/qa/air-strong-addon-20261204'
+PARENT='edd782005a1d0896b49f5aa8234a852a00d946a9'
+BRANCH='refs/heads/qa/air-strong-addon-path-20261204'
 
 
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -23,7 +24,7 @@ def verify(commit,package=None):
     pins=json.loads((HERE/'source-pins.json').read_bytes())
     assert os.environ.get('GITHUB_REF')==BRANCH
     assert git('rev-parse','HEAD').decode().strip()==commit
-    assert git('rev-list','--parents','-n','1',commit).decode().split()==[commit,BASE]
+    assert git('rev-list','--parents','-n','1',commit).decode().split()==[commit,PARENT]
     changed=set(git('diff','--name-only',BASE,commit).decode().splitlines())
     allowed=set(pins['files'])|{'tests/strong-addon/source-pins.json','tests/strong-addon/source_verify.py'}
     assert changed==allowed
@@ -34,7 +35,7 @@ def verify(commit,package=None):
     for name,digest in pins['inherited'].items():
         assert sha((REPO/name).read_bytes())==digest
         assert git('show',BASE+':'+name)==(REPO/name).read_bytes()
-    report=dict(schema='altnet-strong-addon-source-v1',commit=commit,parent=BASE,
+    report=dict(schema='altnet-strong-addon-source-v1',commit=commit,parent=PARENT,nativeBase=BASE,
                 sourceFiles={name:sha((REPO/name).read_bytes()) for name in sorted(allowed)},
                 inherited=pins['inherited'],onlyQaChanges=True,packageMatchesLocal=None)
     if package:
