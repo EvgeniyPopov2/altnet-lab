@@ -1,0 +1,75 @@
+"""Pure integration-contract guards; no optional native backend is run here."""
+import ast
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest import mock
+
+HERE=Path(__file__).absolute().parent
+
+
+def load(name):
+    spec=importlib.util.spec_from_file_location('addon_'+name,HERE/(name+'.py'))
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module
+
+
+class Contracts(unittest.TestCase):
+    def test_exact_native_prerequisite(self):
+        module=load('prepare');builder=module.load_builder()
+        proof=module.checked_proof(builder)
+        self.assertTrue(proof['accepted'])
+        for field in ('accepted','nativeReadyForSeparateAddonIntegrationTest','allSelectedSpeechPassed','selectedNoisePassed'):
+            bad=dict(proof);bad[field]=False
+            with mock.patch.object(builder,'pinned',return_value=json.dumps(bad).encode()):
+                with self.assertRaises(AssertionError):module.checked_proof(builder)
+
+    def test_each_call_uses_default_session_without_factory_argument(self):
+        tree=ast.parse((HERE/'native.py').read_bytes())
+        calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and ast.unparse(n.func)=="api['Session']"]
+        self.assertEqual(len(calls),3)
+        self.assertTrue(all(not c.args and not c.keywords for c in calls))
+
+    def test_pending_input_capture_is_confirmed_before_cancel(self):
+        tree=ast.parse((HERE/'native.py').read_bytes())
+        method=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='send_case')
+        text=ast.unparse(method)
+        self.assertIn('pending_read.set()',text)
+        self.assertIn('await asyncio.wait_for(pending_read.wait(), 1)',text)
+        self.assertIn('await asyncio.gather(*tasks, waiter, return_exceptions=True)',text)
+        self.assertIn('room.broadcast()',text)
+        self.assertIn('room.transmit(Writer(), queue, meter)',text)
+
+    def test_clean_controls_and_fixed_lags_are_saved(self):
+        text=(HERE/'native.py').read_text(encoding='utf-8')
+        self.assertIn("clean-off-auto-decoded.pcm",text)
+        self.assertIn("noisy-off-auto-decoded.pcm",text)
+        self.assertIn("wet_lag=lag+960",text)
+        self.assertIn("starts=[1.5+ref['offsetSamples']/48000+i*4",text)
+        self.assertIn("require_gains=True",text)
+        self.assertIn("x['rawReductionDb']>=6 and x['gainCompensatedReductionDb']>=6",text)
+
+    def test_generation_scope_is_refreshed_per_record(self):
+        tree=ast.parse((HERE/'native.py').read_bytes())
+        calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and ast.unparse(n.func)=='session.filter_microphone']
+        self.assertEqual(len(calls),2)
+        self.assertTrue(all(isinstance(c.args[-1],ast.Call) and ast.unparse(c.args[-1].func)=='session.noise_scope' for c in calls))
+
+    def test_loader_and_worker_are_still_source_exact(self):
+        b=load('prepare').load_builder()
+        prep=json.loads(b.pinned(HERE/'pilot-preparation.json',b.PREP_SHA))
+        proof=load('prepare').checked_proof(b)
+        for name in (*b.MODULES,'voice_transport.py'):
+            self.assertEqual(proof['runtimeSha256'][name],prep['files']['tests/fixtures/strong-pilot/'+name]['sha256'])
+        for name in ('loader.py','voice_hook.py'):
+            ast.parse((HERE/'templates'/name).read_bytes(),feature_version=(3,10))
+
+    def test_python310_syntax_every_file(self):
+        for path in HERE.rglob('*.py'):
+            ast.parse(path.read_bytes(),feature_version=(3,10))
+
+
+if __name__=='__main__':unittest.main(verbosity=2)

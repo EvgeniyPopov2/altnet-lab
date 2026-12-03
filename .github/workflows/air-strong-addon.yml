@@ -1,0 +1,88 @@
+name: AltNet optional Strong addon normal Session
+
+on:
+  push:
+    branches:
+      - qa/air-strong-addon-20261204
+    paths:
+      - tests/strong-addon/**
+      - .github/workflows/air-strong-addon.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: altnet-strong-addon
+  cancel-in-progress: false
+
+jobs:
+  native:
+    if: github.ref == 'refs/heads/qa/air-strong-addon-20261204'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 14
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source and prerequisite
+        run: |
+          /usr/bin/python3 -IB tests/strong-addon/source_verify.py "$GITHUB_SHA"
+          timeout 30s /usr/bin/python3 -IB tests/strong-addon/tests.py
+      - name: Install public native dependencies
+        run: |
+          timeout 90s sudo apt-get update -qq
+          timeout 120s sudo apt-get install -y --no-install-recommends python3-numpy python3-pil python3-venv ffmpeg alsa-utils libopus0
+      - name: Prepare official pinned public inputs
+        run: >-
+          timeout 300s /usr/bin/python3 -IB tests/qa-strong-inputs/air-codec-native-inputs.py
+          "$RUNNER_TEMP/strong-addon-inputs"
+      - name: Build and verify same offline package
+        run: |
+          timeout 90s /usr/bin/python3 -IB tests/strong-addon/prepare.py --wheels "$RUNNER_TEMP/strong-addon-inputs" --model "$RUNNER_TEMP/strong-addon-inputs/dpdfnet2_48khz_hr.onnx" --source "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/strong-addon-package"
+          /usr/bin/python3 -IB tests/strong-addon/verify.py "$RUNNER_TEMP/strong-addon-package/enabled"
+          /usr/bin/python3 -IB tests/strong-addon/source_verify.py "$GITHUB_SHA" --package "$RUNNER_TEMP/strong-addon-package/enabled/build-receipt.json"
+      - name: Prepare only isolated root-owned application copies
+        run: |
+          test ! -e /opt/altnet-strong-addon-test
+          test ! -e /opt/altnet-strong-addon-test-missing
+          test ! -e /opt/altnet-strong-addon-test-corrupt
+          test ! -e /opt/altnet-strong-addon-test-stock
+          sudo mkdir /opt/altnet-strong-addon-test
+          sudo cp -a browser/tor-browser/linux/. /opt/altnet-strong-addon-test/
+          sudo tar -xzf "$RUNNER_TEMP/strong-addon-package/enabled/altnet-strong-test-ubuntu22.04-py310-x86_64.tar.gz" -C /opt/altnet-strong-addon-test
+          sudo cp tests/fixtures/strong-pilot/voice_transport.baseline.py /opt/altnet-strong-addon-test/voice_transport.baseline.py
+          sudo chown -R root:root /opt/altnet-strong-addon-test
+          sudo chmod -R a+rX,go-w /opt/altnet-strong-addon-test
+          sudo cp -a /opt/altnet-strong-addon-test /opt/altnet-strong-addon-test-stock
+          sudo tar -xzf "$RUNNER_TEMP/strong-addon-package/pending/altnet-strong-test-ubuntu22.04-py310-x86_64.tar.gz" -C /opt/altnet-strong-addon-test-stock
+          sudo cp -a /opt/altnet-strong-addon-test /opt/altnet-strong-addon-test-corrupt
+          sudo sh -c 'printf bad > /opt/altnet-strong-addon-test-corrupt/air-strong-test/dpdfnet2_48khz_hr.onnx'
+          sudo mkdir /opt/altnet-strong-addon-test-missing
+          sudo cp -a browser/tor-browser/linux/. /opt/altnet-strong-addon-test-missing/
+          sudo cp /opt/altnet-strong-addon-test/voice_transport.py /opt/altnet-strong-addon-test-missing/voice_transport.py
+          sudo chown -R root:root /opt/altnet-strong-addon-test-missing
+          sudo chmod -R a+rX,go-w /opt/altnet-strong-addon-test-missing
+      - name: Actual nonroot normal Session and owned child offline
+        run: >-
+          timeout -k 5s 210s sudo unshare --net -- runuser -u "$(id -un)" --
+          "$RUNNER_TEMP/strong-addon-inputs/venv/bin/python" -IB tests/strong-addon/native.py
+          /opt/altnet-strong-addon-test "$RUNNER_TEMP/strong-addon-inputs" "$RUNNER_TEMP/strong-addon-results"
+      - name: Keep bounded numeric and public PCM evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: altnet-strong-addon-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/strong-addon-results/
+            ${{ runner.temp }}/strong-addon-package/enabled/build-receipt.json
+            ${{ runner.temp }}/strong-addon-package/enabled/manifest.json
+            ${{ runner.temp }}/strong-addon-source.json
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
