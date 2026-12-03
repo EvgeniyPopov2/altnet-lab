@@ -230,6 +230,11 @@ def worker(settings):
     prism = runpy.run_path(str(Path(__file__).with_name("air_prism.py"))) if len(extra) > 1 and extra[1] else None
     exact_screen = prism["ScreenEncoder"](len(extra)>2 and extra[2], len(extra)>3 and extra[3]) if prism else None
     independent_motion = True
+    qa_trace = None
+    if kind == "video4linux2" and os.environ.get("ALTNET_AIR_TRACE") == "1" and os.environ.get("ALTNET_AIR_CAMERA_TRACE") == "1":
+        qa_trace = runpy.run_path(str(Path(__file__).with_name("air_audio_trace.py")))["get_trace"]("capture")
+    qa_camera = getattr(qa_trace, "camera", None)
+    qa_epoch = qa_camera.stream("capture", 3) if qa_camera else 0
     width, height, _ = geometry
     control = sys.stdin.fileno()
     start = time.monotonic()
@@ -250,6 +255,8 @@ def worker(settings):
         stack.callback(lambda: hardware.close() if hardware is not None else None)
         capture = stack.enter_context(open_capture(av.open, kind, source, options, geometry[2]))
         for frame in capture.decode(video=0):
+            if qa_trace is not None:
+                qa_trace.poll()
             if select.select([control], [], [], 0)[0]:
                 commands = os.read(control, 256)
                 if not commands:
@@ -264,6 +271,8 @@ def worker(settings):
                 fps, rate = budget(geometry, level)
             if int((now-start)*1000) <= previous or not pacer.accept(now, fps):
                 continue
+            if qa_camera:
+                qa_camera.point("captureAccepted", qa_epoch, int((now-start)*1000), 0, level, width, height, fps)
             if defer_screen and kind == "x11grab":
                 # До кодирования кадр ещё не служит опорой другим изображениям.
                 # Заголовок без картинки позволяет снять ожидание при освобождении очереди.
@@ -307,19 +316,27 @@ def worker(settings):
                             hardware.close()
                             hardware = None
                         hardware = HardwareVP8(device, width, height, fps, rate)
+                    if qa_camera:
+                        qa_camera.point("encodeBegin", qa_epoch, previous, 0, 1, level)
                     data = hardware.encode(output, max_frame)
+                    if qa_camera:
+                        qa_camera.point("encodeEnd", qa_epoch, previous, len(data), 1, level)
                 except (OSError, ValueError, RuntimeError, EOFError):
                     if hardware is not None:
                         hardware.close()
                         hardware = None
                     device = next(devices, None)
                     fallback = True
+                    if qa_camera:
+                        qa_camera.point("hardwareFallback", qa_epoch, previous)
                     key = True
                     encoder = None
                 else:
                     busy = time.monotonic()-now > .85/fps
                     sys.stdout.buffer.write(RECORD.pack(len(data),previous,HARDWARE_FRAME | busy)+data)
                     sys.stdout.buffer.flush()
+                    if qa_camera:
+                        qa_camera.point("captureFlushed", qa_epoch, previous, len(data), 1, level)
                     key = False
                     continue
             if encoder is None:
@@ -332,7 +349,11 @@ def worker(settings):
                 encoder.open()
             output.pts, output.time_base = previous, encoder.time_base
             output.pict_type = "I" if key else "NONE"
+            if qa_camera:
+                qa_camera.point("encodeBegin", qa_epoch, previous, 0, 0, level)
             for packet in encoder.encode(output):
+                if qa_camera:
+                    qa_camera.point("encodeEnd", qa_epoch, previous, min(packet.size, max_frame), 0, level, int(packet.size > max_frame))
                 oversize = packet.size + (4 if prism else 0) > max_frame
                 data = b"" if oversize else bytes(packet)
                 if prism and not oversize:
@@ -342,6 +363,8 @@ def worker(settings):
                 flags = busy | (HARDWARE_FALLBACK if fallback else 0)
                 sys.stdout.buffer.write(RECORD.pack(len(data),previous,flags)+data)
                 sys.stdout.buffer.flush()
+                if qa_camera:
+                    qa_camera.point("captureFlushed", qa_epoch, previous, len(data), 0, level)
                 key = oversize
 
 
@@ -358,6 +381,8 @@ async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen
         if tracks.local is not desc:
             return
         settings = json.dumps([geometry,kind,source,options,max_frame,modes,desc.get("codec")=="altnet-prism-1",getattr(tracks,"prism_zstd",False),getattr(tracks,"prism_tiles",False),tracks.quality.level])
+        qa_context = getattr(tracks, "_camera_context", None)
+        qa_camera, qa_epoch = qa_context(desc, 1) if qa_context else (None, 0)
         proc = await asyncio.create_subprocess_exec(sys.executable,"-IB",str(Path(__file__).resolve()),settings,
             stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
         try:
@@ -369,6 +394,8 @@ async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen
                     raise ValueError("Показ остановлен. Проверьте панель звонка.")
                 if size:
                     data = await asyncio.wait_for(proc.stdout.readexactly(size), 4)
+                    if qa_camera:
+                        qa_camera.point("parentIngress", qa_epoch, stamp, size, busy)
                     tracks.put(stamp, data)
                 if busy == SKIPPED_SCREEN_FRAME:
                     tracks.stages["screenSourceSkips"] += 1

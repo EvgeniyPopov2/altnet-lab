@@ -699,11 +699,20 @@ class Tracks:
             self.job(self.send(peer, member, desc, queue, playout_events=source == "screen" and version >= 4))
         return desc["id"]
 
+    def _camera_context(self, desc, direction):
+        try:
+            camera = getattr(getattr(self.lobby.voice, "_AUDIO_TRACE", None), "camera", None)
+            if camera is not None and desc and desc["source"] == "camera":
+                return camera, camera.stream(desc["id"], direction)
+        except Exception:
+            pass
+        return None, 0
     async def send(self, peer, member, desc, queue, playout_events=False):
         writer = None
         who = peer["id"]
         voice_token = object()
         active = lambda: self.local is desc and self.member(who) is member and self.lobby.room == self.room
+        qa_camera, qa_epoch = self._camera_context(desc, 1)
         try:
             await queue.ready.wait()
             if not active():
@@ -777,6 +786,8 @@ class Tracks:
                     now = time.monotonic()
                     rtt = latest_rtt = now - sent
                     receiver_audio.update(reserve,now,picture_size=size)
+                    if qa_camera:
+                        qa_camera.point("ackReceived", qa_epoch, stamp, size, -1 if reserve is None else reserve, int(request_key), len(outstanding), round(rtt*1_000_000))
                     if queue.screen:
                         queue.report_playout(reserve,now)
                     if reserve is not None:
@@ -868,6 +879,9 @@ class Tracks:
                                 queue.pressure_reason = "credit"
                                 queue.pressure_until = time.monotonic()+.6
                         waiting_for_voice = len(outstanding) < old_frames and pending_bytes+size <= old_bytes
+                        if qa_camera:
+                            qa_camera.point("creditBegin", qa_epoch, queue.frames[0][0], size, pending_bytes, len(outstanding), int(waiting_for_voice), int(bool(byte_blocked)), -1 if receiver_audio.ms is None else receiver_audio.ms)
+                            qa_camera.point("windowState", qa_epoch, queue.frames[0][0], size, int(healthy), int(voice_late), int(voice_queue_ready), frame_limit, byte_limit)
                         credit.clear()
                         began = time.monotonic()
                         settle = receiver_audio.settle_until - began
@@ -887,6 +901,8 @@ class Tracks:
                         finally:
                             queue.waiting_for_credit = False
                         waited_ms = round(1000*(time.monotonic()-began))
+                        if qa_camera:
+                            qa_camera.point("creditEnd", qa_epoch, -1, 0, round((time.monotonic()-began)*1_000_000))
                         self.stages["creditMs"] += waited_ms
                         if waiting_for_voice:
                             self.stages["voiceWindowMs"] += waited_ms
@@ -906,7 +922,11 @@ class Tracks:
                         delay=next_picture+interval*(1.6 if voice_late else .80)-time.monotonic()
                         if delay>0:
                             before = time.monotonic()
+                            if qa_camera:
+                                qa_camera.point("picturePaceBegin", qa_epoch, stamp, len(data), round(delay*1_000_000))
                             await asyncio.sleep(delay)
+                            if qa_camera:
+                                qa_camera.point("picturePaceEnd", qa_epoch, stamp, len(data))
                             self.stages["picturePaceMs"] += round(1000*(time.monotonic()-before))
                             # И у камеры, и у экрана за время паузы могут измениться
                             # голосовой лимит и опорная цепочка. Проверяем их заново,
@@ -920,17 +940,28 @@ class Tracks:
                     outstanding.append(flight)
                     admitted_depth = len(outstanding)
                     header=HEADER.pack(stamp, len(data))
+                    if qa_camera:
+                        qa_drain_total = qa_drain_max = qa_chunks = 0
+                        qa_camera.point("frameAdmitted", qa_epoch, stamp, len(data), pending_bytes, admitted_depth, self.quality.level)
                     waited = 0.
                     at = 0
                     while at < len(data):
                         now = time.monotonic()
                         paced = pace > 0 and now < pace_until
                         if paced and next_write > now:
+                            if qa_camera:
+                                qa_camera.point("chunkPaceBegin", qa_epoch, stamp, len(data), at)
                             await asyncio.sleep(next_write-now)
+                            if qa_camera:
+                                qa_camera.point("chunkPaceEnd", qa_epoch, stamp, len(data), at)
                             self.stages["pacedMs"] += round(1000*(time.monotonic()-now))
                         while active() and member[2] is not None and member[2].qsize() >= 3:
                             before = time.monotonic()
+                            if qa_camera:
+                                qa_camera.point("voiceWaitBegin", qa_epoch, stamp, len(data), at)
                             await asyncio.sleep(.01)
+                            if qa_camera:
+                                qa_camera.point("voiceWaitEnd", qa_epoch, stamp, len(data), at)
                             waited += time.monotonic()-before
                             self.stages["voiceWaitMs"] += round(1000*(time.monotonic()-before))
                             if waited >= .15:
@@ -945,9 +976,20 @@ class Tracks:
                             flight[1] = now
                         next_write = now + len(chunk)/pace if paced and pace > 0 else now
                         # Для маленьких кадров заголовок и данные идут одной записью TLS.
+                        if qa_camera and header:
+                            qa_camera.point("firstWrite", qa_epoch, stamp, len(data))
                         writer.write(header+chunk if header else chunk)
                         header=b""
+                        if qa_camera:
+                            qa_drain_begin = time.monotonic_ns()
                         await asyncio.wait_for(writer.drain(), 12)
+                        if qa_camera:
+                            qa_elapsed = time.monotonic_ns() - qa_drain_begin
+                            qa_drain_total += qa_elapsed
+                            qa_drain_max = max(qa_drain_max, qa_elapsed)
+                            qa_chunks += 1
+                    if qa_camera:
+                        qa_camera.point("frameDrainEnd", qa_epoch, stamp, len(data), qa_drain_total//1000, qa_drain_max//1000, qa_chunks)
                     if resume_before_frame is not None and next_picture >= resume_before_frame:
                         self.stages["resumeFrameMs"] += round(1000*(time.monotonic()-resume_before_frame))
                         self.stages["resumeFrameSamples"] += 1
@@ -1010,6 +1052,9 @@ class Tracks:
         key = track_key(data, self.local)
         self.last_stamp = stamp
         self.stages["encoded"] += 1
+        qa_camera, qa_epoch = self._camera_context(self.local, 1)
+        if qa_camera:
+            qa_camera.point("queuePut", qa_epoch, stamp, len(data), int(key), self.quality.level, len(self.targets))
         for queue in self.targets.values():
             self.stages["staleScreenFrames"] += queue.put(stamp, data, key)
 
@@ -1089,6 +1134,7 @@ class Tracks:
             return
         queue = Pictures()
         self.incoming[who] = (desc, queue, writer)
+        qa_camera, qa_epoch = self._camera_context(desc, 2)
         last = -1
         voice_token = object()
         # Даже авторизованный контакт ограничен по частоте и размеру данных.
@@ -1134,6 +1180,8 @@ class Tracks:
                 stamp, size = HEADER.unpack(await asyncio.wait_for(reader.readexactly(HEADER.size), 18))
                 check(last < stamp and 3 < size <= MAX_FRAME)
                 now = time.monotonic()
+                if qa_camera:
+                    qa_camera.point("receiveHeader", qa_epoch, stamp, size)
                 if last < 0 and now-accepted >= DISTANT_RTT:
                     member[1].distant_video.add(voice_token)
                 check(now-self.last_poll <= 4 and desc["format"] in self.formats and (desc["v"]==1 or self.spatial)
@@ -1160,8 +1208,12 @@ class Tracks:
                         data.extend(part)
                     return bytes(data)
                 receiving = time.monotonic()
+                if qa_camera:
+                    qa_camera.point("receivePayloadBegin", qa_epoch, stamp, size)
                 data = await asyncio.wait_for(payload(), 30)
                 transfer = time.monotonic()-receiving
+                if qa_camera:
+                    qa_camera.point("receivePayloadEnd", qa_epoch, stamp, size)
                 self.stages["receivePayloadMs"] += round(1000*transfer)
                 if transfer >= DISTANT_RTT:
                     member[1].distant_video.add(voice_token)
@@ -1185,6 +1237,8 @@ class Tracks:
                 if desc["codec"] == "altnet-prism-1":
                     self.stages["prismExactReceived" if data[3] >= 2 else "prismMotionReceived"] += 1
                 queue.put(stamp, data, key)
+                if qa_camera:
+                    qa_camera.point("receiveQueuePut", qa_epoch, stamp, len(data), int(key), len(queue.frames))
                 # Отправитель v3 сразу сужает окно по остатку звука в подтверждении.
                 # Для прежних участников задержка подтверждения остаётся сигналом перегрузки.
                 reserve = member[1].reserve_ms() if desc["v"] == 3 else None
@@ -1216,6 +1270,8 @@ class Tracks:
                 reserve = member[1].reserve_ms() if desc["v"]==3 else None
                 if playout_events:
                     transition(reserve)
+                if qa_camera:
+                    qa_camera.point("ackWrite", qa_epoch, stamp, size, -1 if reserve is None else reserve, int(queue.need_key))
                 writer.write(track_ack(queue.need_key, reserve))
                 await writer.drain()
         finally:
@@ -1255,6 +1311,9 @@ class Tracks:
                     stamp, data = queue.pop()
                     budget -= len(data)
                     batch.append({"ms": stamp, "data": base64.b64encode(data).decode("ascii")})
+                    qa_camera, qa_epoch = self._camera_context(desc, 2)
+                    if qa_camera:
+                        qa_camera.point("panelExtract", qa_epoch, stamp, len(data), len(batch), len(queue.frames))
                 waiter = queue.panel_drained
                 if (waiter is not None and not waiter.done() and who not in self.receiver_busy
                         and len(queue.frames) <= 4 and desc["format"] in self.formats):

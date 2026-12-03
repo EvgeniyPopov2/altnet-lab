@@ -25,11 +25,103 @@ STAGES = {
 _instances = {}
 
 
+# QA-only dense camera arena. Строки не содержат wire-id, peer, bytes или paths.
+CAMERA_STAGES = {
+    'captureAccepted': 1, 'encodeBegin': 2, 'encodeEnd': 3, 'captureFlushed': 4,
+    'hardwareFallback': 5, 'parentIngress': 10, 'queuePut': 11,
+    'creditBegin': 20, 'creditEnd': 21, 'picturePaceBegin': 22, 'picturePaceEnd': 23,
+    'frameAdmitted': 24, 'frameDrainEnd': 25, 'ackReceived': 26,
+    'chunkPaceBegin': 27, 'chunkPaceEnd': 28, 'voiceWaitBegin': 29, 'voiceWaitEnd': 30,
+    'receiveHeader': 40, 'receivePayloadBegin': 41, 'receivePayloadEnd': 42,
+    'receiveQueuePut': 43, 'ackWrite': 44, 'panelExtract': 45,
+    'windowState': 46, 'firstWrite': 47,
+}
+CAMERA_COLUMNS = 10
+CAMERA_LIMITS = {'transport': 98304, 'capture': 32768}
+CAMERA_DURATION_NS = 240_000_000_000
+
+
+class CameraTimeline:
+    """Один фиксированный arena на процесс; checkpoint не продлевает квоту."""
+
+    def __init__(self, role, origin):
+        from array import array
+        self.limit = CAMERA_LIMITS[role]
+        self.role, self.origin = role, origin
+        self.rows = array('q', [0]) * (self.limit * CAMERA_COLUMNS)
+        if self.rows.itemsize != 8:
+            raise ValueError('Camera trace requires int64')
+        self.streams = {}  # Только ограниченные короткие wire tokens в RAM, не owner objects.
+        self.used = self.dropped = self.errors = self.expired = self.stream_overflow = 0
+        self.calls = self.cost_ns = self.max_cost_ns = 0
+        self.first = self.last = 0
+
+    def stream(self, token, direction):
+        if type(token) is not str or not 1 <= len(token) <= 64 or direction not in (1, 2, 3):
+            self.errors += 1
+            return 0
+        key = (token, direction)
+        if key in self.streams:
+            return self.streams[key]
+        if len(self.streams) == 32:
+            self.stream_overflow += 1
+            return 0
+        self.streams[key] = len(self.streams) + 1
+        return self.streams[key]
+
+    def point(self, stage, epoch, pts=-1, size=0, a=0, b=0, c=0, d=0, e=0):
+        began = time.monotonic_ns()
+        try:
+            self.calls += 1
+            if not self.first:
+                self.first = began
+            if began - self.first > CAMERA_DURATION_NS:
+                self.expired += 1
+                return
+            code = CAMERA_STAGES[stage]
+            values = (began - self.origin, code, epoch, pts, size, a, b, c, d, e)
+            if (any(type(v) is not int for v in values) or not 1 <= epoch <= 32
+                    or not -1 <= pts <= 0xffffffff or not 0 <= size <= 96*1024
+                    or any(not -1 <= v <= 1_000_000_000 for v in values[5:])
+                    or values[0] < 0):
+                raise ValueError('Invalid camera numeric row')
+            if self.used == self.limit:
+                self.dropped += 1
+                return
+            at = self.used * CAMERA_COLUMNS
+            for index, value in enumerate(values):
+                self.rows[at + index] = value
+            self.used += 1
+            self.last = began
+        except Exception:
+            self.errors += 1
+        finally:
+            elapsed = time.monotonic_ns() - began
+            self.cost_ns += elapsed
+            self.max_cost_ns = max(self.max_cost_ns, elapsed)
+
+    def report(self):
+        # Вызывается лишь после SIGUSR2, вне измерительных окон. Не сбрасывает arena.
+        return {
+            'schema': 'altnet-camera-timeline-v1', 'originNs': self.origin,
+            'role': self.role, 'limit': self.limit, 'columns': CAMERA_COLUMNS,
+            'durationLimitNs': CAMERA_DURATION_NS, 'firstNs': self.first, 'lastNs': self.last,
+            'rows': [list(self.rows[i:i+CAMERA_COLUMNS])
+                     for i in range(0, self.used*CAMERA_COLUMNS, CAMERA_COLUMNS)],
+            'streams': len(self.streams), 'dropped': self.dropped, 'errors': self.errors,
+            'expired': self.expired, 'streamOverflow': self.stream_overflow,
+            'calls': self.calls, 'hookTotalNs': self.cost_ns, 'hookMaxNs': self.max_cost_ns,
+            'rawArrayBytes': len(self.rows)*self.rows.itemsize,
+            'complete': self.used > 0 and not any((self.dropped, self.errors, self.expired, self.stream_overflow)),
+            'accepted': False,
+        }
+
+
 class AudioTrace:
     """Одна роль/процесс; отказ диагностики не должен останавливать звук."""
 
     def __init__(self, role, directory):
-        if role not in ("transport", "player") or not os.path.isabs(directory):
+        if role not in ("transport", "player", "capture") or not os.path.isabs(directory):
             raise ValueError("Invalid audio trace scope")
         self.fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -40,6 +132,8 @@ class AudioTrace:
                 raise ValueError("Audio trace signal is already owned")
             self.role, self.pid = role, os.getpid()
             self.origin = time.monotonic_ns()
+            self.camera = (CameraTimeline(role, self.origin) if role in CAMERA_LIMITS
+                           and os.environ.get("ALTNET_AIR_CAMERA_TRACE") == "1" else None)
             self.wall = time.time_ns()
             self.events, self.counts, self.last, self.saved = [], {}, {}, {}
             self.flows = {}
@@ -177,6 +271,8 @@ class AudioTrace:
                 "checkpoints": list(self.checkpoints), "limit": LIMIT,
                 "checkpointLimit": CHECKPOINT_LIMIT,
             }
+            if self.camera is not None:
+                report["cameraTimeline"] = self.camera.report()
             self._write(f"{self.basename}.{self.serial:04d}.json", report)
             successful = True
         except Exception:

@@ -53,6 +53,8 @@ jobs:
           python3 -IB tests/air-track-resume.py
           python3 -IB tests/air-audio-trace.py
           python3 -IB tests/air-audio-trace-collect-tests.py
+          python3 -IB tests/air-camera-timeline.py --require-linux
+          python3 -IB tests/air-camera-timeline-overhead.py --output "$RUNNER_TEMP/camera-timeline-overhead.json"
           python3 -IB tests/air-reserve-history.py
           python3 -IB tests/air-pause-recovery.py
           python3 -IB tests/air-ready-reserve.py
@@ -125,6 +127,7 @@ jobs:
             ${{ runner.temp }}/altnet-air-jitter/*.pcm
             ${{ runner.temp }}/altnet-air-jitter/pulse.log
             ${{ runner.temp }}/altnet-air-tcp/*.json
+            ${{ runner.temp }}/camera-timeline-overhead.json
           if-no-files-found: ignore
           retention-days: 3
 
