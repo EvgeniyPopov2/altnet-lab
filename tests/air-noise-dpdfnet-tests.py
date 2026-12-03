@@ -216,6 +216,10 @@ class Streaming(unittest.TestCase):
         for url in ('http://huggingface.co/x','https://huggingface.co.attacker/x','file:///x'):
             self.assertFalse(R['approved'](url))
         self.assertTrue(R['approved']('https://cas-bridge.xethub.hf.co/x'))
+        self.assertTrue(R['approved']('https://us.aws.cdn.hf.co/pinned-model'))
+        self.assertFalse(R['approved']('https://us.aws.cdn.hf.co.attacker/pinned-model'))
+        self.assertFalse(R['approved']('https://other.aws.cdn.hf.co/pinned-model'))
+        self.assertFalse(R['approved']('http://us.aws.cdn.hf.co/pinned-model'))
         source=(HERE/'air-noise-dpdfnet-stream.py').read_text()
         self.assertNotIn('trust_remote_code',source)
         self.assertNotIn('InferenceSession(',source)  # only exact upstream definition owns session

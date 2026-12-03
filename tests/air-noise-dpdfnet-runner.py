@@ -31,7 +31,7 @@ def dump(path,value): path.write_text(json.dumps(value,indent=2,allow_nan=False)
 
 def approved(url):
     p=urlparse(url);host=p.hostname or ''
-    return p.scheme=='https' and (host in ('raw.githubusercontent.com','huggingface.co','files.pythonhosted.org')
+    return p.scheme=='https' and (host in ('raw.githubusercontent.com','huggingface.co','files.pythonhosted.org','us.aws.cdn.hf.co')
         or host.endswith('.huggingface.co') or host.endswith('.xethub.hf.co'))
 
 
