@@ -48,6 +48,7 @@ jobs:
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --adaptive --stall-player
           dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --steady --voice-only
+          dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --jitter-budget --artifacts "$RUNNER_TEMP/altnet-air-jitter"
           /usr/bin/python3 -IB tests/air-native-recovery.py --artifacts "$RUNNER_TEMP/altnet-air-recovery"
           /usr/bin/python3 -IB tests/air-prism.py
           XDG_SESSION_TYPE=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24 -noreset" /usr/bin/python3 -B tests/air-native-capture.py
@@ -78,6 +79,9 @@ jobs:
             ${{ runner.temp }}/altnet-air-recovery/*.json
             ${{ runner.temp }}/altnet-air-recovery/*.pcm
             ${{ runner.temp }}/altnet-air-recovery/player.log
+            ${{ runner.temp }}/altnet-air-jitter/*.json
+            ${{ runner.temp }}/altnet-air-jitter/*.pcm
+            ${{ runner.temp }}/altnet-air-jitter/pulse.log
           if-no-files-found: ignore
           retention-days: 3
 

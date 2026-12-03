@@ -9,7 +9,8 @@ must be a new/empty private directory (use a subdirectory of RUNNER_TEMP).
 Exit codes: 0 passed, 1 regression/fixture failure, 2 independently observed
 scheduling interference, 77 unsupported/missing dependencies. The test stays
 strict when real scheduling gaps prevent eight stable seconds: missing native
-700 -> 420 -> 140 transitions are not converted into success. Requested and
+LONG -> MEDIUM -> SHORT (currently 700 -> 420 -> 220) transitions are not
+converted into success. Requested and
 negotiated buffer sizes are reported separately.
 
 All traces and PCM are retained in --artifacts, including on failure. No system
@@ -187,6 +188,8 @@ def speech_checks(raw, word, positions, first_sample):
 
 def measure(root, subject, sample, seconds, pipe_bytes=0, burst_frames=1):
     import numpy as np
+    selected = load_subject(subject)
+    expected_levels = [selected.LONG, selected.MEDIUM, selected.SHORT]
     room = runpy.run_path(str(Path(__file__).with_name('ubuntu-voice-room.py')))
     pcm, word, positions = speech_source(sample, seconds)
     (root/'source.pcm').write_bytes(pcm)
@@ -279,7 +282,7 @@ def measure(root, subject, sample, seconds, pipe_bytes=0, burst_frames=1):
             values=[us/1000 for ns,us,neg in latency_samples if not neg and epoch+lo*1e9<=ns<epoch+hi*1e9]
             native_latency_windows.append({'fromSeconds':lo,'toSeconds':hi,'medianMs':float(np.median(values)) if values else None})
         reasons=[]
-        if requested_levels != [700,420,140]:reasons.append('Actual Reserve policy did not request 700 -> 420 -> 140')
+        if requested_levels != expected_levels:reasons.append('Actual Reserve policy did not request ' + ' -> '.join(map(str, expected_levels)))
         if len(actual_levels)!=3 or not (actual_levels[0]>=500 and actual_levels[-1]<=250 and actual_levels[0]>actual_levels[1]>actual_levels[2]):reasons.append('Negotiated Pulse buffer did not shrink through three real levels')
         if latency_reduction is None or latency_reduction<.25:reasons.append('Late spoken end-to-end delay did not decrease by at least 250 ms')
         if len({event['stream'] for event in buffers})!=1:reasons.append('Native output stream was replaced')
