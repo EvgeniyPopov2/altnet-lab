@@ -15,7 +15,8 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 CASES = (0, 1, 22, 23, 26, 27, 54, 55)
-VARIANTS = ('rnnoise', 'dpdfnet')
+VARIANT_GAINS = {'rnnoise': 1., 'dpdfnet': 1., 'dpdfnet-1.5': 1.5, 'dpdfnet-2': 2.}
+VARIANTS = tuple(VARIANT_GAINS)
 TAIL_SAMPLES = 7680  # fixed160ms zero trailer, same for all branches; never future peak
 RATE = 48000
 GATE_SHA = '7d8076536614021c255fad446f88e38fddad2ec30197bd64fee767bc1d63c0fd'
@@ -36,6 +37,53 @@ def load_helpers():
         require(sha(HERE / name) == digest, 'Frozen native or corpus helper differs')
     return (runpy.run_path(str(HERE / 'air-noise-gate.py')),
         runpy.run_path(str(HERE / 'air-noise-dfn.py')))
+
+
+class FixedMakeupStream:
+    """Current output hop only: fixed multiplier before existing PCM conversion.
+
+    No input normalization, lookahead peak, dry blend, limiter or state change.
+    Gain1 returns the original array unchanged. Conversion saturation remains
+    observable and excludes any quality acceptance; it is never auto-corrected.
+    """
+    def __init__(self, stream, gain):
+        require(type(gain) in (int,float) and math.isfinite(gain) and gain in (1.,1.5,2.),
+            'Only fixed finite makeup gains1/1.5/2 are permitted')
+        self.stream, self.gain, self.hops = stream, float(gain), 0
+        self.raw_digest = hashlib.sha256()
+        self.metrics = {'domain':'native-model-float32-before-pcm16','makeupGain':self.gain,
+            'rawFloatPeak':0.,'afterGainFloatPeak':0.,'source36sRawFloatPeak':0.,
+            'source36sAfterGainFloatPeak':0.,'rawOutputSamples':0,'gain1ArrayUnchanged':gain==1.}
+
+    def process(self, samples, sample_rate):
+        out=self.stream.process(samples,sample_rate=sample_rate)
+        require(out.ndim==1 and len(out) in (0,480) and np.isfinite(out).all(), 'Bad model output')
+        require(out.dtype==np.dtype('float32'), 'Expected native float32 model output')
+        self.hops+=1;require(self.hops<=3616,'Model hop bound exceeded')
+        self.raw_digest.update(out.tobytes())
+        peak=float(np.max(np.abs(out))) if len(out) else 0.
+        result=out if self.gain==1. else out*np.float32(self.gain)
+        require(np.isfinite(result).all(),'Nonfinite makeup output')
+        after=float(np.max(np.abs(result))) if len(result) else 0.
+        self.metrics['rawFloatPeak']=max(self.metrics['rawFloatPeak'],peak)
+        self.metrics['afterGainFloatPeak']=max(self.metrics['afterGainFloatPeak'],after)
+        if self.hops<=3600:
+            self.metrics['source36sRawFloatPeak']=max(self.metrics['source36sRawFloatPeak'],peak)
+            self.metrics['source36sAfterGainFloatPeak']=max(self.metrics['source36sAfterGainFloatPeak'],after)
+        self.metrics['rawOutputSamples']+=len(out)
+        return result
+
+    def reset(self):self.stream.reset()
+
+
+def pcm_statistics(raw):
+    values=np.frombuffer(raw,'<i2').astype(np.float64)
+    require(len(values)==36*RATE+TAIL_SAMPLES,'Incomplete numeric observation')
+    main=values[:36*RATE]
+    return {'domain':'quantized-pcm16','samples':len(values),'source36sSamples':len(main),
+        'peakPcm16':float(np.max(np.abs(values))),'source36sPeakPcm16':float(np.max(np.abs(main))),
+        'clippedSamples':int(np.count_nonzero((values>=32767)|(values<=-32768))),
+        'source36sClippedSamples':int(np.count_nonzero((main>=32767)|(main<=-32768)))}
 
 
 def native_render(samples, native, mode, adapter=None):
@@ -88,6 +136,30 @@ def exact_records(left, right):
     return len(left)//1920
 
 
+def codec_position_control(native, stream, gain):
+    """One-second synthetic control through actual native Opus, no neural model.
+
+    Compare post-model gain with the independently pre-multiplied off input.
+    This verifies placement before encode; scaling decoded bytes cannot satisfy
+    the same exact codec-input and codec-output comparisons.
+    """
+    class Echo:
+        def process(self,samples,sample_rate):return samples.copy()
+        def reset(self):pass
+    values=((np.arange(RATE,dtype=np.int64)*31)%4096-2048).astype('<i2')
+    p={'hops':0,'hopTotalNs':0,'hopMaxNs':0,'hopOver10ms':0,
+        'preSaturationSamples':0,'startupZeroSamples':0}
+    model=FixedMakeupStream(Echo(),gain)
+    actual=native_render(values,native,'off',stream['FrameAdapter'](model,p))
+    # Safe integer-range control; no clipping or peak-selected coefficient.
+    expected_source=np.rint(values.astype(np.float32)*np.float32(gain)).astype('<i2')
+    expected=original_interleaved(expected_source,native,'off')
+    require(len(actual[0])==len(actual[1])==(RATE+TAIL_SAMPLES)*2,'Codec control duration differs')
+    require(actual==expected and p['preSaturationSamples']==0,'Actual Opus gain-position control failed')
+    return {'realNativeOpus':True,'exactPreAndPost':True,'sourceSeconds':1,
+        'recordsPerPass':58,'nativePasses':2,'gain':gain,'modelInference':False}
+
+
 def write_wave(directory, case, branch, samples):
     path = directory / f'case-{case:03d}-{branch}-first12s.wav'
     with path.open('xb') as stream, wave.open(stream, 'wb') as wav:
@@ -132,18 +204,24 @@ def run(args, report):
     report.update(headroom=plan, criteriaSha256=prepared['criteriaSha256'],
         headroomPlannerSha256=prepared['headroomPlannerSha256'], fixtures=prepared['fixtures'])
     native = runpy.run_path(str(args.native / 'voice_transport.py'))
+    stream = runpy.run_path(str(HERE/'air-noise-dpdfnet-stream.py'))
+    report['codecGainPositionControl']=codec_position_control(native,stream,VARIANT_GAINS[args.variant])
     proof = report['nativeProof'] = {'renders': [], 'hops': 0, 'hopTotalNs': 0,
         'hopMaxNs': 0, 'hopOver10ms': 0, 'preSaturationSamples': 0, 'startupZeroSamples': 0,
         'originalParityRenders': 0, 'originalParityRecordsPreAndPost': 0}
     factory = None
-    if args.variant == 'dpdfnet':
-        stream = runpy.run_path(str(HERE/'air-noise-dpdfnet-stream.py'))
+    makeup_gain=VARIANT_GAINS[args.variant]
+    report.update(fixedMakeupGain=makeup_gain,makeupPosition='after-model-before-existing-pcm16-before-Opus',
+        makeupUsesFutureSamples=False,makeupDryBlend=False,makeupAutomaticGain=False)
+    if args.variant != 'rnnoise':
         factory = stream['StreamFactory'](args.model)
         report['modelProof'] = factory.proof
 
     def render(samples, case, branch, filtered):
         mode = ('strong' if case % 2 else 'balanced') if filtered else 'off'
-        adapter = stream['FrameAdapter'](factory.create(), proof) if filtered and factory else None
+        model = FixedMakeupStream(factory.create(), makeup_gain) if filtered and factory else None
+        adapter = stream['FrameAdapter'](model, proof) if model else None
+        saturation_before=proof['preSaturationSamples']
         start, cpu = time.monotonic(), time.process_time()
         before, after = native_render(samples, native, mode, adapter)
         wall, spent = time.monotonic()-start, time.process_time()-cpu
@@ -154,10 +232,16 @@ def run(args, report):
             proof['originalParityRenders'] += 1
         pre, post = (np.frombuffer(raw, '<i2').copy() for raw in (before, after))
         require(len(pre) == len(post) == 36*RATE+TAIL_SAMPLES, 'Incomplete causal drain')
+        numeric={'preOpus':pcm_statistics(before),'postOpus':pcm_statistics(after),
+            'nativeFloatAvailable':model is not None,'appliedMakeupGain':makeup_gain if model else 1.,
+            'preConversionSaturationSamples':proof['preSaturationSamples']-saturation_before,
+            'scope':'Complete36s source plus fixed160ms causal trailer; first36s counters are separate.'}
+        if model:
+            numeric.update(model.metrics,rawModelOutputSha256=model.raw_digest.hexdigest())
         proof['renders'].append({'case':case,'branch':branch,'inputSha256':gate['signal_hash'](samples),
             'preOpusSha256':gate['signal_hash'](pre),'outputSha256':gate['signal_hash'](post),
             'samples':len(pre),'sourceSamples':len(samples),'fixedTrailerSamples':TAIL_SAMPLES,
-            'wallSeconds':wall,'cpuSeconds':spent})
+            'wallSeconds':wall,'cpuSeconds':spent,'numericLevels':numeric})
         return pre, post
 
     def analyse(samples, words, starts, delay, ref=None, ref_delay=0):
@@ -230,7 +314,11 @@ def run(args, report):
     valid = valid and proof['originalParityRenders'] == (32 if factory is None else 16)
     valid = valid and proof['originalParityRecordsPreAndPost'] == (32 if factory is None else 16)*1808*2
     valid = valid and (factory is None or (proof['hops'] == 16*3616 and proof['startupZeroSamples'] == 16*480))
-    report.update(status='measured',diagnosticValid=bool(valid),accepted=False)
+    level_valid=all(r['numericLevels']['preConversionSaturationSamples']==0
+        and r['numericLevels']['preOpus']['clippedSamples']==0
+        and r['numericLevels']['postOpus']['clippedSamples']==0 for r in proof['renders'])
+    report.update(status='measured',diagnosticValid=bool(valid),accepted=False,
+        makeupLevelValid=level_valid,allEightQualityPassed=level_valid and all(c['passed'] for c in report['cases']))
     require(valid,'Incomplete diagnostic evidence')
 
 
@@ -256,10 +344,10 @@ def main():
         'driverSha256':sha(__file__),'modelSha256':sha(args.model) if args.model else None,
         'numpyVersion':np.__version__,
         'full56AcceptanceExecuted':False,'criterionChange':False,
-        'networkIsolated':True,'native480HopStreaming':args.variant == 'dpdfnet',
-        'sampleScale':32768 if args.variant == 'dpdfnet' else None,
+        'networkIsolated':True,'native480HopStreaming':args.variant != 'rnnoise',
+        'sampleScale':32768 if args.variant != 'rnnoise' else None,
         'sourceDurationSeconds':36,'fixedZeroTrailerSeconds':.160,
-        'firstEmptyReturnRepresentedOnTimeAxis':args.variant == 'dpdfnet',
+        'firstEmptyReturnRepresentedOnTimeAxis':args.variant != 'rnnoise',
         'alignmentPolicy':'One global clean-only delay per branch/level; no per-word or noisy best lag. Invalid clean calibration stays invalid.',
         'limitation':'Eight fixed cases only; no universal quality or physical microphone acceptance.'}
     def terminate(*_):

@@ -15,7 +15,8 @@ from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 CASES = [0,1,22,23,26,27,54,55]
-VARIANTS = ('rnnoise','dpdfnet')
+VARIANT_GAINS = {'rnnoise':1.,'dpdfnet':1.,'dpdfnet-1.5':1.5,'dpdfnet-2':2.}
+VARIANTS = tuple(VARIANT_GAINS)
 MAX_SECONDS = 1050
 ARTIFACT_LIMIT = 128 << 20
 PARENT_SHA = 'e86f18246bca4d0b90e6056e0e3ef64b9c7f5803b3886b5869c8f2d86e8119f6'
@@ -65,7 +66,16 @@ def complete(result,child,variant):
             and x.get('fixedTrailerSamples')==7680 for x in rows)
         and proof.get('originalParityRenders')==parity
         and proof.get('originalParityRecordsPreAndPost')==parity*1808*2)
-    if variant=='dpdfnet':
+    valid=valid and result.get('fixedMakeupGain')==VARIANT_GAINS[variant]
+    valid=valid and result.get('makeupUsesFutureSamples') is False
+    valid=valid and result.get('makeupDryBlend') is False and result.get('makeupAutomaticGain') is False
+    valid=valid and all(levels_complete(row,variant) for row in rows)
+    valid=valid and result.get('codecGainPositionControl')=={'realNativeOpus':True,'exactPreAndPost':True,
+        'sourceSeconds':1,'recordsPerPass':58,'nativePasses':2,'gain':VARIANT_GAINS[variant],'modelInference':False}
+    level_valid=all(levels_safe(row) for row in rows)
+    valid=valid and result.get('makeupLevelValid') is level_valid
+    valid=valid and result.get('allEightQualityPassed') is (level_valid and all(c.get('passed') is True for c in result.get('cases',[])))
+    if variant!='rnnoise':
         model=result.get('modelProof',{})
         valid=valid and proof.get('hops')==57856 and proof.get('startupZeroSamples')==7680
         valid=valid and model.get('modelSha256')=='7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b'
@@ -75,25 +85,65 @@ def complete(result,child,variant):
     return bool(valid)
 
 
+def levels_safe(row):
+    value=row.get('numericLevels',{})
+    return (value.get('preConversionSaturationSamples')==0
+        and value.get('preOpus',{}).get('clippedSamples')==0
+        and value.get('postOpus',{}).get('clippedSamples')==0)
+
+
+def levels_complete(row,variant):
+    value=row.get('numericLevels',{});filtered=row.get('branch') in ('clean-filter','filtered')
+    native=variant!='rnnoise' and filtered
+    valid=value.get('nativeFloatAvailable') is native
+    valid=valid and value.get('appliedMakeupGain')==(VARIANT_GAINS[variant] if native else 1.)
+    n=value.get('preConversionSaturationSamples')
+    valid=valid and type(n) is int and 0<=n<=1735680
+    for key in ('preOpus','postOpus'):
+        pcm=value.get(key,{})
+        valid=valid and pcm.get('domain')=='quantized-pcm16' and pcm.get('samples')==1735680 and pcm.get('source36sSamples')==1728000
+        for field in ('peakPcm16','source36sPeakPcm16'):
+            v=pcm.get(field);valid=valid and type(v) in (float,int) and math.isfinite(v) and 0<=v<=32768
+        for field in ('clippedSamples','source36sClippedSamples'):
+            v=pcm.get(field);valid=valid and type(v) is int and 0<=v<=1735680
+    if native:
+        valid=valid and value.get('domain')=='native-model-float32-before-pcm16' and value.get('rawOutputSamples')==1735200
+        valid=valid and value.get('makeupGain')==VARIANT_GAINS[variant]
+        digest=value.get('rawModelOutputSha256','')
+        valid=valid and type(digest) is str and len(digest)==64 and set(digest)<=set('0123456789abcdef')
+        for field in ('rawFloatPeak','afterGainFloatPeak','source36sRawFloatPeak','source36sAfterGainFloatPeak'):
+            v=value.get(field);valid=valid and type(v) in (float,int) and math.isfinite(v) and v>=0
+    return bool(valid)
+
+
 def compare(results,runs):
     valid=set(results)==set(runs)==set(VARIANTS)
     valid=valid and all(complete(results[v],runs[v],v) for v in VARIANTS)
     if valid:
-        a,b=results['rnnoise'],results['dpdfnet']
-        valid=all(a.get(k)==b.get(k) for k in ('headroom','fixtures','criteriaSha256','headroomPlannerSha256'))
-        valid=valid and all(x['source']==y['source'] and x['cleanOpus']==y['cleanOpus'] for x,y in zip(a['cases'],b['cases']))
-        for x,y in zip(a['nativeProof']['renders'],b['nativeProof']['renders']):
-            valid=valid and all(x[k]==y[k] for k in ('case','branch','inputSha256'))
-            if x['branch'] in ('clean-opus','noisy-off'):
-                valid=valid and all(x[k]==y[k] for k in ('preOpusSha256','outputSha256'))
+        a=results['rnnoise']
+        for variant in VARIANTS[1:]:
+            b=results[variant]
+            valid=valid and all(a.get(k)==b.get(k) for k in ('headroom','fixtures','criteriaSha256','headroomPlannerSha256'))
+            valid=valid and all(x['source']==y['source'] and x['cleanOpus']==y['cleanOpus'] for x,y in zip(a['cases'],b['cases']))
+            for x,y,z in zip(a['nativeProof']['renders'],b['nativeProof']['renders'],results['dpdfnet']['nativeProof']['renders']):
+                valid=valid and all(x[k]==y[k] for k in ('case','branch','inputSha256'))
+                if x['branch'] in ('clean-opus','noisy-off'):
+                    valid=valid and all(x[k]==y[k] for k in ('preOpusSha256','outputSha256'))
+                else:
+                    valid=valid and y['numericLevels']['rawModelOutputSha256']==z['numericLevels']['rawModelOutputSha256']
     differences=[]
     if valid:
-        for old,new in zip(results['rnnoise']['cases'],results['dpdfnet']['cases']):
-            differences.append({'case':new['case'],'before':old['classification'],'after':new['classification'],
-                'newFilterFailures':sorted(set(new['filterFailures'])-set(old['filterFailures'])),
-                'removedFilterFailures':sorted(set(old['filterFailures'])-set(new['filterFailures']))})
+        for variant in VARIANTS[1:]:
+            for old,base,new in zip(results['rnnoise']['cases'],results['dpdfnet']['cases'],results[variant]['cases']):
+                differences.append({'variant':variant,'case':new['case'],'beforeRnnoise':old['classification'],
+                    'beforeDpdfnet':base['classification'],'after':new['classification'],
+                    'newFilterFailuresVsRnnoise':sorted(set(new['filterFailures'])-set(old['filterFailures'])),
+                    'newFilterFailuresVsDpdfnet':sorted(set(new['filterFailures'])-set(base['filterFailures'])),
+                    'removedFilterFailuresVsDpdfnet':sorted(set(base['filterFailures'])-set(new['filterFailures']))})
     return {'diagnosticValid':bool(valid),'accepted':False,'full56AcceptanceExecuted':False,
-        'sameInputsAndCleanControls':bool(valid),'differences':differences}
+        'sameInputsAndCleanControls':bool(valid),'sameRawModelOutputBeforeFixedGain':bool(valid),
+        'allEightQualityPassed':{v:valid and results[v].get('allEightQualityPassed') is True for v in VARIANTS},
+        'differences':differences}
 
 
 def stage(output,report):
@@ -117,7 +167,8 @@ def main():
     manifest=json.loads((HERE/'fixtures/air-noise-dpdfnet-upstream.json').read_bytes())
     if not args.execute:
         print(json.dumps({'status':'prepared-not-executed','cases':CASES,'variants':VARIANTS,
-            'nativePasses':112,'wallBudgetSeconds':MAX_SECONDS,'accepted':False,'networkDuringDsp':False}));return
+            'full36sNativePasses':208,'additionalOneSecondCodecPasses':8,'wallBudgetSeconds':MAX_SECONDS,'accepted':False,'networkDuringDsp':False,
+            'expectedWavFiles':92,'artifactBytesLimit':ARTIFACT_LIMIT,'artifactFileLimit':128}));return
     require(sys.platform.startswith('linux') and sys.version_info[:2]==(3,10),'Ubuntu22 Python3.10 required')
     require(not args.work.exists() and not args.output.exists(),'Owned fresh directories required')
     require(sha(HERE/'air-noise-attenuation-runner.py')==PARENT_SHA,'Audited lifecycle helper changed')
@@ -170,7 +221,7 @@ def main():
                 '--native',str(args.work/'native'),'--probe',str(args.work/'external-air-av-probe.py'),
                 '--speech-dir',str(speech),'--keyboards-dir',str(keys),'--output',str(args.output/variant),
                 '--host-network-namespace',host_net]
-            if variant=='dpdfnet':cmd+=['--model',str(model)]
+            if variant!='rnnoise':cmd+=['--model',str(model)]
             report['status']='measuring-'+variant;dump(args.output/'run.json',report)
             run=report['runs'][variant]=child(cmd,cwd=HERE,env=env,output=args.output,label=variant,
                 timeout=420,deadline=deadline,memory_limit=True)

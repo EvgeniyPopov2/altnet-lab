@@ -1,5 +1,6 @@
 """Pure, mocked streaming checks; never load ONNX Runtime or native DSP."""
 from pathlib import Path
+import ast
 from types import SimpleNamespace
 import copy
 import hashlib
@@ -51,20 +52,146 @@ def field(number,value):
 
 def result(variant):
     parity=32 if variant=='rnnoise' else 16
+    gain=R['VARIANT_GAINS'][variant]
+    rows=[]
+    for c in R['CASES']:
+        for b in ('clean-opus','noisy-off','clean-filter','filtered'):
+            native=variant!='rnnoise' and b in ('clean-filter','filtered')
+            pcm=dict(domain='quantized-pcm16',samples=1735680,source36sSamples=1728000,
+                peakPcm16=1000.,source36sPeakPcm16=1000.,clippedSamples=0,source36sClippedSamples=0)
+            level=dict(nativeFloatAvailable=native,appliedMakeupGain=gain if native else 1.,
+                preConversionSaturationSamples=0,preOpus=pcm.copy(),postOpus=pcm.copy())
+            if native:
+                level.update(domain='native-model-float32-before-pcm16',makeupGain=gain,
+                    rawOutputSamples=1735200,rawModelOutputSha256='a'*64,
+                    rawFloatPeak=.1,afterGainFloatPeak=.1*gain,
+                    source36sRawFloatPeak=.1,source36sAfterGainFloatPeak=.1*gain)
+            rows.append(dict(case=c,branch=b,inputSha256='input',preOpusSha256='pre',outputSha256='post',
+                samples=1735680,sourceSamples=1728000,fixedTrailerSamples=7680,numericLevels=level))
     return dict(status='measured',diagnosticValid=True,accepted=False,variant=variant,
         networkIsolated=True,criterionChange=False,full56AcceptanceExecuted=False,numpyVersion='1.26.4',
+        fixedMakeupGain=gain,makeupUsesFutureSamples=False,makeupDryBlend=False,makeupAutomaticGain=False,
+        makeupLevelValid=True,allEightQualityPassed=False,
+        codecGainPositionControl=dict(realNativeOpus=True,exactPreAndPost=True,sourceSeconds=1,
+            recordsPerPass=58,nativePasses=2,gain=gain,modelInference=False),
         headroom={'commonScale':.8},fixtures=[],criteriaSha256='same',headroomPlannerSha256='same',
         cases=[dict(case=c,source={'valid':True},cleanOpus={'same':True},classification='filter-failed',
-                    filterFailures=['parts']) for c in R['CASES']],
-        nativeProof=dict(renders=[dict(case=c,branch=b,inputSha256='input',preOpusSha256='pre',outputSha256='post',
-            samples=1735680,sourceSamples=1728000,fixedTrailerSamples=7680) for c in R['CASES']
-            for b in ('clean-opus','noisy-off','clean-filter','filtered')],originalParityRenders=parity,
+                    passed=False,filterFailures=['parts']) for c in R['CASES']],
+        nativeProof=dict(renders=rows,originalParityRenders=parity,
             originalParityRecordsPreAndPost=parity*1808*2,hops=57856,startupZeroSamples=7680),
         modelProof=dict(modelSha256=S['MODEL_SHA'],externalData=False,customOperators=False,intraThreads=1,interThreads=1,
             runtime='1.20.1',provider='CPUExecutionProvider'))
 
 
 class Streaming(unittest.TestCase):
+    def test_exact_native_codec_calibration_and_acoustic_loop_unchanged(self):
+        # Both parse with the same interpreter; no cross-version AST digest.
+        raw=(HERE/'fixtures/dpdfnet-makeup-baseline.py').read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+            'f553d32b5e5e741a0ad211d37686d81484aced770917fa8ff96301cb575c89c4')
+        self.assertEqual(hashlib.sha256((HERE/'air-noise-dpdfnet-stream.py').read_bytes()).hexdigest(),
+            '075913a4120f09cb8e3a6191926aa03fddcbd7f194c2b93441c5d60cbde7345e')
+        baseline=ast.parse(raw);current=ast.parse((HERE/'air-noise-dpdfnet.py').read_bytes())
+        def guarded(tree):
+            nodes={n.name:n for n in tree.body if isinstance(n,ast.FunctionDef)}
+            selected=[nodes[n] for n in ('native_render','original_interleaved','calibrate_with_tail',
+                'pre_opus_measurement','write_wave')]
+            selected.append(next(n for n in nodes['run'].body if isinstance(n,ast.For)
+                and isinstance(n.target,ast.Name) and n.target.id=='ref'))
+            return [ast.dump(n,include_attributes=False) for n in selected]
+        self.assertEqual(guarded(current),guarded(baseline))
+        mutant=copy.deepcopy(current)
+        native=next(n for n in mutant.body if isinstance(n,ast.FunctionDef) and n.name=='native_render')
+        call=next(n for n in ast.walk(native) if isinstance(n,ast.Call)
+            and isinstance(n.func,ast.Attribute) and n.func.attr=='encode')
+        call.args=[ast.Constant(value=b'wrong-frame')]
+        self.assertNotEqual(guarded(mutant),guarded(baseline))
+
+    def test_fixed_makeup_is_current_hop_only_and_gain1_exact(self):
+        class Output:
+            def __init__(self):self.current=np.linspace(-.2,.2,480,dtype=np.float32)
+            def process(self,samples,sample_rate):return self.current
+            def reset(self):pass
+        stream=Output();one=D['FixedMakeupStream'](stream,1.)
+        self.assertIs(one.process(np.zeros(480,np.float32),48000),stream.current)
+        for gain in (1.5,2.):
+            wrapped=D['FixedMakeupStream'](stream,gain)
+            before=stream.current.copy()
+            actual=wrapped.process(np.zeros(480,np.float32),48000)
+            np.testing.assert_array_equal(actual,before*np.float32(gain))
+            np.testing.assert_array_equal(stream.current,before)
+            self.assertEqual(wrapped.metrics['rawFloatPeak'],float(np.max(np.abs(before))))
+            self.assertEqual(one.raw_digest.hexdigest(),wrapped.raw_digest.hexdigest())
+        # A future extreme cannot influence an already emitted prefix.
+        a,b=original_stream(),original_stream()
+        x,y=D['FixedMakeupStream'](a,1.5),D['FixedMakeupStream'](b,1.5)
+        prefix=np.full(480,.02,np.float32)
+        for _ in range(3):np.testing.assert_array_equal(x.process(prefix,48000),y.process(prefix,48000))
+        x.process(np.ones(480,np.float32),48000)
+        self.assertEqual(y.hops,3)
+
+    def test_makeup_invalid_gain_and_nonfinite_output_rejected(self):
+        for gain in (0,-1,1.2,True,False,float('nan'),float('inf'),'1.5'):
+            with self.assertRaises(ValueError):D['FixedMakeupStream'](None,gain)
+        for bad in (float('nan'),float('inf')):
+            stream=SimpleNamespace(process=lambda *a,**k:np.full(480,bad,np.float32))
+            with self.assertRaisesRegex(ValueError,'Bad model'):
+                D['FixedMakeupStream'](stream,1.5).process(np.zeros(480,np.float32),48000)
+
+    def test_makeup_no_hidden_limiter_and_full_duration_clipping_counters(self):
+        stream=SimpleNamespace(process=lambda *a,**k:np.full(480,.75,np.float32),reset=lambda:None)
+        wrapped=D['FixedMakeupStream'](stream,2.);p=proof()
+        out=S['FrameAdapter'](wrapped,p).process(bytes(1920))
+        self.assertEqual(wrapped.metrics['rawFloatPeak'],.75)
+        self.assertEqual(wrapped.metrics['afterGainFloatPeak'],1.5)
+        self.assertEqual(wrapped.metrics['source36sAfterGainFloatPeak'],1.5)
+        self.assertEqual(p['preSaturationSamples'],960)
+        self.assertTrue(np.all(np.frombuffer(out,'<i2')==32767))
+        # A reported saturation invalidates quality; it is not gain-capped away.
+        data=np.zeros(1735680,dtype='<i2');data[1727999]=-32768;data[-1]=32767
+        stats=D['pcm_statistics'](data.tobytes())
+        self.assertEqual(stats['peakPcm16'],32768)
+        self.assertEqual(stats['clippedSamples'],2)
+        self.assertEqual(stats['source36sClippedSamples'],1)
+        with self.assertRaises(ValueError):D['pcm_statistics'](data[:-1].tobytes())
+
+    def test_real_native_codec_control_algorithm_with_nonlinear_spy(self):
+        events=[]
+        class Codec:
+            def __init__(self,**k):pass
+            def encode(self,x):events.append(x);return x
+            def decode(self,x):return (np.frombuffer(x,'<i2')//7).astype('<i2').tobytes()
+            def close(self):pass
+        class Off:
+            def configure(self,mode):self.mode=mode;self.assert_off=mode=='off'
+            def process(self,x):return x
+            def reset(self):pass
+        for gain in (1.,1.5,2.):
+            result=D['codec_position_control']({'Opus':Codec,'MicrophoneFilter':Off},S,gain)
+            self.assertTrue(result['exactPreAndPost'])
+            self.assertEqual(events[-116:-58],events[-58:])
+            self.assertEqual(result['recordsPerPass'],58)
+
+    def test_four_variant_raw_model_and_saturation_validity_gates(self):
+        results={v:result(v) for v in R['VARIANTS']}
+        runs={v:dict(exitCode=0,terminationReason=None) for v in R['VARIANTS']}
+        self.assertTrue(R['compare'](results,runs)['sameRawModelOutputBeforeFixedGain'])
+        for change in (
+            lambda x:x['dpdfnet-1.5']['nativeProof']['renders'][2]['numericLevels'].update(rawModelOutputSha256='b'*64),
+            lambda x:x['dpdfnet-2']['nativeProof']['renders'][2]['numericLevels'].update(afterGainFloatPeak=float('nan')),
+            lambda x:x['dpdfnet-1.5'].update(makeupUsesFutureSamples=True),
+            lambda x:x['dpdfnet-2']['codecGainPositionControl'].update(exactPreAndPost=False)):
+            mutant=copy.deepcopy(results);change(mutant)
+            self.assertFalse(R['compare'](mutant,runs)['diagnosticValid'])
+        for row in results['dpdfnet-2']['cases']:row.update(passed=True,classification='passed',filterFailures=[])
+        clipped=results['dpdfnet-2']['nativeProof']['renders'][3]['numericLevels']
+        clipped['postOpus']['clippedSamples']=1
+        results['dpdfnet-2'].update(makeupLevelValid=False,allEightQualityPassed=False)
+        answer=R['compare'](results,runs)
+        self.assertTrue(answer['diagnosticValid']);self.assertFalse(answer['allEightQualityPassed']['dpdfnet-2'])
+        results['dpdfnet-2']['allEightQualityPassed']=True
+        self.assertFalse(R['compare'](results,runs)['diagnosticValid'])
+
     def test_upstream_pins_and_class_loading(self):
         scope=S['upstream_scope']()
         self.assertIn('StreamEnhancer',scope)
