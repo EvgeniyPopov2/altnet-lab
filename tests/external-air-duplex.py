@@ -20,15 +20,15 @@ from urllib.parse import urlparse
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-DIGEST = '1589165616ef42f4aee5be196bd31a8bf22a02406cd873bfe3a31e9b8cd8bd3a'
-SOURCE = '845091b625a6d7dec01e199ef91ae81b5573b063'
+DIGEST = '0c9a00e74fe0783fdbd7918dc9982d1b1cd60c94c4eba2aa09fa7c8d051b5dbb'
+SOURCE = 'b9610fda0f1b73c294d165600fc07da13a14e1e6'
 PHASES = {"free": 60, "limited": 60, "restored": 90}
 FORMAT = "720p30"
 LIMIT_KBIT = 95
-TRACE_DIAGNOSTICS = True
+TRACE_DIAGNOSTICS = False
 OUTAGE_SECONDS = 22
 RECOVERY_WINDOW = 120
-CRITICAL = {'Browser/altnet-linux/air_capture.py': '6508c6f0b270a98842578dd0c9709631dc84bfc9360ff76f8fdb514d45bf2856', 'Browser/altnet-linux/air_tracks.py': 'be5836a5afe28394e239ca4dbc777c304a9077b7a2e2285d83d0d43086a85df6', 'Browser/altnet-linux/air_playout.py': 'c98a9d4f2d9343ab81b8e6547ddd3f2b7f1a514382f0d06c7e6066f957771ba8', 'Browser/altnet-linux/voice_transport.py': '65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8', 'Browser/altnet-linux/contact_air.py': '44ff67c2f67234b4133ed71f4ca61b1c9448701948d9b582c7ca28d21e64ba50', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '8ae9b512c3d283ba33c0021379d329ce93a8f8ca4f7a7bb7a4347d269d9365b9'}
+CRITICAL = {'Browser/altnet-linux/air_capture.py': '6508c6f0b270a98842578dd0c9709631dc84bfc9360ff76f8fdb514d45bf2856', 'Browser/altnet-linux/air_tracks.py': 'be5836a5afe28394e239ca4dbc777c304a9077b7a2e2285d83d0d43086a85df6', 'Browser/altnet-linux/air_playout.py': 'a1b83efe5cc996322b2b85129a36b96f200182792606880ed296f3c99ab2b370', 'Browser/altnet-linux/voice_transport.py': '65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8', 'Browser/altnet-linux/contact_air.py': '44ff67c2f67234b4133ed71f4ca61b1c9448701948d9b582c7ca28d21e64ba50', 'Browser/altnet-linux/air_prism.py': '7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3', 'Browser/altnet-linux/air_tor.py': '5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b', 'Browser/altnet-linux/join_link.py': '8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e', 'Browser/omni.ja': '518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99', 'Browser/browser/omni.ja': '866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba', 'Browser/altnet-linux/air_audio_trace.py': '8ae9b512c3d283ba33c0021379d329ce93a8f8ca4f7a7bb7a4347d269d9365b9'}
 PRESENTED_COUNTER = r"""
 // Browser.panel body. QA only: args[0] is the measurement duration in seconds.
 let stage = win.document.querySelector('.air-track-stage');
