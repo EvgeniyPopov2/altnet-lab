@@ -15,6 +15,7 @@ on:
       - "ui/altnet-ui/tests/air-tracks.mjs"
       - "ui/altnet-ui/tests/air-prism.mjs"
       - "tests/air-*.py"
+      - "tests/contact-air-route-scheduling.py"
       - "tests/air-browser-storage-startup.cjs"
       - "tests/fixtures/page-thumbs-expiration-esr140.mjs"
       - "tests/fixtures/audio-trace-baseline/**"
@@ -45,6 +46,8 @@ jobs:
       - name: Protocol, consent, group backpressure and storage accounting
         run: |
           python3 -B tests/air-tracks.py
+          python3 -IB tests/air-tracks-pacing.py
+          python3 -IB tests/contact-air-route-scheduling.py
           python3 -IB tests/air-track-resume.py
           python3 -IB tests/air-audio-trace.py
           python3 -IB tests/air-audio-trace-collect-tests.py

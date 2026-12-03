@@ -137,6 +137,9 @@ class Lobby:
         self.watch_route=None
         self.next_cert_check=0
         self.cert_stamp=None
+        self.route_check_job=None
+        self.route_check_epoch=0
+        self.route_check_closed=False
         self.known={}
         self.pending={}
         self.seen={}
@@ -166,22 +169,41 @@ class Lobby:
                 self.watch_route=None
         return self.endpoint
 
-    def route_current(self):
+    async def route_current(self):
         if not self.endpoint:return True
-        now=time.monotonic()
-        if now<self.check_route_at:return True
-        self.check_route_at=now+3 if self.watch_route else now+30
-        changed=not self.watch_route
-        if self.watch_route:
-            with suppress(BlockingIOError):
-                for _ in range(32):
-                    self.watch_route.recv(65536)
-                    changed=True
-        stamp=(self.pair/"cert").stat().st_mtime_ns
-        if not changed and stamp==self.cert_stamp and now<self.next_cert_check:return True
-        _,interface,endpoint=identity(self.device)
-        self.next_cert_check=now+86400
-        self.cert_stamp=(self.pair/"cert").stat().st_mtime_ns
+        if self.route_check_closed:return False
+        probe=self.route_check_job
+        if probe is None:
+            now=time.monotonic()
+            if now<self.check_route_at:return True
+            self.check_route_at=now+3 if self.watch_route else now+30
+            changed=not self.watch_route
+            if self.watch_route:
+                with suppress(BlockingIOError):
+                    for _ in range(32):
+                        self.watch_route.recv(65536)
+                        changed=True
+            stamp=(self.pair/"cert").stat().st_mtime_ns
+            if not changed and stamp==self.cert_stamp and now<self.next_cert_check:return True
+            # ip/openssl и блокировка TLS-файлов не должны останавливать задачи
+            # захвата, передачи и приёма звука в этом же цикле событий.
+            # Отмена одного ожидающего не запускает параллельную проверку.
+            task=asyncio.create_task(asyncio.to_thread(identity,self.device))
+            task.add_done_callback(lambda job: None if job.cancelled() else job.exception())
+            probe=self.route_check_job=(task,self.route_check_epoch,self.device,self.pair)
+        task,epoch,device,pair=probe
+        try:
+            _,interface,endpoint=await asyncio.shield(task)
+        finally:
+            if task.done() and self.route_check_job is probe:
+                self.route_check_job=None
+        # Закрытие профиля/повторная настройка отзывает результат уже начатой
+        # проверки. Фоновая работа не меняет состояние Lobby самостоятельно.
+        if (self.route_check_closed or epoch!=self.route_check_epoch
+                or device!=self.device or pair!=self.pair):
+            return False
+        self.next_cert_check=time.monotonic()+86400
+        self.cert_stamp=(pair/"cert").stat().st_mtime_ns
         return interface==self.interface and endpoint==self.endpoint
 
     def bound(self,peer,port,listen=False):
@@ -205,6 +227,7 @@ class Lobby:
         people=[(v,d) for v,d in people if all(counts[k][v[k]]==1 for k in keys)]
         await self.shutdown()
         self.me=own
+        self.route_check_closed=False
         self.known={v["id"]:(v,d) for v,d in people}
         if people:
             sock=self.bound(None,SIGNAL_PORT,True)
@@ -409,6 +432,8 @@ class Lobby:
             pass
 
     async def shutdown(self):
+        self.route_check_closed=True
+        self.route_check_epoch+=1
         if self.bridge_lease_job:
             await self.bridge_lease_job
             await self.update_bridge_lease(True)
@@ -430,6 +455,18 @@ class Lobby:
         self.pending.clear()
         self.known.clear()
         self.me=None
+        # Уже начатый системный вызов нельзя безопасно оборвать посередине
+        # обновления сертификата. Закрываем медиа выше, затем дожидаемся его;
+        # устаревший результат всё равно не принимается.
+        probe=self.route_check_job
+        if probe:
+            try:
+                await asyncio.shield(probe[0])
+            except Exception:
+                pass
+            finally:
+                if probe[0].done() and self.route_check_job is probe:
+                    self.route_check_job=None
 
     async def command(self,op,arg):
         self.expire()
@@ -603,7 +640,7 @@ class Lobby:
             require(type(arg.get("muted")) is bool and self.room)
             self.session.mute(arg["muted"])
         elif op=="airPoll":
-            if not self.route_current():
+            if not await self.route_current():
                 await self.shutdown()
                 raise ValueError("Локальный маршрут изменился.")
             if self.me and time.monotonic()>=self.next_bridge_lease and (not self.bridge_lease_job or self.bridge_lease_job.done()):
@@ -651,7 +688,7 @@ class Lobby:
                     done, _ = await asyncio.wait([pending], timeout=timeout)
                     if done:
                         break
-                    if not self.route_current():
+                    if not await self.route_current():
                         await self.shutdown()
                         break
                     try:
@@ -671,7 +708,7 @@ class Lobby:
             # An unlocked profile can receive UI commands faster than the idle
             # timer. Service its deadline after the command, including lock/close.
             if self.links and not self.room and self.links.saved and time.monotonic() >= self.links.next_restore:
-                if self.route_current():
+                if await self.route_current():
                     await self.links.restore_transport()
                 else:
                     await self.shutdown()

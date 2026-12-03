@@ -874,7 +874,7 @@ class Tracks:
                     beyond_frames = len(outstanding) >= baseline_frames
                     beyond_bytes = bool(outstanding) and pending_bytes + size > baseline_bytes
                     expanded = beyond_frames or beyond_bytes
-                    stamp, data = queue.frames[0] if playout_events else queue.pop()
+                    stamp, data = queue.frames[0]
                     if ((small or expanded) and voice_token in member[1].distant_video
                             and latest_rtt >= DISTANT_RTT and previous_stamp is not None):
                         # Единичная долгая обработка кадра не замедляет весь дальнейший
@@ -887,12 +887,12 @@ class Tracks:
                             before = time.monotonic()
                             await asyncio.sleep(delay)
                             self.stages["picturePaceMs"] += round(1000*(time.monotonic()-before))
-                            # За это время мог прийти сигнал о нехватке звука или свежая опора.
-                            if playout_events:
-                                continue
+                            # И у камеры, и у экрана за время паузы могут измениться
+                            # голосовой лимит и опорная цепочка. Проверяем их заново,
+                            # не удерживая уже удалённую из очереди старую дельту.
+                            continue
                     if not active():return
-                    if playout_events:
-                        stamp, data = queue.pop()
+                    stamp, data = queue.pop()
                     previous_stamp=stamp
                     next_picture=time.monotonic()
                     flight = [len(data), next_picture, stamp]
