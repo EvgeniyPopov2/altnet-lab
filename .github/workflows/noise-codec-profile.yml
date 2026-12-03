@@ -1,0 +1,41 @@
+name: Air native speech profile
+on:
+  push:
+    branches: [qa/air-native-speech-profile-20261203]
+permissions:
+  contents: read
+jobs:
+  speech:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install audio analysis tools
+        run: |
+          sudo apt-get -q update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -qy install alsa-utils ffmpeg libopus0 python3-venv python3-pil
+      - name: Verify the recorded inputs and offline runtime
+        run: /usr/bin/python3 -IB tests/air-codec-native-inputs.py "$RUNNER_TEMP/speech"
+      - name: Measure voice and keyboard through native Opus
+        run: |
+          unshare --user --map-root-user --net -- "$RUNNER_TEMP/speech/venv/bin/python" -IB tests/air-codec-native.py "$RUNNER_TEMP/speech" "${{ matrix.shard }}" "$RUNNER_TEMP/cases"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speech-profile-${{ matrix.shard }}
+          path: ${{ runner.temp }}/cases/*.json
+          if-no-files-found: warn
+          retention-days: 7
