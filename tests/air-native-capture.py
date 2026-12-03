@@ -75,6 +75,75 @@ def priority_capture(inherited):
     return observed
 
 
+def capture_task_ids():
+    return frozenset(int(t.name) for t in Path('/proc/self/task').iterdir())
+
+
+def wait_capture_tasks(initial, *, snapshot=capture_task_ids, clock=time.monotonic, sleep=time.sleep):
+    """Observe release after the existing gc; never perform additional cleanup."""
+    initial=frozenset(initial)
+    if not initial or any(type(t) is not int or t<=0 for t in initial):
+        raise ValueError('Expected original native task identities')
+    start=clock();deadline=start+.250;created=set();samples=0;completed=False
+    while True:
+        current=frozenset(snapshot());now=clock();samples+=1;created.update(current-initial)
+        if not initial<=current:
+            reason='initial-task-missing';break
+        if now>deadline:
+            reason='deadline';break
+        if current==initial:
+            completed=True;reason='original-task-set-restored';break
+        if now>=deadline:
+            reason='deadline';break
+        sleep(min(.010,deadline-now))
+    return {'completed':completed,'reason':reason,'deadlineMs':250,'waitMs':(now-start)*1000,
+        'samples':samples,'initialTaskIds':sorted(initial),'finalTaskIds':sorted(current),
+        'createdTaskIdsObserved':sorted(created),'extraTaskIdsRemaining':sorted(current-initial),
+        'additionalCleanupPerformed':False}
+
+
+class CaptureCleanupDeadline(unittest.TestCase):
+    def observe(self, snapshot, initial=(1,)):
+        now=[0.0]
+        def clock():return now[0]
+        def sleep(seconds):now[0]+=seconds
+        return wait_capture_tasks(initial,snapshot=lambda:snapshot(now),clock=clock,sleep=sleep)
+
+    def test_already_released_needs_no_wait(self):
+        result=self.observe(lambda now:{1})
+        self.assertTrue(result['completed']);self.assertEqual(result['waitMs'],0)
+        self.assertFalse(result['additionalCleanupPerformed'])
+
+    def test_transient_release_preserves_separate_immediate_failure(self):
+        immediate={'initialThreads':1,'finalThreads':2}
+        result=self.observe(lambda now:{1,2} if now[0]<.020 else {1})
+        self.assertTrue(result['completed']);self.assertAlmostEqual(result['waitMs'],20)
+        self.assertEqual(result['createdTaskIdsObserved'],[2])
+        self.assertNotEqual(immediate['finalThreads'],immediate['initialThreads'])
+
+    def test_persistent_extra_task_fails_at_deadline(self):
+        result=self.observe(lambda now:{1,2})
+        self.assertFalse(result['completed']);self.assertEqual(result['reason'],'deadline')
+        self.assertAlmostEqual(result['waitMs'],250);self.assertEqual(result['extraTaskIdsRemaining'],[2])
+
+    def test_same_count_different_original_task_fails(self):
+        result=self.observe(lambda now:{2})
+        self.assertFalse(result['completed']);self.assertEqual(result['reason'],'initial-task-missing')
+
+    def test_original_task_disappearance_while_extra_remains_fails(self):
+        result=self.observe(lambda now:{1,2} if now[0]<.010 else {2,3})
+        self.assertFalse(result['completed']);self.assertEqual(result['reason'],'initial-task-missing')
+
+    def test_snapshot_that_returns_after_deadline_cannot_pass(self):
+        def slow(now):now[0]+=.251;return {1}
+        result=self.observe(slow)
+        self.assertFalse(result['completed']);self.assertEqual(result['reason'],'deadline')
+
+    def test_empty_or_invalid_original_identity_rejected(self):
+        for value in ((),(0,),(True,)):
+            with self.assertRaises(ValueError):self.observe(lambda now:{1},value)
+
+
 def graph_lifetime_capture():
     import gc
     import av
@@ -103,7 +172,8 @@ def graph_lifetime_capture():
                 frame.time_base, frame.pts = Fraction(1, 30), i
                 yield frame
     gc.collect()
-    initial_threads = len(list(Path("/proc/self/task").iterdir()))
+    initial_task_ids = capture_task_ids()
+    initial_threads = len(initial_task_ids)
     with os.fdopen(rd,"rb") as control, os.fdopen(wr,"wb"), patch.object(air_capture.sys,"stdin",control), \
             patch.object(air_capture.sys,"stdout",SimpleNamespace(buffer=output)), \
             patch.object(air_capture,"render_devices",return_value=iter(())), \
@@ -111,6 +181,9 @@ def graph_lifetime_capture():
         air_capture.worker([[256,144,30], "video4linux2", "fixture", {}, MAX_FRAME, modes])
     gc.collect()
     final_threads = len(list(Path("/proc/self/task").iterdir()))
+    # Keep the immediate count. A native TID may remain briefly visible after
+    # worker/gc return; only observe its disappearance before creating a decoder.
+    cleanup = wait_capture_tasks(initial_task_ids)
     output.seek(0)
     decoder = av.CodecContext.create("vp8", "r")
     sizes = []
@@ -118,7 +191,8 @@ def graph_lifetime_capture():
         size, _, _ = air_capture.RECORD.unpack(header)
         picture, = decoder.decode(av.Packet(output.read(size)))
         sizes.append([picture.width, picture.height])
-    return {"snapshots": snapshots, "sizes": sizes, "initialThreads": initial_threads, "finalThreads": final_threads}
+    return {"snapshots": snapshots, "sizes": sizes, "initialThreads": initial_threads, "finalThreads": final_threads,
+            "immediateThreadEquality": final_threads == initial_threads, "cleanup": cleanup}
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Проверка native pools Linux")
@@ -126,6 +200,7 @@ class CaptureGraphLifetime(unittest.TestCase):
     def test_spatial_changes_release_old_graph_pools_and_keep_valid_frames(self):
         result = json.loads(subprocess.check_output(
             [sys.executable, "-IB", __file__, "--graph-probe"], text=True, timeout=20))
+        print("Native capture graph lifetime:", json.dumps(result, sort_keys=True), flush=True)
         self.assertEqual(result["sizes"], [[256, 144], [128, 72]] * 6)
         self.assertEqual(len(result["snapshots"]), 12)
         self.assertTrue(all(row["graphs"] == 1 for row in result["snapshots"]), result)
@@ -136,7 +211,8 @@ class CaptureGraphLifetime(unittest.TestCase):
         for size, row in zip(result["sizes"], result["snapshots"]):
             initial = pools.setdefault(tuple(size), row["threads"])
             self.assertLessEqual(row["threads"], initial + 1, result)
-        self.assertEqual(result["finalThreads"], result["initialThreads"])
+        self.assertTrue(result["cleanup"]["completed"], result)
+        self.assertEqual(result["cleanup"]["finalTaskIds"], result["cleanup"]["initialTaskIds"])
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Проверка приоритета Linux")
