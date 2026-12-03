@@ -31,8 +31,10 @@ def main(work):
     meta=json.loads((TESTS/"fixtures/air-noise-manifest.json").read_bytes())
     keydir=work/"keyboards"
     keydir.mkdir()
+    keyboard_bytes={"Typing_1.wav":6792768,"Typing_2.wav":6725000}
+    assert {row["name"] for row in meta["recordedKeyboards"]}==set(keyboard_bytes)
     for row in meta["recordedKeyboards"]:
-        get(row,keydir/row["name"],deadline)
+        get({**row,"bytes":keyboard_bytes[row["name"]]},keydir/row["name"],deadline)
     for name,digest in meta["speech"].items():
         assert hashlib.sha256((Path("/usr/share/sounds/alsa")/name).read_bytes()).hexdigest()==digest
     (work/"original-namespace").write_text(os.readlink("/proc/self/ns/net"),encoding="ascii")
