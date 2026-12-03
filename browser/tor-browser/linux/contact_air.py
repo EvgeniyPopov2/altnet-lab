@@ -523,6 +523,14 @@ class Lobby:
                 source,fmt=arg.get("source"),arg.get("format")
                 negotiate=arg.get("negotiate",False)
                 require(type(negotiate) is bool)
+                resume = arg.get("resume", False)
+                require(type(resume) is bool)
+                if resume:
+                    # Согласие приходит только с защищённого airTrackOpen по жесту.
+                    # Экран и браузерный getUserMedia не наследуют его от камеры.
+                    require(native and source == "camera" and negotiate and arg.get("asyncOpen") is True)
+                    device = device or next(iter(video_module["camera_devices"]()), "")
+                    video_module["camera_args"](device)
                 if negotiate and arg.get("asyncOpen") is True:
                     async def prepare(pending):
                         # Опрос пиров не занимает очередь команд голоса. Окно
@@ -533,17 +541,28 @@ class Lobby:
                         try:
                             answers=await asyncio.gather(*jobs)
                             if self.tracks.opening is not pending:return
+                            approval = self.tracks.resume
+                            if resume:
+                                require(approval is not None)
+                                self.tracks.authorize_camera(pending)
                             selected,version=answers[0]
                             self.tracks.start(source,selected,pending,version)
                             if native:
-                                self.tracks.job(capture_module["run"](self.tracks,self.tracks.local,
-                                    track_module["FORMATS"][selected],video_module["camera_args"],device,
+                                capture_desc = self.tracks.local
+                                def camera_args(chosen):
+                                    if resume:
+                                        require(chosen == approval.device)
+                                        self.tracks.authorize_capture(approval, capture_desc)
+                                    return video_module["camera_args"](chosen)
+                                self.tracks.job(capture_module["run"](self.tracks,capture_desc,
+                                    track_module["FORMATS"][selected],camera_args,device,
                                     track_module["MAX_FRAME"],answers[1] if len(answers)>1 else None,
                                     track_module["spatial_modes"](selected,version,source) if version>=2 else None))
                         finally:
                             for job in jobs:job.cancel()
                             await asyncio.gather(*jobs,return_exceptions=True)
-                    return self.tracks.begin(source,fmt,prepare)
+                    return self.tracks.begin(source,fmt,prepare,
+                        (device, video_module["camera_identity"]) if resume else None)
                 if negotiate:
                     fmt = await self.tracks.agreed_format(source, fmt, arg.get("encoders"))
                 track_id = self.tracks.start(source,fmt)
@@ -559,14 +578,17 @@ class Lobby:
                     return dict(self.tracks.stages)
                 if "openStatus" in arg:return self.tracks.status(arg["openStatus"])
                 return {**self.tracks.snapshot(arg.get("formats"), arg.get("busy"), arg.get("spatial"), arg.get("reserveFeedback"), arg.get("prism")), "capture":capture_module["capabilities"]()}
+            cancel_pending = arg.get("cancelPending", False)
+            require(type(cancel_pending) is bool)
             desc=self.tracks.local or self.tracks.opening
-            if desc and desc["id"] == arg.get("id"):
+            if cancel_pending or (arg.get("id") is not None and
+                    (arg["id"] == self.tracks.control_id() or (desc and desc["id"] == arg["id"]))):
                 self.tracks.stop()
             return None
         elif op in ("airCameraOn", "airCameraOff", "airVideoFrames"):
             require(self.room and self.room == arg.get("room"))
             if op == "airCameraOn":
-                require(self.tracks.local is None and self.tracks.opening is None)
+                require(self.tracks.local is None and self.tracks.opening is None and self.tracks.resume is None)
                 device = arg.get("device", "")
                 require(isinstance(device, str) and len(device) <= 16)
                 resume = arg.get("resume", False)

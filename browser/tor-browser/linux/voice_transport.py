@@ -24,6 +24,8 @@ import subprocess
 import sys
 import time
 
+_AUDIO_TRACE = None
+
 CONFIG = Path("/etc/altnet-browser/voice.json")
 NODES = ipaddress.IPv6Network("200::/8")
 RATE, SAMPLES, MAX_PACKET = 48000, 960, 1275
@@ -711,13 +713,22 @@ class PeerHungUp(Exception):
 
 
 async def read_audio_packet(reader, header_timeout=6, *, allow_hangup=False):
+    if _AUDIO_TRACE is not None:
+        trace_begin = time.monotonic_ns()
     header = await asyncio.wait_for(reader.readexactly(2), header_timeout)
+    if _AUDIO_TRACE is not None:
+        _AUDIO_TRACE.point("header", _AUDIO_TRACE.flow(reader), begin=trace_begin)
     size, = struct.unpack("!H", header)
     if allow_hangup and size == 0xffff:
         raise PeerHungUp()
     if size > MAX_PACKET:
         raise VoiceError("Превышен размер речевого кадра.")
-    return await asyncio.wait_for(reader.readexactly(size), 4) if size else b""
+    if _AUDIO_TRACE is not None:
+        trace_begin = time.monotonic_ns()
+    packet = await asyncio.wait_for(reader.readexactly(size), 4) if size else b""
+    if _AUDIO_TRACE is not None:
+        _AUDIO_TRACE.point("payload", _AUDIO_TRACE.flow(reader), begin=trace_begin, values=(size,))
+    return packet
 
 
 async def resume_audio(reader, writer):
@@ -771,18 +782,26 @@ class Opus:
             self.packet_limit = 64
 
     def encode(self, frame):
+        if _AUDIO_TRACE is not None:
+            trace_begin = time.monotonic_ns()
         data = C.create_string_buffer(MAX_PACKET)
         if len(frame) != SAMPLES * 2:
             raise VoiceError("Неполный аудиокадр.")
         n = self.lib.opus_encode(self.encoder, frame, SAMPLES, data, self.packet_limit)
         if n <= 0:
             raise VoiceError("Не удалось закодировать звук.")
+        if _AUDIO_TRACE is not None:
+            _AUDIO_TRACE.point("encode", _AUDIO_TRACE.flow(self), begin=trace_begin, values=(n,))
         return data.raw[:n]
 
     def decode(self, packet):
+        if _AUDIO_TRACE is not None:
+            trace_begin = time.monotonic_ns()
         data = C.create_string_buffer(SAMPLES * 2)
         if not 0 < len(packet) <= MAX_PACKET or self.lib.opus_decode(self.decoder, packet, len(packet), data, SAMPLES, 0) != SAMPLES:
             raise VoiceError("Некорректный речевой кадр.")
+        if _AUDIO_TRACE is not None:
+            _AUDIO_TRACE.point("decode", _AUDIO_TRACE.flow(self), begin=trace_begin, values=(len(packet),))
         return data.raw
 
     def close(self):
@@ -1042,6 +1061,10 @@ class MicrophoneFilter:
 
 class Pulse:
     def __init__(self, playback=True):
+        global _AUDIO_TRACE
+        if _AUDIO_TRACE is None and os.environ.get("ALTNET_AIR_TRACE") == "1":
+            import runpy
+            _AUDIO_TRACE = runpy.run_path(str(Path(__file__).with_name("air_audio_trace.py")))["get_trace"]("transport")
         self.capture, self.waiter = None, None
         self.sink = pulse_device("sink")
         self.playback = audio_process(sys.executable, recording=False, sink=self.sink) if playback else None
@@ -1053,6 +1076,8 @@ class Pulse:
         stop_process(capture)
 
     async def read(self):
+        if _AUDIO_TRACE is not None:
+            trace_begin = time.monotonic_ns()
         if self.capture is None:
             self.capture = audio_process("/usr/bin/parec", recording=True, sink=self.sink)
         capture = self.capture
@@ -1073,9 +1098,13 @@ class Pulse:
             if not part:
                 raise VoiceError("Микрофон недоступен.")
             data.extend(part)
+        if _AUDIO_TRACE is not None:
+            _AUDIO_TRACE.point("capture", _AUDIO_TRACE.flow(self), begin=trace_begin, values=(len(data),))
         return bytes(data)
 
     async def play(self, frame, *, video, start):
+        if _AUDIO_TRACE is not None:
+            trace_begin = time.monotonic_ns()
         if self.playback.poll() is not None:
             raise VoiceError("Аудиовыход недоступен.")
         fd = self.playback.stdin.fileno()
@@ -1086,6 +1115,9 @@ class Pulse:
                 frame = frame[n:]
             except BlockingIOError:
                 await pipe_ready(fd, True, asyncio.get_running_loop().create_future())
+        if _AUDIO_TRACE is not None:
+            _AUDIO_TRACE.point("pipe", _AUDIO_TRACE.flow(self), begin=trace_begin,
+                values=(self.playback.pid, int(video), int(start)))
 
     def close(self):
         self.mute()
@@ -1172,8 +1204,13 @@ class Room:
                             packet = codecs[distant].encode(pcm)
                         frames[distant] = struct.pack("!H", len(packet)) + packet
                     if queue.full():
+                        if _AUDIO_TRACE is not None:
+                            _AUDIO_TRACE.point("drop", _AUDIO_TRACE.flow(queue), values=(queue.qsize(),), force=True)
                         queue.get_nowait()
                     queue.put_nowait(frames[distant])
+                    if _AUDIO_TRACE is not None:
+                        _AUDIO_TRACE.point("queued", _AUDIO_TRACE.flow(queue),
+                            values=(queue.qsize(), 0, int(distant)))
                 # parec иногда отдаёт накопленные кадры одной пачкой. Даём
                 # каждому соединению опустошить очередь между чтениями.
                 await asyncio.sleep(0)
@@ -1192,7 +1229,13 @@ class Room:
             while len(group) < 5 and not queue.empty():
                 group.append(queue.get_nowait())
             writer.write(b"".join(group))
+            if _AUDIO_TRACE is not None:
+                _AUDIO_TRACE.point("send", _AUDIO_TRACE.flow(writer),
+                    values=(len(group), queue.qsize(), _AUDIO_TRACE.flow(queue)))
+                trace_begin = time.monotonic_ns()
             await asyncio.wait_for(writer.drain(), 5)
+            if _AUDIO_TRACE is not None:
+                _AUDIO_TRACE.point("drain", _AUDIO_TRACE.flow(writer), begin=trace_begin)
 
     async def link(self, route, context, pin, identity):
         timing = RoomDial()
@@ -1428,21 +1471,37 @@ class Session:
             self.local.feed(pcm)
             packet = codec.encode(pcm)
             writer.write(struct.pack("!H", len(packet)) + packet)
+            if _AUDIO_TRACE is not None:
+                _AUDIO_TRACE.point("send", _AUDIO_TRACE.flow(writer), values=(1, 0, 0))
+                trace_begin = time.monotonic_ns()
             await asyncio.wait_for(writer.drain(), 5)
+            if _AUDIO_TRACE is not None:
+                _AUDIO_TRACE.point("drain", _AUDIO_TRACE.flow(writer), begin=trace_begin)
 
     async def receive(self, reader, codec, meter=None, output=None, first_packet=None, *, allow_hangup=False):
         meter = meter or self.remote
         output = output or self.devices
         packets = asyncio.Queue(maxsize=42)
         reserve=meter.playout=PlayoutReserve()
+        if _AUDIO_TRACE is not None:
+            _AUDIO_TRACE.point("link", _AUDIO_TRACE.flow(packets), values=(
+                _AUDIO_TRACE.flow(reader), _AUDIO_TRACE.flow(codec), _AUDIO_TRACE.flow(output),
+                getattr(getattr(output, "playback", None), "pid", 0)), force=True)
         async def ingress():
             packet = first_packet
             while True:
                 if packet is None:
                     packet = await read_audio_packet(reader, allow_hangup=allow_hangup)
                 meter.packet_received()
+                if _AUDIO_TRACE is not None:
+                    _AUDIO_TRACE.point("receive", _AUDIO_TRACE.flow(packets), values=(len(packet), packets.qsize()))
                 pcm=codec.decode(packet) if packet else b""
+                if _AUDIO_TRACE is not None:
+                    trace_begin = time.monotonic_ns()
                 await packets.put(pcm)
+                if _AUDIO_TRACE is not None:
+                    _AUDIO_TRACE.point("queued", _AUDIO_TRACE.flow(packets), begin=trace_begin,
+                        values=(packets.qsize(), 1, int(bool(meter.distant_video))))
                 if pcm and meter.distant_video:
                     reserve.arriving(time.monotonic())
                 reserve.queued(pcm)
@@ -1451,7 +1510,12 @@ class Session:
             video_started = False
             first_frame = True
             while True:
+                if _AUDIO_TRACE is not None:
+                    trace_begin = time.monotonic_ns()
                 pcm = await packets.get()
+                if _AUDIO_TRACE is not None:
+                    _AUDIO_TRACE.point("dequeued", _AUDIO_TRACE.flow(packets), begin=trace_begin,
+                        values=(packets.qsize(), int(bool(pcm))))
                 if not pcm:
                     if reserve.started:
                         meter.mute_at(reserve.output_until if video_started else 0.)
@@ -1463,12 +1527,22 @@ class Session:
                     # Запас набираем перед началом речи. Включение камеры
                     # во время разговора не должно останавливать готовый звук.
                     if not video_started and not reserve.started:
+                        if _AUDIO_TRACE is not None:
+                            trace_begin = time.monotonic_ns()
                         await asyncio.sleep(VIDEO_PLAYOUT_RESERVE)
+                        if _AUDIO_TRACE is not None:
+                            _AUDIO_TRACE.point("pacing", _AUDIO_TRACE.flow(packets), begin=trace_begin,
+                                values=(1, VIDEO_PLAYOUT_RESERVE), force=True)
                     # Hand decoded audio to the native player while it is writable.
                     # Limit its lead to the same budget used for the initial fill.
                     delay = reserve.output_until + SAMPLES / RATE - time.monotonic() - VIDEO_PLAYOUT_RESERVE
                     if delay > 0:
+                        if _AUDIO_TRACE is not None:
+                            trace_begin = time.monotonic_ns()
                         await asyncio.sleep(delay)
+                        if _AUDIO_TRACE is not None:
+                            _AUDIO_TRACE.point("pacing", _AUDIO_TRACE.flow(packets), begin=trace_begin,
+                                values=(0, delay))
                 video_started = video
                 reserve.taking(pcm)
                 await output.play(pcm, video=video, start=not reserve.started)
@@ -1486,6 +1560,8 @@ class Session:
                 pump.cancel()
             await asyncio.gather(*pumps, return_exceptions=True)
             if meter.playout is reserve:meter.playout=None
+            if _AUDIO_TRACE is not None:
+                _AUDIO_TRACE.point("unlink", _AUDIO_TRACE.flow(packets), force=True)
 
     async def run(self):
         writer, codec, pumps = None, None, []

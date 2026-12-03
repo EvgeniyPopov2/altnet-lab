@@ -282,6 +282,10 @@ def report(index, target, actual):
 
 
 def play(sink):
+    trace = None
+    if os.environ.get("ALTNET_AIR_TRACE") == "1":
+        import runpy
+        trace = runpy.run_path(str(Path(__file__).with_name("air_audio_trace.py")))["get_trace"]("player")
     lib = library()
     loop = lib.pa_mainloop_new()
     if not loop:
@@ -306,11 +310,33 @@ def play(sink):
     underrun = False
 
     pauses = PauseRecovery()
+    trace_blocked = None
+    trace_blocked_ns = 0
+
+    def trace_state(stage):
+        if trace is None:
+            return
+        try:
+            attr = lib.pa_stream_get_buffer_attr(stream)
+            timing = lib.pa_stream_get_timing_info(stream)
+            latency, negative = C.c_uint64(), C.c_int()
+            result = lib.pa_stream_get_latency(stream, C.byref(latency), C.byref(negative))
+            info = timing.contents if timing else None
+            trace.point(stage, values=(applied, pending or 0,
+                attr.contents.tlength if attr else -1, attr.contents.prebuf if attr else -1,
+                attr.contents.minreq if attr else -1, result, latency.value, negative.value,
+                info.playing if info else -1, info.write_index if info else -1,
+                info.read_index if info else -1, info.configured_sink_usec if info else -1,
+                info.write_index_corrupt if info else -1, info.read_index_corrupt if info else -1), force=True)
+        except Exception:
+            trace.errors += 1
 
     @Notify
     def underflow(_stream, _user):
         nonlocal underrun
         underrun = True
+        if trace is not None:
+            trace_state("underflow")
 
     @Success
     def changed(_stream, success, _user):
@@ -323,6 +349,8 @@ def play(sink):
         else:
             retry_at = time.monotonic() + 2.0
         pending = None
+        if trace is not None:
+            trace_state("attributes")
 
     # pa_mainloop_iterate возвращается после события. Сами записи выполняются в одном месте.
     writable = Request(lambda *_: None)
@@ -338,6 +366,11 @@ def play(sink):
             raise OSError("PulseAudio stream")
         lib.pa_stream_set_write_callback(stream, writable, None)
         lib.pa_stream_set_underflow_callback(stream, underflow, None)
+        if trace is not None:
+            lib.pa_stream_set_started_callback.restype = None
+            lib.pa_stream_set_started_callback.argtypes = [P, Notify, P]
+            started = Notify(lambda *_: trace_state("started"))
+            lib.pa_stream_set_started_callback(stream, started, None)
         if (
             lib.pa_stream_connect_playback(
                 stream,
@@ -356,6 +389,8 @@ def play(sink):
             SHORT,
             round(lib.pa_stream_get_buffer_attr(stream).contents.tlength / 96),
         )
+        if trace is not None:
+            trace_state("attributes")
         os.set_blocking(0, False)
         event = api.contents.io_new(api, 0, 1, readable, None)
         if not event:
@@ -363,9 +398,19 @@ def play(sink):
         record = bytearray()
         audio = b""
         while lib.pa_stream_get_state(stream) == 2:
+            if trace is not None:
+                trace.poll()
             capacity = lib.pa_stream_writable_size(stream)
             if capacity == C.c_size_t(-1).value:
                 raise OSError("PulseAudio size")
+            if trace is not None:
+                trace_now = time.monotonic_ns()
+                if capacity < 2 or audio:
+                    if trace_blocked is None:
+                        trace_blocked = trace_now
+                elif trace_blocked is not None:
+                    trace_blocked_ns += trace_now - trace_blocked
+                    trace_blocked = None
             if (capacity < 2 or audio) and input_wait.started is not None:
                 input_wait.output_blocked(time.monotonic())
             if capacity >= 2 and not audio:
@@ -387,13 +432,20 @@ def play(sink):
                     if flags > 3:
                         raise ValueError("Неизвестный тип аудиокадра")
                     now = time.monotonic()
+                    waited = input_wait.complete_record(now)
                     target = policy.observe(
                         now, video=bool(flags & 1), start=bool(flags & 2), underrun=underrun,
-                        input_wait=input_wait.complete_record(now)
+                        input_wait=waited
                     )
+                    if trace is not None:
+                        trace.point("record", values=(flags, round(waited * 1e9), trace_blocked_ns,
+                            capacity, queued_frames(0), target, applied, int(underrun)))
+                        trace_blocked_ns = 0
                     underrun = False
                     if target != applied and pending is None and now >= retry_at:
                         pending = target
+                        if trace is not None:
+                            trace_state("resize")
                         op = lib.pa_stream_set_buffer_attr(stream, C.byref(attributes(target)), changed, None)
                         if op:
                             lib.pa_operation_unref(op)
@@ -406,15 +458,25 @@ def play(sink):
                     else:
                         lead_ms, target_ms = playback_budget(lib, stream, applied)
                         audio = pauses.recover(audio, 0, lead_ms=lead_ms, target_ms=target_ms)
+                        if trace is not None and len(audio) != FRAME_BYTES:
+                            trace.point("shorten", values=(FRAME_BYTES, len(audio)), force=True)
                     record.clear()
             if capacity >= 2 and audio:
                 count = min(capacity & ~1, len(audio))
+                if trace is not None:
+                    trace_begin = time.monotonic_ns()
                 if lib.pa_stream_write(stream, audio, count, None, 0, 0) < 0:
                     raise OSError("PulseAudio write")
+                if trace is not None:
+                    trace.point("write", begin=trace_begin, values=(count, capacity))
                 audio = audio[count:]
                 continue
             api.contents.io_enable(event, 1 if capacity >= 2 and not audio else 0)
+            if trace is not None:
+                trace_begin = time.monotonic_ns()
             iterate()
+            if trace is not None:
+                trace.point("iterate", begin=trace_begin, values=(capacity, len(audio), len(record)))
         raise OSError("PulseAudio stream ended")
     finally:
         if event:

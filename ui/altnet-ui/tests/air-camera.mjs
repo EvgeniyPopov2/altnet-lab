@@ -47,7 +47,7 @@ try {
     await page.getByRole("button",{name:"Выключить камеру"}).click();
     await page.getByAltText("Изображение вашей камеры").waitFor({state:"detached"});
     assert.ok(await incoming.isVisible());
-    const opt=page.getByRole("checkbox",{name:/Возвращать видео/});
+    const opt=page.getByRole("checkbox",{name:/Возвращать камеру/});
     assert.equal(await opt.isChecked(),false);
     await opt.check();
     await page.getByRole("button",{name:"Включить камеру"}).click();

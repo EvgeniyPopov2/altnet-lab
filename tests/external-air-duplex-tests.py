@@ -28,6 +28,7 @@ def speech(seconds=60):
 
 def report():
     data = qa["new_report"]("node1")
+    data["consentPreflight"] = {"gestureRejected": True, "nativeInactive": True}
     for phase, seconds in qa["PHASES"].items():
         height = 360 if phase == "limited" else 720
         data["phases"][phase] = {"observationComplete": True, "sameSession": True,
@@ -45,6 +46,13 @@ def report():
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_missing_or_failed_gesture_proof_cannot_pass(self):
+        for value in (None, {}, {"gestureRejected": False, "nativeInactive": True},
+                      {"gestureRejected": True, "nativeInactive": False}):
+            row = report()
+            row["consentPreflight"] = value
+            self.assertIn("consent:unverified", qa["verdict"](row)["failures"])
+
     def test_strict_speech_accepts_unbroken_actual_cadence(self):
         self.assertTrue(qa["speech_verdict"](speech())["passed"])
 

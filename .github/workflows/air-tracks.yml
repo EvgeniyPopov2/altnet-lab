@@ -17,6 +17,10 @@ on:
       - "tests/air-*.py"
       - "tests/air-browser-storage-startup.cjs"
       - "tests/fixtures/page-thumbs-expiration-esr140.mjs"
+      - "tests/fixtures/audio-trace-baseline/**"
+      - "tests/external-air-duplex*.py"
+      - "ui/altnet-ui/tests/air-hd-resume.mjs"
+      - "ui/altnet-ui/tests/fixtures/air-hd-resume.*"
       - "scripts/assemble-ubuntu-browser.py"
       - "scripts/prepare-native-workspace-test.py"
       - "browser/tor-browser/patches/0001-about-altnet.patch"
@@ -38,6 +42,9 @@ jobs:
       - name: Protocol, consent, group backpressure and storage accounting
         run: |
           python3 -B tests/air-tracks.py
+          python3 -IB tests/air-track-resume.py
+          python3 -IB tests/air-audio-trace.py
+          python3 -IB tests/external-air-duplex-tests.py
           python3 -B tests/air-quality-observations.py
           python3 -IB tests/air-thumbnail-maintenance.py
           node --test tests/air-browser-storage-startup.cjs
@@ -76,6 +83,7 @@ jobs:
           npm run build
           npx playwright install --with-deps chromium
           node tests/air-tracks.mjs
+          node tests/air-hd-resume.mjs
           PYTHON=/usr/bin/python3 node tests/air-prism.mjs
       - name: Preserve native reserve regression evidence
         if: always()

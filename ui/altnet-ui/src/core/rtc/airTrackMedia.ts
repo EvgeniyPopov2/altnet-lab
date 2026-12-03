@@ -13,7 +13,8 @@ export type Packet = {ms:number; data:string};
 export type TrackBatch = {track:TrackInfo; frames:Packet[]};
 export type NativeCapture = {camera:boolean;screen:boolean};
 export const qualityFPS = [60,20,10,4,1] as const;
-export type TrackSnapshot = {pending?:boolean;level?:number; local:TrackInfo|null; tracks:Record<string,TrackBatch>; error:string; capture?:NativeCapture};
+export type TrackSnapshot = {pending?:boolean;level?:number; local:TrackInfo|null; tracks:Record<string,TrackBatch>; error:string; capture?:NativeCapture;
+  controlId?:string|null; reconnecting?:{id:string;remainingMs:number}|null; modes?:SpatialMode[]};
 const maxFrame = 96 * 1024;
 const byteBudget = 192 * 1024;
 
@@ -47,13 +48,15 @@ function base64(bytes:Uint8Array) {
   return btoa(binary);
 }
 
-export function captureTrack(room:string, source:TrackSource, format:TrackFormat, failed:(message:string)=>void, native=false, device="") {
+export function captureTrack(room:string, source:TrackSource, format:TrackFormat, failed:(message:string)=>void, native=false, device="", resume=false) {
   let config = encodeConfig(format);
   const requested=trackFormats[format];
   if (!native && (typeof VideoEncoder !== "function" || typeof navigator.mediaDevices?.getUserMedia!=="function" ||
       (source==="screen" && typeof navigator.mediaDevices.getDisplayMedia!=="function")))
     throw new Error("HD-захват недоступен на этом устройстве. Для камеры доступен обычный режим.");
+  const resumeAllowed=resume && native && source==="camera";
   let closed=false, id="", stream:MediaStream|undefined, encoder:VideoEncoder|undefined;
+  let stopping:Promise<void>|undefined;
   const video=document.createElement("video");
   video.muted=true;
   video.playsInline=true;
@@ -65,7 +68,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   let currentBitrate=maximumBitrate, lastChange=-10000, lastPressure=-10000;
   const pending:Packet[]=[];
   const stop=()=>{
-    if (closed) return;
+    if (closed) return stopping??Promise.resolve();
     closed=true;
     window.removeEventListener("pagehide",stop);
     document.removeEventListener("visibilitychange",visibility);
@@ -74,7 +77,11 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
     video.pause(); video.srcObject=null;
     if (encoder && encoder.state!=="closed") encoder.close();
     pending.length=0;
-    if (id) void airRequest("airTrackStop",{room,id}).catch(()=>{});
+    // До ответа Open уже может существовать pending-захват. Отмена не даёт прав на открытие.
+    stopping=airRequest("airTrackStop",id?{room,id}:{room,cancelPending:true}).then(()=>{});
+    // Жизненный цикл страницы не ожидает Promise; UI отдельно проверяет отказ команды.
+    void stopping.catch(()=>{});
+    return stopping;
   };
   const error=(message:string)=>{if(!closed){stop();failed(message);}};
   function visibility(){if(document.hidden) error("Показ остановлен при скрытии панели.");}
@@ -122,7 +129,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   // Gecko проверяет жест в момент отправки команды, до любого await.
   const encoders=native ? Object.keys(trackFormats) as TrackFormat[] : knownEncoderModes??[format];
   type Opened={id:string;format:TrackFormat;pending?:boolean};
-  const opening=airRequest<string|Opened>("airTrackOpen",{room,source,format,native,device,negotiate:true,asyncOpen:true,spatial:true,reserveFeedback:true,prism:native && source==="screen" && prismAvailable(),encoders:encoders}).then(async reply=>{
+  const opening=airRequest<string|Opened>("airTrackOpen",{room,source,format,native,device,resume:resumeAllowed,negotiate:true,asyncOpen:true,spatial:true,reserveFeedback:true,prism:native && source==="screen" && prismAvailable(),encoders:encoders}).then(async reply=>{
     id=typeof reply==="string"?reply:reply.id;
     let agreed=typeof reply==="string"?format:reply.format;
     if(typeof reply!=="string" && reply.pending){
@@ -137,12 +144,12 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
     config=encodeConfig(agreed);
     if(modes) config={...config,bitrate:modes[0][3]};
     maximumBitrate=currentBitrate=config.bitrate!;
-    if (closed) void airRequest("airTrackStop",{room,id}).catch(()=>{});
+    if (closed) await airRequest("airTrackStop",{room,id}).catch(()=>{});
     return agreed;
   });
   if(native){
     const ready=opening.catch(e=>error(e instanceof Error?e.message:"Захват недоступен."));
-    return {stop,ready,get modes(){return modes;},get id(){return id;}};
+    return {stop,ready,native,source,resumeAllowed,get closed(){return closed;},get modes(){return modes;},get id(){return id;}};
   }
   const permission=(async()=>source==="screen" ? navigator.mediaDevices.getDisplayMedia({video:{frameRate:requested[2]},audio:false})
     : navigator.mediaDevices.getUserMedia({video:{width:{ideal:requested[0]},height:{ideal:requested[1]},frameRate:{ideal:requested[2]}},audio:false}))();
@@ -208,7 +215,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
     }
     callback=video.requestVideoFrameCallback(draw);
   }).catch(e=>error(e instanceof Error?e.message:"Захват отклонён."));
-  return {stop,ready,get modes(){return modes;},get id(){return id;}};
+  return {stop,ready,native,source,resumeAllowed,get closed(){return closed;},get modes(){return modes;},get id(){return id;}};
 }
 
 export class TrackDisplay {

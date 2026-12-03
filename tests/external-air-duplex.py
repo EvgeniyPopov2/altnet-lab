@@ -286,6 +286,21 @@ def instrument_identity(source):
 
 
 def panel_command(panel, op, data):
+    if op == "duplex_consent_probe":
+        # Выполняется до включения камер, вне настоящего события нажатия.
+        # Ошибка нативной команды сама по себе не доказывает проверку жеста:
+        # ожидается отклонение Promise защищённым мостом Gecko.
+        return panel.b.panel("""const room=(await win.altNetVoice.air('airPoll','{}')).room;
+          let gestureRejected=false;
+          try {await win.altNetVoice.air('airTrackOpen',JSON.stringify({room,source:'camera',
+            format:'720p30',native:true,resume:true,negotiate:true,asyncOpen:true,
+            spatial:true,reserveFeedback:true,encoders:['720p30']}));}
+          catch {gestureRejected=true;}
+          const before=await win.altNetVoice.air('airTrackPoll',JSON.stringify({room}));
+          const inactive=!before.airError && !before.local && !before.pending && !before.reconnecting;
+          if(!gestureRejected || !inactive)
+            await win.altNetVoice.air('airTrackStop',JSON.stringify({room,cancelPending:true}));
+          return {gestureRejected,nativeInactive:inactive};""")
     if op == "duplex_counter_start":
         return panel.b.panel(PRESENTED_COUNTER, data["seconds"], bool(data.get("allowMissing")))
     if op == "duplex_camera_state":
@@ -378,10 +393,14 @@ def identity(ui):
 def prepare(ui):
     quality, _, guest = dependencies()
     quality["prepare"](ui, "camera")
+    consent = ui("duplex_consent_probe")
+    require(consent == {"gestureRejected": True, "nativeInactive": True},
+            "Native camera consent boundary did not hold")
     require(ui("hd_limit", send=False, format=FORMAT) == FORMAT, "Receive preset did not apply")
     require(ui("av_enable_resume") is True, "Automatic media recovery did not enable")
     ui("av_begin", preset="off", speechOnly=True)
     ui("av_listen")
+    return consent
 
 
 def begin_camera(ui):
@@ -517,6 +536,8 @@ def outage_sample(ui, original, *, cut=False):
 
 def verdict(report):
     failures = []
+    if report.get("consentPreflight") != {"gestureRejected": True, "nativeInactive": True}:
+        failures.append("consent:unverified")
     rows = report.get("phases", {})
     for phase in PHASES:
         row = rows.get(phase, {})
@@ -627,7 +648,7 @@ def runner(ui, cfg):
     _, av, guest = dependencies()
     report = cfg["duplex_report"]
     exchange = lambda slot, value=None: guest["exchange"](cfg, slot, value)
-    prepare(ui)
+    report["consentPreflight"] = prepare(ui)
     original = identity(ui)
     try:
         exchange("avReadyvideo", True)
@@ -683,7 +704,7 @@ def host(e, slot, wait, mark):
         wait(lambda: slot("avJoined"), bool, "external participant admitted", 570)
         wait(lambda: ui("airview"), lambda s: s["phase"] == "invited", "incoming call", 240)
         ui("airclick", selector='[data-air-action="accept"]')
-        prepare(ui)
+        report["consentPreflight"] = prepare(ui)
         original = identity(ui)
         wait(lambda: slot("avReadyvideo"), bool, "external camera controls ready", 150)
         slot("avGovideo", True)

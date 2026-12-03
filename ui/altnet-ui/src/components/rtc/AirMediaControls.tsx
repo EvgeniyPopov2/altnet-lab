@@ -14,6 +14,7 @@ export default function AirMediaControls({room, names, connected = true}: {room:
   const revision = useRef(0);
   const [camera, setCamera] = useState(false);
   const [resume, setResume] = useState(false);
+  const [hdBusy, setHdBusy] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [devices, setDevices] = useState<Record<string,string>>({});
   const [device, setDevice] = useState("");
@@ -35,6 +36,7 @@ export default function AirMediaControls({room, names, connected = true}: {room:
     if (result.error) setError(result.error);
   };
   useEffect(() => {
+    setResume(false);
     let active = true;
     let timer: number;
     async function poll() {
@@ -78,19 +80,19 @@ export default function AirMediaControls({room, names, connected = true}: {room:
       </figure>)}
     </div>}
     {reconnecting && <p role="status">Камера выключена. Ждём прежних участников, чтобы вернуть видео.</p>}
-    <div className="air-media-tools"><button type="button" aria-pressed={camera} disabled={switching || (!connected && !camera && !reconnecting)} onClick={() => void toggleCamera()}>
+    <div className="air-media-tools"><button type="button" aria-pressed={camera} disabled={hdBusy || switching || (!connected && !camera && !reconnecting)} onClick={() => void toggleCamera()}>
       {camera || reconnecting ? <CameraOff size={16}/> : <Camera size={16}/>} {reconnecting ? "Отменить восстановление видео" : camera ? "Выключить камеру" : "Включить камеру"}
     </button>
-    {Object.keys(devices).length > 1 && <label>Камера <select aria-label="Устройство камеры" disabled={camera || reconnecting || switching} value={device} onChange={e=>setDevice(e.target.value)}>
+    {Object.keys(devices).length > 1 && <label>Камера <select aria-label="Устройство камеры" disabled={hdBusy || camera || reconnecting || switching} value={device} onChange={e=>setDevice(e.target.value)}>
       <option value="">По умолчанию</option>{Object.entries(devices).map(([id,name])=><option key={id} value={id}>{name} ({id})</option>)}
     </select></label>}
-    <label><input type="checkbox" checked={resume} disabled={camera || reconnecting || switching} onChange={e=>setResume(e.target.checked)}/> Возвращать видео после обрыва до 90 секунд</label>
+    <label><input type="checkbox" checked={resume} disabled={hdBusy || camera || reconnecting || switching} onChange={e=>setResume(e.target.checked)}/> Возвращать камеру после обрыва до 90 секунд</label>
     <label>Шумоподавление <select value={preset} onChange={e => {
       const choice = e.target.value as DenoisePreset;
       writeRtcAudioConfig("fast", {...readRtcAudioConfig("fast"),preset:choice});
       setPreset(readRtcAudioConfig("fast").preset);
     }}>{presets.map(p => <option key={p} value={p}>{presetLongTitle(p)}</option>)}</select></label></div>
-    <AirTracks room={room} names={names} connected={connected} camera={camera || reconnecting} device={device}/>
+    <AirTracks room={room} names={names} connected={connected} camera={camera || reconnecting} device={device} resume={resume} onBusyChange={setHdBusy}/>
     {error && <p role="alert">{error}</p>}
   </section>;
 }

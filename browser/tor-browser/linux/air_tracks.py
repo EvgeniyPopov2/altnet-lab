@@ -2,6 +2,7 @@
 import asyncio
 import math
 import base64
+import copy
 from collections import deque
 import re
 import secrets
@@ -186,6 +187,48 @@ class TrackUnavailable(ValueError):
     """Сообщение для доверенной панели. Тексты задаёт только местный обработчик."""
 
 
+class TrackTransient(TrackUnavailable):
+    """Временная недоступность прежнего защищённого маршрута, не новое согласие."""
+
+
+class CameraResume:
+    """Одно согласие в памяти процесса: прежняя камера и точный состав комнаты."""
+    SECONDS = 90
+
+    def __init__(self, lobby, desc, device, identify, prepare):
+        check(desc["source"] == "camera" and re.fullmatch(r"video[0-9]{1,4}", device))
+        self.control_id, self.maximum = desc["id"], desc["format"]
+        self.room, self.me = lobby.room, copy.deepcopy(lobby.me)
+        self.profile_device = getattr(lobby, "device", None)
+        self.roster = copy.deepcopy(lobby.roster)
+        self.peers = [p for p in self.roster if p["id"] != self.me["id"]]
+        check(0 < len(self.peers) <= 7)
+        self.pins = {}
+        for peer in self.peers:
+            record = lobby.known.get(peer["id"])
+            check(record and record[0] == peer and isinstance(record[1], bytes) and record[1])
+            self.pins[peer["id"]] = record[1]
+        self.device, self.identify, self.prepare = device, identify, prepare
+        self.physical = identify(device)
+        check(self.physical is not None)
+        self.deadline = 0.
+        self.retry_at = 0.
+        self.members = {}
+        self.awaiting = set()
+
+    def valid(self, lobby):
+        if (lobby.room != self.room or lobby.me != self.me or lobby.roster != self.roster
+                or getattr(lobby, "device", None) != self.profile_device):
+            return False
+        for peer in self.peers:
+            if lobby.known.get(peer["id"]) != (peer, self.pins[peer["id"]]):
+                return False
+        try:
+            return self.identify(self.device) == self.physical
+        except (OSError, ValueError):
+            return False
+
+
 class Quality:
     """Частые перегрузки снижают бюджет быстро, устойчивый запас возвращает его по ступени."""
     def __init__(self):
@@ -339,6 +382,8 @@ class Tracks:
         self.device_until = 0.
         self.device_samples = deque(maxlen=128)
         self.receiver_busy = set()
+        self.resume = None
+        self.resume_job = None
         self.stages = dict.fromkeys(("cameraHardwareFrames","cameraHardwareFallbacks","tileSent","tileReceived","tileBytesSent","tileDenseBytes","receivePayloadMs","receivePrismMs","receiveVoiceHoldMs","receivePanelHoldMs","panelWaits","panelEarlyAcks","receiveRateHoldMs","lowReserveFrames","prismZstdSent","prismZstdReceived","prismExactSent","prismMotionSent","prismExactReceived","prismMotionReceived","wideScreenFrames","wideByCount","wideByBytes","wideDepthSum","wideBytesSum","wideOver36","wideOver24k","noticeLow","noticeHigh","resumeByNotice","resumeByAck","noticeLeadSamples","noticeLeadMs","resumeFrameSamples","resumeFrameMs","encoded","staleScreenFrames","screenSourceSkips","sent","sentBytes","acked","roundTripMs","creditMs","voiceWindowMs","frameWaitMs","byteWaitMs","picturePaceMs","voiceWaitMs","pacedMs","received","panel","reserveSamples","reserveTotalMs","reserveLow","reserveHealthy"), 0)
 
     def job(self, work):
@@ -349,13 +394,136 @@ class Tracks:
     def member(self, who):
         return self.lobby.video.connection(who)
 
-    def stop(self):
+    def release(self):
         self.opening = self.local = None
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
         for job in self.jobs:
-            job.cancel()
+            # Вызвавшая stop задача сама выходит через finally: не прерываем
+            # её ожидание полного закрытия своего захвата/дочернего процесса.
+            if job is not current:
+                job.cancel()
         self.targets.clear()
         self.device_until = 0.
         self.device_samples.clear()
+
+    def stop(self):
+        self.resume = None
+        task, self.resume_job = self.resume_job, None
+        if task:
+            try:
+                current = asyncio.current_task()
+            except RuntimeError:
+                current = None
+            if task is not current:
+                task.cancel()
+        self.release()
+
+    def control_id(self):
+        desc = self.local or self.opening
+        return self.resume.control_id if self.resume else desc["id"] if desc else None
+
+    def reconnecting(self):
+        consent = self.resume
+        if not consent or not consent.deadline:
+            return None
+        return {"id": consent.control_id, "remainingMs": max(0, min(90000,
+            math.ceil(1000 * (consent.deadline - time.monotonic()))))}
+
+    def authorize_camera(self, pending):
+        consent = self.resume
+        if not consent:
+            return
+        now = time.monotonic()
+        if (pending is None or self.opening is not pending or pending["source"] != "camera"
+                or not consent.valid(self.lobby) or now-self.last_poll > 4
+                or (consent.deadline and now >= consent.deadline)):
+            self.stop()
+            raise TrackUnavailable("Согласие на восстановление камеры больше не действует.")
+
+    def authorize_capture(self, consent, desc):
+        # Отложенная задача старой камеры не вправе открыть устройство или
+        # отменить новое согласие. Проверяем срок ещё раз прямо перед spawn.
+        if consent is None or self.resume is not consent or self.local is not desc:
+            raise TrackUnavailable("Задача захвата больше не принадлежит текущей камере.")
+        now = time.monotonic()
+        if (desc["source"] != "camera" or not consent.valid(self.lobby)
+                or now-self.last_poll > 4 or (consent.deadline and now >= consent.deadline)):
+            self.stop()
+            raise TrackUnavailable("Согласие на открытие камеры больше не действует.")
+
+    def interrupted(self):
+        consent = self.resume
+        now = time.monotonic()
+        if (not consent or not consent.valid(self.lobby) or now-self.last_poll > 4
+                or (consent.deadline and now >= consent.deadline)):
+            self.stop()
+            return False
+        # Повторный разрыв и входящие пакеты не продлевают срок согласия.
+        if not consent.deadline:
+            consent.deadline = now + CameraResume.SECONDS
+        consent.retry_at = now + .25
+        self.release()
+        self.error = ""
+        return True
+
+    def confirm_frame(self, who, member, desc):
+        consent = self.resume
+        if (not consent or not consent.deadline or self.local is not desc
+                or consent.members.get(who) is not member or self.member(who) is not member
+                or who not in consent.awaiting):
+            return False
+        now = time.monotonic()
+        if not consent.valid(self.lobby) or now-self.last_poll > 4 or now >= consent.deadline:
+            self.stop()
+            return False
+        consent.awaiting.remove(who)
+        if not consent.awaiting:
+            # ACK не даёт нового согласия. Он подтверждает возвращение всей
+            # уже разрешённой группы; пустые dial/spawn срок не продлевают.
+            consent.deadline = 0.
+            return True
+        return False
+
+    async def watch_camera(self, consent):
+        try:
+            while self.resume is consent:
+                now = time.monotonic()
+                if (not consent.valid(self.lobby) or now-self.last_poll > 4
+                        or (consent.deadline and now >= consent.deadline)):
+                    self.stop()
+                    self.error = "Восстановление завершено. Проверьте комнату и включите прежнюю камеру вручную."
+                    return
+                if self.local and any(self.member(who) is not member for who, member in consent.members.items()):
+                    self.interrupted()
+                elif (consent.deadline and not self.opening and not self.local and now >= consent.retry_at
+                      and self.lobby.session.phase == "connected" and all(self.member(p["id"]) for p in consent.peers)
+                      and not any(not task.done() for task in self.jobs)):
+                    # Старый захват уже завершил finally/закрытие устройства.
+                    pending = description({"v": VERSION, "id": secrets.token_hex(16), "source": "camera",
+                                           "format": consent.maximum, "codec": "vp8"})
+                    self.opening = pending
+                    self.job(self.reopen_camera(consent, pending))
+                await asyncio.sleep(.25)
+        except asyncio.CancelledError:
+            pass
+
+    async def reopen_camera(self, consent, pending):
+        try:
+            await consent.prepare(pending)
+        except (TrackTransient, OSError, asyncio.TimeoutError):
+            if self.resume is consent and self.opening is pending:
+                self.opening = None
+                consent.retry_at = time.monotonic() + 1
+        except ValueError:
+            if self.resume is consent:
+                self.stop()
+                self.error = "Не удалось безопасно вернуть прежнюю камеру. Включите её вручную."
+        finally:
+            if self.opening is pending:
+                self.opening = None
 
     def close(self):
         self.stop()
@@ -371,8 +539,8 @@ class Tracks:
 
     def disconnected(self, who):
         if self.opening or who in self.targets:
-            self.stop()
-            self.error = "Состав соединений изменился. Для продолжения включите передачу снова."
+            if not self.interrupted():
+                self.error = "Состав соединений изменился. Для продолжения включите передачу снова."
         track = self.incoming.pop(who, None)
         if track:
             track[2].close()
@@ -447,7 +615,7 @@ class Tracks:
         try:
             offers=await asyncio.gather(*jobs)
         except (OSError,asyncio.TimeoutError) as exc:
-            raise TrackUnavailable("Не удалось согласовать режим HD с участниками.") from exc
+            raise TrackTransient("Не удалось согласовать режим HD с участниками.") from exc
         finally:
             for job in jobs:job.cancel()
             await asyncio.gather(*jobs,return_exceptions=True)
@@ -457,16 +625,22 @@ class Tracks:
         masks,versions=zip(*offers)
         return common_format(source, maximum, [local_mask, *masks]), min(versions)
 
-    def begin(self, source, fmt, prepare):
-        check(not self.local and not self.opening and self.lobby.room and self.lobby.session.phase=="connected")
+    def begin(self, source, fmt, prepare, camera_resume=None):
+        check(not self.local and not self.opening and not self.resume and self.lobby.room and self.lobby.session.phase=="connected")
         check(not self.lobby.video.capture and not self.lobby.video.resume)
         pending = description({"v":VERSION,"id":secrets.token_hex(16),"source":source,"format":fmt,"codec":"vp8"})
+        if camera_resume is not None:
+            device, identify = camera_resume
+            self.resume = CameraResume(self.lobby, pending, device, identify, prepare)
+            self.resume_job = asyncio.create_task(self.watch_camera(self.resume))
         self.opening, self.error = pending, ""
         async def open_track():
             try:
                 await prepare(pending)
             except (ValueError,OSError,asyncio.TimeoutError) as exc:
                 if self.opening is pending:
+                    if self.resume:
+                        self.stop()
                     self.error=str(exc) if isinstance(exc,ValueError) else "Не удалось открыть дорожку. Проверьте соединение."
             finally:
                 if self.opening is pending:self.opening=None
@@ -475,15 +649,21 @@ class Tracks:
 
     def status(self, track_id):
         desc=self.local or self.opening
-        if not desc or desc["id"]!=track_id:
+        if self.resume and track_id == self.resume.control_id and not desc:
+            return {"format": self.resume.maximum, "pending": True, "reconnecting": self.reconnecting()}
+        if not desc or track_id not in (desc["id"], self.control_id()):
             return {"error":self.error or "Передача остановлена."}
         status={"format":desc["format"],"pending":desc is self.opening}
+        if self.resume:
+            status["reconnecting"] = self.reconnecting()
         if desc["v"]>=2:
             status["modes"]=spatial_modes(desc["format"],desc["v"],desc["source"])
         return status
 
     def start(self, source, fmt, pending=None, version=1):
         check(self.opening is pending)
+        if self.resume:
+            self.authorize_camera(pending)
         check(self.local is None and self.lobby.room and self.lobby.session.phase == "connected")
         if self.lobby.video.capture or self.lobby.video.resume:
             raise TrackUnavailable("Выключите обычную камеру перед включением HD.")
@@ -497,6 +677,9 @@ class Tracks:
         self.device_samples.clear()
         self.device_until = 0.
         self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
+        if self.resume:
+            self.resume.members = {p["id"]: member for p, member in targets}
+            self.resume.awaiting = set(self.resume.members) if self.resume.deadline else set()
         for peer, member in targets:
             queue = Pictures(screen=source == "screen" and version >= 3)
             self.targets[peer["id"]] = queue
@@ -592,6 +775,8 @@ class Tracks:
                         member[1].distant_video.add(voice_token)
                     self.stages["acked"] += 1
                     self.stages["roundTripMs"] += round(1000*rtt)
+                    if not request_key:
+                        self.confirm_frame(who, member, desc)
                     oldest_rtt = min(oldest_rtt, rtt)
                     # По Tor RTT меняется даже на свободном канале. Сравниваем
                     # продвижение подтверждённого видео с прошедшим временем.
@@ -772,7 +957,11 @@ class Tracks:
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
-        except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            if active():
+                if not self.interrupted():
+                    self.error = "Дорожка остановлена. Проверьте связь и поддержку HD у всех участников."
+        except ValueError:
             if active():
                 self.stop()
                 self.error = "Дорожка остановлена. Проверьте связь и поддержку HD у всех участников."
@@ -782,6 +971,20 @@ class Tracks:
                 writer.close()
 
     def put(self, stamp, data):
+        consent = self.resume
+        if consent:
+            now = time.monotonic()
+            # Камера могла измениться между запуском процесса и первым кадром.
+            # Проверка перед очередями не отдаёт такое изображение даже на250мс.
+            if (not self.local or self.local["source"] != "camera" or not consent.valid(self.lobby)
+                    or now-self.last_poll > 4 or (consent.deadline and now >= consent.deadline)):
+                self.stop()
+                self.error = "Камера или согласие изменились. Включите передачу вручную."
+                raise TrackUnavailable(self.error)
+            if any(self.member(who) is not member for who, member in consent.members.items()):
+                self.interrupted()
+                raise TrackTransient("Ожидаем прежних участников без передачи изображения.")
+        check(self.local is not None)
         check(type(stamp) is int and self.last_stamp < stamp <= 0xffffffff)
         key = track_key(data, self.local)
         self.last_stamp = stamp
@@ -1000,6 +1203,10 @@ class Tracks:
                 self.incoming.pop(who)
 
     def snapshot(self, formats, busy=None, spatial=False, reserve_feedback=False, prism=False):
+        # Поздний Poll не оживляет истёкшее согласие после закрытия панели.
+        if self.resume and time.monotonic()-self.last_poll > 4:
+            self.stop()
+            self.error = "Восстановление камеры отменено: панель звонка была недоступна."
         if busy is None:
             busy = []
         check(isinstance(busy,list) and len(busy)<=7 and all(isinstance(who,str) for who in busy))
@@ -1009,6 +1216,9 @@ class Tracks:
         self.reserve_feedback = self.spatial and reserve_feedback is True
         self.prism = self.reserve_feedback and prism is True
         self.formats, self.last_poll, self.room = set(formats), time.monotonic(), self.lobby.room
+        if self.resume and not formats:
+            self.stop()
+            self.error = "Восстановление камеры отменено при скрытии панели."
         available = list(self.incoming.items())
         frames = {}
         budget = MAX_SNAPSHOT
@@ -1027,5 +1237,8 @@ class Tracks:
                     waiter.set_result(None)
                 self.stages["panel"] += len(batch)
                 frames[who] = {"track": desc, "frames": batch}
-        return {"local": self.local or self.opening, "pending": self.opening is not None, "level": self.quality.level, "tracks": frames, "error": self.error}
+        desc = self.local or self.opening
+        return {"local": desc, "controlId": self.control_id(), "reconnecting": self.reconnecting(),
+                "pending": self.opening is not None, "level": self.quality.level, "tracks": frames, "error": self.error,
+                "modes": spatial_modes(desc["format"], desc["v"], desc["source"]) if desc and desc["v"] >= 2 else None}
 
