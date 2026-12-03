@@ -878,6 +878,117 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 await server.wait_closed()
 
 
+class CameraSpeechNotices(unittest.IsolatedAsyncioTestCase):
+    class Writer:
+        def __init__(self):
+            self.writes = asyncio.Queue()
+        def write(self, data):
+            self.writes.put_nowait(data)
+        async def drain(self):
+            pass
+        def close(self):
+            pass
+
+    async def test_only_agree_camera_notices_if_every_peer_offers_them(self):
+        tx = endpoint("a","abc")
+        async def negotiate(source, suffixes):
+            async def dial(peer, *args):
+                reader, writer = asyncio.StreamReader(), self.Writer()
+                reader.feed_data(bytes([ALL_FORMATS]) + suffixes[peer["id"]])
+                reader.feed_eof()
+                return reader, writer
+            tx.media_stream = dial
+            return await tx.agreed_mode(source,"720p30",None,True,True,source == "screen")
+        for suffix in (b"SRPC",b"SRPZC",b"SRPZTMC"):
+            self.assertEqual(await negotiate("camera",{"b":suffix,"c":suffix}),("720p30",4))
+        for suffix in (b"SRP",b"SRPZTM",b"SRPZTC",b"SRX",b"SRC"):
+            self.assertEqual(await negotiate("camera",{"b":b"SRPC","c":suffix}),("720p30",3))
+        self.assertEqual(await negotiate("screen",dict.fromkeys("bc",b"SRPZTMC")),("720p30",7))
+
+    async def test_camera_reports_changes_before_any_frame_only_with_negotiation(self):
+        for capable in (False,True):
+            receiver = endpoint("b","ab")
+            receiver.snapshot(["720p30"], spatial=True, reserve_feedback=True)
+            reserve = [40]
+            receiver.member("a")[1].reserve_ms = lambda: reserve[0]
+            writer = self.Writer()
+            desc = {"v":3,"id":"a"*32,"source":"camera","codec":"vp8","format":"720p30"}
+            task = asyncio.create_task(receiver.receive("a","room",desc,asyncio.StreamReader(),writer,playout_events=capable))
+            try:
+                self.assertEqual(await asyncio.wait_for(writer.writes.get(),1),b"A")
+                if capable:
+                    self.assertEqual(await asyncio.wait_for(writer.writes.get(),1),b"L")
+                    reserve[0] = 220
+                    self.assertEqual(await asyncio.wait_for(writer.writes.get(),1),b"H")
+                await asyncio.sleep(.2)
+                self.assertTrue(writer.writes.empty())
+                self.assertEqual(receiver.stages["received"],0)
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+            self.assertFalse(receiver.incoming)
+
+    async def test_negotiated_camera_starts_existing_vp8_track_and_keeps_each_peer(self):
+        tx = endpoint("a","abc")
+        observed = []
+        async def send(peer, member, desc, queue, playout_events=False):
+            observed.append((peer["id"],desc["v"],desc["codec"],playout_events,queue.live_camera,queue.screen))
+        tx.send = send
+        tx.start("camera","720p30",version=4)
+        await asyncio.sleep(0)
+        self.assertEqual(sorted(observed),[(who,3,"vp8",True,True,False) for who in "bc"])
+        tx.close()
+
+    async def test_stale_panel_stops_camera_notices_until_new_agreement(self):
+        rx = endpoint("b","ab")
+        rx.snapshot(["720p30"],spatial=True,reserve_feedback=True)
+        writer=self.Writer()
+        rx.member("a")[1].reserve_ms=lambda:0
+        desc={"v":3,"id":"b"*32,"source":"camera","codec":"vp8","format":"720p30"}
+        task=asyncio.create_task(rx.receive("a","room",desc,asyncio.StreamReader(),writer,playout_events=True))
+        try:
+            self.assertEqual(await asyncio.wait_for(writer.writes.get(),1),b"A")
+            rx.last_poll-=5
+            await asyncio.sleep(.2)
+            self.assertTrue(writer.writes.empty())
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+    async def test_camera_low_and_high_do_not_acknowledge_frames_or_apply_screen_credit(self):
+        tx = endpoint("a","ab")
+        tx.snapshot(["720p30"], spatial=True, reserve_feedback=True)
+        desc = {"v":3,"id":"b"*32,"source":"camera","codec":"vp8","format":"720p30"}
+        tx.local = desc
+        queue = Pictures(live_camera=True)
+        queue.put(0,picture("720p30"),True)
+        replies, writer = asyncio.StreamReader(), self.Writer()
+        async def stream(*args):
+            return replies, writer
+        tx.media_stream = stream
+        async def wait_count(field, count):
+            while tx.stages[field] < count:
+                await asyncio.sleep(.005)
+        task = asyncio.create_task(tx.send({"id":"b"},tx.member("b"),desc,queue,playout_events=True))
+        try:
+            replies.feed_data(b"AL")
+            await asyncio.wait_for(wait_count("noticeLow",1),1)
+            for i in range(1,16):
+                queue.put(i,picture("720p30",False),False)
+            await asyncio.wait_for(wait_count("sent",2),1)
+            await asyncio.sleep(.05)
+            self.assertEqual(tx.stages["sent"],2)
+            replies.feed_data(b"H")
+            await asyncio.wait_for(wait_count("sent",6),1)
+            await asyncio.sleep(.05)
+            self.assertEqual(tx.stages["sent"],6)
+            self.assertEqual(tx.stages["acked"],0)
+            self.assertEqual(tx.stages["wideScreenFrames"],0)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+
 if __name__=="__main__":
     unittest.main()
 

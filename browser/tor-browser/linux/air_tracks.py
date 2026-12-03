@@ -77,6 +77,21 @@ def track_ack(request_key, reserve):
     return bytes([128 | (64 if request_key else 0) | min(50,max(0,reserve//20))])
 
 
+async def camera_reports_available(reader):
+    # C follows the complete legacy screen-capability suffix. Older peers
+    # close the formats stream after P, PZ or PZTM.
+    offers = (b"PC", b"PZC", b"PZTMC")
+    prefix = b""
+    while any(offer.startswith(prefix) for offer in offers):
+        byte = await reader.read(1)
+        if not byte:
+            return False
+        prefix += byte
+        if prefix in offers:
+            return True
+    return False
+
+
 def read_ack(value, version):
     if value in (b"A",b"K"):return value==b"K",None
     code=value[0]
@@ -626,6 +641,8 @@ class Tracks:
                                             version = 6
                                             if await asyncio.wait_for(reader.read(1),1) == b"M":
                                                 version = 7
+                                elif source == "camera" and await asyncio.wait_for(camera_reports_available(reader),1):
+                                    version = 4
                     except (asyncio.TimeoutError, ConnectionResetError):
                         pass
                 return (data[0] if data else ALL_FORMATS), version
@@ -704,7 +721,7 @@ class Tracks:
             queue = Pictures(screen=source == "screen" and version >= 3,
                              live_camera=source == "camera" and version >= 3)
             self.targets[peer["id"]] = queue
-            self.job(self.send(peer, member, desc, queue, playout_events=source == "screen" and version >= 4))
+            self.job(self.send(peer, member, desc, queue, playout_events=version >= 4))
         return desc["id"]
 
     def _camera_context(self, desc, direction):
@@ -741,7 +758,8 @@ class Tracks:
             if len(queue.frames)>6:
                 queue.clear()
             outstanding = deque()
-            receiver_audio = PeerPlayout(early_feedback=playout_events)
+            screen_feedback = playout_events and desc["source"] == "screen"
+            receiver_audio = PeerPlayout(early_feedback=screen_feedback)
             notice_before_ack = resume_before_frame = None
             slow_until = 0.
             latest_rtt = oldest_rtt = handshake_rtt
@@ -873,7 +891,7 @@ class Tracks:
                     frame_limit, byte_limit, small = picture_window(
                         desc["v"], size, pending_bytes, budget, latest_rtt, fps, healthy, voice_late, camera_reserve)
                     baseline_frames, baseline_bytes = frame_limit, byte_limit
-                    if playout_events and not voice_late and voice_queue_ready:
+                    if screen_feedback and not voice_late and voice_queue_ready:
                         frame_limit, byte_limit = receiver_audio.screen_window(
                             frame_limit, byte_limit, size, pending_bytes, latest_rtt, fps, now)
                     old_frames, old_bytes = frame_limit, byte_limit
@@ -1136,7 +1154,7 @@ class Tracks:
 
     async def receive(self, who, room, desc, reader, writer, playout_events=False):
         desc = description(desc)
-        check(not playout_events or (desc["v"] == 3 and desc["source"] == "screen"))
+        check(not playout_events or desc["v"] == 3)
         if desc["codec"] == "altnet-prism-1" and not (playout_events and self.prism):
             return
         member = self.member(who)
@@ -1172,7 +1190,9 @@ class Tracks:
             try:
                 while self.member(who) is member and self.lobby.room == room and self.incoming.get(who, (None,))[0] is desc:
                     await asyncio.sleep(.08)
-                    if self.incoming.get(who, (None,))[0] is not desc or self.member(who) is not member or self.lobby.room != room:
+                    if (self.incoming.get(who, (None,))[0] is not desc or self.member(who) is not member
+                            or self.lobby.room != room or not self.reserve_feedback or desc["format"] not in self.formats
+                            or time.monotonic() - self.last_poll > 4):
                         return
                     notice = transition(member[1].reserve_ms())
                     if notice:
