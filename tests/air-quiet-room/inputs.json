@@ -1,0 +1,25 @@
+{
+  "sourceCommit": "33c2f95cc410d9509e08aa06e0679e4eb2124f02",
+  "sourceFiles": {
+    "browser/tor-browser/linux/air_capture.py": "1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36",
+    "browser/tor-browser/linux/air_playout.py": "4a1af36d811b8414e6d77ef9698cef867b63a5f4755c4316e4e21e5a471fd8b6",
+    "browser/tor-browser/linux/air_tracks.py": "e4f5d4b10029dc11b0bacd0fd788f1b3bd8fb16df2e40d6d72e1c4712bd91894",
+    "browser/tor-browser/linux/voice_transport.py": "190ecad2237d4cedbc4d3949c3aa62042b72393c73a5eac8b55b44963a4a3dec",
+    "browser/tor-browser/linux/air_audio_trace.py": "a7ab20c19246206f893855a201cbe89875a5da87c3ee8da6971ca4688be91e6e",
+    "browser/tor-browser/linux/air_prism.py": "7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3",
+    "browser/tor-browser/linux/air_motion.py": "0d0c194b144a6db891b7027f84aa6cd461c1620b80abe4678302d894c8a8ae66"
+  },
+  "qaFiles": {
+    "tests/air-quiet-room/voice_subject.py": "be32ba3f81eac6254c32bdab2bae2a70c0cf2c02f08179e6eaa1a15ac7414efb",
+    "tests/air-quiet-room/camera_fixture.py": "716f338b72efaafa1987267c6fdbe131d2c565c141b2d810ad7c5c0ef837f83d",
+    "tests/air-quiet-room/observer.py": "4106807c6023cb0f23ada31ced5caf4cd9042f6da40f31b71f78156cb5072e70",
+    "tests/air-quiet-room/abi_probe.c": "6a1c17d87e5277147588c924a7f3b027b211191d369aae521c593e03a1343d5a",
+    "tests/air-quiet-room/network_trace.py": "79ff0742c33fafa13d1932c0ecc13420d569becb54afe78622ffe4ca84301447",
+    "tests/air-quiet-room/transport_fixture.py": "664863ca3e3934f1f286222b1a12daab612c284224978ea7de73e9f1019ea297",
+    "tests/air-quiet-room/test_camera_fixture.py": "f89db6b39209243412564fb65f9101c361810af87f567f7f7e9c66b32ed3da5d",
+    "tests/air-quiet-room/native.py": "ad2a302b9c6d31e21b1664a411c77fc154d8a485104ffba8b43e7f048164df2e",
+    ".github/workflows/air-quiet-room.yml": "f18c1a75dace7784c969057976921081bde3c285f6e3f3844a385b69b2c7c74a",
+    "tests/air-quiet-room/verify.py": "a9787dee82ffc673dfe8a31e5b8d658c5e16b1171257db367a713f2690144e18",
+    "tests/air-quiet-room/quiet-test.py": "d31379be41452c9c563853169f09ea5e2458a0b0477ae6dd5597294debc50897"
+  }
+}
