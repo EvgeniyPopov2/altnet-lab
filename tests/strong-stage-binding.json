@@ -1,0 +1,5583 @@
+{
+  "schema": "altnet-strong-stage-binding-v1",
+  "variant": "enabled",
+  "nativeAddonVerified": true,
+  "addonNativeReceiptSha256": "77bd746b646f6e0a5de8106d4bf828a6411e5c05226ae501f31c58608ba807ea",
+  "baseCommit": "33c2f95cc410d9509e08aa06e0679e4eb2124f02",
+  "baseArchiveSha256": "86689de2722babf6f00ce34e5ebe2404f963d70cc06bdf2386cba6db98b003a1",
+  "baseMembers": [
+    {
+      "metadata": {
+        "name": "altnet-browser/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/.config/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/.config/gtk-3.0/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/.config/gtk-3.0/settings.ini",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 103,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "35a9413df6cecd61ada2af28b51703008e693abcd6ff5522735626b7a174c48f"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Data/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Data/Browser/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Data/Browser/Caches/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Data/Browser/profile.default/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Data/Browser/profile.default/extensions/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Data/Browser/profile.default/extensions/{73a6fe31-595d-460b-a920-fcc0f8843232}.xpi",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 877233,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {
+          "path": "altnet-browser/Browser/TorBrowser/Data/Browser/profile.default/extensions/{73a6fe31-595d-460b-a920-fcc0f8843232}.xpi"
+        }
+      },
+      "sha256": "661316496dd29722daacca27e3a0f2b276a04c6dc4f534a773f37383102ef692"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Data/Browser/profiles.ini",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 103,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "11dedeb495c4c00ad4ef2ecacbd58918d1c7910f572bbbc87397788bafca265c"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Data/Tor/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/ChangeLog.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 706549,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b911ddc72cc53145dcfeca213eea0418d86d9a943f7c4707a0c24fbd05c633e5"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/Firefox.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 16726,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/NoScript.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 813,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "2e0cc4147b05ed702509b7f2f290b105409d97419d4c75562953634e9b0faffb"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/Noto-CJK-Font.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 4301,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/Noto-Fonts.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 11357,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/Tor-Launcher.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 1480,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "d4fd98d01e1714e6b86f3b2c721e80f593387de8b10da690625039155fa2104c"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/Torbutton.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 2306,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "73b2a217734a2b37ecc0a26e5ba7d429e729f41d98ef0c09caff92f69573b625"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/conjure.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 127227,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0522541e3505d6669334f6eb488d4fde9c4af2234daec13170a0cf4d46d99e92"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/libevent.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 4528,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ff02effc9b331edcdac387d198691bfa3e575e7d244ad10cb826aa51ef085670"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/lyrebird.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 290809,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "93cc0affdffdaed8abca7e19b74fe31c3268d8117ddc45506872a300f77d166b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/openssl.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 10175,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/Licenses/tor.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 21086,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5dc29ea302cc75db6db4a7c88d7b5d4638b4e0f5f1d2e6d21ce71f707470b766"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/conjure/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Docs/conjure/README.md",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 2750,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f7e9211dd0e0089c93a0a84329fed41b2ac7b988531475b5eb2c86d38ad64d6c"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/PluggableTransports/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/PluggableTransports/conjure-client",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 15339785,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5aa1abe65b8d52089e3a4a5c178e851059f7f3f5db2b84f271987e00ed241209"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/PluggableTransports/lyrebird",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 18735369,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "129e6ed4b4a825b62bf9e3874743636b471440f2a161a5f453ae4045a6d1d711"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/geoip",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 9895356,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f4c082786dcf75f97c49c99a9dcb223f7db41ff625359fe3f2bfbd03e6ee0b3d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/geoip6",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 16342488,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "609d6c039be905a1b9900df487235d600f62d08ca07612dacbd5c59cea648502"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/libcrypto.so.3",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 5493040,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e2c0901c520c07cdaab4af3507bf20f6c80273571764b4dc9b3b0b4a75621052"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/libevent-2.1.so.7",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 346424,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "d252ad9c63de5ac276bdcf73f466ecf6ce0b390f33c3d241b6a32ea4e2f59ef6"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/libssl.so.3",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 1056448,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "cb31eaf171a10f660137b6c3d1ff552c2e89fdedd20e8523a7bf30cc06727457"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/libstdc++/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/libstdc++/libstdc++.so.6",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 1911232,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "1989e05c75e1b604491be4dcae639be1cb8d63ca1962ef894bec896096121483"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/tor",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 3618712,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "569860b7b4d9e07d25a71fff42498773d224dca0517070a132dfe836a744b93b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/torrc",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/TorBrowser/Tor/torrc-defaults",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 922,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "58cae4250134fb842582933c1348ce2b1068c3f2edccda77f3e376648a34d83d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/abicheck",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 17272,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e787f837b4205cff242ea881f2a301eb4e3d2b5b1d2a250e905728b56d726779"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/application.ini",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 660,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "890ae923e00acaaa208234694bd31db2ff41779a90d66864752948ee5abb1355"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/chrome/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/chrome/icons/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/chrome/icons/default/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/chrome/icons/default/about-logo.svg",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 1032,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "d3a33dcf1ac67e5b6da048cf26d2d35da9308e566e86bf4b121919a0518115ce"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/chrome/icons/default/default128.png",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 9161,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "dcae6fbe6036404f954d6aeb0541b4688259588d1b6f1c9fee1a4ab4aeaad271"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/chrome/icons/default/default16.png",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 996,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ef5845640e62dd491ff9f4d14a566dc444828e6adfd8211ac4307248e11e4c57"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/chrome/icons/default/default32.png",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 2385,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "2859163aa3d3f881faa641bcab1e1f1337d4c3cc862aae37a1660d785b04167b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/chrome/icons/default/default48.png",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 3759,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "15b51c94bafef30862d1233c7e67ecb7d695040ca972c217e0dc52b38b94ca60"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/chrome/icons/default/default64.png",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 4996,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c87a42563427368deac885cbce2fed45aee58a1cd907a981bb357c059b18eee8"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/browser/omni.ja",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 31896902,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "866527a34dc91613e4163ea30a5b3a1a3924726f684b2b862ff13b8e2cedf4ba"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/defaults/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/defaults/pref/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/defaults/pref/channel-prefs.js",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 429,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "7d9d37eff1dc4e59a6437026602f1953ef58ee46ff3d81dbb8e13b0fd0bec86b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/dependentlibs.list",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 189,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "621f575eaaf819dd0b18976c6a8a94d1caae95a9c748f4c9058a052395a4d173"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/distribution/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/distribution/extensions/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/distribution/extensions/{73a6fe31-595d-460b-a920-fcc0f8843232}.xpi",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 877233,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "661316496dd29722daacca27e3a0f2b276a04c6dc4f534a773f37383102ef692"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/execdesktop",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 287,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "a73cbc88bd98e5132bc0bd7af3617309a0ea889c2aac831fbe8f3956e5e979ee"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/firefox",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 477,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "cdcd40436a4aef8e3583b1d95fa3b6c18bffe6f26921283e197052c56c8ae593"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/firefox.real",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 529536,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6539d22848ddbb1ed1db3fb66ef4a0127cd6e77610095c613bd64713f9c35fb1"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/000_README.txt",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 296,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "14014e6904c0a496afaf2a7ba6f63926d16d4e8695862d3af439954434765de1"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Arimo-Bold.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 317148,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6982e33e0370c907e364816a943ee5ce19468293aa21b9cbcb4d58bc1c230971"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Arimo-BoldItalic.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 340112,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "200c028da787741c888efee8f0416e3052160b21bce165a7607eb504a759f9fa"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Arimo-Italic.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 338188,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "9fb05a040729cef085041deeb627e488fa7fa2f126f798f3832f3eee9c1ec4ae"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Arimo-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 315784,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f405056d25ddc3ad89a852db367f1dc075d8c7212fddcf7c488e212efeb8b176"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Cousine-Bold.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 298032,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "1f224341677c5ceaa717417d1cb94efbdb276801b3ab1ccea697eb3a8057b6ac"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Cousine-BoldItalic.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 308612,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "82755a6d4b12067daabf89eb5bf48d52b9fea4073a59792d331651510a901728"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Cousine-Italic.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 306828,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "64e8ed603232b28eceebe0d18838a5e62297605203b33720d775ed628cdc222b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Cousine-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 296800,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "829e776e4929eb6467838b92c7b700085fac2073801e6b54b224661affb34688"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoColorEmoji.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 10673480,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "72a635cb3d2f3524c51620cdde406b217204e8a6a06c6a096ff8ed4b5fd6e27b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoNaskhArabic-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 247336,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6f0a92031367b2f5a2078fe9d24f3433122b61a0bad57c423aad8f3c39aa2e6e"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansAdlam-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 93364,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "4b51541536a7b28142a4571c16dc56e386c05f345ac9739ef8599d8ad4ed5e54"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansArmenian-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 30752,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "720df88c332417a235b4d6209d14ec2e2bf4bfe2a954b7453d869ea593bfce1e"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansBalinese-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 92380,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "cee58a184e7e00c4332087ac01870a69ac52fd5fa17ea3783ac728c945af1827"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansBamum-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 230008,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0282610e6923d06a4d120cff3824e829b4535a8c4c57c07e11dbe73475541084"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansBassaVah-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 8116,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8218239377452e05634a91ee8a4338daf0aa96a15673a437533a098eb9c06f53"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansBatak-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 21920,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "fff67846a9b39bae335b3f5b8331203ffbd4ad9f5f9f3f0b57e8f48627825c12"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansBengali-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 143072,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b55c62ee531e3214da6c0701daecea89a52ba42db7d8206b92e6b51f397a3193"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansBuginese-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 7232,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "bc19f17d7f6e8f280c2cc95ef6d1b67fac25becfe98722f482039a4d84f3c9ba"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansBuhid-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 5316,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "328d80e11e7f65f9b6e4bac12de32b7ce42154301c2a14ba92155e32e05939d6"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansCanadianAboriginal-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 176372,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6f489ba696faff1d96f8ace395c0d22fe3b82621f69bf50b337112fb47ff1f17"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansChakma-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 82348,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "60ce1d029e35b432dd68cc9f6c94f69bd84d8c97f28f06130186606dd2c3325d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansCham-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 32036,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "d48a34e02b4096eb3f2e008b74459789540598c2274d65fc53012517d0b08d92"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansCherokee-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 94732,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c052352137ae8d283840a0e2991a675d47859d8fdbae5726d373d4f0d97a8c87"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansCoptic-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 48948,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e70bd535d7e6cdf2346eab36ea76441059b18ee14d3243e85240b5e65eb0ad45"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansDeseret-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 19504,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "9f384e8a75a059b8efcbead73ef5aa3b504ac3e9d218be5368a20b19bfccdeec"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansDevanagari-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 244284,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "306b53ecfb182a504dd8a7446093c316387d2fd8dc350d0792ed1753fe0996cd"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansElbasan-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 18888,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6d52707e91a77e23f389f42b5da65d7047205e7833041fe0b2cd7ff280e14749"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansEthiopic-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 376804,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f6f7fc379db9438959a2b0527e7a2cf36ea9c84626d56ec444fff37fc24c3c10"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansGeorgian-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 52888,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "d3e33254b09e7bb2c5cf0f17e554b80462056c5a107097f258d495168c3a9346"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansGrantha-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 364160,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "41dd39f2f16e9539751c732f8d276079b98277bec2ea5945232a7ac594198000"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansGujarati-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 200704,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "9b5a7aaeeb649a2e75a49d8b006a1f87db1b61c0df3b001609f4e0725d88dbf6"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansGunjalaGondi-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 69884,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "bdc8ed1739118d7c1be43cb5b435817fb7a5ae0acb32c89b2ddd66e7e9c2d1b3"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansGurmukhi-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 55172,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "658d0207da305a1411c539a8b0bbeda64d4146e54fb4827facddb890b6b90d74"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansHanifiRohingya-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 27580,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ce453eaf8807a9a410cdc2ebeb7ae009e90b9e611342ac239aa59b794bdcefdb"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansHanunoo-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 7668,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ef23d153e9d666becc0d79fa88f0ae21f46138f1285b8eac304661ab35717aed"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansHebrew-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 26860,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "cdefaf8efd47045f6820928eba84db5bed7557539328952b5f828315485e02ee"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansJP-Regular.otf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 4533028,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansJavanese-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 120504,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "81fdea70d379989bafea65eae5a6a96144991b437415744716a49a56f09f747a"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansKR-Regular.otf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 4644748,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "69975a0ac8472717870aefeab0a4d52739308d90856b9955313b2ad5e0148d68"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansKannada-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 182416,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "9ad74dc64838c6855b96f671fc08e425a58921b9d0c71712ea79c328a27e6e38"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansKayahLi-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 17428,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "71235e4d51c4e591b20717c525997c72ee906a9d39ce55f8f8bb8c60e96ab807"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansKhmer-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 114576,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e66675f2082788f0511a714bef5a1748928294b38c8e286a96ea73a864b5e605"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansKhojki-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 70444,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "4cdcae034430ea2b5695d39c1b1fcb8fac1d8c32ef7d66615248e72d41781367"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansKhudawadi-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 18684,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "9efe023882dd36fbf7d838a7c5ec30e1b22a44f9733af8209dc7b8b30fdd0711"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansLao-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 35884,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0a86e5e1ccfe34ca78c43fac6829dc751b42bcc469272a9a55325aae587bfbe7"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansLepcha-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 26084,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8dad9629d709f0dba5d769988d1466daf300751f6bba2659465aaa6214261590"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansLimbu-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 12804,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5cea5d0f2a089c36ea24e8481f65a2aff5d4b0890db440326cea2c808f82d582"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansLisu-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 12696,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f56f6bca7618c5d95d9e2adf45168844f161dedd95abeadbd58c1fbba7be750d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMahajani-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 22376,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "82116df1a82007b3a3692b9ab52683ccdc134d37d88b1e38921b07541b5afe08"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMalayalam-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 112936,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c08de7fa8d032a5d6a4d120fb82c78cec60b362a4e73fa26360d89759ff2a7f9"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMandaic-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 29328,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0ecb2440205b9fe02fce714ddda98bb59892d4f7eacce2c1f12028b172a34de8"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMasaramGondi-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 30628,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "da26087eb956e722a316a531a42f9f1ee8f8b60bf1a313c5763d71361c729c80"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMedefaidrin-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 43112,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "a91d91b2a94d480b6f95ebd64b66d21705f1823fd83c11a927848d979c776586"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMeeteiMayek-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 16584,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "66dd434ad6211990d95ba598ad8e44dee30fb32556cb2310bc7f246e00c40990"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMendeKikakui-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 35196,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "89496328e57ae33930d147127caf57edb3f23defa835f73ac3f0b1856e16a073"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMiao-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 36424,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "a172b5da5bf602042cb526172ecb279085c906f23d901d882cf6938909f7e574"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansModi-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 44220,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "7bebf7f16e7f98695e1003adaa3b1438ef977803aa166fa7d5e6b18c9dfa69b8"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMongolian-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 344828,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "a28ba3cde3de22de7ddc934bd5d5babe54e6ce28c073a288cd978ffcf26b295b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMro-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 6628,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "2ab2149be222d9671ab2edcbe8736381e2d1550662a368b5087fd9e196bc69b4"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansMultani-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 16496,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "12c2437f98173dbff98fa18bcc73c6a44896634fb6d55d8f6d028394af4fc9b9"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansNKo-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 39592,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c756efb2c40f754107d76fa4e401fc3b8b7edec5cc65db549d3d0236ac6d08a1"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansNewTaiLue-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 20288,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "35499f3b79c2a4683ba2784b0d4c652d58e2c28c48775b33c9e8e94f2dee965a"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansNewa-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 152712,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3aede9a3ab5740babffe75f7c0d97e2329734b8cb470c999be1871362084a8bd"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansOlChiki-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 15684,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "4b1ad6ec4a30277c75fd66465b0b9ae489e19f8fdf44ef3179b6fda7f5ceb32d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansOriya-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 114952,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "38ac5eae2e1666558b88c63bf584349d6f924cca6b3b8867811546734afeb251"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansOsage-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 20596,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "7801aa3d99d9da1a8fac388104e9fff4d94ddd28a07579b13a75224660b22fbf"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansOsmanya-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 16584,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "85b6f588013bdd027a683a454b5ecf4b1b859b7175ea98219f645be53dfc4753"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansPahawhHmong-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 18168,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "93c0c23cc50e5fb1e82a0eeaa8cd2e73d80e5af07be4419b882a2b54898def41"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansPauCinHau-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 9048,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "921cdd68b3db2ac8ce8c48aafb09027845db8d8360652e4446ee701f066a98ec"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansRejang-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 7704,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ac84f549caba39e85d0d22a62f4fcf7dcacdf263d01527eb44388e96ce58d785"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansRunic-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 9856,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c43f941ef6c8a4f8217e7ffb332fce74f760140a7fd5919f86347e5e2a10b5c9"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSC-Regular.otf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 8331336,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSamaritan-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 10788,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "430aa9e70b6c500c4267e9ecc5165d15bfefc761d86650101deeb7e07260d5ed"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSaurashtra-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 35252,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8ebdec75287c63310a1aff3660d0fa5b3dd027606c17f69217a5a5a5142f6e63"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSharada-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 53372,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8350a4cf4b5bdc0707aa5077075b0885a4f3f0f08ed6b49b8e5d142aef4032da"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansShavian-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 12996,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6e2f222f7a24578efe1fd112678e7fe3709e8157793456c75053617848619d1e"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSinhala-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 154912,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "9e32612d47004552f3125e78648a9e2e7899a216ccd3cefbb93a9b5f4c809feb"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSoraSompeng-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 8048,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3499f8e787031f75771e481a53ca41f6c0b65dbdf149dac3cb319c29c53c28c2"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSoyombo-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 66356,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "31a5e5997360e6d1d574af04da3eefaeb3db18831df795c145634e517e554e1b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSundanese-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 22640,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6cf8ae0d063b8af8ab1bc1b8c7041ac92104e74989dcc1217763723ca6a50c9e"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSylotiNagri-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 16740,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b3bb806a5fe533e550a27b51b28961cb09522f2a700c2c858169d9c8ed6573c4"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSymbols-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 226980,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "d0e98e9a2c046594c5021437273943be7e79e0fd980fde125279e22302212595"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSymbols2-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 671568,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansSyriac-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 73796,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "4440929bf1a47bb50179e8d8495641d208c63d607355e451f29ea2d3e5343290"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTC-Regular.otf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 5683368,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5bab0cb3c1cf89dde07c4a95a4054b195afbcfe784d69d75c340780712237537"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTagalog-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 7060,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8fdf54f14d3869e5bfabb7c552e32ac39a2f7609cc6e857a2e8480da2ad9031f"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTagbanwa-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 5940,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5ed080972eead72d6f7f074ac2020dd6f82d8158161040f702b539e43a776a28"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTaiLe-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 19476,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "25d2ef9aa4438c7b651ada7f32801e196b5a4a3ca8d6e41cf36e37ecb99aff22"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTaiTham-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 116880,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b94134811a2f8c26631a728837bb72f74dad87402810fc46b34c310312a6b369"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTaiViet-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 30580,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5f7e2a8d5cca567620d101534fc34b432e1577ff01f3f1752750050c90b1ca7f"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTakri-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 18456,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c14fb3d442ee9330d54d22aed37a9ee78ec4038055faa195d62661e4bb9988f9"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTamil-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 73992,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3c0a186feb3c63c7f6d63e1511dcdc144e745ae09b98e217c83f3e317974f6f9"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTelugu-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 235176,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b274780b69d1d23fe84b55e809a152cb2ac5306d33864b1f87622f6971871aae"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansThaana-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 27308,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "7543935bdcef770c9d3dd54222651b29040e5ec82f3bc58542392b2c7a9cbd3c"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansThai-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 37780,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "61cf814eec46b294d6ea4401ac295d0cecd5207bd2331dcc5a15e7301d30ee44"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinagh-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79376,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8058054786bc572007193988654d1ded342bc2538c2d91c50d1a7238ea1a99cc"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghAPT-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79372,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3a024280a937fd6371ed191ae718c1bcfd5379036e7e9048aab4cb5dcdfefdd7"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghAdrar-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79000,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0c07dd9372f3d542175e3eda76215977f0f8bcdfcd24dd5f3c634bbfac535bdc"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghAgrawImazighen-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79232,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c1750eaaf59d6336971193d1b4d69970e1c5a8c3c079ce2f739f0d1bdff3aa6d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghAhaggar-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79508,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "a4864c1eb95707283eee5dbba64bf6b99edd1011c2b8a9e51c7a1d1bf941ba03"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghAir-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79560,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "32b8789d0d47725f8b71824f0ebb393c401f0481fa31906e34b5adf0acda89cd"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghAzawagh-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79660,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "1fce773308ca5eb9132fd66323feaef0b034ab2b3f63275e93c90ce637d3db44"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghGhat-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79016,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c06c851cbed87d8281688b04d02f26c9d70190816ef30123790553eb8e8e3fa0"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghHawad-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79184,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "88cf22f57c3c99964e88cc2b16eccbd8d60dd7e61cbb49fc6944779c7cd17298"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghRhissaIxa-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79308,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3b809a1556fead28de406d878632ea89fa474c4488c41ae7354f7f8b5fa5d719"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghSIL-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79620,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "788740f9e2ca1ea75b7351ce4ccac6d583377adbba98740e6ab05ffaf3507fdc"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTifinaghTawellemmet-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79632,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8a5f9889d655290a22740bc2c02a7fbbf6a7ab2d5c8de119f76e8644bd8dcff7"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansTirhuta-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 96848,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f7a0d9fa2557ebebbacdc8888556e217c298eb049db6ff6dc210e916a1d9e860"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansVai-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 91252,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3b454157b5fc64cc21fb9c76cc86390997b1540499906179a1d1375e59d1bf33"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansWancho-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 18448,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "fb2e48d59128cdea1cee0ba24373bd5ff085a72cf98e53bc1674770c8ac67d9a"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansWarangCiti-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 27264,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f992ab2ede41083879ac42480d360807106afcd060f5df77ae73f79a26067fa5"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansYi-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 183036,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "9d5d3f9912f14bee3f32c9d8add8a5dd02910dcabc00e3702a2b9883556852c9"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSansZanabazarSquare-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 20544,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "4a42d77e15f8f6a295a682369fb941afca2c494bd4f4341882d5562f1ed5ed23"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifArmenian-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 31040,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6dc71b17c55d398c7cc88edeec527292ba1e0573b033ac2136c636ab36c27d76"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifBalinese-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 53872,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8282b492a229638518fc586cf55cfe3751ca68f61feb56c89d6bff48607719eb"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifBengali-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 324020,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c1743dce480147e4563e479ddc31d5ff6544372437428622a54c7c867c50f55b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifDevanagari-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 280180,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e272d11d271c61a8d5d0f65764fd368ae53b9f9dabcce244a8941aa8f32ccc70"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifDogra-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 28800,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f2a5287a3b9d0a9a833c80b6c037fc998bc70544ee5f91f0245869013e171ae3"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifEthiopic-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 309844,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "4d14f10b7436e762d41ddd9486acdc708744bf377a575d855b81b847b9590779"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifGeorgian-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 61956,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e222862f34ad05bdf950de1049abf6149d250b9e27c1cc482dd645412afb64ff"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifGrantha-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 365964,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3eb89dbf48e7b2b91893ac32e620509cf541e2445ea2c010f0bfe2e09e9e30fd"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifGujarati-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 146056,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b8961ff6faf8e5561e3d0109953c4a9798e9bb8e8d48f66c3d1ef038fe45c940"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifGurmukhi-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 53316,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5ef2d04a6d6fd22959989d14148dcf0ffbb970cc35e6316ba63cd5c146f32667"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifHebrew-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 30288,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "dfd5a6aefe97a99f68fe43388342913d50bb9fbf6d3afc4d2c7725661bc4a2b1"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifKannada-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 194376,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "95a78c95359dc59b9ec56bdc5bdf8a9642394d2ef87ded945fb3885893b3eac6"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifKhmer-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 154372,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ef0612212c7417da732dd43c744abf66f4f62c45d4f8962e42c8553230e0da2a"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifKhojki-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 146988,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ab7738bcbff4be789ca459877eab7f31add89d1515decba4097abcaafcd9d604"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifLao-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 42880,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "a8d38866520f3c96d0e0e43f079f16c72ae4963bbabdf21cae26092c7cb65ec7"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifMalayalam-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 111872,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "45c34ac8c169a37a4fbb5b8fbf507def328bbf36180b08095726d460d577ec1d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifMyanmar-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 277152,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "fe1a5f1c9cafab515e89e20f884aee3681ccd9f3f2e7bf357c6758d9268535a5"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifNPHmong-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 24376,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "becff5fa38bed12954dc62a8461e80231fa44307f4ae4c96b31a3c0df0e04bfe"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifSinhala-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 325860,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0d5a63d34ed378e345ec96021d72385c8e288ecd0ea36511a329aed448ede375"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifTamil-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 79476,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8a8cb015a3afec2998e01aabcb42fb365994132d95dbc2150208b4fefd8dc2e4"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifTelugu-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 311724,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "2b376e0351fb140f2edad9c54e8977f4f1effc4fe72443e152b3f6ad392c6f5f"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifThai-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 45424,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "747b5bb1fdd329850ddd3218d872a3d2a96ab0dd544f51e5300c6d1b12071b62"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifTibetan-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 609688,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ee97bf3dc56e813651db734c9f35f8f1d41e7e31acf5f7d893e64ad22b292446"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/NotoSerifYezidi-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 18252,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "fb30c28d72e2dd2468a848a2cb282b2781c9ae9b84a9e2e070673edcc4438f7d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Pyidaungsu-2.5.3_Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 189468,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "df7106c15da76f6a24c10821b43da51f54961f6bc6791fb1fcf21c6c60bb2e10"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/STIXTwoMath-Regular.otf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 838652,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3a5f3f26f40d5698b3c62dd085d48d6663696a3f80825aab8b553d5097518e8c"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Tinos-Bold.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 570480,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "971d6af5fcb3a0c05535a92a635fb63a86ea5eb935639c9b864be33f3bfaba80"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Tinos-BoldItalic.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 552500,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0cd67b90617a03a69a815e758d0649d00f2be48a0cb570615e94e8e5a13aae2e"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Tinos-Italic.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 539624,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0f949a3fa0e23cd0ca94a0c4784bd8f9efb99c20070b9f73b5fd592b49c092ad"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/Tinos-Regular.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 535480,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "cf264a22292950ca1679b2ade07e9e6ecb26c649ab70975d0e113f979efa827a"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/TwemojiMozilla.ttf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 1474284,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6d90152ee0d29e82fe2a87793af5aa4b7ad13e6538360889e141e81ed299ee8e"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/fonts/fonts.conf",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 5173,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "adae7c650496697de2b9f21b53262ff0e4f83d3327b47fa4e6d17872360b8a00"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/glxtest",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 108200,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "697fdb7061444163f0c52d74a87e6bfaa9be25cbcd0956a51e11bca1e51a6820"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/icons/",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "5",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": null
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/icons/updater.png",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 2153,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "cab5e9bc9511b0690e696b378efa6753705b1182660d9829f5b3dc9f0398e5cc"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libfreeblpriv3.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 1054768,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "74fa0e2ae31d6969df0e8069ca899bc6ce0f11b4869eb47a79f2c920846cd29f"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libgkcodecs.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 9092560,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "35ee4e3c43d5e67fa8b2de64a37db15b6ca3e860427305ada66f2c8399d77b71"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/liblgpllibs.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 168376,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5cb436957a82e246234fc61d9e28a0be04063a122d026adb2b05504003a83cdd"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libmozavcodec.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 4112360,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6b3b31c2985f643ba2684bf6d781385452f775814db0e49611295f0ec176ff54"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libmozavutil.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 608072,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "30d6d77914be3b5f158a6d61af234a5b75f76366078a9070cda42e145d972e07"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libmozgtk.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 4648,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c494b8818882f43f60667935dcf8d3ab250a8f4bb13ec6b40d87aed0ad750a06"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libmozsandbox.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 198048,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "1279b476dfc1aafde5e05984dac9fd5d0ff3a82c2000b22420d0bafa2c0005a6"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libmozsqlite3.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 1543656,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5e5908463b178a8488404167576648bca4e5c046e7aa9cdaf77ef7d61a8552a8"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libmozwayland.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 13464,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b9d40f4604adec204c40ae2feff3226c7fe62d49cdc27c99bb25819c500df413"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libnspr4.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 223032,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "4f08dd8b43981f6bc12533b49ac86c8fbd4af368e6195c2cd8e4f7a40f4b3569"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libnss3.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 703552,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "736841ebc89e22e640de3b7f8c543870e2d53f7f4c67a53af2ef2895688c76e2"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libnssutil3.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 182224,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6b487d98cb2dad421aa71ac6a705b6cee8dcb2bbdadfb27e6111c3a24fdaee9d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libplc4.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 17416,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "d96e1dc11aabbb04cbc2334bd31af0fccb6f8603259a4bbcad16305ba6c163f5"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libplds4.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 12760,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8f11ea9b15145e295b19a9418458da3c35d10482c3a660618e7a0bc88f1f6d8e"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libsmime3.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 166424,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ea024d337bc79c4e4fb6fb1157b6c6b095e47f6dd3a968a9b8d35be9a6e3f926"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libsoftokn3.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 358304,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "a30dbad89a750be26259b8569ad8226bcedf173a35cd282b2b4a0cddeb41866c"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libssl3.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 400776,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ea78b1c03ba6d5ed5cba0329698e8dae61f58e27862e5a4d230b5effcd5b7ad3"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/libxul.so",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 173724000,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0d3a2c65d7eecf36518609ac232a843f05693bcc1a33b242d7436f2f9d2d4a1a"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/omni.ja",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 31417588,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "518b4a9994cc853caf30001aef555fbd5a111fc0ab4ae765598c19b7e25d8b99"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/platform.ini",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 178,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ccf867d21c5ed341f32f80ac73d9e2be4baa18a6bfbfddad78763b8e5aa01f99"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/precomplete",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 9248,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "06b08b194b37d3892dfc0f7683e91d02db8f59f5b75cddef350d0ebafd4ca801"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/removed-files",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 0,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/start-tor-browser",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 13178,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "225c41549f33cf8fb467ffcc56753fa7b89fd8049b961997b08a285b5f310e72"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/start-tor-browser.desktop",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 1804,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f521dbcdf1d1f05d241c0c5edbd2d05e374b2b0cf98a0ba874064f5503276e0f"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/tbb_version.json",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 71,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ee6db07accca245d1ce7da43331514ae656b882f6c0f2be893d23aaf146a8b83"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/update-settings.ini",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 138,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f4398a21462e1725bc37f51b26b91ff844adea6ceb16e78bf01736d7343ea98a"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/updater",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 327824,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8f916bf901255da9993f588ac57f368dad4d80419b5a95d8553352057cd782f8"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/updater.ini",
+        "mode": 384,
+        "uid": 0,
+        "gid": 0,
+        "size": 646,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "81a6f04490375c5463d8f03b1df7e5b988d8b2653815cc3451c53f5921f9866c"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/vaapitest",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 57560,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0c8e2af9ff8bcc37d9e89d72c5bf514af320f2dc780fcb337c84f62b65c1fbba"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/vulkantest",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 151472,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "437b06f73b5074c7ff49467c6e5f179b187632ed928a25940d661fdf227a8f33"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/start-tor-browser.desktop",
+        "mode": 448,
+        "uid": 0,
+        "gid": 0,
+        "size": 1804,
+        "mtime": 1795426200,
+        "type": "0",
+        "linkname": "",
+        "uname": "root",
+        "gname": "root",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "f521dbcdf1d1f05d241c0c5edbd2d05e374b2b0cf98a0ba874064f5503276e0f"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/meeting/altnet-meeting-catalog.service",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 672,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0dd83df8c5cfc8c2c39965c3ff4d63c5c5876dd1a1a45e79d54b32ba895d99d3"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/meeting/altnet-meeting-net.service",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 307,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "90d5e770ad153417ac4493f24492bcc5c79ba4ac650f4294b52e54b57125d0f8"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/meeting/altnet-meeting-router.service",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 459,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "4355ba30f89d2a2c34ecffd617d577d72e2ea8bafdb7c537742d73228cf7896e"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/meeting/altnet-meeting.service",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 730,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "64f67670856087453ba7814c8d9bc9557d1e28b5bd865aaaaf8dafeb27a74a48"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/meeting/meeting-network.sh",
+        "mode": 493,
+        "uid": 0,
+        "gid": 0,
+        "size": 1476,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "6a9894d535230bac4fc20e150906a2326267fc9ad6d64f3e5e67e03046ab4a64"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/meeting-enrollment.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 3580,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "1a43dfc82f8a08cd7c8126b5efae2d40afefae5e64cc93eda92a1ed42381fd8d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/defaults/pref/altnet-locale.js",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 36,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b91e3152d70ad18be451c0e7fed19a0da08d4bc7e26d2343bd2005c038974491"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/network/fast-ingress.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 3125,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5e2879377a96b8b7ba502b54247b86ede28623c1710a58052d1af72368eb753c"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/network/install-fast-ingress.sh",
+        "mode": 493,
+        "uid": 0,
+        "gid": 0,
+        "size": 925,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "388aa9fcc04f1070246636ea86ee8460bec2062e5247ab8da3333a604502e82a"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/network/altnet-fast-ingress.service",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 491,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "cb1307e2be87b54633afbe13ce26f40945a45dbe3d4fcc1b15bb189afd3e65c3"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/invite_transport.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 27081,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "1e1bdc3d1ef7a45f4fb782b3d039b58f0ab801139a4b5a065973f0240d2e9de7"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/onion_entry.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 3433,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "1bd3fc34d12765a4cd3b968b1e7ae670147d02db78cf13e1cfc9174f799f0a0c"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/air_video.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 34929,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "fda4ba1786c7e24bdc263e262250b57685ac82e050c22090ca5a6647def547ff"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/air_motion.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 14186,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0d0c194b144a6db891b7027f84aa6cd461c1620b80abe4678302d894c8a8ae66"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/air_tracks.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 76244,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e4f5d4b10029dc11b0bacd0fd788f1b3bd8fb16df2e40d6d72e1c4712bd91894"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/air_capture.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 21184,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/anonymous_onion.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 8821,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "27755f1d4b8421bb1d399ee34f5ef8dc23f355975c307c296c51ea679325930b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/anonymous_air.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 32405,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "7ef34e3fabd0abdaddd74c293a99909bd806dbfb14234f3fd16ca744405934c3"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/rnnoise/librnnoise.so",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 1495984,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "1456306983a5d9ea2846e9d817738420db7e20340216547375ffdd4f773966b5"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/rnnoise/COPYING",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 1612,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "45d37ca1cdb278c088e1aa85e0e65ca3a534ed86a28dcc96ca16810248a61d35"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/air_tor.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 40856,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5f42e5f16aa3ecc161155ea1b0fb5586c6c888e20cbdc103cc33820e56fa489b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/onion_proxy.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 25603,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b1f7f390a22ea0f22baabb5c654397635630f3a1cb70e40127af414816b2260c"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/bridge_tor.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 6279,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "47ce8fc7257ced913e0b6e7dee94aff70abc165d8cd6b351e812101702484cea"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/bridge_sources.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 15560,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "bc5f60c1a79ce41b66511982841ee3318d6fa784650d768d019aa95a35a796e7"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/tor-bridge-catalog.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 6910,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3263eb734b72e70aa72273945bf467cc71cc5e154338ce7a5d88a40b82cca8ec"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/bridge_power.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 2771,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "d2d2ba86f6ee30e61dd07fff39d375894ced83c6955e01017affecb33f84c770"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/bridge_exchange.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 5130,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8b45ca7ce9cd67cf95515ba52fb2e13c9d6cd201bcaf7e39754d049ee7b7e156"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/bridge_manager.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 20396,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "38517d8e22a8592548c928e0d52d837c7d8e06dfcb6cb71a1899c74c6487fbac"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/tor-browser-developers.gpg",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 19913,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3585737cae7c66aeeacb633b8ada5955f73b250f63c678c849f51c87a14cb2d6"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/bridge_runtime.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 11382,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "cc219751ae54cabf1cddd635eb69a0d0addc0cbeda7cc98542d03a136c1c2fd6"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/network_store.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 8310,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "5a867d97c5ef3bb277f856de4c1f4ab4a79a36763f410695b2153adf74470e29"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/network/altnet-bridges.service",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 293,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "c13ecd742e7f0ea2129b33f5b7db371a911ba95e98c550db313674172c0f7a4d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/bridge-seed/tor-expert-bundle-linux-x86_64-16.0.3.tar.gz",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 33776202,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/bridge-seed/tor-expert-bundle-linux-x86_64-16.0.3.tar.gz.asc",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 833,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8f2a71a393989a84306eebd65ec1b7fe9fd9622697dbba0281b8fa9e2126c954"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/entry_control.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 2669,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b966ccdbdd1c2f3b37ea55099c3065106b7f69978302172ad247523d880b1c64"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/check_transport.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 2479,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ebd5501966203b0f2c324734de8349a336011883632f82a0e704a114ecf480dd"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/network/altnet-onion-entry.service",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 704,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "40b52da3a4fef5250c9f2ba546b38195becb99835496d63d8b4ae63d93ef7e6d"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/network/altnet-entry-control.socket",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 265,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "3ff347efcf0b794a2d4fe9ea2c4be808c39dd08d1dedde4cf6669586d12d86d9"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/network/altnet-entry-control@.service",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 412,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "675e7f58b27d5552b342f0124fe04118aa2a88d11fd5c640c68f54287d9142e1"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/network/altnet-air-tor.socket",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 273,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "b248c487b77344a80d9942ed1dd6a6e18f29e019faa2c4f09d2840898e934074"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/network/altnet-air-tor@.service",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 635,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "9a4767dc37a8b425f5e56a772a3aee307f369db7021d3b90e18a2003efd23dc0"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/altnet-logo.png",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 15090,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e9c6eef67419db87b1a01df171bb7bac812d34d11dd37302b88f073d094a1428"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/altnet-browser",
+        "mode": 493,
+        "uid": 0,
+        "gid": 0,
+        "size": 1549,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "64b845211b07213a9af9ea564bbc49d4245b934b9224d9ebe3e37cb41cbb2205"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/altnet-browser.desktop",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 245,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "2386a7f749957bcf19d2fbd9eff4b9847fc7c5407b335c89bc692bc0d94e9529"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/start-console",
+        "mode": 493,
+        "uid": 0,
+        "gid": 0,
+        "size": 1753,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "478dd3b3dcd0455a8ad5db86f63fa7d322dc6df993b0d07ed609329e58dd4477"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/site_transport.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 9458,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8d296fe81f201bffc0fc1f4c4049173535f965da92ec4d1e3ec4900690c2e937"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/voice_transport.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 88139,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "190ecad2237d4cedbc4d3949c3aa62042b72393c73a5eac8b55b44963a4a3dec"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/air_playout.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 28520,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "4a1af36d811b8414e6d77ef9698cef867b63a5f4755c4316e4e21e5a471fd8b6"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/contact_air.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 39604,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "73e951764106252260b90de4e7de89cc0be372637601c8c44c4e584cee1408c3"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/contact_sync.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 32272,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "43f2a141e2629bbbff6744c274b7f104cc79282d2bfd893bed042c7d01e68c2b"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/join_link.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 21085,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "8d355a59a173ad203ec52f197765cc3c795e38febbee6ac707ea3d01dd24b20e"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/open_address.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 3606,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "0910b42943b08e9c8af1c3a9ccfed27832279b607bebf744742699f616864d77"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/transport_peers.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 3666,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "94d59a4dd31d1eb1d5fffccc4e010b57d7db24757a9dee61c2a16f4fa3e24925"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/meeting_directory.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 9183,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "7dea0cb4b6d28447562e0856cf526c6988a87b572c0fd69f51b46876e011a8da"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/meeting_catalog.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 9862,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "a006475b405a06aff9ab5319972a1a026c491ac45a23b53ff74849c9e0112000"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/site_mesh.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 3405,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "e4387178691721c283e31bc09dc5eeef273fc0407930023ef40030b5d8da2a1f"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/site_onion.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 7580,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "cbe2f466c0fde74b6980cdbdeb83f7aa6d49f854c46abcf3aedee5a3eeddb5a1"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/bridge_route.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 2074,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "ae9c1aaa529fb7f617cf41015554ff52769e58f71edbcea96f197235fc180173"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/air_prism.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 16020,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "7ad8d3d846bd872298c1e32f4b2ed888a7a986c17f4b1d31e8e5c8d7760e1ef3"
+    },
+    {
+      "metadata": {
+        "name": "altnet-browser/Browser/altnet-linux/air_audio_trace.py",
+        "mode": 420,
+        "uid": 0,
+        "gid": 0,
+        "size": 14875,
+        "mtime": 0,
+        "type": "0",
+        "linkname": "",
+        "uname": "",
+        "gname": "",
+        "devmajor": 0,
+        "devminor": 0,
+        "pax_headers": {}
+      },
+      "sha256": "a7ab20c19246206f893855a201cbe89875a5da87c3ee8da6971ca4688be91e6e"
+    }
+  ],
+  "addon": {
+    "allWheelRecordsVerified": true,
+    "archive": "altnet-strong-test-ubuntu22.04-py310-x86_64.tar.gz",
+    "archiveAllBytesVerified": true,
+    "archiveBytes": 47302503,
+    "archiveSha256": "1477df5faed625bf45231dd6b54c911449824e41076298635bbae800d191d659",
+    "expandedBytes": 144034585,
+    "fileCount": 3011,
+    "installed": false,
+    "licensesRetained": true,
+    "loaderSha256": "d079cea82273230159b2bac2299ebdd0f15c1f66496b889404cd0bd0e512b3f3",
+    "manifestSha256": "751392095b6ac2925b8adc74bd43d5601101cde470a8760f59131cb548234704",
+    "nativeReady": true,
+    "payloadInventorySha256": "31c14857c0e15310ebc39cde9fab9b6a2fb5e700de5ffb8622b1eb97207b2ee0",
+    "pilotPreparationSha256": "bdd4510d6ff1e7f2bfc33b88069c29193f8952f0d4a1c04662e9d3ff02022050",
+    "prerequisiteProofSha256": "5d55ba17832cde44bf0de1893c7407c9d3950fda5d4ae1555139e72a2112bc50",
+    "productAccepted": false,
+    "runtimeExecuted": false,
+    "schema": "altnet-strong-addon-build-v1",
+    "tools": {
+      "build.py": "bfb83cd640028a81c6865893422d69255cc7a1d48250e76236b3d49b82172182",
+      "templates/loader.py": "f55bcaa2a93d822849c2cb94251ea41d0ef612419d97906d343ef4b0ed96d23f",
+      "templates/voice_hook.py": "4895c07a3287b3874921c81c9870a6e62ddcbaa7de68ab6ca00fdc91dfdda3c8"
+    },
+    "voiceSha256": "bb565868c510b8099c1278ffe3c667366638d14f8778fff4527218f79025235a"
+  },
+  "workerSha256": "1bfc6633fdb668aba4a3c2ba9fb0ae613068187b29cc18bcf84e107412d2f96c"
+}

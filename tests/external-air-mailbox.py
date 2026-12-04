@@ -21,6 +21,9 @@ for suffix in ("","Again","Third"):
 for phase in ("video","off","strong","duplex","free","limited","restored","recovery","finished"):
     INCOMING.update({"avReady"+phase,"avDone"+phase})
     OUTGOING.update({"avGo"+phase,"avAck"+phase})
+for index in range(6):
+    INCOMING.update({'avReadyNoise'+str(index), 'avDoneNoise'+str(index)})
+    OUTGOING.update({'avGoNoise'+str(index), 'avAckNoise'+str(index)})
 state = {}
 INCOMING.update({"avReceipt","avJoined"})
 lock = threading.Lock()
