@@ -1,0 +1,28 @@
+{
+  "actualDefaultSession": true,
+  "allSelectedSpeechPassed": true,
+  "artifactSha256": "195c62bcbd91ac0a958a54111b18e2a359761bcb663058b3eaf67582ea4702e4",
+  "commit": "6bd1ebed48f0a12d318a4048b10d910a77e95012",
+  "conclusion": "success",
+  "factoryInjected": false,
+  "independentAnalysisSha256": "36ef1797a6b7c4312cb11b532e5286b3a2b993847d0fdd33c3a1b505d573500f",
+  "independentlyRecomputed": true,
+  "jobId": 144684776942,
+  "limits": [
+    "One selected quiet family in two Opus paths, not full56/physical microphone/Pulse/WAN acceptance.",
+    "60 ms common Strong timeline, 40 ms extra versus stock RN; persists across mode changes until new epoch.",
+    "Projection is coherent fixed-window amplitude, not RMS loudness.",
+    "Zero measured noise-window power uses the frozen numerical floor; large dB is not physical attenuation precision."
+  ],
+  "loaderSha256": "d079cea82273230159b2bac2299ebdd0f15c1f66496b889404cd0bd0e512b3f3",
+  "manifestSha256": "751392095b6ac2925b8adc74bd43d5601101cde470a8760f59131cb548234704",
+  "payloadInventorySha256": "31c14857c0e15310ebc39cde9fab9b6a2fb5e700de5ffb8622b1eb97207b2ee0",
+  "productAccepted": false,
+  "runId": 47227272012,
+  "schema": "altnet-strong-addon-normal-session-ci-v1",
+  "scope": "Optional test addon for dev builds; general release and physical acceptance remain false.",
+  "selectedNoisePassed": true,
+  "sourceGuardSha256": "6d16a9041c6d5fb160ffd453c568a15aa488e0e070709182d44746c77ce8f226",
+  "summarySha256": "6496ef52c3f840a8d4a1e2676d7eda19c39bebd5c4bf9c62bc8d9f0f6051d20e",
+  "voiceSha256": "bb565868c510b8099c1278ffe3c667366638d14f8778fff4527218f79025235a"
+}

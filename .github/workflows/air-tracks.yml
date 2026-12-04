@@ -1,7 +1,7 @@
 name: Air media tracks
 on:
   push:
-    branches: [feat/air-media-tracks-v1, feat/network-profiles-bridges-storage, feat/air-screen-freshness]
+    branches: [feat/air-media-tracks-v1, feat/network-profiles-bridges-storage, feat/air-screen-freshness, feat/air-strong-optional-20261204]
     paths:
       - "browser/tor-browser/linux/air_*.py"
       - "browser/tor-browser/linux/contact_air.py"
@@ -15,6 +15,9 @@ on:
       - "ui/altnet-ui/tests/air-tracks.mjs"
       - "ui/altnet-ui/tests/air-prism.mjs"
       - "tests/air-*.py"
+      - "optional/strong/**"
+      - "tools/strong/**"
+      - "tests/fixtures/strong/**"
       - "tests/contact-air-route-scheduling.py"
       - "tests/air-browser-storage-startup.cjs"
       - "tests/fixtures/page-thumbs-expiration-esr140.mjs"
@@ -49,6 +52,8 @@ jobs:
           python3 -IB tests/air-tracks-pacing.py
           python3 -IB tests/air-tracks-settle.py
           python3 -IB tests/air-voice-coalescing.py
+          python3 -IB tests/air-strong-addon.py
+          python3 -IB tests/air-strong-transitions.py
           python3 -IB tests/contact-air-route-scheduling.py
           python3 -IB tests/air-track-resume.py
           python3 -IB tests/air-audio-trace.py

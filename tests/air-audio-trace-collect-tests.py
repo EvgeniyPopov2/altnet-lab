@@ -98,6 +98,7 @@ class Schema(unittest.TestCase):
             ('player','air_playout.py','c98a9d4f2d9343ab81b8e6547ddd3f2b7f1a514382f0d06c7e6066f957771ba8'),
             ('player','air_playout.py','a1b83efe5cc996322b2b85129a36b96f200182792606880ed296f3c99ab2b370'),
             ('transport','voice_transport.py','65fbbf004f35e44127647c77e4453056b957a0e37721c2976f0576891828f1f8'),
+            ('transport','voice_transport.py','190ecad2237d4cedbc4d3949c3aa62042b72393c73a5eac8b55b44963a4a3dec'),
         ):
             with self.subTest(role=role):
                 self.check_stale_media_pin(role,name,old)

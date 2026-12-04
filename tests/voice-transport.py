@@ -702,10 +702,15 @@ class RoomVoiceQueueTests(unittest.IsolatedAsyncioTestCase):
                 frame = frames[self.index]
                 self.index += 1
                 return frame
-        session = SimpleNamespace(muted=False, devices=Device(),
-                                  noise=SimpleNamespace(process=lambda pcm: pcm),
-                                  local=SimpleNamespace(feed=lambda pcm: None))
+        # Actual ordinary Session supplies the optional-pipeline lifecycle;
+        # only capture/filter internals are fake for this queue regression.
+        with patch.object(voice, "MicrophoneFilter", return_value=SimpleNamespace(process=lambda pcm: pcm)), \
+                patch.object(voice, "_optional_strong_factory", return_value=None):
+            session = voice.Session()
+        session.devices = Device()
+        session.local = SimpleNamespace(feed=lambda pcm: None)
         room = voice.Room(session, ([({"selfName":"test"}, None, None, "test")], b"test"))
+        session.room = room
         meter = voice.Meter()
         if distant:
             meter.distant_video.add(object())

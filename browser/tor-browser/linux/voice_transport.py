@@ -783,6 +783,16 @@ class Opus:
                 raise VoiceError("Не удалось настроить речевой поток.")
             self.packet_limit = 64
 
+    def strong_hint(self, enabled):
+        value = 3002 if enabled else -1000  # OPUS_SIGNAL_MUSIC / OPUS_AUTO
+        if getattr(self, "_strong_hint", -1000) == value:
+            return
+        ctl = self.lib.opus_encoder_ctl
+        ctl.argtypes, ctl.restype = [C.c_void_p, C.c_int], C.c_int
+        if ctl(self.encoder, 4024, C.c_int(value)):
+            raise VoiceError("Не удалось настроить речевой поток.")
+        self._strong_hint = value
+
     def encode(self, frame):
         if _AUDIO_TRACE is not None:
             trace_begin = time.monotonic_ns()
@@ -1319,10 +1329,15 @@ class Room:
                     pcm = None
                     await asyncio.sleep(.12)
                 else:
-                    pcm = await self.session.devices.read()
+                    device = self.session.devices
+                    scope = self.session.noise_scope(device,self)
+                    pcm = await device.read()
                     if pcm is None or self.session.muted or not self.members:
                         continue
-                    pcm = self.session.noise.process(pcm)
+                    filtered = await self.session.filter_microphone(pcm,device,self,scope)
+                    if filtered is None:
+                        continue
+                    pcm, strong_hint = filtered
                     self.session.local.feed(pcm)
                 for _, meter, queue in self.members.values():
                     distant = bool(meter.distant_video)
@@ -1331,6 +1346,8 @@ class Room:
                         if pcm is not None:
                             if distant not in codecs:
                                 codecs[distant] = Opus(speech_budget=distant)
+                            if self.session.strong_factory:
+                                codecs[distant].strong_hint(strong_hint)
                             packet = codecs[distant].encode(pcm)
                         frames[distant] = struct.pack("!H", len(packet)) + packet
                     if queue.full():
@@ -1514,8 +1531,41 @@ class Room:
             await asyncio.gather(*self.workers, return_exceptions=True)
 
 
+def _optional_strong_factory():
+    """Test addon: fixed trusted sibling only; unavailable means original RNNoise."""
+    import hashlib
+    import os
+    from pathlib import Path
+    import stat
+    import sys
+    if sys.platform != 'linux':
+        return None
+    path = Path(__file__).absolute().parent / 'air_strong_loader.py'
+    try:
+        for parent in reversed(path.parents):
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                return None
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 65536:
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as stream:
+            opened = os.fstat(stream.fileno())
+            if (opened.st_ino, opened.st_dev) != (info.st_ino, info.st_dev):
+                return None
+            raw = stream.read(65537)
+        if len(raw) > 65536 or hashlib.sha256(raw).hexdigest() != 'd079cea82273230159b2bac2299ebdd0f15c1f66496b889404cd0bd0e512b3f3':
+            return None
+        namespace = {'__name__': '_altnet_strong_loader', '__file__': str(path)}
+        exec(compile(raw, str(path), 'exec'), namespace)
+        return namespace['factory']()
+    except Exception:
+        return None
+
+
 class Session:
-    def __init__(self):
+    def __init__(self, *, strong_factory=None):
         self.task, self.devices = None, None
         self.phase, self.error = "idle", ""
         self.self_name, self.peer_name = "", ""
@@ -1523,7 +1573,15 @@ class Session:
         self.local, self.remote = Meter(), Meter()
         self.intent, self.pins, self.gate = None, None, None
         self.dynamic = None
-        self.noise = MicrophoneFilter()
+        # QA-only dependency injection; default runtime remains unchanged.
+        if strong_factory is None:
+            strong_factory = _optional_strong_factory()
+        self.strong_factory = strong_factory
+        self.strong_scope = None
+        self.strong_loading = None
+        self.noise = strong_factory(MicrophoneFilter) if strong_factory else MicrophoneFilter()
+        if strong_factory:
+            self.noise.on_strong = self.ensure_strong_preload
         self.on_peer_left = None
         self.room = None
         self.challenge = {}
@@ -1534,7 +1592,48 @@ class Session:
         return {"phase": self.phase, "self": self.self_name, "peer": self.peer_name,
                 "muted": self.muted, "localLevel": local, "remoteLevel": remote,
                 "localSpeaking": speaking, "remoteSpeaking": hearing, **self.challenge,
-                **({"participants": self.room.people()} if self.room else {}), **({"error": self.error} if self.error else {})}
+                **({"participants": self.room.people()} if self.room else {}), **({"error": self.error} if self.error else {}),
+                **({"noiseProcessing": self.noise.status()} if self.strong_factory else {})}
+
+    def ensure_strong_preload(self):
+        if (self.strong_factory and self.noise.mode == "strong"
+                and self.phase not in ("idle", "error") and self.strong_loading is None):
+            self.strong_loading = asyncio.create_task(self.noise.preload())
+        return self.strong_loading
+
+    async def close_strong(self):
+        if self.strong_loading is not None:
+            self.strong_loading.cancel()
+            await asyncio.gather(self.strong_loading,return_exceptions=True)
+            self.strong_loading = None
+        if self.strong_factory:
+            await self.noise.close()
+
+    def noise_scope(self, device, room=None):
+        return (self.noise, device, room, self.task, self.phase,
+                getattr(self.noise, "generation", None),
+                tuple(room.members.items()) if room else ())
+
+    @staticmethod
+    def same_noise_scope(left, right):
+        return (all(left[i] is right[i] for i in range(4))
+                and left[4:6] == right[4:6] and len(left[6]) == len(right[6])
+                and all(a == b and x is y for (a,x),(b,y) in zip(left[6],right[6])))
+
+    async def filter_microphone(self, pcm, device, room, scope):
+        if not self.strong_factory:
+            return self.noise.process(pcm), False
+        self.ensure_strong_preload()
+        def current():
+            return (not self.muted and self.devices is device and self.room is room
+                    and self.same_noise_scope(scope,self.noise_scope(device,room)))
+        if not current():
+            return None
+        if self.strong_scope is None or not self.same_noise_scope(self.strong_scope,scope):
+            self.noise.reset()
+            scope = self.noise_scope(device,room)
+            self.strong_scope = scope
+        return await self.noise.process(pcm,current)
 
     def join(self, muted, intent=None, pins=None):
         if self.task and not self.task.done():
@@ -1613,11 +1712,18 @@ class Session:
                 await asyncio.wait_for(writer.drain(), 5)
                 await asyncio.sleep(.15)
                 continue
-            pcm = await self.devices.read()
+            device = self.devices
+            scope = self.noise_scope(device)
+            pcm = await device.read()
             if pcm is None or self.muted:
                 continue
-            pcm = self.noise.process(pcm)
+            filtered = await self.filter_microphone(pcm,device,None,scope)
+            if filtered is None:
+                continue
+            pcm, strong_hint = filtered
             self.local.feed(pcm)
+            if self.strong_factory:
+                codec.strong_hint(strong_hint)
             packet = codec.encode(pcm)
             writer.write(struct.pack("!H", len(packet)) + packet)
             if _AUDIO_TRACE is not None:
@@ -1715,6 +1821,13 @@ class Session:
     async def run(self):
         writer, codec, pumps = None, None, []
         try:
+            if self.strong_factory:
+                mode = self.noise.mode
+                await self.close_strong()
+                self.noise = self.strong_factory(MicrophoneFilter)
+                self.noise.on_strong = self.ensure_strong_preload
+                self.noise.configure(mode)
+                self.ensure_strong_preload()
             config = None if self.intent else (self.dynamic or load_room())
             if config is not None:
                 self.room = Room(self, config)
@@ -1758,13 +1871,19 @@ class Session:
             self.local.reset()
             self.remote.reset()
             self.noise.reset()
+            if self.strong_factory:
+                await self.close_strong()
             self.phase = "error" if self.error else "idle"
 
     async def leave(self):
+        self.noise.reset()  # Revoke any in-flight and delayed PCM immediately.
+        self.strong_scope = None
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
             self.task = None
+        if self.strong_factory:
+            await self.close_strong()
         self.phase, self.error, self.muted = "idle", "", False
         self.noise.reset()
         self.local.reset()

@@ -93,6 +93,8 @@ def baseline_tree(name):
 
 def observation_algorithm(tree, name):
     tree = strip_feedback(tree, name)
+    if name == "voice_transport.py":
+        tree = runpy.run_path(str(Path(__file__).with_name("air-strong-scope.py")))["strip_strong"](tree)
     # Reserve and PauseRecovery now have intentional history/speech-preservation
     # revisions, tested separately and in the real Pulse replay. Keep the original,
     # SHA-pinned player fixture as the pre-fix replay reference; all remaining
