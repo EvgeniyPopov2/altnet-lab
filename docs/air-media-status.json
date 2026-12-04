@@ -1,6 +1,6 @@
 {
   "schema": "altnet-media-status-v5",
-  "asOfDate": "2026-12-03",
+  "asOfDate": "2026-12-04",
   "overallAccepted": false,
   "release": {
     "sourceCommit": "df5cecc51f85d1f4ef664c9023c590e3e0dc655e",
@@ -11,258 +11,179 @@
     "ciRun": 47227911727
   },
   "latestWan": {
-    "runId": 47208977037,
-    "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47208977037",
-    "sourceCommit": "903776cb3dfab6de6d8e8a8f4966f0e79a0f6313",
+    "runId": 47247059989,
+    "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47247059989",
+    "sourceCommit": "df5cecc51f85d1f4ef664c9023c590e3e0dc655e",
     "diagnosticCompleted": true,
+    "dataAndCleanupPassed": true,
     "qualityPassed": false,
-    "outageTested": false,
-    "limitedKbitPerDirection": 95,
+    "physicalDevices": false,
     "requestedFormat": "720p30",
+    "limitedKbitPerDirection": [
+      95,
+      95
+    ],
     "endpoints": {
       "node1": {
         "phases": {
           "free": {
-            "fps": 16.49,
-            "maximumFrameGapMs": 734,
-            "gapsOver250ms": 36,
+            "fps": 14.96,
+            "maximumFrameGapMs": 3283,
             "steadyHeight": 144,
             "wholePhrases": 11,
             "interiorPhrases": 11,
-            "sequenceBreaks": 0,
-            "largestPhraseIntervalSeconds": 4.0,
-            "speechPassed": false
+            "maxPhraseIntervalSeconds": 5.87,
+            "speechPassed": false,
+            "counters": {
+              "noticeLow": 0,
+              "noticeHigh": 0,
+              "resumeByNotice": 0,
+              "resumeByAck": 0,
+              "acked": 675
+            }
           },
           "limited": {
-            "fps": 9.02,
-            "maximumFrameGapMs": 2483,
-            "gapsOver250ms": 42,
+            "fps": 11.82,
+            "maximumFrameGapMs": 1001,
             "steadyHeight": 144,
             "wholePhrases": 11,
             "interiorPhrases": 11,
-            "sequenceBreaks": 0,
-            "largestPhraseIntervalSeconds": 4.0,
-            "speechPassed": true
+            "maxPhraseIntervalSeconds": 4.0,
+            "speechPassed": false,
+            "counters": {
+              "noticeLow": 1,
+              "noticeHigh": 2,
+              "resumeByNotice": 2,
+              "resumeByAck": 0,
+              "acked": 480
+            }
           },
           "restored": {
-            "fps": 7.23,
-            "maximumFrameGapMs": 5235,
-            "gapsOver250ms": 42,
+            "fps": 13.9,
+            "maximumFrameGapMs": 1166,
             "steadyHeight": 144.0,
             "wholePhrases": 14,
             "interiorPhrases": 14,
-            "sequenceBreaks": 0,
-            "largestPhraseIntervalSeconds": 4.22,
-            "speechPassed": false
+            "maxPhraseIntervalSeconds": 4.0,
+            "speechPassed": true,
+            "counters": {
+              "noticeLow": 0,
+              "noticeHigh": 0,
+              "resumeByNotice": 0,
+              "resumeByAck": 0,
+              "acked": 1001
+            }
           }
         },
-        "sweepPassed": false,
-        "failures": [
-          "free:speech",
-          "free:smoothness",
-          "restored:speech",
-          "restored:smoothness",
-          "adaptation:no-reduction",
-          "continuous:speech"
-        ],
-        "completePhrases": 42,
-        "interiorPhrases": 42,
-        "sequenceBreaks": 0,
-        "maximumPhraseIntervalSeconds": 7.75
-      },
-      "ubuntu": {
-        "phases": {
-          "free": {
-            "fps": 13.16,
-            "maximumFrameGapMs": 1733,
-            "gapsOver250ms": 29,
-            "steadyHeight": 144,
-            "wholePhrases": 11,
-            "interiorPhrases": 11,
-            "sequenceBreaks": 0,
-            "largestPhraseIntervalSeconds": 4.52,
-            "speechPassed": false
-          },
-          "limited": {
-            "fps": 5.49,
-            "maximumFrameGapMs": 5397,
-            "gapsOver250ms": 23,
-            "steadyHeight": 144,
-            "wholePhrases": 10,
-            "interiorPhrases": 10,
-            "sequenceBreaks": 0,
-            "largestPhraseIntervalSeconds": 5.69,
-            "speechPassed": false
-          },
-          "restored": {
-            "fps": 7.88,
-            "maximumFrameGapMs": 4533,
-            "gapsOver250ms": 45,
-            "steadyHeight": 144.0,
-            "wholePhrases": 14,
-            "interiorPhrases": 15,
-            "sequenceBreaks": 0,
-            "largestPhraseIntervalSeconds": 4.44,
-            "speechPassed": false
-          }
-        },
-        "sweepPassed": false,
+        "completePhrases": 40,
+        "interiorPhrases": 40,
+        "completeSourcePhrases": 41,
+        "interiorSourcePhrases": 41,
+        "maxPhraseIntervalSeconds": 5.87,
         "failures": [
           "free:speech",
           "free:smoothness",
           "limited:speech",
-          "restored:speech",
           "restored:smoothness",
           "adaptation:no-reduction",
           "continuous:speech"
         ],
-        "completePhrases": 41,
-        "interiorPhrases": 42,
-        "sequenceBreaks": 0,
-        "maximumPhraseIntervalSeconds": 5.69
-      }
-    },
-    "crossEndpoint": {
-      "free": {
-        "node1ToRunner": {
-          "passed": true,
-          "matched": 11,
-          "received": 11,
-          "microphone": 11,
-          "boundaryTolerancePhrases": 2
-        },
-        "runnerToNode1": {
-          "passed": true,
-          "matched": 10,
-          "received": 11,
-          "microphone": 11,
-          "boundaryTolerancePhrases": 2
-        }
-      },
-      "limited": {
-        "node1ToRunner": {
-          "passed": true,
-          "matched": 9,
-          "received": 10,
-          "microphone": 11,
-          "boundaryTolerancePhrases": 2
-        },
-        "runnerToNode1": {
-          "passed": true,
-          "matched": 10,
-          "received": 11,
-          "microphone": 11,
-          "boundaryTolerancePhrases": 2
-        }
-      },
-      "restored": {
-        "node1ToRunner": {
-          "passed": true,
-          "matched": 14,
-          "received": 15,
-          "microphone": 15,
-          "boundaryTolerancePhrases": 2
-        },
-        "runnerToNode1": {
-          "passed": true,
-          "matched": 13,
-          "received": 14,
-          "microphone": 15,
-          "boundaryTolerancePhrases": 2
-        }
-      },
-      "continuous": {
-        "node1ToRunner": {
-          "passed": true,
-          "matched": 42,
-          "received": 42,
-          "microphone": 44,
-          "boundaryTolerancePhrases": 2
-        },
-        "runnerToNode1": {
-          "passed": true,
-          "matched": 42,
-          "received": 42,
-          "microphone": 44,
-          "boundaryTolerancePhrases": 2
-        }
-      }
-    },
-    "dataAndCleanupPassed": true,
-    "physicalDevices": false,
-    "partialPhraseEvidence": {
-      "node1": {
-        "whole": 42,
-        "interior": 42,
-        "stretched": [],
-        "complementaryDetections": []
+        "observedNativeRestarts": 1,
+        "longestObservedNativeStopMs": 1901.0,
+        "firstRemoteFrameSeconds": 6.443497
       },
       "ubuntu": {
-        "whole": 41,
-        "interior": 42,
-        "stretched": [
-          {
-            "word": 2,
-            "at": 127.35,
-            "alignmentSpreadMs": 440
+        "phases": {
+          "free": {
+            "fps": 14.62,
+            "maximumFrameGapMs": 983,
+            "steadyHeight": 144,
+            "wholePhrases": 11,
+            "interiorPhrases": 11,
+            "maxPhraseIntervalSeconds": 4.0,
+            "speechPassed": false,
+            "counters": {
+              "noticeLow": 1,
+              "noticeHigh": 1,
+              "resumeByNotice": 1,
+              "resumeByAck": 0,
+              "acked": 684
+            }
+          },
+          "limited": {
+            "fps": 10.51,
+            "maximumFrameGapMs": 1533,
+            "steadyHeight": 144,
+            "wholePhrases": 10,
+            "interiorPhrases": 10,
+            "maxPhraseIntervalSeconds": 5.2,
+            "speechPassed": false,
+            "counters": {
+              "noticeLow": 0,
+              "noticeHigh": 0,
+              "resumeByNotice": 0,
+              "resumeByAck": 0,
+              "acked": 525
+            }
+          },
+          "restored": {
+            "fps": 16.87,
+            "maximumFrameGapMs": 966,
+            "steadyHeight": 360.0,
+            "wholePhrases": 15,
+            "interiorPhrases": 15,
+            "maxPhraseIntervalSeconds": 4.0,
+            "speechPassed": true,
+            "counters": {
+              "noticeLow": 0,
+              "noticeHigh": 0,
+              "resumeByNotice": 0,
+              "resumeByAck": 0,
+              "acked": 848
+            }
           }
+        },
+        "completePhrases": 40,
+        "interiorPhrases": 40,
+        "completeSourcePhrases": 40,
+        "interiorSourcePhrases": 40,
+        "maxPhraseIntervalSeconds": 5.2,
+        "failures": [
+          "free:speech",
+          "free:smoothness",
+          "limited:speech",
+          "restored:smoothness",
+          "adaptation:no-reduction",
+          "continuous:speech"
         ],
-        "complementaryDetections": []
+        "observedNativeRestarts": 3,
+        "longestObservedNativeStopMs": 1250.0,
+        "firstRemoteFrameSeconds": 5.168733
       }
     },
-    "largestNativeOutputStops": {
+    "outageTested": false,
+    "bothEndpointsCompletedAllThreePhases": true,
+    "artifactSha256": "3c0c42457a444edf1a1e97105eff8e55c5b2f31aefb82c33e66f00d7b642348e",
+    "instrumented": true,
+    "instrumentationScope": "three private read-only modules, bounded numeric media events",
+    "playoutAndTransport": {
       "node1": {
-        "stopped": 97.317,
-        "restarted": 101.068,
-        "pauseMs": 3751.0,
-        "firstObservedWriteAfterStopMs": 3730.3,
-        "firstObservedWriteToRestartMs": 20.7
+        "headerWaitMs": 1180.662,
+        "noNewReceiveBytesAtLeastMs": 998.929,
+        "headerToPlayerRecordMs": 0.522
       },
       "ubuntu": {
-        "stopped": 56.516,
-        "restarted": 58.216,
-        "pauseMs": 1700.0,
-        "firstObservedWriteAfterStopMs": 1622.5,
-        "firstObservedWriteToRestartMs": 77.5
+        "headerWaitMs": 1751.071,
+        "noNewReceiveBytesAtLeastMs": 1598.457,
+        "headerToPlayerRecordMs": 0.344
       }
     },
-    "longestNode1CameraStop": {
-      "durationMs": 5234.9,
-      "waitForAcknowledgementMs": 4921.175,
-      "outstandingFrames": 36,
-      "sourceFramesQueued": 78
+    "independentWholePcm": {
+      "retainedFiles": 4,
+      "matchingWindows": 16,
+      "unchangedCriteria": true
     },
-    "cameraAckSpacing": {
-      "run": 47208977037,
-      "direction": "Ubuntu camera to node1; acknowledgement to Ubuntu",
-      "frameStampAndBytes": [
-        [
-          120522,
-          167
-        ],
-        [
-          121893,
-          1970
-        ]
-      ],
-      "gapsMs": {
-        "senderWrite": 1812.364828,
-        "receiverHeader": 3354.552208,
-        "receiverAckWrite": 3355.945424,
-        "senderAckArrival": 5355.635878
-      },
-      "receiverHeaderToAckMs": [
-        0.081456,
-        1.474672
-      ],
-      "componentsMs": {
-        "senderSpacing": 1812.364828,
-        "forwardSpacingIncrease": 1542.18738,
-        "receiverServiceChange": 1.393216,
-        "returnSpacingIncrease": 1999.690454
-      },
-      "oneWayLatencyMeasured": false
-    }
+    "senderTcpWindowsSha256": "67df5fb7321d425cb19c445bcbcf517af93ad49bbe0e4208515c398e8130fa23"
   },
   "noise": {
     "accepted": false,
@@ -926,14 +847,72 @@
           }
         ]
       },
-      "physicalMicrophones": false
+      "physicalMicrophones": false,
+      "hostCleanWordIntervalSeconds": 8.6449375
     },
     "ubuntuTestKit": {
       "sourceCommit": "dd544aaa06ba4bd7361e62bb8d1073ba9627e3d6",
       "standardBuildRun": 47233406173,
       "uiSwitchVerified": true,
       "fullArchiveWanVerified": false,
-      "receiptSha256": "73f045bdca54537c98ac1040c79a5a4e41c28b0bfdb1438019748d530a568ed4"
+      "receiptSha256": "73f045bdca54537c98ac1040c79a5a4e41c28b0bfdb1438019748d530a568ed4",
+      "distributedArchiveTest": {
+        "sha256": "53105f174ddc5328fa422092f5f69ef27578fea143b1bb34ddf7832325e4eb21",
+        "sourcesVerified": 40,
+        "installedPayloadFilesVerified": 3008,
+        "testedBackend": "dpdf-ceiling",
+        "records": 20,
+        "ordinaryUser": true,
+        "networkNamespaceIsolated": true,
+        "profileDataUsed": false
+      },
+      "node1IsolatedSession": {
+        "records": 20,
+        "matchingStockAndStrongOutputs": true,
+        "profilesRetained": 60,
+        "servicesRetained": true,
+        "temporaryOnly": true,
+        "liveCall": false
+      }
+    },
+    "strongPipeline": {
+      "run": 47222285065,
+      "qaCommit": "6aac6492df9ce4c46fb2d645349ee45bf494f203",
+      "archiveSha256": "3273e153c8c3b4c7bc34e1f90307cf430473b157a33f234a3be482c26a345048",
+      "singleInputFamily": true,
+      "normalSessionDeploymentProvedByThisTest": false,
+      "nineWordsPreservedInEachOfEightScenarios": true,
+      "independentSpeechTrainFromPcm": true,
+      "actualMuteRevocation": {
+        "actualPendingChild": true,
+        "muteRevokedOldRecord": true,
+        "encodedOldRecords": 0,
+        "onlyMutedHeader": true,
+        "ownedChildReaped": true
+      },
+      "modes": [
+        {
+          "initialMode": "off",
+          "ordinarySpawnCount": 0,
+          "firstStrongSpawnCount": 1,
+          "repeatedSelectionSameTask": true,
+          "ownedChildReaped": true
+        },
+        {
+          "initialMode": "balanced",
+          "ordinarySpawnCount": 0,
+          "firstStrongSpawnCount": 1,
+          "repeatedSelectionSameTask": true,
+          "ownedChildReaped": true
+        },
+        {
+          "initialMode": "music",
+          "ordinarySpawnCount": 0,
+          "firstStrongSpawnCount": 1,
+          "repeatedSelectionSameTask": true,
+          "ownedChildReaped": true
+        }
+      ]
     }
   },
   "acceptance": {
@@ -1433,5 +1412,650 @@
     "phasesCompleted": 0,
     "qualityMeasured": false,
     "artifactSha256": "3445128b9181cd6c18b0d169d94f9b5d9327eaab49269abb4cbfc4d64f964aa6"
+  },
+  "targetedNativeComparisons": {
+    "acoustic": {
+      "impulseRepair": {
+        "speechCorrelation": {
+          "pre": [
+            0.503,
+            0.409
+          ],
+          "ordinary": [
+            0.492,
+            0.409
+          ],
+          "distant": [
+            0.515,
+            0.406
+          ]
+        },
+        "reportSha256": "1c5a4d3967d24cb38a9254e1abe103ed12d4778a9572e473a39927ab984619a3"
+      },
+      "largerModel": {
+        "speechCorrelation": {
+          "pre": [
+            0.503,
+            0.458
+          ],
+          "ordinary": [
+            0.492,
+            0.436
+          ],
+          "distant": [
+            0.515,
+            0.445
+          ]
+        },
+        "reportSha256": "0352aafc30c4a3552629a75d39b29ae82a487122799f61af7aaa2d1340bbf27d"
+      },
+      "referenceMask": {
+        "requiresSeparateCleanReference": true,
+        "deployed": false,
+        "actual36sWords": 9,
+        "minimumMatchedPart": 0.552,
+        "retainedStrong36sWords": 6,
+        "implementable12sPartScoreStockAndTrial": [
+          0.503,
+          0.386
+        ]
+      }
+    },
+    "ownedUnsentQueue": {
+      "cloud": [
+        {
+          "run": 47239918340,
+          "artifactSha256": "8c7da7debd4e53312c7b46f467e9b0b3106896f7de95651bec54d85996513e36",
+          "largestHeaderGapMs": {
+            "baseline": [
+              5431,
+              4858
+            ],
+            "candidate": [
+              4736,
+              4765
+            ]
+          }
+        },
+        {
+          "run": 47240212747,
+          "artifactSha256": "a1ce6924cf9176325133a2a63d927c08fb7b1910cb0561f72c680e3a5dd2f4a3",
+          "largestHeaderGapMs": {
+            "baseline": [
+              4168,
+              3960
+            ],
+            "candidate": [
+              3800,
+              4032
+            ]
+          }
+        }
+      ],
+      "localCompletedCases": 5,
+      "localTotalCases": 6,
+      "accepted": false
+    },
+    "ownVideoSocketWatermark": {
+      "cases": 6,
+      "maxVideoDrainMs": [
+        {
+          "mode": "free",
+          "subject": "baseline",
+          "values": [
+            0.048092,
+            0.04729
+          ]
+        },
+        {
+          "mode": "free",
+          "subject": "candidate",
+          "values": [
+            0.044744,
+            0.049124
+          ]
+        },
+        {
+          "mode": "cold",
+          "subject": "baseline",
+          "values": [
+            0.066277,
+            0.016981
+          ]
+        },
+        {
+          "mode": "cold",
+          "subject": "candidate",
+          "values": [
+            0.067849,
+            0.01861
+          ]
+        },
+        {
+          "mode": "sweep",
+          "subject": "baseline",
+          "values": [
+            0.043081,
+            0.067341
+          ]
+        },
+        {
+          "mode": "sweep",
+          "subject": "candidate",
+          "values": [
+            10352.140612,
+            10386.300532
+          ]
+        }
+      ],
+      "accepted": false
+    },
+    "ownVoiceBeforeAdmission": {
+      "cloudRuns": [
+        {
+          "runId": 47239918340,
+          "role": "primary-dispatch",
+          "conclusion": "success"
+        },
+        {
+          "runId": 47240212747,
+          "role": "late-original-push-separate",
+          "conclusion": "success"
+        },
+        {
+          "runId": 47240922399,
+          "role": "late-empty-push-separate",
+          "conclusion": "failure"
+        }
+      ],
+      "localIndependentTrial": {
+        "allSixCasesCompleted": true,
+        "allTwelveVoiceStreams1100RecordsAndPcmDigestExact": true,
+        "allSourceLatenessBelow20ms": true,
+        "allCleanupPassed": true,
+        "allNetworkObserversComplete": true,
+        "freeVideoBoth656Frames": true,
+        "coldAudioHeaderMaxMs": {
+          "baseline": [
+            712.717816,
+            738.837035
+          ],
+          "candidate": [
+            1092.458097,
+            912.269495
+          ]
+        },
+        "collapseAudioHeaderMaxMs": {
+          "baseline": [
+            4424.224811,
+            4435.616583
+          ],
+          "candidate": [
+            5429.711179,
+            4857.777118
+          ]
+        },
+        "collapseVideoMaxGapMs": {
+          "baseline": [
+            11016.980804,
+            10847.369276
+          ],
+          "candidate": [
+            11960.216249,
+            12153.577669
+          ]
+        },
+        "collapsePresentedFrames": {
+          "baseline": [
+            259,
+            259
+          ],
+          "candidate": [
+            258,
+            258
+          ]
+        }
+      },
+      "accepted": false
+    },
+    "opusDTX": {
+      "framedRecords": 101248,
+      "noisySavingsPercent": [
+        0.0,
+        0.7423588311833794
+      ],
+      "accepted": false
+    },
+    "repeatClickSuppression": {
+      "hardNoisyMatches": 0,
+      "controlsAndTests": 8,
+      "usedInProduct": false
+    },
+    "replayedCameraAdmissions": [
+      {
+        "scheduledFromRun": 47208977037,
+        "cases": [
+          {
+            "direction": "node1",
+            "phase": "free",
+            "stockFrames": 306,
+            "candidateFrames": 295,
+            "stockBytes": 97309,
+            "candidateBytes": 99777,
+            "stockP95FrameAgeMs": 599,
+            "candidateP95FrameAgeMs": 429
+          },
+          {
+            "direction": "node1",
+            "phase": "limited",
+            "stockFrames": 160,
+            "candidateFrames": 158,
+            "stockBytes": 60309,
+            "candidateBytes": 90222,
+            "stockP95FrameAgeMs": 850,
+            "candidateP95FrameAgeMs": 725
+          },
+          {
+            "direction": "node1",
+            "phase": "restored",
+            "stockFrames": 129,
+            "candidateFrames": 131,
+            "stockBytes": 46643,
+            "candidateBytes": 84592,
+            "stockP95FrameAgeMs": 859,
+            "candidateP95FrameAgeMs": 742
+          },
+          {
+            "direction": "ubuntu",
+            "phase": "free",
+            "stockFrames": 331,
+            "candidateFrames": 323,
+            "stockBytes": 100385,
+            "candidateBytes": 106168,
+            "stockP95FrameAgeMs": 615,
+            "candidateP95FrameAgeMs": 360
+          },
+          {
+            "direction": "ubuntu",
+            "phase": "limited",
+            "stockFrames": 207,
+            "candidateFrames": 209,
+            "stockBytes": 76500,
+            "candidateBytes": 92250,
+            "stockP95FrameAgeMs": 957,
+            "candidateP95FrameAgeMs": 749
+          },
+          {
+            "direction": "ubuntu",
+            "phase": "restored",
+            "stockFrames": 104,
+            "candidateFrames": 98,
+            "stockBytes": 37471,
+            "candidateBytes": 83972,
+            "stockP95FrameAgeMs": 764,
+            "candidateP95FrameAgeMs": 1740
+          }
+        ],
+        "experimentalOnly": true
+      },
+      {
+        "scheduledFromRun": 47241437234,
+        "cases": [
+          {
+            "direction": "node1",
+            "phase": "free",
+            "stockFrames": 359,
+            "candidateFrames": 345,
+            "stockBytes": 108321,
+            "candidateBytes": 109356,
+            "stockP95FrameAgeMs": 74,
+            "candidateP95FrameAgeMs": 74
+          },
+          {
+            "direction": "node1",
+            "phase": "limited",
+            "stockFrames": 230,
+            "candidateFrames": 231,
+            "stockBytes": 71719,
+            "candidateBytes": 86140,
+            "stockP95FrameAgeMs": 746,
+            "candidateP95FrameAgeMs": 738
+          },
+          {
+            "direction": "node1",
+            "phase": "restored",
+            "stockFrames": 356,
+            "candidateFrames": 346,
+            "stockBytes": 107574,
+            "candidateBytes": 110588,
+            "stockP95FrameAgeMs": 82,
+            "candidateP95FrameAgeMs": 79
+          },
+          {
+            "direction": "ubuntu",
+            "phase": "free",
+            "stockFrames": 288,
+            "candidateFrames": 268,
+            "stockBytes": 92415,
+            "candidateBytes": 125001,
+            "stockP95FrameAgeMs": 785,
+            "candidateP95FrameAgeMs": 246
+          },
+          {
+            "direction": "ubuntu",
+            "phase": "limited",
+            "stockFrames": 241,
+            "candidateFrames": 243,
+            "stockBytes": 82945,
+            "candidateBytes": 99298,
+            "stockP95FrameAgeMs": 743,
+            "candidateP95FrameAgeMs": 673
+          },
+          {
+            "direction": "ubuntu",
+            "phase": "restored",
+            "stockFrames": 332,
+            "candidateFrames": 327,
+            "stockBytes": 100746,
+            "candidateBytes": 103942,
+            "stockP95FrameAgeMs": 506,
+            "candidateP95FrameAgeMs": 195
+          }
+        ],
+        "experimentalOnly": true
+      }
+    ],
+    "encoderTimestampTrial": {
+      "qualityRegressions": 9,
+      "worstMatchedPsnrDeltaDb": -4.2426814829917845,
+      "actualWANCandidate": false
+    },
+    "temporalLayers": {
+      "encoder": "software VP8",
+      "nativeResolutions": [
+        "720p",
+        "360p",
+        "144p"
+      ],
+      "independentEnhancementEntropyExact": 524,
+      "exactAfterFullRateReturn": 130,
+      "exactAfterSelectiveOmission": 524,
+      "retainedAcrossTwoSources": 524,
+      "source": "7ac95c2cf34e213d0a4087ff75d9e5e920d49738891fb8067c396a98ecb2531b",
+      "fullPipelineWAN": false,
+      "defaultChanged": false
+    }
+  },
+  "cameraStartupThroughInternet": {
+    "runId": 47236594330,
+    "diagnosticOnly": true,
+    "sourceCommit": "df5cecc51f85d1f4ef664c9023c590e3e0dc655e",
+    "firstRemoteFrameSeconds": {
+      "node1": 5.023694,
+      "ubuntu": 2.956696
+    },
+    "phasesMeasured": 0,
+    "reason": "hosted test environment lost in privilege transition"
+  },
+  "previousTwoCameraCall": {
+    "runId": 47208977037,
+    "url": "https://github.com/EvgeniyPopov2/altnet-lab/actions/runs/47208977037",
+    "sourceCommit": "903776cb3dfab6de6d8e8a8f4966f0e79a0f6313",
+    "diagnosticCompleted": true,
+    "qualityPassed": false,
+    "outageTested": false,
+    "limitedKbitPerDirection": 95,
+    "requestedFormat": "720p30",
+    "endpoints": {
+      "node1": {
+        "phases": {
+          "free": {
+            "fps": 16.49,
+            "maximumFrameGapMs": 734,
+            "gapsOver250ms": 36,
+            "steadyHeight": 144,
+            "wholePhrases": 11,
+            "interiorPhrases": 11,
+            "sequenceBreaks": 0,
+            "largestPhraseIntervalSeconds": 4.0,
+            "speechPassed": false
+          },
+          "limited": {
+            "fps": 9.02,
+            "maximumFrameGapMs": 2483,
+            "gapsOver250ms": 42,
+            "steadyHeight": 144,
+            "wholePhrases": 11,
+            "interiorPhrases": 11,
+            "sequenceBreaks": 0,
+            "largestPhraseIntervalSeconds": 4.0,
+            "speechPassed": true
+          },
+          "restored": {
+            "fps": 7.23,
+            "maximumFrameGapMs": 5235,
+            "gapsOver250ms": 42,
+            "steadyHeight": 144.0,
+            "wholePhrases": 14,
+            "interiorPhrases": 14,
+            "sequenceBreaks": 0,
+            "largestPhraseIntervalSeconds": 4.22,
+            "speechPassed": false
+          }
+        },
+        "sweepPassed": false,
+        "failures": [
+          "free:speech",
+          "free:smoothness",
+          "restored:speech",
+          "restored:smoothness",
+          "adaptation:no-reduction",
+          "continuous:speech"
+        ],
+        "completePhrases": 42,
+        "interiorPhrases": 42,
+        "sequenceBreaks": 0,
+        "maximumPhraseIntervalSeconds": 7.75
+      },
+      "ubuntu": {
+        "phases": {
+          "free": {
+            "fps": 13.16,
+            "maximumFrameGapMs": 1733,
+            "gapsOver250ms": 29,
+            "steadyHeight": 144,
+            "wholePhrases": 11,
+            "interiorPhrases": 11,
+            "sequenceBreaks": 0,
+            "largestPhraseIntervalSeconds": 4.52,
+            "speechPassed": false
+          },
+          "limited": {
+            "fps": 5.49,
+            "maximumFrameGapMs": 5397,
+            "gapsOver250ms": 23,
+            "steadyHeight": 144,
+            "wholePhrases": 10,
+            "interiorPhrases": 10,
+            "sequenceBreaks": 0,
+            "largestPhraseIntervalSeconds": 5.69,
+            "speechPassed": false
+          },
+          "restored": {
+            "fps": 7.88,
+            "maximumFrameGapMs": 4533,
+            "gapsOver250ms": 45,
+            "steadyHeight": 144.0,
+            "wholePhrases": 14,
+            "interiorPhrases": 15,
+            "sequenceBreaks": 0,
+            "largestPhraseIntervalSeconds": 4.44,
+            "speechPassed": false
+          }
+        },
+        "sweepPassed": false,
+        "failures": [
+          "free:speech",
+          "free:smoothness",
+          "limited:speech",
+          "restored:speech",
+          "restored:smoothness",
+          "adaptation:no-reduction",
+          "continuous:speech"
+        ],
+        "completePhrases": 41,
+        "interiorPhrases": 42,
+        "sequenceBreaks": 0,
+        "maximumPhraseIntervalSeconds": 5.69
+      }
+    },
+    "crossEndpoint": {
+      "free": {
+        "node1ToRunner": {
+          "passed": true,
+          "matched": 11,
+          "received": 11,
+          "microphone": 11,
+          "boundaryTolerancePhrases": 2
+        },
+        "runnerToNode1": {
+          "passed": true,
+          "matched": 10,
+          "received": 11,
+          "microphone": 11,
+          "boundaryTolerancePhrases": 2
+        }
+      },
+      "limited": {
+        "node1ToRunner": {
+          "passed": true,
+          "matched": 9,
+          "received": 10,
+          "microphone": 11,
+          "boundaryTolerancePhrases": 2
+        },
+        "runnerToNode1": {
+          "passed": true,
+          "matched": 10,
+          "received": 11,
+          "microphone": 11,
+          "boundaryTolerancePhrases": 2
+        }
+      },
+      "restored": {
+        "node1ToRunner": {
+          "passed": true,
+          "matched": 14,
+          "received": 15,
+          "microphone": 15,
+          "boundaryTolerancePhrases": 2
+        },
+        "runnerToNode1": {
+          "passed": true,
+          "matched": 13,
+          "received": 14,
+          "microphone": 15,
+          "boundaryTolerancePhrases": 2
+        }
+      },
+      "continuous": {
+        "node1ToRunner": {
+          "passed": true,
+          "matched": 42,
+          "received": 42,
+          "microphone": 44,
+          "boundaryTolerancePhrases": 2
+        },
+        "runnerToNode1": {
+          "passed": true,
+          "matched": 42,
+          "received": 42,
+          "microphone": 44,
+          "boundaryTolerancePhrases": 2
+        }
+      }
+    },
+    "dataAndCleanupPassed": true,
+    "physicalDevices": false,
+    "partialPhraseEvidence": {
+      "node1": {
+        "whole": 42,
+        "interior": 42,
+        "stretched": [],
+        "complementaryDetections": []
+      },
+      "ubuntu": {
+        "whole": 41,
+        "interior": 42,
+        "stretched": [
+          {
+            "word": 2,
+            "at": 127.35,
+            "alignmentSpreadMs": 440
+          }
+        ],
+        "complementaryDetections": []
+      }
+    },
+    "largestNativeOutputStops": {
+      "node1": {
+        "stopped": 97.317,
+        "restarted": 101.068,
+        "pauseMs": 3751.0,
+        "firstObservedWriteAfterStopMs": 3730.3,
+        "firstObservedWriteToRestartMs": 20.7
+      },
+      "ubuntu": {
+        "stopped": 56.516,
+        "restarted": 58.216,
+        "pauseMs": 1700.0,
+        "firstObservedWriteAfterStopMs": 1622.5,
+        "firstObservedWriteToRestartMs": 77.5
+      }
+    },
+    "longestNode1CameraStop": {
+      "durationMs": 5234.9,
+      "waitForAcknowledgementMs": 4921.175,
+      "outstandingFrames": 36,
+      "sourceFramesQueued": 78
+    },
+    "cameraAckSpacing": {
+      "run": 47208977037,
+      "direction": "Ubuntu camera to node1; acknowledgement to Ubuntu",
+      "frameStampAndBytes": [
+        [
+          120522,
+          167
+        ],
+        [
+          121893,
+          1970
+        ]
+      ],
+      "gapsMs": {
+        "senderWrite": 1812.364828,
+        "receiverHeader": 3354.552208,
+        "receiverAckWrite": 3355.945424,
+        "senderAckArrival": 5355.635878
+      },
+      "receiverHeaderToAckMs": [
+        0.081456,
+        1.474672
+      ],
+      "componentsMs": {
+        "senderSpacing": 1812.364828,
+        "forwardSpacingIncrease": 1542.18738,
+        "receiverServiceChange": 1.393216,
+        "returnSpacingIncrease": 1999.690454
+      },
+      "oneWayLatencyMeasured": false
+    }
+  },
+  "sameBuildPriorCall": {
+    "runId": 47241437234,
+    "qualityPassed": false,
+    "globalTraceComplete": false,
+    "fullPhasesBothSides": true,
+    "artifactSha256": "3b995d3138ea69bf3bfb7a30a6d7a727522125f60bfae961653adc3f2ebae930"
   }
 }
