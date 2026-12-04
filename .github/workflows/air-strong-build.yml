@@ -1,0 +1,56 @@
+name: Standard optional Strong build
+on:
+  push:
+    branches: [qa/air-strong-standard-build-20261204]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch fixed public build inputs
+        run: timeout 360 /usr/bin/python3 -IB tests/air-strong-build.py prepare "$RUNNER_TEMP/strong-build"
+      - name: Build ordinary UI
+        working-directory: ui/altnet-ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Ordinary browser assembler and offline optional builder
+        run: |
+          /usr/bin/python3 -B scripts/assemble-ubuntu-browser.py --source "$RUNNER_TEMP/strong-build/tor.tar.xz" --output "$RUNNER_TEMP/strong-build/browser.tar.gz"
+          /usr/bin/python3 -IB tools/strong/build.py --wheels "$RUNNER_TEMP/strong-build/wheels" --model "$RUNNER_TEMP/strong-build/model.onnx" --output "$RUNNER_TEMP/strong-build/addon"
+          /usr/bin/python3 -IB tools/strong/verify.py "$RUNNER_TEMP/strong-build/addon"
+      - name: Actual stock browser and strict optional installation
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libopus0
+          sudo /usr/bin/python3 -IB tests/air-strong-build.py extract "$RUNNER_TEMP/strong-build"
+          /usr/bin/python3 -IB tests/air-strong-build.py stock "$RUNNER_TEMP/strong-build"
+          sudo /usr/bin/python3 -IB /usr/lib/altnet-strong-build-proof/tools/strong/install.py --package "$RUNNER_TEMP/strong-build/addon" --app /usr/lib/altnet-strong-build-proof/altnet-browser/Browser/altnet-linux > "$RUNNER_TEMP/strong-build/install-dry.json"
+          sudo /usr/bin/python3 -IB /usr/lib/altnet-strong-build-proof/tools/strong/install.py --package "$RUNNER_TEMP/strong-build/addon" --app /usr/lib/altnet-strong-build-proof/altnet-browser/Browser/altnet-linux --execute > "$RUNNER_TEMP/strong-build/install.json"
+          /usr/bin/python3 -IB tests/air-strong-build.py enabled "$RUNNER_TEMP/strong-build"
+          /usr/bin/python3 -IB tests/air-strong-build.py final "$RUNNER_TEMP/strong-build"
+      - name: Save bounded build and wiring evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standard-strong-build
+          path: |
+            ${{ runner.temp }}/strong-build/source.json
+            ${{ runner.temp }}/strong-build/inputs.json
+            ${{ runner.temp }}/strong-build/assembly.json
+            ${{ runner.temp }}/strong-build/stock-probe.json
+            ${{ runner.temp }}/strong-build/enabled-probe.json
+            ${{ runner.temp }}/strong-build/install*.json
+            ${{ runner.temp }}/strong-build/result.json
+            ${{ runner.temp }}/strong-build/addon/build-receipt.json
+          if-no-files-found: error
+          retention-days: 3
