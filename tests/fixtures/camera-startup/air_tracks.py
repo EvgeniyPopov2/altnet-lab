@@ -1456,20 +1456,26 @@ def _qa_startup_init(voice):
     if _qa_os.environ.get('ALTNET_AIR_STARTUP_TRACE')!='1':return
     if _qa_probe is not None:return
     if _qa_os.environ.get('ALTNET_AIR_TRACE')!='1':raise RuntimeError('Startup QA requires owned audio trace')
-    # Called at the very start of serve(), before Lobby/Session/call tasks. Never
-    # enable tracing halfway through read_audio_packet's optional begin timestamp.
+    # Только числовой RAM-журнал: служебный airEndpoint может закрыться до звонка.
+    _qa_probe=_QaStartupProbe()
+
+
+def _qa_startup_arm(voice):
+    if _qa_probe is None or _qa_probe.early_audio_trace:return
+    # Синхронно перед первым Session.join: ещё нет read_audio_packet/Pulse tasks.
+    # Уже записанные signalling rows сохраняют исходный отдельный RAM clock.
     if voice._AUDIO_TRACE is None:
         voice._AUDIO_TRACE=_qa_runpy.run_path(str(_qa_Path(__file__).with_name('air_audio_trace.py')))['get_trace']('transport')
     trace=voice._AUDIO_TRACE
     if trace is None:raise RuntimeError('Owned startup trace initialization failed')
-    probe=_QaStartupProbe();probe.early_audio_trace=True
+    probe=_qa_probe
     original=trace._write
     def write(name,value):
         if value.get('schema')=='altnet-audio-trace-v1' and value.get('role')=='transport':
             value={**value,'startupProbe':probe.report()}
         return original(name,value)
     trace._write=write
-    _qa_probe=probe
+    probe.early_audio_trace=True
 
 Tracks.agreed_mode = _qa_wrap(1, Tracks.agreed_mode)
 Tracks.media_stream = _qa_wrap(3, Tracks.media_stream)

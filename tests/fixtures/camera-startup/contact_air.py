@@ -409,6 +409,7 @@ class Lobby:
             if self.links:
                 self.links.next_restore=0
             self.session.dynamic=(routes,b"ALTNET-CONTACT-AIR\x02"+bytes.fromhex(room))
+            track_module["_qa_startup_arm"](self.voice)
             self.session.join(False)
         self.room,self.host,self.roster=room,host,entries
 

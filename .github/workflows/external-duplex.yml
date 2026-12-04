@@ -47,5 +47,7 @@ jobs:
             duplex-results.json
             duplex-results.startup-runtime.json
             duplex-audio-trace/*.json
+            duplex-received.pcm
+            duplex-microphone.pcm
           if-no-files-found: warn
           retention-days: 7

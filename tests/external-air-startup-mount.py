@@ -13,7 +13,7 @@ import tempfile
 HERE=Path(__file__).resolve().parent
 BASE=Path('/opt/altnet-browser/Browser/altnet-linux')
 ORIGINAL={'air_tracks.py': 'c1eaa42fa8aad1fa089fc25aa440166cd310907985b2c0cb05763ae77809b8d3', 'contact_air.py': '73e951764106252260b90de4e7de89cc0be372637601c8c44c4e584cee1408c3', 'air_audio_trace.py': 'a7ab20c19246206f893855a201cbe89875a5da87c3ee8da6971ca4688be91e6e'}
-OVERLAY={'air_tracks.py': '3dc0f4c0ac781bb8535f47683c5a4ee561295e76ebcefabfafd1f8f72793d02b', 'contact_air.py': '7f76dc56a602b86ab4bda6e77b998b035467c3f34c69e68162b49a9213bc45a7', 'air_audio_trace.py': '42f91e9204e213941e2f295b26a0c20f768a51c4a5be78c80fc626055d334734'}
+OVERLAY={'air_tracks.py': 'd38116b9d3a14d92cb59627c2778e98e375de6f72aa13bb5804918cf269e5694', 'contact_air.py': 'd7c4f71c8d9fae632cafda1ea882871d7f606dfbb083580662d1e49481b9bd36', 'air_audio_trace.py': '42f91e9204e213941e2f295b26a0c20f768a51c4a5be78c80fc626055d334734'}
 
 def require(value):
     if not value:raise ValueError('Private startup overlay invariant failed')

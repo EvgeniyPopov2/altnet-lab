@@ -32,6 +32,22 @@ def complete_report():
 
 
 class DiagnosticTests(unittest.TestCase):
+    @unittest.skipUnless(os.name=='posix','Exact Linux nofollow/ownership export')
+    def test_stopped_pcm_export_exact_and_rejects_replacement(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);source=root/'source.pcm';target=root/'copy.pcm'
+            source.write_bytes(b'\x01\x02'*160);source.chmod(0o600)
+            proof=Q['copy_pcm'](source,target)
+            self.assertEqual(target.read_bytes(),source.read_bytes())
+            self.assertEqual(proof['sha256'],hashlib.sha256(source.read_bytes()).hexdigest())
+            with self.assertRaises(FileExistsError):Q['copy_pcm'](source,target)
+            self.assertEqual(target.read_bytes(),source.read_bytes())
+            link=root/'link.pcm';link.symlink_to(source)
+            with self.assertRaises(OSError):Q['copy_pcm'](link,root/'bad1.pcm')
+            source.chmod(0o644)
+            with self.assertRaises(RuntimeError):Q['copy_pcm'](source,root/'bad2.pcm')
+            self.assertFalse((root/'bad1.pcm').exists());self.assertFalse((root/'bad2.pcm').exists())
+
     def test_notice_counters_are_real_safe_deltas_without_replacing_frame_ack(self):
         keys=('noticeLow','noticeHigh','resumeByNotice','resumeByAck','noticeLeadSamples','noticeLeadMs','resumeFrameSamples','resumeFrameMs','acked')
         a={k:10 for k in keys}; b={k:17 for k in keys}
@@ -119,6 +135,7 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_environment_is_optin_to_both_traces_only_in_private_driver(self):
         source='    def handle(self, op, data):\n        pass\n                    av_probe = probe(args.name,root,stack,ui,media)\n    os.environ["ALTNET_AIR_DIAGNOSTICS"] = str(diag)\n'
+        source+='        return Panel(profile.enter_context(native["session"](root,executable=args.browser,headless=False,require_tor_status=False)))\n'
         modified=Q['instrument_identity'](source)
         self.assertEqual(modified.count('os.environ["ALTNET_AIR_CAMERA_TRACE"] = "1"'),1)
         self.assertEqual(modified.count('os.environ["ALTNET_AIR_TRACE"] = "1"'),1)

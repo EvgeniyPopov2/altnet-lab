@@ -45,7 +45,7 @@ def normalized(data):
             return n
         def visit_Expr(self,n):
             c=n.value
-            if isinstance(c,ast.Call) and isinstance(c.func,ast.Subscript) and isinstance(c.func.value,ast.Name) and c.func.value.id=='track_module' and isinstance(c.func.slice,ast.Constant) and c.func.slice.value in ('_qa_startup_init','_qa_point'):
+            if isinstance(c,ast.Call) and isinstance(c.func,ast.Subscript) and isinstance(c.func.value,ast.Name) and c.func.value.id=='track_module' and isinstance(c.func.slice,ast.Constant) and c.func.slice.value in ('_qa_startup_init','_qa_startup_arm','_qa_point'):
                 return None
             return self.generic_visit(n)
     return ast.dump(Remove().visit(ast.parse(source)),include_attributes=False)
@@ -119,6 +119,37 @@ class Observer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.p.rows,[])
 
 class Initialization(unittest.TestCase):
+    def test_actual_lobby_endpoint_stays_ram_and_start_arms_before_join(self):
+        ns=load();trace=types.SimpleNamespace(_write=lambda name,value:None)
+        voice=types.SimpleNamespace(_AUDIO_TRACE=None,
+            RoomChannels=types.SimpleNamespace(protocols=lambda *a:['fixture']))
+        def require(value,*args):
+            if not value:raise ValueError('invalid fixture')
+        tree=ast.parse(OUTPUTS['contact_air.py'])
+        cls=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Lobby')
+        context={'track_module':ns,'require':require,'member':lambda v:(v,b'certificate'),
+            'tls':lambda *a:types.SimpleNamespace(set_alpn_protocols=lambda x:None),
+            'base64':__import__('base64'),'MEDIA_PORT':17911}
+        exec(compile(ast.Module(body=[cls],type_ignores=[]),'actual-Lobby','exec'),context)
+        lobby=context['Lobby'].__new__(context['Lobby'])
+        one={'id':'one','device':'device-one','address':'200::1','certificate':'YQ==','name':'one'}
+        two={'id':'two','device':'device-two','address':'200::2','certificate':'Yg==','name':'two'}
+        lobby.me=one;lobby.voice=voice;lobby.room=None;lobby.roster=[];lobby.links=None
+        lobby.interface='fixture';lobby.endpoint={'address':'200::1'};lobby.pair=None
+        lobby.expire=lambda:None;lobby.address=lambda device:{'device':device}
+        joins=[]
+        def join(value):
+            self.assertIs(voice._AUDIO_TRACE,trace,'trace must be armed before media tasks can start')
+            self.assertTrue(ns['_qa_probe'].early_audio_trace);joins.append(value)
+        lobby.session=types.SimpleNamespace(join=join)
+        create=mock.Mock(return_value=trace)
+        with mock.patch.dict(os.environ,{'ALTNET_AIR_TRACE':'1','ALTNET_AIR_STARTUP_TRACE':'1'}),mock.patch('runpy.run_path',return_value={'get_trace':create}):
+            ns['_qa_startup_init'](voice)
+            self.assertEqual(asyncio.run(lobby.command('airEndpoint',{'device':'only-endpoint'})),{'device':'only-endpoint'})
+            create.assert_not_called();self.assertIsNone(voice._AUDIO_TRACE)
+            lobby.start('a'*32,[one,two],'one')
+        self.assertEqual(joins,[False]);create.assert_called_once_with('transport')
+
     def test_single_early_trace_checkpoint_augmentation_only(self):
         ns=load();writes=[]
         trace=types.SimpleNamespace(_write=lambda name,value:writes.append((name,value)))
@@ -126,6 +157,11 @@ class Initialization(unittest.TestCase):
         create=mock.Mock(return_value=trace)
         with mock.patch.dict(os.environ,{'ALTNET_AIR_TRACE':'1','ALTNET_AIR_STARTUP_TRACE':'1'}),mock.patch('runpy.run_path',return_value={'get_trace':create}):
             ns['_qa_startup_init'](voice);ns['_qa_startup_init'](voice)
+            create.assert_not_called();self.assertIsNone(voice._AUDIO_TRACE)
+            ns['_qa_point'](23,1)
+            first_origin=ns['_qa_probe'].origin
+            ns['_qa_startup_arm'](voice);ns['_qa_startup_arm'](voice)
+            self.assertEqual(ns['_qa_probe'].origin,first_origin)
         create.assert_called_once_with('transport');self.assertIs(voice._AUDIO_TRACE,trace)
         old={'schema':'altnet-audio-trace-v1','role':'transport','events':[[1,2]]}
         trace._write('checkpoint',old);self.assertNotIn('startupProbe',old)
@@ -133,6 +169,7 @@ class Initialization(unittest.TestCase):
         other={'schema':'unrelated','role':'transport'};trace._write('ready',other)
         self.assertIs(writes[1][1],other)
         self.assertTrue(writes[0][1]['startupProbe']['earlyAudioTraceInitialized'])
+        self.assertEqual(len(writes[0][1]['startupProbe']['rows']),1)
     def test_optin_and_owned_trace_required(self):
         ns=load();voice=types.SimpleNamespace(_AUDIO_TRACE=None)
         with mock.patch.dict(os.environ,{},clear=True):ns['_qa_startup_init'](voice)

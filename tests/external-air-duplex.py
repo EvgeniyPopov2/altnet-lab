@@ -235,7 +235,7 @@ def verify_install(runtime=False):
     expected_files = dict(CRITICAL)
     if runtime:
         require(os.environ.get("ALTNET_STARTUP_OVERLAY") == "1", "Private diagnostic namespace absent")
-        expected_files.update({'Browser/altnet-linux/air_tracks.py': '3dc0f4c0ac781bb8535f47683c5a4ee561295e76ebcefabfafd1f8f72793d02b', 'Browser/altnet-linux/contact_air.py': '7f76dc56a602b86ab4bda6e77b998b035467c3f34c69e68162b49a9213bc45a7', 'Browser/altnet-linux/air_audio_trace.py': '42f91e9204e213941e2f295b26a0c20f768a51c4a5be78c80fc626055d334734'})
+        expected_files.update({'Browser/altnet-linux/air_tracks.py': 'd38116b9d3a14d92cb59627c2778e98e375de6f72aa13bb5804918cf269e5694', 'Browser/altnet-linux/contact_air.py': 'd7c4f71c8d9fae632cafda1ea882871d7f606dfbb083580662d1e49481b9bd36', 'Browser/altnet-linux/air_audio_trace.py': '42f91e9204e213941e2f295b26a0c20f768a51c4a5be78c80fc626055d334734'})
     for name, expected in expected_files.items():
         path = root / name
         require(path.is_file() and not path.is_symlink(), "Missing installed module")
@@ -295,10 +295,18 @@ def instrument_identity(source):
         marker = '    os.environ["ALTNET_AIR_DIAGNOSTICS"] = str(diag)'
         require(source.count(marker) == 1, "Private diagnostics hook changed")
         source = source.replace(marker, marker + '\n    os.environ["ALTNET_AIR_TRACE"] = "1"\n    os.environ["ALTNET_AIR_CAMERA_TRACE"] = "1"\n    os.environ["ALTNET_AIR_STARTUP_TRACE"] = "1"')
+    owner = '        return Panel(profile.enter_context(native["session"](root,executable=args.browser,headless=False,require_tor_status=False)))'
+    require(source.count(owner) == 1, "Network observer profile owner changed")
+    source = source.replace(owner, owner.replace('return Panel(', 'panel = Panel(') +
+        '\n        panel._qa_profile_stack = profile\n        return panel')
     return source
 
 
 def panel_command(panel, op, data, trusted_tap=None):
+    if op in ("duplex_network_start", "duplex_network_finish"):
+        if not hasattr(panel, "_owned_network_api"):
+            panel._owned_network_api = runpy.run_path(str(HERE / "air-owned-network-adapter.py"))
+        return panel._owned_network_api["command"](panel, op)
     if op == "duplex_startup_state":
         return panel.b.panel(runpy.run_path(str(HERE / "external-air-startup.py"))["STARTUP_DOM"])
     if op == "duplex_trace":
@@ -404,6 +412,10 @@ def extend_probe(base):
     """Срезы непрерывной записи задаются до анализа, включая переходы и обрыв."""
     class DuplexProbe(base):
         def do(self, op, cmd):
+            if op == "av_duplex_pcm_files":
+                require(not self.processes, "PCM writers must be stopped before export")
+                return {"files": {"output": str(self.output), "microphone": str(self.input_monitor)},
+                        "marks": getattr(self, "duplex_marks", {})}
             if op == "av_duplex_mark":
                 name = cmd["name"]
                 require(name in {"all-start", "all-end", "outage-start", "outage-end", "restore", "recovery-tail-start", "recovery-tail-end"} |
@@ -426,6 +438,7 @@ def extend_probe(base):
                     raw = scope["np"].memmap(path, dtype="<i2", mode="r", offset=start[name], shape=(count,))
                     result[name] = scope["speech_train"](raw, words, True)
                     result[name]["pcmBytes"] = count * 2
+                    result[name]["pcmOffset"] = start[name]
                     result[name]["pcmSha256"] = hashlib.sha256(raw.tobytes()).hexdigest()
                     if cmd.get("energy"):
                         # Только RMS-события: PCM не покидает частную папку стенда.
@@ -799,6 +812,7 @@ def runner(ui, cfg):
         begin_camera(ui, report)
         exchange("avDonevideo", True)
         exchange("avAckvideo")
+        network_checkpoint(ui, report, "start")
         ui("av_duplex_mark", name="all-start")
         with av["bandwidth_control"]() as limit:
             for phase in PHASES:
@@ -822,9 +836,11 @@ def runner(ui, cfg):
         report["completed"] = True
     finally:
         try:
+            network_checkpoint(ui, report, "finish")
             trace_checkpoint(ui, report, "final", export=True)
         finally:
             shutdown_media(ui, report)
+            export_runner_pcm(ui, report)
             report["diagnosticCompleted"] = diagnostic_complete(report)
             persist(report)
     require(report["diagnosticCompleted"], "Runner diagnostic evidence or media cleanup incomplete")
@@ -849,6 +865,7 @@ def host(e, slot, wait, mark):
         begin_camera(ui, report)
         wait(lambda: slot("avDonevideo"), bool, "remote camera started", 200)
         slot("avAckvideo", True)
+        network_checkpoint(ui, report, "start")
         ui("av_duplex_mark", name="all-start")
         for phase in PHASES:
             wait(lambda: slot("avReady" + phase), bool, "external phase ready", 180)
@@ -866,6 +883,7 @@ def host(e, slot, wait, mark):
         report["failureType"] = type(exc).__name__
     finally:
         try:
+            network_checkpoint(ui, report, "finish")
             trace_checkpoint(ui, report, "final")
         finally:
             shutdown_media(ui, report)
@@ -880,6 +898,47 @@ def host(e, slot, wait, mark):
             report["failureType"] = type(exc).__name__
             report["diagnosticCompleted"] = False
     return report
+
+
+def copy_pcm(source, target):
+    import stat
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        require(stat.S_ISREG(before.st_mode) and before.st_uid == os.geteuid()
+                and before.st_nlink == 1 and stat.S_IMODE(before.st_mode) == 0o600
+                and 0 < before.st_size <= 16 << 20 and before.st_size % 2 == 0, "Unsafe bounded PCM")
+        with os.fdopen(fd, "rb", closefd=False) as stream: raw = stream.read((16 << 20) + 1)
+        after = os.fstat(fd)
+        require((before.st_ino, before.st_size, before.st_mtime_ns) ==
+                (after.st_ino, after.st_size, after.st_mtime_ns) and len(raw) == before.st_size,
+                "PCM changed after writer shutdown")
+        output = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(output, "wb") as stream: stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+        return {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "rate": 16000, "channels": 1, "format": "s16le"}
+    finally: os.close(fd)
+
+
+def export_runner_pcm(ui, report):
+    try:
+        data = ui("av_duplex_pcm_files")
+        root = Path(os.environ.get("ALTNET_QA_RESULT", "duplex-results.json")).resolve().parent
+        files = {}
+        for role, name in (("output", "duplex-received.pcm"), ("microphone", "duplex-microphone.pcm")):
+            files[name] = copy_pcm(data["files"][role], root / name)
+        report["pcmExport"] = {"complete": True, "files": files, "marks": data["marks"],
+                               "fixtureOnly": True, "physicalDevicesRecorded": False}
+    except Exception as exc:
+        report["pcmExport"] = {"complete": False, "failureClass": type(exc).__name__}
+
+
+def network_checkpoint(ui, report, stage):
+    # Optional numerical evidence; failure never changes existing quality gates.
+    try:
+        result = ui("duplex_network_" + stage)
+    except Exception:
+        result = {"complete": False, "failureCode": 6, "productAccepted": False}
+    report["ownedNetworkStart" if stage == "start" else "ownedNetwork"] = result
 
 
 def trace_checkpoint(ui, report, tag, export=False):

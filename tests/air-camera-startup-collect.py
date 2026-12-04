@@ -33,8 +33,8 @@ VALUE_LENGTH = {1:1,2:1,3:3,4:0,5:2,6:1,7:3,8:2,9:3,10:1,11:4,12:2,
     13:0,14:0,15:1,16:0,20:8,21:2,22:14,23:14,24:14,25:14,26:2,27:3,30:0}
 NAME = re.compile(r"audio-trace-(transport|player|capture)-([1-9][0-9]{0,9})\.(ready|checkpoints|[0-9]{4})\.json\Z")
 MAX_FILES, MAX_BYTES, MAX_TOTAL = 256, 16*1024*1024, 96*1024*1024
-CAMERA_SOURCE_SHA = {'air_capture.py': '1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36', 'air_tracks.py': '3dc0f4c0ac781bb8535f47683c5a4ee561295e76ebcefabfafd1f8f72793d02b', 'air_audio_trace.py': '42f91e9204e213941e2f295b26a0c20f768a51c4a5be78c80fc626055d334734', 'contact_air.py': '7f76dc56a602b86ab4bda6e77b998b035467c3f34c69e68162b49a9213bc45a7'}
-STARTUP_OVERLAY_SHA = {'air_tracks.py': '3dc0f4c0ac781bb8535f47683c5a4ee561295e76ebcefabfafd1f8f72793d02b', 'contact_air.py': '7f76dc56a602b86ab4bda6e77b998b035467c3f34c69e68162b49a9213bc45a7', 'air_audio_trace.py': '42f91e9204e213941e2f295b26a0c20f768a51c4a5be78c80fc626055d334734'}
+CAMERA_SOURCE_SHA = {'air_capture.py': '1341f5706f73e4ce9ca027ab60362d3d65e761d8c5162c46f17f6d7756b94e36', 'air_tracks.py': 'd38116b9d3a14d92cb59627c2778e98e375de6f72aa13bb5804918cf269e5694', 'air_audio_trace.py': '42f91e9204e213941e2f295b26a0c20f768a51c4a5be78c80fc626055d334734', 'contact_air.py': 'd7c4f71c8d9fae632cafda1ea882871d7f606dfbb083580662d1e49481b9bd36'}
+STARTUP_OVERLAY_SHA = {'air_tracks.py': 'd38116b9d3a14d92cb59627c2778e98e375de6f72aa13bb5804918cf269e5694', 'contact_air.py': 'd7c4f71c8d9fae632cafda1ea882871d7f606dfbb083580662d1e49481b9bd36', 'air_audio_trace.py': '42f91e9204e213941e2f295b26a0c20f768a51c4a5be78c80fc626055d334734'}
 
 
 def require(condition):
