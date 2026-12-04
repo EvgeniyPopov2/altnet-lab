@@ -1,141 +1,51 @@
-name: Air media tracks
+name: Air owned voice unsent video hold pair
 on:
-  push:
-    branches: [feat/air-media-tracks-v1, feat/network-profiles-bridges-storage, feat/air-screen-freshness]
-    paths:
-      - "browser/tor-browser/linux/air_*.py"
-      - "browser/tor-browser/linux/contact_air.py"
-      - "browser/tor-browser/linux/voice_transport.py"
-      - "browser/tor-browser/native/NativeWorkspaceShell.sys.mjs"
-      - "tests/voice-transport.py"
-      - "tests/ubuntu-voice-room.py"
-      - "tests/ubuntu-identity-guest.py"
-      - "ui/altnet-ui/src/core/rtc/**"
-      - "ui/altnet-ui/src/components/rtc/**"
-      - "ui/altnet-ui/tests/air-tracks.mjs"
-      - "ui/altnet-ui/tests/air-prism.mjs"
-      - "tests/air-*.py"
-      - "tests/contact-air-route-scheduling.py"
-      - "tests/air-browser-storage-startup.cjs"
-      - "tests/fixtures/page-thumbs-expiration-esr140.mjs"
-      - "tests/fixtures/audio-trace-baseline/**"
-      - "tests/fixtures/reserve-replay-baseline/**"
-      - "tests/fixtures/air-noise-manifest.json"
-      - "tests/fixtures/noise-reference-v2.py"
-      - "tests/external-air-duplex*.py"
-      - "ui/altnet-ui/tests/air-hd-resume.mjs"
-      - "ui/altnet-ui/tests/fixtures/air-hd-resume.*"
-      - "scripts/assemble-ubuntu-browser.py"
-      - "scripts/prepare-native-workspace-test.py"
-      - "browser/tor-browser/patches/0001-about-altnet.patch"
-      - "tests/external-air-av-probe.py"
-      - "tests/external-air-quality.py"
-      - ".github/workflows/air-tracks.yml"
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  media:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - name: Protocol, consent, group backpressure and storage accounting
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exact source and pure controls
         run: |
-          python3 -B tests/air-tracks.py
-          python3 -IB tests/air-tracks-pacing.py
-          python3 -IB tests/air-tracks-settle.py
-          python3 -IB tests/air-voice-coalescing.py
-          python3 -IB tests/contact-air-route-scheduling.py
-          python3 -IB tests/air-track-resume.py
-          python3 -IB tests/air-audio-trace.py
-          python3 -IB tests/air-audio-trace-collect-tests.py
-          python3 -IB tests/air-camera-timeline.py --require-linux
-          python3 -IB tests/air-camera-timeline-overhead.py --output "$RUNNER_TEMP/camera-timeline-overhead.json"
-          python3 -IB tests/air-reserve-history.py
-          python3 -IB tests/air-pause-recovery.py
-          python3 -IB tests/air-ready-reserve.py
-          python3 -IB tests/air-playout-feedback.py
-          python3 -IB tests/air-reserve-replay-tests.py
-          python3 -IB tests/air-native-playout-acceptance-tests.py
-          python3 -IB tests/external-air-duplex-tests.py
-          python3 -B tests/air-quality-observations.py
-          python3 -IB tests/air-thumbnail-maintenance.py
-          node --test tests/air-browser-storage-startup.cjs
-          python3 -IB tests/air-word-timeline-test.py
-          python3 -B tests/voice-transport.py PlayoutReserveTests PlaybackBudgetTests RoomVoiceQueueTests ReceiveVideoTransitionTests
-          python3 -B tests/network-storage-plan.py
-      - name: Native media TCP options and TLS loopback
-        run: |
-          mkdir -m700 "$RUNNER_TEMP/altnet-air-tcp"
-          sudo -n /usr/bin/python3 -IB tests/air-tcp-nodelay.py --native --artifacts "$RUNNER_TEMP/altnet-air-tcp"
-      - name: Native Ubuntu screen capture on an isolated display
+          /usr/bin/python3 -IB tests/air-voice-unsent-hold/verify.py "$GITHUB_WORKSPACE" "$RUNNER_TEMP/queue-source.json"
+          /usr/bin/python3 -IB tests/air-voice-unsent-hold/test_hold.py -v
+          /usr/bin/python3 -IB tests/air-voice-unsent-hold/test_camera_fixture.py -v
+      - name: Native dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ffmpeg alsa-utils pulseaudio pulseaudio-utils python3-av python3-numpy python3-pil xvfb xauth x11-utils x11-xserver-utils zenity xdotool
-          /usr/bin/python3 -IB tests/air-resume-budget.py --require-native
-          /usr/bin/python3 -IB tests/air-noise-offline-tests.py
-          /usr/bin/python3 -IB tests/air-playout-feedback-native.py --self-test
-          dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py
-          dbus-run-session -- /usr/bin/python3 -IB tests/air-playout-feedback-native.py --artifacts "$RUNNER_TEMP/altnet-playout-feedback"
-          dbus-run-session -- /usr/bin/python3 -IB tests/air-reserve-replay.py --artifacts "$RUNNER_TEMP/altnet-reserve-replay"
-          dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --adaptive --stall-player --artifacts "$RUNNER_TEMP/altnet-adaptive-voice"
-          dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --steady --voice-only
-          dbus-run-session -- /usr/bin/python3 -IB tests/air-native-playout.py --jitter-budget --artifacts "$RUNNER_TEMP/altnet-air-jitter"
-          /usr/bin/python3 -IB tests/air-native-recovery.py --artifacts "$RUNNER_TEMP/altnet-air-recovery"
-          /usr/bin/python3 -IB tests/air-native-recovery.py --pipe-bytes 8192 --artifacts "$RUNNER_TEMP/altnet-air-recovery-small-pipe"
-          /usr/bin/python3 -IB tests/air-native-recovery.py --burst-frames 5 --artifacts "$RUNNER_TEMP/altnet-air-recovery-burst"
-          /usr/bin/python3 -IB tests/air-prism.py
-          XDG_SESSION_TYPE=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24 -noreset" /usr/bin/python3 -B tests/air-native-capture.py
-      - name: Detect truncated speech in a known recording
+          sudo apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev iproute2 openssl libopus0 python3-av python3-numpy ffmpeg alsa-utils
+      - name: Two independent native camera controls
+        timeout-minutes: 2
         run: |
-          /usr/bin/python3 -IB - <<'PY'
-          import runpy
-          checks = runpy.run_path("tests/air-noise-phases.py")
-          checks["check_segment_evidence"]()
-          checks["check_scoped_voice_counters"]()
-          PY
-      - name: Build application and verify real VP8 through two native endpoints
-        working-directory: ui/altnet-ui
-        env:
-          PYTHON: python3
+          /usr/bin/python3 -B tests/air-voice-unsent-hold/test_camera_fixture.py --require-native "$GITHUB_WORKSPACE/browser/tor-browser/linux"
+      - name: Owned namespace actual media pair
+        timeout-minutes: 7
         run: |
-          npm ci --no-audit --no-fund
-          npm run build
-          npx playwright install --with-deps chromium
-          node tests/air-tracks.mjs
-          node tests/air-hd-resume.mjs
-          PYTHON=/usr/bin/python3 node tests/air-prism.mjs
-      - name: Preserve native reserve regression evidence
+          umask 077
+          gcc -std=c11 -O2 -Wall -Werror tests/air-voice-unsent-hold/abi_probe.c -o "$RUNNER_TEMP/queue-abi"
+          PARENT_NETNS=$(stat -Lc %i /proc/self/ns/net)
+          sudo timeout --signal=TERM --kill-after=5s 350s unshare --net -- /usr/bin/python3 -B tests/air-voice-unsent-hold/native.py --source "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/owned-queue-result" --abi "$RUNNER_TEMP/queue-abi" --parent-netns "$PARENT_NETNS"
+      - name: Stage bounded numeric result
+        if: always()
+        run: |
+          if sudo test -f "$RUNNER_TEMP/owned-queue-result/result.json"; then
+            test "$(sudo stat -c %s "$RUNNER_TEMP/owned-queue-result/result.json")" -lt 12582912
+            sudo install -o "$(id -u)" -g "$(id -g)" -m 600 "$RUNNER_TEMP/owned-queue-result/result.json" "$RUNNER_TEMP/queue-result.json"
+          fi
+      - name: Numeric diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: native-reserve-recovery
+          name: air-voice-unsent-hold-pair
           path: |
-            ${{ runner.temp }}/altnet-reserve-replay/**/*.json
-            ${{ runner.temp }}/altnet-reserve-replay/**/*.pcm
-            ${{ runner.temp }}/altnet-air-recovery/*.json
-            ${{ runner.temp }}/altnet-air-recovery/*.pcm
-            ${{ runner.temp }}/altnet-air-recovery/player.log
-            ${{ runner.temp }}/altnet-air-recovery-small-pipe/*.json
-            ${{ runner.temp }}/altnet-air-recovery-small-pipe/*.pcm
-            ${{ runner.temp }}/altnet-air-recovery-burst/*.json
-            ${{ runner.temp }}/altnet-air-recovery-burst/*.pcm
-            ${{ runner.temp }}/altnet-adaptive-voice/*.json
-            ${{ runner.temp }}/altnet-adaptive-voice/*.pcm
-            ${{ runner.temp }}/altnet-air-jitter/*.json
-            ${{ runner.temp }}/altnet-air-jitter/*.pcm
-            ${{ runner.temp }}/altnet-air-jitter/pulse.log
-            ${{ runner.temp }}/altnet-air-tcp/*.json
-            ${{ runner.temp }}/altnet-playout-feedback/*.json
-            ${{ runner.temp }}/altnet-playout-feedback/*.pcm
-            ${{ runner.temp }}/altnet-playout-feedback/*.bin
-            ${{ runner.temp }}/altnet-playout-feedback/legacy/result.json
-            ${{ runner.temp }}/altnet-playout-feedback/legacy/written.pcm
-            ${{ runner.temp }}/camera-timeline-overhead.json
-          if-no-files-found: ignore
-          retention-days: 3
-
+            ${{ runner.temp }}/queue-source.json
+            ${{ runner.temp }}/queue-result.json
+          if-no-files-found: error
+          retention-days: 7

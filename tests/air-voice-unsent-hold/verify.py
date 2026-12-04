@@ -14,7 +14,7 @@ BASE='df5cecc51f85d1f4ef664c9023c590e3e0dc655e'
 PREFIX='tests/air-voice-unsent-hold/'
 NAMES=('voice_transport_candidate.py','native.py','air_tracks_candidate.py','camera_fixture.py','test_camera_fixture.py',
        'observer.py','network_trace.py','transport_fixture.py','abi_probe.c','test_hold.py','verify.py','inputs.json')
-QA={PREFIX+n for n in NAMES}|{'.github/workflows/air-voice-unsent-hold.yml'}
+QA={PREFIX+n for n in NAMES}|{'.github/workflows/air-tracks.yml'}
 
 
 def require(value):
