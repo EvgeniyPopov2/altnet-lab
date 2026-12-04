@@ -1,0 +1,748 @@
+"""Invitations between verified fast contacts on their Yggdrasil interfaces."""
+import asyncio
+import base64
+from contextlib import suppress
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import runpy
+import signal
+import socket
+import sqlite3
+import ssl
+from collections import Counter
+import subprocess
+import sys
+import tempfile
+import time
+
+SIGNAL_PORT, MEDIA_PORT = 17910, 17911
+LIMIT = 192 * 1024
+NETWORK = ipaddress.IPv6Network("200::/8")
+entry_control = runpy.run_path(str(Path(__file__).with_name("entry_control.py")))
+
+
+def require(condition, message="Некорректное приглашение в Эфир."):
+    if not condition:
+        raise ValueError(message)
+
+
+def tunnel(name):
+    # Yggdrasil on Linux assigns its address to a layer-three TUN device.
+    if not re.fullmatch("[A-Za-z0-9_.-]{1,15}",name):return False
+    try:
+        return int((Path("/sys/class/net")/name/"tun_flags").read_text().strip(),16) & 3 == 1
+    except (OSError,ValueError):
+        return False
+
+
+def mesh_address():
+    rows = json.loads(subprocess.check_output(["/usr/sbin/ip", "-j", "-6", "address", "show", "up"], timeout=3))
+    choices = [(row["ifname"], str(ipaddress.IPv6Address(a["local"]))) for row in rows for a in row["addr_info"]
+               if ipaddress.IPv6Address(a["local"]) in NETWORK and a["scope"] == "global"
+               and tunnel(row["ifname"])]
+    require(len(choices) == 1, "Для Эфира нужен активный интерфейс Yggdrasil с однозначным адресом.")
+    return choices[0]
+
+
+def identity(device):
+    require(isinstance(device,str) and re.fullmatch("[0-9a-f]{64}", device))
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home()/".local/share")/"altnet"/"air-devices"/device
+    base.mkdir(mode=0o700,parents=True,exist_ok=True)
+    require(base.is_dir() and not base.is_symlink() and base.stat().st_uid == os.geteuid() and not base.stat().st_mode & 0o077)
+    pair = base/"tls"
+    with (base/".lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if not pair.exists():
+            with tempfile.TemporaryDirectory(dir=base) as tmp:
+                stage = Path(tmp)/"tls"
+                stage.mkdir(mode=0o700)
+                subprocess.run(["/usr/bin/openssl","req","-x509","-newkey","ed25519","-nodes","-days","730",
+                    "-subj","/CN=AltNet Air","-addext","basicConstraints=critical,CA:FALSE",
+                    "-addext","keyUsage=critical,digitalSignature","-addext","extendedKeyUsage=serverAuth,clientAuth",
+                    "-keyout",str(stage/"key"),"-out",str(stage/"cert")],check=True,timeout=5,capture_output=True)
+                stage.rename(pair)
+        elif subprocess.run(["/usr/bin/openssl","x509","-in",str(pair/"cert"),"-checkend","604800","-noout"],
+                            capture_output=True,timeout=3).returncode:
+            with tempfile.TemporaryDirectory(dir=base) as tmp:
+                renewed=Path(tmp)/"cert"
+                subprocess.run(["/usr/bin/openssl","req","-x509","-key",str(pair/"key"),"-days","730",
+                    "-subj","/CN=AltNet Air","-addext","basicConstraints=critical,CA:FALSE",
+                    "-addext","keyUsage=critical,digitalSignature","-addext","extendedKeyUsage=serverAuth,clientAuth",
+                    "-out",str(renewed)],check=True,timeout=5,capture_output=True)
+                os.replace(renewed,pair/"cert")
+    der = ssl.PEM_cert_to_DER_cert((pair/"cert").read_text(encoding="ascii"))
+    interface,address = mesh_address()
+    return pair,interface,{"device":device,"address":address,"certificate":base64.b64encode(der).decode("ascii")}
+
+
+def member(value):
+    require(isinstance(value,dict) and set(value)=={"id","device","address","certificate","name"})
+    for k in ("id","device"):
+        require(isinstance(value[k],str) and re.fullmatch("[a-f0-9]{64}",value[k]))
+    require(isinstance(value["name"],str) and value["name"].strip() and value["name"].isprintable() and len(value["name"])<=64)
+    address=ipaddress.IPv6Address(value["address"])
+    require(address in NETWORK and "%" not in value["address"])
+    require(isinstance(value["certificate"],str) and len(value["certificate"])<=2048)
+    der=base64.b64decode(value["certificate"],validate=True)
+    require(128<=len(der)<=1400)
+    return {**value,"address":str(address)},der
+
+
+def tls(pair, server, certs):
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname=False
+    ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
+    ctx.verify_mode=ssl.CERT_REQUIRED
+    ctx.verify_flags |= getattr(ssl,"VERIFY_X509_PARTIAL_CHAIN",0)
+    if certs: ctx.load_verify_locations(cadata="".join(ssl.DER_cert_to_PEM_cert(d) for d in certs))
+    ctx.load_cert_chain(pair/"cert",pair/"key")
+    if server: ctx.num_tickets=0
+    return ctx
+
+
+async def read_packet(reader):
+    length=int.from_bytes(await reader.readexactly(4),"big")
+    require(0<length<=LIMIT)
+    return json.loads(await reader.readexactly(length))
+
+
+async def write_packet(writer,obj):
+    body=json.dumps(obj,ensure_ascii=False,separators=(",",":")).encode()
+    require(len(body)<=LIMIT,"Карточки участников слишком велики для приглашения.")
+    writer.write(len(body).to_bytes(4,"big")+body)
+    await writer.drain()
+
+
+video_module = runpy.run_path(str(Path(__file__).with_name("air_video.py")))
+track_module = runpy.run_path(str(Path(__file__).with_name("air_tracks.py")))
+capture_module = runpy.run_path(str(Path(__file__).with_name("air_capture.py")))
+
+
+class Lobby:
+    def __init__(self,voice):
+        self.voice=voice
+        self.session=voice.Session()
+        self.video=video_module["Video"](self)
+        self.tracks = track_module["Tracks"](self, write_packet)
+        self.bridge_lease_job=None
+        self.next_bridge_lease=0
+        self.session.on_peer_left = self.peer_left
+        self.device=self.pair=self.interface=self.endpoint=self.me=self.server=None
+        self.check_route_at=0
+        self.watch_route=None
+        self.next_cert_check=0
+        self.cert_stamp=None
+        self.route_check_job=None
+        self.route_check_epoch=0
+        self.route_check_closed=False
+        self.known={}
+        self.pending={}
+        self.seen={}
+        self.delivery={}
+        self.jobs=set()
+        self.guests=set()
+        self.sync=None
+        self.links=None
+        self.wakes={}
+        self.room=self.host=None
+        self.last_connected_room=None
+        self.roster=[]
+
+    def address(self,device):
+        if self.device!=device:
+            require(self.device is None)
+            self.pair,self.interface,self.endpoint=identity(device)
+            self.device=device
+            self.cert_stamp=(self.pair/"cert").stat().st_mtime_ns
+            self.next_cert_check=time.monotonic()+86400
+            try:
+                self.watch_route=socket.socket(socket.AF_NETLINK,socket.SOCK_RAW,socket.NETLINK_ROUTE)
+                self.watch_route.bind((0,0x101))  # RTMGRP_LINK | RTMGRP_IPV6_IFADDR
+                self.watch_route.setblocking(False)
+            except OSError:
+                if self.watch_route:self.watch_route.close()
+                self.watch_route=None
+        return self.endpoint
+
+    async def route_current(self):
+        if not self.endpoint:return True
+        if self.route_check_closed:return False
+        probe=self.route_check_job
+        if probe is None:
+            now=time.monotonic()
+            if now<self.check_route_at:return True
+            self.check_route_at=now+3 if self.watch_route else now+30
+            changed=not self.watch_route
+            if self.watch_route:
+                with suppress(BlockingIOError):
+                    for _ in range(32):
+                        self.watch_route.recv(65536)
+                        changed=True
+            stamp=(self.pair/"cert").stat().st_mtime_ns
+            if not changed and stamp==self.cert_stamp and now<self.next_cert_check:return True
+            # ip/openssl и блокировка TLS-файлов не должны останавливать задачи
+            # захвата, передачи и приёма звука в этом же цикле событий.
+            # Отмена одного ожидающего не запускает параллельную проверку.
+            task=asyncio.create_task(asyncio.to_thread(identity,self.device))
+            task.add_done_callback(lambda job: None if job.cancelled() else job.exception())
+            probe=self.route_check_job=(task,self.route_check_epoch,self.device,self.pair)
+        task,epoch,device,pair=probe
+        try:
+            _,interface,endpoint=await asyncio.shield(task)
+        finally:
+            if task.done() and self.route_check_job is probe:
+                self.route_check_job=None
+        # Закрытие профиля/повторная настройка отзывает результат уже начатой
+        # проверки. Фоновая работа не меняет состояние Lobby самостоятельно.
+        if (self.route_check_closed or epoch!=self.route_check_epoch
+                or device!=self.device or pair!=self.pair):
+            return False
+        self.next_cert_check=time.monotonic()+86400
+        self.cert_stamp=(pair/"cert").stat().st_mtime_ns
+        return interface==self.interface and endpoint==self.endpoint
+
+    def bound(self,peer,port,listen=False):
+        return self.voice.bound_socket({"interface":self.interface,"source":self.endpoint["address"],"peer":peer,"port":port},listen)
+
+    async def configure(self,me,contacts,settings,own_card,versions):
+        own,_=member(me)
+        require(self.address(own["device"])=={k:own[k] for k in self.endpoint})
+        require(isinstance(contacts,list) and len(contacts)<=256)
+        people=[]
+        for contact in contacts:
+            try:
+                peer,der=member(contact)
+                probe=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                probe.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(der))
+                people.append((peer,der))
+            except (ValueError,TypeError,KeyError,ssl.SSLError):
+                continue
+        keys=("id","certificate","address")
+        counts={k:Counter([own[k]]+[v[k] for v,_ in people]) for k in keys}
+        people=[(v,d) for v,d in people if all(counts[k][v[k]]==1 for k in keys)]
+        await self.shutdown()
+        self.me=own
+        self.route_check_closed=False
+        self.known={v["id"]:(v,d) for v,d in people}
+        if people:
+            sock=self.bound(None,SIGNAL_PORT,True)
+            try:
+                self.server=await asyncio.start_server(self.receive,sock=sock,ssl=tls(self.pair,True,[d for _,d in people]),
+                                                       ssl_handshake_timeout=3,limit=LIMIT+4,backlog=8)
+            except BaseException:
+                sock.close()
+                raise
+
+        module=runpy.run_path(str(Path(__file__).with_name("contact_sync.py")))
+        self.sync=module["Sync"](self)
+        await self.sync.start(settings,own_card,versions)
+        links=runpy.run_path(str(Path(__file__).with_name("join_link.py")))
+        self.links=links["Links"](self.sync,read_packet,write_packet)
+        await self.links.listen()
+        await self.links.restore_transport()
+
+    def peer_left(self, who):
+        self.tracks.disconnected(who)
+        self.video.disconnected(who)
+
+    def wake_delivery(self,person):
+        if person in self.wakes:self.wakes[person].set()
+
+    def expire(self):
+        now=time.monotonic()
+        self.pending={i:v for i,v in self.pending.items() if v[0]>now}
+        self.seen={i:t for i,t in self.seen.items() if t>now}
+
+    async def receive(self,reader,writer):
+        this=asyncio.current_task()
+        offer=disconnected=decision=None
+        try:
+            if len(self.guests)>=12: return
+            self.guests.add(this)
+            cert=writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
+            address=writer.get_extra_info("peername")[0]
+            sender,=[v for v,d in self.known.values() if d==cert and v["address"]==address]
+            packet=await track_module["_qa_observe_await"](19, asyncio.wait_for(read_packet(reader),4))
+            if isinstance(packet,dict) and set(packet)=={"room","trackFormats"}:
+                require(type(packet["trackFormats"]) is int and packet["trackFormats"]==1)
+                mask=self.tracks.format_mask(sender["id"],packet["room"])
+                track_module["_qa_point"](23,mask)
+                writer.write(bytes([mask])+(b"S" if mask and self.tracks.spatial else b"")
+                             +(b"RP" if mask and self.tracks.reserve_feedback else b"")
+                             +(b"Z" if mask and self.tracks.prism else b"")
+                             +(b"TM" if mask and self.tracks.prism and track_module["PRISM"]["_zstd"]() else b"")
+                             +(b"C" if mask and self.tracks.reserve_feedback else b""))
+                await track_module["_qa_observe_await"](20, writer.drain())
+                return
+            if isinstance(packet, dict) and set(packet) in ({"track", "room"}, {"trackPlayout", "room"}):
+                events = "trackPlayout" in packet
+                track = packet["trackPlayout" if events else "track"]
+                await self.tracks.receive(sender["id"], packet["room"], track, reader, writer, playout_events=events)
+                return
+            if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] in (1,2,3,4,5):
+                await self.video.receive(sender["id"], packet["room"], reader, writer,packet["video"])
+                return
+            self.expire()
+            require(set(packet)=={"room","offer","cards","until"} and isinstance(packet["room"],str)
+                    and re.fullmatch("[a-f0-9]{64}",packet["room"]) and type(packet["until"]) is int and 0<packet["until"]-time.time()<=125)
+            room,offer=packet["room"],packet["offer"]
+            require(isinstance(offer,str) and re.fullmatch("[a-f0-9]{64}",offer))
+            require(isinstance(packet["cards"],list) and 2<=len(packet["cards"])<=8 and all(isinstance(c,str) for c in packet["cards"]))
+            if ((self.room and (room!=self.room or sender["id"]!=self.host)) or offer in self.seen
+                    or len(self.pending)>=8 or len(self.seen)>=256):
+                await write_packet(writer,{"delivered":False})
+                return
+            self.seen[offer]=time.monotonic()+130
+            decision=asyncio.get_running_loop().create_future()
+            ttl=min(120,packet["until"]-time.time())
+            self.pending[offer]=(time.monotonic()+ttl,sender["id"],packet["cards"],decision,room)
+            await write_packet(writer,{"delivered":True})
+            disconnected=asyncio.create_task(reader.read(1))
+            done,_=await asyncio.wait([decision,disconnected],timeout=ttl,return_when=asyncio.FIRST_COMPLETED)
+            if decision in done:
+                await write_packet(writer,{"answer":decision.result()})
+        except (ValueError,TypeError,KeyError,OSError,asyncio.TimeoutError,asyncio.IncompleteReadError):
+            pass
+        finally:
+            if disconnected:
+                disconnected.cancel()
+                await asyncio.gather(disconnected,return_exceptions=True)
+            if decision is not None and self.pending.get(offer,(None,None,None,None))[3] is decision:
+                self.pending.pop(offer,None)
+            self.guests.discard(this)
+            writer.close()
+
+    async def signal_stream(self,peer,der):
+        writer=None
+        track_module["_qa_point"](21)
+        sock=self.bound(peer["address"],SIGNAL_PORT)
+        track_module["_qa_point"](22)
+        try:
+            # The first overlay SYN after unlocking can need a route lookup.
+            # Keep that connection alive across retransmissions on the cold path.
+            path=self.links.transport.current.onion if self.links else None
+            cold=bool(path and path.cold_path)
+            await track_module["_qa_observe_await"](17, asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(peer["address"],SIGNAL_PORT)),15 if cold else 5))
+            reader,writer=await track_module["_qa_observe_await"](18, asyncio.open_connection(sock=sock,ssl=tls(self.pair,False,[der]),server_hostname="",
+                                                         ssl_handshake_timeout=8 if cold else 3,limit=2048))
+            require(writer.get_extra_info("ssl_object").getpeercert(binary_form=True)==der)
+            return reader, writer
+        except BaseException:
+            if writer: writer.close()
+            else: sock.close()
+            raise
+
+    @staticmethod
+    async def write_video_hello(writer, room, version=1):
+        await write_packet(writer, {"video": version, "room": room})
+
+    async def send(self,peer,der,packet):
+        reader,writer = await self.signal_stream(peer,der)
+        try:
+            await write_packet(writer,packet)
+            reply=await asyncio.wait_for(read_packet(reader),5)
+            if reply!={"delivered":True}:return "unavailable"
+            self.delivery[peer["id"]]="delivered"
+            answer=await asyncio.wait_for(read_packet(reader),125)
+            return "accepted" if answer=={"answer":True} else "declined"
+        finally:
+            writer.close()
+
+    async def deliver(self,peer,der,packet):
+        who=peer["id"]
+        wake=self.wakes[who]=asyncio.Event()
+        delay=2
+        try:
+            while time.time()<packet["until"]:
+                wake.clear()
+                try:
+                    status=await self.send(peer,der,packet)
+                    if status in ("accepted","declined"):
+                        self.delivery[who]=status
+                        return
+                except (ValueError,OSError,asyncio.TimeoutError,asyncio.IncompleteReadError):
+                    pass
+                self.delivery[who]="queued"
+                with suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(wake.wait(),max(.1,min(delay,packet["until"]-time.time())))
+                delay=min(delay*2,20)
+            self.delivery[who]="queued"
+        finally:
+            self.wakes.pop(who,None)
+
+    def start(self,room,members,host):
+        require(self.me and self.room in (None,room) and isinstance(members,list) and 2<=len(members)<=8)
+        people=[member(v) for v in members]
+        require(people[0][0]["id"]==host)
+        entries=[v for v,_ in people]
+        require(not self.room or (self.host==host and entries[:len(self.roster)]==self.roster and len(entries)>len(self.roster)))
+        for k in ("id","device","address","certificate"):
+            require(len({v[k] for v,_ in people})==len(people))
+        own=self.me["id"]
+        require(any(v==self.me for v,d in people))
+        routes=[]
+        # Appending people keeps every existing port and TLS stream in place.
+        edges=[(people[j][0],people[k][0]) for k in range(len(people)) for j in range(k)]
+        existing={v["id"] for v in self.roster}
+        for i,(a,b) in enumerate(edges):
+            if a["id"] in existing and b["id"] in existing:continue
+            if own not in (a["id"],b["id"]):continue
+            server=a["id"]==own
+            peer=b if server else a
+            der=base64.b64decode(peer["certificate"])
+            route={"interface":self.interface,"source":self.endpoint["address"],"peer":peer["address"],"port":MEDIA_PORT+i,
+                   "selfName":self.me["name"],"peerName":peer["name"],"mode":"listen" if server else "connect"}
+            context = tls(self.pair,server,[der])
+            observes_route=bool(self.links and any(entry.startswith("onion://") for entry in self.links.saved))
+            context.set_alpn_protocols(self.voice.RoomChannels.protocols(server,observes_route))
+            routes.append((route,context,der,peer["id"]))
+        if self.room:
+            require(self.session.phase=="connected" and self.session.room)
+            self.session.room.extend(routes)
+            self.tracks.close()  # Захват экрана одобрен для прежнего состава.
+        else:
+            if self.links:
+                self.links.next_restore=0
+            self.session.dynamic=(routes,b"ALTNET-CONTACT-AIR\x02"+bytes.fromhex(room))
+            self.session.join(False)
+        self.room,self.host,self.roster=room,host,entries
+
+    async def end(self):
+        self.tracks.close()
+        self.video.close()
+        for job in self.jobs: job.cancel()
+        if self.jobs: await asyncio.gather(*list(self.jobs),return_exceptions=True)
+        await self.session.leave()
+        self.session.dynamic=None
+        self.session.room=None
+        self.room=self.host=None
+        self.roster=[]
+        self.delivery.clear()
+
+    async def update_bridge_lease(self, remove=False):
+        enabled=Path.home()/".local/share/altnet/bridge-client/enabled"
+        if not enabled.exists(): return
+        if not hasattr(self,"bridge_runtime"):
+            self.bridge_runtime=runpy.run_path(str(Path(__file__).with_name("bridge_runtime.py")))
+        value=None if remove else [self.interface,self.endpoint["address"],[p["address"] for p,_ in self.known.values()][:64]]
+        try:
+            await asyncio.to_thread(self.bridge_runtime["rpc"],"lease",value)
+        except (OSError,ValueError):
+            pass
+
+    async def shutdown(self):
+        self.route_check_closed=True
+        self.route_check_epoch+=1
+        if self.bridge_lease_job:
+            await self.bridge_lease_job
+            await self.update_bridge_lease(True)
+            self.bridge_lease_job=None
+        if self.links:
+            await self.links.close()
+            self.links=None
+        if self.sync:
+            await self.sync.close()
+            self.sync=None
+        if self.server:
+            self.server.close()
+            await self.server.wait_closed()
+            self.server=None
+        guests=list(self.guests)
+        for task in guests: task.cancel()
+        await asyncio.gather(*guests,return_exceptions=True)
+        await self.end()
+        self.pending.clear()
+        self.known.clear()
+        self.me=None
+        # Уже начатый системный вызов нельзя безопасно оборвать посередине
+        # обновления сертификата. Закрываем медиа выше, затем дожидаемся его;
+        # устаревший результат всё равно не принимается.
+        probe=self.route_check_job
+        if probe:
+            try:
+                await asyncio.shield(probe[0])
+            except Exception:
+                pass
+            finally:
+                if probe[0].done() and self.route_check_job is probe:
+                    self.route_check_job=None
+
+    async def command(self,op,arg):
+        self.expire()
+        if op=="airEndpoint":return self.address(arg["device"])
+        if op=="airEnable":
+            self.session.noise.configure(arg.get("noise", "off"))
+            await self.configure(arg["me"],arg["contacts"],arg["sync"],arg["own"],arg["versions"])
+            return {"available":list(self.known)}
+        elif op in ("airCreate","airAdd"):
+            contacts=arg["contacts"]
+            require(isinstance(contacts,list) and 1<=len(contacts)<=7 and len(set(contacts))==len(contacts))
+            peers=[self.known[i] for i in contacts]
+            if op=="airAdd":
+                require(self.room and self.host==self.me["id"])
+                require(all(self.delivery.get(v["id"])=="accepted" for v in self.roster[1:]))
+            else:require(self.room is None)
+            room=self.room or secrets.token_hex(32)
+            packet={"room":room,"offer":secrets.token_hex(32),"cards":arg["cards"],"until":int(time.time())+120}
+            require(len(packet["cards"])==len(peers)+1 and len(json.dumps(packet).encode())<LIMIT)
+            self.start(room,[self.me]+[v for v,d in peers],self.me["id"])
+            try:
+                self.sync.notify(contacts,packet["offer"])
+            except Exception:
+                await self.end()
+                raise
+            for v,d in peers:
+                self.delivery[v["id"]]="sending"
+                t=asyncio.create_task(self.deliver(v,d,packet))
+                self.jobs.add(t); t.add_done_callback(self.jobs.discard)
+        elif (op.startswith("airLink") or op.startswith("airEntry")) and not self.links:
+            raise ValueError("Для Эфира дождитесь подключения быстрого профиля.")
+        elif op in ("airEntryStatus", "airEntryStart", "airEntryStop"):
+            require(arg == {})
+            if op=="airEntryStart" and (Path.home()/".local/share/altnet/bridge-client/enabled").is_file():
+                raise ValueError("Входящая точка Эфира использует системный Tor. При управляемых мостах доступен исходящий вход по приглашению.")
+            if op != "airEntryStatus":
+                await asyncio.to_thread(entry_control["change"], "start" if op == "airEntryStart" else "stop")
+            return await asyncio.to_thread(entry_control["status"], self.links.transport_api)
+        elif op=="airLinkCreate":
+            generation = arg.get("generation")
+            require(generation is None or isinstance(generation, str) and re.fullmatch("[a-f0-9]{64}", generation))
+            return await self.links.create(generation)
+        elif op=="airLinkRedeem":
+            self.links.redeem(arg["link"],arg.get("allowMixed",False))
+        elif op=="airLinkRoute":
+            await self.links.mixed_permission(arg.get("enable"))
+        elif op=="airLinkApprove":
+            self.links.approve(arg["pin"],arg["owner"])
+        elif op=="airLinkCancel":
+            self.links.cancel(arg["side"])
+        elif op=="airNetworkInvite":
+            require(self.sync and arg["contact"] in self.known)
+            dev=self.known[arg["contact"]][0]["device"]
+            self.sync.network.issue(self.sync.peers[dev])
+        elif op in ("airNetworkJoin","airNetworkDecline"):
+            require(self.sync is not None)
+            self.sync.network.decide(arg["offer"],op=="airNetworkJoin")
+            if op=="airNetworkJoin":await self.sync.refresh_directory()
+        elif op=="airSkipUpdate":
+            self.sync.skip(arg["device"],arg["hash"],arg.get("defer") is True and bool(self.room))
+        elif op=="airPresented":
+            offer=arg["offer"]
+            require(offer in self.pending)
+            self.sync.seen(offer)
+        elif op=="airReadMissed":
+            offer=arg["offer"]
+            require(any(m["offer"]==offer for m in self.sync.missed()))
+            self.sync.seen(offer)
+        elif op=="airAccept":
+            entry=self.pending[arg["room"]]
+            known=self.known[entry[1]][0]
+            require(any(all(v[k]==known[k] for k in ("id","address","certificate","device")) for v in arg["members"]))
+            self.start(entry[4],arg["members"],entry[1])
+            for key,other in list(self.pending.items()):
+                if not other[3].done():other[3].set_result(key==arg["room"])
+                self.pending.pop(key,None)
+        elif op=="airDecline":
+            entry=self.pending.pop(arg["room"],None)
+            if entry and not entry[3].done():entry[3].set_result(False)
+        elif op=="airLeave":await self.end()
+        elif op=="airNoise":
+            self.session.noise.configure(arg["preset"])
+        elif op in ("airTrackOpen", "airTrackPush", "airTrackPoll", "airTrackStop"):
+            require(self.room and self.room == arg.get("room"))
+            if op == "airTrackOpen":
+                native = arg.get("native", False)
+                device = arg.get("device", "")
+                require(type(native) is bool and isinstance(device,str) and len(device)<=16)
+                if native:
+                    require(capture_module["capabilities"]().get(arg["source"]))
+                source,fmt=arg.get("source"),arg.get("format")
+                negotiate=arg.get("negotiate",False)
+                require(type(negotiate) is bool)
+                resume = arg.get("resume", False)
+                require(type(resume) is bool)
+                if resume:
+                    # Согласие приходит только с защищённого airTrackOpen по жесту.
+                    # Экран и браузерный getUserMedia не наследуют его от камеры.
+                    require(native and source == "camera" and negotiate and arg.get("asyncOpen") is True)
+                    device = device or next(iter(video_module["camera_devices"]()), "")
+                    video_module["camera_args"](device)
+                if negotiate and arg.get("asyncOpen") is True:
+                    async def prepare(pending):
+                        # Опрос пиров не занимает очередь команд голоса. Окно
+                        # выбора открывается сразу, захват начнётся после согласия.
+                        jobs=[asyncio.create_task(self.tracks.agreed_mode(source,fmt,arg.get("encoders"),arg.get("spatial") is True, arg.get("reserveFeedback") is True, native and source=="screen" and arg.get("prism") is True))]
+                        if native and source=="screen":
+                            jobs.append(asyncio.create_task(capture_module["screen_input"](track_module["FORMATS"][fmt][2])))
+                        try:
+                            answers=await asyncio.gather(*jobs)
+                            if self.tracks.opening is not pending:return
+                            approval = self.tracks.resume
+                            if resume:
+                                require(approval is not None)
+                                self.tracks.authorize_camera(pending)
+                            selected,version=answers[0]
+                            self.tracks.start(source,selected,pending,version)
+                            if native:
+                                capture_desc = self.tracks.local
+                                def camera_args(chosen):
+                                    if resume:
+                                        require(chosen == approval.device)
+                                        self.tracks.authorize_capture(approval, capture_desc)
+                                    return video_module["camera_args"](chosen)
+                                self.tracks.job(capture_module["run"](self.tracks,capture_desc,
+                                    track_module["FORMATS"][selected],camera_args,device,
+                                    track_module["MAX_FRAME"],answers[1] if len(answers)>1 else None,
+                                    track_module["spatial_modes"](selected,version,source) if version>=2 else None))
+                        finally:
+                            for job in jobs:job.cancel()
+                            await asyncio.gather(*jobs,return_exceptions=True)
+                    return self.tracks.begin(source,fmt,prepare,
+                        (device, video_module["camera_identity"]) if resume else None)
+                if negotiate:
+                    fmt = await self.tracks.agreed_format(source, fmt, arg.get("encoders"))
+                track_id = self.tracks.start(source,fmt)
+                if native:
+                    self.tracks.job(capture_module["run"](self.tracks,self.tracks.local,
+                        track_module["FORMATS"][fmt],video_module["camera_args"],device,track_module["MAX_FRAME"]))
+                return {"id":track_id,"format":fmt} if negotiate else track_id
+            if op == "airTrackPush":
+                return self.tracks.push(arg)
+            if op == "airTrackPoll":
+                if arg.get("stageCounts") is True:
+                    require(self.session.phase=="connected" and self.tracks.room==self.room)
+                    return dict(self.tracks.stages)
+                if "openStatus" in arg:return self.tracks.status(arg["openStatus"])
+                return {**self.tracks.snapshot(arg.get("formats"), arg.get("busy"), arg.get("spatial"), arg.get("reserveFeedback"), arg.get("prism")), "capture":capture_module["capabilities"]()}
+            cancel_pending = arg.get("cancelPending", False)
+            require(type(cancel_pending) is bool)
+            desc=self.tracks.local or self.tracks.opening
+            if cancel_pending or (arg.get("id") is not None and
+                    (arg["id"] == self.tracks.control_id() or (desc and desc["id"] == arg["id"]))):
+                self.tracks.stop()
+            return None
+        elif op in ("airCameraOn", "airCameraOff", "airVideoFrames"):
+            require(self.room and self.room == arg.get("room"))
+            if op == "airCameraOn":
+                require(self.tracks.local is None and self.tracks.opening is None and self.tracks.resume is None)
+                device = arg.get("device", "")
+                require(isinstance(device, str) and len(device) <= 16)
+                resume = arg.get("resume", False)
+                require(type(resume) is bool)
+                self.video.start(device, resume)
+            elif op == "airCameraOff":
+                self.video.stop()
+            known = arg.get("known", {})
+            require(isinstance(known, dict) and len(known) <= 8)
+            return self.video.snapshot(known)
+        elif op=="airMute":
+            require(type(arg.get("muted")) is bool and self.room)
+            self.session.mute(arg["muted"])
+        elif op=="airPoll":
+            if not await self.route_current():
+                await self.shutdown()
+                raise ValueError("Локальный маршрут изменился.")
+            if self.me and time.monotonic()>=self.next_bridge_lease and (not self.bridge_lease_job or self.bridge_lease_job.done()):
+                self.next_bridge_lease=time.monotonic()+5
+                self.bridge_lease_job=asyncio.create_task(self.update_bridge_lease())
+        else:raise ValueError("Неизвестное действие.")
+        state=self.session.state()
+        await self.advance_call(state["phase"])
+        inv=next(iter(self.pending.items()),None)
+        update=self.sync.next_update() if self.sync else None
+        return {"links":await self.links.status() if self.links else {}, "room":self.room,"host":self.host,"roster":[v["id"] for v in self.roster],"state":state,"delivery":self.delivery,
+                "update":update,"missed":self.sync.missed() if self.sync else [],
+                "networkInvites":self.sync.network.pending() if self.sync else [],
+                "invite":({"room":inv[0],"group":inv[1][4],"sender":inv[1][1],"cards":inv[1][2]} if inv else None)}
+
+
+    async def advance_call(self, phase):
+        if phase == "connected" or not self.room:
+            self.last_connected_room = self.room
+        if self.links:
+            waiting = bool(self.room and self.room == self.last_connected_room and phase == "waiting")
+            if self.room and phase == "waiting" and not waiting:
+                # The invitation can be queued while the signed entry is down.
+                # Keep restoring the saved primary before the first acceptance.
+                if await self.links.restore_transport(pending_call=True):
+                    for wake in self.wakes.values():
+                        wake.set()
+                # A pinned signalling answer (or our acceptance of an inbound
+                # call) authorizes preparing both network paths before first PCM.
+                waiting = self.host != self.me["id"] or "accepted" in self.delivery.values()
+            await self.links.transport.recover_call(waiting, connected=bool(self.room and phase == "connected"))
+            if self.session.room:
+                self.session.room.route_received(self.links.transport.last_incoming(),self.links.transport.last_guard_return(),
+                                                 self.links.transport.pinned_received)
+
+    async def commands(self, reader):
+        # Keep recovery and UI commands serialized. A background window can
+        # throttle its timers, so an accepted call owns its own wakeup.
+        while True:
+            pending = asyncio.create_task(reader.readline())
+            try:
+                while self.links and (self.room or self.links.saved):
+                    recovering = self.last_connected_room == self.room and self.session.phase == "waiting"
+                    timeout = (.35 if recovering else 1) if self.room else max(.2, self.links.next_restore - time.monotonic())
+                    done, _ = await asyncio.wait([pending], timeout=timeout)
+                    if done:
+                        break
+                    if not await self.route_current():
+                        await self.shutdown()
+                        break
+                    try:
+                        if self.room:
+                            await self.advance_call(self.session.phase)
+                        else:
+                            await self.links.restore_transport()
+                    except OSError:
+                        continue
+                line = await pending
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            if not line:
+                return
+            yield line
+            # An unlocked profile can receive UI commands faster than the idle
+            # timer. Service its deadline after the command, including lock/close.
+            if self.links and not self.room and self.links.saved and time.monotonic() >= self.links.next_restore:
+                if await self.route_current():
+                    await self.links.restore_transport()
+                else:
+                    await self.shutdown()
+
+
+async def serve(voice):
+    track_module["_qa_startup_init"](voice)
+    lobby=Lobby(voice)
+    loop=asyncio.get_running_loop()
+    reader=asyncio.StreamReader(limit=512*1024)
+    pipe,_=await loop.connect_read_pipe(lambda:asyncio.StreamReaderProtocol(reader),sys.stdin.buffer)
+    task=asyncio.current_task()
+    for sig in (signal.SIGINT,signal.SIGTERM):loop.add_signal_handler(sig,task.cancel)
+    try:
+        async for line in lobby.commands(reader):
+            try:
+                cmd=json.loads(line)
+                value=await lobby.command(cmd["op"],cmd["arg"])
+                result={"value":value}
+            except track_module["TrackUnavailable"] as exc:
+                result={"error":str(exc)}
+            except (KeyError,ValueError,TypeError,OSError,sqlite3.Error,subprocess.SubprocessError,voice.VoiceError) as exc:
+                result={"error":str(exc)[:160] if isinstance(exc,ValueError) and str(exc).startswith(("Для приглашения","Это устройство уже подключено","Приглашение больше недоступно","Для Эфира","Несколько контактов","Карточки участников")) else "Не удалось выполнить действие. Проверьте быстрый профиль и подключение к Yggdrasil."}
+            print(json.dumps(result,ensure_ascii=True),flush=True)
+    finally:
+        pipe.close()
+        await lobby.shutdown()
+        if lobby.watch_route:lobby.watch_route.close()
+
+# BEGIN QA STARTUP OBSERVER
+Lobby.signal_stream = track_module["_qa_wrap"](16, Lobby.signal_stream)
+Lobby.receive = track_module["_qa_wrap"](24, Lobby.receive)
+# END QA STARTUP OBSERVER

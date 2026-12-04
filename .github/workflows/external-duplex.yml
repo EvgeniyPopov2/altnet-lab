@@ -1,11 +1,11 @@
-name: AltNet installed duplex cameras over WAN
+name: AltNet camera startup diagnostic
 on:
   push:
-    branches: [qa/air-hd-resume-wan-20261203]
+    branches: [qa/air-camera-startup-wan-20261204]
 permissions:
   contents: read
 concurrency:
-  group: altnet-hd-resume-wan-20261203
+  group: altnet-camera-startup-wan-20261204
   cancel-in-progress: false
 jobs:
   duplex:
@@ -17,11 +17,12 @@ jobs:
           persist-credentials: false
       - name: Validate frame and speech acceptance criteria
         run: |
-          /usr/bin/python3 -IBu tests/external-air-duplex-tests.py
-          /usr/bin/python3 -IBu tests/air-audio-trace-collect-tests.py
+          /usr/bin/python3 -IBu tests/air-camera-timeline-wan-tests.py
+          /usr/bin/python3 -IBu tests/air-camera-startup-tests.py
+          /usr/bin/python3 -IBu tests/air-camera-timeline.py --require-linux
       - name: Install exact tested Ubuntu archive without repacking
         env:
-          QA_TRANSFER: ${{ secrets.ALTNET_HD_RESUME_WAN_20261203 }}
+          QA_TRANSFER: ${{ secrets.ALTNET_CAMERA_STARTUP_WAN_20261204 }}
         run: /usr/bin/python3 -IBu tests/external-air-duplex.py install
       - name: Prepare disposable display, audio and camera
         run: |
@@ -33,11 +34,11 @@ jobs:
           if ! modinfo v4l2loopback >/dev/null 2>&1; then
             sudo apt-get install -y "linux-headers-$(uname -r)" v4l2loopback-dkms
           fi
-      - name: Measure both cameras and speakers through degradation and recovery
+      - name: Collect 45/45/60 camera timelines without outage; not product acceptance
         env:
-          QA_TRANSFER: ${{ secrets.ALTNET_HD_RESUME_WAN_20261203 }}
+          QA_TRANSFER: ${{ secrets.ALTNET_CAMERA_STARTUP_WAN_20261204 }}
           ALTNET_QA_RESULT: duplex-results.json
-        run: /usr/bin/python3 -IBu tests/external-air-duplex.py call
+        run: /usr/bin/python3 -IBu tests/external-air-startup-mount.py runner
       - name: Retain sanitized measurements even on failure
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -45,6 +46,7 @@ jobs:
           name: duplex-wan-measurements
           path: |
             duplex-results.json
+            duplex-results.startup-runtime.json
             duplex-audio-trace/*.json
           if-no-files-found: warn
           retention-days: 7
