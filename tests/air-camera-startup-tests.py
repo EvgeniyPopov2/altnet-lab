@@ -341,4 +341,63 @@ class Mount(unittest.TestCase):
         with self.assertRaises(ValueError):M['mount'](self.root,1000)
         self.assertEqual(len(self.calls),2)
 
+
+
+import contextlib
+import os
+def preserve_flag():
+    tree=ast.parse((HERE/'external-air-startup-mount.py').read_bytes())
+    fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='runner')
+    found=[n.value for n in ast.walk(fn) if isinstance(n,ast.Constant) and isinstance(n.value,str) and n.value.startswith('--preserve-env=')]
+    assert len(found)==1
+    return found[0]
+def load_guard():
+    path=HERE/'external-air-av.py'
+    if not path.exists():path=HERE.parents[1].with_name('air-camera-startup-qa')/'qa-candidate/tests/external-air-av.py'
+    tree=ast.parse(path.read_bytes());fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='bandwidth_control')
+    calls=[]
+    scope=dict(contextmanager=contextlib.contextmanager,ExitStack=contextlib.ExitStack,os=os,
+        overlay_interface=lambda:'owned-test-only',subprocess=types.SimpleNamespace(run=lambda argv,**kw:calls.append(argv)))
+    exec(compile(ast.Module(body=[fn],type_ignores=[]),str(path),'exec'),scope)
+    return scope['bandwidth_control'],calls
+class Environment(unittest.TestCase):
+    def test_exact_old_filter_reproduces_early_failure_before_tc(self):
+        guard,calls=load_guard()
+        with mock.patch.dict(os.environ,{},clear=True):
+            with self.assertRaisesRegex(RuntimeError,'Bandwidth test requires a GitHub-hosted runner'):
+                with guard():pass
+        self.assertEqual(calls,[])
+    def test_actual_runner_allowlist_retains_required_markers_and_no_general_environment(self):
+        flag=preserve_flag();keys=set(flag.split('=',1)[1].split(','))
+        self.assertEqual(keys,{'QA_TRANSFER','ALTNET_QA_RESULT','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP'})
+        source={'GITHUB_ACTIONS':'true','RUNNER_ENVIRONMENT':'github-hosted','RUNNER_TEMP':'/tmp/owned-fixture','UNRELATED_PRIVATE':'must-not-pass'}
+        filtered={k:v for k,v in source.items() if k in keys}
+        self.assertNotIn('UNRELATED_PRIVATE',filtered)
+        guard,calls=load_guard()
+        with mock.patch.dict(os.environ,filtered,clear=True):
+            with guard() as limit:self.assertTrue(callable(limit))
+        self.assertTrue(any('qdisc' in command for command in calls))
+        self.assertTrue(any('del' in command for command in calls))
+    def test_wrong_host_markers_still_fail_unchanged_gate(self):
+        for value in ({'GITHUB_ACTIONS':'false','RUNNER_ENVIRONMENT':'github-hosted'},
+                      {'GITHUB_ACTIONS':'true','RUNNER_ENVIRONMENT':'self-hosted'}):
+            guard,calls=load_guard()
+            with mock.patch.dict(os.environ,value,clear=True),self.assertRaises(RuntimeError):
+                with guard():pass
+            self.assertEqual(calls,[])
+    @unittest.skipUnless(os.name=='posix' and os.environ.get('GITHUB_ACTIONS')=='true','Actual hosted sudo/runuser environment proof')
+    def test_real_hosted_sudo_runuser_preserves_three_markers(self):
+        import json,pwd,subprocess
+        user=pwd.getpwuid(os.getuid()).pw_name
+        names=('GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_TEMP')
+        expected={k:os.environ[k] for k in names}
+        self.assertEqual(expected['RUNNER_ENVIRONMENT'],'github-hosted')
+        child='import json,os; print(json.dumps({k:os.environ.get(k) for k in '+repr(names)+'}))'
+        actual=[]
+        for flag in ('--preserve-env=QA_TRANSFER,ALTNET_QA_RESULT',preserve_flag()):
+            data=subprocess.check_output(['sudo','-n',flag,'/usr/sbin/runuser','-u',user,'--',
+                '/usr/bin/python3','-IB','-c',child],timeout=15)
+            actual.append(json.loads(data))
+        self.assertEqual(actual[0],dict.fromkeys(names))
+        self.assertEqual(actual[1],expected)
 if __name__=='__main__':unittest.main()

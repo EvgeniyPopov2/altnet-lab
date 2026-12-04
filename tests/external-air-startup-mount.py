@@ -149,7 +149,7 @@ def runner():
         script=Path(__file__).resolve().read_bytes()
         require(0<len(script)<=1024*1024)
         frozen='__file__='+repr(str(Path(__file__).resolve()))+'\n'+script.decode('utf-8')
-        code=subprocess.run(['sudo','-n','--preserve-env=QA_TRANSFER,ALTNET_QA_RESULT',
+        code=subprocess.run(['sudo','-n','--preserve-env=QA_TRANSFER,ALTNET_QA_RESULT,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,RUNNER_TEMP',
             'unshare','--mount','--propagation','private','/usr/bin/python3','-IB',
             '-c',frozen,'child',str(root),str(os.getuid())]).returncode
         receipt=Path(os.environ['ALTNET_QA_RESULT']).absolute().with_suffix('.startup-runtime.json')
