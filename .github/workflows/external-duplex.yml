@@ -1,11 +1,10 @@
 name: AltNet camera startup diagnostic
 on:
-  push:
-    branches: [qa/air-camera-startup-wan-20261204]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: altnet-camera-startup-wan-20261204
+  group: altnet-camera-startup-dispatch-wan-20261204
   cancel-in-progress: false
 jobs:
   duplex:
@@ -22,7 +21,7 @@ jobs:
           /usr/bin/python3 -IBu tests/air-camera-timeline.py --require-linux
       - name: Install exact tested Ubuntu archive without repacking
         env:
-          QA_TRANSFER: ${{ secrets.ALTNET_CAMERA_STARTUP_WAN_20261204 }}
+          QA_TRANSFER: ${{ secrets.ALTNET_CAMERA_STARTUP_DISPATCH_WAN_20261204 }}
         run: /usr/bin/python3 -IBu tests/external-air-duplex.py install
       - name: Prepare disposable display, audio and camera
         run: |
@@ -36,7 +35,7 @@ jobs:
           fi
       - name: Collect 45/45/60 camera timelines without outage; not product acceptance
         env:
-          QA_TRANSFER: ${{ secrets.ALTNET_CAMERA_STARTUP_WAN_20261204 }}
+          QA_TRANSFER: ${{ secrets.ALTNET_CAMERA_STARTUP_DISPATCH_WAN_20261204 }}
           ALTNET_QA_RESULT: duplex-results.json
         run: /usr/bin/python3 -IBu tests/external-air-startup-mount.py runner
       - name: Retain sanitized measurements even on failure
