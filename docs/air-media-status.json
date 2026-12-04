@@ -1770,6 +1770,13 @@
       "worstMatchedPsnrDeltaDb": -4.2426814829917845,
       "actualWANCandidate": false
     },
+    "cameraRenoTrial": {
+      "archiveSha256": "970c7b7508ce77b7f2a23546843c0333f25cfef19b5b3b33fb7c0201ea6280d7",
+      "cases": 6,
+      "allSixCompleted": false,
+      "accepted": false,
+      "liveWAN": false
+    },
     "temporalLayers": {
       "encoder": "software VP8",
       "nativeResolutions": [
