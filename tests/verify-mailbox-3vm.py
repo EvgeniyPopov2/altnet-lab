@@ -40,6 +40,12 @@ def devices(files):
     files['device-fixture.js']=fixture('device-tor')
 
 def main(installed=None):
+    showcase=None
+    if '--showcase-car' in sys.argv[3:]:
+        i=sys.argv.index('--showcase-car')
+        showcase=Path(sys.argv[i+1]).read_bytes()
+        del sys.argv[i:i+2]
+        assert installed is None and hashlib.sha256(showcase).hexdigest()=='bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3'
     assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges'}
     auto='--auto' in sys.argv[3:]
     bridges='--bridges' in sys.argv[3:]
@@ -104,7 +110,8 @@ def main(installed=None):
         for n in nodes:
             via=clients['node1'].get_transport() if n=='node3' and configs[n].get('privateHost') else None
             client=clients[n]=ssh({**configs[n],'authTimeout':45,'bannerTimeout':60},via)
-            stages[n]=qa['Stage'](n,client,files)
+            supplied={**files,'atlas.car':showcase} if showcase and n=='node1' else files
+            stages[n]=qa['Stage'](n,client,supplied)
             guests[n]=qa['GeckoGuest'](stages[n],'ubuntu-mailbox-guest.py',installed=installed)
         for n in nodes:
             cards[n]=receive(n,'card')['card']
@@ -148,6 +155,67 @@ def main(installed=None):
             result['sameTorDuringLink']=[receive(n,'checked')['same'] for n in nodes]
             assert all(result['sameTorDuringLink'])
         log('three listeners')
+        if showcase:
+            def wait_cards(expected,limit=260):
+                end=time.monotonic()+limit
+                last=None
+                while time.monotonic()<end:
+                    for n in nodes:order(n,'card-status')
+                    row=[receive(n,'cards')['counts'] for n in nodes]
+                    if row!=last:
+                        log({'enabledAndVerified':row})
+                        last=row
+                    if row==expected:return
+                    time.sleep(2)
+                raise TimeoutError('No verified cards')
+            # Обновления создаются после передачи исходных карточек и привязки.
+            # Ни новые карточки, ни сайт координатор получателям не передаёт.
+            for n in nodes:order(n,'edit-card')
+            for n in nodes:receive(n,'edited')
+            log('profiles edited independently')
+            until(lambda rows:all(r['phase']=='listening' and r['paired']==2 for r in rows),180)
+            order('node1','cards','node2')
+            receive('node1','done')
+            wait_cards([[1,0],[0,0],[0,0]])
+            until(lambda rows:rows[0]['phase']=='listening',180)
+            for pairs in rounds:
+                batch=[(n,m) for n,m in pairs if (n,m)!=('node1','node2')]
+                for n,m in batch:order(n,'cards',m)
+                for n,m in batch:receive(n,'done')
+                until(lambda rows:all(r['phase']=='listening' for r in rows),180)
+            wait_cards([[2,2]]*3)
+            order('node1','refresh-card')
+            receive('node1','edited')
+            log('node1 changed its callsign and bio after all six cards were verified')
+            stamp=time.monotonic()
+            for n in nodes:
+                order(n,{'node1':'read-card','node2':'open-cid','node3':'read-publisher'}[n],
+                      'node2' if n=='node1' else 'node1')
+            for n in nodes:receive(n,'seen')
+            result['liveUpdateAndOpenSeconds']=round(time.monotonic()-stamp,1)
+            log('node2 rendered the verified site from the card with empty caches')
+            for n in nodes:order(n,'restart')
+            for n in nodes:receive(n,'ready')
+            stamp=time.monotonic()
+            order('node3','address-cid')
+            receive('node3','site')
+            result['secondsColdAddress']=round(time.monotonic()-stamp,1)
+            result['siteFromNode1']=['node2','node3']
+            log('node3 opened ipfs://CID from the native address bar after restart with empty caches')
+            for n in nodes:
+                order(n,'read-card' if n=='node1' else 'read-publisher','node3' if n=='node1' else 'node1')
+            for n in nodes:receive(n,'seen')
+            result['retainedAfterRestart']=True
+            wait_cards([[2,2]]*3)
+            order('node2','cards','node1')
+            receive('node2','done')
+            wait_cards([[2,2],[1,1],[2,2]])
+            result['cardsDisabledLocally']=True
+            for n in nodes:order(n,'finish')
+            for n in nodes:receive(n,'finished');guests[n].finish()
+            result['locked']=True
+            log('complete')
+            return
         if bridges:
             for i,n in enumerate(nodes):order(n,'verify-bridge',nodes[(i+1)%3])
             types=[receive(n,'verified')['transport'] for n in nodes]
@@ -234,6 +302,7 @@ def main(installed=None):
         result['cleanup']=clean
         result['accepted']=clean and result.get('locked',False) and result.get('retainedAfterRestart',False)
         with output.open('x',encoding='utf-8') as f:json.dump(result,f,indent=2)
+        if showcase and result.get('locked'):assert result['accepted'] and result['cardsDisabledLocally']
     assert result['accepted']
 if __name__=='__main__':
     manifest=None

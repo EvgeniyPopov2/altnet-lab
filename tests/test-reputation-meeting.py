@@ -16,6 +16,65 @@ import reputation_mailbox as mail
 import anonymous_reputation_transport as transport
 
 
+class Showcases(unittest.IsolatedAsyncioTestCase):
+    cid = 'bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq'
+
+    async def test_close_during_auth_cleanup_does_not_enter_backoff(self):
+        catalog = mail.Showcase(None, None, {"index": 2}, None, None, Mock(side_effect=[True, False]))
+        catalog.request = Mock(side_effect=RuntimeError("controller closed"))
+        with patch.object(mail.asyncio, "sleep", AsyncMock()) as sleep:
+            await catalog.poll(None, asyncio.Semaphore(1))
+            sleep.assert_not_awaited()
+
+    async def test_no_card_or_cid_for_a_ratings_only_pair(self):
+        writer = Mock()
+        tls = writer.get_extra_info.return_value
+        cert = b'x'*256
+        tls.version.return_value = 'TLSv1.3'
+        tls.getpeercert.return_value = cert
+        tls.selected_alpn_protocol.return_value = mail.SHOWCASE
+        with self.assertRaises(ValueError):
+            transport._pin(writer, cert, duplex=True, series=True)
+        with self.assertRaises(ValueError):
+            transport._pin(writer, b'y'*256, showcase=True)
+        self.assertEqual(transport._pin(writer, cert, showcase=True), mail.SHOWCASE)
+
+    async def test_never_expose_paused_unlisted_or_inactive_site(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as home, patch.object(mail.Path, 'home', return_value=Path(home)), \
+                patch.object(mail.sys, 'platform', 'linux'):
+            root = Path(home)/'.local/share/altnet/published-car'
+            root.mkdir(parents=True)
+            for mode in ('tor', 'both'):
+                (root/'current').write_text(self.cid+' '+mode)
+                self.assertEqual(mail.active_publication(self.cid, [self.cid]), root/(self.cid+'.car'))
+                with self.assertRaises(ValueError):
+                    mail.active_publication(self.cid, [])
+                with self.assertRaises(ValueError):
+                    mail.active_publication('../current', ['../current'])
+            (root/'paused').touch()
+            with self.assertRaises(ValueError):
+                mail.active_publication(self.cid, [self.cid])
+            (root/'paused').unlink()
+            for active in (self.cid+' fast', 'other tor', ''):
+                (root/'current').write_text(active)
+                with self.assertRaises(ValueError):
+                    mail.active_publication(self.cid, [self.cid])
+
+    async def test_known_card_has_no_body_and_revocation_stops_request(self):
+        token = 'signed'
+        local = {'token':token, 'items':[self.cid]}
+        writer = Mock(drain=AsyncMock())
+        with patch.object(mail, '_read', AsyncMock(return_value={'card':hashlib.sha256(token.encode()).hexdigest()})), \
+                patch.object(mail, '_write', AsyncMock()) as header:
+            await mail.serve_showcase(None, writer, local, lambda:True, None)
+            header.assert_awaited_once_with(writer, {'size':0})
+            writer.write.assert_not_called()
+            with self.assertRaises(ValueError):
+                await mail.serve_showcase(None, writer, local, lambda:False, None)
+            self.assertEqual(header.await_count, 1)
+
+
 class WarmQueue(unittest.TestCase):
     def test_only_one_job_for_live_route_and_no_address_change(self):
         queue=asyncio.Queue(maxsize=1)

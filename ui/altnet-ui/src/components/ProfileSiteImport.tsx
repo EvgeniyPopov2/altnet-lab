@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import type {PrivacyProfile} from "../core/policy/types";
 import type {VerifiedSite} from "../core/sites/ipfsSitePackage";
 import {importSiteCar} from "../core/sites/importSiteCar";
+import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 
 type Props={profile:PrivacyProfile;root:string;mesh:boolean;onReady:(site:VerifiedSite)=>void};
 export default function ProfileSiteImport({profile,root,mesh,onReady}:Props){
@@ -10,8 +11,13 @@ export default function ProfileSiteImport({profile,root,mesh,onReady}:Props){
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const pending=useRef<AbortController|null>(null);
-  useEffect(()=>()=>pending.current?.abort(),[]);
-  async function load(source:"file"|"onion"|"mesh"){
+  const contacts=profile==="anon" && !!workspaceRecords();
+  useEffect(()=>{
+    // Отложенный старт исключает повторный запрос при повторном монтировании React.
+    const start=contacts?window.setTimeout(()=>void load("contacts"),0):undefined;
+    return ()=>{window.clearTimeout(start);pending.current?.abort();pending.current=null;};
+  },[contacts,profile,root]);
+  async function load(source:"file"|"onion"|"mesh"|"contacts"){
     if(pending.current || (source==="mesh" && !mesh))return;
     const request=new AbortController();
     pending.current=request;
@@ -20,7 +26,7 @@ export default function ProfileSiteImport({profile,root,mesh,onReady}:Props){
       const site=await importSiteCar(source==="file"?{source,file}:source==="onion"?{source,onion}:{source},root,profile,request.signal);
       if(!request.signal.aborted)onReady(site);
     }catch(e){
-      if(!request.signal.aborted)setError(e instanceof Error?e.message:"Не удалось проверить сайт.");
+      if(!request.signal.aborted)setError(source==="contacts"?"Через Tor не удалось получить проверенную копию. Убедитесь, что у обоих участников включён обмен карточками и публикация активна.":e instanceof Error?e.message:"Не удалось проверить сайт.");
     }finally{
       if(pending.current===request)pending.current=null;
       if(!request.signal.aborted)setBusy(false);
@@ -31,6 +37,7 @@ export default function ProfileSiteImport({profile,root,mesh,onReady}:Props){
     <code dir="ltr">{root}</code>
     <p>AltNet сверит содержимое с этим CID и сохранит копию только в {profile==="anon"?"анонимном":"быстром"} профиле. Сайт не попадёт в ваши публикации.</p>
     <fieldset disabled={busy}>
+      {contacts && <button type="button" onClick={()=>void load("contacts")}>Повторить поиск у контактов через Tor</button>}
       <label>Файл CAR<input type="file" accept=".car,application/vnd.ipld.car" onChange={e=>{setFile(e.target.files?.[0]??null);setError("");}}/></label>
       <button type="button" disabled={!file} onClick={()=>void load("file")}>Проверить и открыть</button>
       {profile==="anon"?<details>

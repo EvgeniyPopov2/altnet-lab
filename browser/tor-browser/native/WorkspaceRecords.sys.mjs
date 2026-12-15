@@ -475,9 +475,12 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
         };
         const runtime={...mailRuntime,guard:valid,
           failedRollback:()=>{securityFailed=true;notifySecurity();},
-          changed:()=>{for(const target of securityPanels)try{
-            target.messageManager.sendAsyncMessage(target===panel?"AltNet:RatingsChanged":"AltNet:AccountChanged");
-          }catch{}}
+          changed:revoked=>{
+            if(revoked){voice.release();closeAir();}
+            for(const target of securityPanels)try{
+              target.messageManager.sendAsyncMessage(target===panel?"AltNet:RatingsChanged":"AltNet:AccountChanged");
+            }catch{}
+          }
         };
         const box=backgroundMailbox(vault);
         if(token.kept){
@@ -877,18 +880,37 @@ async function publication(msg, changes) {
 
 let reads = 0;
 async function fetchSite(msg, role, changes) {
-  if (Services.appinfo.OS !== "Linux" || !["panel","viewer"].includes(role) ||
+  if (!["panel","viewer"].includes(role) ||
       !Array.isArray(changes) || changes.length !== 1 || reads >= 2) throw new Error("Маршрут недоступен");
   const { profile, cid, onion = "" } = changes[0];
+  const contacts = profile === "anon" && onion === "";
+  const viewerURI=role==="viewer"?msg.target.browsingContext.currentWindowGlobal.documentURI.spec:null;
+  if (Services.appinfo.OS !== "Linux" && !(Services.appinfo.OS === "WINNT" && contacts)) throw new Error();
   if (localOperation("panel","get","altnet.panic.v1") === "1" || profile !== selectedProfile() || !/^b[a-z2-7]{40,119}$/.test(cid) ||
-      (profile === "anon" ? !/^[a-z2-7]{56}\.onion$/.test(onion) : onion !== "")) throw new Error("Некорректный маршрут");
+      (!contacts && (profile === "anon" ? !/^[a-z2-7]{56}\.onion$/.test(onion) : onion !== ""))) throw new Error("Некорректный маршрут");
   if (role === "viewer") {
-    const uri = msg.target.browsingContext.currentWindowGlobal.documentURI.spec;
-    const params = new URLSearchParams(uri.split("?")[1]);
+    const params = new URLSearchParams(viewerURI.split("?")[1]);
     const address = params.get("address");
     if ((params.get("profile") ?? "anon") !== profile ||
-        (profile === "anon" ? address !== `alt://onion/${onion}/${cid}` :
+        (profile === "anon" && !contacts ? address !== `alt://onion/${onion}/${cid}` :
           !(address === `ipfs://${cid}` || address?.startsWith(`ipfs://${cid}/`) || address?.startsWith(`ipfs://${cid}#`)))) throw new Error("Адрес вкладки изменился");
+  }
+  if (contacts) {
+    const owner=privateSession;
+    const check=()=>{
+      if (!owner?.worker || privateSession!==owner || scope(msg)!==role || !mailOwner(owner.panel) ||
+          (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
+          owner.panel.ownerDocument.defaultView!==msg.target.ownerDocument.defaultView ||
+          (role==="panel" && owner.panel!==msg.target) || selectedProfile()!=="anon" ||
+          localOperation("panel","get","altnet.panic.v1")==="1") throw new Error("Запрос отменён");
+    };
+    check();
+    reads++;
+    try {
+      const car=await owner.worker.lookup(cid,check);
+      check();
+      return [car];
+    } finally { reads--; }
   }
   const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
   const script = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "altnet-linux", "site_transport.py");

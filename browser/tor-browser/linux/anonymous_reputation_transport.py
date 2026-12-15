@@ -29,6 +29,7 @@ MAX_FRAME = 65536
 # The fixed queue limit bounds storage; callers must surface a full queue.
 PERSIST_UNTIL = (1 << 63) - 1
 PROTOCOL = 'altnet-anon-reputation/1'
+SHOWCASE = 'altnet-anon-showcase/1'
 SERIES = 'altnet-anon-reputation/2'
 DUPLEX = 'altnet-anon-reputation/3'
 MAX_SERIES = 4
@@ -110,13 +111,14 @@ def _context(ctx, server):
         _check(not ctx.check_hostname)
 
 
-def _pin(writer, expected_der, *, series=False, duplex=False):
+def _pin(writer, expected_der, *, series=False, duplex=False, showcase=False):
     _check(isinstance(expected_der, bytes) and 128 <= len(expected_der) <= 8192)
     tls = writer.get_extra_info('ssl_object')
     peer = tls.getpeercert(binary_form=True) if tls else None
     _check(peer is not None and hmac.compare_digest(peer, expected_der) and tls.version() == 'TLSv1.3')
     protocol = tls.selected_alpn_protocol()
-    _check(protocol == PROTOCOL or (series and protocol == SERIES) or (duplex and protocol == DUPLEX))
+    _check(protocol == PROTOCOL or (series and protocol == SERIES) or (duplex and protocol == DUPLEX)
+           or (showcase and protocol == SHOWCASE))
     return protocol
 
 
@@ -536,7 +538,7 @@ async def send_one(proxy, host, context, recipient_cert, token, *, current, prog
             sock.close()
 
 
-async def receive_one(reader, writer, sender_cert, *, current, save_verified, channel=None):
+async def receive_one(reader, writer, sender_cert, *, current, save_verified, channel=None, showcase=None):
     """Использовать только с персональным onion-listener и взаимным TLS 1.3.
 
     save_verified должен проверить anon-карточку и подпись оценки, устойчиво
@@ -544,7 +546,10 @@ async def receive_one(reader, writer, sender_cert, *, current, save_verified, ch
     """
     try:
         _check(callable(current) and current() and callable(save_verified))
-        protocol = _pin(writer, sender_cert, series=True, duplex=channel is not None)
+        protocol = _pin(writer, sender_cert, series=True, duplex=channel is not None, showcase=showcase is not None)
+        if protocol == SHOWCASE:
+            await showcase(reader, writer)
+            return
         if protocol == DUPLEX:
             _check(channel.binding[3:] == (sender_cert,current) and channel.save_verified is save_verified)
             await channel.attach(reader, writer, True).task
@@ -562,7 +567,7 @@ async def receive_one(reader, writer, sender_cert, *, current, save_verified, ch
         await writer.wait_closed()
 
 
-async def serve_onion_listener(listener, context, sender_cert, *, current, save_verified, channel=None):
+async def serve_onion_listener(listener, context, sender_cert, *, current, save_verified, channel=None, showcase=None):
     """Принимает только локальный сокет, уже выданный onion-брокером.
 
     Закрытие возвращённого сервера при блокировке профиля обязательно; функция
@@ -575,7 +580,8 @@ async def serve_onion_listener(listener, context, sender_cert, *, current, save_
     listener.setblocking(False)
     async def connected(reader, writer):
         try:
-            await receive_one(reader, writer, sender_cert, current=current, save_verified=save_verified, channel=channel)
+            await receive_one(reader, writer, sender_cert, current=current, save_verified=save_verified,
+                              channel=channel, showcase=showcase)
         except Exception:
             # Не выводить адреса, сертификаты и содержимое документов в журналы.
             pass

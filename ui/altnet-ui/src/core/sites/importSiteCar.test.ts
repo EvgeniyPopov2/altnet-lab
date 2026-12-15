@@ -21,6 +21,7 @@ describe("Импорт по адресу из карточки",()=>{
   });
   it("Tor и Yggdrasil не переключаются друг на друга, адрес из интернета не принимается",async()=>{
     const signal=new AbortController().signal;
+    await expect(importSiteCar({source:"contacts"},root,"fast",signal)).rejects.toThrow();
     await expect(importSiteCar({source:"onion",onion},root,"fast",signal)).rejects.toThrow();
     await expect(importSiteCar({source:"mesh"},root,"anon",signal)).rejects.toThrow();
     await expect(importSiteCar({source:"onion",onion:"https://example.test"},root,"anon",signal)).rejects.toThrow();
@@ -34,6 +35,17 @@ describe("Импорт по адресу из карточки",()=>{
     expect(batch.mock.calls[1][0]).toBe("altnet-ipfs-site-cache");
     batch.mockReset().mockResolvedValueOnce([new Uint8Array([0,2,7]).buffer]);
     await expect(importSiteCar(source,root,profile,new AbortController().signal)).rejects.toThrow();
+    expect(batch).toHaveBeenCalledTimes(1);
+  });
+  it("ищет в карточках без onion, сохраняет только проверенный CID в анонимном профиле",async()=>{
+    const signal=new AbortController().signal;
+    batch.mockResolvedValueOnce([data()]);
+    await importSiteCar({source:"contacts"},root,"anon",signal);
+    expect(batch.mock.calls[0]).toEqual(["site-transport",[{cid:root,profile:"anon"}]]);
+    expect(batch.mock.calls[1][1][0].key).toBe("profile:anon:"+root);
+    const wrong=await createSitePackage("Другой",[{path:"index.html",title:"Другой",html:"<p>А</p>"}]);
+    batch.mockReset().mockResolvedValueOnce([Uint8Array.from(wrong.car).buffer]);
+    await expect(importSiteCar({source:"contacts"},root,"anon",signal)).rejects.toThrow();
     expect(batch).toHaveBeenCalledTimes(1);
   });
   it("отмена во время получения и проверки не запускает запись",async()=>{

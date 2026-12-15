@@ -6,7 +6,7 @@ import {AccountService,readBook} from "../../../ui/altnet-ui/src/core/identity/a
 import {validateStored} from "../../../ui/altnet-ui/src/core/identity/accountStore.ts";
 import {describeEdit,performEdit} from "./AccountEdit.mjs";
 import {createEncryptedTorTable,openTorReader,sealTorState} from "./EncryptedTorTable.experimental.mjs";
-import {decodeMailbox,encodeMailbox,mailAction,planMailAction,routesFor,applyMailEvent,forgetMailbox,activeOwnPair} from "./TorMailbox.mjs";
+import {decodeMailbox,encodeMailbox,mailAction,planMailAction,routesFor,applyMailEvent,forgetMailbox,activeOwnPair,receiveShowcase} from "./TorMailbox.mjs";
 export {makeEndpoint,runMailbox} from "./MailWorker.mjs";
 import {inspectSessionIntro} from "./AccountStoredIntroVerifier.experimental.ts";
 
@@ -280,8 +280,14 @@ function makeSession(db,initial,session,reader,deviceRows) {
         const state=await loadMail(reader);
         const previous=initial.account;
         const waitingForAck=event.type==="incoming" && state.peers[event.index]?.meeting===true;
-        const next=await applyMailEvent(session,previous,state,event,controller.signal);
+        const card=event.type==="showcase"?await receiveShowcase(session,previous,state,event,controller.signal):null;
+        const next=card?card.row:await applyMailEvent(session,previous,state,event,controller.signal);
         check();guard();
+        if(card){
+          if(next===previous)return {changed:false,cids:card.cids};
+          requireState(next.vault===previous.vault && next.reputation===previous.reputation);
+          deviceRows.add(next);
+        }
         // Повтор уже записанного документа может подтвердить маршрут после
         // потери introAck. Сохраняем снятие флага даже без новой оценки.
         const confirmedByDelivery=waitingForAck && !state.peers[event.index].meeting;
@@ -290,11 +296,12 @@ function makeSession(db,initial,session,reader,deviceRows) {
         try{
           const sealed=await reader.prepare(next,bytes);
           try{
-            initial=saveMailbox(db,initial,next,sealed,guard,failedRollback);
+            initial=saveMailbox(db,initial,next,sealed,guard,failedRollback,card?next:undefined);
           }catch(error){sealed.reader.close();throw error;}
           reader.close();reader=sealed.reader;
           check();
           if(event.type==="intro"||event.type==="introAck")return "linked";
+          if(card)return {changed:true,cids:card.cids,restart:card.restart,revoked:card.revoked};
           return next!==previous;
         }finally{bytes.fill(0);}
       }finally{busy=false;}

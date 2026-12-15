@@ -230,7 +230,11 @@ def action(op,msg,selector=None):
         wait(approved,phase,30)
     except Exception:
         if visible('[data-tor-mailbox] [role=alert]'):
-            phase+='-alert'
+            phase+=browser.panel("""
+              const msg=win.document.querySelector('[data-tor-mailbox] [role=alert]').textContent;
+              return msg.startsWith('Не удалось подтвердить')?'-confirm':
+                msg.startsWith('Проверьте выбранный')?'-policy':msg.startsWith('Правка')?'-invalid':'-alert';
+            """)
         if visible('main[role=alert]'):
             phase+='-locked'
         raise
@@ -322,6 +326,109 @@ def lock():
     wait(lambda:visible('[data-identity-action=unlock]'),phase,20)
     wait(lambda:browser.panel("return (await win.altNetSecurity.read()).sessionLocked && await win.altNetSecurity.mailStatus()===null;"),phase,25)
 
+def edit_card(publisher, refresh=False):
+    global phase
+    phase='edit-showcase'
+    browser.panel("win.location.hash='#section/profile';return true;")
+    wait(lambda:visible('.pc-edit'),phase,15)
+    click(browser,'.pc-edit')
+    if refresh:
+        assert publisher and visible('[data-card-bio]')
+        fields=[('[data-identity-field=callsign]','Орион'),('[data-card-bio]','Полевой атлас II')]
+    else:
+        for selector in ('[data-showcase]','.pc-choices button[aria-label="Комета"]',
+                         '.pc-choices button[aria-label="Лёд"]'):
+            click(browser,selector)
+        fields=[('[data-card-bio]','Полевой атлас' if publisher else 'Северное сияние')]
+    if publisher and not refresh:
+        click(browser,'.pc-materials button.id-link')
+        fields.extend([('.pc-edit-item input[maxlength="60"]','Звёздная карта'),
+                       ('.pc-edit-item input[maxlength="200"]',material)])
+    for selector,value in fields:
+        click(browser,selector)
+        browser.script('Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(arguments[0]);',value)
+        subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","ctrl+v"],check=True,timeout=5)
+        wait(lambda:browser.panel("return win.document.querySelector(args[0]).value===args[1];",selector,value),phase,10)
+    action('rename',{},'[data-identity-action=rename]')
+    phase='save-showcase'
+    wait(lambda:visible('[data-profile-card=self] .pc-bio'),phase,35)
+    browser.panel("win.location.hash='#section/reputation';return true;")
+    wait(lambda:visible('[data-mail-peer]'),phase,20)
+
+def see_card(peer, publisher, download):
+    global phase
+    phase='see-showcase'
+    browser.panel("win.location.hash='#section/profile';return true;")
+    sel='button[data-identity-contact="'+peer.split('/')[0]+'"]'
+    wait(lambda:visible(sel),phase,15)
+    click(browser,sel)
+    contact='[data-profile-card=contact]'
+    if publisher:
+        phase='live-update'
+        wait(lambda:browser.panel("""
+          const c=win.document.querySelector('[data-profile-card=contact]');
+          return c?.querySelector('.pc-bio')?.textContent==='Полевой атлас II' &&
+            c.querySelector('.pc-name span')?.textContent==='Орион';
+        """),phase,215)
+    else:
+        wait(lambda:visible(contact+' .pc-bio'),phase,45)
+    assert browser.panel("""
+      const c=win.document.querySelector('[data-profile-card=contact]');
+      return c.querySelector('.pc-bio').textContent===args[0] &&
+        !!c.querySelector('.bm-mark[data-glyph=comet][data-palette=frost]');
+    """,'Полевой атлас II' if publisher else 'Северное сияние')
+    if publisher:
+        click(browser,contact+' [data-card-tab=materials]')
+        assert browser.panel("""
+          const c=win.document.querySelector('[data-profile-card=contact]');
+          return c.querySelector('.pc-cid code').textContent===args[0] &&
+            c.querySelector('.pc-cid b').textContent==='Звёздная карта';
+        """,material)
+    if download:
+        phase='fetch-cid'
+        assert publisher and not (root/'atlas.car').exists()
+        def cache():
+            return browser.panel("""
+              const rows=await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto(
+                ['anon','fast'].map(p=>({op:'read',key:'profile:'+p+':'+args[0]})),content));
+              return rows.map(v=>v!==undefined);
+            """,material)
+        assert cache()==[False,False]
+        click(browser,contact+' [data-card-open]')
+        wait(lambda:visible('iframe[title="Орбита"]') or visible('.browser-profile-import [role=alert]'),phase,130)
+        assert visible('iframe[title="Орбита"]')
+        assert cache()==[True,False]
+    browser.panel("win.location.hash='#section/reputation';return true;")
+    wait(lambda:visible('[data-mail-peer]'),phase,20)
+
+def address_cid():
+    global phase
+    phase='address-cold-cache'
+    assert not (root/'atlas.car').exists()
+    assert browser.panel("""
+        const rows=await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto(
+          ['anon','fast'].map(p=>({op:'read',key:'profile:'+p+':'+args[0]})),content));
+        return rows.every(v=>v===undefined);
+    """,material)
+    browser.address('ipfs://'+material)
+    client=browser.client
+    client.call("Marionette:SetContext",{"value":"content"})
+    try:
+        def loaded():
+            return browser.script("""
+              const s=document.querySelector('iframe[title="Орбита"]');
+              return !!s || !!document.querySelector('[role=alert]');
+            """)
+        wait(loaded,phase,138)
+        assert browser.script("return !!document.querySelector('iframe[title=\"Орбита\"]');")
+        phase='address-render'
+        el=client.call("WebDriver:FindElement",{"using":"css selector","value":"iframe"})["value"]
+        client.call("WebDriver:SwitchToFrame",{"element":el})
+        wait(lambda:'Северная обсерватория' in browser.script("return document.body?.innerText || '';"),phase,12)
+        client.call("WebDriver:SwitchToFrame",{"id":None})
+    finally:
+        client.call("Marionette:SetContext",{"value":"chrome"})
+
 def run():
     global phase,browser,linux,browser_pid
     linux=Path(sys.argv[2]).resolve(strict=True).parent/'Browser/altnet-linux'
@@ -331,6 +438,13 @@ def run():
         os.environ['HOME']=folder
         os.environ['TMPDIR']=folder
         os.umask(0o077)
+        publisher=(root/'atlas.car').is_file()
+        if publisher:
+            target=Path(folder)/'.local/share/altnet/published-car'
+            assert target.resolve().is_relative_to(base) and not target.exists()
+            target.mkdir(parents=True,mode=0o700)
+            (target/(material+'.car')).write_bytes((root/'atlas.car').read_bytes())
+            (target/'current').write_text(material+' tor',encoding='ascii')
         processes=set()
         for step in range(5):
             if managed and step==1:start_manager(stack)
@@ -366,6 +480,22 @@ def run():
                         current=state()
                         startup=mailbox_sample() if managed and current['phase']=='bridge' else None
                         send(status='state',state=current,bridge=bridge_sample(),mailboxBootstrap=startup)
+                    elif op=='address-cid':
+                        address_cid()
+                        send(status='site')
+                    elif op in ('edit-card','refresh-card'):
+                        edit_card(publisher,op=='refresh-card')
+                        send(status='edited')
+                    elif op in ('read-card','read-publisher','open-cid'):
+                        see_card(msg['peer'],op!='read-card',op=='open-cid')
+                        send(status='seen')
+                    elif op=='card-status':
+                        row=browser.panel("""
+                          const s=await win.altNetSecurity.mailStatus();
+                          const peers=s?.peers??[];
+                          return [peers.filter(p=>p.cards).length,peers.filter(p=>p.cardReady).length];
+                        """)
+                        send(status='cards',counts=row)
                     elif op=='votes':
                         send(status='votes',counts=material_votes())
                     elif op=='watch':
@@ -417,7 +547,7 @@ def run():
                         lock();locked=True;send(status='locked')
                     elif op=='login':
                         login();locked=False;send(status='ready')
-                    elif op in ('auto','offer','accept','send','disable','remove'):
+                    elif op in ('auto','offer','accept','send','disable','remove','cards'):
                         if op!='remove':select(msg['peer'])
                         result=action(op,msg)
                         send(status='done',code=result)

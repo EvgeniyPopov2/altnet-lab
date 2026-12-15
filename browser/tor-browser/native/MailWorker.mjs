@@ -41,6 +41,7 @@ function displayPeers(snapshot){
   return snapshot.peers.filter(p=>p.local||p.own).map(p=>({
     issuer:p.issuer,device:p.device,expires:routes.find(r=>snapshot.peers[r.index]===p)?.expires??p.local?.expires??0,
     ...(p.own?{own:true,review:0,lastSeen:0}:{}),
+    ...(p.cards?{cards:true}:{}),
     state:p.own?(routes.some(r=>snapshot.peers[r.index]===p)?"connecting":"invalid"):routes.some(r=>snapshot.peers[r.index]===p&&r.host)?"paired":
       routes.some(r=>snapshot.peers[r.index]===p&&r.meet)?"linking":
       !p.remote&&!p.meeting&&p.local.expires>Math.floor(Date.now()/1000)?"offer":"invalid",
@@ -53,7 +54,7 @@ function displayPeers(snapshot){
   }));
 }
 function sameDestinations(old,fresh){
-  const identity=r=>JSON.stringify([r.index,r.host,r.auth,r.cert,r.expires,r.local]);
+  const identity=r=>JSON.stringify([r.index,r.host,r.auth,r.cert,r.expires,r.local,r.showcase]);
   return old.routes.length===fresh.routes.length && old.routes.every((r,i)=>{
     const next=fresh.routes[i],a=old.peers[r.index],b=fresh.peers[next.index];
     if(!a||!b||a.issuer!==b.issuer||a.device!==b.device||r.index!==next.index||
@@ -74,6 +75,80 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
   let closed=false,timer,proc,running,delay=3000,phase="starting",transport=null,peers=[];
   let held=false,processing=false,snapshot,closing,holdTimer,resumeIdle;
   const valid=()=>{if(closed||held)throw Error();guard();};
+  let request=0;
+  const sources=new Map(),reads=new Map();
+  function clearCatalog(){
+    sources.clear();
+    for(const job of reads.values())job.finish(false);
+  }
+  function sitePart(event){
+    const job=reads.get(event.lookup);
+    if(!job)return; // ответ после отмены
+    const {size,chunk}=event;
+    try{
+      job.check();
+      if(job.index!==event.index)throw Error();
+      if("end" in event){
+        job.finish(event.end===true && !!job.bytes && job.bytes.length===job.offset);
+        return;
+      }
+      if(!Number.isSafeInteger(size) || size<=0 || size>72*1024*1024 ||
+         typeof chunk!=="string" || chunk.length>43691 || !/^[\w-]+$/.test(chunk))throw Error();
+      job.bytes??=new Uint8Array(size);
+      if(job.bytes.length!==size)throw Error();
+      const part=new Uint8Array(ChromeUtils.base64URLDecode(chunk,{padding:"reject"}));
+      if(!part.length||part.length>32768)throw Error();
+      job.bytes.set(part,job.offset);
+      job.offset+=part.length;
+    }catch{job.abort();}
+  }
+  async function lookup(cid,scope){
+    valid();scope();
+    if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
+    const deadline=Date.now()+118000;
+    // После входа зашифрованная книга подсказывает, кого имеет смысл
+    // дождаться. До подтверждения по живому парному каналу CID не отправляем.
+    while(!snapshot || (!snapshot.routes.some(r=>sources.get(r.index)?.includes(cid)) &&
+          snapshot.routes.some(r=>r.showcase && !sources.has(r.index) && r.knownItems?.includes(cid)))){
+      if(phase==="policy" || phase==="idle" || Date.now()>deadline-18000)throw Error();
+      await new Promise(resolve=>after(resolve,500));
+      valid();scope();
+    }
+    if(!proc)throw Error();
+    const child=proc;
+    const matches=snapshot.routes.filter(r=>r.showcase && sources.get(r.index)?.includes(cid));
+    for(const {index,expires} of matches){
+      valid();scope();
+      if(proc!==child || reads.size>=2 || Date.now()>=deadline)break;
+      if(expires<=Date.now()/1000 || !sources.get(index)?.includes(cid))continue;
+      try{
+        return await new Promise((resolve,reject)=>{
+          const lookup=++request;
+          let watch;
+          const job={index,offset:0,check(){
+            valid();scope();
+            if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
+               !sources.get(index)?.includes(cid))throw Error();
+          },finish(ok){
+            if(!reads.delete(lookup))return;
+            cancel(watch);
+            if(ok)resolve(job.bytes.buffer);
+            else {job.bytes?.fill(0);reject(Error());}
+          },abort(){
+            job.finish(false);
+            void child.stdin.write(JSON.stringify({lookup,cancel:true})+"\n").catch(()=>{});
+          }};
+          function checkScope(){
+            try{job.check();watch=after(checkScope,500);}catch{job.abort();}
+          }
+          reads.set(lookup,job);
+          watch=after(checkScope,500);
+          void child.stdin.write(JSON.stringify({lookup,index,cid})+"\n").catch(()=>job.finish(false));
+        });
+      }catch{ /* Следующий владелец, подписавший тот же CID. */ }
+    }
+    throw Error("Нет доступной публикации в проверенных карточках Tor");
+  }
   const schedule=ms=>{
     if(!closed)timer=after(()=>{
       running=connect().catch(()=>{if(!closed)phase="retry";}).finally(()=>{
@@ -94,7 +169,14 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
     peers=displayPeers(snapshot);
     if(!routes.length){phase="idle";delay=60000;return;}
     phase="starting";
-    const payload=JSON.stringify(routes)+"\n";
+    // У всех разрешённых пар одна и та же публичная карточка владельца.
+    let shared=false;
+    const payload=JSON.stringify(routes.map(({knownItems,...r})=>{
+      if(!r.showcase)return r;
+      if(shared)return {...r,showcase:true};
+      shared=true;
+      return r;
+    }))+"\n";
     if(payload.length>4*1024*1024)throw Error();
     const child=await spawn("serve");
     proc=child;
@@ -102,7 +184,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
     try{
       valid();
       await child.stdin.write(payload);
-      await lines(child,routes.some(r=>r.deviceSync)?4195328:65536,async event=>{
+      await lines(child,routes.some(r=>r.deviceSync||r.showcase)?4195328:65536,async event=>{
         // Пока владелец подтверждает правку, можно отложить только пустой
         // опрос своего устройства. Данные и квитанции не буферизуются.
         if(held && !closed && event.type==="device" && event.token===null && event.receipt===null &&
@@ -132,6 +214,27 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
           phase="listening";delay=3000;return;
         }
         if(!announced)throw Error();
+        if(event.type==="site"){sitePart(event);return;}
+        if(event.type==="showcase"){
+          const route=routes.find(r=>r.index===event.index && r.host && r.showcase);
+          if(!route || event.seq!==++sequence || route.expires<=Date.now()/1000)throw Error();
+          let ok=false;
+          try{
+            const result=await box.apply(event,valid,failedRollback);
+            valid();
+            if(result.changed)changed(result.revoked===true);
+            if(result.restart){clearCatalog();await child.stdin.write('{"stop":true}\n');return;}
+            const issuer=snapshot.peers[route.index].issuer;
+            for(const r of snapshot.routes)if(r.showcase && snapshot.peers[r.index].issuer===issuer){
+              r.knownItems=result.cids;
+              if(r.index===route.index || sources.has(r.index))sources.set(r.index,result.cids);
+            }
+            ok=true;
+          }catch{sources.delete(route.index);}
+          valid();
+          await child.stdin.write(JSON.stringify({seq:sequence,ok})+"\n");
+          return;
+        }
         if(event.type==="deviceProbe"){
           const route=routes.find(r=>r.index===event.index && r.deviceSync);
           if(!route?.meet?.startup || route.meet.listen!==true || route.expires<=Math.floor(Date.now()/1000))throw Error();
@@ -250,6 +353,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
       }
       if(phase!=="policy")phase="retry";
     }finally{
+      clearCatalog();
       snapshot=null;
       transport=null;
       await child.stdin.close().catch(()=>{});
@@ -262,10 +366,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
   }
   schedule(500);
   return {
+    lookup,
     // Удерживается только свободный обработчик. Входящий документ во
     // время ввода пароля закрывает его без выдачи квитанции.
     hold(){
-      if(closed||held||processing||!proc||phase!=="listening"||!snapshot ||
+      if(closed||held||processing||reads.size||!proc||phase!=="listening"||!snapshot ||
          snapshot.routes.some(r=>!r.deviceSync && (!r.host||r.meet)) ||
          peers.some(p=>p.own && (p.state!=="synced"||p.review||!p.lastSeen||
            Math.abs(Date.now()/1000-p.lastSeen)>35)) ||
@@ -311,7 +416,9 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
       }
       return true;
     },
-    status:()=>({phase,transport,peers:peers.map(p=>({...p,jobs:p.jobs.map(({kind,id,saved,outdated,reason,reused,recovery,timing})=>({
+    status:()=>({phase,transport,peers:peers.map(p=>({...p,
+      ...(p.cards?{cardReady:!!snapshot?.routes.some(r=>sources.has(r.index)&&snapshot.peers[r.index].device===p.device&&snapshot.peers[r.index].issuer===p.issuer)}:{}),
+      jobs:p.jobs.map(({kind,id,saved,outdated,reason,reused,recovery,timing})=>({
       kind,id,saved,outdated,reason,...(reused?{reused:true}:{}),...(recovery?{recovery:{...recovery}}:{}),
       ...(timing?{timing:{...timing}}:{})
     }))}))}),
@@ -319,6 +426,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
   };
   async function shutdown(){
       closed=true;cancel(timer);
+      clearCatalog();
       if(held)cancel(holdTimer);
       resumeIdle?.();
       const child=proc;

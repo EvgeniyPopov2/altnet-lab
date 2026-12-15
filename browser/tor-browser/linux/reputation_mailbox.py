@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import ssl
+import stat
 import sys
 import time
 
@@ -22,7 +23,8 @@ from anonymous_tor_credentials import TorClientAuthLeases
 from anonymous_tor_session import PrivateTorSession
 import anonymous_tor_session as platform_tor
 from bridge_tor import command
-from site_onion import onion_address
+from site_onion import onion_address, site_cid, MAX_CAR
+from anonymous_reputation_transport import SHOWCASE
 from mailbox_bridge import BridgeLease, direct_allowed
 
 
@@ -518,6 +520,136 @@ def enqueue_rating(command, lanes):
     queue.put_nowait([job])
 
 
+CARD_LIMIT = 1024 * 1024
+SITE_CHUNK = 32768
+
+
+def active_publication(cid, items):
+    # Не раздавать кэш просмотра, предыдущие публикации и файлы быстрого профиля.
+    if sys.platform != "linux" or site_cid(cid) not in items:
+        raise ValueError()
+    root = Path.home() / ".local/share/altnet/published-car"
+    active = root / "current"
+    if (root.is_symlink() or active.is_symlink() or (root / "paused").exists() or
+            active.read_text("ascii").split() not in ([cid, "tor"], [cid, "both"])):
+        raise ValueError()
+    return root / (cid + ".car")
+
+
+async def serve_showcase(reader, writer, local, current, sends):
+    request = await _read(reader)
+    if not current() or not isinstance(request, dict):
+        raise ValueError()
+    if set(request) == {"card"}:
+        data = local["token"].encode("ascii")
+        if not 0 < len(data) <= CARD_LIMIT:
+            raise ValueError()
+        same = request["card"] == hashlib.sha256(data).hexdigest()
+        await _write(writer, {"size": 0 if same else len(data)})
+        if not same and current():
+            writer.write(data)
+            await asyncio.wait_for(writer.drain(), 15)
+        return
+    if set(request) != {"cid"} or sends.locked():
+        raise ValueError()
+    cid = request["cid"]
+    async with sends:
+        path = active_publication(cid, local["items"])
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_CAR:
+                raise ValueError()
+            remaining = info.st_size
+            await _write(writer, {"size": remaining})
+            while remaining:
+                if not current() or active_publication(cid, local["items"]) != path:
+                    raise ValueError()
+                data = stream.read(min(SITE_CHUNK, remaining))
+                if not data:
+                    raise ValueError()
+                remaining -= len(data)
+                writer.write(data)
+                await asyncio.wait_for(writer.drain(), 15)
+
+
+class Showcase:
+    """Отдельный ALPN поверх того же приватного onion и взаимной проверки пары."""
+    def __init__(self, tor, auth, route, peer, context, current, spares=None):
+        self.tor, self.auth, self.route = tor, auth, route
+        self.peer, self.context, self.current = peer, context, current
+        self.index = route["index"]
+        self.lookup = RecipientLookup()
+        self.spares = spares
+
+    @asynccontextmanager
+    async def request(self, query, limit):
+        r = self.route
+        if not self.current() or not await circuit(self.tor, self.current):
+            raise ValueError()
+        with self.auth.lease(r["host"], raw(r["auth"])):
+            # На холодном старте описание адреса может ещё не быть опубликовано.
+            # Обновляем его через тот же Tor, с общим лимитом запасных запросов.
+            async with self.lookup.pending(self.tor, r["host"], self.current, self.spares) as spare:
+                sock = await asyncio.wait_for(recipient_socket(self.tor, r["host"], self.current, spare), 38)
+            try:
+                if not self.current():
+                    raise ValueError()
+                reader, writer = await asyncio.wait_for(asyncio.open_connection(
+                    sock=sock, ssl=self.context, server_hostname=""), 15)
+            except BaseException:
+                sock.close()
+                raise
+            try:
+                if _pin(writer, self.peer, showcase=True) != SHOWCASE or not self.current():
+                    raise ValueError()
+                await _write(writer, query)
+                header = await _read(reader)
+                if (not self.current() or not isinstance(header, dict) or set(header) != {"size"} or
+                        type(header["size"]) is not int or not 0 <= header["size"] <= limit):
+                    raise ValueError()
+                yield reader, header["size"]
+            finally:
+                writer.close()
+
+    async def poll(self, confirm, slots):
+        known = None
+        delay = 5
+        while self.current():
+            try:
+                async with slots:
+                    async with self.request({"card": known}, CARD_LIMIT) as (reader, size):
+                        if not size and not known:
+                            raise ValueError()
+                        if size:
+                            data = await asyncio.wait_for(reader.readexactly(size), 25)
+                            ident = hashlib.sha256(data).hexdigest()
+                            if not await confirm(self.index, "showcase", ident, self.current,
+                                                 token=data.decode("ascii")):
+                                raise ValueError()
+                            known = ident
+                delay = 5
+                await asyncio.sleep(60)
+            except (OSError, ValueError, RuntimeError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+                # Отзыв разрешения закрывает Tor. Освобождение клиентского ключа
+                # может заменить CancelledError ошибкой уже закрытого контроллера.
+                if not self.current():
+                    return
+                await asyncio.sleep(delay)
+                delay = min(90, delay * 2)
+
+    async def fetch(self, lookup, cid):
+        async with self.request({"cid": site_cid(cid)}, MAX_CAR) as (reader, size):
+            if not size:
+                raise ValueError()
+            left = size
+            while left:
+                data = await asyncio.wait_for(reader.readexactly(min(left, SITE_CHUNK)), 20)
+                if not self.current():
+                    raise ValueError()
+                left -= len(data)
+                emit(type="site", lookup=lookup, index=self.index, size=size, chunk=b64(data))
+
+
 async def serve():
     inbox = asyncio.StreamReader(limit=DEVICE_LIMIT+1024)
     loop = asyncio.get_running_loop()
@@ -536,6 +668,14 @@ async def serve():
     began = time.monotonic()
     if not isinstance(routes, list) or not 1 <= len(routes) <= 64:
         raise ValueError()
+    shared = None
+    for r in routes:
+        if r.get("showcase") is True:
+            if not shared:
+                raise ValueError()
+            r["showcase"] = shared
+        elif isinstance(r.get("showcase"), dict):
+            shared = r["showcase"]
     stop = asyncio.Event()
     listening = asyncio.Event()
     gate = asyncio.Lock()
@@ -544,6 +684,23 @@ async def serve():
     awaiting = None
     pending_listeners = {}
     lanes = {}
+    catalogs = {}
+    downloads = {}
+    polls = asyncio.Semaphore(2)
+    spares = asyncio.Semaphore(1)
+    sends = asyncio.Semaphore(2)
+
+    async def download(key, catalog, cid):
+        success = False
+        try:
+            await asyncio.wait_for(catalog.fetch(key, cid), 105)
+            success = catalog.current()
+        except (OSError, ValueError, RuntimeError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+            pass
+        finally:
+            downloads.pop(key, None)
+            if not stop.is_set():
+                emit(type="site", lookup=key, index=catalog.index, end=success)
 
     async def commands(reader):
         try:
@@ -551,6 +708,18 @@ async def serve():
                 data = json.loads(line)
                 if data == {'stop': True}:
                     return
+                if 'lookup' in data:
+                    key = data['lookup']
+                    if type(key) is not int or not listening.is_set():
+                        return
+                    if set(data) == {'lookup', 'cancel'} and data['cancel'] is True:
+                        if key in downloads:
+                            downloads[key].cancel()
+                        continue
+                    if key in downloads or len(downloads) >= 2 or data.get('index') not in catalogs:
+                        return
+                    downloads[key] = asyncio.create_task(download(key, catalogs[data['index']], data['cid']))
+                    continue
                 if 'enqueue' in data:
                     if not listening.is_set():
                         return
@@ -836,8 +1005,18 @@ async def serve():
                     return await confirm(r['index'], 'incoming', ident, current, token=token)
                 channel = DeliveryChannel((tor, r['host'], client, peer, current), save)
                 stack.callback(channel.close)
+                share = None
+                if r.get('showcase'):
+                    srv.set_alpn_protocols([SHOWCASE, DUPLEX, SERIES, PROTOCOL])
+                    _, ctx = contexts(local, peer)
+                    ctx.set_alpn_protocols([SHOWCASE])
+                    catalog = Showcase(tor, auth, r, peer, ctx, current, spares)
+                    catalogs[r['index']] = catalog
+                    tasks.append(asyncio.create_task(catalog.poll(confirm, polls)))
+                    async def share(reader, writer):
+                        await asyncio.wait_for(serve_showcase(reader, writer, r['showcase'], current, sends), 110)
                 servers.append(await serve_onion_listener(service.listener.dup(), srv, peer, current=current,
-                                                           save_verified=save, channel=channel))
+                                                           save_verified=save, channel=channel, showcase=share))
                 queue = asyncio.Queue(maxsize=1)
                 if r['index'] in lanes:
                     raise ValueError()
@@ -872,6 +1051,7 @@ async def serve():
             listening.set()
             for s in servers:
                 s.close()
+            tasks.extend(downloads.values())
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

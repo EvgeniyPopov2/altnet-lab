@@ -50,7 +50,8 @@ export default function ReputationMailbox({persona,entry,entries,withdraw,monito
       if((op==="offer"||op==="renew")&&result)setCode(result);
       if(op==="accept")setInput("");
       refresh();
-      setNotice(op==="queue"?queuedNotice:op==="accept"?"Код проверен и сохранён.":op==="disable"?"Обмен отключён.":op==="auto"?"Вы разрешили привязку.":"Код готов. Передайте его только выбранному контакту.");
+      setNotice(op==="cardsOn"?"Обмен карточками разрешён на этом устройстве.":op==="cardsOff"?"Обмен карточками отключён.":
+        op==="queue"?queuedNotice:op==="accept"?"Код проверен и сохранён.":op==="disable"?"Обмен отключён.":op==="auto"?"Вы разрешили привязку.":"Код готов. Передайте его только выбранному контакту.");
     }catch(e){setError(e instanceof Error?e.message:"Не удалось сохранить маршрут.");}
     finally{setBusy(false);}
   }
@@ -76,7 +77,17 @@ export default function ReputationMailbox({persona,entry,entries,withdraw,monito
       </div>
       {(!peer || peer.state==="offer") && <button className="rep-save" type="button" data-mail-auto disabled={busy} onClick={()=>void act("auto")}>
         <Link2 size={16}/> Связать через Tor</button>}
-      <p>Отправляется только выбранная вами история оценки. В Windows для связи нужен проверенный мост. В Ubuntu используются настройки мостов AltNet.</p>
+      {peer?.state==="paired" && <>
+        <button type="button" className={peer.cards?"rep-close":"rep-save"} disabled={busy}
+          data-mail-cards={peer.cards?"on":"off"} aria-pressed={!!peer.cards}
+          onClick={()=>void act(peer.cards?"cardsOff":"cardsOn")}>
+          <Link2 size={16}/> {peer.cards?"Отключить обмен карточками":"Обновлять карточки через Tor"}</button>
+        <small data-card-sync={peer.cardReady?"ready":peer.cards?"waiting":"off"}>
+          {peer.cardReady?"Карточка проверена. Сайты из подборки можно запрашивать по CID.":
+            peer.cards?"Ждём разрешения и подключения второго участника.":"Включите с обеих сторон для обновления позывного, оформления и подборки."}
+        </small>
+      </>}
+      <p>Оценки отправляются только по вашему выбору. В Windows для связи нужен проверенный мост. В Ubuntu используются настройки мостов AltNet.</p>
       {entry && <button className="rep-save" type="button" data-mail-send disabled={busy||peer?.state!=="paired"||!!(delivery&&!delivery.saved&&!delivery.outdated)} onClick={()=>void act("queue")}>
         <Send size={16}/> {withdraw?"Отправить отзыв":"Отправить оценку"} через Tor</button>}
       {delivery && <div role="status" data-mail-delivery={deliveryState(delivery)} data-mail-notice={notice===queuedNotice?true:undefined} className="rep-receipt">

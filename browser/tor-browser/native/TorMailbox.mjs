@@ -1,6 +1,6 @@
 // Только родительский процесс. В очередь попадает хеш явно выбранной версии.
 // Новая личная отметка не даёт разрешения на отправку другой версии.
-import {invitation,isPrimaryAccount,contactMeetingKeys,ownTorMeeting,openContactMailbox,sealContactMailbox,sealReputationData,signReputationV2}
+import {invitation,isPrimaryAccount,contactMeetingKeys,ownTorMeeting,openContactMailbox,sealContactMailbox,sealReputationData,signReputationV2,updateInvitation,sealAccountData}
   from "../../../ui/altnet-ui/src/core/identity/account.ts";
 import {readBook} from "../../../ui/altnet-ui/src/core/identity/accountService.ts";
 import {digest} from "../../../ui/altnet-ui/src/core/identity/accountCrypto.ts";
@@ -24,6 +24,7 @@ export function decodeMailbox(bytes){
   for(const p of data.peers){
     check(hex(p.issuer)&&hex(p.device)&&!seen.has(p.issuer+p.device)&&Array.isArray(p.jobs)&&p.jobs.length<=128);
     if("own" in p)check(p.own===true && !p.jobs.length && Object.keys(p).sort().join()==="device,issuer,jobs,own");
+    if("cards" in p)check(p.cards===true && !p.own && p.remote && p.local);
     seen.add(p.issuer+p.device);
   }
   return data;
@@ -44,6 +45,8 @@ export function mailAction(action){
     return {d,description:detail+"\nМоё устройство — "+d.device};
   }
   if(d.op==="auto")detail="Разрешить автоматическую привязку на срок до 28 дней? Оба устройства должны подтвердить связь. Отдельный Tor следует настройкам мостов AltNet. Если мосты включены, обмен ждёт проверенного моста. Оценки отправляются отдельно.";
+  else if(d.op==="cardsOn")detail="Автоматически обмениваться подписанными анонимными карточками через Tor? Контакт увидит вашу подборку и сможет запросить активную публикацию из неё. При открытии его сайта он увидит запрошенный CID. Нужно согласие обоих.";
+  else if(d.op==="cardsOff")detail="Отключить обмен карточками и поиск публикаций с этим устройством? Полученные ранее карточки и копии сайтов сохранятся.";
   else if(d.op==="offer")detail="Подготовить зашифрованный код для устройства контакта?";
   else if(d.op==="renew")detail="Заменить маршрут, отменить очередь и выпустить новый код? Оба устройства должны заново обменяться кодами.";
   else if(d.op==="accept"){
@@ -83,7 +86,7 @@ async function getRemote(session,live,p,now){
   return remote;
 }
 function disconnect(p){
-  p.jobs=[];delete p.local;delete p.remote;delete p.offer;delete p.signatureHash;delete p.meeting;
+  p.jobs=[];delete p.local;delete p.remote;delete p.offer;delete p.signatureHash;delete p.meeting;delete p.cards;
 }
 async function acceptIntro(session,card,p,code,now){
   check(p.local && p.local.expires>now && p.local.generation===p.generation);
@@ -150,6 +153,13 @@ export async function planMailAction(session,row,state,d,generate,guard){
   if(d.op==="accept"){
     check(!p.meeting);
     await acceptIntro(session,card,p,d.code,now);
+    return {row};
+  }
+  if(d.op==="cardsOff"){delete p.cards;return {row};}
+  if(d.op==="cardsOn"){
+    await getRemote(session,live,p,now);
+    guard();
+    p.cards=true;
     return {row};
   }
   check(d.op==="queue");
@@ -249,11 +259,45 @@ export async function routesFor(session,row,state,guard,receipts=new Set()){
         else jobs.push(version);
       }
       routes.push({index,meet,local:p.local,host:remote.route.onion,cert:remote.certificate,
+        ...(p.cards===true && card.length<=1048576?{
+          showcase:{token:card,items:session.personas.anon.showcase?.items.map(i=>i.cid)??[]},
+          knownItems:live.cards.anon.find(x=>x.id===p.issuer)?.showcase?.items.map(i=>i.cid)??[],
+        }:{}),
         auth:remote.clientAuth.privateKey,expires:Math.min(p.local.expires,remote.route.expires),jobs});
     }catch{ /* Отозванная карточка не должна останавливать остальные маршруты. */ }
     guard();
   }
   return routes;
+}
+// Разрешено только продолжение уже проверенной истории того же владельца.
+// Нельзя добавить новый контакт, воскресить удалённый или подменить доверие.
+export async function receiveShowcase(session,row,state,event,signal){
+  const p=state.peers[event.index];
+  check(p?.cards===true && !p.own && p.issuer!==session.personas.anon.id &&
+    typeof event.token==="string" && event.token.length<=1048576 && await digest(event.token)===event.hash);
+  const live=await readBook(session,row);
+  await getRemote(session,live,p,seconds());
+  const previous=peerCard(live,p);
+  const fresh=await updateInvitation(previous,event.token,"anon");
+  check(fresh.id===p.issuer && !fresh.air);
+  const cids=fresh.showcase?.items.map(item=>item.cid)??[];
+  signal.throwIfAborted();
+  if(previous===event.token)return {row,cids,restart:false};
+  const anon=live.book.anon.map(contact=>contact.token===previous?{...contact,token:event.token}:contact);
+  const book=await sealAccountData(session,JSON.stringify({anon,fast:live.book.fast}));
+  const next={...row,revision:row.revision+1,book};
+  await readBook(session,next);
+  const revoked=live.cards.anon.find(c=>c.id===p.issuer).devices.some(d=>
+    !d.revoked && !fresh.devices.some(active=>active.id===d.id && !active.revoked));
+  let restart=false;
+  for(const other of state.peers){
+    if(other.issuer===p.issuer && other.local && !fresh.devices.some(d=>d.id===other.device&&!d.revoked)){
+      disconnect(other);
+      restart=true;
+    }
+  }
+  signal.throwIfAborted();
+  return {row:next,cids,restart,revoked};
 }
 export async function applyMailEvent(session,row,state,event,signal){
   const p=state.peers[event.index];

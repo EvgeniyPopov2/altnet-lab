@@ -4,12 +4,21 @@ import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {runMailbox} from "../browser/tor-browser/native/MailWorker.mjs";
 
-async function connectedWorker(listeningForAck=false,apply,own=false){
+async function connectedWorker(listeningForAck=false,apply,own=false,cards=false){
   const action={op:"queue",issuer:"a".repeat(64),device:"b".repeat(64),kind:"content",id:"subject"};
   const job={token:"signed",hash:"c".repeat(64)};
   const peer={issuer:action.issuer,device:action.device,local:{key:"private"},jobs:[]};
   const route={index:0,local:peer.local,cert:"pin",auth:"permission",host:"onion",expires:Math.floor(Date.now()/1000)+100,jobs:[]};
   const snapshot={peers:[peer],routes:[route],receipts:new Set()};
+  if(cards){
+    peer.cards=true;
+    route.showcase={token:"private-card",items:[]};
+    if(cards==="cold")route.knownItems=[siteCid];
+    if(cards===2){
+      snapshot.peers.push({...peer,issuer:"d".repeat(64),device:"e".repeat(64)});
+      snapshot.routes.push({...route,index:1,host:"second"});
+    }
+  }
   if(own){
     peer.own=true;delete peer.local;
     snapshot.routes[0]={index:0,deviceSync:true,expires:route.expires,jobs:[],
@@ -51,6 +60,73 @@ async function connectedWorker(listeningForAck=false,apply,own=false){
   return {worker,writes,scheduled,action,job,fresh,emit,updated,done:()=>done,attach:()=>worker.attach(box,fresh,runtime,action)};
 }
 
+const siteCid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+test("CID запрашивается только после верификации и не попадает в состояние панели",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes}=await connectedWorker(false,()=>({changed:true,cids:[siteCid]}),false,true);
+  const scope=()=>{};
+  await assert.rejects(worker.lookup(siteCid,scope));
+  assert.equal(writes.length,1);
+  await emit({type:"showcase",seq:1,index:0});
+  assert.equal(worker.status().peers[0].cardReady,true);
+  assert.doesNotMatch(JSON.stringify(worker.status()),/private-card|bafyreie/);
+  await assert.rejects(worker.lookup("b"+"a".repeat(58),scope));
+  const result=worker.lookup(siteCid,scope);
+  assert.deepEqual(writes.at(-1),{lookup:1,index:0,cid:siteCid});
+  assert.equal(worker.hold(),false);
+  await emit({type:"site",lookup:1,index:0,size:3,chunk:"AQI"});
+  await emit({type:"site",lookup:1,index:0,size:3,chunk:"Aw"});
+  await emit({type:"site",lookup:1,index:0,end:true});
+  assert.deepEqual([...new Uint8Array(await result)],[1,2,3]);
+  await worker.close();
+  await assert.rejects(worker.lookup(siteCid,scope));
+});
+test("после входа ждём свежую карточку, локальный индекс остаётся у родителя",async()=>{
+  const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({changed:false,cids:[siteCid]}),false,"cold");
+  assert.doesNotMatch(JSON.stringify(writes),/knownItems|bafyreie/);
+  const result=assert.rejects(worker.lookup(siteCid,()=>{}));
+  assert.equal(writes.length,1);
+  await emit({type:"showcase",seq:1,index:0});
+  scheduled.get(500)();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(writes.at(-1).cid,siteCid);
+  await emit({type:"site",lookup:1,index:0,end:false});
+  await result;
+  await worker.close();
+});
+test("резервный источник получает CID только после отказа первого и лишь пока CID есть в его карточке",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes}=await connectedWorker(false,e=>({changed:true,cids:e.seq===3?[]:[siteCid]}),false,2);
+  for(let index=0;index<2;index++)await emit({type:"showcase",seq:index+1,index});
+  const result=worker.lookup(siteCid,()=>{});
+  assert.equal(writes.filter(w=>w.cid).length,1);
+  await emit({type:"site",lookup:1,index:0,end:false});
+  assert.deepEqual(writes.at(-1),{cid:siteCid,index:1,lookup:2});
+  await emit({type:"site",lookup:2,index:1,size:1,chunk:"Ag"});
+  await emit({type:"site",lookup:2,index:1,end:true});
+  assert.deepEqual([...new Uint8Array(await result)],[2]);
+  await emit({type:"showcase",seq:3,index:1});
+  const refused=assert.rejects(worker.lookup(siteCid,()=>{}));
+  await emit({type:"site",lookup:3,index:0,end:false});
+  await refused;
+  assert.deepEqual(writes.filter(w=>w.cid).map(w=>w.index),[0,1,0]);
+  await worker.close();
+});
+test("чужой маршрут, смена вкладки, неполный или слишком большой пакет отменяют чтение",async()=>{
+  const {worker,emit}=await connectedWorker(false,()=>({changed:false,cids:[siteCid]}),false,true);
+  await emit({type:"showcase",seq:1,index:0});
+  let lookup=0;
+  for(const payload of [{end:true},{size:72*1024*1024+1,chunk:"AA"},{index:3,end:true},{size:8,chunk:"AA"}]){
+    let active=true;
+    const refused=assert.rejects(worker.lookup(siteCid,()=>{if(!active)throw Error();}));
+    if(payload.size===8)active=false;
+    await emit({type:"site",lookup:++lookup,index:0,...payload});
+    await refused;
+  }
+  await worker.close();
+});
 const idle=seq=>({type:"device",index:0,seq,token:null,receipt:null});
 test("пустой опрос во время правки ждёт новое хранилище, срок Tor не продлевается",async()=>{
   const s=await connectedWorker(false,null,true);

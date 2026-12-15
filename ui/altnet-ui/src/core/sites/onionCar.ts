@@ -11,6 +11,17 @@ export async function fetchOnionCar(onion: string, cid: string, profile: Privacy
   return fetchCar("onion-car", { onion, cid, profile }, signal);
 }
 
+/** Только парный транспорт AltNet. Запрос CID не передаётся веб-серверу или DHT. */
+export async function fetchContactCar(cid:string,profile:PrivacyProfile,signal?:AbortSignal):Promise<Uint8Array>{
+  const native=workspaceRecords();
+  if(!native || profile!=="anon" || parseBrowserRoot(cid).toString()!==cid)throw new Error("Нужны приложение AltNet и анонимный профиль.");
+  signal?.throwIfAborted();
+  const [data]=await native.batch("site-transport",[{cid,profile}]);
+  signal?.throwIfAborted();
+  if(!(data instanceof ArrayBuffer) || !data.byteLength || data.byteLength>SITE_MAX_CAR_BYTES)throw new Error("Некорректный ответ контакта.");
+  return new Uint8Array(data);
+}
+
 export async function fetchMeshCar(cid: string, profile: PrivacyProfile, signal?: AbortSignal): Promise<Uint8Array> {
   if (profile !== "fast" || parseBrowserRoot(cid).toString() !== cid) throw new Error("Нужны быстрый профиль и канонический CIDv1.");
   return fetchCar("mesh-car", { cid, profile }, signal);

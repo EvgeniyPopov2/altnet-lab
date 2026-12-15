@@ -170,6 +170,43 @@ describe("Почтовый ящик Tor",()=>{
         self.receive=(event,guard=()=>{})=>backgroundMailbox(self.vault).apply(event,guard,()=>{throw Error();});
       }
   }
+  it("автообновление карточки сохраняет владельца и отметки, исключает откат, подмену и повторную запись",async()=>{
+    await fixture(async a=>fixture(async b=>{
+      await prepareContactPair(a,b);
+      const codeA=await a.action("offer"),codeB=await b.action("offer");
+      await a.action("accept",{code:codeB});
+      await b.action("accept",{code:codeA});
+      const packet=token=>({type:"showcase",index:0,token,hash:createHash("sha256").update(token).digest("hex")});
+      const old=packet(invitation(a.own.session,"anon"));
+      await expect(b.receive(old)).rejects.toThrow();
+      expect((await b.routes()).routes[0].showcase).toBeUndefined();
+      expect(await b.action("cardsOn")).toBe("unchanged");
+      expect((await b.routes()).routes[0].showcase.token).toBe(invitation(b.own.session,"anon"));
+      const cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+      const next=await renameAccount(a.own.session,{name:"Карта",callsign:"Комета",profile:"anon",
+        showcase:{glyph:"comet",palette:"frost",bio:"Атлас",items:[{cid,title:"Карта"}]}});
+      const event=packet(invitation(next.session,"anon")),before=b.state();
+      for(const bad of [packet(invitation(b.friend.session,"anon")),packet(invitation(next.session,"fast")),
+        packet(event.token+"x"),{...event,hash:old.hash},{...event,index:1}]){
+        await expect(b.receive(bad)).rejects.toThrow();
+      }
+      b.db.after=text=>{if(text.startsWith("UPDATE tor_anchor"))throw Error("disk");};
+      await expect(b.receive(event)).rejects.toThrow("disk");
+      b.db.after=null;
+      expect(b.state()).toEqual(before);
+      expect(await b.receive(event)).toMatchObject({changed:true,cids:[cid]});
+      const saved=b.state(),row=saved[0];
+      expect(row).toMatchObject({revision:before[0].revision+1,vault:before[0].vault,reputation:before[0].reputation});
+      expect((await readBook(b.own.session,row)).book.anon[0].token).toBe(event.token);
+      expect(await b.receive(event)).toMatchObject({changed:false,cids:[cid]});
+      await expect(b.receive(old)).rejects.toThrow();
+      expect(b.state()).toEqual(saved);
+      expect(await b.action("cardsOff")).toBe("unchanged");
+      await expect(b.receive(event)).rejects.toThrow();
+      expect((await b.routes()).routes[0].showcase).toBeUndefined();
+      await a.vault.close();await b.vault.close();lockAccount(next.session);
+    },false),false);
+  },60000);
   it("повтор подписанной оценки после новой привязки завершает встречу даже при потере introAck",async()=>{
     await fixture(async a=>fixture(async b=>{
       await prepareContactPair(a,b);

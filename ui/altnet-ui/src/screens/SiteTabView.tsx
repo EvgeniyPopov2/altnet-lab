@@ -36,7 +36,6 @@ export default function SiteTabView() {
         if (!records) return null;
         const sourceKey = target.profile + ":" + current.root;
         if (network.current?.key === sourceKey) return network.current.pending;
-        if (current.kind === "ipfs" && target.profile !== "fast") return null;
         const pending = records.batch("site-transport", [{ profile:target.profile, cid:current.root, onion:current.kind === "onion-share" ? current.onion : undefined }])
           .then(([bytes]) => {
             if (!(bytes instanceof ArrayBuffer)) throw new Error("Пустой ответ узла");

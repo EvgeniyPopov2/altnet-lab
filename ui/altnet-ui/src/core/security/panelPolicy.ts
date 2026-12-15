@@ -15,7 +15,7 @@ type PanelBridge = {
 };
 export type MailStatus={phase:string;transport?:"obfs4"|"webtunnel"|"snowflake"|null;peers:MailPeer[]};
 export type MailPeer={issuer:string;device:string;expires:number;state:string;
-  own?:boolean;review?:number;lastSeen?:number;
+  own?:boolean;review?:number;lastSeen?:number;cards?:boolean;cardReady?:boolean;
   jobs:{kind:string;id:string;saved:boolean;outdated:boolean;reused?:boolean;
     recovery?:{descriptor:boolean;parallel:boolean;recovered:boolean};reason?:"route"|"secure"|"receipt"|"local"}[]};
 declare global { interface Window { altNetSecurity?: PanelBridge } }
