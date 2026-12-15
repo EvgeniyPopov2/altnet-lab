@@ -3,6 +3,7 @@
 import {changeAccountPassword, lockAccount, openAccountData, openReputationData, unlockAccount, reopenEditedAccount}
   from "../../../ui/altnet-ui/src/core/identity/account.ts";
 import {AccountService,readBook} from "../../../ui/altnet-ui/src/core/identity/accountService.ts";
+import {digest} from "../../../ui/altnet-ui/src/core/identity/accountCrypto.ts";
 import {validateStored} from "../../../ui/altnet-ui/src/core/identity/accountStore.ts";
 import {describeEdit,performEdit} from "./AccountEdit.mjs";
 import {createEncryptedTorTable,openTorReader,sealTorState} from "./EncryptedTorTable.experimental.mjs";
@@ -178,7 +179,7 @@ export async function editMailbox({db,expected,guard,ask,failedRollback,action,g
 const mailboxes=new WeakMap();
 export function backgroundMailbox(vault){return mailboxes.get(vault);}
 // Пароля и функций панели в области видимости выданного сеанса нет.
-function makeSession(db,initial,session,reader,deviceRows) {
+function makeSession(db,initial,session,reader,deviceRows,replicaScope) {
   const controller=new AbortController(),pending=new Set();
   const check=()=>{
     controller.signal.throwIfAborted();
@@ -217,6 +218,7 @@ function makeSession(db,initial,session,reader,deviceRows) {
   let busy=false;
   const versions=new Map();
   mailboxes.set(vault,Object.freeze({
+    replicaScope,
     async device(index,token,known,guard,failedRollback){
       check();guard();requireState(!busy);busy=true;
       let updated;
@@ -272,7 +274,7 @@ function makeSession(db,initial,session,reader,deviceRows) {
       const receipts=new Set();
       const routes=await routesFor(session,initial.account,state,()=>{guard();check();},receipts);
       guard();check();
-      return {routes,peers:state.peers,receipts};
+      return {routes,peers:state.peers,receipts,replicaScope};
     },
     async apply(event,guard,failedRollback){
       check();guard();requireState(!busy);busy=true;
@@ -323,9 +325,10 @@ export async function openStoredTorSession({db,expected,guard,password}) {
     const identity=JSON.stringify([session.personas.anon.id,session.personas.fast.id]);
     const deviceRows=new WeakSet();
     reader=await openTorReader(row,initial.secret,initial.anchor,identity,password,deviceRows);
+    const replicaScope=await digest("altnet-tor-replicas-v1:"+session.personas.anon.id);
     guard();
     requireState(sameSnapshot(db,initial));
-    return makeSession(db,initial,session,reader,deviceRows);
+    return makeSession(db,initial,session,reader,deviceRows,replicaScope);
   } catch(error) {
     reader?.close();
     lockAccount(session);

@@ -92,6 +92,7 @@ describe("Почтовый ящик Tor",()=>{
         expect(await enable()).toBe("unchanged");
         const box=backgroundMailbox(session);
         const snapshot=await box.routes(()=>{});
+        expect(snapshot.replicaScope).toBe(box.replicaScope);
         expect(snapshot.routes).toHaveLength(1);
         expect(snapshot.routes[0].deviceSync).toBe(true);
         const initial=state();
@@ -351,16 +352,20 @@ describe("Открытие хранилища Tor при входе",()=>{
       const before=state(),login=()=>openStoredTorSession({db,expected:1,guard:()=>{},password:original});
       const first=await login();
       expect(Object.keys(first).sort()).toEqual(["check","close","revision","verifyContact"]);
+      const replicaScope=backgroundMailbox(first).replicaScope;
+      expect(replicaScope).toMatch(/^[a-f0-9]{64}$/);
       first.check();
       const pending=first.verifyContact("b".repeat(64),"c".repeat(64));
       const rejected=expect(pending).rejects.toThrow();
       await first.close();
       await rejected;
+      expect(backgroundMailbox(first)).toBeUndefined();
       expect(()=>first.check()).toThrow();
       expect(()=>first.verifyContact("b".repeat(64),"c".repeat(64))).toThrow();
       expect(state()).toEqual(before);
       await verifySecret(table);
       const second=await login();
+      expect(backgroundMailbox(second).replicaScope).toBe(replicaScope);
       sql.exec("UPDATE account_v1 SET reputation=book");
       expect(()=>second.check()).toThrow();
       await second.close();

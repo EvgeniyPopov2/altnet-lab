@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, BookMarked, Ellipsis, ExternalLink, Globe2, Hous
 import "./browserAlt.css";
 import LocalSiteFrame from "../components/LocalSiteFrame";
 import ProfileSiteImport from "../components/ProfileSiteImport";
+import TorCopies from "../components/TorCopies";
 import {importSiteCar} from "../core/sites/importSiteCar";
 import { isContactLink } from "../components/identity/contactAddress";
 import ReputationControl from "../components/identity/ReputationControl";
@@ -710,6 +711,7 @@ export default function BrowserAlt({
     const page = state.site.pages.find(item => item.path === address.path);
     if (!page) return <div role="alert" className="p-6 text-amber-100">Страница отсутствует в проверенном пакете. <button type="button" className="underline" onClick={() => setActiveUrl(`ipfs://${address.root}`)}>На главную сайта</button></div>;
     return <div className="browser-reader">
+      {privacyProfile==="anon" && <TorCopies key={address.root} cid={address.root}/>}
       <LocalSiteFrame key={`${activeTab.id}:${address.url}:${activeTab.reloadToken}`} frameRef={siteFrameRef} title={page.title} html={page.html} paths={state.site.pages.map(item => item.path)} fragment={address.fragment} resources={state.site.resources} pagePath={page.path} className="browser-page-frame" />
     </div>;
   };

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { SITE_MAX_CAR_BYTES } from "../core/sites/ipfsSitePackage";
 import { verifyCar } from "../core/sites/ipfsSiteCache";
 import { usePrivacyProfile } from "../core/settings/profile";
+import TorCopies from "./TorCopies";
 
 type Usage = {quota:number; reserve?:number; used:number|null; online?:boolean; additional:number; directory?:string};
 const gib=2**30;
@@ -9,7 +10,8 @@ const size=(bytes:number)=>new Intl.NumberFormat("ru-RU",{maximumFractionDigits:
 
 export default function NetworkStorage({panic}:{panic:boolean}){
   const [profile]=usePrivacyProfile();
-  if(panic || profile!=="fast")return null;
+  if(panic)return null;
+  if(profile==="anon")return <TorCopies/>;
   return <Storage/>;
 }
 

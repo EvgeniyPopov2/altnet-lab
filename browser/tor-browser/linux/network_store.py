@@ -19,6 +19,8 @@ from site_onion import MAX_CAR, site_cid
 
 STATE=Path.home()/".local/share/altnet/replica-policy"
 GIB=2**30
+MIB=2**20
+MAX_PINS=256
 NOFOLLOW=os.O_NOFOLLOW
 DIRECTORY=os.O_RDONLY|os.O_DIRECTORY|NOFOLLOW
 
@@ -62,15 +64,26 @@ def verify(data,cid):
 
 
 @contextmanager
-def policy_lock():
-    STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
-    with (STATE/"lock").open("a+b") as f:
+def policy_lock(state=None):
+    state=state or STATE
+    state.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if state.resolve(strict=True)!=state or state.stat().st_uid!=os.getuid():
+        raise ValueError("Небезопасный каталог политики")
+    with os.fdopen(os.open(state/"lock",os.O_CREAT|os.O_RDWR|NOFOLLOW,0o600),"r+b") as f:
         fcntl.flock(f,fcntl.LOCK_EX)
         yield
 
 
-def settings():
-    try:return json.loads((STATE/"policy.json").read_text())
+def settings(state=None):
+    directory=state or STATE
+    try:
+        with os.fdopen(os.open(directory/"policy.json",os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise ValueError()
+            cfg=json.loads(f.read(16384))
+        if state and (cfg["parent"]!=str(state) or Path(cfg["path"]).parent!=state or
+                      not re.fullmatch(r"altnet-replicas-[0-9a-f]{24}",Path(cfg["path"]).name)):
+            raise ValueError()
+        return cfg
     except FileNotFoundError:return None
 
 
@@ -85,12 +98,13 @@ def store(cfg):
     finally:os.close(fd)
 
 
-def configure(directory,quota,reserve):
+def configure(directory,quota,reserve,*,state=None):
     if any(type(n) is not int or not 0<=n<2**63 for n in (quota,reserve)):
         raise ValueError("Проверьте квоту и резерв")
-    with policy_lock():
-        cfg=settings()
+    with policy_lock(state):
+        cfg=settings(state)
         path=Path(directory)
+        if state and path!=state:raise ValueError()
         if not path.is_absolute():raise ValueError("Нужен абсолютный путь")
         if (quota or not cfg) and path.resolve(strict=True)!=path:raise ValueError("Нужен доступный путь без ссылок")
         if cfg:
@@ -106,13 +120,13 @@ def configure(directory,quota,reserve):
             finally:os.close(parent)
             cfg=dict(parent=str(path),path=str(path/name),device=s.st_dev,inode=s.st_ino)
         cfg.update(quota=quota,reserve=reserve)
-        with tempfile.NamedTemporaryFile(mode="w",dir=STATE,delete=False) as f:
+        with tempfile.NamedTemporaryFile(mode="w",dir=state or STATE,delete=False) as f:
             tmp=Path(f.name)
             try:
                 json.dump(cfg,f);f.flush();os.fsync(f.fileno())
             except BaseException:
                 tmp.unlink(missing_ok=True);raise
-        try:os.replace(tmp,STATE/"policy.json")
+        try:os.replace(tmp,(state or STATE)/"policy.json")
         finally:tmp.unlink(missing_ok=True)
 
 
@@ -128,10 +142,10 @@ def capacity(fd,cfg):
                 additional=max(0,min(cfg["quota"]-used,free-cfg["reserve"])))
 
 
-def pin(cid,data):
+def pin(cid,data,*,state=None):
     verify(data,cid)
-    with policy_lock():
-        cfg=settings()
+    with policy_lock(state):
+        cfg=settings(state)
         if not cfg or not cfg["quota"]:raise ValueError("Выделите место для публичных реплик")
         with store(cfg) as fd:
             name=cid+".car"
@@ -145,6 +159,7 @@ def pin(cid,data):
                     if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise ValueError("Ожидался обычный файл CAR")
                     verify(f.read(MAX_CAR+1),cid)
                 return
+            if state and len(os.listdir(fd))>=MAX_PINS:raise ValueError("Достигнут предел числа копий")
             if len(data)>capacity(fd,cfg)["additional"]:raise ValueError("Квота исчерпана или достигнут резерв тома")
             # Единственный писатель держит локальную блокировку до атомарного появления файла.
             tmp=".pending-"+secrets.token_hex(12)
@@ -158,23 +173,25 @@ def pin(cid,data):
                 except FileNotFoundError:pass
 
 
-def read(cid):
+def read(cid,*,state=None):
     site_cid(cid)
-    cfg=settings()
+    cfg=settings(state)
     if not cfg or not cfg["quota"]:raise FileNotFoundError()
     with store(cfg) as fd:
         with os.fdopen(os.open(cid+".car",os.O_RDONLY|os.O_NONBLOCK|NOFOLLOW,dir_fd=fd),"rb") as f:
-            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise ValueError("Ожидался обычный файл CAR")
+            s=os.fstat(f.fileno())
+            if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1:raise ValueError("Ожидался обычный файл CAR")
             data=f.read(MAX_CAR+1)
     verify(data,cid)
     return data
 
 
-def available(cid):
-    cfg=settings()
+def available(cid,*,state=None):
+    cfg=settings(state)
     if not cfg or not cfg["quota"]:return False
     with store(cfg) as fd:
-        return stat.S_ISREG(os.stat(site_cid(cid)+".car",dir_fd=fd,follow_symlinks=False).st_mode)
+        s=os.stat(site_cid(cid)+".car",dir_fd=fd,follow_symlinks=False)
+        return stat.S_ISREG(s.st_mode) and s.st_nlink==1
 
 
 def status():
@@ -187,7 +204,58 @@ def status():
                 "used":None,"additional":0,"online":False}
 
 
-if __name__=="__main__":
+def tor_state(namespace):
+    # Область выбирает разблокированный нативный профиль, а не страница сайта.
+    if not isinstance(namespace,str) or not re.fullmatch("[a-f0-9]{64}",namespace):
+        raise ValueError()
+    path=STATE.parent/"tor-replicas"/namespace
+    if path.resolve()!=path:raise ValueError()
+    return path
+
+
+def tor_status(state):
+    cfg=settings(state)
+    if not cfg:return dict(quota=0,reserve=512*MIB,used=0,additional=0,online=True,items=[])
+    try:
+        with store(cfg) as fd:
+            usage=capacity(fd,cfg)
+            items=[]
+            for name in sorted(os.listdir(fd)):
+                if not name.endswith(".car"):continue
+                s=os.stat(name,dir_fd=fd,follow_symlinks=False)
+                if s.st_nlink!=1 or not stat.S_ISREG(s.st_mode) or not 0<s.st_size<=MAX_CAR:
+                    raise ValueError()
+                items.append(dict(cid=site_cid(name[:-4]),bytes=s.st_size))
+                if len(items)>MAX_PINS:raise ValueError()
+            return dict(**usage,online=True,items=items)
+    except (OSError,ValueError):
+        return dict(quota=cfg["quota"],reserve=cfg["reserve"],used=None,additional=0,online=False,items=[])
+
+
+def tor_control(command,stream):
+    state=tor_state(command["namespace"])
+    op=command["op"]
+    if op=="configure":
+        quota,reserve=command["quota"],command["reserve"]
+        if not all(type(v) is int and 0<=v<=8388608 for v in (quota,reserve)):raise ValueError()
+        configure(state,quota*MIB,reserve*MIB,state=state)
+    elif op=="pin":
+        pin(command["cid"],stream.read(MAX_CAR+1),state=state)
+    elif op=="unpin":
+        with policy_lock(state),store(settings(state)) as fd:
+            os.unlink(site_cid(command["cid"])+".car",dir_fd=fd)
+            os.fsync(fd)
+    elif op!="status":raise ValueError()
+    return tor_status(state)
+
+
+if __name__=="__main__" and sys.argv[1:]==["tor"]:
+    try:
+        os.umask(0o077)
+        print(json.dumps(tor_control(json.loads(sys.stdin.buffer.readline(1024)),sys.stdin.buffer)))
+    except (OSError,ValueError,TypeError,KeyError):
+        sys.exit(1)
+elif __name__=="__main__":
     ap=argparse.ArgumentParser(description=__doc__)
     sub=ap.add_subparsers(dest="op",required=True)
     config=sub.add_parser("configure")

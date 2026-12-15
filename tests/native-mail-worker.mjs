@@ -14,6 +14,7 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
     peer.cards=true;
     route.showcase={token:"private-card",items:[]};
     if(cards==="cold")route.knownItems=[siteCid];
+    if(cards==="replica")snapshot.replicaScope="3".repeat(64);
     if(cards===2){
       snapshot.peers.push({...peer,issuer:"d".repeat(64),device:"e".repeat(64)});
       snapshot.routes.push({...route,index:1,host:"second"});
@@ -61,6 +62,83 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
 }
 
 const siteCid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+const replicaOffer=(cid,salt="1".repeat(32))=>({salt,tags:[
+  createHash("sha256").update("altnet-replica-v1:"+salt+":"+cid).digest("hex")
+]});
+test("холодный поиск ждёт объявление хранителя без карточки автора, старые метки истекают",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({changed:false,cids:[]}),false,"replica");
+  const result=worker.lookup(siteCid,()=>{});
+  await emit({type:"showcase",seq:1,index:0});
+  scheduled.get(500)();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(writes.filter(w=>w.lookup).length,0);
+  await emit({type:"replicas",index:0,offer:replicaOffer(siteCid)});
+  scheduled.get(500)();
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+  assert.deepEqual(writes.at(-1),{cid:siteCid,index:0,lookup:1,replica:true});
+  await emit({type:"site",lookup:1,index:0,size:1,chunk:"Ag"});
+  await emit({type:"site",lookup:1,index:0,end:true});
+  assert.deepEqual([...new Uint8Array(await result)],[2]);
+  // Время жизни маршрута в стенде ниже 150 с. Переходим к границе
+  // за счёт объявления, полученного до текущего момента.
+  const past=Date.now()-151000;
+  const now=t.mock.method(Date,"now",()=>past);
+  await emit({type:"replicas",index:0,offer:replicaOffer(siteCid)});
+  now.mock.restore();
+  await assert.rejects(worker.lookup(siteCid,()=>{}));
+  assert.equal(writes.filter(w=>w.lookup).length,1);
+  await worker.close();
+});
+test("смена области хранения исключает повторное использование процесса Tor",async()=>{
+  const s=await connectedWorker(false,null,false,"replica");
+  assert.ok(s.worker.hold());
+  s.fresh.replicaScope="4".repeat(64);
+  assert.equal(s.attach(),false);
+  await s.worker.close();
+});
+test("автор недоступен, CID уходит только подтверждённому хранителю после совпадения",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes}=await connectedWorker(false,()=>({changed:false,cids:[]}),false,2);
+  const offer=replicaOffer(siteCid);
+  await emit({type:"replicas",index:0,offer});
+  await emit({type:"showcase",seq:1,index:0});
+  await assert.rejects(worker.lookup(siteCid,()=>{}));
+  await emit({type:"showcase",seq:2,index:1});
+  await emit({type:"replicas",index:1,offer});
+  await assert.rejects(worker.lookup("b"+"a".repeat(58),()=>{}));
+  assert.equal(writes.filter(w=>w.lookup).length,0);
+  const result=worker.lookup(siteCid,()=>{});
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+  assert.deepEqual(writes.at(-1),{cid:siteCid,index:1,lookup:1,replica:true});
+  await emit({type:"site",lookup:1,index:1,size:2,chunk:"AQI"});
+  await emit({type:"site",lookup:1,index:1,end:true});
+  assert.deepEqual([...new Uint8Array(await result)],[1,2]);
+  const status=JSON.stringify(worker.status());
+  for(const field of [siteCid,offer.salt,offer.tags[0]])assert.ok(!status.includes(field));
+  await emit({type:"replicas",index:1,offer:null});
+  await assert.rejects(worker.lookup(siteCid,()=>{}));
+  assert.equal(writes.filter(w=>w.lookup).length,1);
+  await worker.close();
+});
+test("если копия недоступна, пробуем подтверждённую публикацию того же CID",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes}=await connectedWorker(false,e=>({changed:true,cids:e.index?[]:[siteCid]}),false,2);
+  for(let index=0;index<2;index++)await emit({type:"showcase",seq:index+1,index});
+  await emit({type:"replicas",index:1,offer:replicaOffer(siteCid)});
+  const result=worker.lookup(siteCid,()=>{});
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+  assert.deepEqual(writes.at(-1),{cid:siteCid,index:1,lookup:1,replica:true});
+  await emit({type:"site",lookup:1,index:1,end:false});
+  assert.deepEqual(writes.at(-1),{cid:siteCid,index:0,lookup:2});
+  await emit({type:"site",lookup:2,index:0,size:1,chunk:"AQ"});
+  await emit({type:"site",lookup:2,index:0,end:true});
+  assert.deepEqual([...new Uint8Array(await result)],[1]);
+  await worker.close();
+});
 test("CID запрашивается только после верификации и не попадает в состояние панели",async t=>{
   globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
   t.after(()=>delete globalThis.ChromeUtils);

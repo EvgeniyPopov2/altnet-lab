@@ -355,7 +355,67 @@ def edit_card(publisher, refresh=False):
     browser.panel("win.location.hash='#section/reputation';return true;")
     wait(lambda:visible('[data-mail-peer]'),phase,20)
 
-def see_card(peer, publisher, download):
+def replica_state():
+    return browser.panel("""
+      const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+      return [s.quota,s.used,s.items.map(item=>item.cid).join(',')];
+    """)
+
+def change_replica(pin):
+    global phase
+    phase='locate-replica-control'
+    selector='.browser-reader [data-tor-copies]' if pin else '[data-tor-copies]'
+    wait(lambda:visible(selector),phase,10)
+    phase='open-replica-settings'
+    click(browser,selector)
+    wait(lambda:visible('[data-copy-quota]') or visible('.tor-copies [role=alert]'),phase,12)
+    phase='read-replica-settings'
+    assert visible('[data-copy-quota]')
+    size=128*1024*1024
+    def saved(expected):
+        wait(lambda:replica_state()==expected or visible('.tor-copies [role=alert]'),phase,18)
+        assert replica_state()==expected
+    if pin:
+        phase='set-quota'
+        assert replica_state()==[0,0,'']
+        click(browser,'[data-copy-preset="128"]')
+        wait(lambda:visible('[data-copy-apply]:not(:disabled)'),phase,5)
+        click(browser,'[data-copy-apply]')
+        saved([size,0,''])
+        phase='pin-cid'
+        wait(lambda:visible('[data-copy-pin]:not(:disabled)'),phase,10)
+        click(browser,'[data-copy-pin]')
+        saved([size,1056,material])
+    else:
+        phase='pause-replica'
+        assert replica_state()==[size,1056,material]
+        click(browser,'[data-copy-pause]')
+        saved([0,1056,material])
+    if pin:click(browser,'dialog[open] [data-copy-close]')
+
+def remove_replica():
+    global phase
+    phase='remove-replica'
+    wait(lambda:visible('[data-copy-remove]'),phase,15)
+    click(browser,'[data-copy-remove]')
+    click(browser,'[data-copy-confirm]')
+    wait(lambda:replica_state()==[0,0,''],phase,12)
+    click(browser,'dialog[open] [data-copy-close]')
+
+def denied_replica():
+    global phase
+    phase='blocked-after-pause'
+    browser.client.sock.settimeout(155)
+    browser.client.call('WebDriver:SetTimeouts',{'script':150000})
+    assert browser.panel("""
+        try {
+          await win.altNetRecords.batch('site-transport',Cu.cloneInto([{profile:'anon',cid:args[0]}],content));
+          return false;
+        }catch{return true;}
+    """,material)
+    assert browser.panel("return !(await win.altNetSecurity.read()).sessionLocked;")
+
+def see_card(peer, publisher, download, pin=False):
     global phase
     phase='see-showcase'
     browser.panel("win.location.hash='#section/profile';return true;")
@@ -398,6 +458,7 @@ def see_card(peer, publisher, download):
         wait(lambda:visible('iframe[title="Орбита"]') or visible('.browser-profile-import [role=alert]'),phase,130)
         assert visible('iframe[title="Орбита"]')
         assert cache()==[True,False]
+        if pin:change_replica(True)
     browser.panel("win.location.hash='#section/reputation';return true;")
     wait(lambda:visible('[data-mail-peer]'),phase,20)
 
@@ -483,6 +544,21 @@ def run():
                     elif op=='address-cid':
                         address_cid()
                         send(status='site')
+                    elif op=='pin':
+                        see_card(msg['peer'],True,True,True)
+                        send(status='changed')
+                    elif op=='pause':
+                        change_replica(False)
+                        send(status='changed')
+                    elif op=='pin-retained':
+                        assert replica_state()==[128*1024*1024,1056,material]
+                        send(status='retained')
+                    elif op=='check-disabled':
+                        denied_replica()
+                        send(status='denied')
+                    elif op=='unpin':
+                        remove_replica()
+                        send(status='removed')
                     elif op in ('edit-card','refresh-card'):
                         edit_card(publisher,op=='refresh-card')
                         send(status='edited')

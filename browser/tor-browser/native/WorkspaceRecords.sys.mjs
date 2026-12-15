@@ -483,6 +483,7 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
           }
         };
         const box=backgroundMailbox(vault);
+        owner.replicaScope=box.replicaScope;
         if(token.kept){
           const fresh=await box.routes(guard);
           guard();vault.check();
@@ -772,6 +773,60 @@ const listenLocal = msg => {
     return { ok:true, value:localOperation(role,op,key,value) };
   } catch { return {ok:false}; }
 };
+// Операции с добровольными копиями разрешены только владельцу открытой
+// панели. CID, файл или путь из содержимого сайта здесь не принимаются.
+async function torReplicaSettings(msg,changes){
+  const owner=privateSession,win=msg.target.ownerDocument.defaultView;
+  function check(){
+    if(Services.appinfo.OS!=="Linux" || !owner?.replicaScope || owner!==privateSession ||
+       owner.panel!==msg.target || owner.inner!==msg.data.inner || owners.get(win)!==owner.panel ||
+       scope(msg)!=="panel" || !mailOwner(owner.panel) || securityBusy || securityFailed || passwordChange ||
+       selectedProfile()!=="anon" || readPolicy()?.panic || localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
+    owner.vault.check();
+  }
+  check();
+  if(!Array.isArray(changes)||changes.length!==1)throw Error();
+  const {op,key,value}=changes[0];
+  if(!["status","configure","pin","unpin"].includes(op) ||
+     (op!=="status" && (!msg.data.gesture || Services.focus.activeWindow!==win)))throw Error();
+  const command={op,namespace:owner.replicaScope};
+  let car;
+  if(op==="configure"){
+    if(![value?.quota,value?.reserve].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8388608))throw Error();
+    command.quota=value.quota;
+    command.reserve=value.reserve;
+  }else if(op==="pin" || op==="unpin"){
+    if(typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key) || value!==undefined)throw Error();
+    command.cid=key;
+    if(op==="pin"){
+      [car]=await workspaceRecordBatch(win,"altnet-ipfs-site-cache",[{op:"read",key:"profile:anon:"+key}]);
+      check();
+      // IndexedDB возвращает буфер из окна браузера. Проверяем его тип
+      // встроенным геттером без привязки к конструктору текущего модуля.
+      const length=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,"byteLength").get.call(car);
+      if(!length || length>72*1024*1024)throw Error();
+      car=new Uint8Array(car).slice().buffer;
+    }
+  }
+  const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+  const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","network_store.py");
+  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,"tor"]});
+  transports.add(proc);
+  const timer=setTimeout(()=>proc.kill(),24000);
+  try{
+    check();
+    await proc.stdin.write(JSON.stringify(command)+"\n");
+    if(car){check();await proc.stdin.write(car);}
+    check();
+    await proc.stdin.close();
+    let result="",part;
+    while((part=await proc.stdout.readString())){result+=part;if(result.length>32768)throw Error();}
+    if((await proc.wait()).exitCode!==0)throw Error();
+    check();
+    return [JSON.parse(result)];
+  }finally{clearTimeout(timer);transports.delete(proc);await proc.kill();}
+}
+
 async function replicaSettings(msg, changes) {
   if (owners.get(msg.target.ownerDocument.defaultView)!==msg.target) throw new Error();
   if (scope(msg)!=="panel" || Services.appinfo.OS!=="Linux" || selectedProfile()!=="fast" ||
@@ -1063,6 +1118,8 @@ const listenRecords = async msg => {
       }
     } else if (role === "panel" && bucket === "bridge-settings") {
       reply = {inner,id,ok:true,value:await bridgeSettings(msg,changes)};
+    } else if (role === "panel" && bucket === "tor-replica-settings") {
+      reply = {inner,id,ok:true,value:await torReplicaSettings(msg,changes)};
     } else if (role === "panel" && bucket === "replica-settings") {
       reply = {inner,id,ok:true,value:await replicaSettings(msg,changes)};
     } else if (role === "panel" && bucket === "site-publication") {

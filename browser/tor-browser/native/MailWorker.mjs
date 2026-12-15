@@ -54,6 +54,7 @@ function displayPeers(snapshot){
   }));
 }
 function sameDestinations(old,fresh){
+  if(old.replicaScope!==fresh.replicaScope)return false;
   const identity=r=>JSON.stringify([r.index,r.host,r.auth,r.cert,r.expires,r.local,r.showcase]);
   return old.routes.length===fresh.routes.length && old.routes.every((r,i)=>{
     const next=fresh.routes[i],a=old.peers[r.index],b=fresh.peers[next.index];
@@ -76,9 +77,10 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
   let held=false,processing=false,snapshot,closing,holdTimer,resumeIdle;
   const valid=()=>{if(closed||held)throw Error();guard();};
   let request=0;
-  const sources=new Map(),reads=new Map();
+  const sources=new Map(),offers=new Map(),reads=new Map();
   function clearCatalog(){
     sources.clear();
+    offers.clear();
     for(const job of reads.values())job.finish(false);
   }
   function sitePart(event){
@@ -106,21 +108,43 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
     valid();scope();
     if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
     const deadline=Date.now()+118000;
-    // После входа зашифрованная книга подсказывает, кого имеет смысл
-    // дождаться. До подтверждения по живому парному каналу CID не отправляем.
-    while(!snapshot || (!snapshot.routes.some(r=>sources.get(r.index)?.includes(cid)) &&
-          snapshot.routes.some(r=>r.showcase && !sources.has(r.index) && r.knownItems?.includes(cid)))){
-      if(phase==="policy" || phase==="idle" || Date.now()>deadline-18000)throw Error();
-      await new Promise(resolve=>after(resolve,500));
+    const tried=new Set(),matches=new WeakMap();
+    // Сверяем CID с объявлениями в памяти родителя. Ожидание отключённого
+    // автора не мешает использовать готовую копию другого участника.
+    while(Date.now()<deadline){
       valid();scope();
-    }
-    if(!proc)throw Error();
-    const child=proc;
-    const matches=snapshot.routes.filter(r=>r.showcase && sources.get(r.index)?.includes(cid));
-    for(const {index,expires} of matches){
-      valid();scope();
-      if(proc!==child || reads.size>=2 || Date.now()>=deadline)break;
-      if(expires<=Date.now()/1000 || !sources.get(index)?.includes(cid))continue;
+      if(phase==="policy" || phase==="idle" || reads.size>=2)break;
+      const child=proc;
+      let candidate,replica=false,waiting=!snapshot;
+      for(const r of snapshot?.routes??[]){
+        if(!r.showcase || r.expires<=Date.now()/1000)continue;
+        const index=r.index,offer=offers.get(index);
+        if(!sources.has(index)){
+          if(r.knownItems?.includes(cid) || snapshot.replicaScope)waiting=true;
+          continue;
+        }
+        if(offer?.tags && offer.until>Date.now() && !tried.has("copy"+index)){
+          if(!matches.has(offer)){
+            const tag=await digest("altnet-replica-v1:"+offer.salt+":"+cid);
+            valid();scope();
+            matches.set(offer,offer.tags.has(tag));
+          }
+          if(offers.get(index)===offer && matches.get(offer)){
+            candidate=r;replica=true;break;
+          }
+        }
+        if(!candidate && sources.get(index)?.includes(cid) && !tried.has("site"+index))candidate=r;
+        if(snapshot?.replicaScope && !offers.has(index))waiting=true;
+      }
+      if(!candidate){
+        if(!waiting || Date.now()>deadline-18000)break;
+        await new Promise(resolve=>after(resolve,500));
+        continue;
+      }
+      if(!child || child!==proc || reads.size>=2)break;
+      const {index,expires}=candidate;
+      tried.add((replica?"copy":"site")+index);
+      if(expires<=Date.now()/1000 || !(replica?sources.has(index):sources.get(index)?.includes(cid)))continue;
       try{
         return await new Promise((resolve,reject)=>{
           const lookup=++request;
@@ -128,7 +152,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
           const job={index,offset:0,check(){
             valid();scope();
             if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
-               !sources.get(index)?.includes(cid))throw Error();
+               !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
           },finish(ok){
             if(!reads.delete(lookup))return;
             cancel(watch);
@@ -143,11 +167,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
           }
           reads.set(lookup,job);
           watch=after(checkScope,500);
-          void child.stdin.write(JSON.stringify({lookup,index,cid})+"\n").catch(()=>job.finish(false));
+          void child.stdin.write(JSON.stringify({lookup,index,cid,...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
         });
-      }catch{ /* Следующий владелец, подписавший тот же CID. */ }
+      }catch{ /* Проверить следующий подходящий источник. */ }
     }
-    throw Error("Нет доступной публикации в проверенных карточках Tor");
+    throw Error("У проверенных контактов Tor нет доступной копии");
   }
   const schedule=ms=>{
     if(!closed)timer=after(()=>{
@@ -175,7 +199,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
       if(!r.showcase)return r;
       if(shared)return {...r,showcase:true};
       shared=true;
-      return r;
+      return {...r,showcase:{...r.showcase,scope:snapshot.replicaScope}};
     }))+"\n";
     if(payload.length>4*1024*1024)throw Error();
     const child=await spawn("serve");
@@ -215,6 +239,16 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
         }
         if(!announced)throw Error();
         if(event.type==="site"){sitePart(event);return;}
+        if(event.type==="replicas"){
+          const {index,offer}=event;
+          if(!sources.has(index) || !routes.some(r=>r.index===index&&r.showcase&&r.expires>Date.now()/1000))return;
+          if(offer===null){offers.set(index,null);return;}
+          if(typeof offer?.salt!=="string" || !/^[0-9a-f]{32}$/.test(offer.salt) ||
+             !Array.isArray(offer.tags) || !offer.tags.length || offer.tags.length>256 ||
+             !offer.tags.every(t=>typeof t==="string"&&/^[0-9a-f]{64}$/.test(t)))throw Error();
+          offers.set(index,{salt:offer.salt,tags:new Set(offer.tags),until:Date.now()+150000});
+          return;
+        }
         if(event.type==="showcase"){
           const route=routes.find(r=>r.index===event.index && r.host && r.showcase);
           if(!route || event.seq!==++sequence || route.expires<=Date.now()/1000)throw Error();
@@ -230,7 +264,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
               if(r.index===route.index || sources.has(r.index))sources.set(r.index,result.cids);
             }
             ok=true;
-          }catch{sources.delete(route.index);}
+          }catch{sources.delete(route.index);offers.delete(route.index);}
           valid();
           await child.stdin.write(JSON.stringify({seq:sequence,ok})+"\n");
           return;

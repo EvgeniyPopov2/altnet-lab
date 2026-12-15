@@ -38,6 +38,50 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             transport._pin(writer, b'y'*256, showcase=True)
         self.assertEqual(transport._pin(writer, cert, showcase=True), mail.SHOWCASE)
+        tls.selected_alpn_protocol.return_value = mail.REPLICAS
+        with self.assertRaises(ValueError):
+            transport._pin(writer, cert, duplex=True, series=True)
+        self.assertEqual(transport._pin(writer, cert, showcase=True), mail.REPLICAS)
+
+    def test_replica_offer_is_bounded_and_rotates_per_response(self):
+        state = Mock()
+        local = {"scope": "c"*64}
+        status = {"quota": 1024, "items": [{"cid": self.cid}]}
+        state.tor_status.return_value = status
+        with patch.dict(sys.modules, network_store=state), patch.object(mail.sys, "platform", "linux"):
+            self.assertIsNone(mail.replica_tags({}))
+            first, second = mail.replica_tags(local), mail.replica_tags(local)
+            self.assertNotEqual(first["salt"], second["salt"])
+            self.assertNotEqual(first["tags"], second["tags"])
+            self.assertNotIn(self.cid,json.dumps(first))
+            self.assertEqual(first["tags"],[hashlib.sha256(
+                ("altnet-replica-v1:"+first["salt"]+":"+self.cid).encode()).hexdigest()])
+            mail.check_tags(first)
+            for bad in (dict(first,scope=local["scope"]), dict(first,salt=""), dict(first,tags=[]),
+                        dict(first,tags=[self.cid]), dict(first,tags=first["tags"]*2),
+                        dict(first,tags=[f"{i:064x}" for i in range(257)])):
+                with self.assertRaises(ValueError):mail.check_tags(bad)
+            status["quota"]=0
+            self.assertIsNone(mail.replica_tags(local))
+
+    async def test_only_v2_can_get_a_copy_and_revocation_stops_stream(self):
+        local = {"scope": "b"*64,"items": []}
+        state = Mock()
+        state.read.return_value = b"x"*(mail.SITE_CHUNK+1)
+        writer = Mock(drain=AsyncMock())
+        state.available.side_effect=[True,True,False]
+        with patch.dict(sys.modules, network_store=state), patch.object(mail.sys,"platform","linux"), \
+                patch.object(mail, "_read", AsyncMock(return_value={"replica":self.cid})), \
+                patch.object(mail, "_write", AsyncMock()) as write:
+            sends=asyncio.Semaphore(1)
+            with self.assertRaises(ValueError):
+                await mail.serve_showcase(None, writer, local, lambda:True, sends)
+            state.read.assert_not_called()
+            with self.assertRaises(ValueError):
+                await mail.serve_showcase(None, writer, local, lambda:True, sends, True)
+            write.assert_awaited_once_with(writer,{"size":mail.SITE_CHUNK+1})
+            writer.write.assert_called_once_with(b"x"*mail.SITE_CHUNK)
+            self.assertFalse(sends.locked())
 
     async def test_never_expose_paused_unlisted_or_inactive_site(self):
         from tempfile import TemporaryDirectory

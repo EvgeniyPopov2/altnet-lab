@@ -18,7 +18,7 @@ def build(dist,*,installed=False):
     return files
 
 def add_runtime(files):
-    for name in ('reputation_mailbox','mailbox_bridge','bridge_runtime','anonymous_personal_onion','anonymous_tor_credentials',
+    for name in ('reputation_mailbox','network_store','mailbox_bridge','bridge_runtime','anonymous_personal_onion','anonymous_tor_credentials',
                  'anonymous_tor_session','anonymous_reputation_transport'):
         files[name+'.py']=(root/'browser/tor-browser/linux'/(name+'.py')).read_bytes()
     for name in ('bridge_tor','site_onion','bridge_route','bridge_manager','bridge_power','bridge_sources',
@@ -46,7 +46,9 @@ def main(installed=None):
         showcase=Path(sys.argv[i+1]).read_bytes()
         del sys.argv[i:i+2]
         assert installed is None and hashlib.sha256(showcase).hexdigest()=='bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3'
-    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges'}
+    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica'}
+    offline='--offline-replica' in sys.argv[3:]
+    if offline:assert showcase and '--auto' in sys.argv[3:]
     auto='--auto' in sys.argv[3:]
     bridges='--bridges' in sys.argv[3:]
     remove='--remove' in sys.argv[3:]
@@ -118,10 +120,18 @@ def main(installed=None):
             assert set(cards[n])=={'token','issuer','device'}
         assert len({c['issuer'] for c in cards.values()})==3
         log('three independent identities')
-        for n in nodes:guests[n].send({'peers':[cards[m] for m in nodes if n!=m],'bridges':bridges,'rateMaterial':installed is not None})
+        # Для копий проверяем цепочку. Читатель не получает даже исходную
+        # карточку автора, единственным общим контактом остаётся хранитель.
+        links={n:[m for m in nodes if n!=m and (not offline or 'node2' in (n,m))] for n in nodes}
+        counts=[len(links[n]) for n in nodes]
+        for n in nodes:guests[n].send({'peers':[cards[m] for m in links[n]],'bridges':bridges,'rateMaterial':installed is not None})
+        if offline:
+            assert links['node3']==['node2'] and links['node1']==['node2']
+            result['readerOnlyKnowsCustodian']=True
         for n in nodes:receive(n,'ready')
         log('signed in')
         rounds=[[(n,nodes[(i+step)%3]) for i,n in enumerate(nodes)] for step in (1,2)]
+        rounds=[[(n,m) for n,m in pairs if m in links[n]] for pairs in rounds]
         if auto:
             order('node1','auto','node2')
             assert receive('node1','done')['code'] is None
@@ -144,11 +154,11 @@ def main(installed=None):
                 log(op+' complete')
         codes.clear()
         if auto:
-            until(lambda rows:all(r['phase']=='listening' and r['paired']+r['linking']==2 for r in rows),180 if bridges else 60)
+            until(lambda rows:all(r['phase']=='listening' and r['paired']+r['linking']==k for r,k in zip(rows,counts)),180 if bridges else 60)
             for n in nodes:order(n,'watch')
             for n in nodes:receive(n,'watching')
-        until(lambda rows:all(r['paired']==2 and r['phase']=='listening' and not r['linking']
-            and not r['count'] and not r['pending'] for r in rows),300 if auto else (180 if bridges else 70))
+        until(lambda rows:all(r['paired']==k and r['phase']=='listening' and not r['linking']
+            and not r['count'] and not r['pending'] for r,k in zip(rows,counts)),300 if auto else (180 if bridges else 70))
         result['manualCodesTransferred']=0 if auto else 6
         if auto:
             for n in nodes:order(n,'same-tor')
@@ -173,7 +183,7 @@ def main(installed=None):
             for n in nodes:order(n,'edit-card')
             for n in nodes:receive(n,'edited')
             log('profiles edited independently')
-            until(lambda rows:all(r['phase']=='listening' and r['paired']==2 for r in rows),180)
+            until(lambda rows:all(r['phase']=='listening' and r['paired']==k for r,k in zip(rows,counts)),180)
             order('node1','cards','node2')
             receive('node1','done')
             wait_cards([[1,0],[0,0],[0,0]])
@@ -183,10 +193,45 @@ def main(installed=None):
                 for n,m in batch:order(n,'cards',m)
                 for n,m in batch:receive(n,'done')
                 until(lambda rows:all(r['phase']=='listening' for r in rows),180)
-            wait_cards([[2,2]]*3)
+            wait_cards([[k,k] for k in counts])
             order('node1','refresh-card')
             receive('node1','edited')
-            log('node1 changed its callsign and bio after all six cards were verified')
+            log('node1 changed its callsign and bio after all paired cards were verified')
+            if offline:
+                order('node2','pin','node1')
+                receive('node2','changed')
+                result['pinThroughUI']=True
+                log('node2 set 128 MiB and pinned the verified CAR')
+                order('node1','finish')
+                receive('node1','finished')
+                guests['node1'].finish()
+                qa['assert_no_stage_processes'](clients['node1'],[guests['node1'].profile,stages['node1'].directory])
+                result['authorExited']=True
+                log('node1 client stopped')
+                other=('node2','node3')
+                for n in other:order(n,'restart')
+                for n in other:receive(n,'ready')
+                order('node2','pin-retained')
+                receive('node2','retained')
+                result['retainedAfterRestart']=True
+                stamp=time.monotonic()
+                order('node3','address-cid')
+                receive('node3','site')
+                result['secondsOfflineAddress']=round(time.monotonic()-stamp,1)
+                log('node3 rendered site from cold CID with author offline')
+                order('node2','pause')
+                receive('node2','changed')
+                order('node3','check-disabled')
+                receive('node3','denied')
+                result['zeroQuotaStopsSharing']=True
+                order('node2','unpin')
+                receive('node2','removed')
+                result['copyRemoved']=True
+                for n in other:order(n,'finish')
+                for n in other:receive(n,'finished');guests[n].finish()
+                result['locked']=True
+                log('complete')
+                return
             stamp=time.monotonic()
             for n in nodes:
                 order(n,{'node1':'read-card','node2':'open-cid','node3':'read-publisher'}[n],
@@ -302,7 +347,7 @@ def main(installed=None):
         result['cleanup']=clean
         result['accepted']=clean and result.get('locked',False) and result.get('retainedAfterRestart',False)
         with output.open('x',encoding='utf-8') as f:json.dump(result,f,indent=2)
-        if showcase and result.get('locked'):assert result['accepted'] and result['cardsDisabledLocally']
+        if showcase and result.get('locked'):assert result['accepted'] and result['copyRemoved' if offline else 'cardsDisabledLocally']
     assert result['accepted']
 if __name__=='__main__':
     manifest=None

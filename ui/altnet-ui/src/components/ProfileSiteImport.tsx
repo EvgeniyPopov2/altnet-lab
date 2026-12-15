@@ -26,7 +26,7 @@ export default function ProfileSiteImport({profile,root,mesh,onReady}:Props){
       const site=await importSiteCar(source==="file"?{source,file}:source==="onion"?{source,onion}:{source},root,profile,request.signal);
       if(!request.signal.aborted)onReady(site);
     }catch(e){
-      if(!request.signal.aborted)setError(source==="contacts"?"Через Tor не удалось получить проверенную копию. Убедитесь, что у обоих участников включён обмен карточками и публикация активна.":e instanceof Error?e.message:"Не удалось проверить сайт.");
+      if(!request.signal.aborted)setError(source==="contacts"?"Через Tor не удалось получить проверенную копию. Проверьте обмен карточками и повторите поиск, когда автор или контакт с закреплённой копией будет в сети.":e instanceof Error?e.message:"Не удалось проверить сайт.");
     }finally{
       if(pending.current===request)pending.current=null;
       if(!request.signal.aborted)setBusy(false);

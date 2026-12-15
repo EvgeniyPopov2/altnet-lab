@@ -2,6 +2,7 @@
 import base64
 import concurrent.futures
 import hashlib
+import io
 import os
 from pathlib import Path
 import sys
@@ -17,7 +18,13 @@ def fixture(payload):
     raw=b"\x01\x55\x12\x20"+hashlib.sha256(payload).digest()
     cid="b"+base64.b32encode(raw).decode().lower().rstrip("=")
     h=b"\xa2\x65roots\x81\xd8\x2a\x58\x25\x00"+raw+b"\x67version\x01"
-    return cid, bytes([len(h)])+h+bytes([36+len(payload)])+raw+payload
+    size=len(raw)+len(payload)
+    prefix=bytearray()
+    while size>=128:
+        prefix.append(128+(size&127))
+        size>>=7
+    prefix.append(size)
+    return cid, bytes([len(h)])+h+prefix+raw+payload
 
 
 class Replicas(unittest.TestCase):
@@ -44,6 +51,75 @@ class Replicas(unittest.TestCase):
         self.assertEqual(store.read(self.a[0]),self.a[1])
         store.configure(self.parent,0,0)
         with self.assertRaises(FileNotFoundError):store.read(self.a[0])
+
+    def test_tor_requires_explicit_pins_and_separate_personas(self):
+        alice,bob="1"*64,"2"*64
+        cid,data=self.a
+        def action(op,scope=alice,**kw):
+            return store.tor_control(dict(namespace=scope,op=op,**kw),io.BytesIO(data))
+        store.configure(self.parent,4096,0)
+        store.pin(*self.a)
+        state=store.tor_state(alice)
+        self.assertEqual(action("status")["quota"],0)
+        self.assertFalse(state.exists())
+        with self.assertRaises(ValueError):action("pin",cid=cid)
+        self.assertEqual(action("configure",quota=1,reserve=0)["items"],[])
+        with self.assertRaises(ValueError):action("pin",cid=self.b[0])
+        for _ in range(2):
+            status=action("pin",cid=cid)
+            self.assertEqual(status["items"],[dict(cid=cid,bytes=len(data))])
+            self.assertEqual(status["additional"],store.MIB-len(data))
+        self.assertEqual(store.read(cid,state=state),data)
+        self.assertEqual(action("status",bob)["items"],[])
+        self.assertFalse(store.available(cid,state=store.tor_state(bob)))
+        self.assertEqual(action("configure",quota=0,reserve=0)["used"],len(data))
+        with self.assertRaises(FileNotFoundError):store.read(cid,state=state)
+        action("configure",quota=1,reserve=0)
+        self.assertEqual(store.read(cid,state=state),data)
+        path=Path(store.settings(state)["path"])/(cid+".car")
+        path.write_bytes(data[:-1]+b"x")
+        with self.assertRaises(ValueError):store.read(cid,state=state)
+        self.assertEqual(action("unpin",cid=cid)["items"],[])
+        self.assertFalse(path.exists())
+        self.assertEqual(store.read(cid),data)
+
+    def test_tor_limit_counts_car_overhead_and_preserves_existing_copies(self):
+        cid,car=fixture(bytes(range(256))*8192)
+        scope="5"*64
+        state=store.tor_state(scope)
+        def resize(mib):
+            return store.tor_control(dict(namespace=scope,op="configure",quota=mib,reserve=0),None)
+        def pin():
+            return store.tor_control(dict(namespace=scope,op="pin",cid=cid),io.BytesIO(car))
+        self.assertGreater(len(car),2*store.MIB)
+        resize(2)
+        with self.assertRaises(ValueError):pin()
+        self.assertEqual(resize(3)["used"],0)
+        self.assertEqual(pin()["used"],len(car))
+        self.assertEqual(resize(1)["additional"],0)
+        with self.assertRaises(ValueError):store.pin(*self.a,state=state)
+        self.assertEqual(store.read(cid,state=state),car)
+        self.assertEqual(resize(0)["used"],len(car))
+        self.assertFalse(store.available(cid,state=state))
+
+    def test_tor_scope_quota_reserve_and_file_count(self):
+        for namespace in ("../policy","",None,"x"*64):
+            with self.assertRaises(ValueError):store.tor_state(namespace)
+        scope="3"*64
+        state=store.tor_state(scope)
+        for bad in (-1,True,8388609,1.5):
+            with self.assertRaises(ValueError):
+                store.tor_control(dict(namespace=scope,op="configure",quota=bad,reserve=0),None)
+        store.configure(state,4096,2**62,state=state)
+        with self.assertRaises(ValueError):store.pin(*self.a,state=state)
+        store.configure(state,4096,0,state=state)
+        store.pin(*self.a,state=state)
+        with patch.object(store,"MAX_PINS",1):
+            with self.assertRaises(ValueError):store.pin(*self.b,state=state)
+        store.configure(state,0,0,state=state)
+        with self.assertRaises(ValueError):
+            store.tor_control(dict(namespace=scope,op="unpin",cid="../policy"),None)
+        self.assertEqual(store.tor_status(state)["used"],len(self.a[1]))
 
     def test_volume_and_competing_writers(self):
         store.configure(self.parent,len(self.a[1]),0)
