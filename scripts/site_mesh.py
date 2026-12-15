@@ -1,5 +1,6 @@
 """Получение CAR от настроенного узла Yggdrasil по привязанному к интерфейсу сокету."""
 from dataclasses import dataclass
+from contextlib import contextmanager
 import ipaddress
 import json
 import re
@@ -47,11 +48,8 @@ class MeshRoute:
             raise ValueError("Нужны интерфейс, локальный адрес, доверенный узел и порт")
         return cls(**fields)
 
-    def fetch(self, cid, ready):
-        cid = site_cid(cid)
-        if not ready():
-            raise OSError("Быстрый маршрут выключен")
-        deadline = time.monotonic() + MAX_SECONDS
+    @contextmanager
+    def connection(self):
         index = socket.if_nametoindex(self.interface)
         with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock:
             sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
@@ -67,4 +65,12 @@ class MeshRoute:
             sock.connect((self.peer, self.port))
             if sock.getsockname()[0] != self.source or sock.getpeername()[0] != self.peer:
                 raise OSError("Маршрут изменился")
+            yield sock
+
+    def fetch(self, cid, ready):
+        cid = site_cid(cid)
+        if not ready():
+            raise OSError("Быстрый маршрут выключен")
+        deadline = time.monotonic() + MAX_SECONDS
+        with self.connection() as sock:
             return receive_car(sock, f"[{self.peer}]:{self.port}", cid, ready, deadline)

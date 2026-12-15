@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useDragControls, useMotionValue } from "framer
 import type { SecurityEvent, SecuritySeverity } from "../../core/security/types";
 import { defaultTtlMs, subscribeSecurityEvents } from "../../core/security/bus";
 import { dismiss } from "../../core/security/storage";
+import "./securityCoach.css";
 
 type UiEvent = SecurityEvent & { _receivedAt: number };
 
@@ -69,6 +70,7 @@ function safeSavePos(x: number, y: number) {
 
 export function SecurityCoachHost() {
   const [events, setEvents] = useState<UiEvent[]>([]);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
 
   // Drag/position (перетаскивание окна подсказок)
   const dragControls = useDragControls();
@@ -125,7 +127,7 @@ export function SecurityCoachHost() {
   const containerClass = useMemo(
     () =>
       // Важно: делаем как “toast stack”, но с одной «шапкой» (перетаскивание)
-      "fixed bottom-4 right-4 z-[9999] w-[380px] max-w-[calc(100vw-2rem)] select-none",
+      "security-coach fixed bottom-4 right-4 z-[9999] w-[380px] max-w-[calc(100vw-2rem)] select-none",
     []
   );
 
@@ -134,6 +136,7 @@ export function SecurityCoachHost() {
       {hasAny && (
         <motion.div
           className={containerClass}
+          data-expanded={mobileExpanded}
           aria-live="polite"
           aria-relevant="additions"
           // animation: toast window slide + fade (по доктрине)
@@ -152,12 +155,12 @@ export function SecurityCoachHost() {
           {/* Header / drag handle */}
           <div
             className={[
-              "mb-2 flex items-center justify-between gap-2",
+              "security-coach-header mb-2 flex items-center justify-between gap-2",
               "rounded-xl border border-white/10 bg-slate-900/95 px-3 py-2 text-slate-100 shadow-lg backdrop-blur",
             ].join(" ")}
           >
             <div
-              className="min-w-0 cursor-grab text-xs font-semibold uppercase tracking-wide text-slate-200"
+              className="security-coach-drag min-w-0 cursor-grab text-xs font-semibold uppercase tracking-wide text-slate-200"
               title="Перетащите, чтобы переместить окно подсказок"
               onPointerDown={(e) => {
                 // Только шапкой, чтобы не мешать кнопкам внутри карточек
@@ -166,8 +169,13 @@ export function SecurityCoachHost() {
             >
               Подсказки безопасности
             </div>
+            <button type="button" className="security-coach-toggle" aria-expanded={mobileExpanded}
+              aria-controls="security-coach-events" onClick={() => setMobileExpanded(value => !value)}>
+              {events.some(event => event.severity === "critical") ? "Важное уведомление" : "Подсказки безопасности"} · {events.length}
+              <span aria-hidden="true">{mobileExpanded ? "⌄" : "⌃"}</span>
+            </button>
 
-            <div className="flex items-center gap-2">
+            <div className="security-coach-actions flex items-center gap-2">
               <button
                 type="button"
                 className="rounded-md px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white"
@@ -189,7 +197,7 @@ export function SecurityCoachHost() {
             </div>
           </div>
 
-          <div className="space-y-2">
+          <div id="security-coach-events" className="security-coach-events space-y-2">
             <AnimatePresence initial={false}>
               {events.map((ev) => (
                 <motion.div

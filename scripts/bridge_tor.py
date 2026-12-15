@@ -44,13 +44,32 @@ class Health:
         return self.progress == 100 and bool(self.hops)
 
 
+class BootstrapProgress:
+    """Локальный таймер одного запуска, без адресов и идентификаторов мостов."""
+    def __init__(self):
+        self.peak = -1
+        self.advanced = None
+        self.stalled = False
+
+    def observe(self, health, now):
+        if self.advanced is None or health.progress > self.peak:
+            self.peak = health.progress
+            self.advanced = now
+        # Загрузка каталога иногда надолго остаётся на одной стадии.
+        # После выхода на этот этап дополнительно требуем ошибки от Tor.
+        self.stalled = (health.bridges_enabled and not health.established
+                        and self.peak < 100 and
+                        ((health.repeated_failure and now-self.advanced >= 25)
+                         or (self.peak < 45 and now-self.advanced >= 45)))
+
+
 def inspect(stream):
     enabled = b"UseBridges=1" in command(stream, b"GETCONF UseBridges").splitlines()
     state = command(stream, b"GETINFO status/bootstrap-phase status/circuit-established")
     configured = command(stream, b"GETCONF Bridge")
     circuits = command(stream, b"GETINFO circuit-status")
     progress = re.search(rb"\bPROGRESS=(\d+)\b", state)
-    known = {m[1].decode().upper() for m in re.finditer(rb"(?im)^Bridge=(?:obfs4|snowflake) \S+ ([0-9a-f]{40}) ", configured)}
+    known = {m[1].decode().upper() for m in re.finditer(rb"(?im)^Bridge=(?:obfs4|snowflake|webtunnel) \S+ ([0-9a-f]{40}) ", configured)}
     data_purposes = {b"PURPOSE=GENERAL", b"PURPOSE=CONFLUX_LINKED"}
     hops = {m[1].decode().upper() for line in circuits.splitlines() if data_purposes.intersection(line.split())
             and b"ONEHOP_TUNNEL" not in line
@@ -76,7 +95,7 @@ class Instance:
             return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r') + '"'
 
         plugin = "./" + executable.name
-        transport_name = self.lines[0].split()[0]
+        transport_name = ",".join(dict.fromkeys(line.split()[0] for line in self.lines))
         options = ["DataDirectory " + path("data"), "ClientOnly 1", "UseBridges 1", "SocksPort auto IsolateSOCKSAuth",
                    "ControlPort auto", "ControlPortWriteToFile " + path("control.addr"), "CookieAuthentication 1",
                    "CookieAuthFile " + path("control.cookie"), "SafeLogging 1", "AvoidDiskWrites 1",

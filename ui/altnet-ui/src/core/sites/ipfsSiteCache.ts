@@ -54,13 +54,15 @@ async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectSt
   } finally { db.close(); }
 }
 
-export async function cacheVerifiedSite(car: Uint8Array, root: string, profile?: PrivacyProfile): Promise<VerifiedSite> {
+export async function cacheVerifiedSite(car: Uint8Array, root: string, profile?: PrivacyProfile, signal?: AbortSignal): Promise<VerifiedSite> {
+  signal?.throwIfAborted();
   if (!(car instanceof Uint8Array) || !car.length || car.length > SITE_MAX_CAR_BYTES) throw new Error("Некорректный размер архива сайта.");
   const snapshot = car.slice();
   const site = await verifyCar(snapshot, root);
+  signal?.throwIfAborted();
   const key = ipfsCacheKey(site.root, profile), native = workspaceRecords();
   if (native) await native.batch(DATABASE,[{op:"put",key,value:snapshot.buffer}]);
-  else await transact<void>("readwrite", store => { store.put(snapshot.buffer, key); });
+  else await transact<void>("readwrite", store => { signal?.throwIfAborted(); store.put(snapshot.buffer, key); });
   return site;
 }
 

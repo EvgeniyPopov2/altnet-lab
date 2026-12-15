@@ -1,0 +1,337 @@
+import {digest} from "../../../ui/altnet-ui/src/core/identity/accountCrypto.ts";
+// Процесс получает только отдельные ключи пары. Аккаунт, пароль, доступ
+// к SQLite и право сформировать подписанную оценку остаются у родителя.
+async function lines(proc,limit,consume){
+  let pending="",part;
+  while((part=await proc.stdout.readString())){
+    pending+=part;
+    let at;
+    while((at=pending.indexOf("\n"))>=0){
+      if(at>limit)throw Error();
+      const event=JSON.parse(pending.slice(0,at));
+      pending=pending.slice(at+1);
+      await consume(event);
+    }
+    if(pending.length>limit)throw Error();
+  }
+  if(pending)throw Error();
+}
+export async function makeEndpoint({spawn,after,cancel}){
+  const proc=await spawn("create");
+  const timer=after(()=>proc.kill(0),35000);
+  try{
+    await proc.stdin.close();
+    let result;
+    await lines(proc,4096,event=>{if(result)throw Error();result=event;});
+    if((await proc.wait()).exitCode!==0||!result)throw Error();
+    return result;
+  }finally{cancel(timer);await proc.kill();await proc.wait();}
+}
+// Только длительности и счётчики. Диагностика не участвует в проверке документа.
+function deliveryTiming(value){
+  if(!value||typeof value!=="object"||Array.isArray(value))return;
+  const keys=["attempts","refreshes","spares","renewals","renewalWins","routeMs","secureMs","receiptMs"];
+  if(!keys.every(k=>Number.isSafeInteger(value[k])&&value[k]>=0&&value[k]<=2147483647))return;
+  if(!value.attempts||value.spares>value.refreshes||value.renewals>value.spares||
+     value.renewalWins>value.renewals||value.refreshes>value.attempts*2)return;
+  return Object.fromEntries(keys.map(k=>[k,value[k]]));
+}
+function displayPeers(snapshot){
+  const {routes}=snapshot;
+  return snapshot.peers.filter(p=>p.local||p.own).map(p=>({
+    issuer:p.issuer,device:p.device,expires:routes.find(r=>snapshot.peers[r.index]===p)?.expires??p.local?.expires??0,
+    ...(p.own?{own:true,review:0,lastSeen:0}:{}),
+    state:p.own?(routes.some(r=>snapshot.peers[r.index]===p)?"connecting":"invalid"):routes.some(r=>snapshot.peers[r.index]===p&&r.host)?"paired":
+      routes.some(r=>snapshot.peers[r.index]===p&&r.meet)?"linking":
+      !p.remote&&!p.meeting&&p.local.expires>Math.floor(Date.now()/1000)?"offer":"invalid",
+    jobs:p.jobs.map(job=>{
+      const {kind,id,hash}=job;
+      const saved=job.saved && snapshot.receipts.has(job);
+      return {kind,id,hash,saved,outdated:!saved &&
+        !routes.find(r=>snapshot.peers[r.index]===p)?.jobs.some(j=>j.hash===hash)};
+    }),
+  }));
+}
+function sameDestinations(old,fresh){
+  const identity=r=>JSON.stringify([r.index,r.host,r.auth,r.cert,r.expires,r.local]);
+  return old.routes.length===fresh.routes.length && old.routes.every((r,i)=>{
+    const next=fresh.routes[i],a=old.peers[r.index],b=fresh.peers[next.index];
+    if(!a||!b||a.issuer!==b.issuer||a.device!==b.device||r.index!==next.index||
+       !(r.expires>Math.floor(Date.now()/1000)))return false;
+    if(r.deviceSync){
+      // Минутное окно нужно только в начале встречи. Не запускаем новую
+      // встречу и не продлеваем срок уже открытого канала.
+      return a.own===true && b.own===true && next.deviceSync===true &&
+        !r.host && !next.host && !r.jobs.length && !next.jobs.length &&
+        next.expires>=r.expires && typeof r.meet?.listen==="boolean" &&
+        next.meet?.listen===r.meet.listen && ["key","auth","server","client"].every(k=>
+          typeof r.meet[k]==="string" && r.meet[k] && r.meet[k]===next.meet[k]);
+    }
+    return r.host && !a.own && !b.own && !r.meet && !next.meet && !next.deviceSync && identity(r)===identity(next);
+  });
+}
+export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}){
+  let closed=false,timer,proc,running,delay=3000,phase="starting",transport=null,peers=[];
+  let held=false,processing=false,snapshot,closing,holdTimer,resumeIdle;
+  const valid=()=>{if(closed||held)throw Error();guard();};
+  const schedule=ms=>{
+    if(!closed)timer=after(()=>{
+      running=connect().catch(()=>{if(!closed)phase="retry";}).finally(()=>{
+        if(!closed){
+          schedule(delay);
+          delay=Math.min(60000,delay*2);
+        }
+      });
+    },ms);
+  };
+  async function connect(){
+    transport=null;
+    valid();
+    snapshot=await box.routes(valid);
+    valid();
+    const routes=snapshot.routes;
+    const sent=new Map(),confirmed=new Map();
+    peers=displayPeers(snapshot);
+    if(!routes.length){phase="idle";delay=60000;return;}
+    phase="starting";
+    const payload=JSON.stringify(routes)+"\n";
+    if(payload.length>4*1024*1024)throw Error();
+    const child=await spawn("serve");
+    proc=child;
+    let sequence=0,announced=false,ended=false;
+    try{
+      valid();
+      await child.stdin.write(payload);
+      await lines(child,routes.some(r=>r.deviceSync)?4195328:65536,async event=>{
+        // Пока владелец подтверждает правку, можно отложить только пустой
+        // опрос своего устройства. Данные и квитанции не буферизуются.
+        if(held && !closed && event.type==="device" && event.token===null && event.receipt===null &&
+           routes.some(r=>r.deviceSync && r.index===event.index)){
+          await new Promise(resolve=>{resumeIdle=resolve;});
+          resumeIdle=undefined;
+        }
+        processing=true;
+        try{
+          await consume(event);
+        }finally{processing=false;}
+      });
+      async function consume(event){
+        valid();
+        if(event.type==="closed"){ended=true;transport=null;return;}
+        if(event.type==="policy"){ended=true;transport=null;phase="policy";delay=10000;return;}
+        if(ended)throw Error();
+        if(event.type==="bridge"){
+          if(phase!=="starting"||announced)throw Error();
+          phase="bridge";return;
+        }
+        if(event.type==="listening"){
+          const known=["obfs4","webtunnel","snowflake"].includes(event.transport);
+          if(announced || (phase==="bridge")!==known || (!known&&event.transport!=null))throw Error();
+          announced=true;
+          transport=event.transport??null;
+          phase="listening";delay=3000;return;
+        }
+        if(!announced)throw Error();
+        if(event.type==="deviceProbe"){
+          const route=routes.find(r=>r.index===event.index && r.deviceSync);
+          if(!route?.meet?.startup || route.meet.listen!==true || route.expires<=Math.floor(Date.now()/1000))throw Error();
+          const peer=peers.find(x=>x.own && x.device===snapshot.peers[route.index].device);
+          if(!peer || ![1,2].includes(event.attempt) || event.attempt!==(peer.probes??0)+1)throw Error();
+          peer.probes=event.attempt;
+          return;
+        }
+        if(event.type==="device"){
+          const {index,token,receipt}=event;
+          const route=routes.find(r=>r.index===index && r.deviceSync);
+          if(!route || event.seq!==++sequence || route.expires<=Math.floor(Date.now()/1000) ||
+             (event.startup!==undefined && (typeof event.startup!=="boolean" ||
+               (event.startup && !route.meet?.startup))) ||
+             (token!==null && (typeof token!=="string"||token.length>4194304||!/^alt-device-sync-v2\.[\w.-]+$/.test(token))))throw Error();
+          const peer=peers.find(x=>x.own && x.device===snapshot.peers[index].device);
+          let answer={seq:sequence,ok:false};
+          try{
+            if(receipt!==null){
+              const prior=sent.get(index);
+              if(!prior || receipt!==prior.hash)throw Error();
+              confirmed.set(index,prior.version);sent.delete(index);
+            }
+            const result=await box.device(index,token,confirmed.get(index)??null,valid,failedRollback);
+            valid();
+            if(result.changed)changed();
+            if(result.rejected){
+              peer.state="error";peer.review=1;
+              await child.stdin.write(JSON.stringify({...answer,restart:true})+"\n");
+              return;
+            }
+            const packet=result.packet;
+            if(packet){
+              const hash=await digest(packet);
+              valid();
+              sent.set(index,{hash,version:result.version});
+            }
+            peer.state=packet?"sending":"synced";
+            if(event.startup!==undefined)peer.startup=event.startup;
+            peer.review=result.review;
+            peer.lastSeen=Math.floor(Date.now()/1000);
+            answer={seq:sequence,ok:true,packet,restart:!!result.restart};
+          }catch{peer.state="error";}
+          valid();
+          await child.stdin.write(JSON.stringify(answer)+"\n");
+          return;
+        }
+        if(event.type==="active"){
+          const route=routes.find(r=>r.index===event.index&&r.host);
+          if(!route)throw Error();
+          const p=snapshot.peers[route.index];
+          const peer=peers.find(x=>x.issuer===p.issuer&&x.device===p.device);
+          peer.expires=route.expires;
+          peer.state="paired";
+          return;
+        }
+        if(event.type==="retry"){
+          const route=routes.find(r=>r.index===event.index&&r.host);
+          const p=snapshot.peers[route?.index];
+          const job=peers.find(x=>x.issuer===p?.issuer&&x.device===p.device)?.jobs.find(j=>j.hash===event.hash);
+          if(!job || job.saved || !["route","secure","receipt","local"].includes(event.reason))throw Error();
+          job.reason=event.reason;
+          phase="retry";return;
+        }
+        const linking=event.type==="intro"||event.type==="introAck";
+        if((!linking && !["incoming","saved"].includes(event.type))||event.seq!==++sequence||
+           !routes.some(r=>!r.deviceSync && r.index===event.index && (linking?r.meet:r.host) && r.expires>Math.floor(Date.now()/1000)))throw Error();
+        let ok=false,linked=false;
+        try{
+          const update=await box.apply(event,valid,failedRollback);
+          valid();
+          // Получение документа или квитанции по парному маршруту тоже
+          // завершает встречу. Синхронизируем снимок только после записи.
+          if(!linking){
+            const route=routes.find(r=>r.index===event.index);
+            if(route.meet?.listen===true)delete route.meet;
+          }
+          if(update===true)changed();
+          linked=update==="linked";
+          if(event.type==="saved"){
+            const p=snapshot.peers[event.index];
+            const item=peers.find(x=>p.issuer===x.issuer&&p.device===x.device)?.jobs.find(j=>j.hash===event.hash);
+            if(item){
+              item.saved=true;
+              delete item.reason;
+              item.timing=deliveryTiming(event.timing);
+              if(event.reused===true)item.reused=true;
+              if(event.refreshed===true)item.recovery={
+                descriptor:event.descriptor===true,parallel:event.parallel===true,
+                recovered:event.parallel===true && event.recovered===true,
+              };
+            }
+          }
+          ok=true;phase="listening";
+        }catch{ /* Без фиксации нет подтверждения. */ }
+        valid();
+        const answer={seq:sequence,ok,linked};
+        if(linked && event.type==="intro"){
+          // Перечитать зафиксированную пару после CAS. Не затрагивать
+          // остальные службы и не передавать временные ключи повторно.
+          const fresh=await box.routes(valid);
+          valid();
+          const r=fresh.routes.find(x=>x.index===event.index&&x.host);
+          const peer=snapshot.peers[event.index],next=fresh.peers[event.index];
+          if(!r || r.jobs.length || peer.issuer!==next.issuer || peer.device!==next.device)throw Error();
+          routes[routes.findIndex(x=>x.index===event.index)]=r;
+          answer.route={index:r.index,host:r.host,local:r.local,auth:r.auth,cert:r.cert,expires:r.expires,jobs:[]};
+        }else if(linked && event.type==="introAck"){
+          // Получатель сохраняет meet до фиксации ответной квитанции.
+          // Без этой очистки первая отправка после привязки перезапускает Tor.
+          const route=routes.find(r=>r.index===event.index);
+          if(!route?.host || route.meet?.listen!==true)throw Error();
+          delete route.meet;
+        }
+        await child.stdin.write(JSON.stringify(answer)+"\n");
+      }
+      if(phase!=="policy")phase="retry";
+    }finally{
+      snapshot=null;
+      transport=null;
+      await child.stdin.close().catch(()=>{});
+      const deadline=after(()=>child.kill(0),10000);
+      try{
+        const result=await child.wait();
+        if(closed && result.exitCode!==0)failedRollback();
+      }finally{cancel(deadline);proc=undefined;}
+    }
+  }
+  schedule(500);
+  return {
+    // Удерживается только свободный обработчик. Входящий документ во
+    // время ввода пароля закрывает его без выдачи квитанции.
+    hold(){
+      if(closed||held||processing||!proc||phase!=="listening"||!snapshot ||
+         snapshot.routes.some(r=>!r.deviceSync && (!r.host||r.meet)) ||
+         peers.some(p=>p.own && (p.state!=="synced"||p.review||!p.lastSeen||
+           Math.abs(Date.now()/1000-p.lastSeen)>35)) ||
+         peers.some(p=>p.jobs.some(j=>!j.saved&&!j.outdated)))return false;
+      valid();
+      held=true;
+      holdTimer=after(()=>{if(held)void (closing??=shutdown()).catch(failedRollback);},30000);
+      return true;
+    },
+    attach(nextBox,fresh,runtime,action){
+      if(!held||closed||processing||!snapshot||!proc||phase!=="listening"||
+         !sameDestinations(snapshot,fresh))return false;
+      const pending=fresh.routes.flatMap(r=>r.jobs.map(job=>({index:r.index,enqueue:job})));
+      const command=pending[0];
+      if(action.op==="queue"){
+        if(pending.length!==1 || fresh.routes.some(r=>r.deviceSync))return false;
+        const peer=fresh.peers[command.index];
+        if(peer.issuer!==action.issuer||peer.device!==action.device||
+           !peer.jobs.some(j=>!j.saved&&j.hash===command.enqueue.hash&&j.kind===action.kind&&j.id===action.id))return false;
+      }else if(action.op!=="mark"||action.kind!=="content"||pending.length)return false;
+      // В процессе транспорта остались первоначальные ключи и срок.
+      // Снимаем отметку синхронизации до подтверждения актуальной версии.
+      fresh={...fresh,routes:fresh.routes.map((r,i)=>r.deviceSync?snapshot.routes[i]:r)};
+      peers=displayPeers(fresh);
+      snapshot=fresh;
+      box=nextBox;
+      ({guard,changed,failedRollback}=runtime);
+      cancel(holdTimer);
+      held=false;
+      if(resumeIdle)after(resumeIdle,0);
+      if(command){
+        const child=proc;
+        after(async()=>{
+          if(closed||proc!==child)return;
+          try{
+            valid();
+            await child.stdin.write(JSON.stringify(command)+"\n");
+          }catch{
+            // Очередь уже записана. При сбое канала перечитать её с диска.
+            await child.stdin.close().catch(()=>{});
+          }
+        },0);
+      }
+      return true;
+    },
+    status:()=>({phase,transport,peers:peers.map(p=>({...p,jobs:p.jobs.map(({kind,id,saved,outdated,reason,reused,recovery,timing})=>({
+      kind,id,saved,outdated,reason,...(reused?{reused:true}:{}),...(recovery?{recovery:{...recovery}}:{}),
+      ...(timing?{timing:{...timing}}:{})
+    }))}))}),
+    close(){return closing??=shutdown();},
+  };
+  async function shutdown(){
+      closed=true;cancel(timer);
+      if(held)cancel(holdTimer);
+      resumeIdle?.();
+      const child=proc;
+      if(child){
+        const deadline=after(()=>child.kill(0),10000);
+        try{
+          await child.stdin.write('{"stop":true}\n').catch(()=>{});
+          // И EOF, и команда означают отзыв разрешения. В Windows поток
+          // чтения распознаёт EOF независимо от ожидания ответа сети.
+          await child.stdin.close().catch(()=>{});
+          await running;
+        }finally{cancel(deadline);}
+      }else await running;
+      return true;
+  }
+}

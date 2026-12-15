@@ -36,6 +36,7 @@ copy_unit "$SRC/deploy/systemd/altnet-apply.path" /etc/systemd/system/altnet-app
 install -m 0644 /vagrant/altnet/systemd/altnet-apply.service                /etc/systemd/system/altnet-apply.service
 install -m 0644 /vagrant/altnet/systemd/altnet-apply.timer                  /etc/systemd/system/altnet-apply.timer
 install -m 0644 /vagrant/altnet/systemd/altnet-peers-http.service           /etc/systemd/system/altnet-peers-http.service
+install -D -m 0755 "$SRC/scripts/altnet-peers-refresh.sh" /usr/local/bin/altnet-peers-refresh.sh
 install -m 0644 /vagrant/altnet/systemd/altnet-peers-refresh.service        /etc/systemd/system/altnet-peers-refresh.service
 install -m 0644 /vagrant/altnet/systemd/altnet-peers-refresh.timer          /etc/systemd/system/altnet-peers-refresh.timer
 install -m 0644 /vagrant/altnet/systemd/altnet-peers-refresh-fast.service   /etc/systemd/system/altnet-peers-refresh-fast.service

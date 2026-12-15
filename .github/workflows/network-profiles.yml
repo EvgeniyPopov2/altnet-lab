@@ -1,0 +1,50 @@
+name: AltNet network profiles
+on:
+  push:
+    branches: [feat/network-profiles-bridges-storage]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch signed test catalog from Tor Project
+        env:
+          VERSION: 16.0.3
+        run: |
+          seed="$RUNNER_TEMP/altnet-seed"
+          mkdir -m 700 "$seed"
+          name="tor-expert-bundle-linux-x86_64-$VERSION.tar.gz"
+          for suffix in '' .asc; do
+            curl --fail --silent --show-error --retry 2 --max-time 180 --proto '=https' \
+              -o "$seed/$name$suffix" "https://dist.torproject.org/torbrowser/$VERSION/$name$suffix" ||
+              curl --fail --silent --show-error --max-time 180 --proto '=https' \
+              -o "$seed/$name$suffix" "https://archive.torproject.org/tor-package-archive/torbrowser/$VERSION/$name$suffix"
+          done
+          echo "ALTNET_SEED=$seed" >> "$GITHUB_ENV"
+          echo "ALTNET_KEYRING=$GITHUB_WORKSPACE/browser/tor-browser/assets/tor-browser-developers.gpg" >> "$GITHUB_ENV"
+      - name: Routes, trust, recovery and replica limits
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-cryptography python3-nacl python3-numpy python3-pil
+          /usr/bin/python3 -B tests/test-join-link.py
+          /usr/bin/python3 -B tests/bridge-client.py
+          /usr/bin/python3 -B tests/bridge-exchange-policy.py
+          /usr/bin/python3 -B tests/bridge-managed-transport.py
+          /usr/bin/python3 -B tests/network-replicas.py
+          /usr/bin/python3 -B tests/air-tracks.py
+          /usr/bin/python3 -B tests/anonymous-air.py
+          /usr/bin/python3 -B tests/air-tor-policy.py
+      - name: Build client and check profile decisions
+        working-directory: ui/altnet-ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx vitest run src/core/policy src/components/BridgeConnection.test.tsx
+

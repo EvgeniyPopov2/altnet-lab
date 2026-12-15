@@ -1,0 +1,151 @@
+"""Передача разных кадров, изменение профиля и отклонение повреждённого заголовка VP8."""
+import asyncio
+from contextlib import asynccontextmanager
+import io
+import os
+import time
+from pathlib import Path
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+from PIL import Image, ImageDraw
+
+sys.path.insert(0,os.environ.get("ALTNET_TEST_LINUX",str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux")))
+import air_motion as motion
+
+
+class Motion(unittest.IsolatedAsyncioTestCase):
+    def test_budgeted_opus_keeps_every_twenty_millisecond_block(self):
+        import voice_transport as voice
+        codec=voice.Opus(speech_budget=True)
+        try:
+            for _ in range(40):
+                frame=codec.encode(os.urandom(2*voice.SAMPLES))
+                self.assertLessEqual(len(frame),64)
+                self.assertEqual(len(codec.decode(frame)),2*voice.SAMPLES)
+        finally:
+            codec.close()
+
+    async def test_voice_queue_preempts_an_already_encoded_keyframe(self):
+        wire=[]
+        blocked=True
+        emitted=asyncio.Event()
+        def write(data):
+            nonlocal blocked
+            wire.append(data)
+            blocked=True
+            emitted.set()
+        @asynccontextmanager
+        async def worker(direction):
+            yield AsyncMock(return_value=b"k"*1500)
+        with patch.object(motion,"codec_worker",worker):
+            task=asyncio.create_task(motion.send(asyncio.StreamReader(),
+                SimpleNamespace(write=write,drain=AsyncMock()),lambda:True,lambda:(1,b"source"),
+                .5,lambda *_:None,voice_waiting=lambda:blocked))
+            try:
+                await asyncio.sleep(.17)
+                self.assertEqual(wire,[])
+                blocked=False
+                await asyncio.wait_for(emitted.wait(),1)
+                emitted.clear()
+                await asyncio.sleep(.20)
+                self.assertEqual(list(map(len,wire)),[motion.RECORD_BYTES])
+                blocked=False
+                await asyncio.wait_for(emitted.wait(),1)
+                self.assertEqual(b"".join(wire),bytes([1])+int(1500).to_bytes(2,"big")+b"k"*1500)
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+
+    async def test_real_encoder_decoder_and_profile_changes(self):
+        async with motion.codec_worker("encode") as encode, motion.codec_worker("decode") as decode:
+            previous = None
+            inter = 0
+            for n, mode in enumerate([1]*12 + [0]*5 + [3]*6 + [0]*4 + [2]*4 + [1]*4):
+                image = Image.new("RGB",(640,360),"red")
+                ImageDraw.Draw(image).rectangle((n*12,80,n*12+100,190),fill="blue")
+                source = io.BytesIO()
+                image.save(source,"JPEG")
+                packet = await encode(mode,source.getvalue())
+                self.assertTrue(motion.valid_packet(packet,mode,mode!=previous))
+                if packet[0] & 1:
+                    inter += 1
+                    self.assertFalse(motion.valid_packet(packet,mode,True))
+                else:
+                    self.assertFalse(motion.valid_packet(packet[:6]+b"\xff\xff"+packet[8:],mode,False))
+                wire_mode = motion.WIRE_MODE[mode]
+                if mode==3:
+                    self.assertEqual(wire_mode,0)
+                    self.assertEqual(motion.MODES[mode][:3],motion.MODES[wire_mode][:3])
+                    self.assertLess(motion.MODES[mode][3],motion.MODES[0][3])
+                jpeg = await decode(wire_mode,packet)
+                with Image.open(io.BytesIO(jpeg)) as picture:
+                    self.assertEqual(picture.size,motion.MODES[mode][:2])
+                    r,g,b=picture.getpixel((int((n*12+50)*picture.width/640),picture.height//3))
+                    self.assertGreater(b,max(r,g)+100)
+                previous = mode
+            self.assertGreater(inter,12)
+
+    async def test_reject_invalid_mode_and_length(self):
+        self.assertFalse(motion.valid_packet(bytes(20),len(motion.MODES),True))
+        self.assertFalse(motion.valid_packet(bytes(motion.WIRE_LIMIT+1),0,True))
+
+    async def test_delayed_tcp_burst_preserves_stream_and_decoder_budget(self):
+        reader = asyncio.StreamReader()
+        header = lambda data: bytes([1])+len(data).to_bytes(2,"big")+data
+        key = b"\x10\x00\x00\x9d\x01\x2a\x40\x01\xb4\x00"
+        reader.feed_data(header(key)+header(b"\x11\x00\x00\x00")*43)
+        times = []
+        finished = asyncio.Event()
+        @asynccontextmanager
+        async def worker(direction):
+            async def decode(mode,data):
+                times.append(time.monotonic())
+                if len(times)==44:
+                    finished.set()
+                return b"picture"
+            yield decode
+        writer = SimpleNamespace(write=Mock(),drain=AsyncMock())
+        meter = SimpleNamespace(audio_delayed=lambda **kwargs:False)
+        with patch.object(motion,"codec_worker",worker):
+            session = asyncio.create_task(motion.receive(reader,writer,lambda:True,Mock(),meter))
+            try:
+                await asyncio.wait_for(finished.wait(),3)
+                self.assertEqual(writer.write.call_count,11)
+                self.assertGreaterEqual(times[-1]-times[0],.40)
+            finally:
+                session.cancel()
+                await asyncio.gather(session,return_exceptions=True)
+
+    async def test_audio_arriving_in_bursts_plays_in_order_without_the_network_gap(self):
+        import voice_transport as voice
+        reader = asyncio.StreamReader()
+        meter = voice.Meter()
+        meter.distant_video.add(object())
+        played = []
+        async def play(data):
+            played.append((data, time.monotonic()))
+        output = SimpleNamespace(play=play)
+        codec = Mock(decode=lambda data: data * voice.SAMPLES*2)
+        task = asyncio.create_task(voice.Session.receive(SimpleNamespace(),reader,codec,meter,output))
+        try:
+            for first in (1, 9, 17):
+                reader.feed_data(b"".join(b"\x00\x01"+bytes([n]) for n in range(first, first+8)))
+                await asyncio.sleep(.16)
+            async def finished():
+                while len(played)<24:
+                    await asyncio.sleep(.01)
+            await asyncio.wait_for(finished(),2)
+            self.assertEqual([data[0] for data,_ in played],list(range(1,25)))
+            self.assertLess(max(b[1]-a[1] for a,b in zip(played,played[1:])),.08)
+            # Первые 120 мс передаются в буфер устройства одним блоком.
+            self.assertGreater(played[-1][1]-played[0][1],.30)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

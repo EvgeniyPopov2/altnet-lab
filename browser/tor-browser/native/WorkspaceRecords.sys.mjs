@@ -1,5 +1,6 @@
 /* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
 const BUCKETS = new Set(["localStorage", "altnet-published-sites", "altnet-ipfs-site-cache", "altnet-sitebuilder-drafts"]);
 const DB_NAME = "workspace-v1";
 const STORE = "records";
@@ -104,6 +105,14 @@ function binaryText(text) {
 }
 function localOperation(role, op, name, value) {
   if (role === "viewer" && (op !== "get" || typeof name !== "string" || !name.startsWith("altnet.sites.published."))) throw new Error("Недоступно");
+  if(name===PROFILE_KEY||name===PANIC_KEY){
+    if(securityBusy||securityFailed)throw Error("Профиль закрыт");
+    const state=readPolicy();
+    if(state){
+      if(op!=="get")throw Error("Используйте панель безопасности");
+      return name===PROFILE_KEY?state.profile:(state.panic?"1":"0");
+    }
+  }
   if (op === "length") return local("SELECT count(*) AS value FROM settings", {}, true);
   if (op === "key" && Number.isSafeInteger(name) && name >= 0) return local("SELECT name AS value FROM settings ORDER BY rowid LIMIT 1 OFFSET :idx", {idx:name}, true);
   keyFor("localStorage", name);
@@ -120,8 +129,475 @@ function localOperation(role, op, name, value) {
   throw new Error("Недоступно");
 }
 
+const PROFILE_KEY="altnet.profile.v1", PANIC_KEY="altnet.panic.v1";
+const securityPanels=new Set();
+let securityBusy=false, securityFailed=false, securityEpoch=0, privateSession=null, passwordChange=null;
+function securityOwner(panel,inner) {
+  const bc=panel?.browsingContext, doc=bc?.currentWindowGlobal;
+  return securityPanels.has(panel) && panel.isConnected && bc===bc?.top && !!doc &&
+    Number.isSafeInteger(inner) && inner>0 && doc.innerWindowId===inner &&
+    !doc.documentPrincipal.isSystemPrincipal && doc.documentPrincipal.originNoSuffix==="resource://altnet-workspace" &&
+    /^resource:\/\/altnet-workspace\/index\.html(?:#section\/[a-z0-9/-]{1,64})?$/.test(doc.documentURI.spec);
+}
+let openedPolicy=null,openingPolicy=null;
+function policyRow() {
+  const db=localDatabase();
+  if(!db.tableExists("security_v1"))return null;
+  const stmt=db.createStatement("SELECT revision,secret FROM security_v1 WHERE slot=1");
+  try {
+    if(!stmt.executeStep())throw Error("Нет записи безопасности");
+    return {revision:stmt.row.revision,secret:stmt.row.secret};
+  } finally {stmt.finalize();}
+}
+function readPolicy() {
+  const row=policyRow();
+  if(!row&&!openedPolicy)return null;
+  if(!row||!openedPolicy||openedPolicy.secret!==row.secret||row.revision!==openedPolicy.value.revision)throw Error("Состояние не подтверждено");
+  return Object.freeze({...openedPolicy.value,sessionLocked:!privateSession});
+}
+function windowsKeyStore(){
+  return Cc["@mozilla.org/security/oskeystore;1"].getService(Ci.nsIOSKeyStore);
+}
+async function openPolicy(row) {
+  let plain;
+  if(Services.appinfo.OS==="WINNT"){
+    const parts=row.secret.split(":");
+    if(parts.length!==2||!/^AltNet-Policy-[a-f0-9-]{36}$/.test(parts[0]))throw Error("Ошибка ключа");
+    const bytes=await windowsKeyStore().asyncDecryptBytes(parts[0],parts[1]);
+    plain=new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(bytes));
+  }else plain=ring.open("security_v1",row.secret);
+  const value=JSON.parse(plain);
+  if(!Number.isSafeInteger(row.revision)||row.revision<1||value?.revision!==row.revision||
+     !["fast","anon"].includes(value.profile)||typeof value.panic!=="boolean"||
+     Object.keys(value).sort().join(",")!=="panic,profile,revision")throw Error("Ошибка состояния");
+  return Object.freeze({secret:row.secret,value:Object.freeze(value)});
+}
+// Только нативная панель. Старая пара значений остаётся на месте для отката.
+async function writePolicy(prior,profile,panic,guard) {
+  const db=localDatabase(),revision=(prior?.revision??0)+1;
+  if(!Number.isSafeInteger(revision)||!["anon","fast"].includes(profile)||typeof panic!=="boolean")throw Error("Ошибка состояния");
+  const plain=JSON.stringify({revision,profile,panic});
+  let secret;
+  if(Services.appinfo.OS==="WINNT"){
+    const store=windowsKeyStore();
+    const label=prior?openedPolicy.secret.split(":")[0]:"AltNet-Policy-"+Services.uuid.generateUUID().toString().slice(1,-1);
+    if(!prior&&!await store.asyncSecretAvailable(label)){
+      if(!guard())throw Error("Окно закрыто");
+      await store.asyncGenerateSecret(label);
+    }
+    if(!guard())throw Error("Окно закрыто");
+    secret=label+":"+await store.asyncEncryptBytes(label,Array.from(new TextEncoder().encode(plain)));
+  }else secret=ring.seal("security_v1",plain);
+  const opened=await openPolicy({revision,secret});
+  if(!guard()||opened.value.profile!==profile||opened.value.panic!==panic)throw Error("Не удалось проверить запись");
+  db.executeSimpleSQL("BEGIN IMMEDIATE");
+  try {
+    const current=readPolicy();
+    if(!guard()||current?.revision!==prior?.revision||current?.profile!==prior?.profile||current?.panic!==prior?.panic)throw Error("Состояние изменилось");
+    if(!prior)db.executeSimpleSQL("CREATE TABLE security_v1 (slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL, secret TEXT NOT NULL)");
+    local("INSERT OR REPLACE INTO security_v1(slot,revision,secret) VALUES(1,:revision,:secret)",{revision,secret});
+    const stored=policyRow();
+    if(stored.revision!==revision||stored.secret!==secret||!guard())throw Error("Ошибка записи");
+    db.executeSimpleSQL("COMMIT");
+    openedPolicy=opened;
+    return readPolicy();
+  } catch(error) {
+    try {db.executeSimpleSQL("ROLLBACK");} catch {securityFailed=true;}
+    throw error;
+  }
+}
+async function initializePolicy(panel,inner,legacy) {
+  const epoch=securityEpoch;
+  const guard=()=>!securityBusy&&!securityFailed&&epoch===securityEpoch&&securityOwner(panel,inner);
+  if(!guard())throw Error("Недоступно");
+  const stored=policyRow();
+  if(stored&&!openedPolicy){
+    const loaded=await openPolicy(stored);
+    if(!guard())throw Error("Окно закрыто");
+    if(!openedPolicy)openedPolicy=loaded;
+  }
+  const current=readPolicy();
+  if(current&&guard())return current;
+  if(current||!guard())throw Error("Недоступно");
+  const localProfile=localOperation("panel","get",PROFILE_KEY),localPanic=localOperation("panel","get",PANIC_KEY);
+  const dom=Services.appinfo.OS==="WINNT"?legacy:{profile:null,panic:null};
+  if(!dom||![null,"anon","fast"].includes(dom.profile)||![null,"0","1"].includes(dom.panic)||
+     ![null,"anon","fast"].includes(localProfile)||![null,"0","1"].includes(localPanic)||
+     (dom.profile!==null&&localProfile!==null&&dom.profile!==localProfile)||
+     (dom.panic!==null&&localPanic!==null&&dom.panic!==localPanic))throw Error("Конфликт настроек");
+  return writePolicy(null,dom.profile??localProfile??"anon",(dom.panic??localPanic)==="1",guard);
+}
+async function securitySnapshot(panel,inner,legacy) {
+  if(!securityOwner(panel,inner)||securityFailed||securityBusy)throw Error("Профиль закрыт");
+  if(stopping)await stopping;
+  if(!openedPolicy){
+    if(!openingPolicy)openingPolicy=initializePolicy(panel,inner,legacy).finally(()=>{openingPolicy=null;});
+    await openingPolicy;
+  }
+  if(!securityOwner(panel,inner)||securityFailed||securityBusy||stopping)throw Error("Профиль закрыт");
+  if(privateSession?.vault){
+    try {privateSession.vault.check();}
+    catch {await revokePrivateSession();notifySecurity();throw Error("Хранилище изменилось");}
+  }
+  const state=readPolicy();
+  return privateSession && (privateSession.panel!==panel||privateSession.inner!==inner)?
+    Object.freeze({...state,sessionLocked:true}):state;
+}
+function notifySecurity() {
+  for(const panel of securityPanels)try{panel.messageManager.sendAsyncMessage("AltNet:SecurityChanged");}catch{}
+}
+// Доступен только привилегированному владельцу процесса. Страница не передаёт
+// ни функцию остановки, ни ключи. После перезапуска сеанс всегда закрыт.
+export function attachPrivateSession(panel,inner,revision,stop) {
+  const state=readPolicy();
+  if(!securityOwner(panel,inner)||securityBusy||securityFailed||passwordChange||privateSession||stopping||typeof stop!=="function"||
+     !state||state.revision!==revision||state.panic||state.profile!=="anon")throw Error("Сеанс недоступен");
+  const session={panel,inner,stop};
+  privateSession=session;
+  return ()=>{
+    if(privateSession!==session||securityBusy||securityFailed||!securityOwner(panel,inner))return false;
+    try {return readPolicy()?.revision===revision;}catch{return false;}
+  };
+}
+let stopping;
+// Только привилегированный потребитель, без команды IPC для страницы.
+// Возвращается результат проверки подписанного маршрута без адресов и ключей.
+export async function verifyPrivateContact(panel,inner,issuer,device) {
+  const current=privateSession;
+  const valid=()=>current?.vault && privateSession===current && current.panel===panel && current.inner===inner &&
+    securityOwner(panel,inner) && !securityBusy && !securityFailed && !passwordChange &&
+    readPolicy()?.revision===current.revision;
+  try {
+    if(!valid())return false;
+    const verified=await current.vault.verifyContact(issuer,device);
+    if(!valid())return false;
+    current.vault.check();
+    return verified===true;
+  } catch {
+    if(current?.vault && current===privateSession){
+      try {current.vault.check();}
+      catch {await revokePrivateSession();notifySecurity();}
+    }
+    return false;
+  }
+}
+function revokePrivateSession() {
+  const active=privateSession;
+  privateSession=null;
+  if(!active)return stopping??Promise.resolve();
+  const pending=Promise.resolve().then(()=>active.stop()).then(ok=>{
+    if(ok!==true)throw Error("Остановка не подтверждена");
+    stopping=null;
+  }).catch(error=>{securityFailed=true;notifySecurity();throw error;});
+  stopping=pending;
+  return pending;
+}
+async function changeSecurity(panel,inner,expected,next) {
+  if(passwordChange)await cancelPasswordChange();
+  if(!securityOwner(panel,inner)||securityBusy||securityFailed||!next||
+     !["fast","anon"].includes(next.profile)||typeof next.panic!=="boolean")throw Error("Недоступно");
+  const prior=readPolicy();
+  if(!prior||prior.revision!==expected||securityBusy||securityFailed)throw Error("Состояние изменилось");
+  const issued=++securityEpoch;
+  securityBusy=true;
+  const guard=()=>securityOwner(panel,inner)&&issued===securityEpoch&&!securityFailed;
+  try {
+    const closing=revokePrivateSession();
+    voice.release();closeAir();
+    await Promise.all([closing,...Array.from(transports,async proc=>{await proc.kill();await proc.wait();})]);
+    if(!guard())throw Error("Окно закрыто");
+    if(Services.appinfo.OS==="Linux"&&next.panic)pausePublication(true);
+    const state=await writePolicy(prior,next.profile,next.panic,guard);
+    if(Services.appinfo.OS==="Linux"&&prior.panic&&!next.panic)pausePublication(false);
+    if(prior.profile!==next.profile && protectedRows(localDatabase())){
+      for(const other of securityPanels){
+        try{other.messageManager.sendAsyncMessage("AltNet:AccountChanged");}catch{}
+      }
+    }
+    return state;
+  } catch(error){securityFailed=true;throw error;}
+  finally {securityBusy=false;notifySecurity();}
+}
+function cancelPasswordChange() {
+  if (!passwordChange) return Promise.resolve();
+  passwordChange.cancelled=true;
+  if(passwordChange.kept)void passwordChange.kept.close().catch(()=>{securityFailed=true;notifySecurity();});
+  return passwordChange.done;
+}
+
+const mailWindows=new WeakMap();
+function mailOwner(panel){
+  const win=panel.ownerDocument.defaultView;
+  return Services.appinfo.OS==="Linux"?owners.get(win)===panel:
+    Services.appinfo.OS==="WINNT"&&mailWindows.get(win)===panel;
+}
+function windowsMailFiles(){
+  const archive=Services.dirsvc.get("GreD",Ci.nsIFile).clone();
+  archive.append("omni.ja");
+  const zip=Cc["@mozilla.org/libjar/zip-reader;1"].createInstance(Ci.nsIZipReader);
+  zip.open(archive);
+  try{
+    const name="altnet-native/mail.json";
+    if(!zip.hasEntry(name))return null;
+    const size=zip.getEntry(name).realSize;
+    if(!size||size>128*1024)throw Error();
+    const input=Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+    input.setInputStream(zip.getInputStream(name));
+    try{return JSON.parse(new TextDecoder().decode(Uint8Array.from(input.readByteArray(size))));}
+    finally{input.close();}
+  }finally{zip.close();}
+}
+async function windowsMailProcess(mode,Subprocess){
+  const manifest=windowsMailFiles();
+  if(!manifest||!manifest["python.exe"]||!manifest["reputation_mailbox.py"]||
+     !manifest["tor.exe"]||!manifest["lyrebird.exe"]||!manifest["catalog.json"])throw Error();
+  const root=Services.dirsvc.get("GreD",Ci.nsIFile).clone();
+  root.append("altnet-mail");
+  // Запрещены добавленные модули, ссылки и расхождения с упакованным списком.
+  const files=[];
+  function collect(dir,prefix){
+    if(dir.isSymlink()||!dir.isDirectory()||prefix.length>256)throw Error();
+    for(const entry of dir.directoryEntries){
+      const path=prefix+entry.leafName;
+      if(entry.isSymlink()||!Object.keys(manifest).some(key=>key===path||key.startsWith(path+"/")))throw Error();
+      if(entry.isDirectory())collect(entry,path+"/");
+      else if(entry.isFile()&&/^[a-f0-9]{64}$/.test(manifest[path]))files.push([entry.path,manifest[path]]);
+      else throw Error();
+    }
+  }
+  collect(root,"");
+  if(files.length!==Object.keys(manifest).length)throw Error();
+  for(let i=0;i<files.length;i+=8){
+    await Promise.all(files.slice(i,i+8).map(async([file,hash])=>{
+      if(await IOUtils.computeHexDigest(file,"sha256")!==hash)throw Error();
+    }));
+  }
+  // В графическом процессе Windows stderr может быть недействительным.
+  // Не наследуем его и не отправляем диагностику в протокол или журнал.
+  // Только собственному процессу обмена, только локальный каталог профиля Gecko.
+  let profileCache="";
+  if(mode==="serve") {
+    try {profileCache=Services.dirsvc.get("ProfLD",Ci.nsIFile).path;} catch {}
+  }
+  const proc=await Subprocess.call({command:PathUtils.join(root.path,"python.exe"),workdir:root.path,stderr:"pipe",
+    environmentAppend:true,environment:{ALTNET_MAIL_CACHE_PROFILE:profileCache},
+    arguments:["-I","-S","-B","-u",PathUtils.join(root.path,"reputation_mailbox.py"),mode]});
+  (async()=>{while((await proc.stderr.read()).byteLength){}})().catch(()=>{});
+  return proc;
+}
+const mailRuntime={after:setTimeout,cancel:clearTimeout,spawn:mode=>{
+  if(!["create","serve"].includes(mode))throw Error();
+  const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+  if(Services.appinfo.OS==="WINNT")return windowsMailProcess(mode,Subprocess);
+  if(Services.appinfo.OS!=="Linux")throw Error();
+  const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","reputation_mailbox.py");
+  return Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,mode]});
+}};
+async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,login) {
+  if (!securityOwner(panel,inner) || securityBusy || securityFailed || passwordChange || stopping ||
+      (!login && (!Number.isSafeInteger(accountRevision) || accountRevision<1)) || !Number.isSafeInteger(revision)) throw Error("Недоступно");
+  const prior=readPolicy();
+  if (!prior || prior.panic || prior.revision!==revision) throw Error("Профиль закрыт");
+  if(login) {
+    if(prior.profile!=="anon"||privateSession||edit)throw Error("Недоступно");
+    if(!protectedRows(localDatabase()))return "ordinary";
+    if(!login.gesture||typeof login.password!=="string"||login.password.length<12||login.password.length>256)
+      return "denied";
+    accountRevision=accountOperation([{op:"read",key:"current"}])[0]?.revision;
+    if(!Number.isSafeInteger(accountRevision)||accountRevision<1)throw Error();
+  }
+  if (edit) {
+    if(typeof edit.action!=="string"||!edit.action.length||edit.action.length>6*1024*1024+1024)throw Error();
+    // Действие без секрета остаётся в обычном пути, который повторяет проверку под BEGIN IMMEDIATE.
+    if(edit.mail){
+      if(prior.profile!=="anon"||!mailOwner(panel))throw Error();
+    }else if (!protectedRows(localDatabase())) return "ordinary";
+    if (!edit.gesture) throw Error("Нужно нажатие в активной панели");
+    if((air?.active || voice.active) && ["devicePrepare","deviceReceive","deviceResolve"].includes(JSON.parse(edit.action)?.op))
+      return "invalid";
+  }
+  const parent=panel.ownerDocument.defaultView,clock=parent.performance;
+  const epoch=securityEpoch,deadline=clock.now()+150000;
+  let finish;
+  const token={panel,inner,cancelled:false,done:new Promise(resolve=>{finish=resolve;})};
+  // Только отправка уже связанной паре или локальная отметка материала.
+  // Пароль, жест, владелец, CAS и полная проверка новых маршрутов обязательны.
+  let retainedAction;
+  if(edit && prior.profile==="anon" && privateSession?.worker && privateSession.vault &&
+      privateSession.panel===panel && privateSession.inner===inner && privateSession.revision===revision &&
+      privateSession.vault.revision===accountRevision && mailOwner(panel)){
+    const action=JSON.parse(edit.action);
+    if((edit.mail ? action?.op==="queue" : action?.op==="mark" && action.kind==="content") &&
+        privateSession.worker.hold()){
+      retainedAction=action;
+      token.kept=privateSession.worker;
+      privateSession.stop=privateSession.vault.close;
+    }
+  }
+  passwordChange=token;
+  const guard=()=>{
+    if (token!==passwordChange || token.cancelled || securityBusy || securityFailed ||
+        securityEpoch!==epoch || privateSession || stopping || clock.now()>=deadline ||
+        !securityOwner(panel,inner) || readPolicy()?.revision!==revision)
+      throw Error("Действие отменено");
+  };
+  const labels={
+    current:"Введите текущий пароль учётной записи AltNet на этом устройстве.",
+    new:"Введите новый пароль от 12 до 256 символов. После смены потребуется войти заново.",
+    confirm:"Повторите новый пароль, чтобы подтвердить смену.",
+  };
+  const ask=(stage,description)=>{
+    guard();
+    const input={value:""};
+    try {
+      const title=edit?"AltNet · Подтверждение изменений":"AltNet · Изменение пароля";
+      const prompt=edit?description+"\n\n"+labels.current:labels[stage];
+      if (!Services.prompt.promptPassword(parent,title,prompt,input,null,{})) return null;
+      guard();
+      return input.value;
+    } finally { input.value=""; }
+  };
+  const resume=edit && privateSession?.vault && privateSession.panel===panel && privateSession.inner===inner;
+  let prepared;
+  try {
+    await revokePrivateSession();
+    guard();
+    const {rotateStoredPassword,editStoredAccount,openStoredTorSession,editMailbox,backgroundMailbox,makeEndpoint,runMailbox}=ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
+    const activate=async()=>{
+      guard();
+      prepared.check();
+      const vault=prepared,owner={panel,inner,revision,vault,stop:vault.close};
+      if(backgroundMailbox && mailOwner(panel)){
+        const valid=()=>{
+          const policy=readPolicy();
+          if(privateSession!==owner||!securityOwner(panel,inner)||securityFailed||securityBusy||passwordChange||
+             policy?.panic||policy?.profile!=="anon"||policy.revision!==revision||!mailOwner(panel))throw Error();
+        };
+        const runtime={...mailRuntime,guard:valid,
+          failedRollback:()=>{securityFailed=true;notifySecurity();},
+          changed:()=>{for(const target of securityPanels)try{
+            target.messageManager.sendAsyncMessage(target===panel?"AltNet:RatingsChanged":"AltNet:AccountChanged");
+          }catch{}}
+        };
+        const box=backgroundMailbox(vault);
+        if(token.kept){
+          const fresh=await box.routes(guard);
+          guard();vault.check();
+          if(!mailOwner(panel))throw Error();
+          if(token.kept.attach(box,fresh,runtime,retainedAction)){
+            owner.worker=token.kept;
+            token.kept=null;
+          }else{
+            await token.kept.close();
+            token.kept=null;
+            guard();vault.check();
+          }
+        }
+        owner.worker??=runMailbox(box,runtime);
+        owner.stop=async()=>{await Promise.all([owner.worker.close(),vault.close()]);return !securityFailed;};
+      }
+      privateSession=owner;
+      prepared=null;
+    };
+    if(login){
+      try {
+        prepared=await openStoredTorSession({db:localDatabase(),expected:accountRevision,guard,password:login.password});
+        await activate();
+        return accountRevision;
+      } catch {return "denied";}
+      finally {login.password=null;}
+    }
+    const options={db:localDatabase(),expected:accountRevision,guard,ask,failedRollback:()=>{securityFailed=true;}};
+    let closeCalls=false;
+    const result=edit?.mail?await editMailbox({...options,action:edit.action,generate:()=>makeEndpoint(mailRuntime),
+      resume:vault=>{prepared=vault;}}):edit?await editStoredAccount({...options,profile:prior.profile,action:edit.action,
+      resume:resume?vault=>{prepared=vault;}:undefined,
+      identityChanged:()=>{closeCalls=true;},certificate:async()=>{
+      guard();
+      if (prior.profile!=="fast" || Services.appinfo.OS!=="Linux" || owners.get(parent)!==panel) throw Error();
+      const {localCert}=await readVoicePins();
+      guard();
+      return localCert;
+    }}):await rotateStoredPassword(options);
+    if(prepared)await activate();
+    if(result==="changed"||result==="rosterOnly"||result.startsWith("alt-approved-v2.")||(edit?.mail&&privateSession)) {
+      if(closeCalls) {voice.release(); closeAir();}
+      for (const other of securityPanels) if(other!==panel) {
+        try {other.messageManager.sendAsyncMessage("AltNet:AccountChanged");}catch{}
+      }
+    }
+    return result;
+  } finally {
+    try{
+      await Promise.all([token.kept?.close(),prepared?.close()]);
+    }catch(error){securityFailed=true;throw error;}
+    finally{
+      passwordChange=null;
+      finish();
+      notifySecurity();
+    }
+  }
+}
+
+function bindSecurity(panel) {
+  const mm=panel.messageManager;
+  securityPanels.add(panel);
+  const command=async msg=>{
+    const {inner,id,op,expected,next,gesture}=msg.data??{};
+    if(msg.target!==panel||!securityOwner(panel,inner)||!Number.isSafeInteger(id)||id<1)return;
+    let reply={id,inner,ok:false};
+    try{
+      if(op==="read")reply={id,inner,ok:true,value:await securitySnapshot(panel,inner,next)};
+      else if(op==="deviceSyncMode" && !securityBusy && !securityFailed && !passwordChange){
+        const state=readPolicy();
+        if(state && !state.panic)reply={id,inner,ok:true,value:protectedRows(localDatabase())?"confirm":"ordinary"};
+      }
+      else if(op==="unlock")reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,null,null,
+        {gesture:gesture===true,password:next})};
+      else if(op==="change"&&gesture===true)reply={id,inner,ok:true,value:await changeSecurity(panel,inner,expected,next)};
+      else if(op==="password"&&gesture===true)reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,next)};
+      else if(op==="edit"||op==="mail")reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,next?.accountRevision,
+        {action:next?.action,gesture:gesture===true,mail:op==="mail"})};
+      else if(op==="mailStatus" && !securityBusy && !securityFailed && !passwordChange){
+        const active=privateSession;
+        if(active?.panel===panel && active.inner===inner && active.worker && readPolicy()?.revision===active.revision){
+          active.vault.check();
+          reply={id,inner,ok:true,value:active.worker.status()};
+        }else reply={id,inner,ok:true,value:null};
+      }
+      else if(op==="lock"){
+        await Promise.all([cancelPasswordChange(),revokePrivateSession()]);
+        if(securityFailed)throw Error("Блокировка не подтверждена");
+        notifySecurity();reply={id,inner,ok:true,value:true};
+      }
+    }catch{}
+    if(securityOwner(panel,inner))mm.sendAsyncMessage("AltNet:SecurityReply",reply);
+  };
+  const detach=msg=>{
+    if(passwordChange?.panel===panel && (!msg || (msg.target===panel && msg.data?.inner===passwordChange.inner)))
+      void cancelPasswordChange();
+    if(msg&&(msg.target!==panel||msg.data?.inner!==privateSession?.inner))return;
+    if(privateSession?.panel===panel)void revokePrivateSession().then(notifySecurity,()=>{});
+  };
+  const crashed=()=>detach();
+  panel.addEventListener("oop-browser-crashed",crashed);
+  mm.addMessageListener("AltNet:Security",command);
+  mm.addMessageListener("AltNet:SecurityDetach",detach);
+  return ()=>{
+    securityPanels.delete(panel);detach();
+    panel.removeEventListener("oop-browser-crashed",crashed);
+    mm.removeMessageListener("AltNet:Security",command);
+    mm.removeMessageListener("AltNet:SecurityDetach",detach);
+  };
+}
 export function selectedProfile() {
-  return localOperation("panel", "get", "altnet.profile.v1") === "fast" ? "fast" : "anon";
+  if(securityBusy||securityFailed)throw Error("Профиль закрыт");
+  return readPolicy()?.profile??(localOperation("panel", "get", PROFILE_KEY)==="fast"?"fast":"anon");
+}
+export function confirmedViewerProfile() {
+  const state=readPolicy();
+  if(securityBusy||securityFailed||!state||state.panic)throw Error("Доступ к сайтам закрыт");
+  return state.profile;
 }
 
 let frameUsers = 0;
@@ -133,16 +609,140 @@ function scope(message) {
       doc.documentPrincipal.originNoSuffix !== "resource://altnet-workspace") return null;
   const uri = doc.documentURI.spec, window = b.ownerDocument.defaultView;
   if (!owners.has(window)) return null;
-  if (panels.has(b) && uri === "resource://altnet-workspace/index.html") return "panel";
+  if (panels.has(b) && /^resource:\/\/altnet-workspace\/index\.html(?:#section\/[a-z0-9/-]{1,64})?$/.test(uri)) return "panel";
   if (!panels.has(b) && window.gBrowser?.getTabForBrowser(b) &&
       /^resource:\/\/altnet-workspace\/index\.html#altnet-(open|view)\?/.test(uri)) return "viewer";
   return null;
 }
 const transports = new Set();
+function launchVoice(args = []) {
+    const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+    const script = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "altnet-linux", "voice_transport.py");
+    return Subprocess.call({command: "/usr/bin/python3", arguments: ["-I", "-B", script, ...args]});
+}
+const voice = createVoiceSession({setTimeout, clearTimeout, launch: launchVoice});
+const airOps = new Set(["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airReputationSend","airReputationNext","airReputationAck","airReputationDiscard","airReputationStatus","airOwnSyncSend","airOwnSyncNext","airOwnSyncAck","airOwnSyncStatus","airClose"]);
+const anonymousOps = new Set(["anonCreate","anonJoin","anonApprove","anonMicOn","anonMicOff","anonPoll","anonLeave"]);
+let air;
+function closeAir(panel, inner) {
+  if (!air || (panel && (air.panel !== panel || (inner !== undefined && air.inner !== inner)))) return;
+  const prev=air;
+  air=null;
+  clearTimeout(prev.timer);
+  if (prev.proc) void prev.proc.kill(1200).catch(()=>{});
+}
+async function airCommand(msg, op, raw) {
+  const panel=msg.target, inner=msg.data.inner;
+  const anonymous=anonymousOps.has(op);
+  const profile=anonymous?"anon":"fast";
+  if (!voiceReady(msg,profile) || (!anonymous && (!hasAccountRecord() || !airOps.has(op))) ||
+      typeof raw!=="string" || raw.length>(anonymous?5000:380000)) throw new Error();
+  if (air && (air.panel!==panel || air.inner!==inner || air.profile!==profile)) throw new Error();
+  if (op==="airClose") { closeAir(panel,inner); return null; }
+  if (op==="anonLeave" && !air) return null;
+  if (!air) {
+    if (!["airEndpoint","anonCreate","anonJoin"].includes(op)) throw new Error();
+    air={panel,inner,profile,tail:Promise.resolve(),queued:0,active:false};
+  }
+  const current=air;
+  if (current.queued>=4) throw new Error();
+  if ((["airCreate","airAccept","airAdd"].includes(op) && voice.active) || (op==="airCreate" && current.active)) throw new Error();
+  const starting=op==="airCreate" || op==="airAccept";
+  const previousActive=current.active;
+  if (starting) current.active=true;
+  current.queued++;
+  clearTimeout(current.timer);
+  current.timer=setTimeout(()=>{if(current===air)closeAir();},15000);
+  const work=current.tail.then(async()=>{
+    if (current!==air || !voiceReady(msg,profile)) throw new Error();
+    if (!current.proc) {
+      const proc=await launchVoice([anonymous?"--anonymous-air":"--contact-air"]);
+      if (current!==air) { await proc.kill(); throw new Error(); }
+      current.proc=proc;
+    }
+    await current.proc.stdin.write(JSON.stringify({op,arg:JSON.parse(raw)})+"\n");
+    let line="";
+    while (!line.endsWith("\n")) {
+      const part=await current.proc.stdout.readString();
+      if (!part || line.length+part.length>600000) throw new Error();
+      line+=part;
+    }
+    if (current!==air || !voiceReady(msg,profile)) throw new Error();
+    const result=JSON.parse(line);
+    if ("error" in result) {
+      if (starting) current.active=previousActive;
+      return {airError:result.error};
+    }
+    if (result.value && Object.hasOwn(result.value,"room")) current.active=!!result.value.room;
+    return result.value;
+  });
+  current.tail=work.catch(()=>{ if(current===air)closeAir(); });
+  try {return await work;} finally {
+    current.queued--;
+    if (op==="anonLeave" && current===air) closeAir(panel,inner);
+  }
+}
+
+let readingVoicePins;
+async function readVoicePins() {
+  const proc = await launchVoice(["--identity"]);
+  const timer = setTimeout(() => proc.kill(), 3500);
+  try {
+    await proc.stdin.close();
+    let data = "", chunk;
+    while ((chunk = await proc.stdout.readString())) {
+      data += chunk;
+      if (data.length > 256) throw new Error();
+    }
+    if ((await proc.wait()).exitCode !== 0) throw new Error();
+    const {localCert,peerCert} = JSON.parse(data);
+    if (![localCert,peerCert].every(s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s)) || localCert === peerCert) throw new Error();
+    return {localCert,peerCert};
+  } finally { clearTimeout(timer); await proc.kill(); }
+}
+function voiceAccess(msg) {
+  return Services.appinfo.OS === "Linux" && scope(msg) === "panel" &&
+    owners.get(msg.target.ownerDocument.defaultView) === msg.target;
+}
+function voiceReady(msg,profile="fast") {
+  return voiceAccess(msg) && msg.target.isConnected && !msg.target.parentElement.hidden &&
+    selectedProfile() === profile && localOperation("panel", "get", "altnet.panic.v1") !== "1";
+}
+async function listenVoice(msg) {
+  if (!voiceAccess(msg)) return;
+  const { inner, id, op, muted, gesture } = msg.data;
+  if (!Number.isSafeInteger(id) || id < 1) return;
+  const panel = msg.target;
+  let reply = { inner, id, ok: false };
+  try {
+    // Gesture is attested by our frame script; web callers cannot set it or send this IPC.
+    if ((["anonCreate","anonJoin","anonApprove","anonMicOn","join","dial","listen","accept","airCreate","airAdd","airAccept","airUnmute","airTrackOpen","airCameraOn","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airReputationSend"].includes(op) || (op === "mute" && muted === false)) &&
+        (gesture !== true || Services.focus.activeWindow !== panel.ownerDocument.defaultView)) throw new Error();
+    let state;
+    if (airOps.has(op) || anonymousOps.has(op) || op==="airUnmute") {
+      const raw=op==="airUnmute" ? '{"muted":false}' : op==="airMute" ? '{"muted":true}' : msg.data.details?.json;
+      state=await airCommand(msg,op==="airUnmute"?"airMute":op,raw);
+    } else if (op === "identity") {
+      if (!voiceReady(msg)) throw new Error();
+      readingVoicePins ??= readVoicePins().finally(() => { readingVoicePins = null; });
+      state = await readingVoicePins;
+    } else {
+      if (air?.active && ["join","dial","listen"].includes(op)) throw new Error();
+      if (["join","dial","listen"].includes(op) && hasAccountRecord() !== (op !== "join")) throw new Error();
+      state = await voice.command(panel, inner, () => voiceReady(msg), op, muted, msg.data.details);
+    }
+    reply = { inner, id, ok: true, value: state };
+  } catch { /* closed document, blocked privacy profile, or invalid command */ }
+  if (voiceAccess(msg)) panel.messageManager?.sendAsyncMessage("AltNet:VoiceReply", reply);
+}
+function detachVoice(msg) {
+  if (panels.has(msg.target) && Number.isSafeInteger(msg.data?.inner)) {voice.release(msg.target, msg.data.inner); closeAir(msg.target,msg.data.inner);}
+}
 function pausePublication(enabled) {
   const dir = Services.dirsvc.get("Home", Ci.nsIFile).clone();
   for (const part of [".local","share","altnet","published-car"]) dir.append(part);
-  if (!dir.isDirectory()) return;
+  if (!dir.exists()) return;
+  if (!dir.isDirectory() || dir.isSymlink()) throw Error("Недоступен каталог публикации");
   const paused = dir.clone(); paused.append("paused");
   if (enabled) {
     if (!paused.exists()) paused.create(Ci.nsIFile.NORMAL_FILE_TYPE, 0o600);
@@ -155,6 +755,11 @@ const listenLocal = msg => {
     const role = scope(msg);
     if (!role) throw new Error();
     const {op,key,value} = msg.data;
+    if(role==="panel"&&(key===PROFILE_KEY||key===PANIC_KEY)&&op!=="get"&&securityPanels.size)throw Error("Недоступно");
+    if (role === "panel" && (op === "remove" && key === "altnet.profile.v1" ||
+        op === "set" && (key === "altnet.profile.v1" && value !== selectedProfile() || key === "altnet.panic.v1" && value === "1"))) {
+      voice.release(); closeAir();
+    }
     if (role === "panel" && op === "set") {
       if (key === "altnet.panic.v1" && value === "1" || key === "altnet.profile.v1" && value !== selectedProfile()) {
         for (const proc of transports) void proc.kill();
@@ -164,6 +769,81 @@ const listenLocal = msg => {
     return { ok:true, value:localOperation(role,op,key,value) };
   } catch { return {ok:false}; }
 };
+async function replicaSettings(msg, changes) {
+  if (owners.get(msg.target.ownerDocument.defaultView)!==msg.target) throw new Error();
+  if (scope(msg)!=="panel" || Services.appinfo.OS!=="Linux" || selectedProfile()!=="fast" ||
+      localOperation("panel","get","altnet.panic.v1")==="1" || !Array.isArray(changes) || changes.length!==1) throw new Error();
+  const {op,key,value}=changes[0];
+  if(!["status","configure","pin","unpin"].includes(op) || (op!=="status" &&
+      (!msg.data.gesture || Services.focus.activeWindow!==msg.target.ownerDocument.defaultView))) throw new Error();
+  const args=[op];
+  if(op==="configure"){
+    if(typeof value?.directory!=="string" || !value.directory.startsWith("/") || value.directory.length>4096 ||
+        ![value.quota,value.reserve].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8388608)) throw new Error();
+    args.push(value.directory,"--quota-gib",String(value.quota),"--reserve-gib",String(value.reserve));
+  } else if(op==="pin" || op==="unpin"){
+    if(!/^b[a-z2-7]{58}$/.test(key) || (op==="pin" && (!(value instanceof ArrayBuffer)||!value.byteLength||value.byteLength>72*1024*1024))) throw new Error();
+    args.push(key);
+  }
+  const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+  const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","network_store.py");
+  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,...args]});
+  const timer=setTimeout(()=>proc.kill(),24000);
+  try {
+    if(op==="pin") await proc.stdin.write(value);
+    await proc.stdin.close();
+    let result="",chunk;
+    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>24576)throw new Error();}
+    if((await proc.wait()).exitCode!==0 || scope(msg)!=="panel" || selectedProfile()!=="fast") throw new Error();
+    return [JSON.parse(result)];
+  } finally {clearTimeout(timer);await proc.kill();}
+}
+
+async function bridgeSettings(msg, changes) {
+  if (owners.get(msg.target.ownerDocument.defaultView)!==msg.target) throw new Error();
+  if (Services.appinfo.OS!=="Linux" || scope(msg)!=="panel" || !Array.isArray(changes) || changes.length!==1) throw new Error();
+  let {op,value}=changes[0];
+  if (!["status","enable","disable","refresh","switch","manual","exchange","pause","resume","import"].includes(op)) throw new Error();
+  if (op!=="status" && op!=="pause" && localOperation("panel","get","altnet.panic.v1")==="1") throw new Error();
+  if (["enable","disable","switch","manual","exchange","refresh","import"].includes(op) &&
+      (!msg.data.gesture || Services.focus.activeWindow!==msg.target.ownerDocument.defaultView)) throw new Error();
+  if (op==="exchange" && (!["off","receive","both"].includes(value) || (value!=="off" && selectedProfile()!=="fast"))) throw new Error();
+  if (op==="manual" && (typeof value!=="string" || value.length>16384)) throw new Error();
+  if (op==="import") {
+    if (value != null) throw new Error();
+    const win=msg.target.ownerDocument.defaultView;
+    const profile=selectedProfile();
+    const started=Date.now();
+    const picker=Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
+    picker.init(win.browsingContext,"Выберите архив Tor Expert Bundle",Ci.nsIFilePicker.modeOpen);
+    picker.appendFilter("Архив Tor Project","*.tar.gz");
+    const result=await new Promise(resolve=>picker.open(resolve));
+    if (owners.get(win)!==msg.target || scope(msg)!=="panel" || selectedProfile()!==profile ||
+        localOperation("panel","get","altnet.panic.v1")==="1" || Date.now()-started>480000) throw new Error();
+    if (result===Ci.nsIFilePicker.returnCancel) {
+      op="status";
+    } else {
+      const archive=picker.file.path;
+      if (!archive.endsWith(".tar.gz")) throw new Error();
+      value=[archive,archive+".asc"];
+    }
+  }
+  const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+  const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","bridge_runtime.py");
+  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,op]});
+  const timer=setTimeout(()=>proc.kill(),op==="import"?125000:20000);
+  try {
+    if (["manual","exchange","import"].includes(op)) await proc.stdin.write(JSON.stringify(value));
+    await proc.stdin.close();
+    let result="", chunk;
+    while ((chunk=await proc.stdout.readString())) { result+=chunk; if(result.length>8192) throw new Error(); }
+    if ((await proc.wait()).exitCode!==0 || scope(msg)!=="panel") throw new Error();
+    const status=JSON.parse(result);
+    if (op==="import") status.importedFile=true;
+    return [status];
+  } finally {clearTimeout(timer);await proc.kill();}
+}
+
 async function publication(msg, changes) {
   if (scope(msg) !== "panel" || Services.appinfo.OS !== "Linux" || !Array.isArray(changes) || changes.length !== 1) throw new Error();
   const {op, key, value} = changes[0];
@@ -240,6 +920,107 @@ async function fetchSite(msg, role, changes) {
     reads--;
   }
 }
+// Separate sealed account slot. It is never listed by localStorage, workspaceRecordBatch, or the viewer.
+function encryptedAccountField(item) {
+  return typeof item === "string" && item.length <= 8*1024*1024 && /^[\w-]+\.[\w-]*\.[\w-]+\.[\w-]+\.[\w-]+$/.test(item);
+}
+function protectedRows(db) {
+  for(const name of ["tor_secret_qa","tor_anchor_qa","tor_secret_v1","tor_anchor_v1"]) {
+    if(!db.tableExists(name))continue;
+    const check=db.createStatement("SELECT 1 FROM "+name+" LIMIT 1");
+    try {if(check.executeStep())return true;}finally{check.finalize();}
+  }
+  return false;
+}
+function accountOperation(changes) {
+  if (!Array.isArray(changes) || changes.length !== 1 || changes[0]?.key !== "current") throw new Error();
+  const {op, value} = changes[0];
+  if (op !== "read" && op !== "put") throw new Error();
+  const db = localDatabase();
+  db.executeSimpleSQL("CREATE TABLE IF NOT EXISTS account_v1 (slot INTEGER PRIMARY KEY CHECK(slot=1), revision INTEGER NOT NULL, vault TEXT NOT NULL, book TEXT NOT NULL, reputation TEXT)");
+  const column = db.createStatement("SELECT COUNT(*) AS count FROM pragma_table_info('account_v1') WHERE name='reputation'");
+  let count;
+  try {
+    if (!column.executeStep()) throw new Error();
+    count = column.row.count;
+  } finally { column.finalize(); }
+  if (count === 0) db.executeSimpleSQL("ALTER TABLE account_v1 ADD COLUMN reputation TEXT");
+  else if (count !== 1) throw new Error();
+  if (op === "read") {
+    const read = db.createStatement("SELECT revision,vault,book,reputation FROM account_v1 WHERE slot=1");
+    try {
+      if (!read.executeStep()) return [null];
+      const {revision,vault,book,reputation} = read.row;
+      return [{revision,vault,book,...(reputation === null ? {} : {reputation})}];
+    } finally { read.finalize(); }
+  }
+  const {expected,next} = value ?? {};
+  if (!Number.isSafeInteger(expected) || expected < 0 || !Number.isSafeInteger(next?.revision) || next.revision !== expected+1 ||
+      !encryptedAccountField(next.vault) || !encryptedAccountField(next.book) ||
+      (next.reputation !== undefined && !encryptedAccountField(next.reputation)) || localOperation("panel","get","altnet.panic.v1") === "1") throw new Error();
+  // Старый IPC не умеет перепривязывать секрет к новой ревизии аккаунта.
+  // Проверка и запись выполняются под одной блокировкой SQLite на обеих ОС.
+  const policy=readPolicy();
+  if(securityBusy||securityFailed||passwordChange||privateSession||stopping||policy?.panic||
+     (securityPanels.size&&!policy))throw Error("Запись закрыта");
+  db.executeSimpleSQL("BEGIN IMMEDIATE");
+  try {
+  if(protectedRows(db))throw Error("Требуется защищённое изменение аккаунта");
+  // Either write statement can affect exactly one row. No previous revision is overwritten on conflict.
+  const write = db.createStatement(expected === 0
+    ? "INSERT OR IGNORE INTO account_v1(slot,revision,vault,book,reputation) VALUES (1,:revision,:vault,:book,:reputation)"
+    : "UPDATE account_v1 SET revision=:revision,vault=:vault,book=:book,reputation=:reputation WHERE slot=1 AND revision=:expected");
+  try {
+    if (expected !== 0) write.params.expected = expected;
+    write.params.revision = next.revision; write.params.vault = next.vault; write.params.book = next.book;
+    write.params.reputation = next.reputation ?? null;
+    write.execute();
+    const changed=db.affectedRows===1;
+    db.executeSimpleSQL("COMMIT");
+    return [changed];
+  } finally { write.finalize(); }
+  } catch(error){try{db.executeSimpleSQL("ROLLBACK");}catch{securityFailed=true;}throw error;}
+}
+function hasAccountRecord() {
+  // Do not return false for an unavailable database, unsupported schema, or failed key access.
+  const db = localDatabase();
+  if (!db.tableExists("account_v1")) return false;
+  const read = db.createStatement("SELECT revision FROM account_v1 WHERE slot=1");
+  try { return read.executeStep(); } finally { read.finalize(); }
+}
+export function bindWindowsAccount(panel) {
+  if (Services.appinfo.OS !== "WINNT") throw new Error("Неизвестная платформа");
+  const mm = panel.messageManager, frame = "moz-src:///browser/components/abouttor/AccountRecordsFrame.js";
+  const receive = msg => {
+    const bc = panel.browsingContext, doc = bc?.currentWindowGlobal;
+    if (msg.target !== panel || !panel.isConnected || !doc || bc !== bc.top || doc.innerWindowId !== msg.data?.inner ||
+        doc.documentPrincipal.isSystemPrincipal || doc.documentPrincipal.originNoSuffix !== "resource://altnet-workspace" ||
+        !/^resource:\/\/altnet-workspace\/index\.html(?:#section\/[a-z0-9/-]{1,64})?$/.test(doc.documentURI.spec)) return;
+    const {id,inner,op,expected,next} = msg.data;
+    if (!Number.isSafeInteger(id) || id <= 0) return;
+    let reply = {id,inner,ok:false};
+    try {
+      const [value] = accountOperation([{op,key:"current",value:{expected,next}}]);
+      reply = {id,inner,ok:true,value};
+    } catch { /* Encrypted records are never disclosed to the wrong owner. */ }
+    mm.sendAsyncMessage("AltNet:AccountReply",reply);
+  };
+  const unbindSecurity=bindSecurity(panel);
+  const win=panel.ownerDocument.defaultView;
+  const available=!!windowsMailFiles();
+  if(available)mailWindows.set(win,panel);
+  const canMail=msg=>msg.target===panel&&available&&mailOwner(panel);
+  mm.addMessageListener("AltNet:MailAvailable",canMail);
+  mm.addMessageListener("AltNet:Account",receive);
+  mm.loadFrameScript(frame,true);
+  return () => {
+    mm.removeMessageListener("AltNet:MailAvailable",canMail);
+    if(mailWindows.get(win)===panel)mailWindows.delete(win);
+    unbindSecurity();
+    mm.removeMessageListener("AltNet:Account",receive);
+    mm.removeDelayedFrameScript(frame);
+  };
+}
 const listenRecords = async msg => {
   const inner = msg.data?.inner, id = msg.data?.id;
   if (!Number.isSafeInteger(id)) return;
@@ -247,7 +1028,22 @@ const listenRecords = async msg => {
   try {
     const role = scope(msg);
     const { bucket, changes } = msg.data;
-    if (role === "panel" && bucket === "site-publication") {
+    if (role === "panel" && bucket === "altnet-account-v1") {
+      // The slot is opaque: only an unchanged vault AND unchanged contact book,
+      // with separately sealed reputation on both sides, can retain a call.
+      // This synchronous read and CAS run without yielding to another handler.
+      const before = changes?.[0]?.op === "put" ? accountOperation([{op:"read",key:"current"}])[0] : null;
+      reply = {inner,id,ok:true,value:accountOperation(changes)};
+      if (changes[0]?.op === "put" && reply.value[0] === true) {
+        const {expected,next} = changes[0].value ?? {};
+        if (!before || before.revision !== expected || !encryptedAccountField(before.reputation) || !encryptedAccountField(next.reputation) ||
+            before.vault !== next.vault || before.book !== next.book) {voice.release(); closeAir();}
+      }
+    } else if (role === "panel" && bucket === "bridge-settings") {
+      reply = {inner,id,ok:true,value:await bridgeSettings(msg,changes)};
+    } else if (role === "panel" && bucket === "replica-settings") {
+      reply = {inner,id,ok:true,value:await replicaSettings(msg,changes)};
+    } else if (role === "panel" && bucket === "site-publication") {
       reply = {inner,id,ok:true,value:await publication(msg,changes)};
     } else if (role && bucket === "site-transport") {
       reply = {inner,id,ok:true,value:await fetchSite(msg,role,changes)};
@@ -262,20 +1058,42 @@ const listenRecords = async msg => {
 };
 
 export function bindWorkspaceRecords(window, panel) {
+  const unbindSecurity=bindSecurity(panel);
+  const policyFrame="moz-src:///browser/components/abouttor/AccountRecordsFrame.js";
+  panel.messageManager.loadFrameScript(policyFrame,true);
   owners.set(window,panel);
   panels.add(panel);
+  const closeVoice = () => {voice.release(panel); closeAir(panel);};
+  const visibility = new window.MutationObserver(() => {
+    if (!panel.isConnected || panel.parentElement.hidden) closeVoice();
+  });
+  visibility.observe(panel.parentElement, { attributes: true, attributeFilter: ["hidden"] });
+  panel.addEventListener("oop-browser-crashed", closeVoice);
+  window.addEventListener("unload", closeVoice);
   if (!frameUsers++) {
     Services.mm.addMessageListener("AltNet:Local",listenLocal);
     Services.mm.addMessageListener("AltNet:Records",listenRecords);
+    Services.mm.addMessageListener("AltNet:VoiceAccess",voiceAccess);
+    Services.mm.addMessageListener("AltNet:Voice",listenVoice);
+    Services.mm.addMessageListener("AltNet:VoiceDetach",detachVoice);
     Services.mm.loadFrameScript(FRAME,true);
   }
   return () => {
+    unbindSecurity();
+    panel.messageManager?.removeDelayedFrameScript(policyFrame);
+    closeVoice();
+    visibility.disconnect();
+    panel.removeEventListener("oop-browser-crashed", closeVoice);
+    window.removeEventListener("unload", closeVoice);
     panels.delete(panel);
     owners.delete(window);
     if (!--frameUsers) {
       Services.mm.removeDelayedFrameScript(FRAME);
       Services.mm.removeMessageListener("AltNet:Local",listenLocal);
       Services.mm.removeMessageListener("AltNet:Records",listenRecords);
+      Services.mm.removeMessageListener("AltNet:VoiceAccess",voiceAccess);
+      Services.mm.removeMessageListener("AltNet:Voice",listenVoice);
+      Services.mm.removeMessageListener("AltNet:VoiceDetach",detachVoice);
       if (localDb) { localDb.asyncClose(); localDb=null; }
     }
   };

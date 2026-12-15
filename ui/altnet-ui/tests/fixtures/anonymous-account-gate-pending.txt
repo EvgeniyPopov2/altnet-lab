@@ -1,0 +1,134 @@
+Неработающий архив наработок; НЕ подключать к продукту до native gate и security review.
+
+/** Принимает конверт своим анонимным устройством, не раскрывая его ключ вызывающему коду. */
+export async function acceptAnonymousIntroForAccount(session:AccountSession,token:string,peerCard:string,peerDevice:string,
+  now:number,store:import("./anonymousMailboxIntro").AnonymousIntroStore) {
+  const {local}=owned(session);
+  const {acceptAnonymousMailboxIntro}=await import("./anonymousMailboxIntro");
+  owned(session);
+  const result=await acceptAnonymousMailboxIntro(token,local.cards.anon,session.deviceIds.anon,peerCard,peerDevice,now,local.keys.anon,store);
+  owned(session);
+  return result;
+}
+
+  /** Ручной приём персонального маршрута; сетевую доставку это не запускает. */
+  async acceptAnonymousMailboxIntroduction(contactId:string,peerDevice:string,token:string) {
+    if(getPrivacyProfile()!=="anon") throw Error("Откройте анонимный профиль.");
+    const signal=this.begin(),live=this.requireLive();
+    if(!pin.test(contactId) || !pin.test(peerDevice)) throw Error("Неизвестный контакт или устройство.");
+    const index=live.cards.anon.findIndex((card,i)=>card.id===contactId && !live.book.anon[i].removed);
+    if(index<0) throw Error("Сначала подтвердите анонимный контакт.");
+    const peer=live.book.anon[index].token, own=cryptoAccount.invitation(live.session,"anon");
+    const peerHash=await digest(peer),ownHash=await digest(own),now=Math.floor(Date.now()/1000);
+    const result=await cryptoAccount.acceptAnonymousIntroForAccount(live.session,token,peer,peerDevice,now,{
+      read:async()=>{
+        await this.fresh(live,signal);
+        if(getPrivacyProfile()!=="anon")throw Error("Профиль изменился.");
+        return structuredClone(live.book.anonymousMailboxes ?? {revision:0,entries:{}});
+      },
+      commit:async(revision,recipient,device,senderHash,recipientHash,next)=>{
+        await this.fresh(live,signal);
+        if(getPrivacyProfile()!=="anon" || recipient!==live.session.personas.anon.id || device!==live.session.deviceIds.anon ||
+          senderHash!==peerHash || recipientHash!==ownHash || revision!==(live.book.anonymousMailboxes?.revision ?? 0))return false;
+        await this.save(live.session,live.row.vault,{...live.book,anonymousMailboxes:validateAnonymousIntroState(next)},live,signal);
+        return true;
+      }
+    });
+    this.guard(signal);
+    return {generation:result.route.generation,revoked:result.route.onion===null,expires:result.route.expires};
+  }
+
+// Tests recorded before isolation; not executable against current AccountService.
+import {describe,expect,it,vi} from "vitest";
+import {createHash,randomBytes} from "node:crypto";
+import {base64url} from "jose";
+import {x25519} from "@noble/curves/ed25519.js";
+import {AccountService} from "./accountService";
+import {createAccount,invitation,sealAccountData} from "./account";
+import {type AccountStore,type StoredAccount} from "./accountStore";
+import {device,signedCard,type Roster} from "./accountRoster";
+import {fingerprint,keypair,sign} from "./accountCrypto";
+import {ANONYMOUS_MAILBOX_ROUTE_TYPE,makeAnonymousMailboxRoute} from "./anonymousMailboxRoute";
+import {ANONYMOUS_MAILBOX_INTRO_TYPE,sealAnonymousMailboxIntro} from "./anonymousMailboxIntro";
+
+const setting=vi.hoisted(()=>({profile:"anon"}));
+vi.mock("../settings/profile",()=>({getPrivacyProfile:()=>setting.profile}));
+const password="long-test-password-2026",opts={password,name:"Приёмник",callsign:"След",fastName:"Быстрый",fastCallsign:"Луг",deviceName:"Устройство"};
+function memory(initial:StoredAccount) {
+  let row=structuredClone(initial),fail=false,ignoreAbort=false,beforeWrite:(()=>Promise<void>|void)|undefined;
+  return {async read(){return structuredClone(row);},async write(expected,next,signal){if(beforeWrite)await beforeWrite();if(!ignoreAbort)signal?.throwIfAborted();if(fail)throw Error("write failed");if(row.revision!==expected)throw Error("CAS conflict");row=structuredClone(next);},
+    setFail(value:boolean){fail=value;},setIgnoreAbort(value:boolean){ignoreAbort=value;},setBeforeWrite(fn?:()=>Promise<void>|void){beforeWrite=fn;}} satisfies AccountStore & {setFail(value:boolean):void;setIgnoreAbort(value:boolean):void;setBeforeWrite(fn?:()=>Promise<void>|void):void};
+}
+function onion() {
+  const pub=randomBytes(32),v=Buffer.from([3]),sum=createHash("sha3-256").update(".onion checksum").update(pub).update(v).digest().subarray(0,2);
+  let bits=0,n=0,out="";for(const b of Buffer.concat([pub,sum,v])){n=(n<<8)|b;bits+=8;while(bits>=5){bits-=5;out+="abcdefghijklmnopqrstuvwxyz234567"[(n>>>bits)&31];n&=(1<<bits)-1;}}return out+".onion";
+}
+async function setup() {
+  setting.profile="anon";
+  const receiver=await createAccount(opts),book=await sealAccountData(receiver.session,JSON.stringify({anon:[],fast:[]}));
+  const store=memory({revision:1,vault:receiver.vault,book}),service=new AccountService(store);await service.unlock(password);
+  const root=await keypair(),writer=await keypair(),sender=await keypair(),member=await device(sender.x,"Отправитель");
+  const roster:Roster={v:1,profile:"anon",root:root.x,writer:writer.x,revision:1,prev:null,kind:"create",name:"Друг",callsign:"Звезда",devices:[member]};
+  const senderCard=await signedCard([],roster,root),senderId=await fingerprint(root.x),recipientCard=invitation(receiver.session,"anon");
+  const senderView=await service.inspectContact("anon",senderCard);
+  await service.trustContact("anon",senderCard,senderView.fingerprint);
+  const cert=base64url.encode(randomBytes(256)),secret=randomBytes(32),auth={privateKey:base64url.encode(secret),publicKey:base64url.encode(x25519.getPublicKey(secret))};
+  async function intro(generation=1,revoked=false) {
+    const now=Math.floor(Date.now()/1000),route=await makeAnonymousMailboxRoute(senderCard,member.id,receiver.session.personas.anon.id,revoked?null:onion(),generation,now-1,now+3600,
+      payload=>sign(ANONYMOUS_MAILBOX_ROUTE_TYPE,payload,sender));
+    return sealAnonymousMailboxIntro(senderCard,member.id,recipientCard,receiver.session.deviceIds.anon,route,revoked?null:cert,revoked?null:auth,now,sender,
+      claims=>sign(ANONYMOUS_MAILBOX_INTRO_TYPE,claims,sender));
+  }
+  return {store,service,senderId,member,cert,auth,intro};
+}
+
+describe("Зашифрованное сохранение анонимного маршрута",()=>{
+  it("фиксирует после проверки, переживает перезапуск, защищает отзыв и не раскрывает секреты",async()=>{
+    const f=await setup(),first=await f.intro(),initial=await f.store.read();
+    await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,first)).resolves.toMatchObject({generation:1,revoked:false});
+    const saved=await f.store.read();expect(saved.revision).toBe(initial.revision+1);
+    expect(JSON.stringify(saved)).not.toContain(first);expect(JSON.stringify(saved)).not.toContain(f.cert);expect(JSON.stringify(saved)).not.toContain(f.auth.privateKey);
+    f.service.lock();await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,first)).rejects.toThrow();
+    await f.service.unlock(password);
+    await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,first)).resolves.toMatchObject({generation:1});
+    const revoked=await f.intro(2,true);
+    await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,revoked)).resolves.toMatchObject({generation:2,revoked:true});
+    const after=await f.store.read();await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,first)).rejects.toThrow();
+    expect(await f.store.read()).toEqual(after);
+  },30000);
+  it("отказывает без нужного профиля, контакта, устройства и при сбое фиксации",async()=>{
+    const f=await setup(),token=await f.intro(),before=await f.store.read();
+    setting.profile="fast";await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,token)).rejects.toThrow();setting.profile="anon";
+    await expect(f.service.acceptAnonymousMailboxIntroduction("0".repeat(64),f.member.id,token)).rejects.toThrow();
+    await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,"1".repeat(64),token)).rejects.toThrow();
+    f.store.setFail(true);await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,token)).rejects.toThrow();f.store.setFail(false);
+    expect(await f.store.read()).toEqual(before);
+  },30000);
+  it("хранилище с поддержкой отмены не сохраняет маршрут после блокировки",async()=>{
+    const f=await setup(),token=await f.intro(),before=await f.store.read();
+    f.store.setBeforeWrite(()=>f.service.lock());
+    await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,token)).rejects.toThrow();
+    f.store.setBeforeWrite();expect(await f.store.read()).toEqual(before);
+  },30000);
+  it("при отзыве контакта в другом окне не перезаписывает изменённую учётную запись",async()=>{
+    const f=await setup(),token=await f.intro(),other=new AccountService(f.store);await other.unlock(password);
+    f.store.setBeforeWrite(async()=>{f.store.setBeforeWrite();await other.removeContact("anon",f.senderId);});
+    await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,token)).rejects.toThrow();
+    const after=await f.store.read();await other.unlock(password);
+    expect(other.getSnapshot().profiles!.anon.contacts).toEqual([]);
+    expect(await f.store.read()).toEqual(after);
+    await expect(other.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,token)).rejects.toThrow();
+  },30000);
+
+  it("невозвратимая нативная запись может завершиться после блокировки, не раскрывая секрет",async()=>{
+    const f=await setup(),token=await f.intro(),before=await f.store.read();
+    f.store.setIgnoreAbort(true);f.store.setBeforeWrite(()=>f.service.lock());
+    await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,token)).rejects.toThrow();
+    f.store.setBeforeWrite();f.store.setIgnoreAbort(false);
+    const after=await f.store.read();expect(after.revision).toBe(before.revision+1);
+    expect(JSON.stringify(after)).not.toContain(f.auth.privateKey);
+    await f.service.unlock(password);
+    await expect(f.service.acceptAnonymousMailboxIntroduction(f.senderId,f.member.id,token)).resolves.toMatchObject({generation:1});
+  },30000);
+
+});

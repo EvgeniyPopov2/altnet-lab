@@ -1,5 +1,6 @@
 import { storeForDatabase, encodeValue, readDatabase, validateBrowserSnapshot, type BrowserSnapshot, type SnapshotValue } from "./browserSnapshot";
 import { readStagedSnapshot, restoreMarker, setRestoreMarker } from "./stagedTransfer";
+import { ACCOUNT_DATABASE } from "../identity/accountStore";
 
 const STAGING = "altnet-migration-staging";
 const CONFLICT = "Найдены несовместимые данные в целевом профиле; перенос остановлен.";
@@ -18,7 +19,8 @@ function decoded(value: SnapshotValue): unknown {
 
 async function databaseNames(): Promise<string[]> {
   if (typeof indexedDB.databases !== "function") throw new Error("Безопасная проверка хранилищ недоступна.");
-  return (await indexedDB.databases()).map(item => item.name).filter((name): name is string => !!name && name.toLowerCase().startsWith("altnet"));
+  return (await indexedDB.databases()).map(item => item.name).filter((name): name is string =>
+    !!name && name !== ACCOUNT_DATABASE && name.toLowerCase().startsWith("altnet"));
 }
 
 async function preflight(snapshot: BrowserSnapshot, resume: boolean): Promise<void> {

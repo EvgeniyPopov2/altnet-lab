@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Network } from "lucide-react";
+import type { BridgeAction } from "../core/nativeWorkspaceRecords";
+import { usePrivacyProfile } from "../core/settings/profile";
+import { nativePanel } from "../core/security/panelPolicy";
+import NetworkStorage from "./NetworkStorage";
 
 import { connectionText, type BridgeStatus } from "./bridgeStatus";
 export type { BridgeStatus } from "./bridgeStatus";
@@ -7,7 +11,10 @@ export type { BridgeStatus } from "./bridgeStatus";
 const sources: Record<string, string> = {
   unchecked: "Источник ещё не проверен", cache: "Используется проверенный локальный каталог",
   seed: "Используется каталог из поставки", checking_official: "Проверяем сайт Tor Project",
-  checking_peer: "Запрашиваем каталог у знакомого узла", official: "Сайт Tor Project доступен",
+  imported: "Подписанный каталог загружен из файла",
+  checking_peer: "Запрашиваем каталог у знакомого узла", official: "Каталог подтверждён на сервере релизов Tor Project",
+  checking_official_archive: "Проверяем резервный архив Tor Project",
+  official_archive: "Каталог подтверждён в резервном архиве Tor Project",
   peer: "Каталог подтверждён через знакомый узел", unavailable: "Источники обновления сейчас недоступны",
   waiting_tor: "Обновление каталога ожидает подключения Tor",
 };
@@ -33,19 +40,31 @@ function UbuntuConnection({ panic }: { panic: boolean }) {
 }
 
 export default function BridgeConnection({ panic }: { panic: boolean }) {
-  if (typeof window !== "undefined" && window.location.protocol === "resource:" && window.altNetRecords?.linuxSites) return <UbuntuConnection panic={panic} />;
+  if (typeof window !== "undefined" && window.location.protocol === "resource:" && window.altNetRecords?.linuxSites) return <><UbuntuConnection panic={panic}/><ManagedConnection panic={panic} native/><NetworkStorage panic={panic}/></>;
+  // Встроенный обработчик Windows не использует HTTP API локальной панели.
+  // Состояние его собственного моста доступно у выбранного адресата.
+  if (typeof window !== "undefined" && nativePanel() && window.altNetSecurity?.mailStatus &&
+      !document.querySelector<HTMLMetaElement>('meta[name="altnet-session"]')?.content) {
+    return panic ? <div role="status" className="px-3 py-2 text-sm">Паника включена</div> : null;
+  }
   return <ManagedConnection panic={panic} />;
 }
-function ManagedConnection({ panic }: { panic: boolean }) {
+function ManagedConnection({ panic, native=false }: { panic: boolean; native?:boolean }) {
+  const [profile]=usePrivacyProfile();
   const [status, setStatus] = useState<BridgeStatus | null>(null);
   const [lines, setLines] = useState("");
   const [error, setError] = useState("");
+  const [receipt, setReceipt] = useState("");
   const [sending, setSending] = useState(false);
   const [open, setOpen] = useState(false);
   const modal = useRef<HTMLDialogElement>(null);
   const previousPanic = useRef(panic);
   const token = typeof document === "undefined" ? undefined : document.querySelector<HTMLMetaElement>('meta[name="altnet-session"]')?.content;
-  const request = useCallback(async (action: string, body?: object) => {
+  const request = useCallback(async (action: BridgeAction, body?: {lines?:string;mode?:string}) => {
+    if (native) {
+      const [result]=await window.altNetRecords!.batch("bridge-settings",[{op:action,key:"",value:body?.lines??body?.mode}]);
+      return result as BridgeStatus;
+    }
     if (!token) throw new Error("Откройте AltNet через локальный клиент.");
     const response = await fetch("/api/bridges/" + action, {
       method: body ? "POST" : "GET", mode: "same-origin", cache: "no-store", referrerPolicy: "same-origin",
@@ -57,10 +76,10 @@ function ManagedConnection({ panic }: { panic: boolean }) {
       throw new Error(data.error || "Локальный клиент не принял запрос.");
     }
     return await response.json() as BridgeStatus;
-  }, [token]);
+  }, [token,native]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token && !native) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
     let resume = previousPanic.current && !panic;
@@ -69,41 +88,45 @@ function ManagedConnection({ panic }: { panic: boolean }) {
       let interval = 2000;
       try {
         let next = await request("status");
-        if (current && ((panic && next.phase !== "paused") || (resume && next.phase === "paused"))) {
+        if (current && next.managed!==false && ((panic && next.phase !== "paused") || (resume && next.phase === "paused"))) {
           next = await request(panic ? "pause" : "resume", {});
         }
         resume = false;
         if (current) setStatus(next);
         if (!next.busy && next.phase === "ready") interval = 8000;
+        if(native && (!open || next.managed===false)) interval=15000;
         if (document.hidden) interval = Math.max(interval, 15000);
       } catch { if (current) setStatus(null); }
       if (current) timer = setTimeout(poll, interval);
     };
     void poll();
     return () => { current = false; clearTimeout(timer); };
-  }, [panic, token, request]);
+  }, [panic, token, request,native,open]);
 
   useEffect(() => {
     if (open) modal.current?.showModal();
     else if (modal.current?.open) modal.current.close();
   }, [open]);
 
-  async function act(action: string) {
-    setSending(true); setError("");
+  async function act(action: BridgeAction, mode?:string) {
+    setSending(true); setError(""); setReceipt("");
     try {
-      setStatus(await request(action, action === "manual" ? { lines } : {}));
+      const next=await request(action, action === "manual" ? {lines} : {mode});
+      setStatus(next);
+      if (action === "import" && next.importedFile) setReceipt("Подпись Tor Project проверена. Каталог сохранён для следующих запусков.");
       if (action === "manual") setLines("");
-    } catch (e) { setError(e instanceof Error ? e.message : "Нет связи с локальным клиентом"); }
+    } catch (e) { setError(action === "import" ? "Импорт не завершён. Проверьте, что рядом с архивом лежит его подпись .tar.gz.asc и выпуск не старее сохранённого." : e instanceof Error ? e.message : "Нет связи с локальным клиентом"); }
     finally { setSending(false); }
   }
 
   function closeDialog() {
     setLines("");
     setError("");
+    setReceipt("");
     setOpen(false);
   }
 
-  const disabled = !status || sending || panic || status.phase === "paused";
+  const disabled = !status || status.managed===false || sending || panic || status.phase === "paused";
   return (
     <div className="border-b border-white/10 bg-[#191d29] px-4 py-2 text-white/90">
       <div className="flex items-center justify-between gap-3">
@@ -120,7 +143,12 @@ function ManagedConnection({ panic }: { panic: boolean }) {
           <button type="button" className={button} onClick={closeDialog}>Закрыть</button>
         </div>
         <p role="status">{connectionText(status)}</p>
-        {status ? <>
+        {native && <div className="my-2"><button type="button" className={button} disabled={sending || panic} onClick={()=>void act(status?.managed?"disable":"enable")}>{status?.managed?"Использовать системный Tor":"Включить мосты AltNet"}</button>
+          <p>Для новых загрузок Alt через Tor выбор применяется сразу. Перезапустите браузер для применения к обычным вкладкам.</p>
+          {status?.managed && profile==="fast" && <label>Публичный каталог Tor <select value={status.exchange??"off"} disabled={disabled} onChange={e=>void act("exchange",e.target.value)}>
+            <option value="off">Без обмена с контактами</option><option value="receive">Получать от проверенных контактов</option><option value="both">Получать и отдавать проверенным контактам</option></select></label>}
+        </div>}
+        {status && status.managed!==false ? <>
           <p className="my-2 text-sm text-white/70">{sources[status.source]} · В каталоге {status.publicCount} · Личных {status.manualCount}</p>
           {status.busy && <p className="text-sm">Подключение Tor · {status.progress}%</p>}
           {status.probes > 0 && <p className="text-sm text-white/70">Проверок одновременно · {status.probes} из {status.probeLimit}
@@ -138,9 +166,15 @@ function ManagedConnection({ panic }: { panic: boolean }) {
           <button className={button} type="button" disabled={disabled || status?.userAction} onClick={() => void act("switch")}>Сменить мост</button>
           {status?.phase === "paused" && !panic && <button className={button} disabled={sending} onClick={() => void act("resume")}>Возобновить</button>}
         </div>
+        {native && <div className="my-4">
+          <button className={button} type="button" disabled={disabled} onClick={() => void act("import")}>Импортировать каталог из файлов</button>
+          <p className="my-1 text-sm text-white/70">Положите Tor Expert Bundle для Linux x86-64 (.tar.gz) и его подпись (.tar.gz.asc) в одну папку. Выберите архив. AltNet сам прочитает подпись рядом с ним.</p>
+          {receipt && <p role="status" className="text-sm">{receipt}</p>}
+        </div>}
         <label htmlFor="manual-bridges" className="font-medium">Вставить мост вручную</label>
-        <p id="manual-help" className="my-2 text-sm text-white/70">Скопируйте строку obfs4 целиком. Несколько мостов вставляйте по одному на строку. Эти адреса хранятся только на вашем устройстве.</p>
-        <p className="mb-1 text-sm text-white/70">Если сайт заблокирован, запросите /obfs4 у @GetBridgesBot в Telegram или напишите на bridges@torproject.org с Gmail или Riseup.</p>
+        <p id="manual-help" className="my-2 text-sm text-white/70">Скопируйте строку {status?.webtunnel ? "obfs4 или WebTunnel" : "obfs4"} целиком. Несколько мостов вставляйте по одному на строку. Эти адреса хранятся только на вашем устройстве.</p>
+        {status?.webtunnel && <p className="my-1 text-sm text-white/70">Формат WebTunnel: webtunnel IP:порт отпечаток url=https://домен/путь ver=0.0.1</p>}
+        <p className="mb-1 text-sm text-white/70">Если сайт заблокирован, запросите /obfs4{status?.webtunnel && " или /webtunnel"} у @GetBridgesBot в Telegram или напишите на bridges@torproject.org с Gmail или Riseup.</p>
         <a className="text-sm text-indigo-300 underline" href="https://support.torproject.org/tor-browser/circumvention/getting-bridges/" target="_blank" rel="noreferrer">Другие способы получить мост</a>
         <textarea id="manual-bridges" aria-describedby="manual-help" rows={3} maxLength={16384} spellCheck={false} autoComplete="off"
           className="my-3 w-full rounded-lg border border-white/20 bg-black/20 p-2 font-mono text-sm"

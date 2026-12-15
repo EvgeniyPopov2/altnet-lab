@@ -2,6 +2,9 @@
 set -eu
 umask 077
 base=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+if [ "$#" -eq 1 ]; then
+    case "$1" in alt://*) exec /usr/bin/python3 -IB "$base/Browser/altnet-linux/open_address.py" open "$1";; esac
+fi
 profile="${XDG_DATA_HOME:-$HOME/.local/share}/altnet/browser-profile"
 mkdir -p "$profile/extensions"
 /usr/bin/python3 -I -B "$base/Browser/altnet-linux/site_transport.py" init "$profile"
@@ -11,6 +14,11 @@ if [ ! -e "$profile/extensions/$noscript" ]; then
 fi
 export TOR_PROVIDER=none TOR_SKIP_LAUNCH=1 TOR_SOCKS_PORT=9050 TOR_SOCKS_HOST=127.0.0.1
 unset TOR_TRANSPROXY TOR_SOCKS_IPC_PATH
+if [ -f "$HOME/.local/share/altnet/bridge-client/enabled" ]; then
+    export TOR_SOCKS_IPC_PATH="/run/user/$(id -u)/altnet-bridges/socks"
+    unset TOR_SOCKS_HOST TOR_SOCKS_PORT
+    systemctl --user start altnet-bridges.service || :
+fi
 cd "$base/Browser"
 # Gecko кэширует привилегированный JS отдельно от данных приложения.
 if [ ! -s "$base/BUILD-SHA256" ]; then

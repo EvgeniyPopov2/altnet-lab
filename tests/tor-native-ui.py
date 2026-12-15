@@ -93,6 +93,72 @@ def check_native_addresses(client, root, installed):
     def context(name):
         client.call("Marionette:SetContext", {"value": name})
 
+    # Install a passive observer on this temporary test's panel. Only real address-bar keys send the invitation.
+    before = script(window + "return [w.gBrowser.selectedBrowser.currentURI.spec,w.gBrowser.tabs.length];")
+    observer = """
+      addEventListener('altnet:contact-invite', event => {
+        let n=0; const timer=content.setInterval(()=>{
+          const box=content.document.querySelector('[data-identity-state]');
+          if (!box && ++n<50) return;
+          content.clearInterval(timer);
+          sendAsyncMessage('AltNetTest:ContactReceived',{uri:event.detail.uri,state:box?.dataset.identityState,
+            accountSlot:Boolean(content.wrappedJSObject.altNetAccount?.read || content.wrappedJSObject.altNetRecords?.batch)});
+        },100);
+      },true,true);
+      sendAsyncMessage('AltNetTest:ContactObserver',{});
+    """
+    script(window + """
+      const mm=w.gBrowserInit.altNetWorkspace.client.messageManager;
+      mm.addMessageListener('AltNetTest:ContactObserver',()=>{w.__contactObserver=true;});
+      mm.addMessageListener('AltNetTest:ContactReceived',msg=>{w.__contactReceived=msg.data;});
+      mm.loadFrameScript('data:application/javascript,'+encodeURIComponent(arguments[0]),false);
+    """,observer)
+    wait_for(lambda: script(window + "return !!w.__contactObserver;"), "panel observer")
+    invite = "alt://contact/v1/aW52aXRhdGlvbi10ZXN0"
+    type_address(invite)
+    delivered = wait_for(lambda: script(window + "return w.__contactReceived || null;"), "private contact preview in application panel")
+    assert delivered["uri"] == invite and delivered["state"] == "absent" and delivered["accountSlot"], delivered
+    assert script(window + "return [w.gBrowser.selectedBrowser.currentURI.spec,w.gBrowser.tabs.length];") == before
+    assert script(window + "return w.gURLBar.value;") != invite
+    print("PASS: native address field opens the contact workflow without navigating or trusting a contact")
+    if not installed:
+        # This process owns a fresh disposable browser profile. No backup material is returned to the test.
+        workflow = """
+          (async()=>{
+            const d=content.document;
+            const wait=async(selector)=>{
+              for(let i=0;i<100;i++){
+                const el=d.querySelector(selector);
+                if(el)return el;
+                await new Promise(resolve=>content.setTimeout(resolve,100));
+              }
+              throw Error(selector);
+            };
+            (await wait('[data-identity-open="register"]')).click();
+            const create=await wait('[data-identity-action="register"]');
+            const password='device-test-only-unique-pass';
+            for(const [name,value] of Object.entries({name:'Cloud',callsign:'Cloud',fastName:'Lake',fastCallsign:'Lake',
+              deviceName:'Desktop test',password,confirmPassword:password})){
+              const field=create.form.elements.namedItem(name); if(field)field.value=value;
+            }
+            create.click();
+            await wait('[data-identity-state="unlocked"]');
+            (await wait('[data-identity-action="lock"]')).click();
+            const unlock=await wait('[data-identity-action="unlock"]');
+            unlock.form.elements.namedItem('password').value=password; unlock.click();
+            await wait('[data-identity-state="unlocked"]');
+            sendAsyncMessage('AltNetTest:AccountRoundTrip',{ok:true});
+          })().catch(e=>sendAsyncMessage('AltNetTest:AccountRoundTrip',{ok:false,step:String(e)}));
+        """
+        script(window + """
+          const mm=w.gBrowserInit.altNetWorkspace.client.messageManager;
+          mm.addMessageListener('AltNetTest:AccountRoundTrip',msg=>{w.__accountRoundTrip=msg.data;});
+          mm.loadFrameScript('data:application/javascript,'+encodeURIComponent(arguments[0]),false);
+        """,workflow)
+        check = wait_for(lambda: script(window + "return w.__accountRoundTrip || null;"), "native encrypted account", timeout=35)
+        assert check["ok"],check
+        print("PASS: native owner-panel registration, lock and unlock using its encrypted account storage")
+
     def view(text):
         context("content")
         def iframe():
@@ -111,6 +177,7 @@ def check_native_addresses(client, root, installed):
     type_address("alt://site/missing")
     wait_for(lambda: script(window + "return w.gBrowser.selectedBrowser.currentURI.spec;").startswith("resource://altnet-workspace/index.html#altnet-open?"), "typed local URL")
     context("content")
+    assert script("return typeof window.altNetAccount === 'undefined' && typeof window.altNetVoice === 'undefined';")
     wait_for(lambda: "Локальная копия сайта не найдена" in script("return document.body?.innerText || '';"), "missing site")
     script("""
       const [cid, car] = arguments;

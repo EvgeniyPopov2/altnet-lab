@@ -1,4 +1,5 @@
 import { encryptTransfer } from "./encryptedTransfer";
+import { ACCOUNT_DATABASE } from "../identity/accountStore";
 
 // Только известные версии приложения. Неизвестное хранилище приводит к отказу,
 // а не к незаметному исключению данных из будущего переноса.
@@ -105,7 +106,8 @@ async function capture(): Promise<Uint8Array<ArrayBuffer>> {
   }
   local.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   const found = await indexedDB.databases();
-  const names = found.map(item => item.name).filter((name): name is string => !!name && name.toLowerCase().startsWith("altnet"));
+  const names = found.map(item => item.name).filter((name): name is string =>
+    !!name && name !== ACCOUNT_DATABASE && name.toLowerCase().startsWith("altnet"));
   if (names.some(name => !DATABASES.has(name)) || new Set(names).size !== names.length) throw new Error("Найдены неизвестные базы AltNet; перенос остановлен.");
   const databases: BrowserSnapshot["databases"] = [];
   for (const name of names.sort()) databases.push(await readDatabase(name, DATABASES.get(name)!, charge));

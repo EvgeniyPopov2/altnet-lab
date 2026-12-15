@@ -1,0 +1,292 @@
+// Только родительский процесс. В очередь попадает хеш явно выбранной версии.
+// Новая личная отметка не даёт разрешения на отправку другой версии.
+import {invitation,isPrimaryAccount,contactMeetingKeys,ownTorMeeting,openContactMailbox,sealContactMailbox,sealReputationData,signReputationV2}
+  from "../../../ui/altnet-ui/src/core/identity/account.ts";
+import {readBook} from "../../../ui/altnet-ui/src/core/identity/accountService.ts";
+import {digest} from "../../../ui/altnet-ui/src/core/identity/accountCrypto.ts";
+import {reputationId} from "../../../ui/altnet-ui/src/core/identity/reputation.ts";
+import {inspectReputationV2HistoricalEvent,evaluateReputationV2} from "../../../ui/altnet-ui/src/core/identity/reputationV2.ts";
+import {reputationGraphBundle,inspectReputationGraph} from "../../../ui/altnet-ui/src/core/identity/reputationGraph.ts";
+import {prepareAnonymousReputationMerge} from "../../../ui/altnet-ui/src/core/identity/anonymousReputationMerge.experimental.ts";
+
+const hex=v=>typeof v==="string" && /^[a-f0-9]{64}$/.test(v);
+function check(ok){if(!ok)throw Error("Проверка почтового ящика не пройдена");}
+const seconds=()=>Math.floor(Date.now()/1000);
+const match=(a,b)=>a.issuer===b.issuer && a.device===b.device;
+const same=(a,b)=>a.kind===b.kind && a.id===b.id;
+export function decodeMailbox(bytes){
+  if(!bytes)return {v:2,entries:[],peers:[]};
+  const data=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+  check(Array.isArray(data.entries));
+  if(data.v===1 && Object.keys(data).sort().join()==="entries,v")return {v:2,entries:data.entries,peers:[]};
+  check(data.v===2 && Object.keys(data).sort().join()==="entries,peers,v" && Array.isArray(data.peers) && data.peers.length<=64);
+  const seen=new Set();
+  for(const p of data.peers){
+    check(hex(p.issuer)&&hex(p.device)&&!seen.has(p.issuer+p.device)&&Array.isArray(p.jobs)&&p.jobs.length<=128);
+    if("own" in p)check(p.own===true && !p.jobs.length && Object.keys(p).sort().join()==="device,issuer,jobs,own");
+    seen.add(p.issuer+p.device);
+  }
+  return data;
+}
+export function encodeMailbox(state){
+  const bytes=new TextEncoder().encode(JSON.stringify(state));
+  if(bytes.length>65536){bytes.fill(0);throw Error("Недостаточно места в хранилище маршрутов");}
+  return bytes;
+}
+export function mailAction(action){
+  const d=JSON.parse(action);
+  check(d?.profile==="anon" && hex(d.issuer) && hex(d.device));
+  const names=["profile","issuer","device","op"];
+  let detail;
+  if(d.op==="deviceOn" || d.op==="deviceOff"){
+    check(Object.keys(d).sort().join()===names.sort().join());
+    detail=d.op==="deviceOn"?"Синхронизировать контакты, личные отметки и оценки анонимного профиля через Tor при каждом входе? Доступ действует до отключения или отзыва. Оба устройства должны подтвердить обмен.":"Отключить синхронизацию через Tor с этим устройством? Сохранённые данные останутся на месте.";
+    return {d,description:detail+"\nМоё устройство — "+d.device};
+  }
+  if(d.op==="auto")detail="Разрешить автоматическую привязку на срок до 28 дней? Оба устройства должны подтвердить связь. Отдельный Tor следует настройкам мостов AltNet. Если мосты включены, обмен ждёт проверенного моста. Оценки отправляются отдельно.";
+  else if(d.op==="offer")detail="Подготовить зашифрованный код для устройства контакта?";
+  else if(d.op==="renew")detail="Заменить маршрут, отменить очередь и выпустить новый код? Оба устройства должны заново обменяться кодами.";
+  else if(d.op==="accept"){
+    names.push("code");
+    check(typeof d.code==="string" && d.code.length<=65536 && /^alt-anon-mailbox-intro-v2\.[\w.-]+$/.test(d.code));
+    detail="Включить фоновый обмен с этим устройством при входе? Отдельный Tor следует настройкам мостов AltNet. Если мосты включены, обмен ждёт проверенного моста.";
+  }else if(d.op==="disable")detail="Отключить этот маршрут и отменить ожидающие отправки?";
+  else if(d.op==="queue"){
+    names.push("id","kind","mark");
+    check(["person","content"].includes(d.kind)&&typeof d.id==="string"&&reputationId(d.kind,d.id)===d.id);
+    const marks={trusted:"Доверяю",caution:"Осторожно",blocked:"Заблокировано"};
+    check(d.mark===null || (typeof d.mark==="string"&&Object.hasOwn(marks,d.mark)));
+    detail="Передать подписанную историю оценки «"+(d.mark===null?"Отзыв":marks[d.mark])+"» через Tor?\n"+d.id;
+  }else throw Error("Нет действия");
+  check(Object.keys(d).sort().join()===names.sort().join());
+  return {d,description:detail+"\nКонтакт — "+d.issuer+"\nУстройство — "+d.device};
+}
+function peerCard(live,d){
+  const i=live.cards.anon.findIndex(item=>item.id===d.issuer);
+  check(i>=0 && !live.book.anon[i].removed && live.cards.anon[i].devices.some(x=>x.id===d.device&&!x.revoked));
+  check(!live.book.reputation?.anon.some(x=>x.kind==="person"&&x.id===d.issuer&&x.mark==="blocked"));
+  return live.book.anon[i].token;
+}
+async function graph(session,book,d){
+  const card=invitation(session,"anon"),events=[];
+  for(const token of book.ownReputationV2?.anon??[]){
+    const {event}=await inspectReputationV2HistoricalEvent(token,"anon",card);
+    if(same(d,event))events.push(token);
+  }
+  return {card,events,state:await evaluateReputationV2("anon",card,{kind:d.kind,id:d.id},events)};
+}
+async function getRemote(session,live,p,now){
+  check(p.local && p.local.expires>now && p.remote && p.local.generation===p.generation);
+  const remote=await openContactMailbox(session,peerCard(live,p),p.device,p.remote,now);
+  check(remote.route.issuer===p.issuer && remote.route.device===p.device && remote.route.onion &&
+    remote.route.generation===p.floor && remote.signatureHash===p.signatureHash && remote.clientAuth && remote.certificate);
+  return remote;
+}
+function disconnect(p){
+  p.jobs=[];delete p.local;delete p.remote;delete p.offer;delete p.signatureHash;delete p.meeting;
+}
+async function acceptIntro(session,card,p,code,now){
+  check(p.local && p.local.expires>now && p.local.generation===p.generation);
+  const remote=await openContactMailbox(session,card,p.device,code,now);
+  check(remote.route.issuer===p.issuer && remote.route.device===p.device && remote.route.onion &&
+    remote.clientAuth && remote.certificate);
+  if(remote.route.generation===p.floor){
+    check(p.remote && remote.signatureHash===p.signatureHash);
+    return false;
+  }
+  check(remote.route.generation>p.floor);
+  p.remote=code;p.floor=remote.route.generation;p.signatureHash=remote.signatureHash;
+  return true;
+}
+export function activeOwnPair(session,p){
+  return p?.own===true && p.issuer===session.personas.anon.id && p.device!==session.deviceIds.anon &&
+    [session.deviceIds.anon,p.device].every(id=>session.personas.anon.devices.some(d=>d.id===id&&!d.revoked));
+}
+export async function planMailAction(session,row,state,d,generate,guard){
+  const live=await readBook(session,row),now=seconds();
+  guard();
+  let p=state.peers.find(x=>match(x,d));
+  if(d.op==="deviceOn" || d.op==="deviceOff"){
+    const pair={own:true,issuer:d.issuer,device:d.device,jobs:[]};
+    check(activeOwnPair(session,pair) && (!p || p.own===true));
+    if(d.op==="deviceOff")state.peers=state.peers.filter(x=>x!==p);
+    else if(!p){
+      check(state.peers.length<64);
+      state.peers.push(pair);
+    }
+    return {row};
+  }
+  check(row.reputation!==undefined && isPrimaryAccount(session) && d.issuer!==session.personas.anon.id && !p?.own);
+  if(!p){
+    check((d.op==="offer"||d.op==="auto")&&state.peers.length<64);
+    const legacy=state.entries.filter(x=>match(x,d));
+    check(legacy.length<=1);
+    p={issuer:d.issuer,device:d.device,generation:0,floor:legacy[0]?.generation??0,jobs:[]};
+    state.peers.push(p);
+  }
+  if(d.op==="disable"){
+    disconnect(p);
+    return {row};
+  }
+  const card=peerCard(live,d);
+  if(d.op==="renew")disconnect(p);
+  if(d.op==="offer"||d.op==="renew"||d.op==="auto"){
+    if(d.op==="auto")check(!p.remote || p.local?.expires<=now);
+    else check(!p.meeting);
+    if(!p.local||p.local.expires<=now){
+      disconnect(p);
+      guard();
+      const endpoint=await generate();
+      guard();
+      const expires=now+28*86400;
+      p.generation++;
+      p.offer=await sealContactMailbox(session,card,p.device,endpoint,p.generation,now,expires);
+      p.local={host:endpoint.host,key:endpoint.key,cert:endpoint.cert,tls:endpoint.tls,
+        auth:endpoint.auth.publicKey,generation:p.generation,expires};
+    }
+    if(d.op==="auto"){p.meeting=true;return {row};}
+    return {row,code:p.offer};
+  }
+  if(d.op==="accept"){
+    check(!p.meeting);
+    await acceptIntro(session,card,p,d.code,now);
+    return {row};
+  }
+  check(d.op==="queue");
+  await getRemote(session,live,p,now);
+  const {events,state:history,card:own}=await graph(session,live.book,d);
+  check(["empty","active","revoked"].includes(history.state));
+  const mark=live.book.reputation?.anon.find(item=>same(item,d));
+  check(d.mark===null?(!mark&&events.length):mark?.mark===d.mark);
+  if(!events.length || history.mark!==d.mark){
+    const token=await signReputationV2(session,"anon",{kind:d.kind,id:d.id},d.mark,history.heads);
+    const previous=live.book.ownReputationV2??{anon:[],fast:[]};
+    const updated={...previous,anon:[...previous.anon,token]};
+    const {reputation,deviceSync,receivedReputation}=live.book;
+    const ciphertext=await sealReputationData(session,JSON.stringify({reputation,receivedReputation,ownReputationV2:updated,deviceSync}));
+    row={...row,revision:row.revision+1,reputation:ciphertext};
+    await readBook(session,row);
+    events.push(token);
+  }
+  const bundle=reputationGraphBundle(events),checked=await inspectReputationGraph(bundle,"anon",own);
+  check(checked.result.mark===d.mark && ["active","revoked"].includes(checked.result.state));
+  p.jobs=p.jobs.filter(j=>!same(j,d));check(p.jobs.length<128);
+  p.jobs.push({kind:d.kind,id:d.id,hash:await digest(bundle),saved:false});
+  return {row};
+}
+
+// Удаление контакта и блокировка сбрасывают исходящие задания. Минимальный
+// номер поколения остаётся, чтобы старый код не восстанавливал обмен.
+export function forgetMailbox(bytes,issuer){
+  let state;
+  try{state=decodeMailbox(bytes);}catch{return bytes;}
+  let changed=false;
+  for(const p of state.peers)if(p.issuer===issuer){
+    changed=true;
+    disconnect(p);
+  }
+  return changed?encodeMailbox(state):bytes;
+}
+
+// Вызывается после входа и повторно при переподключении. Даже подписанный
+// когда-то конверт не разрешает доступ удалённому контакту.
+export async function routesFor(session,row,state,guard,receipts=new Set()){
+  const live=await readBook(session,row),routes=[],now=seconds();
+  guard();
+  // Квитанция относится к версии истории, а не просто к CID или профилю.
+  // Проверяем историю один раз для всех адресатов, включая старые очереди.
+  const grouped=new Map(),versions=new Map(),card=invitation(session,"anon");
+  if(state.peers.some(p=>p.jobs.length)){
+    for(const token of live.book.ownReputationV2?.anon??[]){
+      const {event}=await inspectReputationV2HistoricalEvent(token,"anon",card);
+      guard();
+      const key=event.kind+"/"+event.id;
+      if(!grouped.has(key))grouped.set(key,[]);
+      grouped.get(key).push(token);
+    }
+  }
+  // Одно окно при запуске. Специально не обновляем его по таймеру.
+  // Для больших групп оставляем обычную встречу без дополнительных служб.
+  const slot=state.peers.filter(p=>p.own).length<=2?Math.floor(now/60):undefined;
+  for(const [index,p] of state.peers.entries()){
+    if(p.own){
+      if(activeOwnPair(session,p)){
+        const keys=await ownTorMeeting(session,p.device,slot);
+        guard();
+        routes.push({index,deviceSync:true,expires:now+86400,meet:{...keys,listen:session.deviceIds.anon<p.device},jobs:[]});
+      }
+      continue;
+    }
+    if(!p.remote && !p.meeting)continue;
+    try{
+      let meet;
+      if(p.meeting===true){
+        check(p.local?.expires>now && p.local.generation===p.generation && p.offer);
+        const keys=await contactMeetingKeys(session,peerCard(live,p),p.device);
+        meet={...keys,listen:session.deviceIds.anon<p.device,offer:p.offer};
+        guard();
+        if(!p.remote){
+          routes.push({index,expires:p.local.expires,meet,jobs:[]});
+          continue;
+        }
+      }
+      const remote=await getRemote(session,live,p,now);
+      const jobs=[];
+      for(const j of p.jobs){
+        guard();
+        const key=j.kind+"/"+j.id,events=grouped.get(key);
+        if(!events)continue;
+        if(!versions.has(key)){
+          const token=reputationGraphBundle(events);
+          const {result}=await inspectReputationGraph(token,"anon",card);
+          const mark=live.book.reputation?.anon.find(item=>same(item,j))?.mark??null;
+          versions.set(key,["active","revoked"].includes(result.state)&&result.mark===mark?
+            {token,hash:await digest(token)}:null);
+        }
+        const version=versions.get(key);
+        if(!version||version.hash!==j.hash)continue;
+        if(j.saved)receipts.add(j);
+        else jobs.push(version);
+      }
+      routes.push({index,meet,local:p.local,host:remote.route.onion,cert:remote.certificate,
+        auth:remote.clientAuth.privateKey,expires:Math.min(p.local.expires,remote.route.expires),jobs});
+    }catch{ /* Отозванная карточка не должна останавливать остальные маршруты. */ }
+    guard();
+  }
+  return routes;
+}
+export async function applyMailEvent(session,row,state,event,signal){
+  const p=state.peers[event.index];
+  check(p && !p.own && hex(event.hash));
+  const live=await readBook(session,row),now=seconds();
+  if(event.type==="intro"){
+    check(p.meeting===true && typeof event.token==="string" && event.token.length<=60000 &&
+      await digest(event.token)===event.hash && (!p.remote || event.token===p.remote));
+    const changed=await acceptIntro(session,peerCard(live,p),p,event.token,now);
+    signal.throwIfAborted();
+    if(!changed)return null;
+    if(session.deviceIds.anon>p.device)delete p.meeting;
+    return row;
+  }
+  await getRemote(session,live,p,now);
+  signal.throwIfAborted();
+  if(event.type==="introAck"){
+    check(p.meeting===true && session.deviceIds.anon<p.device && await digest(p.offer)===event.hash);
+    delete p.meeting;
+    return row;
+  }
+  // Доставка через настоящий парный маршрут тоже подтверждает получение
+  // обоих конвертов, если квитанция привязки потерялась при разрыве.
+  delete p.meeting;
+  if(event.type==="saved"){
+    const job=p.jobs.find(j=>j.hash===event.hash);
+    check(job && !job.saved);
+    job.saved=true;
+    return row;
+  }
+  check(event.type==="incoming");
+  const {next,wireId}=await prepareAnonymousReputationMerge(session,row,
+    {sender:p.issuer,device:p.device,id:event.hash,token:event.token},signal);
+  check(event.hash===wireId);
+  return next??row;
+}

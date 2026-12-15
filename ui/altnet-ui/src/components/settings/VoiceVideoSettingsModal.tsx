@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "framer-motion";
-import { Lock, Mic, Video, Wrench, Music2, X } from "lucide-react";
+import "./voiceVideoSettings.css";
+import { AudioLines, Lock, Mic, Video, Wrench, Music2, X } from "lucide-react";
 import { clearDismissedKeys } from "../../core/security/storage";
 import type { PrivacyProfile } from "../../core/policy/types";
 import { useVoiceVideoSettings, type DuckingMode, type InputProcessingProfile, type VoiceInputMode } from "../../core/settings/voiceVideo";
@@ -28,7 +28,7 @@ function tabTitle(t: TabKey): string {
     case "video":
       return "Видео";
     case "soundboard":
-      return "Звуковая панель";
+      return "Звуки";
     case "debug":
       return "Отладка";
   }
@@ -62,7 +62,7 @@ function procTitle(p: InputProcessingProfile): string {
 
 function rangeFill(value: number): string {
   const v = Math.max(0, Math.min(100, Math.round(value)));
-  return `linear-gradient(to right, rgba(99,102,241,0.9) 0%, rgba(99,102,241,0.9) ${v}%, rgba(255,255,255,0.14) ${v}%, rgba(255,255,255,0.14) 100%)`;
+  return `linear-gradient(to right, var(--an-accent, #cbe6a5) 0%, var(--an-accent, #cbe6a5) ${v}%, var(--an-line, #49544c) ${v}%, var(--an-line, #49544c) 100%)`;
 }
 
 function hotkeyFromEvent(e: KeyboardEvent): string {
@@ -87,7 +87,7 @@ function hotkeyFromEvent(e: KeyboardEvent): string {
 }
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
-  return <div className="text-xs font-semibold uppercase tracking-wide text-white/60">{children}</div>;
+  return <div className="vv-section-title">{children}</div>;
 }
 
 function Switch({
@@ -113,11 +113,12 @@ function Switch({
       <button
         type="button"
         role="switch"
+        aria-label={label}
         aria-checked={checked}
         disabled={disabled}
         onClick={() => !disabled && onChange(!checked)}
         className={[
-          "relative h-7 w-12 rounded-full border transition",
+          "vv-switch relative h-7 w-12 shrink-0 rounded-full border transition",
           disabled ? "cursor-not-allowed border-white/10 bg-white/5 opacity-70" : checked ? "border-indigo-500/40 bg-indigo-500/60" : "border-white/10 bg-white/10 hover:bg-white/15",
         ].join(" ")}
         title={disabled ? "Недоступно" : checked ? "Выключить" : "Включить"}
@@ -162,8 +163,9 @@ function RadioCard({
     <button
       type="button"
       onClick={onClick}
+      aria-pressed={active}
       className={[
-        "w-full text-left rounded-xl border px-4 py-3 transition",
+        "vv-choice w-full text-left rounded-xl border px-4 py-3 transition",
         active ? "border-indigo-500/40 bg-indigo-500/10" : "border-white/10 bg-white/5 hover:bg-white/10",
       ].join(" ")}
     >
@@ -205,7 +207,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
     constraints: {
       echoCancellation: audio.aec,
       autoGainControl: audio.agc,
-      noiseSuppression: audio.preset !== "off",
+      noiseSuppression: audio.preset === "balanced" || audio.preset === "strong",
     },
   });
   // Реальный тест камеры (getUserMedia, локально, без сети).
@@ -265,15 +267,17 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [capturingHotkey]);
 
-  // ESC
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (opener?.isConnected) opener.focus({ preventScroll:true });
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   // При закрытии — сбрасываем transient состояния
   useEffect(() => {
@@ -300,88 +304,36 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
     }
   };
 
+  if (!open) return null;
   const body = (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          className="fixed inset-0 z-[10000]"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-        >
-          {/* Backdrop */}
-          <div
-            className="absolute inset-0 bg-black/55"
-            onClick={onClose}
-            aria-hidden
-          />
-
-          {/* Dialog */}
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Голос и видео"
-            className="absolute left-1/2 top-1/2 w-[960px] max-w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2"
-            initial={{ opacity: 0, y: 10, scale: 0.985 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 10, scale: 0.985 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-          >
-            <div className="rounded-2xl border border-white/10 bg-slate-950/90 shadow-2xl backdrop-blur">
-              {/* Header */}
-              <div className="flex items-start justify-between gap-3 px-5 pt-5">
-                <div className="min-w-0">
-                  <div className="text-lg font-semibold text-white/90">Голос и видео</div>
-                  <div className="mt-1 text-sm text-white/60">
-                    Профиль: <span className="text-white/80">{profileTitle(profile)}</span> · Настройки применяются локально.
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  className="rounded-lg border border-white/10 bg-white/5 p-2 text-white/70 hover:bg-white/10 hover:text-white"
-                  onClick={onClose}
-                  aria-label="Закрыть"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              {/* Tabs */}
-              <div className="mt-4 border-b border-white/10 px-5">
-                <div className="flex flex-wrap gap-2">
-                  {["voice", "video", "soundboard", "debug"].map((k) => {
-                    const kk = k as TabKey;
-                    const active = tab === kk;
-                    const Icon = kk === "voice" ? Mic : kk === "video" ? Video : kk === "soundboard" ? Music2 : Wrench;
-                    return (
-                      <button
-                        key={kk}
-                        type="button"
-                        onClick={() => setTab(kk)}
-                        className={[
-                          "inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm transition",
-                          active ? "border-indigo-500/40 bg-indigo-500/10 text-white" : "border-white/10 bg-white/5 text-white/70 hover:bg-white/10 hover:text-white",
-                        ].join(" ")}
-                      >
-                        <Icon className="h-4 w-4" />
-                        {tabTitle(kk)}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="h-4" />
-              </div>
-
-              {/* Content */}
-              <div className="max-h-[70vh] overflow-auto px-5 pb-5 pt-4">
+    <dialog className="vv-dialog" ref={dialogRef} aria-labelledby="vv-title"
+      onCancel={event => { event.preventDefault(); onClose(); }}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose();
+      }}>
+      <header className="vv-header">
+        <div className="vv-signet" aria-hidden="true"><AudioLines size={26}/></div>
+        <div><h2 id="vv-title">Голос и видео</h2><p>{profileTitle(profile)} профиль · Локальные настройки</p></div>
+        <button type="button" className="vv-close" onClick={onClose} autoFocus aria-label="Закрыть"><X size={20}/></button>
+      </header>
+      <nav className="vv-sections" aria-label="Разделы настроек звука и видео">
+        {(["voice", "video", "soundboard", "debug"] as const).map(key => {
+          const Icon = { voice: Mic, video: Video, soundboard: Music2, debug: Wrench }[key];
+          return <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>
+            <Icon size={17} aria-hidden="true"/>{tabTitle(key)}
+          </button>;
+        })}
+      </nav>
+      <div key={tab} className="vv-content" aria-label={tabTitle(tab)}>
                 {tab === "voice" && (
                   <div className="space-y-6">
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                       <div className="space-y-4">
                         <SectionTitle>Устройство ввода</SectionTitle>
                         <select
+                          aria-label="Устройство ввода"
                           value={vv.inputDeviceId}
                           onChange={(e) => patchVv({ inputDeviceId: e.target.value })}
                           className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-white/90 outline-none focus:border-white/20"
@@ -397,6 +349,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                       <div className="space-y-4">
                         <SectionTitle>Устройство вывода</SectionTitle>
                         <select
+                          aria-label="Устройство вывода"
                           value={vv.outputDeviceId}
                           onChange={(e) => patchVv({ outputDeviceId: e.target.value })}
                           className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-white/90 outline-none focus:border-white/20"
@@ -418,6 +371,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                             type="range"
                             min={0}
                             max={100}
+                            aria-label="Громкость микрофона"
                             value={vv.micVolume}
                             onChange={(e) => patchVv({ micVolume: Number(e.target.value) })}
                             className="altnet-range w-full"
@@ -434,6 +388,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                             type="range"
                             min={0}
                             max={100}
+                            aria-label="Громкость звука"
                             value={vv.outputVolume}
                             onChange={(e) => patchVv({ outputVolume: Number(e.target.value) })}
                             className="altnet-range w-full"
@@ -444,12 +399,12 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                       </div>
                     </div>
 
-                    <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-                      <div className="flex items-start justify-between gap-3">
+                    <div className="vv-test rounded-xl border border-white/10 bg-white/5 p-4">
+                      <div className="vv-test-head flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-white/85">Проверка микрофона</div>
                           <div className="mt-0.5 text-[11px] text-white/50">
-                            Реальный уровень через getUserMedia + WebAudio (локально, без сети).
+                            Показывает уровень звука с микрофона на этом устройстве.
                             {!media.hasRealLabels && " Названия устройств появятся после разрешения на микрофон."}
                           </div>
 
@@ -471,11 +426,11 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                         </button>
                       </div>
 
-                      <div className="mt-3 relative h-2 rounded-full bg-white/10 overflow-hidden">
-                        <div className="h-2 bg-emerald-400/50" style={{ width: `${Math.round(micTest.level * 100)}%` }} />
+                      <div className="vv-meter mt-3 relative overflow-hidden" role="meter" aria-label="Уровень микрофона" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(micTest.level * 100)}>
+                        <div className="vv-meter-level" style={{ width: `${Math.round(micTest.level * 100)}%` }} />
                         {/* маркер порога VAD */}
                         <div
-                          className="absolute top-0 bottom-0 w-[2px] bg-white/40"
+                          className="vv-meter-limit"
                           style={{ left: `${Math.round(Math.min(1, micTest.thresholdRms * 3.2) * 100)}%` }}
                         />
                       </div>
@@ -483,7 +438,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-white/50">
                         <div className="flex items-center gap-2">
                           <span className={micTest.speaking ? "text-emerald-200" : "text-white/50"}>
-                            {micTest.speaking ? "● Говорю" : "○ Тишина"}
+                            {!micTest.running ? "Микрофон выключен" : micTest.speaking ? "● Есть голос" : "○ Тишина"}
                           </span>
                           {micTest.clipped && <span className="text-amber-200">Клиппинг</span>}
                         </div>
@@ -536,6 +491,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                             <div className="space-y-2">
                               <div className="text-xs text-white/60">Шумоподавление</div>
                               <select
+                                aria-label="Шумоподавление"
                                 value={audio.preset}
                                 onChange={(e) => patchAudio({ preset: e.target.value as typeof audio.preset })}
                                 className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-white/90 outline-none focus:border-white/20"
@@ -609,6 +565,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                               type="range"
                               min={0}
                               max={100}
+                              aria-label="Порог активации"
                               value={vv.vadThreshold}
                               onChange={(e) => patchVv({ vadThreshold: Number(e.target.value) })}
                               className="altnet-range w-full"
@@ -616,7 +573,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                             />
                           </div>
                           <div className="mt-1 text-[11px] text-white/50">
-                            MVP: сейчас это настройка UI. На следующем шаге подключим реальный VAD по RMS/энергии в WebAudio.
+                            При локальной проверке отметка на шкале показывает порог распознавания голоса.
                           </div>
                         </div>
                       )}
@@ -627,13 +584,14 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                             <div>
                               <div className="text-sm font-semibold text-white/80">Горячая клавиша</div>
                               <div className="mt-0.5 text-[11px] text-white/50">
-                                MVP: назначение — мок. Реальная привязка к медиа‑пайплайну появится после подключения getUserMedia.
+                                Назначенная клавиша управляет микрофоном во время локальной проверки.
                               </div>
                             </div>
 
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
+                                aria-pressed={capturingHotkey}
                                 className={[
                                   "rounded-lg px-3 py-2 text-sm font-semibold",
                                   capturingHotkey ? "bg-amber-600 text-white" : "bg-indigo-600 text-white hover:bg-indigo-500",
@@ -682,6 +640,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                               <button
                                 key={m}
                                 type="button"
+                                aria-pressed={vv.ducking === m}
                                 onClick={() => patchVv({ ducking: m })}
                                 className={[
                                   "rounded-lg border px-3 py-2 text-sm transition",
@@ -727,6 +686,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                     <div className="space-y-4">
                       <SectionTitle>Устройство видео</SectionTitle>
                       <select
+                        aria-label="Устройство видео"
                         value={vv.cameraDeviceId}
                         disabled={!canShowVideoControls || !media.supported}
                         onChange={(e) => patchVv({ cameraDeviceId: e.target.value })}
@@ -759,7 +719,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                         <div>
                           <div className="text-sm font-semibold text-white/85">Проверка видео</div>
                           <div className="mt-0.5 text-[11px] text-white/50">
-                            Реальный предпросмотр через getUserMedia (локально, без сети).
+                            Изображение с камеры появится здесь после запуска проверки.
                             {!media.hasRealLabels && " Названия камер могут появиться после разрешения на камеру/микрофон."}
                           </div>
                         </div>
@@ -907,17 +867,13 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                         <li>Следующий шаг: getUserMedia → реальный тест микрофона/камеры + применение AEC/NS/AGC constraints.</li>
                         <li>VAD: WebAudio анализ энергии/RMS + порог из этой вкладки.</li>
                         <li>PTT: привязка hotkey → включение/отключение audioTrack.enabled.</li>
-                        <li>NS “RNNoise/WASM” подключим после того, как базовая линия WebRTC будет стабильной.</li>
+                        <li>В нативном Эфире режимы «Сбалансированное» и «Сильное» очищают микрофон на устройстве. В режиме «Музыка» сохраняется исходный звук.</li>
                       </ul>
                     </div>
                   </div>
                 )}
-              </div>
-            </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </div>
+    </dialog>
   );
 
   return createPortal(body, document.body);

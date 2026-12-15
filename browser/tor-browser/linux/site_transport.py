@@ -25,18 +25,22 @@ def receive(profile, cid, onion):
     if profile == "fast" and not onion:
         return MeshRoute.from_file(CONFIG / "mesh.json").fetch(cid, lambda: True)
     if profile == "anon" and onion:
-        return fetch_car(9050, onion, cid, lambda: True)
+        from bridge_runtime import ENABLE,RUNTIME
+        managed=ENABLE.exists()
+        return fetch_car(RUNTIME/"socks" if managed else 9050, onion, cid, lambda: ENABLE.exists()==managed)
     raise ValueError("Адрес не соответствует профилю")
 
 
 def route_status():
     tor = False
+    from bridge_runtime import ENABLE, RUNTIME
+    managed = ENABLE.is_file()
     try:
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(2)
-            sock.connect("/run/tor/socks")
+            sock.connect(str(RUNTIME/"socks") if managed else "/run/tor/socks")
             _, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if uid == pwd.getpwnam("debian-tor").pw_uid:
+            if uid == (os.getuid() if managed else pwd.getpwnam("debian-tor").pw_uid):
                 sock.sendall(b"\x05\x01\x00")
                 tor = sock.recv(2, socket.MSG_WAITALL) == b"\x05\x00"
     except (OSError, KeyError):
@@ -114,10 +118,18 @@ class Publication(BaseHTTPRequestHandler):
         try:
             cid = site_cid(self.path.removeprefix("/ipfs/").removesuffix("?format=car"))
             status = share_status()
-            if self.path != f"/ipfs/{cid}?format=car" or status.get("cid") != cid or (public.peer and not status["mesh"]):
+            if self.path != f"/ipfs/{cid}?format=car" or status.get("reason")=="paused":
                 raise ValueError()
-            with (SHARE / (cid + ".car")).open("rb") as f:
-                data = f.read(MAX_CAR + 1)
+            replica=False
+            if status.get("cid")==cid and (not public.peer or status["mesh"]):
+                with (SHARE / (cid + ".car")).open("rb") as f:
+                    data = f.read(MAX_CAR + 1)
+            elif public.peer:
+                import network_store
+                data=network_store.read(cid)
+                replica=True
+            else:
+                raise ValueError()
             if not 0 < len(data) <= MAX_CAR:
                 raise ValueError()
         except (OSError, ValueError):
@@ -130,7 +142,13 @@ class Publication(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         for offset in range(0, len(data), 65536):
-            if share_status().get("cid") != cid: return
+            current=share_status()
+            if current.get("reason")=="paused":return
+            if replica:
+                try:
+                    if not network_store.available(cid):return
+                except (ValueError,OSError):return
+            elif current.get("cid")!=cid or (public.peer and not current.get("mesh")):return
             self.wfile.write(data[offset:offset+65536])
 
 

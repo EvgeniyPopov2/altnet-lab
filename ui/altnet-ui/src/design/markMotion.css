@@ -1,0 +1,37 @@
+/* Свет остаётся внутри эмблемы. Радиоволны вокруг неё принадлежат индикатору речи. */
+.bm-reflection { opacity:0; pointer-events:none; }
+@media (prefers-reduced-motion:no-preference) {
+  .bm-mark[data-finish="sweep"] { --bm-light:bm-sweep; }
+  .bm-mark[data-finish="prism"] { --bm-light:bm-prism; }
+  .bm-mark[data-finish="spark"] { --bm-light:bm-spark; }
+  .bm-reflection {
+    animation:var(--bm-entry,none) .95s var(--bm-delay,0s) ease-in-out 1,
+              var(--bm-touch,none) .85s ease-in-out 1;
+  }
+  .an-directory .bm-mark { --bm-entry:var(--bm-light); }
+  .an-directory > :nth-child(3n+2) { --bm-delay:.16s; }
+  .an-directory > :nth-child(3n) { --bm-delay:.32s; }
+  :is(button,a):focus-visible .bm-mark, .an-directory .an-card:focus-within .bm-mark,
+  .bm-mark:active, .air-person[data-speaking=true] .bm-mark { --bm-touch:var(--bm-light); }
+  @media (hover:hover) {
+    :is(button,a,.an-directory .an-card,.cs-proof-large):hover .bm-mark,
+    .bm-mark:hover { --bm-touch:var(--bm-light); }
+  }
+  @keyframes bm-sweep {
+    0% { opacity:0; transform:translateX(-36px); }
+    27% { opacity:.82; }
+    72% { opacity:.75; }
+    100% { opacity:0; transform:translateX(83px); }
+  }
+  @keyframes bm-prism {
+    0% { opacity:0; transform:translate(-26px,10px); }
+    24% { opacity:.7; }
+    58% { opacity:.88; }
+    100% { opacity:0; transform:translate(79px,-9px); }
+  }
+  @keyframes bm-spark {
+    0% { opacity:0; transform:rotate(-20deg) scale(.2); }
+    39% { opacity:.98; transform:rotate(2deg) scale(1); }
+    100% { opacity:0; transform:rotate(16deg) scale(.26); }
+  }
+}

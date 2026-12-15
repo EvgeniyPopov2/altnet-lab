@@ -87,8 +87,8 @@ export const SecurityCoach = {
         {
           label: "Включить режим паники в приложении",
           kind: "danger",
-          onClick: () => {
-            setPanicMode(true);
+          onClick: async () => {
+            if (!await setPanicMode(true)) return;
             pushSecurityEvent({
               severity: "critical",
               code: "PANIC_ENABLED",

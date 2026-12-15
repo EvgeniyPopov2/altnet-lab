@@ -5,16 +5,11 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from http.server import ThreadingHTTPServer
-from urllib.request import urlopen
-from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from bridge_client import Mirror
 from bridge_manager import Manager, manual_lines
 from bridge_sources import Sources
 from bridge_tor import Health, inspect
@@ -68,6 +63,93 @@ class ClientTests(unittest.TestCase):
         self.manager.candidate.confirm()
         self.manager.step()
         self.assertTrue(self.manager.public_status()["connected"])
+
+    def test_exit_failure_preserves_mail_and_explicit_switch_still_works(self):
+        old = self.connected()
+        m = self.manager
+        m.mailbox_readers = 1
+        for _ in range(2):
+            m.route_result(old,1234,"unreachable")
+        self.assertEqual(m.public_status()["internet"],"unreachable")
+        self.assertEqual(m.public_status()["checks"]["deferred"],1)
+        self.assertFalse(m.queued)
+        m.request("switch")
+        m.step()
+        m.candidate.confirm()
+        m.step()
+        self.assertIsNot(m.active,old)
+        m.route_result(old,1234,"unreachable")
+        self.assertEqual(m.route_state,"checking")
+        self.assertEqual(m.checks["starts"],2)
+
+    def test_subscription_cancels_exit_only_trial_even_when_already_ready(self):
+        old = self.connected()
+        m = self.manager
+        for stage in ("queued","probing","unoccupied"):
+            for _ in range(2):
+                m.route_result(old,1234,"unreachable")
+            self.assertTrue(m.queued)
+            self.assertFalse(m.public_status()["userAction"])
+            if stage!="queued":
+                m.step()
+                candidate=m.candidate
+                candidate.confirm()
+            m.mailbox_readers=int(stage!="unoccupied")
+            m.step()
+            m.mailbox_readers=0
+            self.assertFalse(m.queued or m.candidate)
+            if stage=="unoccupied":
+                self.assertIs(m.active,candidate)
+            else:
+                self.assertIs(m.active,old)
+                if stage=="probing":self.assertTrue(candidate.closed)
+
+    def test_subscriber_does_not_override_bridge_loss_or_catalog_change(self):
+        old = self.connected()
+        m = self.manager
+        m.mailbox_readers = 1
+        old.result = Health(100,socks=1234)
+        m.step()
+        self.assertFalse(m.public_status()["connected"])
+        self.assertEqual(m.checks["circuit"],1)
+        old.confirm()
+        m.step()
+        self.assertTrue(m.public_status()["connected"])
+        self.sources.current["bridges"]=[line(3)]
+        m.catalog_changed()
+        m.step()
+        m.candidate.confirm()
+        m.step()
+        self.assertIsNot(m.active,old)
+        m.active.process.poll=lambda:1
+        m.active.result=Health()
+        m.step()
+        self.assertFalse(m.active)
+        self.assertEqual(m.checks["process"],1)
+
+    def test_early_stall_requires_reserve_and_preserves_directory_download(self):
+        m = self.manager
+        m.budget = lambda: ("battery",1)
+        m.step()
+        first=m.candidate
+        first.result=Health(10,bridges_enabled=True)
+        m.step()
+        self.now+=46
+        m.step()
+        self.assertIs(m.candidate,first)
+        m.snowflake="pt"
+        self.sources.current["snowflake"]=["snowflake 192.0.2.1:443 " + "C"*40 + " url=opaque"]
+        m.step()
+        self.assertTrue(first.closed)
+        self.now=m.next_try+1
+        m.step()
+        reserve=m.candidate
+        self.assertTrue(reserve.lines[0].startswith("snowflake "))
+        reserve.result=Health(45,bridges_enabled=True)
+        m.step()
+        self.now+=46
+        m.step()
+        self.assertIs(m.candidate,reserve)
 
     def test_bad_manual_rolls_back_and_duplicate_requests_coalesce(self):
         old = self.connected()
@@ -128,6 +210,26 @@ class ClientTests(unittest.TestCase):
         new.request("resume")
         new.step()
         self.assertEqual(new.candidate.lines, [line(3)])
+
+    def test_manual_webtunnel_mixed_list_and_restart(self):
+        web = f"webtunnel [2001:db8::1]:443 {'B'*40} url=https://bridge.example/path ver=0.0.1"
+        self.assertEqual(manual_lines("Bridge " + web), [web])
+        with self.assertRaises(ValueError):
+            self.manager.request("manual", web)
+        for bad in (web.replace("https:", "http:"), web.replace("bridge.example", "u@bridge.example"),
+                    web.replace("/path", "/path#secret"), web + " other=1", web.replace("ver=0.0.1", "url=https://other.example/p")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                manual_lines(bad)
+        manager = Manager(Path(self.tmp.name), self.sources, "tor", "lyrebird", factory=Probe)
+        manager.request("manual", line(3) + "\n" + web)
+        manager.step()
+        manager.candidate.result = Health(100, frozenset(["B"*40]), 1234)
+        manager.step()
+        self.assertEqual(manager.public_status()["transport"], "webtunnel")
+        self.assertNotIn("/path", json.dumps(manager.public_status()))
+        restored = Manager(Path(self.tmp.name), self.sources, "tor", "lyrebird", factory=Probe)
+        restored.step()
+        self.assertEqual(restored.candidate.lines, [web])
 
     def test_stalled_bootstrap_uses_alternative_transport(self):
         m = self.manager
@@ -232,6 +334,37 @@ class ClientTests(unittest.TestCase):
 
 @unittest.skipUnless(all(os.environ.get(k) for k in ("ALTNET_SEED", "ALTNET_KEYRING")), "provide signed vendor fixture")
 class PeerTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "Импорт файлов из нативной панели Ubuntu")
+    def test_offline_file_import_survives_restart_and_rejects_bad_replacement(self):
+        seed = Path(os.environ["ALTNET_SEED"])
+        archive = next(seed.glob("*.tar.gz"))
+        paths = [str(archive) + ".asc", str(archive)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def sources():
+                return Sources(root/"public", Path(os.environ["ALTNET_KEYRING"]),
+                               os.environ.get("ALTNET_GPGV", "gpgv"), official=False)
+            manager = Manager(root, sources(), "tor", "lyrebird", factory=Probe)
+            manager.request("pause")
+            with self.assertRaises(ValueError):
+                manager.import_catalog(paths)
+            manager.request("resume")
+            manager.import_catalog(paths)
+            current = manager.sources.current
+            self.assertEqual(manager.sources.status, "imported")
+            self.assertTrue(current["bridges"])
+            bad = root / (archive.name + ".asc")
+            bad.write_bytes(b"invalid")
+            with self.assertRaises(ValueError):
+                manager.import_catalog([str(archive), str(bad)])
+            bad.unlink()
+            bad.symlink_to(paths[0])
+            with self.assertRaises(OSError):
+                manager.import_catalog([str(archive), str(bad)])
+            restored = sources()
+            restored.bootstrap(None)
+            self.assertEqual(restored.status, "cache")
+            self.assertEqual(restored.current, current)
     @unittest.skipUnless(os.name == "nt", "Windows stdin inheritance regression")
     def test_signed_catalog_verification_with_open_control_stdin(self):
         import subprocess
@@ -302,16 +435,16 @@ class SourcePolicyTests(unittest.TestCase):
             self.assertEqual(source.status, "waiting_tor")
 
     def test_catalog_requests_use_tor_and_never_neighbors(self):
+        from bridge_sources import ARCHIVE, DIST, INDEX
         with tempfile.TemporaryDirectory() as tmp:
             source = Sources(Path(tmp) / "public", Path(tmp) / "key", "gpgv",
                              ["http://127.0.0.1:17862"], lan=True, route=lambda: 9150)
             def fail(url, dest, limit, cancelled, port):
-                self.assertEqual(url, "https://download.torproject.org/tor/")
                 self.assertEqual(port, 9150)
                 raise OSError("Tor unavailable")
             with patch("bridge_sources.fetch", side_effect=fail) as fetch:
                 self.assertFalse(source.refresh(lambda: False))
-                fetch.assert_called_once()
+                self.assertEqual([call.args[0] for call in fetch.call_args_list], [INDEX, DIST, ARCHIVE])
             self.assertEqual(source.status, "unavailable")
 
     def test_direct_http_and_arbitrary_hosts_are_rejected(self):

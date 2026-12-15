@@ -1,0 +1,63 @@
+import {digest} from "../ui/altnet-ui/src/core/identity/accountCrypto.ts";
+import {invitation,signReputationV2,createAccount,createEnrollment,finishEnrollment,approveEnrollment,sealAccountData,sealReputationData,lockAccount,renameAccount} from "../ui/altnet-ui/src/core/identity/account.ts";
+const password="mailbox-only-fixture-81";
+let pending;
+export async function begin(){
+  pending=await createEnrollment({password,deviceName:"Синхронизация"});
+  return {request:pending.request,code:pending.pairingCode};
+}
+async function seal(account,index){
+  const {session,vault}=account;
+  try{
+    const marks={reputation:{anon:[{kind:"person",id:String(index).repeat(64),mark:"trusted",label:"Узел "+index}],fast:[]}};
+    const book={anon:[],fast:[]};
+    if(index===2){
+      const source=await createAccount({password,name:"Сигнал",callsign:"Кедр",deviceName:"Станция"});
+      const author=await renameAccount(source.session,{profile:"anon",name:"Сигнал",callsign:"Кедр",
+        showcase:{glyph:"comet",palette:"frost",bio:"Обсерватория на Севере",
+          items:[{title:"Звёздная карта",cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq"}]}});
+      lockAccount(source.session);
+      try {
+        const card=invitation(author.session,"anon"),sender=author.session.personas.anon.id;
+        const token=await signReputationV2(author.session,"anon",{kind:"person",id:session.personas.anon.id},"trusted",[]);
+        book.anon.push({token:card,removed:false,trustedSince:1});
+        marks.receivedReputation={anon:[{id:await digest(token),sender,token}],fast:[]};
+      } finally {lockAccount(author.session);}
+    }
+    return {device:session.deviceIds.anon,row:{revision:1,vault,book:await sealAccountData(session,JSON.stringify(book)),
+      reputation:await sealReputationData(session,JSON.stringify(marks))}};
+  }finally{lockAccount(session);}
+}
+export async function primary(requests,role){
+  if(role && (requests.length!==1 || !["dial","listen"].includes(role)))throw Error();
+  // Роли определяет обычное сравнение идентификаторов в клиенте. Для
+  // воспроизводимости выбираем только среди новых одноразовых профилей.
+  for(let trial=0;trial<14;trial++){
+    const result=await enrollPrimary(requests,role);
+    if(result)return result;
+  }
+  throw Error("Нет тестовой пары с выбранным направлением");
+}
+async function enrollPrimary(requests,role){
+  let account=await createAccount({password,name:"Север",callsign:"Полюс",deviceName:"Главное"});
+  const replies=[];
+  for(let pass=0;pass<2;pass++)for(const req of requests){
+    const next=await approveEnrollment(account.session,req.request,req.code);
+    lockAccount(account.session);account=next;
+    if(role && pass===0){
+      const local=account.session.deviceIds.anon;
+      const peer=account.session.personas.anon.devices.find(d=>d.id!==local&&!d.revoked);
+      if(!peer || (local<peer.id)!==(role==="listen")){
+        lockAccount(account.session);
+        return null;
+      }
+    }
+    if(pass===1)replies.push(next.response);
+  }
+  return {replies:replies.slice(-2),id:account.session.personas.fast.id,...await seal(account,1)};
+}
+export async function secondary(response,id,index){
+  const account=await finishEnrollment(pending.pending,password,response,id);
+  pending=null;
+  return seal(account,index);
+}

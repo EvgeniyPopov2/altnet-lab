@@ -1,0 +1,10 @@
+[Unit]
+Description=Private local link for the AltNet meeting router
+After=network.target
+Before=altnet-meeting-router.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /opt/altnet-browser/meeting/meeting-network.sh up
+ExecStop=/bin/sh /opt/altnet-browser/meeting/meeting-network.sh down

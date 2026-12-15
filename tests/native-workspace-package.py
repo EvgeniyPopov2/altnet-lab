@@ -53,10 +53,24 @@ class BundledWorkspacePackageTests(unittest.TestCase):
                     for _, after in pack["chrome_hunks"](path):
                         self.assertIn(after, updated.read(entry).decode())
             with zipfile.ZipFile(copy / "omni.ja") as bundled:
+                password=pack["password_module"]()
+                self.assertIn(b"rotateStoredPassword",password)
+                self.assertEqual(bundled.read("moz-src/browser/components/abouttor/PasswordRotation.sys.mjs"),password)
+                self.assertFalse(any(name.startswith("altnet-workspace-client/") and "PasswordRotation" in name for name in bundled.namelist()))
                 self.assertEqual(bundled.read("altnet-workspace-client/index.html"), b"<title>synthetic</title>")
                 self.assertEqual(bundled.read("altnet-workspace-client/assets/app-test.js"), b"synthetic")
-                for name in ("NativeWorkspaceShell.sys.mjs", "NativeSessionChannel.sys.mjs"):
+                for name in pack["MODULES"]:
                     self.assertEqual(bundled.read("moz-src/browser/components/abouttor/" + name), (ROOT / "browser/tor-browser/native" / name).read_bytes())
+
+    def test_chrome_voice_sources_match_the_source_build_patch(self):
+        patch = (ROOT / "browser/tor-browser/patches/0001-about-altnet.patch").read_text(encoding="utf-8")
+        for name in ("WorkspaceRecords.sys.mjs", "WorkspaceRecordsFrame.js", "VoiceSession.sys.mjs",
+                     "NativeWorkspaceShell.sys.mjs", "ContactPreviewFrame.js", "AccountRecordsFrame.js"):
+            path = "browser/components/abouttor/" + name
+            block = patch.split(f"diff --git a/{path} b/{path}\n", 1)[1].split("\ndiff --git ", 1)[0]
+            source = "\n".join(line[1:] for line in block.splitlines() if line.startswith("+") and not line.startswith("+++")) + "\n"
+            self.assertEqual(source, (ROOT / "browser/tor-browser/native" / name).read_text(encoding="utf-8"))
+            self.assertIn(f'+    "{name}",', patch)
 
     def test_unknown_assets_are_rejected_before_copy(self):
         with tempfile.TemporaryDirectory(prefix="altnet-package-test-", dir=os.environ.get("TEMP")) as tmp:

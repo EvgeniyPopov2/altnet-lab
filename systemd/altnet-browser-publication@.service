@@ -1,6 +1,7 @@
 [Unit]
 Description=Публикация выбранного сайта AltNet (%i)
 After=yggdrasil.service tor@default.service
+PartOf=yggdrasil.service
 
 [Service]
 User=%i

@@ -3,10 +3,13 @@ import importlib.util
 from pathlib import Path
 import io
 import os
+import runpy
+import sys
 import struct
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("branding", ROOT / "scripts/apply-tor-browser-branding.py")
@@ -74,6 +77,21 @@ class BrandingTests(unittest.TestCase):
         en = branding.rewrite_update_preferences(source, 'en-US')
         self.assertIn('.message = Automatic AltNet updates are not available yet.', en)
         self.assertNotIn('Managed by OS', en)
+
+    def test_ubuntu_browser_and_workspace_use_the_same_plane(self):
+        scripts = ROOT / "scripts"
+        with patch.object(sys, "path", [str(scripts), *sys.path]):
+            assembler = runpy.run_path(str(scripts / "assemble-ubuntu-browser.py"))
+        public = ROOT / "ui/altnet-ui/public"
+        shell, chrome = assembler["linux_brand_assets"](public)
+        chrome_dir = "chrome/browser/content/branding/"
+        icon_dir = "Browser/browser/chrome/icons/default/"
+        master = (ROOT / "design/altnet-plane.svg").read_bytes()
+        self.assertEqual(master, shell[icon_dir + "about-logo.svg"])
+        self.assertEqual(master, chrome[chrome_dir + "about-logo-small.svg"])
+        self.assertEqual((public / "altnet-logo.png").read_bytes(), chrome[chrome_dir + "icon256.png"])
+        for size in (16, 32, 48, 64, 128):
+            self.assertEqual(shell[f"{icon_dir}default{size}.png"], chrome[f"{chrome_dir}icon{size}.png"])
 
     def test_applies_assets_and_localized_brand_in_isolated_tree(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as tmp:

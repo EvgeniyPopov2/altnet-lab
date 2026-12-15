@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Copy, Download, FilePenLine, Forward, Inbox, Mail as Envelope, MailOpen, Paperclip, Pencil, Reply, Search, Send, SlidersHorizontal, Trash2, X } from "lucide-react";
+import "./mail.css";
 
 import type { ContactCapabilities, PrivacyProfile } from "../core/policy/types";
 import { checkSendMessage } from "../core/policy/decisions";
@@ -27,7 +27,7 @@ function folderTitle(f: MailFolder): string {
 
 function fmtTime(ts: number): string {
   try {
-    return new Date(ts).toLocaleString(undefined, {
+    return new Date(ts).toLocaleString("ru-RU", {
       day: "2-digit",
       month: "2-digit",
       year: "2-digit",
@@ -37,15 +37,6 @@ function fmtTime(ts: number): string {
   } catch {
     return String(ts);
   }
-}
-
-function ttlTone(expiresAt: number, now: number): string {
-  const ms = expiresAt - now;
-  if (!Number.isFinite(ms)) return "text-white/50";
-  if (ms <= 0) return "text-rose-300";
-  if (ms <= 60 * 60 * 1000) return "text-rose-300";
-  if (ms <= 24 * 60 * 60 * 1000) return "text-amber-300";
-  return "text-white/55";
 }
 
 function fmtTtlLeft(expiresAt: number, now: number): string {
@@ -116,10 +107,7 @@ function isImageMime(mime: string): boolean {
   return m.startsWith("image/") && m !== "image/svg+xml";
 }
 
-function containsId(list: MailMessage[], id: string | null | undefined): boolean {
-  if (!id) return false;
-  return list.some((m) => m.id === id);
-}
+const mailFolders: MailFolder[] = ["inbox", "sent", "drafts"];
 
 function newId(): string {
   try {
@@ -133,6 +121,11 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
   const [store, setStore] = useState<MailStoreV1>(() => loadMailStore() ?? seedMailStore());
   const [folder, setFolder] = useState<MailFolder>("inbox");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const openedFrom = useRef<HTMLButtonElement | null>(null);
+  const readerTitle = useRef<HTMLHeadingElement | null>(null);
+  const composeTo = useRef<HTMLInputElement | null>(null);
   const [now, setNow] = useState(() => Date.now());
     // Поиск/фильтры списка (Шаг 4)
   const [listQuery, setListQuery] = useState("");
@@ -152,6 +145,7 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
   };
 
   const [composeOpen, setComposeOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTo, setDraftTo] = useState("");
   const [draftSubject, setDraftSubject] = useState("");
   const [draftBody, setDraftBody] = useState("");
@@ -187,15 +181,7 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
     return () => window.clearInterval(id);
   }, []);
 
-  // Если выбранное письмо исчезло из стора (TTL GC / удаление / перемещение) — сбрасываем выбор.
-  useEffect(() => {
-    if (!selectedId) return;
-    const exists = store.messages.some((m) => m.id === selectedId);
-    if (!exists) setSelectedId(null);
-  }, [selectedId, store.messages]);
-
-
-    const totalInFolder = useMemo(() => {
+  const totalInFolder = useMemo(() => {
     return store.messages.filter((m) => m.folder === folder).length;
   }, [store, folder]);
 
@@ -249,16 +235,12 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
     return store.messages.filter((m) => m.folder === "inbox" && typeof m.readAt === "undefined").length;
   }, [store]);
 
-  // Поддерживаем валидный selection при смене папки/данных.
+  const currentLetter = store.messages.find(m => m.folder === folder && m.id === selectedId);
+  const selected = reading && currentLetter ? currentLetter : messagesInFolder[0];
   useEffect(() => {
-    if (containsId(messagesInFolder, selectedId)) return;
-    setSelectedId(messagesInFolder[0]?.id ?? null);
-  }, [folder, messagesInFolder, selectedId]);
-
-  const selected = useMemo(() => {
-    if (!selectedId) return null;
-    return store.messages.find((m) => m.id === selectedId) ?? null;
-  }, [store, selectedId]);
+    if (composeOpen) composeTo.current?.focus({ preventScroll: true });
+    else if (reading) readerTitle.current?.focus({ preventScroll: true });
+  }, [composeOpen, reading, selectedId]);
 
   const markRead = (id: string) => {
     setStore((prev) => {
@@ -272,12 +254,15 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
     });
   };
 
-  const openMessage = (id: string) => {
+  const openMessage = (id: string, trigger: HTMLButtonElement) => {
+    openedFrom.current = trigger;
+    setReading(true);
     setSelectedId(id);
     markRead(id);
   };
 
   const resetCompose = () => {
+    setEditingId(null);
     setDraftTo("");
     setDraftSubject("");
     setDraftBody("");
@@ -290,9 +275,9 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
     const now = Date.now();
     const to = parseRecipients(draftTo);
     const msg: MailMessage = {
-      id: newId(),
+      id: editingId ?? newId(),
       folder: "drafts",
-      createdAt: now,
+      createdAt: store.messages.find(m => m.id === editingId)?.createdAt ?? now,
       updatedAt: now,
       from: "you@local",
       to: to.length ? to : [""],
@@ -301,10 +286,12 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
       attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
     };
 
-    setStore((prev) => ({ ...prev, messages: [msg, ...prev.messages] }));
+    setStore((prev) => ({ ...prev, messages: [msg, ...prev.messages.filter(m => m.id !== msg.id)] }));
     setComposeOpen(false);
     resetCompose();
     setFolder("drafts");
+    clearListFilters();
+    setReading(true);
     setSelectedId(msg.id);
   };
 
@@ -482,10 +469,12 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
       delivery: "queued",
     };
 
-    setStore((prev) => ({ ...prev, messages: [msg, ...prev.messages] }));
+    setStore((prev) => ({ ...prev, messages: [msg, ...prev.messages.filter(m => m.id !== editingId)] }));
     setComposeOpen(false);
     resetCompose();
     setFolder("sent");
+    clearListFilters();
+    setReading(true);
     setSelectedId(msg.id);
 
     // мок: прогресс доставки
@@ -493,584 +482,166 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
     window.setTimeout(() => setDelivery(msg.id, "delivered"), 1100);
   }
 
-  const FolderBtn = ({ f, badge }: { f: MailFolder; badge?: number }) => (
-    <button
-      type="button"
-      onClick={() => setFolder(f)}
-      className={[
-        "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-sm transition",
-        folder === f
-          ? "bg-indigo-600/25 border-indigo-500/30 text-white"
-          : "bg-white/5 border-white/10 text-white/80 hover:bg-white/10",
-      ].join(" ")}
-      title={folderTitle(f)}
-    >
-      <span className="truncate">
-        {f === "inbox" ? "📥" : f === "sent" ? "📤" : "📝"} {folderTitle(f)}
-      </span>
-      {typeof badge === "number" && badge > 0 && (
-        <span className="min-w-[1.5rem] px-2 py-0.5 rounded-full bg-white/10 text-white/90 text-xs text-center">
-          {badge > 99 ? "99+" : badge}
-        </span>
-      )}
-    </button>
-  );
+  function chooseFolder(next: MailFolder) {
+    setFolder(next);
+    setReading(false);
+    setSelectedId(null);
+    if (next !== "inbox") setFilterUnread(false);
+  }
 
-  const MailRow = ({ m }: { m: MailMessage }) => {
-    const isActive = m.id === selectedId;
-    const unread = m.folder === "inbox" && typeof m.readAt === "undefined";
-    const primary = m.folder === "sent" ? (m.to?.filter(Boolean).join(", ") || "(нет адресата)") : m.from;
-    const secondary = m.subject || "(без темы)";
-    const time = fmtTime(m.updatedAt ?? m.createdAt);
-    const attCount = m.attachments?.length ?? 0;
+  function backToList() {
+    setReading(false);
+    requestAnimationFrame(() => {
+      if (openedFrom.current?.isConnected) openedFrom.current.focus({ preventScroll: true });
+      else document.querySelector<HTMLButtonElement>('.an-mail-folders [aria-current]')?.focus();
+    });
+  }
 
-    return (
-      <button
-        type="button"
-        onClick={() => openMessage(m.id)}
-        className={[
-          "w-full text-left rounded-xl border px-3 py-2 transition",
-          isActive ? "bg-white/15 border-white/20" : "bg-white/5 border-white/10 hover:bg-white/10",
-        ].join(" ")}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              {unread && <span className="text-emerald-300">●</span>}
-              <div className={unread ? "text-white font-semibold truncate" : "text-white/90 font-medium truncate"}>
-                {primary}
-              </div>
-            </div>
-            <div className="mt-0.5 text-sm text-white/80 truncate">{secondary}</div>
-            <div className="mt-0.5 text-xs text-white/50 truncate">
-              {attCount > 0 ? `📎 ${attCount} • ` : ""}
-              {previewText(m.body)}
-            </div>
-          </div>
-          <div className="shrink-0 text-right">
-            <div className="text-[11px] text-white/45 whitespace-nowrap">{time}</div>
-            {typeof m.expiresAt === "number" && Number.isFinite(m.expiresAt) && (
-              <div
-                className={["mt-1 text-[11px] whitespace-nowrap", ttlTone(m.expiresAt, now)].join(" ")}
-                title={`TTL до: ${fmtTime(m.expiresAt)}`}
-              >
-                ⏳ {fmtTtlLeft(m.expiresAt, now)}
-              </div>
-            )}
+  function startCompose(kind: "new" | "edit" | "reply" | "forward") {
+    resetCompose();
+    if (selected && kind !== "new") {
+      if (kind === "edit") {
+        setEditingId(selected.id);
+        setDraftTo(selected.to.filter(Boolean).join(", "));
+        setDraftSubject(selected.subject);
+        setDraftBody(selected.body);
+        setPendingAttachments(selected.attachments ?? []);
+      } else if (kind === "reply") {
+        setDraftTo(selected.from === "you@local" ? selected.to.filter(Boolean).join(", ") : selected.from);
+        setDraftSubject(/^Re:/i.test(selected.subject) ? selected.subject : "Re: " + selected.subject);
+      } else {
+        setDraftSubject(/^Fwd:/i.test(selected.subject) ? selected.subject : "Fwd: " + selected.subject);
+        setDraftBody(selected.body);
+        setPendingAttachments(selected.attachments ?? []);
+      }
+    }
+    setComposeOpen(true);
+  }
 
-            {m.folder === "sent" && (
-              <div className="mt-1 text-[11px] text-white/45 whitespace-nowrap" title={m.delivery ?? ""}>
-                {deliveryText(m.delivery ?? "queued")}
-              </div>
-            )}
-          </div>
+  function moveLetter(next: MailFolder) {
+    if (!selected) return;
+    const id = selected.id;
+    const changed = Date.now();
+    setStore(prev => ({ ...prev, messages: prev.messages.map(m => m.id === id ? { ...m, folder: next, updatedAt: changed } : m) }));
+    chooseFolder(next);
+    clearListFilters();
+    setSelectedId(id);
+    setReading(true);
+  }
+
+  function removeLetter() {
+    if (!selected || !window.confirm("Удалить письмо без возможности восстановления?")) return;
+    setStore(prev => ({ ...prev, messages: prev.messages.filter(m => m.id !== selected.id) }));
+    setSelectedId(null);
+    backToList();
+  }
+
+  function toggleRead() {
+    if (!selected) return;
+    const changed = Date.now();
+    setStore(prev => ({ ...prev, messages: prev.messages.map(m => m.id === selected.id
+      ? { ...m, readAt: m.readAt === undefined ? changed : undefined, updatedAt: changed } : m) }));
+  }
+
+  function attachmentRow(att: MailAttachment, composing = false) {
+    const url = getBlob(att.cid)?.url;
+    return <li key={att.cid} className="an-mail-attachment">
+      {isImageMime(att.mime) && url
+        ? <a href={url} target="_blank" rel="noopener noreferrer" aria-label={"Открыть " + att.name}><img src={url} alt="" /></a>
+        : <Paperclip size={20} aria-hidden="true"/>}
+      <div><strong>{att.name}</strong><small>{shortCid(att.cid)} · {fmtBytes(att.size)}{!url && " · превью недоступно"}</small></div>
+      {composing
+        ? <button type="button" className="an-mail-icon" aria-label={"Убрать вложение " + att.name} onClick={() => setPendingAttachments(items => items.filter(a => a.cid !== att.cid))}><X size={16}/></button>
+        : <>
+          <button type="button" className="an-mail-icon" title="Скопировать CID" aria-label={"Скопировать CID " + att.name} onClick={() => copyText(att.cid)}><Copy size={16}/></button>
+          {url && <a className="an-mail-icon" href={url} download={att.name} aria-label={"Скачать " + att.name} title="Скачать"><Download size={16}/></a>}
+        </>}
+    </li>;
+  }
+
+  return <section className="an-mail" aria-label="Почтовый ящик" data-pane={composeOpen ? "compose" : reading && currentLetter ? "read" : "list"}>
+    <header className="an-mail-head">
+      <div className="an-mail-emblem" aria-hidden="true"><Envelope size={26}/></div>
+      <div className="an-mail-identity"><h1>Почтовый ящик</h1><p>Локальная почта · доставка отключена</p></div>
+      <button type="button" className="an-mail-primary" disabled={composeOpen} onClick={() => startCompose("new")}><Pencil size={16}/><span>Написать</span></button>
+    </header>
+    <div className="an-mail-work">
+      <aside className="an-mail-index" aria-label="Папки и письма" inert={composeOpen}>
+        <nav className="an-mail-folders" aria-label="Почтовые папки">
+          {mailFolders.map(f => <button key={f} type="button" aria-current={folder === f ? "page" : undefined} onClick={() => chooseFolder(f)}>
+            {folderTitle(f)}{f === "inbox" && unreadInInbox > 0 && <span aria-label={`Непрочитанных: ${unreadInInbox}`}>{unreadInInbox}</span>}
+          </button>)}
+        </nav>
+        <div className="an-mail-index-tools">
+          <label className="an-mail-search"><Search size={16} aria-hidden="true"/><input type="search" aria-label="Поиск по письмам" placeholder="Поиск по письмам" value={listQuery}
+            onChange={e => { setListQuery(e.target.value); setReading(false); }} onKeyDown={e => { if (e.key === "Escape") setListQuery(""); }}/></label>
+          <button type="button" className="an-mail-icon" aria-label="Фильтры писем" title="Фильтры писем" aria-controls="an-mail-filters" aria-expanded={showFilters} data-on={showFilters || filtersActive} onClick={() => setShowFilters(!showFilters)}><SlidersHorizontal size={17}/></button>
         </div>
-      </button>
-    );
-  };
-
-  return (
-    <div className="h-full min-h-0 flex gap-4">
-      {/* Левая колонка: папки + список */}
-      <div className="w-[380px] max-w-[44vw] min-w-[320px] h-full min-h-0 flex flex-col gap-3">
-        <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-white/90 font-semibold">Почта</div>
-            <button
-              type="button"
-              onClick={() => setComposeOpen(true)}
-              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm"
-              title="Написать письмо"
-            >
-              ✍️ Написать
-            </button>
-          </div>
-          <div className="mt-3 grid gap-2">
-            <FolderBtn f="inbox" badge={unreadInInbox} />
-            <FolderBtn f="sent" />
-            <FolderBtn f="drafts" />
-          </div>
+        {showFilters && <div className="an-mail-filters" id="an-mail-filters">
+          <button type="button" disabled={folder !== "inbox"} aria-pressed={folder === "inbox" && filterUnread} onClick={() => { setFilterUnread(!filterUnread); setReading(false); }}>Непрочитанные</button>
+          <button type="button" aria-pressed={filterHasAttachments} onClick={() => { setFilterHasAttachments(!filterHasAttachments); setReading(false); }}>С вложениями</button>
+          <button type="button" title="Срок хранения истекает в ближайшие 24 часа" aria-pressed={filterExpiringSoon} onClick={() => { setFilterExpiringSoon(!filterExpiringSoon); setReading(false); }}>Истекают скоро</button>
+          {filtersActive && <button type="button" onClick={clearListFilters}>Очистить фильтры</button>}
+        </div>}
+        <div className="an-mail-count">{folderTitle(folder)}<span>{messagesInFolder.length}{filtersActive && ` из ${totalInFolder}`}</span></div>
+        <div className="an-mail-rows">
+          {messagesInFolder.map(m => {
+            const unread = m.folder === "inbox" && m.readAt === undefined;
+            return <button key={m.id} type="button" className="an-mail-row" aria-current={selected?.id === m.id ? "true" : undefined} onClick={e => openMessage(m.id, e.currentTarget)}>
+              <span className="an-mail-row-head"><span>{m.folder === "inbox" ? m.from : m.to.filter(Boolean).join(", ") || "Без получателя"}</span>
+                <time title={fmtTime(m.createdAt)}>{new Date(m.createdAt).toLocaleDateString("ru-RU", { day: "numeric", month: "short" })}</time></span>
+              <strong>{unread && <i className="an-mail-unread" aria-label="Непрочитанное"/>}{m.subject || "(без темы)"}</strong>
+              <small>{(m.attachments?.length ?? 0) > 0 && <Paperclip size={12} aria-label="Есть вложения"/>}{previewText(m.body)}</small>
+              {typeof m.expiresAt === "number" && <small className="an-mail-expiry" title={fmtTime(m.expiresAt)}>Истекает через {fmtTtlLeft(m.expiresAt, now)}</small>}
+              {m.folder === "sent" && <small>{deliveryText(m.delivery ?? "queued")}</small>}
+            </button>;
+          })}
+          {!messagesInFolder.length && <div className="an-mail-empty"><Inbox size={23}/><p>{totalInFolder ? "Ничего не найдено" : "В папке пока пусто"}</p>
+            {filtersActive && <button type="button" onClick={clearListFilters}>Очистить фильтры</button>}</div>}
         </div>
-
-        <div className="rounded-2xl border border-white/10 bg-white/5 p-3 flex-1 min-h-0 flex flex-col">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs text-white/60">
-              {folderTitle(folder)} • {messagesInFolder.length}
-              {filtersActive ? ` из ${totalInFolder}` : ""}
-            </div>
-            <button
-              type="button"
-              className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 text-xs"
-              onClick={() => setStore(seedMailStore())}
-              title="Сбросить мок-данные"
-            >
-              Сброс
-            </button>
+        <details className="an-mail-dev"><summary>Демонстрационные данные</summary><p>Письма и черновики хранятся на устройстве. Сетевая доставка и статусы писем имитируются.</p>
+          <button type="button" onClick={() => {
+            if (!window.confirm("Заменить локальные письма и черновики демонстрационными?")) return;
+            setStore(seedMailStore()); chooseFolder("inbox"); clearListFilters();
+          }}>Восстановить примеры</button>
+        </details>
+      </aside>
+      <section className="an-mail-sheet" aria-label={composeOpen ? "Редактор письма" : "Просмотр письма"}>
+        {composeOpen ? <div className="an-mail-compose">
+          <div className="an-mail-reader-bar"><span><FilePenLine size={16}/> Черновик</span>
+            <button type="button" disabled={attachBusy} className="an-mail-icon" aria-label="Отменить редактирование" title="Отменить редактирование" onClick={() => { setComposeOpen(false); resetCompose(); }}><X size={18}/></button></div>
+          <h2>{editingId ? "Редактирование письма" : "Новое письмо"}</h2>
+          <label>Кому<input ref={composeTo} value={draftTo} onChange={e => setDraftTo(e.target.value)} placeholder="alice@local, bob@local" autoCapitalize="off" spellCheck={false}/></label>
+          <label>Тема<input value={draftSubject} onChange={e => setDraftSubject(e.target.value)} placeholder="О чём письмо"/></label>
+          <label>Текст<textarea value={draftBody} onChange={e => setDraftBody(e.target.value)} placeholder="Напишите сообщение…"/></label>
+          <input ref={fileInputRef} type="file" hidden multiple accept="image/png,image/jpeg,image/webp,image/gif" onChange={e => addAttachments(e.target.files)}/>
+          {pendingAttachments.length > 0 && <ul className="an-mail-attachments">{pendingAttachments.map(att => attachmentRow(att, true))}</ul>}
+          <button type="button" className="an-mail-action" disabled={attachBusy} onClick={() => fileInputRef.current?.click()} title="Изображения обрабатываются и сохраняются в PNG"><Paperclip size={16}/>{attachBusy ? "Обработка…" : "Прикрепить изображение"}</button>
+          <p className="an-mail-note">Защищённая сессия и маршрут ещё не подключены. Доступно сохранение черновика на устройстве.</p>
+          <div className="an-mail-actions"><button type="button" className="an-mail-primary" disabled={attachBusy} onClick={saveDraft}><Check size={16}/>Сохранить черновик</button>
+            <button type="button" className="an-mail-action" disabled={attachBusy} onClick={sendNow}><Send size={15}/>Отправить</button></div>
+        </div> : selected ? <article className="an-mail-letter" key={selected.id}>
+          <div className="an-mail-reader-bar"><button type="button" className="an-mail-back" onClick={backToList}><ArrowLeft size={16}/>К списку писем</button>
+            <span className="an-mail-desktop-folder"><Envelope size={16}/>{folderTitle(selected.folder)}</span>
+            <time>{fmtTime(selected.createdAt)}</time></div>
+          <div className="an-mail-heading"><h2 tabIndex={-1} ref={readerTitle}>{selected.subject || "(без темы)"}</h2><span aria-hidden="true" className="an-mail-stamp"><Envelope size={24}/></span></div>
+          <dl className="an-mail-addresses"><dt>От</dt><dd>{selected.from}</dd><dt>Кому</dt><dd>{selected.to.filter(Boolean).join(", ") || "Без получателя"}</dd></dl>
+          <div className="an-mail-body">{selected.body}</div>
+          {(selected.attachments?.length ?? 0) > 0 && <section><h3>Вложения</h3><ul className="an-mail-attachments">{selected.attachments?.map(att => attachmentRow(att))}</ul></section>}
+          <div className="an-mail-actions">
+            {selected.folder === "drafts" ? <button type="button" className="an-mail-primary" onClick={() => startCompose("edit")}><Pencil size={15}/>Продолжить черновик</button>
+              : <button type="button" className="an-mail-action" onClick={() => startCompose("reply")}><Reply size={15}/>Ответить</button>}
+            <button type="button" className="an-mail-action" onClick={() => startCompose("forward")}><Forward size={15}/>Переслать</button>
           </div>
-
-          <div className="mt-3 flex items-center gap-2">
-            <input
-              type="search"
-              value={listQuery}
-              onChange={(e) => setListQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  // Esc очищает только строку поиска (фильтры остаются)
-                  setListQuery("");
-                  (e.currentTarget as HTMLInputElement).blur();
-                }
-              }}
-              spellCheck={false}
-              className="w-full rounded-xl bg-white/5 border border-white/10 px-3 py-2 text-white/90 placeholder-white/40 outline-none focus:border-indigo-500/40 text-sm"
-              placeholder="Поиск по теме, адресам, тексту…"
-              aria-label="Поиск по письмам"
-            />
-            <button
-              type="button"
-              onClick={clearListFilters}
-              disabled={!filtersActive}
-              className={[
-                "shrink-0 px-3 py-2 rounded-xl text-sm border transition",
-                filtersActive
-                  ? "bg-white/10 hover:bg-white/20 border-white/10 text-white/90"
-                  : "bg-white/5 border-white/5 text-white/30 cursor-not-allowed",
-              ].join(" ")}
-              title="Очистить поиск и фильтры"
-            >
-              Очистить
-            </button>
-          </div>
-
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={folder !== "inbox"}
-              onClick={() => setFilterUnread((v) => !v)}
-              className={[
-                "px-2 py-1 rounded-lg text-xs border transition",
-                folder !== "inbox"
-                  ? "bg-white/5 border-white/5 text-white/30 cursor-not-allowed"
-                  : filterUnread
-                    ? "bg-indigo-600/25 border-indigo-500/30 text-white"
-                    : "bg-white/5 border-white/10 text-white/80 hover:bg-white/10",
-              ].join(" ")}
-              title={folder !== "inbox" ? "Фильтр доступен только во «Входящих»" : "Показать только непрочитанные"}
-            >
-              Непрочитанные
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFilterHasAttachments((v) => !v)}
-              className={[
-                "px-2 py-1 rounded-lg text-xs border transition",
-                filterHasAttachments
-                  ? "bg-indigo-600/25 border-indigo-500/30 text-white"
-                  : "bg-white/5 border-white/10 text-white/80 hover:bg-white/10",
-              ].join(" ")}
-              title="Показать письма с вложениями"
-            >
-              С вложениями
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFilterExpiringSoon((v) => !v)}
-              className={[
-                "px-2 py-1 rounded-lg text-xs border transition",
-                filterExpiringSoon
-                  ? "bg-indigo-600/25 border-indigo-500/30 text-white"
-                  : "bg-white/5 border-white/10 text-white/80 hover:bg-white/10",
-              ].join(" ")}
-              title="Показать письма, у которых TTL истекает в ближайшие 24 часа"
-            >
-              Истекают скоро
-            </button>
-          </div>
-
-
-          <div className="mt-2 flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
-            {totalInFolder === 0 ? (
-              <div className="rounded-xl border border-white/10 bg-white/5 p-4 text-white/60 text-sm">Тут пока пусто.</div>
-            ) : messagesInFolder.length === 0 ? (
-              <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-                <div className="text-white/70 text-sm">Ничего не найдено.</div>
-                <div className="mt-2 flex gap-2">
-                  <button
-                    type="button"
-                    onClick={clearListFilters}
-                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/90 text-sm"
-                  >
-                    Очистить фильтры
-                  </button>
-                </div>
-              </div>
-            ) : (
-              messagesInFolder.map((m) => <MailRow key={m.id} m={m} />)
-            )}
-
-          </div>
-
-          <div className="mt-3 text-[11px] text-white/45">
-            Примечание: отправка — мок (письмо попадает в «Отправленные», статусы имитируются). Без E2E отправка блокируется (fail‑closed).
-          </div>
-
-          {/* Моки-переключатели для проверки политики */}
-          <details className="mt-3 rounded-xl border border-white/10 bg-white/5 p-3">
-            <summary className="cursor-pointer text-xs text-white/70">Моки (для разработки)</summary>
-            <div className="mt-3 grid gap-2 text-xs text-white/80">
-              <p>Защищённая сессия и сетевой путь ещё не подключены. Отправка заблокирована.</p>
-            </div>
+          <details className="an-mail-details"><summary>Сведения и действия <ChevronDown size={15}/></summary><dl className="an-mail-addresses"><dt>Профиль</dt><dd>{profile === "anon" ? "Анонимный" : "Приватный быстрый"}</dd>
+            {selected.folder === "sent" && <><dt>Доставка</dt><dd>{deliveryText(selected.delivery ?? "queued")} · имитация</dd></>}
+            {typeof selected.expiresAt === "number" && <><dt>Хранить до</dt><dd>{fmtTime(selected.expiresAt)} · {fmtTtlLeft(selected.expiresAt, now)}</dd></>}</dl>
+            <div className="an-mail-actions"><button type="button" className="an-mail-action" onClick={toggleRead}><MailOpen size={15}/>{selected.readAt === undefined ? "Пометить прочитанным" : "Пометить непрочитанным"}</button>
+              <label className="an-mail-move">Переместить<select aria-label="Переместить в папку" value={folder} onChange={e => moveLetter(e.target.value as MailFolder)}>{mailFolders.map(f => <option key={f} value={f}>{folderTitle(f)}</option>)}</select></label>
+              <button type="button" className="an-mail-action" onClick={removeLetter}><Trash2 size={15}/>Удалить</button></div>
           </details>
-        </div>
-      </div>
-
-      {/* Правая колонка: просмотр */}
-      <div className="flex-1 h-full min-h-0">
-        <div className="h-full min-h-0 rounded-2xl border border-white/10 bg-white/5 p-5 overflow-y-auto">
-          {!selected ? (
-            <div className="text-white/60">Выберите письмо слева.</div>
-          ) : (
-            <div className="space-y-4">
-              <div>
-                <div className="text-white/90 text-xl font-semibold">{selected.subject || "(без темы)"}</div>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    className="px-2 py-1 rounded-md text-xs bg-white/10 hover:bg-white/20 text-white/85"
-                    onClick={() => {
-                      const t = Date.now();
-                      setStore((prev) => ({
-                        ...prev,
-                        messages: prev.messages.map((m) => {
-                          if (m.id !== selected.id) return m;
-                          return { ...m, readAt: m.readAt ? undefined : t, updatedAt: t };
-                        }),
-                      }));
-                    }}
-                    title={selected.readAt ? "Пометить как непрочитанное" : "Пометить как прочитанное"}
-                  >
-                    {selected.readAt ? "Непрочит." : "Прочит."}
-                  </button>
-
-                  <button
-                    type="button"
-                    className="px-2 py-1 rounded-md text-xs bg-white/10 hover:bg-white/20 text-white/85"
-                    onClick={() => {
-                      const dest = window.prompt("Переместить в папку: inbox | sent | drafts", folder);
-                      if (!dest) return;
-                      if (dest !== "inbox" && dest !== "sent" && dest !== "drafts") {
-                        window.alert("Неизвестная папка. Допустимо: inbox | sent | drafts");
-                        return;
-                      }
-                      const t = Date.now();
-                      const nextFolder = dest as MailFolder;
-
-                      setStore((prev) => ({
-                        ...prev,
-                        messages: prev.messages.map((m) => {
-                          if (m.id !== selected.id) return m;
-                          return { ...m, folder: nextFolder, updatedAt: t };
-                        }),
-                      }));
-
-                      // MVP-логика: сразу переключаемся в папку назначения
-                      setFolder(nextFolder);
-                    }}
-                    title="Переместить письмо"
-                  >
-                    Переместить
-                  </button>
-
-                  <button
-                    type="button"
-                    className="px-2 py-1 rounded-md text-xs bg-rose-600/25 hover:bg-rose-600/35 text-rose-200"
-                    onClick={() => {
-                      const ok = window.confirm("Удалить письмо без возможности восстановления?");
-                      if (!ok) return;
-                      setStore((prev) => ({
-                        ...prev,
-                        messages: prev.messages.filter((m) => m.id !== selected.id),
-                      }));
-                      setSelectedId(null);
-                    }}
-                    title="Удалить письмо"
-                  >
-                    Удалить
-                  </button>
-                </div>
-
-                <div className="mt-1 text-sm text-white/60 flex flex-wrap gap-x-4 gap-y-1">
-                  <span>
-                      <span className="text-white/50">От:</span> {selected.from}
-                    </span>
-                    <span>
-                      <span className="text-white/50">Кому:</span> {selected.to?.filter(Boolean).join(", ") || "(не задано)"}
-                    </span>
-                    {selected.folder === "sent" && (
-                      <span>
-                        <span className="text-white/50">Доставка:</span> {deliveryText(selected.delivery ?? "queued")}
-                      </span>
-                    )}
-                    <span>
-                      <span className="text-white/50">Профиль:</span> {profile === "anon" ? "Анонимный" : "Приватный быстрый"}
-                      {typeof selected.expiresAt === "number" && Number.isFinite(selected.expiresAt) && (
-                        <span title={`TTL до: ${fmtTime(selected.expiresAt)}`}>
-                          <span className="text-white/50">TTL:</span> ⏳ {fmtTtlLeft(selected.expiresAt, now)}
-                        </span>
-                      )}
-
-                    </span>
-                  </div>
-                  <div className="mt-1 text-xs text-white/45">{fmtTime(selected.createdAt)}</div>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/90 text-sm" disabled>
-                    Ответить
-                  </button>
-                  <button type="button" className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/90 text-sm" disabled>
-                    Переслать
-                  </button>
-                </div>
-
-              <div className="rounded-xl border border-white/10 bg-black/20 p-4 whitespace-pre-wrap text-white/85">
-                {selected.body || ""}
-              </div>
-
-              {(selected.attachments?.length ?? 0) > 0 && (
-                <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-                  <div className="text-sm text-white/80 font-semibold">Вложения</div>
-                  <div className="mt-2 grid gap-2">
-                    {(selected.attachments ?? []).map((att) => {
-                      const blob = getBlob(att.cid);
-                      const url = blob?.url ?? null;
-                      const img = isImageMime(att.mime);
-
-                      return (
-                        <div
-                          key={att.cid}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 px-3 py-2"
-                        >
-                          <div className="min-w-0 flex items-center gap-3">
-                            {img && url ? (
-                              <button
-                                type="button"
-                                className="h-12 w-12 rounded-lg overflow-hidden border border-white/10 bg-black/20"
-                                title="Открыть"
-                                onClick={() => {
-                                  try {
-                                    window.open(url, "_blank", "noopener,noreferrer");
-                                  } catch {
-                                    // ignore
-                                  }
-                                }}
-                              >
-                                <img src={url} alt={att.name} className="h-full w-full object-cover" />
-                              </button>
-                            ) : (
-                              <div className="h-12 w-12 rounded-lg border border-white/10 bg-black/20 flex items-center justify-center text-white/60">
-                                📎
-                              </div>
-                            )}
-
-                            <div className="min-w-0">
-                              <div className="text-xs text-white/90 truncate">{att.name}</div>
-                              <div className="text-[11px] text-white/50 truncate">
-                                {shortCid(att.cid)} · {fmtBytes(att.size)}
-                                {!url ? " · превью недоступно" : ""}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              className="h-8 px-2 rounded-lg border border-white/10 bg-white/5 text-white/80 hover:bg-white/10"
-                              title="Скопировать CID"
-                              onClick={() => copyText(att.cid)}
-                            >
-                              CID
-                            </button>
-                            {url && (
-                              <a
-                                href={url}
-                                download={att.name}
-                                className="h-8 px-2 inline-flex items-center rounded-lg border border-white/10 bg-white/5 text-white/80 hover:bg-white/10"
-                                title="Скачать"
-                              >
-                                ⬇
-                              </a>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Compose modal (MVP) */}
-      <AnimatePresence>
-        {composeOpen && (
-          <motion.div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-          >
-            <motion.div
-              className="w-full max-w-[720px] rounded-2xl border border-white/10 bg-[#0b1020] p-5"
-              initial={{ y: 8, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: 8, opacity: 0 }}
-              transition={{ duration: 0.16 }}
-            >
-              <div className="flex items-center justify-between gap-3">
-                <div className="text-white/90 font-semibold text-lg">Новое письмо</div>
-                <button
-                  type="button"
-                  className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white/80"
-                  onClick={() => {
-                    setComposeOpen(false);
-                    resetCompose();
-                  }}
-                  title="Закрыть"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                className="hidden"
-                multiple
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                onChange={(e) => addAttachments(e.target.files)}
-              />
-
-              <div className="mt-4 grid gap-3">
-                <div>
-                  <div className="text-xs text-white/60">Кому</div>
-                  <input
-                    value={draftTo}
-                    onChange={(e) => setDraftTo(e.target.value)}
-                    className="mt-1 w-full rounded-xl bg-white/5 border border-white/10 px-3 py-2 text-white/90 placeholder-white/40 outline-none focus:border-indigo-500/40"
-                    placeholder="alice@local, bob@local"
-                  />
-                </div>
-                <div>
-                  <div className="text-xs text-white/60">Тема</div>
-                  <input
-                    value={draftSubject}
-                    onChange={(e) => setDraftSubject(e.target.value)}
-                    className="mt-1 w-full rounded-xl bg-white/5 border border-white/10 px-3 py-2 text-white/90 placeholder-white/40 outline-none focus:border-indigo-500/40"
-                    placeholder="О чём письмо"
-                  />
-                </div>
-                <div>
-                  <div className="text-xs text-white/60">Текст</div>
-                  <textarea
-                    value={draftBody}
-                    onChange={(e) => setDraftBody(e.target.value)}
-                    className="mt-1 w-full min-h-[200px] rounded-xl bg-white/5 border border-white/10 px-3 py-2 text-white/90 placeholder-white/40 outline-none focus:border-indigo-500/40"
-                    placeholder="Напишите сообщение…"
-                  />
-                </div>
-              </div>
-
-              {pendingAttachments.length > 0 && (
-                <div className="mt-3 grid gap-2">
-                  {pendingAttachments.map((att) => {
-                    const blob = getBlob(att.cid);
-                    const url = blob?.url ?? null;
-                    const img = isImageMime(att.mime);
-
-                    return (
-                      <div
-                        key={att.cid}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 px-3 py-2"
-                      >
-                        <div className="min-w-0 flex items-center gap-3">
-                          {img && url ? (
-                            <img
-                              src={url}
-                              alt={att.name}
-                              className="h-12 w-12 rounded-lg object-cover border border-white/10 bg-black/20"
-                            />
-                          ) : (
-                            <div className="h-12 w-12 rounded-lg border border-white/10 bg-black/20 flex items-center justify-center text-white/60">
-                              📎
-                            </div>
-                          )}
-
-                          <div className="min-w-0">
-                            <div className="text-xs text-white/90 truncate">{att.name}</div>
-                            <div className="text-[11px] text-white/50 truncate">
-                              {shortCid(att.cid)} · {fmtBytes(att.size)}
-                            </div>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 text-white/70 hover:bg-white/10"
-                          title="Убрать вложение"
-                          onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.cid !== att.cid))}
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white/90 disabled:opacity-60 disabled:cursor-not-allowed"
-                    disabled={attachBusy}
-                    title={attachBusy ? "Обработка…" : "Прикрепить файл (MVP: только изображения, CDR → PNG)"}
-                  >
-                    {attachBusy ? "⏳ Обработка" : "📎 Вложение"}
-                  </button>
-                  <div className="text-xs text-white/50">
-                    Отправка — мок: письмо появится в «Отправленных» и получит статус. Без E2E отправка блокируется (fail-closed). Вложения: CDR→PNG, CID считается от очищенного результата.
-                  </div>
-                </div>
-
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={saveDraft}
-                    disabled={attachBusy}
-                    className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white/90 disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    Сохранить черновик
-                  </button>
-                  <button
-                    type="button"
-                    onClick={sendNow}
-                    disabled={attachBusy}
-                    className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-60 disabled:cursor-not-allowed"
-                    title="Отправить (мок)"
-                  >
-                    Отправить
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+        </article> : <div className="an-mail-empty"><Envelope size={28}/><p>Выберите письмо</p></div>}
+      </section>
     </div>
-  );
+  </section>;
 }

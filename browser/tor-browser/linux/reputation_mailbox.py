@@ -1,0 +1,892 @@
+"""Личный канал оценок. Ключи и команды передаются только по каналам родителя."""
+import asyncio
+import base64
+import hashlib
+from contextlib import ExitStack, asynccontextmanager
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import ssl
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization as ser
+from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from anonymous_personal_onion import PersonalOnion, _offline_key
+from anonymous_reputation_transport import PROTOCOL, SERIES, DUPLEX, DeliveryChannel, RouteSignal, send_one, serve_onion_listener, recipient_socket, _token, _pin, _read, _write
+from anonymous_tor_credentials import TorClientAuthLeases
+from anonymous_tor_session import PrivateTorSession
+import anonymous_tor_session as platform_tor
+from bridge_tor import command
+from site_onion import onion_address
+from mailbox_bridge import BridgeLease, direct_allowed
+
+
+def b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b'=').decode('ascii')
+
+
+def raw(value):
+    data = base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
+    if b64(data) != value:
+        raise ValueError()
+    return data
+
+
+def auth_key(value):
+    return base64.b32encode(raw(value)).rstrip(b'=')
+
+
+def emit(**event):
+    sys.stdout.write(json.dumps(event, separators=(',', ':'), ensure_ascii=True) + '\n')
+    sys.stdout.flush()
+
+
+async def started(stack, mode, current, bridge=None):
+    def policy(m):
+        if m == 'offline':
+            return True
+        if bridge is not None:
+            return m == 'bridge' and bridge.current()
+        return m == 'direct' and direct_allowed()
+    tor = PrivateTorSession(mode=mode, current=current, policy_current=policy, bridge=bridge)
+    stack.callback(tor.terminate)
+    until = time.monotonic() + 25
+    while current() and time.monotonic() < until:
+        if tor.ready():
+            return tor
+        await asyncio.sleep(.15)
+    if not current():
+        return None
+    raise RuntimeError()
+
+
+async def start_network(stack, online, bridge):
+    if bridge is None:
+        return await started(stack, 'direct', online), None
+    stalled = getattr(bridge, 'bootstrap_stalled', None)
+    deadline = None
+    for attempt in range(2):
+        if not online():
+            return None, None
+        # До повторного запуска закрываем всю предыдущую группу Tor.
+        # Разрешение, список мостов и общий срок ожидания остаются прежними.
+        with ExitStack() as session:
+            tor = await started(session, 'bridge', online, bridge)
+            if tor is None:
+                return None, None
+            if deadline is None:
+                began = time.monotonic()
+                deadline = began+150
+            while online() and tor.ready() and time.monotonic()<deadline:
+                with tor.controller() as (_, control_stream):
+                    transport = bridge.confirmed(control_stream)
+                if transport and online() and tor.ready():
+                    stack.enter_context(session.pop_all())
+                    return tor, transport
+                if stalled and stalled():
+                    if not attempt and deadline-time.monotonic() >= 60:
+                        break
+                    # Оба запуска перестали продвигаться. Освобождаем разрешение
+                    # для нового выбора моста. Родитель сохраняет паузу повтора.
+                    # Даже при ранних предупреждениях Tor даём паре попыток 90 с.
+                    if attempt and time.monotonic()-began >= 90:
+                        return None, None
+                await asyncio.sleep(.5)
+            else:
+                return None, None
+    return None, None
+
+
+async def circuit(tor, current):
+    # Наличие SOCKS-сокета ещё не означает, что Tor построил цепочку.
+    # До этого не занимать обе очереди 60-секундным ожиданием SOCKS.
+    deadline = time.monotonic() + 120
+    while current() and time.monotonic() < deadline:
+        try:
+            with tor.controller() as (_, stream):
+                reply = command(stream, b'GETINFO status/circuit-established')
+                if b'status/circuit-established=1' in reply.splitlines():
+                    return True
+        except (ValueError, RuntimeError, OSError):
+            pass
+        await asyncio.sleep(.5)
+    return False
+
+
+async def generate():
+    priv = x25519.X25519PrivateKey.generate()
+    pub = b64(priv.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw))
+    with ExitStack() as stack:
+        tor = await started(stack, 'offline', lambda: True)
+        host, key = _offline_key(tor.controller, auth_key(pub))
+    tls = ed25519.Ed25519PrivateKey.generate()
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'AltNet')])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(tls.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now-timedelta(minutes=5))
+            .not_valid_after(now+timedelta(days=29)).add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH]), False)
+            .sign(tls, None))
+    emit(host=host, key=key.decode('ascii'), cert=b64(cert.public_bytes(ser.Encoding.DER)),
+         tls=b64(tls.private_bytes(ser.Encoding.Raw, ser.PrivateFormat.Raw, ser.NoEncryption())),
+         auth=dict(privateKey=b64(priv.private_bytes(ser.Encoding.Raw, ser.PrivateFormat.Raw, ser.NoEncryption())), publicKey=pub))
+
+
+def contexts(local, peer, *, ratings=False):
+    # Для SSLContext.load_cert_chain требуется имя файла. В файловую систему
+    # профиля ключ не записывается, оба дескриптора живут только до загрузки.
+    tls = ed25519.Ed25519PrivateKey.from_private_bytes(raw(local['tls']))
+    key = tls.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+    cert = ssl.DER_cert_to_PEM_cert(raw(local['cert'])).encode('ascii')
+    with ExitStack() as stack:
+        paths = []
+        windows = getattr(platform_tor,'windows_mail',None)
+        for content in (() if windows else (cert, key)):
+            fd = os.memfd_create('altnet-tls', os.MFD_CLOEXEC)
+            stack.callback(os.close, fd)
+            if os.write(fd, content) != len(content):
+                raise OSError()
+            paths.append('/proc/self/fd/'+str(fd))
+        result = []
+        for protocol in (ssl.PROTOCOL_TLS_SERVER, ssl.PROTOCOL_TLS_CLIENT):
+            ctx = ssl.SSLContext(protocol)
+            ctx.check_hostname = False
+            ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+            ctx.verify_mode = ssl.CERT_REQUIRED
+            ctx.verify_flags |= getattr(ssl, 'VERIFY_X509_PARTIAL_CHAIN', 0)
+            if windows:
+                windows.load_chain(ctx,cert,key)
+            else:
+                ctx.load_cert_chain(*paths)
+            ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(peer))
+            ctx.set_alpn_protocols([DUPLEX,SERIES,PROTOCOL] if ratings else [PROTOCOL])
+            result.append(ctx)
+        return result
+
+
+def meeting_certificate(seed, role):
+    # Это фиксированный TLS pin внутри пары. Период согласия проверяется
+    # отдельно. Удостоверение устройства даёт только подписанный конверт v2.
+    key = ed25519.Ed25519PrivateKey.from_private_bytes(raw(seed))
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'AltNet introduction '+role)])
+    usage = ExtendedKeyUsageOID.SERVER_AUTH if role == 'server' else ExtendedKeyUsageOID.CLIENT_AUTH
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1 if role == 'server' else 2)
+            .not_valid_before(datetime(2025, 1, 1, tzinfo=timezone.utc))
+            .not_valid_after(datetime(2055, 1, 1, tzinfo=timezone.utc))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
+            .add_extension(x509.ExtendedKeyUsage([usage]), False).sign(key, None))
+    return cert.public_bytes(ser.Encoding.DER)
+
+
+def meeting_context(meet):
+    own, other = ('server', 'client') if meet['listen'] else ('client', 'server')
+    local = dict(tls=meet[own], cert=b64(meeting_certificate(meet[own], own)))
+    peer = meeting_certificate(meet[other], other)
+    return contexts(local, peer)[0 if meet['listen'] else 1], peer
+
+
+def intro_hash(code):
+    if not isinstance(code, str) or len(code) > 60000 or not code.startswith('alt-anon-mailbox-intro-v2.'):
+        raise ValueError()
+    return hashlib.sha256(code.encode('ascii')).hexdigest()
+
+
+async def exchange_intro(reader, writer, route, peer, current, confirm, finish):
+    """Только конверты. Обработчик доставки оценок здесь недоступен."""
+    meet = route['meet']
+    complete = False
+    try:
+        _pin(writer, peer)
+        if not current():
+            return
+        own = intro_hash(meet['offer'])
+        if not meet['listen']:
+            await _write(writer, {'intro': meet['offer']})
+        frame = await _read(reader)
+        if not current() or not isinstance(frame, dict) or set(frame) != {'intro'}:
+            return
+        ident = intro_hash(frame['intro'])
+        saved = await confirm(route['index'], 'intro', ident, current, token=frame['intro'])
+        if not saved or not current():
+            return
+        if meet['listen']:
+            await _write(writer, {'intro': meet['offer']})
+            if await _read(reader) == {'received': own} and current():
+                receipt = await confirm(route['index'], 'introAck', own, current)
+                complete = receipt == 'linked'
+        else:
+            complete = saved == 'linked'
+            await _write(writer, {'received': ident})
+    finally:
+        writer.close()
+        try:
+            await asyncio.wait_for(writer.wait_closed(), 2)
+        finally:
+            if complete:
+                finish()
+
+
+DEVICE_LIMIT = 4 * 1024 * 1024
+STARTUP_LIFETIME = 120
+STARTUP_DELAY = 26
+STARTUP_RETRY = 30
+
+
+def meeting_endpoint(controller, keys):
+    client = x25519.X25519PrivateKey.from_private_bytes(raw(keys['auth']))
+    pub = auth_key(b64(client.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw)))
+    host, key = _offline_key(controller, pub, keys['key'].encode('ascii'))
+    return host, key, pub
+
+
+class DeviceOpening:
+    """Один сеанс пары для двух точек входа. Основная работает независимо от окна."""
+    def __init__(self):
+        self.deadline = time.monotonic() + STARTUP_LIFETIME
+        self.busy = False
+        self.using_extra = False
+        self.idle = asyncio.Event()
+        self.idle.set()
+        self.finished = False
+        self.extra = ExitStack()
+
+    def available(self):
+        return not self.finished and time.monotonic() < self.deadline
+
+    def close(self):
+        self.finished = True
+        self.extra.close()
+
+    async def receive(self, reader, writer, route, peer, current, confirm, restart, startup):
+        if self.busy or not current() or (startup and not self.available()):
+            writer.close()
+            return
+        # Логический клиент посылает первый кадр при любом направлении TLS.
+        # Он выбирает один поток сразу. Другая сторона закрепляет его только
+        # по первому корректному кадру, чтобы не выбрать разные соединения.
+        claimed = False
+        def claim():
+            nonlocal claimed
+            if self.busy or not current() or (startup and not self.available()):
+                return False
+            claimed = self.busy = True
+            self.using_extra = startup
+            self.idle.clear()
+            return True
+        if not route['meet']['listen'] and not claim():
+            writer.close()
+            return
+        async def verified(*args, **kwargs):
+            if not claimed and not claim():
+                return False
+            if not startup and not self.finished:
+                self.close()
+            return await confirm(*args, **kwargs, startup=startup)
+        try:
+            await device_exchange(reader, writer, route, peer, current, verified, restart)
+        finally:
+            if claimed:
+                self.busy = self.using_extra = False
+                self.idle.set()
+                if startup:
+                    self.close()
+
+
+class StartupAttempt:
+    """Два шанса обратного подключения независимо от задержки основного."""
+    def __init__(self, begin, deadline):
+        self.next_try = max(begin + STARTUP_DELAY, time.monotonic() + 5)
+        self.deadline = deadline
+        self.attempts = 0
+
+    def delay(self):
+        now = time.monotonic()
+        if self.attempts >= 2 or max(now, self.next_try) >= self.deadline:
+            return None
+        return max(0, self.next_try - now)
+
+    async def wait(self):
+        delay = self.delay()
+        if delay is None:
+            return False
+        await asyncio.sleep(delay)
+        if self.delay() is None:
+            return False
+        self.attempts += 1
+        self.next_try = time.monotonic() + STARTUP_RETRY
+        return True
+
+
+async def device_exchange(reader, writer, route, peer, current, confirm, restart):
+    """Парный двусторонний канал. Квитанцию выдаём только после фиксации у владельца."""
+    async def write_frame(packet, receipt):
+        body = packet.encode('ascii') if packet else b''
+        if len(body) > DEVICE_LIMIT or not current():
+            raise ValueError()
+        await _write(writer, {'deviceSync': 1, 'bytes': len(body), 'received': receipt})
+        if body:
+            writer.write(body)
+            await asyncio.wait_for(writer.drain(), 45)
+        return hashlib.sha256(body).hexdigest() if body else None
+
+    try:
+        _pin(writer, peer)
+        client = not route['meet']['listen']
+        expected = None
+        if client:
+            await write_frame(None, None)
+        while current():
+            frame = await _read(reader)
+            if (not isinstance(frame, dict) or set(frame) != {'deviceSync', 'bytes', 'received'}
+                    or type(frame['deviceSync']) is not int or frame['deviceSync'] != 1
+                    or frame['received'] != expected
+                    or type(frame['bytes']) is not int or not 0 <= frame['bytes'] <= DEVICE_LIMIT):
+                raise ValueError()
+            body = await asyncio.wait_for(reader.readexactly(frame['bytes']), 60)
+            if body and not body.startswith(b'alt-device-sync-v2.'):
+                raise ValueError()
+            if not current():
+                return
+            result = await confirm(route['index'], 'device', None, current,
+                                   token=body.decode('ascii') if body else None, receipt=expected)
+            if not result or not current():
+                return
+            if client and not body and not result['packet']:
+                await asyncio.sleep(6)
+            expected = await write_frame(result['packet'], hashlib.sha256(body).hexdigest() if body else None)
+            if result.get('restart'):
+                restart()
+                return
+    finally:
+        writer.close()
+
+
+async def descriptor_received(sock, address, current):
+    """Читаем только события HS_DESC через отдельный локальный сокет Tor."""
+    loop = asyncio.get_running_loop()
+    buf = bytearray()
+    while current():
+        chunk = await loop.sock_recv(sock, 4096)
+        if not chunk:
+            return False
+        buf.extend(chunk)
+        while b'\r\n' in buf:
+            end = buf.index(b'\r\n')
+            if end > 2048:
+                return False
+            fields = buf[:end].split()
+            del buf[:end+2]
+            if (len(fields) >= 6 and fields[:3] == [b'650', b'HS_DESC', b'RECEIVED']
+                    and fields[3] == address and current()):
+                return True
+        if len(buf) > 2048:
+            return False
+        await asyncio.sleep(0)
+    return False
+
+
+class RecipientLookup:
+    """Запрашивает описание только у собственного Tor, с паузой для каждого адресата."""
+    STALL_SECONDS = 10
+    EVENT_SECONDS = 8
+    EARLY_RETRY_SECONDS = 45
+    def __init__(self):
+        self.failures = 0
+        self.allowed_at = 0
+        self.started = False
+
+    def retry(self, tor, host, current, stage):
+        if stage != 'route':
+            self.failures = 0
+            return
+        self.failures += 1
+        if self.failures >= 2:
+            self.refresh(tor, host, current)
+
+    async def stalled(self, tor, host, current, signal):
+        # Если пауза истекает внутри очередной попытки, разрешаем обновление
+        # в этот момент. Не откладываем его до следующего таймаута SOCKS.
+        await asyncio.sleep(max(self.STALL_SECONDS, self.allowed_at-time.monotonic()))
+        if not current() or time.monotonic() < self.allowed_at:
+            return
+        with ExitStack() as stack:
+            # Не смешиваем асинхронные события с ответами HSFETCH, созданием
+            # служб и контролем их закрытия. Содержимое описаний не запрашиваем.
+            try:
+                sock, events = stack.enter_context(tor.controller())
+                if sock is not None:
+                    command(events, b'SETEVENTS HS_DESC')
+                    sock.setblocking(False)
+            except (ValueError, RuntimeError, OSError):
+                sock = None
+            if not self.refresh(tor, host, current):
+                return
+            signal.refreshed = True
+            deadline = time.monotonic()+self.EVENT_SECONDS
+            if sock is not None and current():
+                address = onion_address(host)[:-6].encode('ascii')
+                try:
+                    signal.received = await asyncio.wait_for(
+                        descriptor_received(sock, address, current), self.EVENT_SECONDS)
+                except (OSError, RuntimeError, ValueError, asyncio.TimeoutError):
+                    pass
+        if not signal.received:
+            await asyncio.sleep(max(0, deadline-time.monotonic()))
+        if current():
+            signal.ready.set()
+
+    @asynccontextmanager
+    async def pending(self, tor, host, current, slots=None, *, repeat=False):
+        signal = RouteSignal(slots, current, repeat=repeat and not self.started)
+        async def watch():
+            await self.stalled(tor, host, current, signal)
+            # Не пропускаем уже разрешённое второе обновление, если оба
+            # запроса SOCKS ещё ждут. Пауза общая для всего маршрута.
+            if signal.followup and signal.refreshed and current():
+                await self.stalled(tor, host, current, signal.followup)
+        timer = asyncio.create_task(watch())
+        try:
+            yield signal
+        finally:
+            timer.cancel()
+            await asyncio.gather(timer, return_exceptions=True)
+
+    def refresh(self, tor, host, current):
+        if time.monotonic() < self.allowed_at or not current():
+            return
+        address = onion_address(host)[:-6].encode('ascii')
+        # Первая проверка может опередить публикацию адреса после входа.
+        # Только один ранний повтор на маршрут, затем обычные три минуты.
+        self.allowed_at = time.monotonic() + (180 if self.started else self.EARLY_RETRY_SECONDS)
+        self.started = True
+        try:
+            with tor.controller() as (_, stream):
+                if current():
+                    command(stream, b'HSFETCH ' + address)
+                    return True
+        except (ValueError, RuntimeError, OSError):
+            pass
+
+
+class DeliveryTiming:
+    """Локальные суммы по заданию до получения квитанции, без адресов и времени входа."""
+    def __init__(self):
+        self.stage = None
+        self.seconds = dict(route=0., secure=0., receipt=0.)
+        self.counts = dict(attempts=0, refreshes=0, spares=0, renewals=0, renewalWins=0)
+
+    def progress(self, stage):
+        now = time.monotonic()
+        if self.stage in self.seconds:
+            self.seconds[self.stage] += now - self.changed
+        self.changed, self.stage = now, stage
+
+    def finish(self, signal):
+        self.progress(None)
+        self.counts['attempts'] += 1
+        for item in (signal, signal.followup):
+            if item:
+                self.counts['refreshes'] += int(item.refreshed)
+                self.counts['spares'] += int(item.used)
+        if signal.followup:
+            self.counts['renewals'] += int(signal.followup.used)
+            self.counts['renewalWins'] += int(signal.followup.won)
+
+    def snapshot(self):
+        return dict(self.counts, **{name+'Ms':round(value*1000) for name,value in self.seconds.items()})
+
+
+def enqueue_rating(command, lanes):
+    """Родитель может добавить один проверенный документ, но не изменить адрес или ключи."""
+    if set(command) != {'enqueue', 'index'} or type(command['index']) is not int:
+        raise ValueError()
+    lane = lanes.get(command['index'])
+    job = command['enqueue']
+    if (lane is None or not isinstance(job, dict) or set(job) != {'token', 'hash'}
+            or not isinstance(job['token'], str) or not job['token'].startswith('alt://reputation-graph/v2/')
+            or _token(job['token']) != job['hash']):
+        raise ValueError()
+    queue, current = lane
+    if not current() or queue.full():
+        raise ValueError()
+    queue.put_nowait([job])
+
+
+async def serve():
+    inbox = asyncio.StreamReader(limit=DEVICE_LIMIT+1024)
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda *_: None)
+    if hasattr(platform_tor,'windows_mail'):
+        pipe = platform_tor.windows_mail.ParentPipe(inbox)
+        revoked = pipe.revoked
+    else:
+        pipe, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(inbox), sys.stdin.buffer)
+        revoked = None
+    line = await asyncio.wait_for(inbox.readline(), 10)
+    if not line:
+        pipe.close()
+        return
+    routes = json.loads(line)
+    began = time.monotonic()
+    if not isinstance(routes, list) or not 1 <= len(routes) <= 64:
+        raise ValueError()
+    stop = asyncio.Event()
+    listening = asyncio.Event()
+    gate = asyncio.Lock()
+    reply = None
+    sequence = 0
+    awaiting = None
+    pending_listeners = {}
+    lanes = {}
+
+    async def commands(reader):
+        try:
+            while line := await reader.readline():
+                data = json.loads(line)
+                if data == {'stop': True}:
+                    return
+                if 'enqueue' in data:
+                    if not listening.is_set():
+                        return
+                    enqueue_rating(data, lanes)
+                    continue
+                if reply is None or reply.done() or data.get('seq') != sequence:
+                    return
+                if awaiting and awaiting[1] == 'device':
+                    if data.get('restart') and data.get('ok') is not True:
+                        stop.set()
+                    reply.set_result(data if data.get('ok') is True else False)
+                    continue
+                if 'route' in data:
+                    update = data['route']
+                    if (not data.get('ok') or not data.get('linked') or
+                            awaiting != (update['index'], 'intro') or update['jobs']):
+                        return
+                    route = next(r for r in routes if r['index'] == update['index'])
+                    if 'host' in route or 'meet' not in route or update['expires'] > route['expires']:
+                        return
+                    route.update(update)
+                    await start_route(route)
+                    emit(type='active', index=route['index'])
+                reply.set_result(data.get('ok') is True and ('linked' if data.get('linked') is True else True))
+        finally:
+            stop.set()
+
+    async def confirm(index, kind, ident, current, **data):
+        nonlocal reply, sequence, awaiting
+        await listening.wait()
+        async with gate:
+            if not current():
+                return False
+            sequence += 1
+            awaiting = (index, kind)
+            reply = loop.create_future()
+            try:
+                emit(type=kind, index=index, seq=sequence, hash=ident, **data)
+                result = await asyncio.wait_for(reply, 60 if kind == 'device' else 15)
+                if result and current() and kind in ('saved', 'incoming') and index in pending_listeners:
+                    pending_listeners[index]()
+                return result if current() else False
+            except asyncio.TimeoutError:
+                stop.set()
+                return False
+            finally:
+                reply = None
+                awaiting = None
+
+    tasks = [asyncio.create_task(commands(inbox))]
+    servers = []
+    with ExitStack() as stack:
+        try:
+            bridge = None
+            transport = None
+            if not direct_allowed():
+                try:
+                    bridge = BridgeLease()
+                    stack.callback(bridge.close)
+                except (ValueError, OSError, TypeError, ImportError):
+                    emit(type='policy')
+                    return
+                emit(type='bridge')
+            def online():
+                return (not stop.is_set() and (revoked is None or not revoked.is_set())
+                        and (bridge.current() if bridge is not None else direct_allowed()))
+            monitor = await started(stack, 'offline', online)
+            if monitor is None:
+                return
+            tor, transport = await start_network(stack, online, bridge)
+            if tor is None:
+                if bridge and online():
+                    emit(type='policy')
+                return
+            auth = TorClientAuthLeases(tor)
+            stack.callback(auth.close)
+            semaphore = asyncio.Semaphore(2)
+
+            async def outgoing(r, ctx, peer, current, queue, channel):
+                lookup = RecipientLookup()
+                while current():
+                    jobs = await queue.get()
+                    if not await circuit(tor, current):
+                        stop.set()
+                        return
+                    with auth.lease(r['host'], raw(r['auth'])):
+                        await drain(r, ctx, peer, current, jobs, channel, lookup)
+
+            async def drain(r, ctx, peer, current, jobs, channel, lookup):
+                delay = 2
+                stage = 'route'
+                timings = {}
+                def progress(value):
+                    nonlocal stage
+                    stage = value
+                    timing.progress(value)
+                pending = list(jobs)
+                while current() and pending:
+                    job = pending.pop(0)
+                    if _token(job['token']) != job['hash']:
+                        stop.set()
+                        return
+                    try:
+                        async with semaphore:
+                            if not current():
+                                return
+                            timing = timings.setdefault(job['hash'], DeliveryTiming())
+                            progress('route')
+                            async with lookup.pending(tor, r['host'], lambda: stage == 'route' and current(),
+                                                      semaphore, repeat=True) as spare:
+                                try:
+                                    ident = await send_one(tor, r['host'], ctx, peer,
+                                        job['token'], current=current, progress=progress, spare=spare, channel=channel)
+                                finally:
+                                    timing.finish(spare)
+                            reused = stage == 'reused'
+                            stage = 'local'
+                            attempts = (spare, spare.followup) if spare.followup else (spare,)
+                        if ident == job['hash'] and await confirm(r['index'], 'saved', ident, current,
+                                reused=reused, timing=timing.snapshot(), refreshed=spare.refreshed,
+                                descriptor=any(s.received for s in attempts), parallel=any(s.used for s in attempts),
+                                recovered=any(s.won for s in attempts)):
+                            timings.pop(job['hash'], None)
+                            lookup.failures = 0
+                            delay = 2
+                            continue
+                    except (TimeoutError, asyncio.TimeoutError, OSError, ValueError, RuntimeError, asyncio.IncompleteReadError):
+                        pass
+                    channel.close()
+                    pending.append(job)
+                    if current():
+                        emit(type='retry', index=r['index'], reason=stage, hash=job['hash'])
+                        lookup.retry(tor, r['host'], current, stage)
+                        await asyncio.sleep(delay)
+                        delay = min(delay*2, 30)
+
+            async def dial(r, keys, host, ctx, peer, current, opening=None, reverse=False):
+                if not await circuit(tor, current):
+                    if not reverse:
+                        stop.set()
+                    return
+                delay = 3
+                lookup = RecipientLookup()
+                attempts = StartupAttempt(began, opening.deadline) if reverse else None
+                def seeking():
+                    return current() and (not opening or not opening.busy) and (
+                        not reverse or opening.available())
+                if reverse:
+                    await listening.wait()
+                with auth.lease(host, raw(keys['auth'])):
+                    while current():
+                        if reverse:
+                            if not opening.available() or not await attempts.wait() or not seeking():
+                                return
+                        elif opening:
+                            await opening.idle.wait()
+                        stage = 'route'
+                        try:
+                            async with semaphore:
+                                if not seeking():
+                                    if reverse:
+                                        return
+                                    continue
+                                if reverse:
+                                    emit(type='deviceProbe', index=r['index'], attempt=attempts.attempts)
+                                    # Только подготовка маршрута. Медленный запрос не
+                                    # должен занять всё время временной службы.
+                                    sock = await asyncio.wait_for(recipient_socket(tor, host, seeking), 28)
+                                else:
+                                    async with lookup.pending(tor, host, seeking, semaphore) as spare:
+                                        # Пока работает обратный путь, на основном
+                                        # не делаем ещё одну параллельную попытку.
+                                        allow = None if opening and opening.available() else spare
+                                        sock = await asyncio.wait_for(recipient_socket(tor, host, seeking, allow), 70)
+                                stage = 'secure'
+                                try:
+                                    if not seeking():
+                                        sock.close()
+                                        continue
+                                    reader, writer = await asyncio.wait_for(asyncio.open_connection(
+                                        sock=sock, ssl=ctx, server_hostname=''), 15)
+                                except BaseException:
+                                    sock.close()
+                                    raise
+                            stage = 'receipt'
+                            delay = 3
+                            if opening:
+                                await opening.receive(reader, writer, r, peer, current, confirm, stop.set, reverse)
+                            else:
+                                await exchange_intro(reader, writer, r, peer, current, confirm,
+                                                     lambda: r.pop('meet', None))
+                        except (TimeoutError, asyncio.TimeoutError, OSError, ValueError, RuntimeError, asyncio.IncompleteReadError):
+                            pass
+                        if not reverse and seeking():
+                            lookup.retry(tor, host, seeking, stage)
+                            await asyncio.sleep(delay)
+                            delay = min(delay*2, 15 if opening else 60)
+
+            async def start_meeting(r):
+                meet = r['meet']
+                opening = DeviceOpening() if r.get('deviceSync') else None
+                if opening:
+                    stack.callback(opening.close)
+                else:
+                    intro_hash(meet['offer'])
+                def current():
+                    return 'meet' in r and online() and time.time() < r['expires'] and tor.ready()
+                def closed():
+                    if 'meet' in r:
+                        loop.call_soon_threadsafe(stop.set)
+
+                async def start(keys, endpoint, reverse):
+                    ctx, peer = meeting_context(keys)
+                    host, key, pub = endpoint
+                    if not keys['listen']:
+                        tasks.append(asyncio.create_task(dial(r, keys, host, ctx, peer, current, opening, reverse)))
+                        return
+                    owner = opening.extra if reverse else stack
+                    service = PersonalOnion(tor.controller, pub, lambda h,k,a:(h,k,a)==endpoint,
+                        current, (lambda:loop.call_soon_threadsafe(opening.close)) if reverse else closed,
+                        offline_controller=monitor.controller, private_key=key, expected_host=host)
+                    owner.callback(service.close)
+                    def finish():
+                        pending_listeners.pop(r['index'], None)
+                        r.pop('meet', None)
+                        server.close()
+                        service.close()
+                    async def accept(reader, writer):
+                        try:
+                            if not current():
+                                writer.close()
+                                return
+                            if opening:
+                                await opening.receive(reader, writer, r, peer, current, confirm, stop.set, reverse)
+                            else:
+                                await exchange_intro(reader, writer, r, peer, current, confirm, finish)
+                        except (TimeoutError, asyncio.TimeoutError, OSError, ValueError, RuntimeError, asyncio.IncompleteReadError):
+                            pass
+                    server = await asyncio.start_server(accept, sock=service.listener.dup(),
+                        ssl=ctx, ssl_handshake_timeout=15, backlog=2 if reverse else 4)
+                    owner.callback(server.close)
+                    if reverse:
+                        def expire():
+                            server.close()
+                            if not opening.using_extra:
+                                opening.close()
+                        owner.callback(loop.call_later(max(0,opening.deadline-time.monotonic()), expire).cancel)
+                        if opening.finished:
+                            opening.close()
+                    else:
+                        if not opening:
+                            pending_listeners[r['index']] = finish
+                        servers.append(server)
+
+                main = meeting_endpoint(monitor.controller, meet)
+                await start(meet, main, False)
+                if opening and 'startup' in meet:
+                    keys = dict(meet['startup'], listen=not meet['listen'])
+                    other = meeting_endpoint(monitor.controller, keys)
+                    if other[0]==main[0] or other[2]==main[2] or keys['server']==meet['server'] or keys['client']==meet['client']:
+                        raise ValueError()
+                    try:
+                        await start(keys, other, True)
+                    except (ValueError, RuntimeError, OSError):
+                        opening.close()
+                elif opening:
+                    opening.close()
+
+            async def start_route(r):
+                peer = raw(r['cert'])
+                local = r['local']
+                srv, client = contexts(local, peer, ratings=True)
+                def current():
+                    return online() and time.time() < r['expires'] and tor.ready()
+                if not current():
+                    raise RuntimeError()
+                service = PersonalOnion(tor.controller, auth_key(local['auth']),
+                    lambda h, k, a: h == local['host'] and k.decode('ascii') == local['key'] and a == auth_key(local['auth']),
+                    current, lambda: loop.call_soon_threadsafe(stop.set), offline_controller=monitor.controller,
+                    private_key=local['key'].encode('ascii'), expected_host=local['host'])
+                stack.callback(service.close)
+                async def save(ident, token):
+                    return await confirm(r['index'], 'incoming', ident, current, token=token)
+                channel = DeliveryChannel((tor, r['host'], client, peer, current), save)
+                stack.callback(channel.close)
+                servers.append(await serve_onion_listener(service.listener.dup(), srv, peer, current=current,
+                                                           save_verified=save, channel=channel))
+                queue = asyncio.Queue(maxsize=1)
+                if r['index'] in lanes:
+                    raise ValueError()
+                lanes[r['index']] = (queue, current)
+                if r['jobs']:
+                    queue.put_nowait(r['jobs'])
+                tasks.append(asyncio.create_task(outgoing(r, client, peer, current, queue, channel)))
+
+            for route in routes:
+                if 'host' in route:
+                    await start_route(route)
+                if 'meet' in route:
+                    await start_meeting(route)
+            emit(type='listening', transport=transport)
+            listening.set()
+            while online() and tor.ready():
+                if any(time.time() >= r['expires'] for r in routes):
+                    break
+                if any(t.done() and not t.cancelled() and t.exception() for t in tasks):
+                    break
+                await asyncio.sleep(.2)
+        except (OSError,ValueError):
+            # Владелец мог закрыть ввод, пока Tor ещё запускался. В этом
+            # случае дождёмся освобождения ресурсов в ExitStack. Ошибка
+            # самой очистки по-прежнему завершит процесс с ненулевым кодом.
+            if revoked is None or not revoked.is_set():
+                raise
+        finally:
+            if bridge and not stop.is_set() and not bridge.current():
+                emit(type='policy')
+            stop.set()
+            listening.set()
+            for s in servers:
+                s.close()
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            pipe.close()
+    emit(type='closed')
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    try:
+        if sys.argv[1:] == ['create']:
+            asyncio.run(generate())
+        elif sys.argv[1:] == ['serve']:
+            asyncio.run(serve())
+        else:
+            raise ValueError()
+    except Exception:
+        sys.exit(1)

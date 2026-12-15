@@ -33,17 +33,17 @@ describe("computeEsm", () => {
     expect(esm.commonPath).toBe(true);
   });
 
-  it("fast profile + contact only anon => compat anon", () => {
+  it("fast profile + contact only anon => no route", () => {
     const esm = run("fast", mkContact("c4", true, false));
-    expect(esm.family).toBe("anon");
-    expect(esm.compat).toBe(true);
-    expect(esm.commonPath).toBe(true);
+    expect(esm.family).toBe("fast");
+    expect(esm.compat).toBe(false);
+    expect(esm.commonPath).toBe(false);
   });
 
   it("fast profile + contact no anon/no fast => fail-closed", () => {
     const esm = run("fast", mkContact("c5", false, false));
-    expect(esm.family).toBe("anon");
-    expect(esm.compat).toBe(true);
+    expect(esm.family).toBe("fast");
+    expect(esm.compat).toBe(false);
     expect(esm.commonPath).toBe(false);
   });
 });

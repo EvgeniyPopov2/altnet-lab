@@ -1,0 +1,220 @@
+"""Run under xvfb-run. Capture only the disposable test display, using the native VP8 encoder."""
+import asyncio
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import time
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
+import air_capture
+from air_tracks import FORMATS, MAX_FRAME, keyframe, spatial_modes
+
+
+class CaptureCadence(unittest.TestCase):
+    def test_fractional_source_rates_and_jitter(self):
+        for source in (24, 25, 30, 59.94):
+            for target in (1, 4, 10, 20, 30, 60):
+                with self.subTest(source=source, target=target):
+                    pacer = air_capture.FramePacer()
+                    times = [(i / source) + (.001 if i % 2 else 0)
+                             for i in range(round(12 * source))]
+                    accepted = [t for t in times if pacer.accept(t, target)]
+                    self.assertLessEqual(abs(len(accepted) - 12 * min(source, target)), 1)
+
+    def test_pause_and_quality_change(self):
+        pacer = air_capture.FramePacer()
+        self.assertTrue(pacer.accept(0, 20))
+        self.assertTrue(pacer.accept(8, 20))
+        self.assertFalse(pacer.accept(8.02, 20))
+        self.assertTrue(pacer.accept(8.05, 20))
+        self.assertFalse(pacer.accept(8.11, 1))
+        self.assertTrue(pacer.accept(9.05, 1))
+        self.assertTrue(pacer.accept(9.10, 20))
+        self.assertFalse(pacer.accept(9.11, 20))
+
+
+class NativeCapture(unittest.IsolatedAsyncioTestCase):
+    async def test_source_picker(self):
+        with patch.dict(os.environ, {"DISPLAY":"localhost:10","XDG_SESSION_TYPE":"x11"}):
+            self.assertIsNone(air_capture.display_name())
+        with patch.dict(os.environ, {"DISPLAY":":17","XDG_SESSION_TYPE":"wayland"}):
+            self.assertIsNone(air_capture.display_name())
+        with patch.object(air_capture,"capabilities",return_value={"screen":True}):
+            async def denied(args):
+                raise ValueError("cancelled")
+            with patch.object(air_capture,"selection",denied):
+                with self.assertRaisesRegex(ValueError,"cancelled"): await air_capture.screen_input(30)
+
+    async def test_real_picker_accepts_russian_labels(self):
+        choice = asyncio.create_task(air_capture.screen_input(30))
+        try:
+            for _ in range(100):
+                await asyncio.sleep(.1)
+                if choice.done():
+                    await choice
+                    self.fail("screen selected without user action")
+                found = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "zenity"], capture_output=True)
+                if found.returncode == 0:
+                    window = found.stdout.splitlines()[-1].decode()
+                    subprocess.run(["xdotool","windowfocus","--sync",window,"key","--clearmodifiers","End","Return"],check=True)
+                    break
+            else:
+                self.fail("source picker did not become visible")
+            args = await asyncio.wait_for(choice, 5)
+            self.assertEqual(args[-2:], ["-i", air_capture.display_name()])
+            self.assertNotIn("-window_id", args)
+        finally:
+            choice.cancel()
+            await asyncio.gather(choice, return_exceptions=True)
+
+    async def test_encoder_changes_budget_without_reopening_screen(self):
+        desc={"source":"screen","format":"720p30"}
+        class Viewer:
+            local=desc
+            last_poll=time.monotonic()
+            targets={}
+            error=""
+            def __init__(self):
+                self.stamps=[]
+            def stop(self):
+                self.local=None
+            def put(self,stamp,data):
+                self.last_poll=time.monotonic()
+                self.stamps.append(stamp)
+                if stamp>=7000:
+                    self.stop()
+            def adapt(self,busy):
+                return 3 if 1500<=self.stamps[-1]<4500 else 1
+        view=Viewer()
+        with patch.object(air_capture,"screen_input",return_value=["-f","x11grab","-framerate","30","-i",air_capture.display_name()]) as picker:
+            await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME),18)
+        self.assertFalse(view.error,view.error)
+        picker.assert_awaited_once()
+        low=sum(2200<=ms<4200 for ms in view.stamps)
+        recovered=sum(4900<=ms<6900 for ms in view.stamps)
+        self.assertGreaterEqual(low,3)
+        self.assertLessEqual(low,9)
+        self.assertGreater(recovered,2*low)
+        self.assertLessEqual(recovered,42)
+        self.assertTrue(all(b>a for a,b in zip(view.stamps,view.stamps[1:])))
+
+    async def test_real_detail_at_equal_low_bitrate(self):
+        import av
+        import numpy as np
+        desc = {"source":"screen","format":"720p30"}
+        class Viewer:
+            local = desc
+            targets = {}
+            last_poll = time.monotonic()
+            error = ""
+            def __init__(self,width):
+                self.decoder = av.CodecContext.create("vp8","r")
+                self.width = width
+                self.contrasts = []
+                self.edges = []
+            def stop(self):
+                self.local = None
+            def put(self,stamp,data):
+                self.last_poll = time.monotonic()
+                for frame in self.decoder.decode(av.Packet(data)):
+                    if frame.width == self.width and stamp > 500:
+                        row = frame.to_ndarray(format="gray")[frame.height//2,8:-8].astype(float)
+                        self.contrasts.append(float(np.percentile(row,90)-np.percentile(row,10)))
+                        light = row > 128
+                        self.edges.append(int(np.count_nonzero(light[1:] != light[:-1])))
+                if stamp >= 2000:
+                    self.stop()
+            def adapt(self,busy): return 3
+        with tempfile.TemporaryDirectory() as directory:
+            bitmap = Path(directory)/"lines.xbm"
+            bitmap.write_text("#define lines_width 8\n#define lines_height 1\n"
+                              "static unsigned char lines_bits[] = {\n   0x33 };\n",encoding="ascii")
+            subprocess.run(["xsetroot","-bitmap",str(bitmap),"-fg","white","-bg","black"],check=True)
+            try:
+                results = []
+                args = ["-f","x11grab","-framerate","30","-draw_mouse","0","-video_size","1280x720","-i",air_capture.display_name()]
+                for version in (2,3):
+                    modes = spatial_modes("720p30",version)
+                    view = Viewer(modes[3][0])
+                    await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME,
+                                                          approved_screen=args,modes=modes),12)
+                    self.assertFalse(view.error,view.error)
+                    self.assertGreater(len(view.edges),5)
+                    results.append((int(np.median(view.edges)),round(float(np.median(view.contrasts)),1)))
+            finally:
+                subprocess.run(["xsetroot","-solid","black"],check=True)
+        print("Decoded VP8 at 62000 bit/s and 12 fps (edges, contrast):",results,flush=True)
+        self.assertGreater(results[1][0], 500)
+        self.assertGreater(results[1][1], results[0][1]+30)
+
+    async def test_spatial_keyframes_on_the_same_capture(self):
+        desc={"source":"screen","format":"720p30"}
+        class Viewer:
+            local=desc
+            targets={}
+            last_poll=time.monotonic()
+            error=""
+            def __init__(self):
+                self.stamp=0
+                self.sizes=[]
+            def stop(self):
+                self.local=None
+            def put(self,stamp,data):
+                self.last_poll=time.monotonic()
+                self.stamp=stamp
+                if keyframe(data,"720p30",2):
+                    size=(int.from_bytes(data[6:8],"little"),int.from_bytes(data[8:10],"little"))
+                    if not self.sizes or self.sizes[-1]!=size:
+                        self.sizes.append(size)
+                if stamp>=5000:self.stop()
+            def adapt(self,busy):
+                return 4 if 1200<=self.stamp<3400 else 0
+        view=Viewer()
+        with patch.object(air_capture,"screen_input",return_value=["-f","x11grab","-framerate","30","-i",air_capture.display_name()]) as picker:
+            await asyncio.wait_for(air_capture.run(view,desc,FORMATS["720p30"],None,"",MAX_FRAME,modes=spatial_modes("720p30")),18)
+        picker.assert_awaited_once()
+        self.assertFalse(view.error,view.error)
+        self.assertEqual(view.sizes,[(1280,720),(256,144),(1280,720)])
+
+    async def test_x11(self):
+        self.assertTrue(air_capture.display_name(),"Run with xvfb-run and XDG_SESSION_TYPE=x11")
+        for fmt,geometry in FORMATS.items():
+            desc={"source":"screen","format":fmt}
+            class Viewer:
+                local=desc
+                last_poll=time.monotonic()
+                last_stamp=-1
+                error=""
+                count=0
+                started=None
+                targets={}
+                def adapt(self, busy): return 0
+                def stop(self): self.local=None
+                def put(self,stamp,data):
+                    if self.count==0:
+                        assert keyframe(data,fmt)
+                        self.started=time.monotonic()
+                    assert stamp>self.last_stamp
+                    self.last_stamp=stamp
+                    self.last_poll=time.monotonic()
+                    self.count+=1
+                    if self.last_poll-self.started>=1.5: self.stop()
+            async def approve(args):
+                self.assertEqual(args[0],"/usr/bin/zenity")
+                return b"desktop\n"
+            view=Viewer()
+            with patch.object(air_capture,"selection",approve), patch.object(air_capture,"capabilities",return_value={"screen":True}):
+                await asyncio.wait_for(air_capture.run(view,desc,geometry,None,"",MAX_FRAME),18)
+            self.assertFalse(view.error,view.error)
+            self.assertGreaterEqual(view.count,5)
+            print(fmt,"native captured",view.count,"frames in",round(view.last_poll-view.started,2),"seconds",flush=True)
+
+
+if __name__=="__main__":
+    unittest.main()
+

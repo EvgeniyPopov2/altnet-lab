@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MediaRequestGate } from "./mediaRequestGate";
+import { measureSpeech, meterIntervalMs, vadPctToRms } from "./speechMeter";
 import { normalizeKey, releasesHotkey, type ParsedHotkey } from "./pttHotkey";
 
 export type MicInputMode = "vad" | "ptt";
@@ -60,18 +61,6 @@ function clamp(n: number, min: number, max: number) {
 
 function isBrowser(): boolean {
   return typeof window !== "undefined";
-}
-
-/**
- * Маппим UI‑ползунок (0..100) в RMS‑порог примерно разумного диапазона.
- * Линейно — слишком грубо (35% превращается в 0.35 RMS, что слишком высоко).
- * Экспоненциальная шкала даёт “Discord‑like” ощущение.
- */
-function vadPctToRms(pct: number): number {
-  const t = clamp(pct, 0, 100) / 100;
-  const min = 0.005; // очень чувствительно
-  const max = 0.2;   // почти “кричать”
-  return min * Math.pow(max / min, t);
 }
 
 function parseHotkey(hk: string): ParsedHotkey {
@@ -146,6 +135,8 @@ export function useMicTest(opts: MicTestOptions): MicTestState {
 
   const destRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const rafRef = useRef<number | null>(null);
+  const timerRef = useRef<number | undefined>(undefined);
+  const detachTrack = useRef<(() => void) | undefined>(undefined);
 
   const pttDownRef = useRef(false);
 
@@ -157,7 +148,10 @@ export function useMicTest(opts: MicTestOptions): MicTestState {
     requestGate.current.cancel();
     pttDownRef.current = false;
 
-    if (rafRef.current) {
+    detachTrack.current?.();
+    detachTrack.current = undefined;
+    window.clearTimeout(timerRef.current);
+    if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
@@ -170,7 +164,7 @@ export function useMicTest(opts: MicTestOptions): MicTestState {
 
     // закрыть аудио контекст
     if (ctxRef.current) {
-      void ctxRef.current.close();
+      if (ctxRef.current.state !== "closed") void ctxRef.current.close().catch(() => {});
       ctxRef.current = null;
     }
 
@@ -237,11 +231,15 @@ export function useMicTest(opts: MicTestOptions): MicTestState {
     const { inputDeviceId, micVolumePct, monitor, constraints, audioElRef } = optsRef.current;
     const audioEl = audioElRef.current;
 
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+    const audioWindow = window as Window & { webkitAudioContext?: typeof AudioContext };
+    const CtxCtor = window.AudioContext || audioWindow.webkitAudioContext;
+    if (!CtxCtor || typeof navigator.mediaDevices?.getUserMedia !== "function") {
       setState((prev) => ({
         ...prev,
         running: false,
-        error: "navigator.mediaDevices.getUserMedia недоступен в этом окружении.",
+        error: CtxCtor
+          ? "В этом браузере нет доступа к микрофону."
+          : "Этот браузер не поддерживает измерение уровня звука.",
       }));
       return;
     }
@@ -265,15 +263,27 @@ export function useMicTest(opts: MicTestOptions): MicTestState {
       if (!requestGate.current.accept(stream, generation)) return;
 
       streamRef.current = stream;
-
-      const audioWindow = window as Window & { webkitAudioContext?: typeof AudioContext };
-      const CtxCtor = window.AudioContext || audioWindow.webkitAudioContext;
-      if (!CtxCtor) {
-        throw new Error("AudioContext недоступен в этом браузере.");
-      }
+      const inputTrack = stream.getAudioTracks()[0];
+      if (!inputTrack || inputTrack.readyState === "ended") throw new Error("Микрофон недоступен.");
+      let lastVoice = -Infinity;
+      const silence = () => {
+        lastVoice = -Infinity;
+        setState(prev => ({ ...prev, level: 0, rms: 0, speaking: false, clipped: false }));
+      };
+      const disconnected = () => {
+        stop();
+        setState(prev => ({ ...prev, error: "Микрофон отключён." }));
+      };
+      inputTrack.addEventListener("mute", silence);
+      inputTrack.addEventListener("ended", disconnected);
+      detachTrack.current = () => {
+        inputTrack.removeEventListener("mute", silence);
+        inputTrack.removeEventListener("ended", disconnected);
+      };
 
       const ctx = new CtxCtor({ latencyHint: "interactive" });
       ctxRef.current = ctx;
+      if (ctx.state === "suspended") void ctx.resume().catch(() => {});
 
       const src = ctx.createMediaStreamSource(stream);
 
@@ -285,13 +295,11 @@ export function useMicTest(opts: MicTestOptions): MicTestState {
       micGain.gain.value = clamp(micVolumePct / 100, 0, 1);
 
       const gateGain = ctx.createGain();
-      gateGain.gain.value = 1;
-
-      // source -> analyser (для метра)
-      src.connect(analyser);
+      gateGain.gain.value = optsRef.current.inputMode === "ptt" && !pttDownRef.current ? 0 : 1;
 
       // source -> micGain -> gateGain -> (monitor dest)
       src.connect(micGain);
+      micGain.connect(analyser);
       micGain.connect(gateGain);
 
       analyserRef.current = analyser;
@@ -333,22 +341,17 @@ export function useMicTest(opts: MicTestOptions): MicTestState {
         const buf = dataRef.current;
         if (!analyserNode || !buf) return;
 
-        analyserNode.getByteTimeDomainData(buf);
-
-        let sum = 0;
-        let clipped = false;
-        for (let i = 0; i < buf.length; i++) {
-          const v = (buf[i] - 128) / 128; // -1..1
-          sum += v * v;
-          if (!clipped && Math.abs(v) > 0.98) clipped = true;
+        if (inputTrack.readyState === "ended") { disconnected(); return; }
+        if (inputTrack.enabled && !inputTrack.muted && ctx.state === "running" && optsRef.current.micVolumePct > 0) {
+          analyserNode.getByteTimeDomainData(buf);
+        } else {
+          buf.fill(128);
+          lastVoice = -Infinity;
         }
-        const rms = Math.sqrt(sum / buf.length);
-
-        // Немного "поднимаем" визуальный уровень, чтобы шкала была живее.
-        const level = clamp(rms * 3.2, 0, 1);
-
         const thresholdRms = vadPctToRms(optsRef.current.vadThresholdPct);
-        const speaking = rms >= thresholdRms;
+        const result = measureSpeech(buf, thresholdRms, performance.now(), lastVoice);
+        lastVoice = result.lastVoice;
+        const { rms, level, clipped, speaking } = result;
 
         const mode = optsRef.current.inputMode;
         const pttDown = pttDownRef.current;
@@ -384,7 +387,7 @@ export function useMicTest(opts: MicTestOptions): MicTestState {
           return same ? prev : next;
         });
 
-        rafRef.current = requestAnimationFrame(tick);
+        timerRef.current = window.setTimeout(() => { rafRef.current = requestAnimationFrame(tick); }, meterIntervalMs);
       };
 
       rafRef.current = requestAnimationFrame(tick);
@@ -452,6 +455,7 @@ export function useMicTest(opts: MicTestOptions): MicTestState {
       e.preventDefault();
       e.stopPropagation();
       pttDownRef.current = true;
+      if (gateGainRef.current) gateGainRef.current.gain.value = 1;
       setState((prev) => ({ ...prev, pttDown: true }));
     };
 
@@ -461,11 +465,13 @@ export function useMicTest(opts: MicTestOptions): MicTestState {
       e.preventDefault();
       e.stopPropagation();
       pttDownRef.current = false;
+      if (gateGainRef.current) gateGainRef.current.gain.value = 0;
       setState((prev) => ({ ...prev, pttDown: false }));
     };
 
     const onBlur = () => {
       pttDownRef.current = false;
+      if (gateGainRef.current) gateGainRef.current.gain.value = 0;
       setState((prev) => ({ ...prev, pttDown: false }));
     };
 

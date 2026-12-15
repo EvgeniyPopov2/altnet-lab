@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { ArrowLeft, ArrowRight, Globe2, House, Pencil, Plus, RotateCw, Star, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookMarked, Ellipsis, ExternalLink, Globe2, House, Pencil, Plus, RotateCw, ShieldAlert, Star, X } from "lucide-react";
 import "./browserAlt.css";
 import LocalSiteFrame from "../components/LocalSiteFrame";
+import ProfileSiteImport from "../components/ProfileSiteImport";
+import {importSiteCar} from "../core/sites/importSiteCar";
+import { isContactLink } from "../components/identity/contactAddress";
+import ReputationControl from "../components/identity/ReputationControl";
+import { reputationId } from "../core/identity/reputation";
+import "./reputation.css";
+import { MotifArtwork, RoomMark } from "../design/MotifArt";
 import { BOOKMARKS_KEY, bookmarksKey, copyLegacyBookmarks, readBookmarks, toggleBookmark, type BrowserBookmark } from "../core/sites/browserBookmarks";
 import type { PrivacyProfile } from "../core/policy/types";
 import { browserTabTitle, createBrowserTab, parseBrowserAddress, type BrowserTab } from "../core/sites/browserNavigation";
@@ -46,6 +53,7 @@ function fmtTime(ts: number): string {
 
 export default function BrowserAlt({
   onOpenBuilder,
+  onOpenContact,
   privacyProfile,
   navRequest,
   onNavConsumed,
@@ -53,8 +61,11 @@ export default function BrowserAlt({
   setTabs,
   activeId,
   setActiveId,
+  returnTo,
+  securityActions,
 }: {
   onOpenBuilder: () => void;
+  onOpenContact?: (card:string)=>void;
   privacyProfile: PrivacyProfile;
   navRequest?: NavRequest | null;
   onNavConsumed: (token: number) => void;
@@ -62,8 +73,12 @@ export default function BrowserAlt({
   setTabs: Dispatch<SetStateAction<BrowserTab[]>>;
   activeId: string;
   setActiveId: Dispatch<SetStateAction<string>>;
+  returnTo?: { label: string; callsign?: string; action: () => void };
+  securityActions?: { panic: boolean; togglePanic: () => void; openProfile: () => void };
 }) {
   const addressRef = useRef<HTMLInputElement>(null);
+  const selectedTabRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDialogElement>(null);
   const [addressValue, setAddressValue] = useState<string>(() => tabs[0].url);
   const [navigationError, setNavigationError] = useState("");
   const [standaloneAvailable, setStandaloneAvailable] = useState(false);
@@ -180,6 +195,9 @@ export default function BrowserAlt({
 
   const activeUrl = activeTab?.url;
   useEffect(() => {
+    selectedTabRef.current?.closest(".browser-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTab?.id]);
+  useEffect(() => {
     if (activeUrl !== undefined) setAddressValue(activeUrl);
   }, [activeTab?.id, activeUrl]);
 
@@ -192,6 +210,10 @@ export default function BrowserAlt({
   const activeAddress = useMemo(() => { try { return parseBrowserAddress(activeTab?.url || ""); } catch { return null; } }, [activeTab?.url]);
   const currentIpfs = activeAddress?.kind === "ipfs" && ipfsState?.root === activeAddress.root ? ipfsState.site : null;
   const currentPage = activeAddress?.kind === "ipfs" ? currentIpfs?.pages.find(page => page.path === activeAddress.path) : currentSite && activePath === "index.html" ? { title: currentSite.title } : currentSite?.pages?.find(page => page.path === activePath);
+  let reputationCid = "";
+  if (currentIpfs && activeAddress?.kind === "ipfs") {
+    try { reputationCid = reputationId("content", activeAddress.root); } catch { /* A verified CID is required. */ }
+  }
   const canBookmark = Boolean((currentSite || currentIpfs) && currentPage && activeTab);
   const bookmarked = !!activeTab && bookmarks.some(item => item.url === activeTab.url);
 
@@ -320,6 +342,7 @@ export default function BrowserAlt({
   // Хоткеи: Ctrl+T (новая), Ctrl+W (закрыть), Ctrl+L (фокус адреса), Ctrl+R (обновить), Alt+←/→ (история)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (menuRef.current?.open) return;
       const ctrlOrMeta = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
 
@@ -367,6 +390,10 @@ export default function BrowserAlt({
   // Отправка адреса
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const candidate = addressValue.trim();
+    if (onOpenContact && isContactLink(candidate)) {
+      setAddressValue(""); onOpenContact(candidate); return;
+    }
     setActiveUrl(addressValue);
   };
 
@@ -435,31 +462,17 @@ export default function BrowserAlt({
       return;
     }
     if (source === "mesh" && (privacyProfile !== "fast" || !meshConfigured)) return;
-    const controller = source === "file" ? null : new AbortController();
+    const controller = new AbortController();
     carAbort.current = controller;
     carImportBusy.current = true;
     setCarLoading(true);
     setCarError("");
     try {
-      const {SITE_MAX_CAR_BYTES} = await import("../core/sites/ipfsSitePackage");
       const {parseBrowserRoot} = await import("../core/sites/siteCid");
-      const root = parseBrowserRoot(carCid.trim()).toString();
-      let data: Uint8Array;
-      if (source === "file") {
-        if (!carFile || !carFile.size || carFile.size > SITE_MAX_CAR_BYTES) throw new Error("Некорректный размер файла CAR.");
-        data = new Uint8Array(await carFile.arrayBuffer());
-      } else if (source === "mesh") {
-        const { fetchMeshCar } = await import("../core/sites/onionCar");
-        data = await fetchMeshCar(root, privacyProfile, controller?.signal);
-      } else {
-        const { fetchOnionCar } = await import("../core/sites/onionCar");
-        data = await fetchOnionCar(onionAddress.trim(), root, privacyProfile, controller?.signal);
-      }
-      if (controller?.signal.aborted) return;
-      const { cacheVerifiedSite } = await import("../core/sites/ipfsSiteCache");
-      const site = await cacheVerifiedSite(data, root, privacyProfile);
-      if (controller?.signal.aborted) return;
-      if (source === "mesh" || parseBrowserRoot(root).code !== 0x71) {
+      const site = await importSiteCar(source==="file"?{source,file:carFile}:source==="onion"?{source,onion:onionAddress}:{source},
+        carCid,privacyProfile,controller.signal);
+      if (controller.signal.aborted) return;
+      if (source === "mesh" || parseBrowserRoot(site.root).code !== 0x71) {
         setCarFile(null); setCarCid(""); setActiveUrl(`ipfs://${site.root}`); return;
       }
       const home = site.pages.find(page => page.path === "index.html");
@@ -514,26 +527,23 @@ export default function BrowserAlt({
 
   const renderHome = () => {
     return (
-      <div className="space-y-4">
-        <div className="rounded-2xl border border-white/10 bg-white/5 p-6 text-white/80">
-          <div className="text-white/90 text-xl font-semibold mb-2">Домашняя .alt</div>
-          <div className="text-white/70 text-sm">
-            Откройте локальный сайт по адресу <code className="text-white/90">alt://site/имя</code> или ранее проверенную копию по <code className="text-white/90">ipfs://CID</code>.
+      <div className="browser-home">
+        <header className="browser-home-intro">
+          <div className="browser-home-copy">
+            <div className="browser-home-brand"><img src="/altnet-logo.png" alt="" width="28" height="28" /> AltNet</div>
+            <h1>Домашняя .alt</h1>
+            <p><code>alt://site/имя</code> для локального сайта или <code>ipfs://CID</code> для проверенной копии.</p>
+            <button type="button" className="browser-home-create" onClick={onOpenBuilder}><Pencil size={15} aria-hidden="true" /> Создать / опубликовать сайт</button>
           </div>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={onOpenBuilder}
-              className="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white"
-            >
-              Создать / опубликовать сайт
-            </button>
-          </div>
-        </div>
+          <button type="button" className="browser-fold-launch" onClick={() => { addressRef.current?.focus(); addressRef.current?.select(); }}>
+            <MotifArtwork motif="fold" roomId="air" />
+            <span>Ввести адрес <ArrowRight size={16} aria-hidden="true" /></span>
+          </button>
+        </header>
 
         <details className="rounded-2xl border border-white/10 bg-white/5 p-4 text-white/80">
           <summary className="cursor-pointer font-semibold">Открыть IPFS-пакет CAR с устройства</summary>
-          <p className="mt-2 text-sm text-white/70">Пакет проверяется по CID и открывается локально. Сверьте CID с адресом, полученным от автора по доверенному каналу: CID подтверждает содержимое, но не личность автора.</p>
+          <p className="mt-2 text-sm text-white/70">Импорт пакета AltNet с файла или через Tor добавит сайт в общий список локальных публикаций. Чтобы оставить копию только в выбранном профиле, введите ipfs://CID в адресную строку и откройте файл там. Сверьте CID с автором отдельно.</p>
           <label className="mt-3 block text-sm">CID сайта
             <input aria-label="CID сайта для импорта" value={carCid} onChange={event => setCarCid(event.target.value)} disabled={carLoading} autoComplete="off" spellCheck={false} className="mt-1 block w-full rounded border border-white/20 bg-[#0c0f1a] p-2 text-white" />
           </label>
@@ -602,6 +612,21 @@ export default function BrowserAlt({
             </div>
           )}
         </div>
+        <section className="browser-integration" aria-label="Браузер AltNet">
+          <div>
+            <strong>Нативный браузер AltNet</strong>
+            <p>Вкладки клиента открывают локальные сайты Alt и проверенные копии IPFS. Для обычных веб-сайтов используется отдельное окно на основе Tor Browser.</p>
+            {standaloneStatus && <p role="status">{standaloneStatus}</p>}
+          </div>
+          {standaloneAvailable && <button type="button" disabled={privacyProfile !== "anon" || standaloneStarting} onClick={() => void openStandaloneBrowser()}>
+            {standaloneStarting ? "Запускаем…" : "Открыть отдельное окно"}
+          </button>}
+          {standaloneAvailable && privacyProfile !== "anon" && <p>Запуск из быстрого профиля отключён: отдельный браузер пока не использует его маршрут.</p>}
+        </section>
+        <details className="browser-profile-notice">
+          <summary>Профиль AltNet: {privacyProfile === "anon" ? "анонимный" : "приватный быстрый"} · подключение браузера ещё не настроено</summary>
+          <p>Выбор профиля пока не управляет маршрутом этого браузера. Вкладки, закладки и локальные копии IPFS разделены по выбранному профилю, но некоторые другие данные пока общие; полноценная изоляция ещё не подключена. Получение сайта с указанного onion-адреса использует управляемый Tor; при недоступности Tor прямое подключение не выполняется.</p>
+        </details>
       </div>
     );
   };
@@ -647,37 +672,10 @@ export default function BrowserAlt({
     </div>;
 
     return (
-      <div className="rounded-2xl border border-white/10 bg-white/5 overflow-hidden">
-        <div className="px-4 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-white/90 font-semibold truncate">{page.title}</div>
-            <div className="text-white/50 text-xs truncate">{url}</div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <a href={siteTabHash(url, privacyProfile)} target="_blank" rel="noopener noreferrer" className="px-2 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white/80 text-xs">Открыть во вкладке браузера</a>
-            <button
-              type="button"
-              onClick={() => copyText(url)}
-              className="px-2 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white/80 text-xs"
-              title="Скопировать адрес"
-            >
-              Копировать
-            </button>
-            <button
-              type="button"
-              onClick={() => void deletePublication(slug, true)}
-              className="px-2 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white/80 text-xs"
-              title="Удалить локальную публикацию"
-            >
-              Удалить
-            </button>
-          </div>
-        </div>
-
-        {site.storageWarning && <p role="alert" className="px-3 py-2 text-xs text-amber-300">{site.storageWarning}</p>}
-        <p className="px-3 py-2 text-xs text-[#c9d0e9]">В локальном просмотре внешние ссылки, формы и медиа отключены до подключения защищённого маршрута.</p>
+      <div className="browser-reader">
+        {site.storageWarning && <p role="alert" className="browser-reader-warning">{site.storageWarning}</p>}
         <LocalSiteFrame key={`${activeTab.id}:${activeTab.url}:${activeTab.reloadToken}:${publishedToken}`}
-          frameRef={siteFrameRef} title={page.title} html={page.html}
+          frameRef={siteFrameRef} title={page.title} html={page.html} className="browser-page-frame"
           paths={site.pages?.map(item => item.path) ?? ["index.html"]} fragment={url.split("#")[1] || ""}
         />
       </div>
@@ -703,21 +701,16 @@ export default function BrowserAlt({
     if (!state || state.loading) return <div role="status" className="p-6 text-sm text-white/70">Проверяем локальную копию IPFS…</div>;
     if (state.error) return <div role="alert" className="rounded-2xl border border-amber-400/50 p-6 text-amber-100">{state.error} <button type="button" className="underline" onClick={() => void deleteIpfsCopy(address.root)}>Удалить копию IPFS</button></div>;
     if (!state.site) return <div className="rounded-2xl border border-white/10 bg-white/5 p-6 text-white/80">
-      <div className="text-xl font-semibold">Локальная копия IPFS не найдена</div>
-      <p className="mt-2 text-sm">Автоматический поиск в сети пока не подключён. Импортируйте CAR с этим CID на главной странице или проверьте старую общую копию.</p>
+      <ProfileSiteImport key={JSON.stringify([privacyProfile,activeTab.id,address.url,activeTab.reloadToken])}
+        profile={privacyProfile} root={address.root} mesh={meshConfigured}
+        onReady={site=>setIpfsState(current=>current?.root===site.root?{...current,site,loading:false,error:""}:current)}/>
       <button type="button" disabled={copyingIpfsVisible} className="mt-3 mr-2 rounded bg-white/10 px-3 py-2 disabled:opacity-50" onClick={() => void copyOldIpfs(address.root)}>{copyingIpfsVisible ? "Проверяем…" : "Скопировать старую копию"}</button>
       <button type="button" className="mt-3 rounded bg-white/10 px-3 py-2" onClick={() => { setCarCid(address.root); setActiveUrl("alt://home"); }}>На главную</button>
     </div>;
     const page = state.site.pages.find(item => item.path === address.path);
     if (!page) return <div role="alert" className="p-6 text-amber-100">Страница отсутствует в проверенном пакете. <button type="button" className="underline" onClick={() => setActiveUrl(`ipfs://${address.root}`)}>На главную сайта</button></div>;
-    return <div className="overflow-hidden rounded-2xl border border-white/10 bg-white/5">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
-        <div className="min-w-0"><div className="truncate font-semibold text-white/90">{page.title}</div><div className="truncate text-xs text-white/50">{address.url}</div></div>
-        <div className="flex flex-wrap gap-2"><a href={siteTabHash(address.url, privacyProfile)} target="_blank" rel="noopener noreferrer" className="rounded-md bg-white/10 px-2 py-1 text-xs text-white/80">Открыть во вкладке браузера</a><button type="button" onClick={() => copyText(address.url)} className="rounded-md bg-white/10 px-2 py-1 text-xs text-white/80" title="Скопировать адрес">Копировать</button>
-          <button type="button" onClick={() => void deleteIpfsCopy(address.root)} className="rounded-md bg-white/10 px-2 py-1 text-xs text-white/80">Удалить копию IPFS</button></div>
-      </div>
-      <p className="px-3 py-2 text-xs text-[#c9d0e9]">Локальная копия проверена по CID. Авторство не подтверждено; скрипты и внешние ресурсы отключены. Часть форматов и ресурсов CSS пока не поддерживается.</p>
-      <LocalSiteFrame key={`${activeTab.id}:${address.url}:${activeTab.reloadToken}`} frameRef={siteFrameRef} title={page.title} html={page.html} paths={state.site.pages.map(item => item.path)} fragment={address.fragment} resources={state.site.resources} pagePath={page.path} />
+    return <div className="browser-reader">
+      <LocalSiteFrame key={`${activeTab.id}:${address.url}:${activeTab.reloadToken}`} frameRef={siteFrameRef} title={page.title} html={page.html} paths={state.site.pages.map(item => item.path)} fragment={address.fragment} resources={state.site.resources} pagePath={page.path} className="browser-page-frame" />
     </div>;
   };
 
@@ -757,23 +750,13 @@ export default function BrowserAlt({
 
   return (
     <div className="browser-workspace">
-      {publishedError && <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-950/70 p-3 text-sm text-amber-100">{publishedError} <button type="button" className="underline" onClick={() => setPublishedToken(value => value + 1)}>Повторить</button></div>}
-      {bookmarksError && <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-950/70 p-3 text-sm text-amber-100">{bookmarksError}</div>}
-      {ipfsDeleteError && <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-950/70 p-3 text-sm text-amber-100">{ipfsDeleteError}</div>}
-      {copyStatus && <div role="status" className="rounded-lg border border-white/20 p-2 text-sm text-white/80">{copyStatus} <button type="button" className="underline" onClick={() => setCopyStatus("")}>Закрыть</button></div>}
-      <section className="browser-integration" aria-label="Браузер AltNet">
-        <div>
-          <strong>Браузер AltNet пока не встроен в клиент</strong>
-          <p>Здесь открыт просмотрщик Alt и проверенных копий IPFS. Полноценный браузер на основе Tor Browser пока работает отдельно; общие вкладки и маршруты профилей не подключены.</p>
-          {standaloneStatus && <p role="status">{standaloneStatus}</p>}
-        </div>
-        {standaloneAvailable && <button type="button" disabled={privacyProfile !== "anon" || standaloneStarting} onClick={() => void openStandaloneBrowser()}>
-          {standaloneStarting ? "Запускаем…" : "Открыть отдельное окно"}
-        </button>}
-        {standaloneAvailable && privacyProfile !== "anon" && <p>Запуск из быстрого профиля отключён: отдельный браузер пока не использует его маршрут.</p>}
-      </section>
       <div className="browser-chrome">
       <div className="browser-tab-strip">
+        {returnTo && <button type="button" onClick={returnTo.action} className="browser-return" aria-label={returnTo.label} title={`Вернуться: ${returnTo.label}`}>
+          <ArrowLeft size={16} aria-hidden="true" />
+          {returnTo.callsign && <RoomMark motif="callsign" roomId={returnTo.callsign} />}
+          <span>{returnTo.label}</span>
+        </button>}
         <div role="tablist" aria-label="Вкладки браузера" className="browser-tabs" onKeyDown={event => {
           if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab" || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           const index = tabs.findIndex(tab => tab.id === activeId);
@@ -786,10 +769,11 @@ export default function BrowserAlt({
         }}>
           {tabs.map((t) => (
             <div key={t.id} className={`browser-tab ${t.id === activeId ? "browser-tab--active" : ""}`}>
-              <button type="button" role="tab" aria-selected={t.id === activeId} tabIndex={t.id === activeId ? 0 : -1} onClick={() => { setActiveId(t.id); setNavigationError(""); }} className="browser-tab-label" title={t.url}><Globe2 size={15} aria-hidden="true" /><span>{t.title}</span></button>
+              <button ref={t.id === activeId ? selectedTabRef : undefined} type="button" role="tab" aria-selected={t.id === activeId} tabIndex={t.id === activeId ? 0 : -1} onClick={() => { setActiveId(t.id); setNavigationError(""); }} className="browser-tab-label" title={t.url}><Globe2 size={15} aria-hidden="true" /><span>{t.title}</span></button>
               <button type="button" disabled={tabs.length === 1} onClick={() => closeTab(t.id)} className="browser-tab-close" aria-label={`Закрыть вкладку ${t.title}`} title="Закрыть вкладку"><X size={14} /></button>
             </div>
           ))}
+        </div>
           <button
             onClick={() => newTab()}
             type="button"
@@ -799,6 +783,12 @@ export default function BrowserAlt({
           >
             <Plus size={16} />
           </button>
+        <div className="browser-tab-tools">
+          {canBookmark && <a href={siteTabHash(activeTab.url, privacyProfile)} target="_blank" rel="noopener noreferrer" className="browser-icon-button" aria-label="Открыть во вкладке браузера" title="Открыть во вкладке браузера"><ExternalLink size={16} /></a>}
+          {securityActions && <button type="button" className="browser-panic" aria-label="Паника" aria-pressed={securityActions.panic} onClick={securityActions.togglePanic} title={securityActions.panic ? "Выключить режим паники" : "Включить режим паники"}>
+            <ShieldAlert size={17} aria-hidden="true" />{securityActions.panic && <span>Паника</span>}
+          </button>}
+          <button type="button" className="browser-icon-button" aria-label="Меню браузера" title="Меню браузера" aria-haspopup="dialog" onClick={() => menuRef.current?.showModal()}><Ellipsis size={19} /></button>
         </div>
       </div>
 
@@ -867,7 +857,7 @@ export default function BrowserAlt({
           aria-pressed={bookmarked} title={bookmarked ? "Убрать страницу из закладок" : "Добавить страницу в закладки"}
           onClick={() => activeTab && currentPage && changeBookmark(activeTab.url, currentPage.title)}
           className="browser-icon-button"><Star size={18} fill={bookmarked ? "currentColor" : "none"} /></button>
-        <button type="button" aria-expanded={bookmarksOpen} aria-controls="browser-bookmarks" onClick={() => setBookmarksOpen(value => !value)} className="browser-bookmarks-button">Закладки <span>{bookmarks.length}</span></button>
+        <button type="button" aria-expanded={bookmarksOpen} aria-controls="browser-bookmarks" onClick={() => setBookmarksOpen(value => !value)} className="browser-bookmarks-button" aria-label={`Закладки ${bookmarks.length}`} title="Закладки"><BookMarked size={16} aria-hidden="true"/><span>Закладки {bookmarks.length}</span></button>
 
         <button
           type="button"
@@ -882,12 +872,13 @@ export default function BrowserAlt({
       </div>
       </div>
 
-      <details className="browser-profile-notice">
-        <summary>Профиль AltNet: {privacyProfile === "anon" ? "анонимный" : "приватный быстрый"} · подключение браузера ещё не настроено</summary>
-        <p>Выбор профиля пока не управляет маршрутом этого браузера. Вкладки, закладки и локальные копии IPFS разделены по выбранному профилю, но некоторые другие данные пока общие; полноценная изоляция ещё не подключена. Получение сайта с указанного onion-адреса использует управляемый Tor; при недоступности Tor прямое подключение не выполняется.</p>
-      </details>
-
+      <div className="browser-notices">
+      {publishedError && <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-950/70 p-3 text-sm text-amber-100">{publishedError} <button type="button" className="underline" onClick={() => setPublishedToken(value => value + 1)}>Повторить</button></div>}
+      {bookmarksError && <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-950/70 p-3 text-sm text-amber-100">{bookmarksError}</div>}
+      {ipfsDeleteError && <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-950/70 p-3 text-sm text-amber-100">{ipfsDeleteError}</div>}
+      {copyStatus && <div role="status" className="rounded-lg border border-white/20 p-2 text-sm text-white/80">{copyStatus} <button type="button" className="underline" onClick={() => setCopyStatus("")}>Закрыть</button></div>}
       {navigationError && <p id="browser-address-error" role="alert" className="rounded-lg border border-amber-500/50 bg-amber-950/70 px-3 py-2 text-sm text-amber-100">{navigationError}</p>}
+      {reputationCid && currentPage && <ReputationControl profile={privacyProfile} kind="content" id={reputationCid} label={currentPage.title}/>}
       {bookmarksOpen && <section id="browser-bookmarks" aria-label="Закладки" className="rounded-xl border border-white/10 bg-white/5 p-4">
         <p className="text-sm text-white/70">Закладки сохраняются на этом устройстве отдельно для выбранного профиля. Адреса указывают на локальные копии сайтов.</p>
         {bookmarksReady && bookmarksState.legacyPresent && <div className="mt-3 text-sm text-white/70">Ранее созданные общие закладки сохранены. Их можно скопировать в текущий профиль; исходный список останется на месте. <button type="button" className="underline" onClick={() => {
@@ -900,8 +891,27 @@ export default function BrowserAlt({
         </li>)}</ul>}
       </section>}
 
-      {/* Контент вкладки */}
-      {renderPage()}
+      </div>
+      <div className="browser-viewport">{renderPage()}</div>
+
+      <dialog ref={menuRef} className="browser-menu" aria-label="Меню браузера">
+        <header><h2>Меню браузера</h2><button type="button" className="browser-icon-button" autoFocus aria-label="Закрыть меню браузера" onClick={() => menuRef.current?.close()}><X size={19} /></button></header>
+        <p>Профиль AltNet · {privacyProfile === "anon" ? "Анонимный" : "Приватный быстрый"}</p>
+        {securityActions && <button type="button" className="browser-menu-action" onClick={() => { menuRef.current?.close(); securityActions.openProfile(); }}>Настройки профиля</button>}
+        {currentPage && (currentIpfs || currentSite) && <section>
+          <h3>{currentPage.title}</h3>
+          <code>{activeTab.url}</code>
+          <p>{currentIpfs ? "Копия проверена по CID. Авторство не подтверждено. Скрипты и внешние ресурсы сайта отключены." : "Локальная публикация. Внешние ссылки, формы и медиа отключены в этом режиме просмотра."}</p>
+          <div className="browser-menu-actions">
+            <button type="button" className="browser-menu-action" onClick={() => { menuRef.current?.close(); void copyText(activeTab.url); }}>Копировать адрес</button>
+            <button type="button" className="browser-menu-action" onClick={() => {
+              menuRef.current?.close();
+              if (activeAddress?.kind === "ipfs") void deleteIpfsCopy(activeAddress.root);
+              else if (activeSlug) void deletePublication(activeSlug, true);
+            }}>{currentIpfs ? "Удалить копию IPFS" : "Удалить локальную публикацию"}</button>
+          </div>
+        </section>}
+      </dialog>
     </div>
   );
 }

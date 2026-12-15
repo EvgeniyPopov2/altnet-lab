@@ -1,0 +1,24 @@
+[Unit]
+Description=Подписанный каталог служб встречи AltNet в Yggdrasil
+After=yggdrasil.service network-online.target
+PartOf=yggdrasil.service
+Wants=yggdrasil.service
+StartLimitIntervalSec=0
+
+[Service]
+DynamicUser=yes
+LoadCredential=settings:/etc/altnet-meeting-catalog/host.json
+StateDirectory=altnet-meeting-catalog
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B /opt/altnet-browser/Browser/altnet-linux/meeting_catalog.py ${CREDENTIALS_DIRECTORY}/settings
+Restart=on-failure
+RestartSec=5
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+PrivateTmp=yes
+MemoryMax=96M
+LimitNOFILE=128
+
+[Install]
+WantedBy=multi-user.target

@@ -31,7 +31,7 @@ export type CallCheckInput = {
   e2eReady: boolean;
 
   /**
-   * Для anon-family: “готов ли Tor/I2P путь”.
+   * Для anon-family: “готов ли Tor путь”.
    * Пока мок: позже это будет приходить из TAL.
    */
   anonPathReady: boolean;
@@ -59,7 +59,7 @@ export type MessageCheckInput = {
   e2eReady: boolean;
 
   /**
-   * Для anon-family: “готов ли Tor/I2P путь”.
+   * Для anon-family: “готов ли Tor путь”.
    * Пока мок: позже это будет приходить из TAL.
    */
   anonPathReady: boolean;
@@ -88,8 +88,8 @@ export function checkSendMessage(input: MessageCheckInput): PolicyDecision {
       title: "Нет безопасного пути",
       message: "Не удалось найти общий защищённый путь до собеседника. Отправка заблокирована (fail-closed).",
       details: [
-        "Если вы в Anon — у собеседника должен быть анонимный адрес (Tor/I2P).",
-        "Если вы в Fast — для этого контакта включится совместимость (Tor compat), если она доступна.",
+        "Если вы в Anon — у собеседника должен быть анонимный адрес (Tor).",
+        "Если вы в Fast — нужен адрес Yggdrasil собеседника.",
       ],
       esm,
     };
@@ -101,7 +101,7 @@ export function checkSendMessage(input: MessageCheckInput): PolicyDecision {
       code: "ANON_PATH_NOT_READY",
       title: "Анонимный путь не готов",
       message: "Анонимный профиль включён, но анонимный транспорт ещё не готов. Отправка временно недоступна.",
-      details: ["Подождите подключения Tor/I2P или переключитесь на быстрый профиль (если это допустимо)."],
+      details: ["Подождите подключения Tor или переключитесь на быстрый профиль (если это допустимо)."],
       esm,
     };
   }
@@ -128,7 +128,7 @@ export function checkStartCall(input: CallCheckInput): PolicyDecision {
       title: "Нет безопасного пути",
       message: "Не удалось найти общий защищённый путь до собеседника. Соединение заблокировано (fail-closed).",
       details: [
-        "Если собеседник в анонимном профиле — вам нужен совместимый анонимный путь (Tor/I2P).",
+        "Если собеседник в анонимном профиле — вам нужен совместимый анонимный путь (Tor).",
         "Проверьте профиль и состояние сети.",
       ],
       esm,
@@ -144,32 +144,19 @@ export function checkStartCall(input: CallCheckInput): PolicyDecision {
         code: "ANON_PATH_NOT_READY",
         title: "Анонимный путь не готов",
         message: "Анонимный профиль включён, но анонимный транспорт ещё не готов. Звонок временно недоступен.",
-        details: ["Подождите подключения Tor/I2P или переключитесь на быстрый профиль (если это допустимо)."],
+        details: ["Подождите подключения Tor или переключитесь на быстрый профиль (если это допустимо)."],
         esm,
       };
     }
 
-    if (!input.hasTurnAllowList) {
-      return {
-        ok: false,
-        code: "TURN_REQUIRED",
-        title: "Нужен безопасный relay",
-        message: "В анонимном режиме звонки требуют разрешённого relay (TURN) без утечек IP. Сейчас он не настроен.",
-        details: ["Откройте настройки сети/звонков и выберите разрешённый relay."],
-        esm,
-      };
-    }
-
-    if (input.kind === "video" && input.allowVideoInAnon !== true) {
-      return {
-        ok: false,
-        code: "VIDEO_BLOCKED_IN_ANON",
-        title: "Видео отключено в анонимном режиме",
-        message: "Видео-звонки в анонимном профиле по умолчанию отключены, чтобы снизить риск утечек и деградации качества.",
-        details: ["Можно включить вручную в настройках (пониженная приватность/качество)."],
-        esm,
-      };
-    }
+    return {
+      ok: false,
+      code: "ANON_CALL_UNAVAILABLE",
+      title: "Эфир в анонимном профиле недоступен",
+      message: rtc.note,
+      details: [],
+      esm,
+    };
   }
 
   return { ok: true, esm, rtc };

@@ -1,0 +1,29 @@
+.cv-text { color:inherit; min-width:0; overflow-wrap:anywhere; line-height:1.5; }
+.cv-text p, .cv-text blockquote { white-space:pre-wrap; }
+.cv-text p { margin:0; }
+.cv-text p + blockquote, .cv-text blockquote + p { margin-top:6px; }
+.cv-text button { color:var(--an-accent); }
+.cv-text blockquote { display:flex; align-items:baseline; gap:8px; margin:0; padding:7px 12px 8px 9px; border-left:2px solid var(--an-warning); background:color-mix(in srgb,var(--an-warning) 7%,transparent); border-radius:0 4px 4px 0; font:italic 1.04em/1.45 Georgia,Cambria,serif; }
+.cv-text blockquote > svg { align-self:flex-start; margin-top:2px; color:var(--an-warning); flex:none; }
+.cv-reply { display:flex; align-items:center; width:100%; gap:8px; padding:4px 7px 5px; background:var(--an-panel); border:1px solid var(--an-line); border-radius:6px; margin:1px 0 7px; color:var(--an-muted); text-align:left; font-size:12px; }
+button.cv-reply:hover { border-color:var(--an-accent); }
+.cv-reply > svg { color:var(--an-accent); flex:none; }
+.cv-reply > svg:last-child { margin-left:auto; }
+.cv-reply > span { min-width:0; }
+.cv-reply b, .cv-reply > span > span { display:block; max-width:48ch; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.cv-reply b { color:var(--an-accent); font:650 11px/1.5 "AltNet Manrope","Segoe UI",sans-serif; }
+.cv-file { display:flex; align-items:center; gap:8px; width:100%; max-width:440px; min-width:0; color:var(--an-ink); background:var(--an-panel); border:1px solid var(--an-line); border-radius:7px; padding:6px; }
+.cv-file-icon,.cv-file-thumb { display:grid; place-items:center; width:40px; height:40px; flex:none; background:var(--an-soft); color:var(--an-accent); border-radius:4px; }
+.cv-file-icon { clip-path:polygon(0 0,73% 0,100% 27%,100% 100%,0 100%); }
+.cv-file-thumb img { width:100%; height:100%; border-radius:4px; object-fit:cover; }
+.cv-file-info { flex:1; min-width:0; }
+.cv-file-info strong,.cv-file-info small { display:block; }
+.cv-file-info strong { font-size:13px; line-height:1.3; overflow-wrap:anywhere; }
+.cv-file-info small { font-size:10px; line-height:1.45; margin-top:3px; color:var(--an-muted); overflow-wrap:anywhere; }
+.cv-file-tools { display:flex; flex:none; flex-wrap:wrap; align-items:center; }
+.cv-file-tools :is(button,a),.cv-image-dialog button { width:30px; height:34px; display:grid; place-items:center; border-radius:4px; color:var(--an-muted); }
+.cv-file-tools :is(button,a):hover,.cv-image-dialog button:hover { color:var(--an-ink); background:var(--an-surface); }
+.cv-image-dialog { width:max-content; max-width:min(92vw,840px); max-height:90dvh; margin:auto; border:1px solid var(--an-line); border-radius:12px; padding:12px; color:var(--an-ink); background:var(--an-panel); }
+.cv-image-dialog header { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0 0 8px; }
+.cv-image-dialog img { max-width:100%; max-height:calc(85dvh - 66px); object-fit:contain; }
+.cv-image-dialog::backdrop { background:rgb(12 14 17 / 77%); }

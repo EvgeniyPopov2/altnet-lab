@@ -10,7 +10,7 @@ import socket
 import sys
 
 # Доверенная поставка подставляет абсолютный путь к существующей установке.
-ROOT = Path(sys.argv[1])
+ROOT = Path(sys.argv[1]) if __name__=="__main__" else None
 PORT = 17860
 HOST = f"127.0.0.1:{PORT}"
 PHASES = {"starting", "checking", "recovering", "ready", "waiting", "paused"}
@@ -57,7 +57,7 @@ def client_owner():
 
 
 class Client:
-    def __init__(self):
+    def __init__(self, *, executable=sys.executable):
         self.pid, birth = client_owner()
         kernel = self.kernel = C.WinDLL("kernel32", winmode=0x800)
         kernel.OpenProcess.restype = W.HANDLE
@@ -70,7 +70,7 @@ class Client:
             buf, size = C.create_unicode_buffer(32768), W.DWORD(32768)
             if not kernel.GetProcessTimes(self.handle, *(C.byref(t) for t in times)) or filetime(times[0]) != birth:
                 raise OSError("Владелец изменился")
-            if not kernel.QueryFullProcessImageNameW(self.handle, 0, buf, C.byref(size)) or not os.path.samefile(buf.value, sys.executable):
+            if not kernel.QueryFullProcessImageNameW(self.handle, 0, buf, C.byref(size)) or not os.path.samefile(buf.value, executable):
                 raise OSError("Неизвестная программа клиента")
             self.table = C.WinDLL("iphlpapi", winmode=0x800).GetExtendedTcpTable
             self.token = None

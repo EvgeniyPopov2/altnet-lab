@@ -1,0 +1,30 @@
+.security-coach-toggle { display:none; }
+
+@media (max-width: 639px) {
+  .security-coach {
+    right:8px;
+    bottom:calc(68px + env(safe-area-inset-bottom, 0px));
+    width:min(300px, calc(100vw - 16px));
+    max-height:50dvh;
+    overflow-y:auto;
+    transform:none !important;
+  }
+  .security-coach-header { margin-bottom:0; }
+  .security-coach-drag { display:none; }
+  .security-coach-toggle {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    min-height:32px;
+    flex:1;
+    color:inherit;
+    text-align:left;
+    font-size:12px;
+    font-weight:650;
+  }
+  .security-coach-toggle:focus-visible { outline:2px solid var(--an-accent, #c1eb87); outline-offset:2px; }
+  .security-coach-actions button:first-child { display:none; }
+  .security-coach[data-expanded="false"] .security-coach-events { display:none; }
+  .security-coach[data-expanded="true"] .security-coach-events { margin-top:8px; }
+}

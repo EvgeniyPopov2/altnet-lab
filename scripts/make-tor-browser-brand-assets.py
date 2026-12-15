@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Rebuild the native browser icon bundle from AltNet's selected logo (Pillow required)."""
-from base64 import b64encode
+from xml.etree import ElementTree
 from io import BytesIO
 from pathlib import Path
 import tarfile
-from PIL import Image
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
-original = Image.open(ROOT / "ui/altnet-ui/public/altnet-logo.png").convert("RGBA")
-side = max(original.size)
-image = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-image.alpha_composite(original, ((side - original.width) // 2, (side - original.height) // 2))
+# Вектор мастер-знака использует только цветные грани на сетке 64 × 64.
+master = (ROOT / "design/altnet-plane.svg").read_bytes()
+scale = 32
+image = Image.new("RGBA", (64 * scale, 64 * scale))
+draw = ImageDraw.Draw(image)
+for shape in ElementTree.fromstring(master).findall("{http://www.w3.org/2000/svg}polygon"):
+    points = [tuple(round(float(n) * scale) for n in pair.split(",")) for pair in shape.attrib["points"].split()]
+    draw.polygon(points, fill=shape.attrib["fill"])
 files = {}
 
 
@@ -26,11 +30,10 @@ for size in (70, 150):
     files[f"VisualElements_{size}.png"] = png(size)
 files["content/about-logo.png"] = png(256)
 files["content/about-logo@2x.png"] = png(512)
-payload = b64encode(png(256)).decode("ascii")
-svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><image width="256" height="256" href="data:image/png;base64,{payload}"/></svg>\n'.encode("ascii")
-files["content/about-logo.svg"] = svg
-files["content/about-logo-small.svg"] = svg
-files["content/about-wordmark.svg"] = b'<svg xmlns="http://www.w3.org/2000/svg" width="260" height="64" viewBox="0 0 260 64"><text x="2" y="49" fill="#7457eb" font-family="sans-serif" font-size="52" font-weight="700">AltNet</text></svg>\n'
+files["content/about-logo.svg"] = master
+files["content/about-logo-small.svg"] = master
+files["content/about-wordmark.svg"] = b'<svg xmlns="http://www.w3.org/2000/svg" width="260" height="64" viewBox="0 0 260 64"><style>text{fill:#294743}@media(prefers-color-scheme:dark){text{fill:#d5eab6}}</style><text x="2" y="49" font-family="sans-serif" font-size="52" font-weight="700">AltNet</text></svg>\n'
+(ROOT / "ui/altnet-ui/public/altnet-logo.png").write_bytes(png(256))
 ico = BytesIO()
 image.save(ico, format="ICO", sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
 files["firefox.ico"] = ico.getvalue()

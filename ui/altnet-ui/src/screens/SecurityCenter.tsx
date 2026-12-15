@@ -1,344 +1,145 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
+import { CircleAlert, Cpu, Fingerprint, FlaskConical, KeyRound, Monitor, Shield, ShieldCheck, ShieldOff } from "lucide-react";
 import { pushSecurityEvent } from "../core/security/bus";
 import { dismiss } from "../core/security/storage";
 import { usePanicMode } from "../core/security/usePanicMode";
 import {
-  addMockDevice,
-  revokeDevice,
-  rotateKeysAndSessions,
-  setDeviceTrust,
-  touchCurrentDevice,
-  useSecurityCenterState,
-  type DeviceTrust,
-  type SecurityDevice,
+  addMockDevice, revokeDevice, rotateKeysAndSessions, setDeviceTrust, touchCurrentDevice,
+  useSecurityCenterState, type DeviceTrust, type SecurityDevice,
 } from "../core/security/center";
+import "./securityCenter.css";
+
+const trustLabels = {
+  trusted: "Доверенное",
+  untrusted: "Недоверенное",
+  revoked: "Отозвано",
+};
+const deviceGroups = [
+  { key: "trusted", title: "Доверенные устройства" },
+  { key: "untrusted", title: "Новые и недоверенные" },
+  { key: "revoked", title: "Отозванные устройства" },
+] as const;
 
 function fmtTs(ts?: number): string {
   if (!ts) return "—";
-  try {
-    return new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short" }).format(new Date(ts));
-  } catch {
-    return new Date(ts).toLocaleString();
+  return new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short" }).format(ts);
+}
+
+function DeviceCard({ device, current }: { device: SecurityDevice; current: boolean }) {
+  const StateIcon = device.trust === "trusted" ? ShieldCheck : device.trust === "untrusted" ? CircleAlert : ShieldOff;
+  const DeviceIcon = current ? Monitor : Cpu;
+  function revoke() {
+    revokeDevice(device.id);
+    pushSecurityEvent({
+      severity: "warning", code: "DEVICE_REVOKED", title: "Устройство отозвано",
+      message: "Устройство помечено как отозванное в локальной модели. Для завершения сценария выполните ротацию ключей и сессий.",
+      details: ["Протоколу требуется подписанный манифест отзыва.", "После ротации старые сессии и ключи должны быть выведены из употребления."],
+      ttlMs: 12000,
+    });
   }
-}
-
-function shortId(id: string): string {
-  if (!id) return "—";
-  return id.length <= 14 ? id : `${id.slice(0, 6)}…${id.slice(-6)}`;
-}
-
-function Badge({ trust }: { trust: DeviceTrust }) {
-  const cls =
-    trust === "trusted"
-      ? "bg-emerald-600/20 text-emerald-200 border-emerald-500/30"
-      : trust === "untrusted"
-        ? "bg-amber-600/20 text-amber-200 border-amber-500/30"
-        : "bg-red-600/20 text-red-200 border-red-500/30";
-
-  const label = trust === "trusted" ? "Доверенное" : trust === "untrusted" ? "Недоверенное" : "Отозвано";
-  return <span className={`px-2 py-0.5 rounded-full text-xs border ${cls}`}>{label}</span>;
-}
-
-function DeviceCard({
-  d,
-  isCurrent,
-}: {
-  d: SecurityDevice;
-  isCurrent: boolean;
-}) {
-  return (
-    <div className="rounded-xl border border-white/10 bg-white/5 p-4 flex flex-col gap-2">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="font-semibold text-white/90 truncate">{d.label}</div>
-            <Badge trust={d.trust} />
-            {isCurrent && (
-              <span className="px-2 py-0.5 rounded-full text-xs border border-white/10 bg-white/10 text-white/80">
-                Текущее
-              </span>
-            )}
-          </div>
-          <div className="mt-1 text-xs text-white/60 flex flex-wrap gap-x-3 gap-y-1">
-            <span title={d.id}>ID: {shortId(d.id)}</span>
-            <span>Последний раз: {fmtTs(d.lastSeenAt)}</span>
-            {d.note && <span className="text-white/50">• {d.note}</span>}
-          </div>
-        </div>
+  return <article className="sc-device" aria-label={device.label}>
+    <div className="sc-device-heading">
+      <span className="sc-device-icon"><DeviceIcon size={20} aria-hidden="true"/></span>
+      <div className="sc-device-name"><h3>{device.label}</h3>
+        <span className="sc-time">{current ? "Текущее устройство" : "Активность"} · {fmtTs(device.lastSeenAt)}</span>
       </div>
-
-      <div className="mt-1 flex flex-wrap gap-2">
-        {d.trust === "untrusted" && (
-          <button
-            type="button"
-            onClick={() => setDeviceTrust(d.id, "trusted")}
-            className="px-3 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-600 text-white text-sm"
-          >
-            Доверять
-          </button>
-        )}
-
-        {d.trust === "trusted" && !isCurrent && (
-          <button
-            type="button"
-            onClick={() => setDeviceTrust(d.id, "untrusted")}
-            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/90 text-sm"
-          >
-            Сделать недоверенным
-          </button>
-        )}
-
-        {!isCurrent && d.trust !== "revoked" && (
-          <button
-            type="button"
-            onClick={() => {
-              revokeDevice(d.id);
-              pushSecurityEvent({
-                severity: "warning",
-                code: "DEVICE_REVOKED",
-                title: "Устройство отозвано",
-                message:
-                  "Это устройство помечено как отозванное (мок). Для завершения сценария выполните ротацию ключей/сессий.",
-                details: [
-                  "В реальном протоколе отзыв будет публиковаться как подписанный манифест доверия/отзыва.",
-                  "Старые сессии/ключи должны быть выведены из употребления после ротации.",
-                ],
-                ttlMs: 12000,
-              });
-            }}
-            className="px-3 py-1.5 rounded-lg bg-red-600/80 hover:bg-red-600 text-white text-sm"
-          >
-            Отозвать
-          </button>
-        )}
-      </div>
+      <span className="sc-trust" data-trust={device.trust}><StateIcon size={14} aria-hidden="true"/>{trustLabels[device.trust]}</span>
     </div>
-  );
+    <details className="sc-identity"><summary>Идентификатор устройства</summary><code>{device.id}</code>
+      {device.note && !current && <p>{device.note}</p>}
+    </details>
+    {!current && device.trust !== "revoked" && <div className="sc-actions">
+      <button type="button" onClick={() => setDeviceTrust(device.id, device.trust === "trusted" ? "untrusted" : "trusted")}>
+        {device.trust === "untrusted" ? "Доверять" : "Сделать недоверенным"}
+      </button>
+      <button type="button" className="sc-danger" onClick={revoke}>Отозвать</button>
+    </div>}
+    {current && device.trust === "untrusted" && <div className="sc-actions">
+      <button type="button" onClick={() => setDeviceTrust(device.id, "trusted")}>Доверять</button>
+    </div>}
+  </article>;
 }
 
 export default function SecurityCenter() {
   const [panic, setPanic] = usePanicMode();
   const [state] = useSecurityCenterState();
-
   const [mockTrust, setMockTrust] = useState<DeviceTrust>("untrusted");
 
-  useEffect(() => {
-    // обновляем lastSeen текущего устройства (локально)
-    touchCurrentDevice();
-  }, []);
+  useEffect(() => { touchCurrentDevice(); }, []);
 
-  const currentId = state.currentDeviceId;
+  function rotate() {
+    rotateKeysAndSessions();
+    pushSecurityEvent({
+      severity: "info", code: "ROTATION_DONE", title: "Ротация выполнена",
+      message: "Обновлена эпоха ключей и сессий в локальной модели.",
+      details: ["В сетевом протоколе потребуются перевыпуск ключей сессий и повторное согласование с участниками."],
+      ttlMs: 8000,
+    });
+  }
+  function hideHint() {
+    dismiss("panic/security-center");
+    pushSecurityEvent({
+      severity: "info", code: "SECURITY_CENTER_HINTS_OFF", title: "Подсказки отключены",
+      message: "Подсказка о переходе из режима паники к списку устройств скрыта.", ttlMs: 6000,
+    });
+  }
+  function addDevice() {
+    addMockDevice(mockTrust);
+    pushSecurityEvent({
+      severity: "info", code: "MOCK_DEVICE_ADDED", title: "Добавлено устройство (мок)",
+      message: "Устройство добавлено в список локальной модели.", ttlMs: 6000,
+    });
+  }
 
-  const grouped = useMemo(() => {
-    const trusted = state.devices.filter((d) => d.trust === "trusted");
-    const untrusted = state.devices.filter((d) => d.trust === "untrusted");
-    const revoked = state.devices.filter((d) => d.trust === "revoked");
-
-    return { trusted, untrusted, revoked };
-  }, [state.devices]);
-
-  return (
-    <div className="p-4">
-      <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <div className="text-white/90 text-xl font-semibold">Security Center (мок)</div>
-            <div className="mt-1 text-sm text-white/70">
-              Здесь мы локально (без сети) моделируем доверенные устройства, отзыв и ротацию ключей/сессий. В проде это
-              будет подписанный журнал/манифест доверия и протокол ротации.
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap justify-end">
-            {panic ? (
-              <button
-                type="button"
-                onClick={() => setPanic(false)}
-                className="px-3 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-600 text-white font-semibold text-sm"
-              >
-                Паника: выкл
-              </button>
-            ) : (
-              <span className="px-3 py-1.5 rounded-lg bg-white/10 border border-white/10 text-white/80 text-sm">
-                Паника: выкл
-              </span>
-            )}
-          </div>
-        </div>
-
-        {panic && (
-          <div className="mt-4 rounded-xl border border-red-500/30 bg-red-600/10 p-4">
-            <div className="font-semibold text-red-200">Паника включена (fail-closed)</div>
-            <div className="mt-1 text-sm text-red-100/90">
-              Сетевые действия должны быть заблокированы. Рекомендуемые шаги: проверьте список устройств → отзовите
-              неизвестные → выполните ротацию ключей/сессий.
-            </div>
-          </div>
-        )}
-
-        <div className="mt-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="font-semibold text-white/90">Ротация ключей/сессий (мок)</div>
-              <span className="text-xs text-white/60">Эпоха: {state.rotationEpoch}</span>
-            </div>
-            <div className="mt-1 text-sm text-white/70">
-              Ротация делает украденные сессионные ключи бесполезными. Но если украден “корень доверия” — нужны отзыв
-              устройства и перевыпуск доверенных ключей (в MVP — мок).
-            </div>
-
-            <div className="mt-3 text-sm text-white/70">
-              Последняя ротация: <span className="text-white/90">{fmtTs(state.lastRotationAt)}</span>
-            </div>
-
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  rotateKeysAndSessions();
-                  pushSecurityEvent({
-                    severity: "info",
-                    code: "ROTATION_DONE",
-                    title: "Ротация выполнена",
-                    message: "Сессии/ключи обновлены (мок). Старые ключи должны считаться недействительными.",
-                    details: [
-                      "В реальном протоколе: Double Ratchet/MLS + привязка к устройствам и манифестам доверия.",
-                      "После ротации — перехендшейк с контактами/сервером, пересоздание медиа‑транспортов.",
-                    ],
-                    ttlMs: 8000,
-                  });
-                }}
-                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm"
-              >
-                Выполнить ротацию
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const key = "panic/security-center";
-                  dismiss(key);
-                  pushSecurityEvent({
-                    severity: "info",
-                    code: "SECURITY_CENTER_HINTS_OFF",
-                    title: "Подсказки отключены",
-                    message: "Подсказка «Паника → Security Center» больше не будет появляться.",
-                    ttlMs: 6000,
-                  });
-                }}
-                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 text-sm"
-              >
-                Не показывать подсказку
-              </button>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-            <div className="font-semibold text-white/90">Текущее устройство</div>
-            <div className="mt-1 text-sm text-white/70">
-              ID: <span className="text-white/90">{shortId(currentId)}</span>
-            </div>
-            <div className="mt-2 text-xs text-white/60">
-              Примечание: в MVP мы считаем, что “корень доверия” хранится локально. Поэтому защищаем контейнером ОС и
-              предлагаем “Панику” и “Отзыв”.
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-5 grid grid-cols-1 xl:grid-cols-3 gap-4">
-          <div className="xl:col-span-2 space-y-4">
-            <div>
-              <div className="flex items-center justify-between">
-                <div className="text-sm font-semibold text-white/90">Доверенные устройства</div>
-                <div className="text-xs text-white/60">{grouped.trusted.length} шт.</div>
-              </div>
-              <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-3">
-                {grouped.trusted.map((d) => (
-                  <DeviceCard key={d.id} d={d} isCurrent={d.id === currentId} />
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between">
-                <div className="text-sm font-semibold text-white/90">Недоверенные / новые устройства</div>
-                <div className="text-xs text-white/60">{grouped.untrusted.length} шт.</div>
-              </div>
-              <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-3">
-                {grouped.untrusted.map((d) => (
-                  <DeviceCard key={d.id} d={d} isCurrent={false} />
-                ))}
-              </div>
-            </div>
-
-            {grouped.revoked.length > 0 && (
-              <div>
-                <div className="flex items-center justify-between">
-                  <div className="text-sm font-semibold text-white/90">Отозванные</div>
-                  <div className="text-xs text-white/60">{grouped.revoked.length} шт.</div>
-                </div>
-                <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {grouped.revoked.map((d) => (
-                    <DeviceCard key={d.id} d={d} isCurrent={false} />
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-4">
-            <details className="rounded-xl border border-white/10 bg-white/5 p-4">
-              <summary className="cursor-pointer select-none text-white/80 font-semibold">
-                Моки (для разработки)
-              </summary>
-              <div className="mt-3 text-sm text-white/70">
-                Быстро добавить “новое устройство”, чтобы проверить доверие/отзыв и UX‑подсказки.
-              </div>
-
-              <div className="mt-3 flex items-center gap-2">
-                <label className="text-xs text-white/60">Статус:</label>
-                <select
-                  value={mockTrust}
-                  onChange={(e) => setMockTrust(e.target.value as DeviceTrust)}
-                  className="px-2 py-1 rounded-lg bg-white/10 border border-white/10 text-white/90 text-sm"
-                >
-                  <option value="untrusted">untrusted</option>
-                  <option value="trusted">trusted</option>
-                </select>
-              </div>
-
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    addMockDevice(mockTrust);
-                    pushSecurityEvent({
-                      severity: "info",
-                      code: "MOCK_DEVICE_ADDED",
-                      title: "Добавлено устройство (мок)",
-                      message: "В список устройств добавлен новый элемент для проверки UI/политик.",
-                      ttlMs: 6000,
-                    });
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/90 text-sm"
-                >
-                  Добавить устройство
-                </button>
-              </div>
-            </details>
-
-            <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-              <div className="font-semibold text-white/90">Инварианты (что мы защищаем)</div>
-              <ul className="mt-2 text-sm text-white/70 list-disc pl-5 space-y-1">
-                <li>Fail-closed: при “Панике” и/или без E2E — сеть/звонки/отправка блокируются.</li>
-                <li>Отзыв устройства должен приводить к прекращению доверия к его ключам.</li>
-                <li>Ротация делает украденные сессии временными; корневое доверие требует отдельной защиты.</li>
-                <li>Никаких внешних метрик/телеметрии — всё локально.</li>
-              </ul>
-            </div>
-          </div>
-        </div>
+  return <div className="sc-scroll"><section className="sc-page" aria-labelledby="sc-title">
+    <header className="sc-page-head">
+      <div className="sc-shield" aria-hidden="true"><Shield size={32}/></div>
+      <div><h1 id="sc-title">Устройства и сессии</h1>
+        <p>Локальная модель доверия, отзыва устройств и ротации ключей.</p>
       </div>
+    </header>
+    {panic && <section className="sc-panic" role="alert">
+      <CircleAlert size={21} aria-hidden="true"/><div><h2>Паника включена</h2>
+        <p>Режим требует блокировки сетевых действий. Проверьте неизвестные устройства и ротацию сессий.</p>
+        <button type="button" className="sc-danger" onClick={() => setPanic(false)}>Выключить режим паники</button>
+      </div>
+    </section>}
+    <div className="sc-columns">
+      <div className="sc-inventory">
+        {deviceGroups.map(({ key, title }) => {
+          const items = state.devices.filter(device => device.trust === key);
+          if (key === "revoked" && !items.length) return null;
+          return <section key={key} className="sc-group" aria-label={title}>
+            <h2>{title}<span className="sc-count">{items.length}</span></h2>
+            {items.length ? items.map(device => <DeviceCard key={device.id} device={device} current={device.id === state.currentDeviceId}/>) : <p className="sc-empty">Здесь пока нет устройств.</p>}
+          </section>;
+        })}
+      </div>
+      <aside className="sc-tools">
+        <section className="sc-tool sc-key">
+          <KeyRound size={21} aria-hidden="true"/><h2>Ключи и сессии</h2>
+          <dl><div><dt>Эпоха</dt><dd>{state.rotationEpoch}</dd></div>
+            <div><dt>Последняя ротация</dt><dd>{state.lastRotationAt ? fmtTs(state.lastRotationAt) : "Ещё не проводилась"}</dd></div>
+          </dl>
+          <button type="button" className="sc-primary" onClick={rotate}>Выполнить ротацию</button>
+        </section>
+        <details className="sc-tool"><summary><Fingerprint size={19} aria-hidden="true"/>Правила защиты</summary>
+          <p>Модель предполагает блокировку сети, звонков и отправки в режиме паники или без сквозного шифрования.</p>
+          <p>При компрометации корневого ключа требуются отзыв устройства и перевыпуск доверенных ключей. Ротация обновляет сессии.</p>
+          <p>Список устройств и отметки доверия хранятся локально.</p>
+        </details>
+        <details className="sc-tool"><summary><FlaskConical size={19} aria-hidden="true"/>Тестовое устройство</summary>
+          <p>Добавьте устройство в модель, чтобы проверить доверие и отзыв.</p>
+          <label className="sc-field">Статус устройства<select value={mockTrust} onChange={e => setMockTrust(e.target.value as DeviceTrust)}>
+            <option value="untrusted">Недоверенное</option><option value="trusted">Доверенное</option>
+          </select></label>
+          <button type="button" onClick={addDevice}>Добавить устройство</button>
+        </details>
+        <details className="sc-tool"><summary><Shield size={19} aria-hidden="true"/>Режим паники</summary>
+          <p>{panic ? "Режим паники включён." : "Режим паники выключен."}</p>
+          <button type="button" onClick={hideHint}>Не показывать подсказку</button>
+        </details>
+      </aside>
     </div>
-  );
+  </section></div>;
 }

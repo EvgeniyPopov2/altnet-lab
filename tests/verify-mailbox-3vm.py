@@ -1,0 +1,245 @@
+"""Три одноразовых клиента. SSH используется только для запуска и действий тестировщика."""
+from pathlib import Path
+import hashlib,json,runpy,subprocess,sys,time
+
+root=Path(__file__).resolve().parents[1]
+tools=runpy.run_path(str(root/'tests/verify-policy-panel-node2.py'))
+qa=tools['qa']
+nodes=('node1','node2','node3')
+def build(dist,*,installed=False):
+    if installed:
+        files={name:(root/'tests'/name).read_bytes() for name in
+               ('ubuntu-workspace.py','ubuntu-password-driver.py','tor-native-ui.py')}
+    else:
+        files=tools['build'](dist)
+        add_runtime(files)
+    files['ubuntu-mailbox-guest.py']=(root/'tests/ubuntu-mailbox-guest.py').read_bytes()
+    files['mailbox-fixture.js']=fixture('mailbox')
+    return files
+
+def add_runtime(files):
+    for name in ('reputation_mailbox','mailbox_bridge','bridge_runtime','anonymous_personal_onion','anonymous_tor_credentials',
+                 'anonymous_tor_session','anonymous_reputation_transport'):
+        files[name+'.py']=(root/'browser/tor-browser/linux'/(name+'.py')).read_bytes()
+    for name in ('bridge_tor','site_onion','bridge_route','bridge_manager','bridge_power','bridge_sources',
+                 'bridge_exchange','tor-bridge-catalog'):
+        files[name+'.py']=(root/'scripts'/(name+'.py')).read_bytes()
+def fixture(name):
+    assert name in ('mailbox','device-tor')
+    return subprocess.check_output(['node','-e',"""
+        const bundle=require('esbuild').buildSync({entryPoints:['../../tests/'+process.argv[1]+'-fixture.mjs'],
+          bundle:true,format:'iife',globalName:'MailFixture',platform:'browser',target:'firefox128',
+          nodePaths:[process.cwd()+'/node_modules'],write:false});
+        process.stdout.write(bundle.outputFiles[0].contents);
+    """,name],cwd=root/'ui/altnet-ui')
+
+def devices(files):
+    files['mailbox-tools.py']=files.pop('ubuntu-mailbox-guest.py')
+    del files['mailbox-fixture.js']
+    files['ubuntu-mailbox-guest.py']=(root/'tests/ubuntu-device-tor-guest.py').read_bytes()
+    files['device-fixture.js']=fixture('device-tor')
+
+def main(installed=None):
+    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges'}
+    auto='--auto' in sys.argv[3:]
+    bridges='--bridges' in sys.argv[3:]
+    remove='--remove' in sys.argv[3:]
+    dist=Path(sys.argv[1]).resolve(strict=True)
+    output=Path(sys.argv[2])
+    assert dist.parent==qa['QA'].resolve() and output.parent.resolve()==dist.parent and not output.exists()
+    files=build(dist,installed=installed is not None)
+    result={'testOnly':True,'userProfile':False,'installed':installed is not None,'accepted':False,'cleanup':False,'auto':auto,'bridges':bridges,
+            'installedBuild':installed['package'] if installed else None,
+            'sha256':{k:hashlib.sha256(v).hexdigest() for k,v in files.items()},'events':[]}
+    helper=runpy.run_path(str(qa['WORK']/'air-reserve-history/install_release.py'))
+    assert qa['sha'](helper['MESH'])==helper['MESH_SHA']
+    configs=json.loads(helper['CONNECTIONS'].read_text(encoding='utf-8-sig'))
+    ssh=runpy.run_path(str(helper['MESH']))['PinnedSSH']
+    clients={};guests={};stages={};cards={};codes={}
+    started=time.monotonic()
+    def log(event):
+        row={'seconds':round(time.monotonic()-started,1),'event':event}
+        result['events'].append(row)
+        print(row,flush=True)
+    def receive(node,status):
+        raw=guests[node].stdout.readline()
+        if not raw or len(raw)>250000:raise RuntimeError('No response from '+node)
+        packet=json.loads(raw)
+        if packet.get('status')=='failed':
+            phase=packet.get('phase','')
+            import re
+            if re.fullmatch('[a-z-]{1,36}',phase):
+                log(node+' '+phase+' '+str([x for x in packet['lines'] if isinstance(x,int)]))
+            raise RuntimeError('Guest failed on '+node)
+        if packet.get('status')!=status:raise RuntimeError('Unexpected stage')
+        return packet
+    def order(n,op,other=None,code=None):
+        if auto:
+            assert code is None and op not in ('offer','accept')
+        msg={'op':op}
+        if other:msg['peer']=cards[other]['issuer']+'/'+cards[other]['device']
+        if code:msg['code']=code
+        guests[n].send(msg)
+    def state(n):
+        order(n,'status')
+        data=receive(n,'state')['state']
+        assert set(data)=={'phase','paired','saved','pending','count','linking','disabled','route','secure','receipt','local','transport'}
+        assert data['phase'] in ('starting','bridge','retry','listening','policy','idle','locked')
+        assert data['transport'] in ('none','obfs4','snowflake','webtunnel')
+        if data['phase']=='listening':assert (data['transport']!='none')==bridges
+        assert all(type(v) is int for k,v in data.items() if k not in ('phase','transport'))
+        return data
+    def until(ok,limit=240):
+        end=time.monotonic()+limit
+        last=None
+        while time.monotonic()<end:
+            states=[state(n) for n in nodes]
+            if states!=last:
+                log(states)
+                last=states
+            if ok(states):return states
+            time.sleep(2)
+        raise TimeoutError('No confirmation')
+    try:
+        for n in nodes:
+            via=clients['node1'].get_transport() if n=='node3' and configs[n].get('privateHost') else None
+            client=clients[n]=ssh({**configs[n],'authTimeout':45,'bannerTimeout':60},via)
+            stages[n]=qa['Stage'](n,client,files)
+            guests[n]=qa['GeckoGuest'](stages[n],'ubuntu-mailbox-guest.py',installed=installed)
+        for n in nodes:
+            cards[n]=receive(n,'card')['card']
+            assert set(cards[n])=={'token','issuer','device'}
+        assert len({c['issuer'] for c in cards.values()})==3
+        log('three independent identities')
+        for n in nodes:guests[n].send({'peers':[cards[m] for m in nodes if n!=m],'bridges':bridges,'rateMaterial':installed is not None})
+        for n in nodes:receive(n,'ready')
+        log('signed in')
+        rounds=[[(n,nodes[(i+step)%3]) for i,n in enumerate(nodes)] for step in (1,2)]
+        if auto:
+            order('node1','auto','node2')
+            assert receive('node1','done')['code'] is None
+            until(lambda rows:rows[0]['linking']==1 and rows[0]['phase']=='listening'
+                and all(r['paired']==0 and r['pending']==0 and r['count']==0 for r in rows)
+                and rows[1]['linking']==rows[2]['linking']==0,180 if bridges else 60)
+            result['oneSidedPending']=True
+            log('single consent pending')
+        for op in (('auto',) if auto else ('offer','accept')):
+            for pairs in rounds:
+                if auto:pairs=[pair for pair in pairs if pair!=('node1','node2')]
+                for n,m in pairs:order(n,op,m,codes[m,n] if op=='accept' else None)
+                for n,m in pairs:
+                    reply=receive(n,'done')
+                    if auto:assert reply['code'] is None
+                    if op=='offer':
+                        code=reply['code']
+                        assert code.startswith('alt-anon-mailbox-intro-v2.')
+                        codes[n,m]=code
+                log(op+' complete')
+        codes.clear()
+        if auto:
+            until(lambda rows:all(r['phase']=='listening' and r['paired']+r['linking']==2 for r in rows),180 if bridges else 60)
+            for n in nodes:order(n,'watch')
+            for n in nodes:receive(n,'watching')
+        until(lambda rows:all(r['paired']==2 and r['phase']=='listening' and not r['linking']
+            and not r['count'] and not r['pending'] for r in rows),300 if auto else (180 if bridges else 70))
+        result['manualCodesTransferred']=0 if auto else 6
+        if auto:
+            for n in nodes:order(n,'same-tor')
+            result['sameTorDuringLink']=[receive(n,'checked')['same'] for n in nodes]
+            assert all(result['sameTorDuringLink'])
+        log('three listeners')
+        if bridges:
+            for i,n in enumerate(nodes):order(n,'verify-bridge',nodes[(i+1)%3])
+            types=[receive(n,'verified')['transport'] for n in nodes]
+            assert all(t in ('obfs4','snowflake','webtunnel') for t in types)
+            result['confirmedHops']=types
+            result['transportVisible']=True
+            log('private bridge circuits verified')
+        order('node2','lock');receive('node2','locked')
+        order('node1','send','node2');receive('node1','done')
+        until(lambda rows:rows[1]['phase']=='locked' and rows[0]['pending']==1 and rows[0]['phase']=='retry'
+            and rows[0]['route']==1,120)
+        result['offlineRetry']=True
+        order('node1','restart');receive('node1','ready')
+        until(lambda rows:rows[0]['pending']==1 and rows[0]['paired']==2,35)
+        result['pendingAfterRestart']=True
+        order('node2','login');receive('node2','ready')
+        resume=time.monotonic()
+        until(lambda rows:rows[0]['saved']==1 and rows[1]['count']==1)
+        result['secondsAfterReceiverLogin']=round(time.monotonic()-resume,1)
+        result['automaticDelivery']=True
+        for pairs in rounds:
+            batch=[(n,m) for n,m in pairs if (n,m)!=('node1','node2')]
+            for n,m in batch:order(n,'send',m)
+            for n,m in batch:receive(n,'done')
+        until(lambda rows:all(r['saved']==2 and r['pending']==0 and r['count']==2 for r in rows))
+        result['deliveries']=6
+        for n in nodes:order(n,'restart')
+        for n in nodes:receive(n,'ready')
+        until(lambda rows:all(r['paired']==2 and r['saved']==2 and r['count']==2 for r in rows),50)
+        result['retainedAfterRestart']=True
+        if installed:
+            for n in nodes:order(n,'votes')
+            for n in nodes:assert receive(n,'votes')['counts']==[2,0,0]
+            result['twoVerifiedMaterialVotesPerOwner']=True
+            log('two distinct signed material votes on each client after restart')
+        until(lambda rows:all(r['phase']=='listening' for r in rows),180 if bridges else 30)
+        order('node3','policy-on','node1');receive('node3','paused')
+        until(lambda rows:rows[2]['phase']=='policy',50)
+        order('node3','policy-off');receive('node3','resumed')
+        until(lambda rows:rows[2]['phase']=='listening' and rows[2]['count']==2,180 if bridges else 85)
+        if bridges:
+            order('node3','verify-bridge','node1')
+            result['resumedHop']=receive('node3','verified')['transport']
+            assert result['resumedHop'] in ('obfs4','snowflake','webtunnel')
+        result['bridgePolicyStopAndResume']=True
+        if auto or remove:
+            order('node1','remove' if remove else 'disable','node2');receive('node1','done')
+            def disconnected(rows):
+                return (rows[0]['phase']=='listening' and rows[0]['paired']==1 and rows[0]['saved']==1
+                    and not rows[0]['linking'] and not rows[0]['disabled']
+                    and all(r['count']==2 and r['pending']==0 for r in rows)
+                    and all(r['paired']==2 for r in rows[1:]))
+            # На удаление и новый вход открываются новые процессы Tor.
+            # Для мостов дождаться полного окна проверки отдельной цепочки.
+            until(disconnected,180 if bridges else 45)
+            order('node1','restart');receive('node1','ready')
+            until(disconnected,180 if bridges else 60)
+            result['removedAfterRestart' if remove else 'disabledAfterRestart']=True
+        for n in nodes:order(n,'finish')
+        for n in nodes:receive(n,'finished');guests[n].finish()
+        result['locked']=True
+        log('complete')
+    finally:
+        clean=len(guests)==3
+        for n,g in guests.items():
+            try:
+                if not g.closed:
+                    g.stdin.channel.shutdown_write()
+                    g.stdout.channel.settimeout(35)
+                    g.stdout.read()
+                    g.stdout.channel.recv_exit_status()
+                for retry in range(4):
+                    try:
+                        qa['assert_no_stage_processes'](clients[n],[g.profile,stages[n].directory])
+                        g.cleanup_profile()
+                        stages[n].cleanup()
+                        break
+                    except Exception:
+                        if retry==3:raise
+                        time.sleep(2)
+            except Exception:
+                clean=False
+        for client in reversed(list(clients.values())):client.close()
+        result['cleanup']=clean
+        result['accepted']=clean and result.get('locked',False) and result.get('retainedAfterRestart',False)
+        with output.open('x',encoding='utf-8') as f:json.dump(result,f,indent=2)
+    assert result['accepted']
+if __name__=='__main__':
+    manifest=None
+    if '--installed-manifest' in sys.argv[3:]:
+        i=sys.argv.index('--installed-manifest')
+        manifest=json.loads(Path(sys.argv[i+1]).read_text(encoding='utf-8'))
+        del sys.argv[i:i+2]
+        assert manifest and manifest['package'] and manifest['entries']
+    main(manifest)

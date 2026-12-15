@@ -1,0 +1,828 @@
+"""Проверки закрытия, границ сообщений и квитанций без выхода в сеть."""
+import asyncio
+import base64
+from contextlib import ExitStack, nullcontext
+import hashlib
+import json
+import socket
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT/'browser/tor-browser/linux'), str(ROOT/'scripts')]
+import reputation_mailbox as mail
+import anonymous_reputation_transport as transport
+
+
+class WarmQueue(unittest.TestCase):
+    def test_only_one_job_for_live_route_and_no_address_change(self):
+        queue=asyncio.Queue(maxsize=1)
+        active=True
+        lanes={3:(queue,lambda:active)}
+        token='alt://reputation-graph/v2/dGVzdA'
+        job=dict(token=token,hash=transport._token(token))
+        cmd=dict(enqueue=job,index=3)
+        for invalid in [dict(cmd,index=True),dict(cmd,index=4),dict(cmd,host='new'),
+                        dict(cmd,enqueue=dict(job,hash='0'*64)),dict(cmd,enqueue=dict(job,cert='new'))]:
+            with self.assertRaises(ValueError):
+                mail.enqueue_rating(invalid,lanes)
+        self.assertTrue(queue.empty())
+        mail.enqueue_rating(cmd,lanes)
+        with self.assertRaises(ValueError):
+            mail.enqueue_rating(cmd,lanes)
+        self.assertEqual(queue.get_nowait(),[job])
+        active=False
+        with self.assertRaises(ValueError):
+            mail.enqueue_rating(cmd,lanes)
+        self.assertTrue(queue.empty())
+
+
+class BootstrapRetry(unittest.IsolatedAsyncioTestCase):
+    async def run_bridge(self, answers, elapsed=0, revoke=False, stalls=True):
+        events=[]
+        now=[0.]
+        permission=[True]
+        bridge=Mock()
+        bridge.bootstrap_stalled.return_value=stalls
+        def check(stream):
+            now[0]+=elapsed
+            return answers.pop(0)
+        bridge.confirmed.side_effect=check
+        def close():
+            events.append('closed')
+            if revoke:
+                permission[0]=False
+        async def open_tor(stack,mode,online,lease):
+            self.assertTrue(online())
+            self.assertIs(bridge,lease)
+            self.assertTrue(not events or events[-1]=='closed')
+            events.append(mode)
+            stack.callback(close)
+            tor=Mock()
+            tor.controller.side_effect=lambda:nullcontext((None,Mock()))
+            return tor
+        with patch.object(mail,'started',open_tor), \
+                patch.object(mail,'time',Mock(monotonic=lambda:now[0])), \
+                patch.object(mail,'asyncio',Mock(sleep=AsyncMock())):
+            with ExitStack() as stack:
+                tor,kind=await mail.start_network(stack,lambda:permission[0],bridge)
+                self.assertEqual(tor is not None,kind is not None)
+                if tor is not None:
+                    self.assertEqual(events[-1],'bridge')
+        return events,kind
+
+    async def test_close_before_restart_and_verify_again(self):
+        self.assertEqual(await self.run_bridge([None,'obfs4'],45),
+                         (['bridge','closed']*2,'obfs4'))
+
+    async def test_one_restart_only_with_shared_deadline(self):
+        self.assertEqual(await self.run_bridge([None]*3,50),(['bridge','closed']*2,None))
+
+    async def test_second_stall_releases_bridge_after_ninety_seconds(self):
+        # После двух остановок снова запрашиваем разрешение у диспетчера.
+        answers=[None,None,'obfs4']
+        self.assertEqual(await self.run_bridge(answers,45),(['bridge','closed']*2,None))
+        self.assertEqual(answers,['obfs4'])
+
+    async def test_second_attempt_has_a_minimum_budget_and_can_progress(self):
+        self.assertEqual(await self.run_bridge([None,None,'obfs4'],25),(['bridge','closed']*2,'obfs4'))
+        self.assertEqual(await self.run_bridge([None,None,'snowflake'],45,stalls=False),
+                         (['bridge','closed'],'snowflake'))
+
+    async def test_revocation_during_shutdown_prevents_retry(self):
+        self.assertEqual(await self.run_bridge([None],45,revoke=True),(['bridge','closed'],None))
+
+    async def test_slow_progress_and_late_stall_keep_first_process(self):
+        self.assertEqual(await self.run_bridge([None,'snowflake'],50,stalls=False),
+                         (['bridge','closed'],'snowflake'))
+        self.assertEqual(await self.run_bridge([None,'obfs4'],91),(['bridge','closed'],'obfs4'))
+
+
+class TemporaryPair(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.offer = 'alt-anon-mailbox-intro-v2.one'
+        self.other = 'alt-anon-mailbox-intro-v2.two'
+        self.route = dict(index=2, meet=dict(listen=True, offer=self.offer))
+        self.writer = Mock()
+        self.writer.wait_closed = AsyncMock()
+        self.writer.drain = AsyncMock()
+        self.peer = mail.meeting_certificate(mail.b64(b'x'*32), 'server')
+        tls = self.writer.get_extra_info.return_value
+        tls.getpeercert.return_value = self.peer
+        tls.version.return_value = 'TLSv1.3'
+        tls.selected_alpn_protocol.return_value = mail.PROTOCOL
+        self.finish = Mock()
+        self.confirm = AsyncMock(return_value='linked')
+
+    async def exchange(self, *frames, current=lambda: True):
+        reader = asyncio.StreamReader()
+        sink = Mock()
+        sink.write.side_effect = reader.feed_data
+        sink.drain = AsyncMock()
+        for frame in frames:
+            await mail._write(sink, frame)
+        reader.feed_eof()
+        await mail.exchange_intro(reader, self.writer, self.route, self.peer, current, self.confirm, self.finish)
+
+    async def own(self, body, header=None, ack=None):
+        reader = asyncio.StreamReader()
+        sink = Mock()
+        sink.write.side_effect = reader.feed_data
+        sink.drain = AsyncMock()
+        await mail._write(sink, header or dict(deviceSync=1,bytes=len(body),received=None))
+        reader.feed_data(body)
+        if ack:
+            await mail._write(sink, dict(deviceSync=1,bytes=0,received=ack))
+        reader.feed_eof()
+        await mail.device_exchange(reader, self.writer, self.route, self.peer, lambda:True, self.confirm, self.finish)
+
+    async def test_own_ack_after_commit(self):
+        body = b'alt-device-sync-v2.' + b'a'*120000
+        self.confirm.return_value = dict(packet=None,restart=True)
+        await self.own(body)
+        self.confirm.assert_awaited_once()
+        self.assertEqual(self.confirm.await_args.kwargs['token'],body.decode('ascii'))
+        self.finish.assert_called_once()
+        out = asyncio.StreamReader()
+        out.feed_data(self.writer.write.call_args.args[0])
+        self.assertEqual(await mail._read(out),dict(deviceSync=1,bytes=0,received=hashlib.sha256(body).hexdigest()))
+        self.writer.close.assert_called_once()
+
+    async def test_own_no_ack_on_lock_or_disk_failure(self):
+        self.confirm.return_value = False
+        await self.own(b'alt-device-sync-v2.x')
+        self.writer.write.assert_not_called()
+        self.writer.close.assert_called_once()
+
+    async def test_own_strict_frames(self):
+        for extra in [dict(deviceSync=True),dict(bytes=True),dict(bytes=-1),dict(bytes=mail.DEVICE_LIMIT+1),
+                      dict(received='unexpected'),dict(token='unexpected')]:
+            with self.assertRaises(ValueError):
+                await self.own(b'', {**dict(deviceSync=1,bytes=0,received=None),**extra})
+        with self.assertRaises(ValueError):
+            await self.own(b'alt-anon-mailbox-intro-v2.x')
+        self.confirm.assert_not_awaited()
+        self.writer.write.assert_not_called()
+
+    async def test_own_mismatched_receipt_is_not_forwarded(self):
+        self.confirm.return_value = dict(packet='alt-device-sync-v2.outgoing')
+        with self.assertRaises(ValueError):
+            await self.own(b'',ack='0'*64)
+        self.confirm.assert_awaited_once()
+
+    async def test_cancel_during_bootstrap(self):
+        active = True
+        def not_ready():
+            nonlocal active
+            active = False
+            return False
+        with patch.object(mail, 'PrivateTorSession') as tor:
+            tor.return_value.ready.side_effect = not_ready
+            with ExitStack() as stack:
+                self.assertIsNone(await mail.started(stack, 'offline', lambda: active))
+            tor.return_value.terminate.assert_called_once()
+
+    async def test_two_receipts_read_from_parent_after_bridge_confirmation(self):
+        # Сокет управления Tor закрывается после проверки моста. Обе
+        # квитанции должны прийти через исходный канал нативного клиента.
+        route = dict(index=0,host='fixture',cert='',auth='',local={'auth':'','host':'fixture','key':''},
+                     expires=int(mail.time.time())+60,
+                     jobs=[dict(hash=value,token=value) for value in ('first','second')])
+        parent = asyncio.StreamReader()
+        parent.feed_data(json.dumps([route]).encode()+b'\n')
+        sent = []
+        pipe = Mock()
+        async def open_parent(factory, stream):
+            return pipe,None
+        async def start(stack, mode, current, bridge=None):
+            # Пускаем обработчик команд в ожидание первой квитанции.
+            await asyncio.sleep(0)
+            session = Mock()
+            session.ready.return_value = True
+            session.controller.return_value = nullcontext((None,object()))
+            return session
+        def emit(**event):
+            if event['type']=='saved':
+                sent.append(event['hash'])
+                parent.feed_data(json.dumps(dict(seq=event['seq'],ok=True)).encode()+b'\n')
+                if len(sent)==2:
+                    parent.feed_eof()
+        async def acknowledge(tor,host,ctx,peer,token,**kwargs):
+            return token
+        with ExitStack() as stack:
+            def replace(name,value):
+                stack.enter_context(patch.object(mail,name,value))
+            stack.enter_context(patch.object(asyncio.get_running_loop(),'connect_read_pipe',open_parent))
+            stack.enter_context(patch.object(asyncio,'StreamReader',return_value=parent))
+            replace('direct_allowed',lambda:False)
+            lease = Mock()
+            lease.current.return_value=True
+            lease.confirmed.return_value='obfs4'
+            replace('BridgeLease',lambda:lease)
+            replace('started',start)
+            replace('emit',emit)
+            replace('PersonalOnion',Mock())
+            auth=Mock()
+            auth.lease.return_value=nullcontext()
+            replace('TorClientAuthLeases',lambda tor:auth)
+            replace('serve_onion_listener',AsyncMock(return_value=Mock()))
+            replace('contexts',lambda *args,ratings=False:(None,None))
+            replace('circuit',AsyncMock(return_value=True))
+            replace('_token',lambda value:value)
+            replace('send_one',acknowledge)
+            await asyncio.wait_for(mail.serve(),3)
+        self.assertEqual(sent,['first','second'])
+        lease.confirmed.assert_called_once()
+        lease.close.assert_called_once()
+        pipe.close.assert_called_once()
+
+    def test_delivery_timing_accumulates_failed_attempts_without_backoff(self):
+        signal=transport.RouteSignal(None,lambda:True,repeat=True)
+        signal.refreshed=signal.used=True
+        signal.followup.refreshed=signal.followup.used=signal.followup.won=True
+        timer=mail.DeliveryTiming()
+        with patch.object(mail,'time') as clock:
+            clock.monotonic.side_effect=[0,60,62,70,72,76]
+            timer.progress('route')
+            timer.finish(transport.RouteSignal(None,lambda:True))
+            for stage in ('route','secure','receipt'):
+                timer.progress(stage)
+            timer.finish(signal)
+        self.assertEqual(timer.snapshot(),dict(attempts=2,routeMs=68000,secureMs=2000,receiptMs=4000,
+                         refreshes=2,spares=2,renewals=1,renewalWins=1))
+
+    async def test_refresh_while_both_socks_wait_never_opens_three_streams(self):
+        pub=b'a'*32
+        checksum=hashlib.sha3_256(b'.onion checksum'+pub+b'\x03').digest()[:2]
+        host=base64.b32encode(pub+checksum+b'\x03').lower().decode()+'.onion'
+        tor=Mock()
+        tor.controller.side_effect=lambda:nullcontext((None,Mock()))
+        lookup=mail.RecipientLookup()
+        lookup.STALL_SECONDS=lookup.EVENT_SECONDS=.005
+        lookup.EARLY_RETRY_SECONDS=.05
+        slots=asyncio.Semaphore(1)
+        events=[]
+        async def open_socket(*args):
+            number=1+sum(e>0 for e in events)
+            events.append(number)
+            try:
+                if number==3:return self.writer
+                await asyncio.Future()
+            finally:
+                events.append(-number)
+        with patch.object(mail,'command') as fetch, patch.object(transport,'tor_socket',open_socket):
+            async with lookup.pending(tor,host,lambda:True,slots,repeat=True) as signal:
+                result=await asyncio.wait_for(mail.recipient_socket(tor,host,lambda:True,signal),2)
+                self.assertIs(result,self.writer)
+                self.assertEqual(events,[1,2,-2,3,-3,-1])
+                self.assertTrue(signal.used and signal.followup.used and signal.followup.won)
+                self.assertFalse(signal.won)
+                self.assertEqual(fetch.call_count,2)
+                self.assertFalse(slots.locked())
+            async with lookup.pending(tor,host,lambda:True,slots,repeat=True) as later:
+                self.assertIsNone(later.followup)
+                await asyncio.sleep(.02)
+                self.assertEqual(fetch.call_count,2)
+
+    async def test_late_success_during_rotation_keeps_socket_and_no_third_dial(self):
+        slots=asyncio.Semaphore(1)
+        signal=transport.RouteSignal(slots,lambda:True,repeat=True)
+        signal.refreshed=signal.followup.refreshed=True
+        signal.ready.set()
+        attempts=[]
+        async def open_socket(*args):
+            attempts.append(1)
+            if len(attempts)==1:await asyncio.Future()
+            signal.followup.ready.set()
+            try:await asyncio.Future()
+            except asyncio.CancelledError:return self.writer
+        with patch.object(transport,'tor_socket',open_socket):
+            self.assertIs(await asyncio.wait_for(mail.recipient_socket(None,'target',lambda:True,signal),1),self.writer)
+        self.assertEqual(len(attempts),2)
+        self.assertFalse(slots.locked() or signal.followup.used)
+        self.assertTrue(signal.won)
+        self.writer.close.assert_not_called()
+
+    async def test_no_renewal_after_revocation_while_previous_spare_closes(self):
+        slots=asyncio.Semaphore(1)
+        active=True
+        signal=transport.RouteSignal(slots,lambda:active,repeat=True)
+        signal.refreshed=signal.followup.refreshed=True
+        signal.ready.set()
+        attempts=[]
+        async def open_socket(*args):
+            nonlocal active
+            attempts.append(1)
+            if len(attempts)==1:await asyncio.Future()
+            signal.followup.ready.set()
+            try:await asyncio.Future()
+            finally:active=False
+        with patch.object(transport,'tor_socket',open_socket),self.assertRaises(ValueError):
+            await asyncio.wait_for(mail.recipient_socket(None,'target',lambda:active,signal),1)
+        self.assertEqual(len(attempts),2)
+        self.assertFalse(slots.locked() or signal.followup.used)
+
+    async def test_timeout_of_primary_leaves_spare_alive_during_next_lookup(self):
+        slots=asyncio.Semaphore(1)
+        signal=transport.RouteSignal(slots,lambda:True,repeat=True)
+        signal.refreshed=signal.followup.refreshed=True
+        signal.ready.set()
+        second=asyncio.Event()
+        release=asyncio.Event()
+        events=[]
+        async def open_socket(*args):
+            number=len(events)+1
+            events.append(number)
+            if number==1:
+                await second.wait()
+                raise asyncio.TimeoutError()
+            if number==2:
+                second.set()
+                await release.wait()
+                return self.writer
+            release.set()
+            await asyncio.Future()
+        with patch.object(transport,'tor_socket',open_socket):
+            task=asyncio.create_task(mail.recipient_socket(None,'target',lambda:True,signal))
+            await asyncio.wait_for(second.wait(),1)
+            for _ in range(10):
+                if not slots.locked():break
+                await asyncio.sleep(.01)
+            self.assertFalse(slots.locked())
+            signal.followup.ready.set()
+            self.assertIs(await asyncio.wait_for(task,1),self.writer)
+        self.assertEqual(events,[1,2,3])
+        self.assertTrue(signal.won and signal.followup.used)
+        self.assertFalse(signal.followup.won or slots.locked())
+
+    async def test_cancel_during_second_lookup_releases_slot_and_both_pending_requests(self):
+        slots=asyncio.Semaphore(1)
+        signal=transport.RouteSignal(slots,lambda:True,repeat=True)
+        signal.refreshed=signal.followup.refreshed=True
+        signal.ready.set()
+        opened=[]
+        closed=[]
+        waiting=asyncio.Event()
+        async def open_socket(*args):
+            n=len(opened)+1
+            opened.append(n)
+            if n==2:signal.followup.ready.set()
+            if n==3:waiting.set()
+            try:await asyncio.Future()
+            finally:closed.append(n)
+        with patch.object(transport,'tor_socket',open_socket):
+            task=asyncio.create_task(mail.recipient_socket(None,'target',lambda:True,signal))
+            await asyncio.wait_for(waiting.wait(),1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):await asyncio.wait_for(task,1)
+        self.assertEqual(sorted(closed),[1,2,3])
+        self.assertFalse(slots.locked())
+
+    def test_only_one_early_retry_per_route(self):
+        pub=b'a'*32
+        checksum=hashlib.sha3_256(b'.onion checksum'+pub+b'\x03').digest()[:2]
+        host=base64.b32encode(pub+checksum+b'\x03').decode().lower()+'.onion'
+        tor=Mock()
+        tor.controller.side_effect=lambda:nullcontext((None,Mock()))
+        lookup=mail.RecipientLookup()
+        clock=Mock()
+        with patch.object(mail,'time',clock), patch.object(mail,'command') as fetch:
+            for when,expected in [(100,1),(144,1),(145,2),(324,2),(325,3),(370,3)]:
+                clock.monotonic.return_value=when
+                lookup.refresh(tor,host,lambda:True)
+                self.assertEqual(fetch.call_count,expected)
+
+    async def test_only_matching_descriptor_wakes_spare_and_closes_observer(self):
+        pub=b'a'*32
+        checksum=hashlib.sha3_256(b'.onion checksum'+pub+b'\x03').digest()[:2]
+        name=base64.b32encode(pub+checksum+b'\x03').lower()
+        host=name.decode()+'.onion'
+        tor=Mock()
+        a,b=socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        class Events:
+            def __enter__(self):return a, 'observer'
+            def __exit__(self,*args):a.close()
+        tor.controller.side_effect=[Events(),nullcontext((None,'control'))]
+        lookup=mail.RecipientLookup()
+        lookup.STALL_SECONDS=0
+        pool=asyncio.Semaphore(1)
+        entered=asyncio.Event()
+        async def open_socket(*args):
+            if not entered.is_set():
+                entered.set()
+                await asyncio.Future()
+            return self.writer
+        with patch.object(mail,'command') as fetch, patch.object(transport,'tor_socket',open_socket):
+            async with lookup.pending(tor,host,lambda:True,pool) as signal:
+                task=asyncio.create_task(mail.recipient_socket(tor,host,lambda:True,signal))
+                await asyncio.wait_for(entered.wait(),1)
+                b.sendall(b'650 HS_DESC RECEIVED '+b'b'*56+b' NO_AUTH UNKNOWN\r\n'
+                          b'650 HS_DESC FAILED '+name+b' NO_AUTH UNKNOWN\r\n650 HS_DESC REC')
+                await asyncio.sleep(.02)
+                self.assertFalse(signal.ready.is_set())
+                self.assertFalse(task.done())
+                b.sendall(b'EIVED '+name+b' NO_AUTH UNKNOWN\r\n')
+                self.assertIs(await asyncio.wait_for(task,1),self.writer)
+                self.assertTrue(signal.received and signal.used and signal.won)
+                self.assertFalse(pool.locked())
+            self.assertEqual(a.fileno(),-1)
+            self.assertEqual([x.args for x in fetch.call_args_list],
+                             [('observer',b'SETEVENTS HS_DESC'),('control',b'HSFETCH '+name)])
+
+    async def test_silent_observer_fallback_and_revocation(self):
+        pub=b'b'*32
+        checksum=hashlib.sha3_256(b'.onion checksum'+pub+b'\x03').digest()[:2]
+        host=base64.b32encode(pub+checksum+b'\x03').lower().decode()+'.onion'
+        tor=Mock()
+        tor.controller.side_effect=lambda:nullcontext((None,Mock()))
+        for revoke in [False,True]:
+            active=True
+            lookup=mail.RecipientLookup()
+            lookup.STALL_SECONDS=0
+            lookup.EVENT_SECONDS=.05
+            with patch.object(mail,'command'):
+                async with lookup.pending(tor,host,lambda:active,asyncio.Semaphore(1)) as signal:
+                    await asyncio.sleep(.01)
+                    self.assertTrue(signal.refreshed)
+                    active=not revoke
+                    await asyncio.sleep(.06)
+                    self.assertEqual(signal.ready.is_set(),not revoke)
+                    self.assertFalse(signal.received)
+                    if revoke:self.assertIsNone(signal())
+
+    async def test_ready_spare_never_steals_a_busy_slot(self):
+        signal=transport.RouteSignal(asyncio.Semaphore(0),lambda:True)
+        signal.refreshed=True
+        signal.ready.set()
+        async def open_socket(*args):
+            await asyncio.sleep(.01)
+            return self.writer
+        with patch.object(transport,'tor_socket',AsyncMock(side_effect=open_socket)) as dial:
+            sock=await asyncio.wait_for(mail.recipient_socket(None,'target',lambda:True,signal),1)
+            self.assertIs(sock,self.writer)
+            self.assertFalse(signal.used or signal.won)
+            dial.assert_awaited_once()
+
+    async def test_cancel_pending_descriptor_clears_observer_and_timer(self):
+        pub=b'c'*32
+        checksum=hashlib.sha3_256(b'.onion checksum'+pub+b'\x03').digest()[:2]
+        host=base64.b32encode(pub+checksum+b'\x03').lower().decode()+'.onion'
+        a,b=socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        class Events:
+            def __enter__(self):return a, 'observer'
+            def __exit__(self,*args):a.close()
+        tor=Mock()
+        tor.controller.side_effect=[Events(),nullcontext((None,'control'))]
+        lookup=mail.RecipientLookup()
+        lookup.STALL_SECONDS=0
+        waiting=asyncio.Event()
+        async def blocked():
+            async with lookup.pending(tor,host,lambda:True,asyncio.Semaphore(1)) as signal:
+                await signal.ready.wait()
+        with patch.object(mail,'command',side_effect=lambda s,c:waiting.set() if s=='control' else None):
+            task=asyncio.create_task(blocked())
+            await asyncio.wait_for(waiting.wait(),1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):await asyncio.wait_for(task,1)
+            self.assertEqual(a.fileno(),-1)
+
+    def test_limit_recipient_lookups_and_only_after_route_failures(self):
+        pub = b'a'*32
+        checksum = hashlib.sha3_256(b'.onion checksum'+pub+b'\x03').digest()[:2]
+        name = base64.b32encode(pub+checksum+b'\x03').lower()
+        host = name.decode() + '.onion'
+        tor = Mock()
+        stream = Mock()
+        tor.controller.side_effect = lambda: nullcontext((None, stream))
+        lookup = mail.RecipientLookup()
+        with patch.object(mail, 'command') as fetch:
+            for stage in ['route','secure','receipt','local','route']:
+                lookup.retry(tor, host, lambda: True, stage)
+            lookup.retry(tor, host, lambda: False, 'route')
+            fetch.assert_not_called()
+            for _ in range(8):
+                lookup.retry(tor, host, lambda: True, 'route')
+            fetch.assert_called_once_with(stream, b'HSFETCH '+name)
+            lookup.allowed_at = 0
+            with self.assertRaises(ValueError):
+                lookup.retry(tor, 'invalid', lambda: True, 'route')
+            fetch.assert_called_once()
+
+    async def test_delayed_lookup_once_and_cancel_on_completion(self):
+        pub=b'a'*32
+        checksum=hashlib.sha3_256(b'.onion checksum'+pub+b'\x03').digest()[:2]
+        name=base64.b32encode(pub+checksum+b'\x03').lower()
+        host=name.decode()+'.onion'
+        tor,stream=Mock(),Mock()
+        tor.controller.side_effect=lambda:nullcontext((None,stream))
+        lookup=mail.RecipientLookup()
+        lookup.STALL_SECONDS=0
+        current=True
+        with patch.object(mail,'command') as fetch:
+            async with lookup.pending(tor,host,lambda:True):
+                pass
+            async with lookup.pending(tor,host,lambda:current):
+                current=False
+                await asyncio.sleep(.01)
+            fetch.assert_not_called()
+            async with lookup.pending(tor,host,lambda:True,stream) as spare:
+                self.assertIsNone(spare())
+                await asyncio.sleep(.01)
+                fetch.assert_called_once_with(stream,b'HSFETCH '+name)
+                self.assertIs(spare(),stream)
+            for _ in range(3):
+                lookup.retry(tor,host,lambda:True,'route')
+            async with lookup.pending(tor,host,lambda:True,stream) as spare:
+                await asyncio.sleep(.01)
+                self.assertIsNone(spare())
+            fetch.assert_called_once()
+
+    async def test_no_spare_when_tor_rejects_refresh(self):
+        pub = b'a'*32
+        checksum = hashlib.sha3_256(b'.onion checksum'+pub+b'\x03').digest()[:2]
+        host = base64.b32encode(pub+checksum+b'\x03').lower().decode()+'.onion'
+        tor = Mock()
+        tor.controller.side_effect = lambda:nullcontext((None,Mock()))
+        lookup = mail.RecipientLookup()
+        lookup.STALL_SECONDS = 0
+        with patch.object(mail,'command',side_effect=RuntimeError()) as fetch:
+            async with lookup.pending(tor,host,lambda:True,asyncio.Semaphore(1)) as spare:
+                await asyncio.sleep(.01)
+                fetch.assert_called_once()
+                self.assertIsNone(spare())
+
+    async def test_regular_route_does_not_consume_extra_slot(self):
+        spare = Mock(side_effect=AssertionError())
+        with patch.object(transport, 'tor_socket', AsyncMock(return_value=self.writer)) as dial:
+            result = await mail.recipient_socket(None,'target',lambda:True,spare)
+            self.assertIs(result,self.writer)
+            dial.assert_awaited_once()
+            spare.assert_not_called()
+
+    async def test_slow_route_uses_same_tor_and_closes_loser(self):
+        slots = asyncio.Semaphore(1)
+        first, second = Mock(), Mock()
+        tor = object()
+        started = asyncio.Event()
+        async def open_socket(proxy, host):
+            self.assertIs(proxy, tor)
+            self.assertEqual(host, 'target')
+            if not started.is_set():
+                started.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    return first  # Успел подключиться при отмене.
+            self.assertTrue(slots.locked())
+            return second
+        with patch.object(transport, 'tor_socket', open_socket):
+            result = await mail.recipient_socket(tor, 'target', lambda:True, lambda:slots, delay=0)
+        self.assertIs(result, second)
+        first.close.assert_called_once()
+        second.close.assert_not_called()
+        self.assertFalse(slots.locked())
+
+    async def test_no_extra_socket_when_busy_or_no_refresh(self):
+        for slots in (asyncio.Semaphore(0), None):
+            async def fast(*args):
+                await asyncio.sleep(.01)
+                return self.writer
+            with patch.object(transport, 'tor_socket', AsyncMock(side_effect=fast)) as dial:
+                result = await mail.recipient_socket(None, 'target', lambda:True, lambda:slots, delay=0)
+                self.assertIs(result, self.writer)
+                dial.assert_awaited_once()
+
+    async def test_slow_bootstrap_does_not_skip_reverse_or_run_it_too_soon(self):
+        with patch.object(mail.time,'monotonic',return_value=150):
+            attempt=mail.StartupAttempt(100,270)
+            self.assertEqual(attempt.delay(),5)
+            self.assertIsNone(mail.StartupAttempt(100,154).delay())
+
+    async def test_only_one_device_exchange_on_concurrent_channels(self):
+        for first in (True,False):
+            opening = mail.DeviceOpening()
+            closed = Mock()
+            opening.extra.callback(closed)
+            ready, release = asyncio.Event(), asyncio.Event()
+            async def linked(reader, writer, route, peer, current, confirm, restart):
+                await confirm(0,'device',None,current)
+                ready.set()
+                await release.wait()
+            def receive(writer,extra):
+                return opening.receive(None,writer,self.route,self.peer,lambda:True,self.confirm,self.finish,extra)
+            with patch.object(mail,'device_exchange',linked):
+                accepted = asyncio.create_task(receive(self.writer,first))
+                await asyncio.wait_for(ready.wait(),1)
+                loser = Mock()
+                await receive(loser,not first)
+                loser.close.assert_called_once()
+                self.confirm.assert_awaited_once()
+                self.assertIs(self.confirm.await_args.kwargs['startup'],first)
+                self.confirm.reset_mock()
+                if first:
+                    closed.assert_not_called()
+                else:
+                    closed.assert_called_once()
+                release.set()
+                await accepted
+                self.assertFalse(opening.busy)
+                self.assertFalse(opening.available())
+                closed.assert_called_once()
+
+    async def test_reverse_schedule_stops_after_two_and_respects_expiry(self):
+        with patch.object(mail.time,'monotonic',return_value=103) as clock, patch.object(mail.asyncio,'sleep',AsyncMock()):
+            attempt=mail.StartupAttempt(100,220)
+            self.assertEqual(attempt.delay(),23)
+            clock.return_value=126
+            self.assertTrue(await attempt.wait())
+            self.assertEqual(attempt.delay(),30)
+            clock.return_value=156
+            self.assertTrue(await attempt.wait())
+            self.assertFalse(await attempt.wait())
+            self.assertEqual(attempt.attempts,2)
+            self.assertFalse(await mail.StartupAttempt(100,150).wait())
+
+    async def test_logical_server_commits_only_the_winning_first_frame(self):
+        opening = mail.DeviceOpening()
+        readers = [asyncio.StreamReader(),asyncio.StreamReader()]
+        writers = [self.writer,Mock()]
+        writers[1].get_extra_info.return_value = self.writer.get_extra_info.return_value
+        writers[1].drain = AsyncMock()
+        gate, entered = asyncio.Event(), asyncio.Event()
+        async def hold(*args, **kwargs):
+            entered.set()
+            await gate.wait()
+            return dict(packet=None,restart=True)
+        self.confirm.side_effect = hold
+        async def feed(i):
+            sink = Mock()
+            sink.drain = AsyncMock()
+            sink.write.side_effect = readers[i].feed_data
+            await mail._write(sink,dict(deviceSync=1,bytes=0,received=None))
+        sessions = [asyncio.create_task(opening.receive(readers[i],writers[i],self.route,self.peer,
+                    lambda:True,self.confirm,self.finish,bool(i))) for i in range(2)]
+        try:
+            await asyncio.sleep(.01)
+            self.assertFalse(opening.busy)
+            await feed(1)
+            await asyncio.wait_for(entered.wait(),1)
+            await feed(0)
+            await asyncio.wait_for(sessions[0],1)
+            self.confirm.assert_awaited_once()
+            self.assertTrue(self.confirm.await_args.kwargs['startup'])
+            self.assertTrue(opening.busy)
+            writers[0].write.assert_not_called()
+        finally:
+            gate.set()
+            for reader in readers:
+                reader.feed_eof()
+            await asyncio.gather(*sessions)
+        self.assertTrue(opening.idle.is_set())
+        self.assertFalse(opening.available())
+        self.finish.assert_called_once()
+
+    async def test_logical_client_sends_only_one_greeting(self):
+        opening = mail.DeviceOpening()
+        route = dict(self.route,meet={'listen':False})
+        reader = asyncio.StreamReader()
+        task = asyncio.create_task(opening.receive(reader,self.writer,route,self.peer,lambda:True,
+                                   self.confirm,self.finish,True))
+        try:
+            await asyncio.sleep(.01)
+            self.assertTrue(opening.busy)
+            loser=Mock()
+            await opening.receive(None,loser,route,self.peer,lambda:True,self.confirm,self.finish,False)
+            loser.close.assert_called_once()
+            loser.write.assert_not_called()
+            self.writer.write.assert_called_once()
+            self.confirm.assert_not_awaited()
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+        self.assertFalse(opening.busy)
+        self.writer.close.assert_called_once()
+
+    async def test_expired_or_revoked_window_does_not_confirm(self):
+        for allowed in (False,True):
+            opening=mail.DeviceOpening()
+            if allowed:opening.deadline=0
+            writer=Mock()
+            await opening.receive(None,writer,self.route,self.peer,lambda:allowed,self.confirm,self.finish,True)
+            self.confirm.assert_not_awaited()
+            writer.close.assert_called_once()
+        with patch.object(mail,'device_exchange',AsyncMock()) as primary:
+            await opening.receive(None,self.writer,self.route,self.peer,lambda:True,self.confirm,self.finish,False)
+            primary.assert_awaited_once()
+
+    async def test_slot_returned_on_revocation_or_cancellation(self):
+        for cancellation in (False, True):
+            current = True
+            slots = asyncio.Semaphore(1)
+            started = asyncio.Event()
+            release = asyncio.Event()
+            first, second = Mock(), Mock()
+            async def connect(*args):
+                sock = second if slots.locked() else first
+                if slots.locked():
+                    started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    pass
+                return sock
+            with patch.object(transport, 'tor_socket', connect):
+                task = asyncio.create_task(mail.recipient_socket(None, 'target', lambda:current,
+                                                                 lambda:slots, delay=.01))
+                await asyncio.wait_for(started.wait(), 1)
+                if cancellation:
+                    task.cancel()
+                else:
+                    current = False
+                    release.set()
+                with self.assertRaises((asyncio.CancelledError, ValueError, RuntimeError)):
+                    await task
+                first.close.assert_called_once()
+                second.close.assert_called_once()
+                self.assertFalse(slots.locked())
+
+    async def test_both_fail_or_second_fails_before_first_succeeds(self):
+        for fail in (True,False):
+            slots = asyncio.Semaphore(1)
+            async def connect(*args):
+                if slots.locked():
+                    raise OSError()
+                await asyncio.sleep(.025)
+                if fail:
+                    raise OSError()
+                return self.writer
+            with patch.object(transport, 'tor_socket', connect):
+                route = mail.recipient_socket(None, 'target', lambda:True, lambda:slots, delay=.01)
+                if fail:
+                    with self.assertRaises(OSError):
+                        await route
+                else:
+                    self.assertIs(await route, self.writer)
+                self.assertFalse(slots.locked())
+
+    async def test_roles_and_pins(self):
+        self.assertEqual(self.peer, mail.meeting_certificate(mail.b64(b'x'*32), 'server'))
+        self.assertNotEqual(self.peer, mail.meeting_certificate(mail.b64(b'x'*32), 'client'))
+        self.route['meet']['listen'] = False
+        self.writer.get_extra_info.return_value.getpeercert.return_value = b'wrong'
+        with self.assertRaises(ValueError):
+            await self.exchange()
+        self.writer.write.assert_not_called()
+        self.writer.close.assert_called_once()
+        self.confirm.assert_not_awaited()
+
+    async def test_denied_or_locked_never_replies(self):
+        self.confirm.return_value = False
+        await self.exchange({'intro': self.other})
+        self.confirm.assert_awaited_once()
+        await self.exchange({'intro': self.other}, current=lambda: False)
+        self.confirm.assert_awaited_once()
+        self.writer.write.assert_not_called()
+        self.finish.assert_not_called()
+
+    async def test_no_ratings_in_bootstrap(self):
+        await self.exchange({'intro': self.other, 'job': 'not permitted'})
+        with self.assertRaises(ValueError):
+            await self.exchange({'intro': 'alt://reputation-graph/v2/invalid'})
+        self.writer.write.assert_not_called()
+        self.confirm.assert_not_awaited()
+
+    async def test_lost_receipt_then_same_intro(self):
+        with self.assertRaises(asyncio.IncompleteReadError):
+            await self.exchange({'intro': self.other})
+        self.finish.assert_not_called()
+        self.confirm.side_effect = [True, 'linked']
+        await self.exchange({'intro': self.other}, {'received': mail.intro_hash(self.offer)})
+        self.assertEqual([x.args[1] for x in self.confirm.await_args_list], ['intro', 'intro', 'introAck'])
+        self.finish.assert_called_once()
+
+    async def test_wrong_receipt_cannot_end_meeting(self):
+        self.confirm.return_value = True
+        await self.exchange({'intro': self.other}, {'received': mail.intro_hash(self.other)})
+        self.confirm.assert_awaited_once()
+        self.finish.assert_not_called()
+
+    async def test_client_only_acknowledges_saved_offer(self):
+        self.route['meet']['listen'] = False
+        self.confirm.return_value = False
+        await self.exchange({'intro': self.other})
+        self.assertEqual(self.writer.write.call_count, 1)
+        self.confirm.return_value = 'linked'
+        await self.exchange({'intro': self.other})
+        self.assertEqual(self.writer.write.call_count, 3)
+        self.assertIn(mail.intro_hash(self.other).encode(), self.writer.write.call_args.args[0])
+        self.finish.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()

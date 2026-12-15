@@ -5,4 +5,6 @@ Wants=tor.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=4min
+TimeoutStopSec=5s
 ExecStart=/usr/local/bin/altnet-peers-refresh.sh

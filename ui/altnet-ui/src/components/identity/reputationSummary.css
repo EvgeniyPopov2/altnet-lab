@@ -1,0 +1,50 @@
+.rep-summary {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--an-line, #3b4541);
+  border-radius: 14px;
+  padding: 16px;
+  color: var(--an-ink, #edf2eb);
+}
+.rep-summary h3, .rep-summary p { margin: 0; }
+.rep-summary p { color: var(--an-muted, #a5b1aa); font-size: .86rem; line-height: 1.5; }
+.rep-summary-counts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.rep-summary-counts div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  border: 1px solid var(--an-line, #3b4541);
+  border-radius: 9px;
+  padding: 6px 10px;
+}
+.rep-summary-counts dt { font-size: .84rem; }
+.rep-summary-counts dd { margin: 0; font-weight: 700; }
+.rep-summary ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.rep-summary li { display: flex; justify-content: space-between; gap: 12px; font-size: .88rem; }
+.rep-summary li span:first-child { overflow-wrap: anywhere; }
+.rep-summary .rep-summary-conflict { color: var(--an-ink, #edf2eb); font-weight: 600; }
+.rep-received { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:8px 0; }
+.rep-received span { overflow-wrap:anywhere; }
+.rep-send { display:grid; gap:10px; padding:14px; border:1px solid var(--an-line,#3b4541); border-radius:12px; }
+.rep-send h3,.rep-send p { margin:0; }
+.rep-send ul { margin:0; padding-left:20px; overflow-wrap:anywhere; }
+[data-reputation-network] { min-width:0; }
+[data-reputation-network] > label, .rep-send label { display:grid; gap:7px; margin:14px 0; }
+[data-reputation-network] select, [data-reputation-network] input, .rep-send select {
+  box-sizing:border-box;
+  width:100%;
+  min-width:0;
+  min-height:42px;
+  padding:9px 10px;
+  border:1px solid var(--an-line,#465149);
+  border-radius:10px;
+  background:var(--an-bg,#121917);
+  color:var(--an-ink,#edf2eb);
+  font:inherit;
+}
+[data-reputation-network] :is(select,input):focus-visible, .rep-send select:focus-visible {
+  outline:2px solid var(--an-accent,#b9ed84);
+  outline-offset:2px;
+}
+[data-reputation-network] .rep-summary { margin-top:14px; }
+[data-reputation-network] details { margin-top:16px; }

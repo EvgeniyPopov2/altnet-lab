@@ -17,7 +17,24 @@ ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "altnet-workspace-client/"
 # Исходная Windows-сборка зафиксирована в docs/wiki/brauzer-alt.md.
 ARCHIVE_SHA256 = "abb5c96ca5b3a9c1751de1a321b73dbc748ac4dc03479bead1dbc659f030cf7e"
-MODULES = ("NativeWorkspaceShell.sys.mjs", "NativeSessionChannel.sys.mjs", "WorkspaceRecords.sys.mjs", "WorkspaceRecordsFrame.js")
+MODULES = ("NativeWorkspaceShell.sys.mjs", "NativeSessionChannel.sys.mjs", "WorkspaceRecords.sys.mjs",
+           "WorkspaceRecordsFrame.js", "VoiceSession.sys.mjs", "ContactPreviewFrame.js", "AccountRecordsFrame.js")
+
+
+def password_module():
+    # Отдельный модуль Gecko. Его нельзя включать в доступные странице ресурсы.
+    code = """
+      const {buildSync}=require('esbuild');
+      const build=buildSync({entryPoints:['../../browser/tor-browser/native/PasswordRotation.mjs'],
+        platform:'browser',format:'esm',target:'firefox128',bundle:true,metafile:true,
+        nodePaths:[process.cwd()+'/node_modules'],legalComments:'inline',write:false});
+      const files=Object.keys(build.metafile.inputs);
+      if(files.some(name=>name.startsWith('../../tests/') || name.includes('/tests/')) ||
+         Object.values(build.metafile.outputs).some(output=>output.imports.length))
+        throw Error('Unexpected native dependency');
+      process.stdout.write(build.outputFiles[0].contents);
+    """
+    return subprocess.check_output(["node","-e",code],cwd=ROOT/"ui/altnet-ui")
 
 
 # Эти два элемента browser/omni.ja в эталонной сборке содержат обычный JS.
@@ -78,8 +95,12 @@ def main():
     parser.add_argument("--dist", type=Path, default=ROOT / "ui/altnet-ui/dist")
     parser.add_argument("--temp", required=True, type=Path, help="Каталог временных данных на H:")
     parser.add_argument("--installed-client", type=Path, help="Привязать панель к уже работающей установке Windows")
+    parser.add_argument("--mail-tor", type=Path, help="Подписанный установщик Tor Browser для проверки компонентов почтового ящика")
+    parser.add_argument("--mail-seed", type=Path, help="Подписанный начальный каталог мостов с .asc рядом")
     args = parser.parse_args()
     active = {}
+    if bool(args.mail_tor)!=bool(args.mail_seed):
+        parser.error("Нужны одновременно --mail-tor и --mail-seed")
     if args.installed_client:
         root = args.installed_client.resolve(strict=True)
         if os.name != "nt" or not (root / "scripts/bridge_client.py").is_file() or not (root / "state/client.lock").is_file():
@@ -154,6 +175,12 @@ def main():
         archive = target / "omni.ja"
         replacement = created / "workspace-omni.new"
         modules = {"moz-src/browser/components/abouttor/" + name: (ROOT / "browser/tor-browser/native" / name).read_bytes() for name in MODULES}
+        if args.mail_tor:
+            from windows_mail_bundle import bundle
+            client=json.loads(active["altnet-native/installed.json"]) if args.installed_client else None
+            manifest=bundle(target,args.mail_tor.resolve(strict=True),args.mail_seed.resolve(strict=True),client=client)
+            active["altnet-native/mail.json"]=json.dumps(manifest,sort_keys=True).encode("ascii")
+        modules["moz-src/browser/components/abouttor/PasswordRotation.sys.mjs"] = password_module()
         with zipfile.ZipFile(archive, "r") as old, zipfile.ZipFile(replacement, "w") as new:
             names = old.namelist()
             if any(names.count(name) > 1 or (not args.archive and name.endswith("/NativeWorkspaceShell.sys.mjs") and name not in names) for name in modules) or any(name.startswith((PREFIX, "altnet-native/")) for name in names):

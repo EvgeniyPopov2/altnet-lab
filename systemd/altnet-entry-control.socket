@@ -1,0 +1,13 @@
+[Unit]
+Description=Локальное управление точкой входа AltNet
+
+[Socket]
+ListenStream=/run/altnet-entry-control.sock
+SocketMode=0660
+SocketGroup=altnet-entry
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

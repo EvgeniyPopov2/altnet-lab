@@ -1,0 +1,57 @@
+name: Air media tracks
+on:
+  push:
+    branches: [feat/air-media-tracks-v1, feat/network-profiles-bridges-storage]
+    paths:
+      - "browser/tor-browser/linux/air_*.py"
+      - "browser/tor-browser/linux/contact_air.py"
+      - "browser/tor-browser/linux/voice_transport.py"
+      - "tests/voice-transport.py"
+      - "ui/altnet-ui/src/core/rtc/**"
+      - "ui/altnet-ui/src/components/rtc/**"
+      - "ui/altnet-ui/tests/air-tracks.mjs"
+      - "tests/air-*.py"
+      - "tests/external-air-av-probe.py"
+      - "tests/external-air-quality.py"
+      - ".github/workflows/air-tracks.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Protocol, consent, group backpressure and storage accounting
+        run: |
+          python3 -B tests/air-tracks.py
+          python3 -B tests/air-quality-observations.py
+          python3 -B tests/voice-transport.py PlayoutReserveTests
+          python3 -B tests/network-storage-plan.py
+      - name: Native Ubuntu screen capture on an isolated display
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg python3-av python3-numpy python3-pil xvfb xauth x11-utils x11-xserver-utils zenity xdotool
+          XDG_SESSION_TYPE=x11 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24 -noreset" /usr/bin/python3 -B tests/air-native-capture.py
+      - name: Detect truncated speech in a known recording
+        run: |
+          /usr/bin/python3 -IB - <<'PY'
+          import runpy
+          checks = runpy.run_path("tests/air-noise-phases.py")
+          checks["check_segment_evidence"]()
+          checks["check_scoped_voice_counters"]()
+          PY
+      - name: Build application and verify real VP8 through two native endpoints
+        working-directory: ui/altnet-ui
+        env:
+          PYTHON: python3
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx playwright install --with-deps chromium
+          node tests/air-tracks.mjs
+

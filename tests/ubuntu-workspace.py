@@ -44,7 +44,7 @@ class Browser:
 
 
 @contextmanager
-def session(root):
+def session(root, *, executable="/opt/altnet-browser/altnet-browser", headless=True, require_tor_status=True, expected_socket=None):
     data = root / "appdata"
     profile = data / "altnet/browser-profile"
     profile.mkdir(parents=True,exist_ok=True)
@@ -54,7 +54,8 @@ def session(root):
     (profile/"user.js").write_text(f'user_pref("marionette.port",{port});\nuser_pref("privacy.spoof_english",2);\n')
     env={**os.environ,"XDG_DATA_HOME":str(data),"XDG_CACHE_HOME":str(root/"cache")}
     with (root/"firefox.log").open("ab") as log:
-        proc=subprocess.Popen(["/opt/altnet-browser/altnet-browser","-headless","-marionette","--remote-allow-system-access","about:blank"],env=env,stdout=log,stderr=log)
+        args = [str(executable), *(["-headless"] if headless else []), "-marionette", "--remote-allow-system-access", "about:blank"]
+        proc=subprocess.Popen(args,env=env,stdout=log,stderr=log)
         try:
             def connect():
                 if proc.poll() is not None: raise RuntimeError("Gecko завершился, см. "+str(log.name))
@@ -70,13 +71,18 @@ def session(root):
                 wait(lambda:browser.script(WINDOW+"return b?.contentTitle === 'AltNet';"),"startup panel",35)
                 assert browser.script('const {AddonManager}=ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");return AddonManager.getAddonByID(arguments[0]).then(a=>!!a?.isActive);',NS), "NoScript"
                 proxy=browser.script("return [Services.prefs.getIntPref('network.proxy.type'), Services.prefs.getStringPref('network.proxy.socks'), Services.prefs.getIntPref('network.proxy.socks_port'), Services.prefs.getBoolPref('network.proxy.socks_remote_dns')];")
-                assert proxy == [1,"127.0.0.1",9050,True], proxy
-                wait(lambda: browser.panel("return !!win.document.body.innerText.includes(args[0])","Tor · SOCKS доступен"),"индикатор транспорта Ubuntu",50)
+                expected = [1,expected_socket.as_uri(),0,True] if expected_socket else [1,"127.0.0.1",9050,True]
+                assert proxy == expected, proxy
+                if require_tor_status:
+                    wait(lambda: browser.panel("return !!win.document.body.innerText.includes(args[0])","Tor · SOCKS доступен"),"индикатор транспорта Ubuntu",50)
                 try: yield browser
                 finally:
                     try: client.call("Marionette:Quit",{"flags":["eAttemptQuit"]})
                     except (RuntimeError,OSError): pass
-            assert proc.wait(timeout=40)==0, "Аварийный выход Gecko"
+                    # При ошибке теста оболочка первого запуска тоже должна дождаться
+                    # записи настроек Gecko до удаления одноразового профиля.
+                    exit_code=proc.wait(timeout=40)
+            assert exit_code==0, "Аварийный выход Gecko"
         finally:
             if proc.poll() is None:
                 proc.terminate(); proc.wait(timeout=12)
@@ -135,10 +141,20 @@ def publish_site(root, title=None):
 
 
 def read_site(root, address, title, profile):
-    with session(root) as browser:
+    # The protected selector requires a real user gesture, even on a fresh install.
+    with session(root, headless=False, require_tor_status=False) as browser:
+        browser.panel("win.location.hash='#section/profile';return true;")
+        wait(lambda:browser.panel("return !!win.document.querySelector('[data-identity-state=absent]')"),"чистый профиль",35)
+        if profile=="fast":
+            click=runpy.run_path(str(Path(__file__).with_name("ubuntu-password-driver.py")))["click"]
+            click(browser,".an-profile-options button:last-child")
+        wait(lambda:browser.panel("""
+          const policy=await win.altNetSecurity.read();
+          return policy.profile===args[0] && !policy.panic && !win.document.querySelector('[inert]');
+        """,profile),"выбор маршрута",35)
         cold=browser.panel("""
           const key='profile:'+args[0]+':'+args[1], rows=await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto([{op:'read',key}],content));
-          win.localStorage.setItem('altnet.profile.v1',args[0]); return rows[0]===undefined;
+          return rows[0]===undefined;
         """,profile,address.rsplit("/",1)[-1])
         assert cold, "Проверка требует пустого кэша"
         browser.address(address)
@@ -146,7 +162,7 @@ def read_site(root, address, title, profile):
         client.call("Marionette:SetContext",{"value":"content"})
         def loaded():
             info=browser.script("return {frame:!!document.querySelector('iframe'),error:document.querySelector('[role=alert]')?.textContent,uri:location.href}")
-            if info.get("error"): raise RuntimeError(info)
+            if info.get("error"): raise RuntimeError(info["error"])
             return info["frame"]
         wait(loaded,"вкладка с сайтом",145)
         el=client.call("WebDriver:FindElement",{"using":"css selector","value":"iframe"})["value"]

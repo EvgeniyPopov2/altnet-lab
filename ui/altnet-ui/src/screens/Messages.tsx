@@ -1,5 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { ArrowUp, Ellipsis, LockKeyhole, Paperclip, Phone, Settings2, Video, X } from "lucide-react";
+import { AttachmentCard, ConversationText, ReplyExcerpt } from "../components/conversation/MessageParts";
+import { quoteIntoDraft } from "../components/conversation/quoteText";
+import "../components/conversation/dmConversation.css";
+import { RoomMark } from "../design/MotifArt";
 import type { ContactCapabilities, PrivacyProfile } from "../core/policy/types";
 import { computeEsm } from "../core/policy/esm";
 import { checkSendMessage, checkStartCall } from "../core/policy/decisions";
@@ -14,14 +19,15 @@ import type { DmAttachment, DmJournalV1, DmMessage } from "../core/dm/types";
 import { appendMessage, createEmptyJournal, getOrderedMessages, mergeJournals } from "../core/dm/journal";
 import { clearDmJournal, loadDmJournal, saveDmJournal } from "../core/dm/storage";
 import { getOrCreateDeviceId, nextDeviceSeq } from "../core/identity/device";
-import { fileToCid, shortCid } from "../core/content/cid";
-import { getBlob, putFile } from "../core/content/blobStore";
+import { fileToCid } from "../core/content/cid";
+import { putFile } from "../core/content/blobStore";
 import { cdrSanitizeUpload, CdrError } from "../core/security/cdr";
 import { pushSecurityEvent } from "../core/security/bus";
 
 export type DmContact = {
   id: string;
   title: string;
+  callsign?: string;
   subtitle?: string;
   caps: ContactCapabilities;
 };
@@ -31,18 +37,9 @@ type Presence = "online" | "away" | "offline";
 const REACTION_EMOJI = ["👍", "❤️", "😂", "🔥", "👀", "😮"] as const;
 const MAX_ATTACHMENTS_PER_MESSAGE = 4;
 
-function fmtBytes(n: number): string {
-  const v = Math.max(0, n || 0);
-  if (v < 1024) return `${v} B`;
-  const kb = v / 1024;
-  if (kb < 1024) return `${kb.toFixed(kb < 10 ? 1 : 0)} KB`;
-  const mb = kb / 1024;
-  return `${mb.toFixed(mb < 10 ? 1 : 0)} MB`;
-}
-
-function isImageMime(mime: string): boolean {
-  const m = (mime || "").toLowerCase();
-  return m.startsWith("image/") && m !== "image/svg+xml";
+function replyText(message: DmMessage) {
+  if (message.deletedAt) return "Сообщение удалено";
+  return message.text || message.attachments?.[0]?.name || "Сообщение";
 }
 
 function hhmm(ts: number): string {
@@ -179,17 +176,19 @@ type MsgMenuState =
     y: number;
   };
 
-export default function Messages({
-  profile,
-  dm,
-  onStartCall,
-  onOpenVoiceVideoSettings,
-}: {
+type MessagesProps = {
   profile: PrivacyProfile;
   dm: DmContact;
   onStartCall: (call: CallWindowModel) => void;
   onOpenVoiceVideoSettings?: () => void;
-}) {
+  onOpenSite?: (address: string, trigger: HTMLButtonElement) => void;
+};
+
+export default function Messages(props: MessagesProps) {
+  return <Conversation key={props.dm.id} {...props}/>;
+}
+
+function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOpenSite }: MessagesProps) {
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
   const remoteActorId = useMemo(() => `contact:${dm.id}`, [dm.id]);
 
@@ -276,23 +275,10 @@ export default function Messages({
   const ordered = useMemo(() => getOrderedMessages(journal), [journal]);
   const byId = useMemo(() => new Map(ordered.map((m) => [m.id, m])), [ordered]);
 
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const menuDialog = useRef<HTMLDialogElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    // при смене диалога
-    const loaded = loadDmJournal(dm.id);
-    const next = loaded ?? seedJournal(dm.id);
-    setJournal(next);
-    if (!loaded) saveDmJournal(dm.id, next);
-
-    setDraft("");
-    setReplyToId(null);
-    setPendingAttachments([]);
-    setAttachBusy(false);
-    setMenu({ open: false });
-    setMergeHint(null);
-  }, [dm.id]);
 
   useEffect(() => {
     setPresence(inferPresence(dm.subtitle));
@@ -300,17 +286,26 @@ export default function Messages({
   }, [dm.id, dm.subtitle]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const thread = threadRef.current;
+    if (thread) thread.scrollTop = thread.scrollHeight;
   }, [ordered.length, dm.id]);
 
-  useEffect(() => {
-    if (!menu.open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenu({ open: false });
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+  useLayoutEffect(() => {
+    if (menu.open && menuDialog.current && !menuDialog.current.open) menuDialog.current.showModal();
   }, [menu.open]);
+
+  function jumpToMessage(id: string) {
+    const target = document.getElementById("dm-message-" + id);
+    if (!target || !threadRef.current?.contains(target)) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center", behavior: "instant" });
+  }
+
+  function focusComposer() {
+    menuDialog.current?.close();
+    setMenu({ open: false });
+    composerRef.current?.focus();
+  }
 
   const e2eBadge = e2eReady ? (
     <Badge kind="ok" title="Сквозное шифрование установлено">
@@ -318,13 +313,13 @@ export default function Messages({
     </Badge>
   ) : (
     <Badge kind="deny" title="Без E2E отправка запрещена (fail-closed)">
-      ⛔ E2E
+      <LockKeyhole size={12} aria-hidden="true"/> Нет защищённой сессии
     </Badge>
   );
 
   const sessionBadge = esm.commonPath ? (
     <Badge kind={esm.family === "anon" ? "warn" : "ok"} title={esm.reason}>
-      {esm.family === "anon" ? "🕶️" : "⚡"} Маршрут (мок): {esm.family.toUpperCase()}
+      Маршрут (мок) · {esm.family.toUpperCase()}
       {esm.compat ? " (compat)" : ""}
     </Badge>
   ) : (
@@ -500,7 +495,7 @@ export default function Messages({
   function openMenuAt(messageId: string, x: number, y: number) {
     const padding = 12;
     const w = 248;
-    const h = 292; // чуть с запасом (есть опциональный пункт про CID вложений)
+    const h = 402;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const nx = Math.max(padding, Math.min(x, vw - w - padding));
@@ -608,8 +603,8 @@ export default function Messages({
         rtc: decision.rtc ?? computeRtcPolicy(decision.esm),
       },
       participants: [
-        { id: "me", name: "Вы", label: "вы" },
-        { id: dm.id, name: dm.title, label: "контакт" },
+        { id: "me", name: "Вы", label: "вы", callsign: "me" },
+        { id: dm.id, name: dm.title, label: "контакт", callsign: dm.callsign },
       ],
     });
   }
@@ -697,47 +692,37 @@ export default function Messages({
   const replyPreview = replyToId ? byId.get(replyToId) : null;
 
   return (
-    <div className="h-full min-h-0 flex flex-col gap-4">
+    <div className="dm-conversation">
       {/* Заголовок диалога */}
-      <div className="rounded-2xl border border-white/10 bg-white/5 px-4 py-3">
+      <header className="dm-head">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-white/90 font-semibold flex items-center gap-2">
-              <span className={`inline-block h-2.5 w-2.5 rounded-full ${presenceDot(presence)}`} />
-              <span>{dm.title}</span>
-              <span className="text-xs text-white/50">· {presenceLabel(presence)}</span>
-              {remoteTyping && <span className="text-xs text-white/50">· печатает…</span>}
+          <div className="altnet-conversation-heading">
+            {dm.callsign && <RoomMark motif="callsign" roomId={dm.callsign} />}
+            <div className="min-w-0">
+              <div className="text-white/90 font-semibold flex flex-wrap items-center gap-2">
+                <span className={`inline-block h-2.5 w-2.5 rounded-full ${presenceDot(presence)}`} />
+                <span>{dm.title}</span>
+                <span className="text-xs text-white/50">· {presenceLabel(presence)}</span>
+                {remoteTyping && <span className="text-xs text-white/50">· печатает…</span>}
+              </div>
+              {dm.subtitle && <div className="text-xs text-white/60">{dm.subtitle}</div>}
+              {mergeHint && <div className="text-[11px] text-white/50 mt-1">{mergeHint}</div>}
             </div>
-            {dm.subtitle && <div className="text-xs text-white/60">{dm.subtitle}</div>}
-            {mergeHint && <div className="text-[11px] text-white/50 mt-1">{mergeHint}</div>}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {panicBadge}
-            {e2eBadge}
-            {sessionBadge}
-
-            <div className="h-6 w-px bg-white/10 mx-1" />
-
-            <GuardedActionButton icon="📞" title="Голосовой звонок" decision={voiceCallPreview} onAllowed={() => onCall("voice")} />
-            <GuardedActionButton icon="🎥" title="Видео-звонок" decision={videoCallPreview} onAllowed={() => onCall("video")} />
-            <button
-              type="button"
-              onClick={() => onOpenVoiceVideoSettings?.()}
-              disabled={!onOpenVoiceVideoSettings}
-              className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/10 text-white/90 hover:bg-white/20 disabled:opacity-60 disabled:cursor-not-allowed h-9 w-9"
-              title="Голос и видео"
-            >
-              ⚙️
-            </button>
+          <div className="dm-head-actions">
+            <GuardedActionButton icon={<Phone size={16}/>} title="Голосовой звонок" decision={voiceCallPreview} onAllowed={() => onCall("voice")} />
+            <GuardedActionButton icon={<Video size={17}/>} title="Видео-звонок" decision={videoCallPreview} onAllowed={() => onCall("video")} />
+            <button className="dm-tool" type="button" disabled={!onOpenVoiceVideoSettings} title="Голос и видео" onClick={onOpenVoiceVideoSettings}><Settings2 size={17}/></button>
           </div>
         </div>
-      </div>
+        <div className="dm-security">{panicBadge}{e2eBadge}{sessionBadge}</div>
+      </header>
 
       {/* Лента сообщений (CRDT-мок) */}
-      <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-white/10 bg-white/5 p-4">
-        <div className="space-y-3 text-sm">
-          {ordered.map((m) => {
+      <div className="dm-thread" ref={threadRef} role="region" aria-label="Переписка">
+        <div className="dm-stream">
+          {ordered.map((m, index) => {
             const isMe = m.author === "me";
             const time = hhmm(m.createdAt);
             const who = isMe ? "Вы" : dm.title;
@@ -746,123 +731,33 @@ export default function Messages({
             const atts = m.attachments ?? [];
             const quoted = m.replyTo ? byId.get(m.replyTo) : null;
 
-            return (
+            const date = new Date(m.createdAt);
+            const dayStart = index === 0 || new Date(ordered[index - 1].createdAt).toDateString() !== date.toDateString();
+            return <Fragment key={m.id}>
+              {dayStart && <div className="dm-day"><time>{date.toLocaleDateString("ru-RU", { day: "numeric", month: "long" })}</time></div>}
               <div
-                key={m.id}
-                className={["flex group", isMe ? "justify-end" : "justify-start"].join(" ")}
+                id={"dm-message-" + m.id} tabIndex={-1} className="dm-row" data-direction={isMe ? "out" : "in"}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   openMenuAt(m.id, e.clientX, e.clientY);
                 }}
               >
-                <div
-                  className={[
-                    "relative max-w-[78%] rounded-2xl px-4 py-2 border",
-                    isMe
-                      ? "bg-indigo-600/20 border-indigo-400/20 text-white/90"
-                      : "bg-white/5 border-white/10 text-white/90",
-                  ].join(" ")}
-                >
-                  {/* кнопка меню */}
-                  <button
-                    type="button"
-                    title="Меню сообщения"
-                    onClick={(e) => {
-                      const r = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
-                      openMenuAt(m.id, r.right, r.bottom);
-                    }}
-                    className="absolute top-2 right-2 h-7 w-7 rounded-lg border border-white/10 bg-white/5 text-white/60 hover:text-white hover:bg-white/10 opacity-0 group-hover:opacity-100 transition"
-                  >
-                    ⋯
-                  </button>
-
-                  <div className="text-[11px] text-white/50 mb-1 pr-8">
-                    {who} · {time}
-                    {isMe && (
-                      <span className={["ml-2", deliveryClass(m.delivery)].join(" ")}>{deliveryIcon(m.delivery)}</span>
-                    )}
-                  </div>
-
-                  {quoted && (
-                    <div className="mb-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/70">
-                      <div className="text-[11px] text-white/50">Ответ на: {quoted.author === "me" ? "Вы" : dm.title}</div>
-                      <div className="mt-1 line-clamp-2 whitespace-pre-wrap">
-                        {quoted.deletedAt ? "(сообщение удалено)" : quoted.text}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="leading-relaxed whitespace-pre-wrap">
-                    {m.deletedAt ? <span className="text-white/60 italic">(сообщение удалено)</span> : m.text}
-                  </div>
-                  {!m.deletedAt && atts.length > 0 && (
-                    <div className="mt-2 grid gap-2">
-                      {atts.map((att) => {
-                        const blob = getBlob(att.cid);
-                        const url = blob?.url ?? null;
-                        const img = isImageMime(att.mime);
-
-                        if (img && url) {
-                          return (
-                            <button
-                              key={att.cid}
-                              type="button"
-                              className="block text-left"
-                              title={`${att.name} • ${shortCid(att.cid)}`}
-                              onClick={() => {
-                                try {
-                                  window.open(url, "_blank", "noopener,noreferrer");
-                                } catch {
-                                  // ignore
-                                }
-                              }}
-                            >
-                              <img
-                                src={url}
-                                alt={att.name}
-                                className="max-h-[240px] w-auto rounded-xl border border-white/10 bg-black/20"
-                              />
-                            </button>
-                          );
-                        }
-
-                        return (
-                          <div
-                            key={att.cid}
-                            className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 px-3 py-2"
-                          >
-                            <div className="min-w-0">
-                              <div className="text-xs text-white/90 truncate">📎 {att.name}</div>
-                              <div className="text-[11px] text-white/50 truncate">
-                                {shortCid(att.cid)} · {fmtBytes(att.size)}
-                                {!url ? " · превью недоступно" : ""}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                className="h-8 px-2 rounded-lg border border-white/10 bg-white/5 text-white/80 hover:bg-white/10"
-                                title="Скопировать CID"
-                                onClick={() => copyText(att.cid)}
-                              >
-                                CID
-                              </button>
-                              {url && (
-                                <a
-                                  href={url}
-                                  download={att.name}
-                                  className="h-8 px-2 inline-flex items-center rounded-lg border border-white/10 bg-white/5 text-white/80 hover:bg-white/10"
-                                  title="Скачать"
-                                >
-                                  ⬇
-                                </a>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                <div className="dm-bubble">
+                  <header className="dm-byline">
+                    <strong>{who}</strong><time>{time}</time>
+                    {isMe && <span className={deliveryClass(m.delivery)}>{deliveryIcon(m.delivery)}</span>}
+                    <button type="button" className="dm-message-tools" title="Меню сообщения" aria-label={"Действия с сообщением · " + who + " · " + time}
+                      aria-haspopup="dialog" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); openMenuAt(m.id, r.right, r.bottom); }}>
+                      <Ellipsis size={17}/>
+                    </button>
+                  </header>
+                  {!m.deletedAt && m.replyTo && <ReplyExcerpt author={quoted ? quoted.author === "me" ? "Вы" : dm.title : undefined}
+                    text={quoted ? replyText(quoted) : "Исходное сообщение недоступно"}
+                    onJump={quoted ? () => jumpToMessage(quoted.id) : undefined}/>}
+                  {m.deletedAt ? <p className="dm-deleted">Сообщение удалено</p> : <ConversationText text={m.text} onOpenSite={onOpenSite}/>}
+                  {!m.deletedAt && atts.length > 0 && <div className="dm-files">{atts.map(att =>
+                    <AttachmentCard key={att.cid} attachment={att} onCopy={() => copyText(att.cid)}/>
+                  )}</div>}
 
                   {!m.deletedAt && reactions.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1">
@@ -887,85 +782,20 @@ export default function Messages({
                   )}
                 </div>
               </div>
-            );
+            </Fragment>;
           })}
 
-          <div className="text-xs text-white/50 pt-2">
-            Примечание: без E2E контекста отправка обязана быть заблокирована (fail-closed).
-          </div>
-
-          <div ref={endRef} />
         </div>
       </div>
 
-      {/* Ввод */}
-      <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
-        {replyPreview && (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2">
-            <div className="min-w-0">
-              <div className="text-[11px] text-white/50">Ответ</div>
-              <div className="text-xs text-white/80 truncate">
-                {replyPreview.deletedAt ? "(сообщение удалено)" : replyPreview.text}
-              </div>
-            </div>
-            <button
-              type="button"
-              className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 text-white/70 hover:bg-white/10"
-              title="Убрать ответ"
-              onClick={() => setReplyToId(null)}
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
-        {pendingAttachments.length > 0 && (
-          <div className="mb-2 grid gap-2">
-            {pendingAttachments.map((att) => {
-              const blob = getBlob(att.cid);
-              const url = blob?.url ?? null;
-              const img = isImageMime(att.mime);
-
-              return (
-                <div
-                  key={att.cid}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 px-3 py-2"
-                >
-                  <div className="min-w-0 flex items-center gap-3">
-                    {img && url ? (
-                      <img
-                        src={url}
-                        alt={att.name}
-                        className="h-12 w-12 rounded-lg object-cover border border-white/10 bg-black/20"
-                      />
-                    ) : (
-                      <div className="h-12 w-12 rounded-lg border border-white/10 bg-black/20 flex items-center justify-center text-white/60">
-                        📎
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-xs text-white/90 truncate">{att.name}</div>
-                      <div className="text-[11px] text-white/50 truncate">
-                        {shortCid(att.cid)} · {fmtBytes(att.size)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 text-white/70 hover:bg-white/10"
-                    title="Убрать вложение"
-                    onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.cid !== att.cid))}
-                  >
-                    ✕
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-
+      <div className="dm-composer">
+        {replyPreview && <div className="dm-draft-reply">
+          <ReplyExcerpt author={replyPreview.author === "me" ? "Вы" : dm.title} text={replyText(replyPreview)} onJump={() => jumpToMessage(replyPreview.id)}/>
+          <button type="button" className="dm-tool" aria-label="Убрать ответ" onClick={() => { setReplyToId(null); composerRef.current?.focus(); }}><X size={16}/></button>
+        </div>}
+        {pendingAttachments.length > 0 && <div className="dm-files dm-pending-files">{pendingAttachments.map(att =>
+          <AttachmentCard key={att.cid} attachment={att} onRemove={() => setPendingAttachments(prev => prev.filter(x => x.cid !== att.cid))}/>
+        )}</div>}
         <div className="flex items-center gap-2">
           <input
             ref={fileInputRef}
@@ -983,13 +813,15 @@ export default function Messages({
             disabled={attachBusy}
             title={attachBusy ? "Обработка…" : "Прикрепить файл (MVP: только изображения, CDR → PNG)"}
           >
-            {attachBusy ? "⏳" : "📎"}
+            {attachBusy ? "…" : <Paperclip size={18} aria-hidden="true"/>}
           </button>
 
           <textarea
+            ref={composerRef}
+            aria-label="Текст сообщения"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            rows={2}
+            rows={1}
             placeholder="Написать сообщение…"
             className="flex-1 min-w-0 resize-none rounded-xl bg-white/5 border border-white/10 px-3 py-2 text-sm text-white/90 outline-none placeholder-white/40"
           />
@@ -997,11 +829,11 @@ export default function Messages({
           <button
             type="button"
             onClick={onSend}
-            className="h-[42px] shrink-0 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold disabled:opacity-60"
+            aria-label="Отправить" className="dm-send"
             disabled={(draft.trim().length === 0 && pendingAttachments.length === 0) || attachBusy}
             title="Отправить"
           >
-            Отправить
+            <ArrowUp size={19}/><span>Отправить</span>
           </button>
         </div>
 
@@ -1013,29 +845,21 @@ export default function Messages({
           const canDelete = isMe && !m.deletedAt;
 
           return (
-            <div
-              className="fixed inset-0 z-50"
-              onMouseDown={(e) => {
-                if (e.target === e.currentTarget) setMenu({ open: false });
-              }}
-            >
-              <div
-                className="fixed w-[248px] rounded-xl border border-white/10 bg-[#0f1115]/95 backdrop-blur px-2 py-2 text-sm shadow-xl"
-                style={{ left: menu.x, top: menu.y }}
-              >
-                <button
-                  type="button"
-                  className="w-full text-left rounded-lg px-3 py-2 hover:bg-white/10 text-white/90"
-                  onClick={() => {
-                    setReplyToId(m.id);
-                    setMenu({ open: false });
-                  }}
-                >
+            <dialog className="dm-menu" ref={menuDialog} aria-label="Действия с сообщением" style={{ left: menu.x, top: menu.y }}
+              onClose={() => setMenu({ open: false })} onClick={e => {
+                if (e.currentTarget !== e.target) return;
+                const r = e.currentTarget.getBoundingClientRect();
+                if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) e.currentTarget.close();
+              }}>
+                <button type="button" disabled={Boolean(m.deletedAt)} onClick={() => { setReplyToId(m.id); focusComposer(); }}>
                   Ответить
                 </button>
+                {!m.deletedAt && m.text && <button type="button" onClick={() => {
+                  setDraft(current => quoteIntoDraft(current, m.text)); focusComposer();
+                }}>Цитировать</button>}
 
                 <button
-                  type="button"
+                  type="button" disabled={Boolean(m.deletedAt)}
                   className="w-full text-left rounded-lg px-3 py-2 hover:bg-white/10 text-white/90"
                   onClick={() => {
                     copyText(m.text);
@@ -1044,7 +868,7 @@ export default function Messages({
                 >
                   Копировать текст
                 </button>
-                {(m.attachments?.length ?? 0) > 0 && (
+                {!m.deletedAt && (m.attachments?.length ?? 0) > 0 && (
                   <button
                     type="button"
                     className="w-full text-left rounded-lg px-3 py-2 hover:bg-white/10 text-white/90"
@@ -1113,13 +937,12 @@ export default function Messages({
                 >
                   Закрыть
                 </button>
-              </div>
-            </div>
+            </dialog>
           );
         })()}
       </div>
       {/* Моки-переключатели для проверки политики и CRDT */}
-      <details className="rounded-2xl border border-white/10 bg-white/5 p-4">
+      <details className="dm-diagnostics">
         <summary className="cursor-pointer text-sm text-white/80">Моки (для разработки)</summary>
         <div className="mt-3 grid sm:grid-cols-2 gap-3 text-sm">
           <p className="sm:col-span-2 text-white/70">

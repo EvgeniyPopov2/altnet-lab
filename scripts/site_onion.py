@@ -6,6 +6,7 @@
 import base64
 import hashlib
 import hmac
+from pathlib import Path
 import http.client
 import re
 import secrets
@@ -48,9 +49,18 @@ def site_cid(value):
     return value
 
 
-def connect_onion(proxy_port, host):
+def connect_onion(proxy_port, host, port=80):
     """Не выполняет DNS-разрешение и никогда не подключается к адресу напрямую."""
-    sock = socket.create_connection(("127.0.0.1", proxy_port), 5)
+    if isinstance(proxy_port,Path):
+        sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        try:
+            sock.settimeout(5)
+            sock.connect(str(proxy_port))
+        except BaseException:
+            sock.close()
+            raise
+    else:
+        sock = socket.create_connection(("127.0.0.1", proxy_port), 5)
     try:
         sock.settimeout(20)
         # Tor uses these values as circuit-isolation tokens, not as account credentials.
@@ -64,7 +74,7 @@ def connect_onion(proxy_port, host):
         if read_exact(sock, 2) != b"\x01\x00":
             raise OSError("SOCKS isolation failed")
         name = host.encode("ascii")
-        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + struct.pack("!H", 80))
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + struct.pack("!H", port))
         version, result, reserved, family = read_exact(sock, 4)
         if (version, reserved) != (5, 0):
             raise OSError("Invalid SOCKS reply")

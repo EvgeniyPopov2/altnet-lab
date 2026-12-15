@@ -1,0 +1,477 @@
+"""Track protocol regression tests. Loopback sockets replace only the authenticated dialer."""
+import asyncio
+import base64
+import json
+import struct
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
+from air_tracks import picture_window, PeerPlayout, track_ack, read_ack, spatial_modes, Quality, flight_limit, pacing_rate, ALL_FORMATS, FORMAT_BITS, common_format, FORMATS, MAX_QUEUE, Pictures, Tracks, description, keyframe
+
+
+async def offer(writer, value):
+    writer.write(json.dumps(value).encode() + b"\n")
+    await writer.drain()
+
+
+def endpoint(me, peers):
+    routes = {who: (who, SimpleNamespace(distant_video=set(), audio_delayed=lambda linger=True:False,reserve_ms=lambda:220), asyncio.Queue()) for who in peers if who != me}
+    roster = [{"id": who} for who in peers]
+    lobby = SimpleNamespace(room="room", session=SimpleNamespace(phase="connected"), me={"id": me},
+                            roster=roster, known={p["id"]: (p, b"pin") for p in roster},
+                            voice=SimpleNamespace(media_diagnostic=lambda **_:None),
+                            video=SimpleNamespace(connection=routes.get, capture=False, resume=False))
+    return Tracks(lobby, offer)
+
+
+def picture(fmt, key=True):
+    if not key:
+        return b"\x11\x00\x00\x00"
+    return b"\x10\x00\x00\x9d\x01\x2a" + struct.pack("<HH", *FORMATS[fmt][:2])
+
+
+def packet(ms, data):
+    return {"ms": ms, "data": base64.b64encode(data).decode()}
+
+
+class Protocol(unittest.IsolatedAsyncioTestCase):
+    def test_formats_and_queue(self):
+        for fmt in FORMATS:
+            self.assertTrue(keyframe(picture(fmt), fmt))
+            self.assertFalse(keyframe(picture(fmt, False), fmt))
+        with self.assertRaises(ValueError):
+            keyframe(picture("720p60"), "1080p60")
+        with self.assertRaises(ValueError):
+            description({"v":2})
+        for width,height,*_ in spatial_modes("720p30")[1:]:
+            data=picture("720p30")[:6]+struct.pack("<HH",width,height)
+            self.assertTrue(keyframe(data,"720p30",2))
+            with self.assertRaises(ValueError):
+                keyframe(data,"720p30",1)
+        with self.assertRaises(ValueError):
+            keyframe(picture("1080p60"),"720p30",2)
+        q = Pictures()
+        for i in range(19):
+            q.put(i, b"x", i == 0)
+        self.assertTrue(q.need_key)
+        self.assertTrue(q.dropped)
+        self.assertFalse(q.frames)
+        q.put(21, b"x", True)
+        self.assertEqual(q.pop(), (21,b"x"))
+        for i in range(3):
+            q.put(i, bytes(MAX_QUEUE//2), i == 0)
+        self.assertTrue(q.need_key)
+
+    def test_transient_and_sustained_pressure(self):
+        q = Quality()
+        start = q.last_change
+        self.assertEqual(q.observe(True,start+1),0)
+        self.assertEqual(q.observe(False,start+1.1),0)
+        for i in range(50):
+            q.observe(True,start+2+i*.1)
+        self.assertEqual(q.level,4)
+        self.assertEqual(q.observe(False,start+9),4)
+        for t in (13,19,25,31):
+            q.observe(False,start+t)
+        self.assertEqual(q.level,0)
+
+    def test_one_slow_keyframe_keeps_full_budget(self):
+        track = endpoint("a","ab")
+        seen = []
+        track.lobby.voice = SimpleNamespace(media_diagnostic=lambda **args:seen.append(args["event"]))
+        start = track.quality.last_change + 1
+        with patch("air_tracks.time.monotonic", side_effect=[start,start+.3,start+.6,start+1.4]):
+            for busy in [True,False,False,False]:
+                self.assertEqual(track.adapt(busy),0)
+        self.assertFalse(seen)
+        with patch("air_tracks.time.monotonic", side_effect=[start+3,start+3.1,start+3.3,start+3.5,start+10]):
+            for busy in [True,True,True,True]:
+                track.adapt(busy)
+            self.assertEqual(track.quality.level,1)
+            self.assertEqual(track.adapt(False),0)
+        self.assertEqual(seen,["trackQ.1.device","trackQ.0.recover"])
+
+    def test_pacing_needs_queue_and_rising_delay(self):
+        self.assertEqual(pacing_rate(40000,2,1,2.1,2,12,24000),0)
+        self.assertEqual(pacing_rate(40000,2,1,3.8,1,1,24000),0)
+        self.assertEqual(pacing_rate(40000,2,1,3.8,1,8,24000),16000)
+        self.assertEqual(pacing_rate(1000,2,1,3.8,1,8,24000),6000)
+        self.assertEqual(pacing_rate(40000,2,2,3.8,1,8,24000),0)
+        self.assertEqual(pacing_rate(40000,2,1,3.8,1,8,4000),0)
+
+    def test_long_route_flight_window(self):
+        self.assertEqual(flight_limit(16000, 1, 1, 40000, 2), 32000)
+        self.assertEqual(flight_limit(64000, 4, .8, 32000, 2), 15200)
+        self.assertEqual(flight_limit(16000, 5, .8, 1000, 2), 12000)
+        self.assertEqual(flight_limit(MAX_QUEUE, .02, .02, 80000, 2), MAX_QUEUE)
+
+    def test_bounded_keyframe_credit_on_long_route(self):
+        def window(version=3, size=3600, pending=16000, rtt=4, fps=12, healthy=True, late=False):
+            return picture_window(version, size, pending, 12000, rtt, fps, healthy, late)
+        self.assertEqual(window(), (36, 24000, True))
+        self.assertEqual(window(rtt=12)[0], 36)
+        for change in (dict(version=2),dict(healthy=False),dict(late=True),dict(size=9000),
+                       dict(pending=21000),dict(fps=30),dict(rtt=.1)):
+            self.assertEqual(window(**change), (18, 12000, False))
+        self.assertEqual(window(version=2,size=400,healthy=False), (36, 18000, True))
+        self.assertEqual(window(size=400,late=True), (36, 12000, True))
+
+    def test_remote_reserve_is_directional_and_expires(self):
+        peer=PeerPlayout()
+        reverse=SimpleNamespace(audio_delayed=lambda linger:True)
+        peer.update(220,0)
+        self.assertFalse(peer.pressure(reverse,1))
+        peer.update(40,1)
+        peer.update(100,2)
+        self.assertTrue(peer.pressure(reverse,3))
+        peer.update(180,3)
+        self.assertFalse(peer.pressure(reverse,3))
+        self.assertTrue(peer.pressure(reverse,7))
+        for key in (False,True):
+            for reserve in (None,0,20,840,1000):
+                self.assertEqual(read_ack(track_ack(key,reserve),3),(key,reserve))
+        with self.assertRaises(ValueError):read_ack(track_ack(False,200),2)
+        with self.assertRaises(ValueError):read_ack(bytes([191]),3)
+
+    def test_only_listener_with_low_voice_reserve_limits_video_flight(self):
+        slow=PeerPlayout()
+        other=PeerPlayout()
+        self.assertEqual(slow.video_window(36,24000,1.),(36,24000))
+        slow.update(20,1.)
+        self.assertEqual(slow.video_window(36,24000,1.1),(2,4000))
+        self.assertEqual(other.video_window(36,24000,1.1),(36,24000))
+        slow.update(120,1.5)
+        self.assertEqual(slow.video_window(1,2000,2.),(1,2000))
+        self.assertEqual(slow.video_window(36,24000,5.),(6,8000))
+        slow.update(160,6.)
+        self.assertEqual(slow.video_window(36,24000,6.1),(6,8000))
+        slow.update(300,7.)
+        self.assertEqual(slow.video_window(36,24000,8.),(36,24000))
+        slow.update(0,9.)
+        slow.update(None,9.1)
+        self.assertEqual(slow.video_window(36,24000,9.2),(36,24000))
+
+    def test_quality_probe_requires_all_receivers_and_expires(self):
+        track=endpoint("a","abc")
+        track.local={"v":2}
+        track.quality.level=4
+        start=track.quality.last_change
+        b,c=Pictures(),Pictures()
+        track.targets={"b":b,"c":c}
+        for q in (b,c):
+            q.pressure_reason="credit"
+            q.pressure_until=start+30
+        for t in (8,10):
+            b.delivery_window(start+t,True)
+        with patch("air_tracks.time.monotonic",return_value=start+12):
+            self.assertEqual(track.adapt(),4)
+            for t in (8,10):
+                c.delivery_window(start+t,True)
+            self.assertEqual(track.adapt(),3)
+            self.assertEqual(track.adapt(),3)
+        self.assertFalse(b.ready_to_probe(start+14))
+        c.delivery_window(start+12,False)
+        self.assertFalse(c.ready_to_probe(start+12))
+
+    def test_economical_detail_and_legacy_geometry(self):
+        previous = spatial_modes("720p30",2)
+        current = spatial_modes("720p30",3)
+        self.assertEqual(current[3], (640,360,12,62000))
+        self.assertEqual(previous[3], (320,180,12,62000))
+        self.assertEqual(previous[4], current[4])
+        for width,height,*_ in previous + current:
+            data = picture("720p30")[:6]+struct.pack("<HH",width,height)
+            self.assertTrue(keyframe(data,"720p30",3))
+
+    def test_drained_queue_does_not_lower_detail(self):
+        tracks = endpoint("a","ab")
+        tracks.local = {"v":3}
+        tracks.quality.level = 2
+        queue = Pictures()
+        queue.accepted = True
+        tracks.targets = {"b":queue}
+        start = tracks.quality.last_change + 2
+        def observe(seconds):
+            with patch("air_tracks.time.monotonic", return_value=start+seconds):
+                return tracks.adapt()
+        for stamp in range(5):
+            queue.put(stamp,b"x",True)
+        self.assertEqual(observe(0),2)
+        while queue.frames:
+            queue.pop()
+        self.assertEqual(observe(.4),2)
+        queue.waiting_for_credit = True
+        self.assertEqual(observe(.7),2)
+        queue.waiting_for_credit = False
+        self.assertEqual(observe(1.1),2)
+        for stamp in range(5):
+            queue.put(stamp,b"x",True)
+        self.assertEqual(observe(1.2),2)
+        self.assertEqual(observe(1.6),3)
+        self.assertFalse(queue.frames)
+        self.assertEqual(observe(1.7),3)
+        queue.dropped = True
+        self.assertEqual(observe(3),3)
+        self.assertEqual(observe(3.4),4)
+
+    def test_select_common_mode(self):
+        both = FORMAT_BITS["720p60"] | FORMAT_BITS["1080p30"]
+        self.assertEqual(common_format("camera", "1080p60", [both, ALL_FORMATS]), "720p60")
+        self.assertEqual(common_format("screen", "1080p60", [both]), "1080p30")
+        self.assertEqual(common_format("camera", "1080p30", [both]), "1080p30")
+        for masks in ([0], [1, 2], [16], [True]):
+            with self.assertRaises(ValueError):
+                common_format("screen", "1080p60", masks)
+
+    async def test_pending_open_can_be_stopped_while_guest_is_slow(self):
+        track=endpoint("a","ab")
+        pending=asyncio.Event()
+        async def prepare(desc):
+            await pending.wait()
+            track.start("camera","720p30",desc)
+        issued=track.begin("camera","1080p60",prepare)
+        self.assertTrue(track.status(issued["id"])["pending"])
+        self.assertIsNone(track.local)
+        self.assertEqual(track.snapshot(["720p30"])["local"]["id"],issued["id"])
+        track.disconnected("b")
+        pending.set()
+        await asyncio.sleep(0)
+        self.assertIsNone(track.local)
+        self.assertIn("error",track.status(issued["id"]))
+        renewed=track.begin("camera","1080p60",prepare)
+        await asyncio.sleep(0)
+        self.assertEqual(track.status(renewed["id"]),{"format":"720p30","pending":False})
+        track.close()
+
+    async def test_capability_scope_and_old_peer(self):
+        receiver = endpoint("b", "ab")
+        receiver.snapshot(["720p30"])
+        self.assertEqual(receiver.format_mask("a", "room"), 1)
+        self.assertEqual(receiver.format_mask("c", "room"), 0)
+        self.assertEqual(receiver.format_mask("a", "other"), 0)
+        receiver.last_poll -= 5
+        self.assertEqual(receiver.format_mask("a", "room"), 0)
+
+        sender = endpoint("a", "ab")
+        responses = [b"", b"\x01SR", b"\x01S", b"\x01", bytes([0]), bytes([1]), bytes([15]), bytes([8])]
+        async def handler(reader, writer):
+            query = json.loads(await reader.readline())
+            self.assertEqual(query, {"room": "room", "trackFormats": 1})
+            if len(responses) == 1:
+                sender.lobby.roster = []
+            writer.write(responses.pop(0))
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        async with server:
+            async def dial(peer, pin):
+                self.assertEqual(pin, b"pin")
+                return await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+            attempts = 0
+            async def cold_dial(peer, pin):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:raise asyncio.TimeoutError()
+                return await dial(peer, pin)
+            sender.lobby.signal_stream = cold_dial
+            self.assertEqual(await sender.agreed_format("camera", "1080p60"), "1080p60")
+            self.assertEqual(attempts,2)
+            self.assertEqual(await sender.agreed_mode("screen","720p30",None,True,True),("720p30",3))
+            self.assertEqual(await sender.agreed_mode("screen","720p30",None,True),("720p30",2))
+            self.assertEqual(await sender.agreed_mode("screen","720p30",None,True),("720p30",1))
+            with self.assertRaises(ValueError):
+                await sender.agreed_format("screen", "1080p60")
+            self.assertEqual(await sender.agreed_format("screen", "1080p60"), "720p30")
+            self.assertEqual(await sender.agreed_format("camera", "1080p60", ["1080p30"]), "1080p30")
+            with self.assertRaises(ValueError):
+                await sender.agreed_format("screen", "1080p60")
+            self.assertIsNone(sender.local)
+
+    async def test_closed_room_and_consent(self):
+        a = endpoint("a", "ab")
+        a.lobby.video.capture = True
+        with self.assertRaises(ValueError):
+            a.start("screen", "1080p60")
+        a.lobby.video.capture = False
+        a.lobby.room = None
+        with self.assertRaises(ValueError):
+            a.start("screen", "720p30")
+        b = endpoint("b", "ab")
+        b.snapshot(["720p30"])
+        desc = {"v":1,"id":"a"*32,"source":"camera","format":"720p30","codec":"vp8"}
+        await b.receive("a","room",{**desc,"v":2},None,None)
+        self.assertFalse(b.incoming)
+        for who, room, fmt in [("unknown","room","720p30"),("a","else","720p30"),("a","room","1080p60")]:
+            await b.receive(who,room,{**desc,"format":fmt},None,None)
+            self.assertFalse(b.incoming)
+
+    async def test_spatial_receiver_leaves_time_for_late_voice(self):
+        peer=endpoint("b","ab")
+        peer.snapshot(["720p30"],spatial=True)
+        voice=peer.member("a")[1]
+        voice.audio_delayed=lambda linger=True:True
+        data=picture("720p30")[:6]+struct.pack("<HH",256,144)
+        reader=asyncio.StreamReader()
+        reader.feed_data(struct.pack("!II",0,len(data))+data)
+        reader.feed_eof()
+        class Writer:
+            def __init__(self):self.replies=[]
+            def write(self,data):self.replies.append((asyncio.get_running_loop().time(),data))
+            async def drain(self):pass
+        writer=Writer()
+        desc={"v":2,"id":"a"*32,"source":"camera","format":"720p30","codec":"vp8"}
+        with self.assertRaises(asyncio.IncompleteReadError):
+            await peer.receive("a","room",desc,reader,writer)
+        self.assertEqual([ack for _,ack in writer.replies],[b"A",b"A"])
+        self.assertGreaterEqual(writer.replies[1][0]-writer.replies[0][0],.15)
+        self.assertFalse(peer.incoming)
+        self.assertFalse(voice.distant_video)
+
+    async def test_keyframe_behind_twenty_small_frames(self):
+        sender = endpoint("a", "ab")
+        sender.snapshot(["720p30"])
+        desc = {"v":3, "id":"a"*32, "source":"camera", "codec":"vp8", "format":"720p30"}
+        sender.local = desc
+        sender.quality.level = 4
+        queue = Pictures()
+        replies = asyncio.StreamReader()
+        class Writer:
+            def write(self, data): pass
+            async def drain(self): pass
+            def close(self): pass
+        async def stream(*args): return replies, Writer()
+        sender.media_stream = stream
+        async def wait_count(field, count):
+            async def wait():
+                while sender.stages[field] < count:
+                    await asyncio.sleep(.002)
+            await asyncio.wait_for(wait(), 1)
+        queue.put(0, picture("720p30"), True)
+        task = asyncio.create_task(sender.send({"id":"b"}, sender.member("b"), desc, queue))
+        try:
+            replies.feed_data(b"A")
+            await wait_count("sent", 1)
+            await asyncio.sleep(.50)
+            replies.feed_data(track_ack(False, 220))
+            await wait_count("acked", 1)
+            for i in range(1,21):
+                queue.put(i, picture("720p30",False), False)
+                await wait_count("sent", i+1)
+            key = picture("720p30") + bytes(3500)
+            queue.put(21, key, True)
+            await wait_count("sent", 22)
+            # Адресат израсходовал запас речи. Та же картина теперь ждёт ACK.
+            replies.feed_data(track_ack(False, 0))
+            await wait_count("acked", 2)
+            queue.put(22, key, True)
+            await asyncio.sleep(.04)
+            self.assertEqual(sender.stages["sent"], 22)
+            replies.feed_data(track_ack(False, 0)*4)
+            await wait_count("acked", 6)
+            # Дать отправителю снова войти в ожидание уже под голосовым лимитом.
+            await asyncio.sleep(.04)
+            self.assertEqual(sender.stages["sent"], 22)
+            replies.feed_data(track_ack(False, 0)*16)
+            await wait_count("sent", 23)
+            self.assertGreater(sender.stages["voiceWindowMs"], 0)
+            self.assertGreater(sender.stages["byteWaitMs"], 0)
+            self.assertEqual(sender.stages["frameWaitMs"]+sender.stages["byteWaitMs"], sender.stages["creditMs"])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_group_voice_priority_and_revocation(self):
+        sender = endpoint("a", "abc")
+        receivers = {who:endpoint(who, "abc") for who in "bc"}
+        servers, ports, finished = [], {}, []
+        fmt = "1080p60"
+        for who, peer in receivers.items():
+            peer.snapshot([fmt])
+            end = asyncio.Event()
+            finished.append(end)
+            async def accept(reader, writer, peer=peer, end=end):
+                try:
+                    hello=json.loads(await reader.readline())
+                    if hello.get("trackFormats") == 1:
+                        writer.write(bytes([peer.format_mask("a", hello["room"])]))
+                        await writer.drain()
+                        return
+                    await peer.receive("a",hello["room"],hello["track"],reader,writer)
+                except asyncio.IncompleteReadError:
+                    pass
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+                    end.set()
+            server=await asyncio.start_server(accept,"127.0.0.1",0)
+            servers.append(server)
+            ports[who]=server.sockets[0].getsockname()[1]
+        async def dial(peer, pin):
+            self.assertEqual(pin,b"pin")
+            return await asyncio.open_connection("127.0.0.1",ports[peer["id"]])
+        sender.lobby.signal_stream=dial
+        async def until(condition):
+            for _ in range(200):
+                if condition(): return
+                await asyncio.sleep(.01)
+            self.fail("timed out waiting for peer")
+        try:
+            receivers["b"].snapshot([fmt, "720p30"])
+            receivers["c"].snapshot(["720p30"])
+            self.assertEqual(await sender.agreed_format("screen", fmt), "720p30")
+            for peer in receivers.values():
+                peer.snapshot([fmt])
+            for signal in finished:
+                signal.clear()
+            # Независимый владелец маркера (например, обратная камера).
+            other = object()
+            sender.member("b")[1].distant_video.add(other)
+            distant = patch("air_tracks.DISTANT_RTT", 0)
+            distant.start()
+            self.addCleanup(distant.stop)
+            track_id=sender.start("screen",fmt)
+            await asyncio.sleep(.02)
+            self.assertFalse(any(peer.incoming for peer in receivers.values()))
+            busy=sender.member("b")[2]
+            for _ in range(3): busy.put_nowait(b"voice")
+            batch=[packet(17,picture(fmt)),packet(34,picture(fmt,False))]
+            sender.push({"id":track_id,"frames":batch})
+            await until(lambda:"a" in receivers["c"].incoming and len(receivers["c"].incoming["a"][1].frames)==2)
+            self.assertEqual(receivers["c"].snapshot([fmt])["tracks"]["a"]["frames"],batch)
+            self.assertEqual(receivers["b"].snapshot([fmt])["tracks"]["a"]["frames"],[])
+            busy.get_nowait()
+            await until(lambda:len(receivers["b"].incoming["a"][1].frames)==2)
+            self.assertEqual(receivers["b"].snapshot([fmt])["tracks"]["a"]["frames"],batch)
+            with self.assertRaises(ValueError): sender.push({"id":track_id,"frames":batch})
+            await until(lambda:sender.stages["acked"]==4)
+            self.assertEqual(sender.stages["encoded"],2)
+            self.assertEqual(sender.stages["sent"],4)
+            for receiver in receivers.values():
+                self.assertEqual(receiver.stages["received"],2)
+                self.assertEqual(receiver.stages["panel"],2)
+            self.assertEqual(len(sender.member("b")[1].distant_video),2)
+            self.assertEqual(len(receivers["b"].member("a")[1].distant_video),1)
+            sender.disconnected("b")
+            self.assertIsNone(sender.local)
+            await asyncio.wait_for(asyncio.gather(*(e.wait() for e in finished)),2)
+            self.assertEqual(sender.member("b")[1].distant_video,{other})
+            self.assertFalse(receivers["b"].member("a")[1].distant_video)
+            with self.assertRaises(ValueError): sender.push({"id":track_id,"frames":batch})
+        finally:
+            sender.close()
+            for peer in receivers.values():
+                peer.close()
+                self.assertFalse(any(peer.stages.values()))
+            for server in servers:
+                server.close()
+                await server.wait_closed()
+
+
+if __name__=="__main__":
+    unittest.main()
+

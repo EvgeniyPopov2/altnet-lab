@@ -1,0 +1,539 @@
+import {describe,it,expect} from "vitest";
+import {DatabaseSync} from "node:sqlite";
+import {createHash,randomBytes} from "node:crypto";
+import {x25519} from "@noble/curves/ed25519.js";
+import {backgroundMailbox,editMailbox} from "../../../browser/tor-browser/native/PasswordRotation.mjs";
+import {mailAction} from "../../../browser/tor-browser/native/TorMailbox.mjs";
+import {createAccount,invitation,lockAccount,openAccountData,openReputationData,sealAccountData,
+  sealReputationData,unlockAccount} from "../src/core/identity/account.ts";
+import {approveEnrollment,createEnrollment,finishEnrollment,renameAccount,reopenEditedAccount} from "../src/core/identity/account.ts";
+import {readBook} from "../src/core/identity/accountService.ts";
+import {rotateStoredPassword,editStoredAccount,openStoredTorSession} from "../../../browser/tor-browser/native/PasswordRotation.mjs";
+import {createEncryptedTorTable} from "../../../browser/tor-browser/native/EncryptedTorTable.experimental.mjs";
+import {identifyFullNativeAccount} from "../../../browser/tor-browser/native/AccountFullVerifier.experimental.ts";
+
+const original="test-account-alpha-01",replacement="test-account-beta-02";
+const answers={current:original,new:replacement,confirm:replacement};
+const testBytes=new TextEncoder().encode("test-only-onion-secret");
+async function fixture(test,hasSecret=true) {
+  const sql=new DatabaseSync(":memory:");
+  const own=await createAccount({password:original,name:"Север",callsign:"Линия",deviceName:"Лаборатория"});
+  const friend=await createAccount({password:original,name:"Юг",callsign:"Маяк",deviceName:"Контакт"});
+  try {
+    sql.exec(`CREATE TABLE account_v1(slot INTEGER PRIMARY KEY,revision INTEGER,vault TEXT,book TEXT,reputation TEXT);
+      CREATE TABLE tor_secret_v1(slot INTEGER PRIMARY KEY,revision INTEGER,vault TEXT,opaque TEXT);
+      CREATE TABLE tor_anchor_v1(slot INTEGER PRIMARY KEY,counter INTEGER,digest TEXT)`);
+    const book=JSON.stringify({anon:[{token:invitation(friend.session,"anon"),removed:false}],fast:[]});
+    const reputation=JSON.stringify({reputation:{anon:[{kind:"person",id:friend.session.personas.anon.id,mark:"trusted",label:"Юг"}],fast:[]}});
+    sql.prepare("INSERT INTO account_v1 VALUES(1,1,?,?,?)").run(
+      own.vault,await sealAccountData(own.session,book),hasSecret?await sealReputationData(own.session,reputation):null);
+    const raw={
+      readAccount:()=>sql.prepare("SELECT revision,vault,book,reputation FROM account_v1").get(),
+      readSecret:()=>sql.prepare("SELECT revision,vault,opaque FROM tor_secret_v1").get()??null,
+      readAnchor:()=>sql.prepare("SELECT counter,digest FROM tor_anchor_v1").get()??null,
+      writeSecret:r=>sql.prepare("INSERT INTO tor_secret_v1 VALUES(1,?,?,?)").run(r.revision,r.vault,r.opaque),
+      writeAnchor:r=>sql.prepare("INSERT INTO tor_anchor_v1 VALUES(1,?,?)").run(r.counter,r.digest),
+      transaction:f=>{sql.exec("BEGIN IMMEDIATE");try{const value=f();sql.exec("COMMIT");return value;}catch(e){sql.exec("ROLLBACK");throw e;}},
+    };
+    const table=createEncryptedTorTable({db:raw,verify:identifyFullNativeAccount,stopNetwork:async()=>{}});
+    if(hasSecret)await table.store(await table.unlock(original),original,testBytes);
+    const db={
+      tableExists:name=>!!sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name),
+      executeSimpleSQL:text=>sql.exec(text),
+      createStatement(text){
+        const q=sql.prepare(text);let rows;
+        return {params:{},execute(){db.affectedRows=Number(q.run(this.params).changes);db.after?.(text);},
+          executeStep(){rows??=q.all();this.row=rows.shift();return !!this.row;},finalize(){}};
+      },
+    };
+    const state=()=>[raw.readAccount(),raw.readSecret(),raw.readAnchor()];
+    const rotate=(extra={})=>rotateStoredPassword({db,expected:1,ask:stage=>answers[stage],
+      guard:()=>{},failedRollback:()=>{throw Error("rollback failed");},...extra});
+    const edit=(data,extra={})=>editStoredAccount({db,expected:raw.readAccount().revision,guard:()=>{},ask:()=>original,
+      failedRollback:()=>{throw Error("rollback failed");},profile:"anon",action:JSON.stringify({profile:"anon",...data}),
+      identityChanged:()=>{},...extra});
+    await test({rotate,db,sql,table,book,reputation,own,state,friend,edit});
+  }finally{lockAccount(own.session);lockAccount(friend.session);sql.close();}
+}
+
+async function verifySecret(table,password=original) {
+  const bytes=await table.read(await table.unlock(password),password);
+  try {expect(bytes).toEqual(testBytes);} finally {bytes.fill(0);}
+}
+function endpoint(){
+  const pub=randomBytes(32),v=Buffer.of(3),key=randomBytes(32);
+  const checksum=createHash("sha3-256").update(".onion checksum").update(pub).update(v).digest().subarray(0,2);
+  const bits=[...Buffer.concat([pub,checksum,v])].map(b=>b.toString(2).padStart(8,"0")).join("");
+  return {host:bits.match(/.{5}/g).map(x=>"abcdefghijklmnopqrstuvwxyz234567"[parseInt(x,2)]).join("")+".onion",
+    cert:randomBytes(210).toString("base64url"),key:"only-test",tls:"only-test",auth:{
+      privateKey:key.toString("base64url"),publicKey:Buffer.from(x25519.getPublicKey(key)).toString("base64url")}};
+}
+describe("Почтовый ящик Tor",()=>{
+  it("собственная пара требует подтверждения, откатывает ошибку диска и теряет маршрут после отзыва",async()=>{
+    await fixture(async({own,sql,reputation,state,db,edit,friend})=>{
+      const req=await createEnrollment({password:original,deviceName:"Станция"});
+      const primary=await approveEnrollment(own.session,req.request,req.pairingCode);
+      const other=await finishEnrollment(req.pending,original,primary.response,own.session.personas.fast.id);
+      const issuer=primary.session.personas.anon.id,device=other.session.deviceIds.anon;
+      let session;
+      try{
+        sql.prepare("UPDATE account_v1 SET vault=?,reputation=?").run(primary.vault,await sealReputationData(primary.session,reputation));
+        const resume=v=>{session=v;};
+        const enable=(fields={},password=original)=>editMailbox({db,expected:state()[0].revision,
+          guard:()=>{},failedRollback:()=>{throw Error("rollback");},ask:()=>password,resume,
+          action:JSON.stringify({profile:"anon",op:"deviceOn",issuer,device,...fields})});
+        const before=state();
+        expect(await enable({},null)).toBe("cancelled");
+        expect(await enable({profile:"fast"})).toBe("invalid");
+        expect(await enable({device:friend.session.deviceIds.anon})).toBe("invalid");
+        expect(await enable({issuer:friend.session.personas.anon.id})).toBe("invalid");
+        expect(await enable({url:"unexpected"})).toBe("invalid");
+        expect(state()).toEqual(before);
+        expect(await enable()).toBe("unchanged");
+        const box=backgroundMailbox(session);
+        const snapshot=await box.routes(()=>{});
+        expect(snapshot.routes).toHaveLength(1);
+        expect(snapshot.routes[0].deviceSync).toBe(true);
+        const initial=state();
+        const tick=(token=null,known=null)=>box.device(0,token,known,()=>{},()=>{throw Error("rollback");});
+        await expect(tick("alt-device-sync-v2.invalid")).rejects.toThrow();
+        expect(state()).toEqual(initial);
+        db.after=text=>{if(text.startsWith("UPDATE tor_anchor_v1"))throw Error("disk");};
+        await expect(tick()).rejects.toThrow("disk");
+        expect(state()).toEqual(initial);
+        db.after=undefined;
+        const next=await tick();
+        expect(next.packet).toMatch(/^alt-device-sync-v2\./);
+        expect(state()[0].revision).toBe(initial[0].revision+1);
+        expect(state()[1].revision).toBe(state()[0].revision);
+        expect(state()[2].counter).toBe(initial[2].counter+1);
+        const stored=state();
+        expect((await tick(null,next.version)).packet).toBeNull();
+        expect(state()).toEqual(stored);
+        await session.close();
+        await expect(tick()).rejects.toThrow();
+        expect(await edit({op:"revoke",id:device},{resume})).toBe("changed");
+        expect((await backgroundMailbox(session).routes(()=>{})).routes).toEqual([]);
+        await session.close();
+        expect(await enable()).toBe("invalid");
+      }finally{await session?.close();lockAccount(primary.session);lockAccount(other.session);}
+    },false);
+  },30000);
+  it("при блокировке контакта отменяет незавершённую встречу и не возобновляет её при снятии отметки",async()=>{
+    await fixture(async({own,friend,sql,reputation,db,state,edit})=>{
+      sql.prepare("UPDATE account_v1 SET reputation=?").run(await sealReputationData(own.session,reputation));
+      const issuer=friend.session.personas.anon.id,device=friend.session.deviceIds.anon;
+      let session;
+      const resume=v=>{session=v;};
+      const allow=ask=>editMailbox({db,expected:state()[0].revision,guard:()=>{},failedRollback:()=>{throw Error();},
+        ask,generate:endpoint,resume,action:JSON.stringify({profile:"anon",op:"auto",issuer,device})});
+      const before=state();
+      expect(await allow(()=>null)).toBe("cancelled");
+      expect(state()).toEqual(before);
+      expect(await allow(()=>original)).toBe("unchanged");
+      const snapshot=()=>backgroundMailbox(session).routes(()=>{});
+      expect((await snapshot()).routes[0].meet).toBeDefined();
+      await session.close();
+      const mark={op:"mark",kind:"person",id:issuer,label:"Юг"};
+      expect(await edit({...mark,mark:"blocked"},{resume})).toBe("changed");
+      const blocked=await snapshot();
+      expect(blocked.routes).toEqual([]);
+      expect(blocked.peers[0].meeting).toBeUndefined();
+      expect(blocked.peers[0].offer).toBeUndefined();
+      expect(blocked.peers[0].local).toBeUndefined();
+      await session.close();
+      expect(await allow(()=>original)).toBe("invalid");
+      expect(await edit({...mark,mark:null},{resume})).toBe("changed");
+      expect((await snapshot()).routes).toEqual([]);
+      await session.close();
+    },false);
+  },30000);
+  it("отвергает произвольный адрес, чужой профиль, поля сверх разрешённых и лишние команды",()=>{
+    const base={op:"offer",profile:"anon",issuer:"a".repeat(64),device:"b".repeat(64)};
+    for(const invalid of [{host:"localhost"},{profile:"fast"},{op:"export"},{device:""},{op:"accept",code:"url"}])
+      expect(()=>mailAction(JSON.stringify({...base,...invalid}))).toThrow();
+  });
+  async function prepareContactPair(a,b){
+      for(const [self,peer] of [[a,b],[b,a]]){
+        const contacts={anon:[{token:invitation(peer.own.session,"anon"),removed:false}],fast:[]};
+        const marks={reputation:{anon:[{kind:"person",id:"a".repeat(64),mark:"trusted",label:"Только мне"}],fast:[]}};
+        self.sql.prepare("UPDATE account_v1 SET book=?,reputation=?").run(
+          await sealAccountData(self.own.session,JSON.stringify(contacts)),await sealReputationData(self.own.session,JSON.stringify(marks)));
+        self.peer={issuer:peer.own.session.personas.anon.id,device:peer.own.session.deviceIds.anon};
+        self.action=async(op,opts={})=>{
+          if(self.vault)await self.vault.close();
+          return editMailbox({db:self.db,expected:self.state()[0].revision,
+            guard:()=>{},failedRollback:()=>{throw Error();},ask:()=>original,generate:endpoint,
+            action:JSON.stringify({profile:"anon",op,...self.peer,...opts}),resume:v=>{self.vault=v;}});
+        };
+        self.routes=()=>backgroundMailbox(self.vault).routes(()=>{});
+        self.receive=(event,guard=()=>{})=>backgroundMailbox(self.vault).apply(event,guard,()=>{throw Error();});
+      }
+  }
+  it("повтор подписанной оценки после новой привязки завершает встречу даже при потере introAck",async()=>{
+    await fixture(async a=>fixture(async b=>{
+      await prepareContactPair(a,b);
+      async function link(){
+        for(const side of [a,b]){
+          expect(await side.action("auto")).toBe("unchanged");
+          side.meet=(await side.routes()).routes[0].meet;
+        }
+        const [host,peer]=a.meet.listen?[a,b]:[b,a];
+        for(const [side,{meet:{offer:token}}] of [[host,peer],[peer,host]]){
+          const hash=createHash("sha256").update(token).digest("hex");
+          expect(await side.receive({type:"intro",index:0,token,hash})).toBe("linked");
+        }
+        expect((await host.routes()).routes[0].meet.listen).toBe(true);
+        return [host,peer];
+      }
+      const [host,peer]=await link();
+      expect(await peer.action("queue",{kind:"person",id:"a".repeat(64),mark:"trusted"})).toBe("changed");
+      const [job]=(await peer.routes()).routes[0].jobs;
+      const event={type:"incoming",index:0,...job};
+      expect(await host.receive(event)).toBe(true);
+      expect((await host.routes()).routes[0].meet).toBeUndefined();
+      for(const side of [a,b])expect(await side.action("disable")).toBe("unchanged");
+      expect((await link())[0]).toBe(host);
+      const before=host.state();
+      host.db.after=sql=>{if(sql.startsWith("UPDATE tor_anchor"))throw Error("disk");};
+      await expect(host.receive(event)).rejects.toThrow("disk");
+      host.db.after=null;
+      expect(host.state()).toEqual(before);
+      expect((await host.routes()).routes[0].meet.listen).toBe(true);
+      expect(await host.receive(event)).toBe(false);
+      await host.vault.close();
+      host.vault=await openStoredTorSession({db:host.db,expected:host.state()[0].revision,password:original,guard:()=>{}});
+      expect((await host.routes()).routes[0].meet).toBeUndefined();
+      const saved=host.state();
+      expect(saved[0]).toEqual(before[0]);
+      expect(await host.receive(event)).toBe(false);
+      expect(host.state()).toEqual(saved);
+      await host.vault.close();await peer.vault.close();
+    },false),false);
+  },60000);
+  it("подтверждает только зафиксированные данные, повтор, блокировку, перезапуск, отзыв и отключение",async()=>{
+    await fixture(async a=>fixture(async b=>{
+      await prepareContactPair(a,b);
+      const codeA=await a.action("offer"),codeB=await b.action("offer");
+      expect(codeA).toMatch(/^alt-anon-mailbox-intro-v2\./);
+      expect(await a.action("accept",{code:codeA})).toBe("invalid");
+      expect(await a.action("accept",{code:codeB})).toBe("unchanged");
+      expect(await b.action("accept",{code:codeA})).toBe("unchanged");
+      const subject={kind:"person",id:"a".repeat(64)};
+      expect(await a.action("queue",{...subject,mark:"trusted"})).toBe("changed");
+      const [job]=(await a.routes()).routes[0].jobs;
+      const delivery={type:"incoming",index:0,...job};
+      const before=b.state();
+      await expect(b.receive({...delivery,hash:"b".repeat(64)})).rejects.toThrow();
+      b.db.after=sql=>{if(sql.startsWith("UPDATE tor_anchor"))throw Error("disk");};
+      await expect(b.receive(delivery)).rejects.toThrow("disk");
+      b.db.after=null;
+      expect(b.state()).toEqual(before);
+      expect(await b.receive(delivery)).toBe(true);
+      const saved=b.state();
+      expect(await b.receive(delivery)).toBe(false);
+      expect(b.state()).toEqual(saved);
+      expect(JSON.stringify(saved)).not.toContain(job.token);
+      expect(JSON.stringify(saved)).not.toContain(codeB);
+      await a.vault.close();
+      expect(backgroundMailbox(a.vault)).toBeUndefined();
+      a.vault=await openStoredTorSession({db:a.db,expected:2,password:original,guard:()=>{}});
+      expect((await a.routes()).routes[0].jobs).toEqual([job]);
+      await a.receive({type:"saved",index:0,hash:job.hash});
+      expect((await a.routes()).routes[0].jobs).toHaveLength(0);
+      await a.vault.close();
+      expect(await a.edit({op:"mark",...subject,mark:null,label:""})).toBe("changed");
+      expect(await a.action("queue",{...subject,mark:null})).toBe("unchanged");
+      const [withdraw]=(await a.routes()).routes[0].jobs;
+      expect(await b.receive({...delivery,...withdraw})).toBe(true);
+      expect((await readBook(b.own.session,b.state()[0])).book.receivedReputation.anon.length).toBe(2);
+      expect(await b.action("disable")).toBe("unchanged");
+      expect((await b.routes()).routes).toHaveLength(0);
+      await expect(b.receive(delivery)).rejects.toThrow();
+      const newB=await b.action("offer");
+      expect(newB).not.toEqual(codeB);
+      expect(await b.action("accept",{code:codeA})).toBe("invalid");
+      const newA=await a.action("renew");
+      expect(newA).not.toEqual(codeA);
+      expect(await b.action("accept",{code:newA})).toBe("unchanged");
+      expect(await a.action("accept",{code:newB})).toBe("unchanged");
+      expect((await a.routes()).routes[0].jobs).toHaveLength(0);
+      for(const side of [a,b]){
+        expect(await side.action("disable")).toBe("unchanged");
+        expect(await side.action("auto")).toBe("unchanged");
+        const snapshot=await side.routes();
+        expect(snapshot.routes[0].jobs).toEqual([]);
+        expect(snapshot.routes[0].host).toBeUndefined();
+        side.meet=snapshot.routes[0].meet;
+        expect(JSON.stringify(side.state())).not.toContain(side.meet.key);
+      }
+      expect(a.meet.listen).not.toBe(b.meet.listen);
+      for(const name of ["key","auth","client","server"])expect(a.meet[name]).toEqual(b.meet[name]);
+      const hash=code=>createHash("sha256").update(code).digest("hex");
+      const intro=token=>({type:"intro",index:0,token,hash:hash(token)});
+      const [host,peer]=a.meet.listen?[a,b]:[b,a];
+      const old=peer===a?newA:newB;
+      const beforeLink=host.state();
+      await expect(host.receive(intro(old))).rejects.toThrow();
+      await expect(host.receive(intro(host.meet.offer))).rejects.toThrow();
+      await expect(host.receive(delivery)).rejects.toThrow();
+      await expect(host.receive({...intro(peer.meet.offer),hash:hash(old)})).rejects.toThrow();
+      host.db.after=sql=>{if(sql.startsWith("UPDATE tor_anchor"))throw Error("disk");};
+      await expect(host.receive(intro(peer.meet.offer))).rejects.toThrow("disk");
+      host.db.after=null;
+      expect(host.state()).toEqual(beforeLink);
+      expect(await host.receive(intro(peer.meet.offer))).toBe("linked");
+      const recorded=host.state();
+      expect(await host.receive(intro(peer.meet.offer))).toBe(false);
+      expect(host.state()).toEqual(recorded);
+      expect(await peer.receive(intro(host.meet.offer))).toBe("linked");
+      const receipt={type:"introAck",index:0,hash:hash(host.meet.offer)};
+      await expect(host.receive({...receipt,hash:hash(old)})).rejects.toThrow();
+      expect(await host.receive(receipt)).toBe("linked");
+      for(const side of [a,b]){
+        const {routes}=await side.routes();
+        expect(routes[0].meet).toBeUndefined();
+        expect(routes[0].host).toMatch(/\.onion$/);
+        await expect(side.receive(intro(side.meet.offer))).rejects.toThrow();
+      }
+      await a.vault.close();
+      expect(await a.edit({op:"remove",id:a.peer.issuer},{resume:v=>{a.vault=v;}})).toBe("changed");
+      const disconnected=await a.routes();
+      expect(disconnected.routes).toHaveLength(0);
+      expect(disconnected.peers[0].local).toBeUndefined();
+      expect(disconnected.peers[0].remote).toBeUndefined();
+      expect(disconnected.peers[0].floor).toBe(3);
+      await expect(a.receive(intro(b.meet.offer))).rejects.toThrow();
+      await a.vault.close();await b.vault.close();
+    },false),false);
+  },60000);
+});
+describe("Открытие хранилища Tor при входе",()=>{
+  it("закрывает сеанс и отклоняет операции с изменённой записью",async()=>{
+    await fixture(async({db,sql,state,table})=>{
+      const before=state(),login=()=>openStoredTorSession({db,expected:1,guard:()=>{},password:original});
+      const first=await login();
+      expect(Object.keys(first).sort()).toEqual(["check","close","revision","verifyContact"]);
+      first.check();
+      const pending=first.verifyContact("b".repeat(64),"c".repeat(64));
+      const rejected=expect(pending).rejects.toThrow();
+      await first.close();
+      await rejected;
+      expect(()=>first.check()).toThrow();
+      expect(()=>first.verifyContact("b".repeat(64),"c".repeat(64))).toThrow();
+      expect(state()).toEqual(before);
+      await verifySecret(table);
+      const second=await login();
+      sql.exec("UPDATE account_v1 SET reputation=book");
+      expect(()=>second.check()).toThrow();
+      await second.close();
+      await expect(login()).rejects.toThrow();
+    });
+  },15000);
+  it("не принимает неверный пароль, старую ревизию, подмену счётчика, неполную пару и отмену входа",async()=>{
+    await fixture(async({db,sql,state})=>{
+      const before=state(),login=(options={})=>openStoredTorSession({db,expected:1,guard:()=>{},password:original,...options});
+      await expect(login({password:replacement})).rejects.toThrow();
+      await expect(login({expected:2})).rejects.toThrow();
+      let step=0;
+      await expect(login({guard:()=>{if(++step===4)throw Error("cancel");}})).rejects.toThrow("cancel");
+      expect(state()).toEqual(before);
+      sql.exec("UPDATE tor_anchor_v1 SET counter=counter+1");
+      await expect(login()).rejects.toThrow();
+      sql.exec("DELETE FROM tor_anchor_v1");
+      await expect(login()).rejects.toThrow();
+    });
+  },15000);
+  it("перепривязывает чтение к новой версии при явной правке без передачи ключей в ответе",async()=>{
+    await fixture(async({db,edit})=>{
+      const first=await openStoredTorSession({db,expected:1,guard:()=>{},password:original});
+      await first.close();
+      let current;
+      expect(await edit({op:"rename",name:"Тест",callsign:"Порт"},{resume:value=>{current=value;}})).toBe("changed");
+      expect(current.revision).toBe(2);
+      current.check();
+      await current.close();
+      expect(()=>current.check()).toThrow();
+    });
+  },15000);
+});
+describe("Разрешённые действия при сохранённом секрете Tor",()=>{
+  it("подтверждает оформление текущей карточки и отклоняет посторонние поля",async()=>{
+    await fixture(async({own,edit,state})=>{
+      const view={glyph:"comet",palette:"frost",bio:"Обсерватория",items:[]};
+      const command={op:"rename",profile:"anon",name:"Тест",callsign:"Порт"};
+      const start=state()[0];
+      expect(await edit({...command,showcase:JSON.stringify({...view,key:"unexpected"})})).toBe("invalid");
+      expect(state()[0]).toEqual(start);
+      expect(await edit({...command,showcase:JSON.stringify(view)})).toBe("changed");
+      const next=await reopenEditedAccount(own.session,state()[0].vault);
+      expect(next.personas.anon.showcase).toEqual(view);
+      expect(invitation(next,"fast")).toBe(invitation(own.session,"fast"));
+      lockAccount(next);
+    });
+  },15000);
+  it("правит обе карточки, сохраняет идентификаторы, старый пароль, книгу и журнал",async()=>{
+    await fixture(async({own,edit,state,table,rotate})=>{
+      let session=own.session;
+      const before=state();
+      for (const profile of ["anon","fast"]) {
+        expect(await edit({op:"rename",profile,name:"Зима",callsign:"Волна"},{profile})).toBe("changed");
+        const [row,secret,anchor]=state();
+        expect(row.book).toBe(before[0].book);
+        expect(row.reputation).toBe(before[0].reputation);
+        expect(anchor.counter).toBe(before[2].counter+row.revision-1);
+        expect(secret.revision).toBe(row.revision);
+        const next=await reopenEditedAccount(session,row.vault);
+        expect(next.deviceIds).toEqual(own.session.deviceIds);
+        expect(next.personas[profile].name).toBe("Зима");
+        if(profile==="anon")expect(invitation(next,"fast")).toBe(invitation(session,"fast"));
+        lockAccount(session);session=next;
+        await verifySecret(table);
+      }
+      expect(await rotate({expected:3})).toBe("changed");
+      await expect(reopenEditedAccount(session,state()[0].vault)).rejects.toThrow();
+      lockAccount(session);
+      await verifySecret(table,replacement);
+    });
+  },30000);
+  it("отзывает доверие, требует повторную сверку, обновляет карточку и защищает от возврата старой версии",async()=>{
+    await fixture(async({edit,own,friend,state,table})=>{
+      const id=friend.session.personas.anon.id, token=invitation(friend.session,"anon"),initial=state()[0];
+      expect(await edit({op:"remove",id})).toBe("changed");
+      expect((await readBook(own.session,state()[0])).book.anon[0].removed).toBe(true);
+      expect(await edit({op:"update",token})).toBe("invalid");
+      expect(await edit({op:"trust",token,fingerprint:"0".repeat(64)})).toBe("invalid");
+      expect(await edit({op:"trust",token,fingerprint:id})).toBe("changed");
+      expect(await edit({op:"trust",token,fingerprint:id})).toBe("unchanged");
+      const later=await renameAccount(friend.session,{profile:"anon",name:"Порт",callsign:"Риф"});
+      try {expect(await edit({op:"update",token:invitation(later.session,"anon")})).toBe("changed");}
+      finally {lockAccount(later.session);}
+      expect(await edit({op:"update",token})).toBe("invalid");
+      const row=state()[0];
+      expect(row.reputation).toBe(initial.reputation);
+      expect(row.vault).toBe(initial.vault);
+      expect(row.revision).toBe(4);
+      expect((await readBook(own.session,row)).cards.anon[0].name).toBe("Порт");
+      for(const mark of ["caution",null]) {
+        expect(await edit({op:"mark",id,kind:"person",mark,label:"Порт"})).toBe("changed");
+        expect(state()[0].book).toBe(row.book);
+        expect((await readBook(own.session,state()[0])).book.reputation.anon[0]?.mark).toBe(mark??undefined);
+      }
+      await verifySecret(table);
+    });
+  },30000);
+  it("передаёт контакты и оценки только сопряжённому устройству и не возвращает отозванный ключ",async()=>{
+    await fixture(async({edit,state,own,table})=>{
+      const {pending,request,pairingCode}=await createEnrollment({password:original,deviceName:"Дополнительное"});
+      const approval={op:"approve",request,pairingCode};
+      const response=await edit(approval);
+      const linked=await finishEnrollment(pending,original,response,own.session.personas.fast.id);
+      try {
+        expect(JSON.parse(linked.transferredBook).anon).toHaveLength(1);
+        expect(JSON.parse(linked.transferredBook).reputation.anon[0].mark).toBe("trusted");
+        const id=linked.session.deviceIds.anon;
+        expect(await edit({op:"revoke",id})).toBe("changed");
+        expect(await edit(approval)).toBe("invalid");
+        expect(await edit({op:"revoke",id:own.session.deviceIds.anon})).toBe("invalid");
+        expect(await edit({op:"bind",profile:"fast"},{profile:"fast",certificate:async()=>"b".repeat(64)})).toBe("changed");
+        const verified=await unlockAccount(state()[0].vault,original);
+        try {
+          expect(verified.personas.anon.devices.find(x=>x.id===id).revoked).toBe(true);
+          expect(verified.personas.fast.devices.find(x=>x.id===verified.deviceIds.fast).certSha256).toBe("b".repeat(64));
+          expect(state()[0].revision).toBe(4);
+        } finally {lockAccount(verified);}
+        await verifySecret(table);
+      } finally {lockAccount(linked.session);}
+    });
+  },30000);
+  it("отклоняет чужой профиль и подмену, отменяет запрос и откатывает прерванную запись",async()=>{
+    await fixture(async({edit,state,db,table,friend})=>{
+      const before=state(), command={op:"remove",id:friend.session.personas.anon.id};
+      let prompts=0;
+      for(const body of [{...command,vault:"x"},{...command,profile:"fast"},{op:"put"},{op:"bind",certificate:"bad"}])
+        expect(await edit(body,{ask:()=>{prompts++;}})).toBe("invalid");
+      expect(prompts).toBe(0);
+      expect(await edit(command,{ask:()=>null})).toBe("cancelled");
+      expect(await edit(command,{ask:()=>replacement})).toBe("unavailable");
+      await expect(edit(command,{expected:0})).rejects.toThrow();
+      let locked=false;
+      db.after=sql=>{if(sql.startsWith("UPDATE tor_secret_v1"))locked=true;};
+      await expect(edit(command,{guard:()=>{if(locked)throw Error("locked");}})).rejects.toThrow("locked");
+      expect(state()).toEqual(before);
+      await verifySecret(table);
+    });
+  },15000);
+});
+describe("Смена пароля без передачи ключей в панель",()=>{
+  it.each([true,false])("сохраняет обе карточки, контакты и отметки, секрет %s",async present=>{
+    await fixture(async({rotate,state,table,own,book,reputation})=>{
+      const before=state();
+      expect(await rotate()).toBe("changed");
+      const [row,secret,anchor]=state();
+      expect(row.revision).toBe(2);
+      expect(row.book).toBe(before[0].book);
+      expect(row.reputation).toBe(before[0].reputation);
+      await expect(unlockAccount(row.vault,original)).rejects.toThrow();
+      const after=await unlockAccount(row.vault,replacement);
+      try{
+        expect(after.deviceIds).toEqual(own.session.deviceIds);
+        for(const profile of ["anon","fast"])expect(invitation(after,profile)).toBe(invitation(own.session,profile));
+        expect(await openAccountData(after,row.book)).toBe(book);
+        if(present){
+          expect(await openReputationData(after,row.reputation)).toBe(reputation);
+          expect(secret.opaque).not.toBe(before[1].opaque);
+          expect(secret.revision).toBe(2);
+          expect(anchor.counter).toBe(before[2].counter+1);
+          const bytes=await table.read(await table.unlock(replacement),replacement);
+          try{expect(bytes).toEqual(testBytes);}finally{bytes.fill(0);}
+        }else expect([secret,anchor]).toEqual([null,null]);
+      }finally{lockAccount(after);}
+    },present);
+  },30000);
+  it("отвергает отмену, устаревшую ревизию, неправильный пароль и неполное хранилище",async()=>{
+    await fixture(async({rotate,state,sql})=>{
+      const before=state();
+      await expect(rotate({expected:2})).rejects.toThrow();
+      for(const [patch,status] of [[{current:null},"cancelled"],[{current:replacement},"unavailable"],
+        [{new:null},"cancelled"],[{new:original},"invalid"],[{new:"short"},"invalid"],
+        [{confirm:null},"cancelled"],[{confirm:original},"mismatch"]]){
+        expect(await rotate({ask:k=>({...answers,...patch})[k]})).toBe(status);
+        expect(state()).toEqual(before);
+      }
+      sql.exec("DELETE FROM tor_anchor_v1");
+      await expect(rotate()).rejects.toThrow();
+      expect(state()[0]).toEqual(before[0]);
+    });
+  },30000);
+  it("полностью отменяет запись при ошибке диска или блокировке между операциями",async()=>{
+    await fixture(async({rotate,state,sql,db,table})=>{
+      const before=state();
+      for(const tableName of ["account_v1","tor_secret_v1","tor_anchor_v1"]){
+        let cancelled=false;
+        db.after=text=>{if(text.startsWith("UPDATE "+tableName))cancelled=true;};
+        await expect(rotate({guard:()=>{if(cancelled)throw Error("locked");}})).rejects.toThrow("locked");
+        expect(cancelled).toBe(true);
+        expect(state()).toEqual(before);
+        expect(sql.isTransaction).toBe(false);
+      }
+      db.after=()=>{throw Error("disk full");};
+      await expect(rotate()).rejects.toThrow("disk full");
+      expect(state()).toEqual(before);
+      const bytes=await table.read(await table.unlock(original),original);
+      try{expect(bytes).toEqual(testBytes);}finally{bytes.fill(0);}
+    });
+  },45000);
+  it("учитывает блокировку во время диалога и не возвращает чужую версию контактов",async()=>{
+    await fixture(async({rotate,state,sql})=>{
+      const before=state();
+      let locked=false;
+      await expect(rotate({ask:k=>{locked=true;return answers[k];},guard:()=>{if(locked)throw Error("locked");}})).rejects.toThrow("locked");
+      expect(state()).toEqual(before);
+      await expect(rotate({ask:k=>{
+        if(k==="confirm")sql.exec("UPDATE account_v1 SET book='changed'");
+        return answers[k];
+      }})).rejects.toThrow();
+      expect(state()).toEqual([{...before[0],book:"changed"},before[1],before[2]]);
+    });
+  },30000);
+});

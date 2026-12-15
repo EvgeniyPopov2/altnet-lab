@@ -1,0 +1,12 @@
+[Unit]
+Description=Проверка мостов Tor для пользователя AltNet
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IB /opt/altnet-browser/Browser/altnet-linux/bridge_runtime.py serve
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=18
+

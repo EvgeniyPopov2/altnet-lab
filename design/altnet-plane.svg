@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>AltNet</title>
+  <polygon fill="#1b3433" points="18,1 47,1 63,17 63,44 44,63 17,63 1,47 1,18"/>
+  <polygon fill="#d5eab6" points="18,2 46,2 62,18 62,43 43,62 18,62 2,46 2,19"/>
+  <polygon fill="#71998a" points="62,19 62,43 43,62 18,62 21,57 41,57 57,41 57,23"/>
+  <polygon fill="#283c3c" points="20,7 44,7 57,20 57,41 41,57 20,57 7,44 7,21"/>
+  <polygon fill="#324949" points="20,7 44,7 52,15 12,46 7,41 7,21"/>
+  <polygon fill="#859f86" points="23,5 42,5 53,16 51,16 41,7 21,7"/>
+  <polygon fill="#9fbd9b" points="8,40 21,53 21,55 8,42"/>
+  <polygon fill="#ecf5d2" points="11,32 49,14 51,14 50,17 32,38 25,39 13,35"/>
+  <polygon fill="#a7c7ad" points="20,36 49,16 33,36 25,40"/>
+  <polygon fill="#142e2f" points="24,38 42,24 37,34 28,41"/>
+  <polygon fill="#d2e7b7" points="28,40 49,16 51,14 41,47 38,51 36,51"/>
+  <polygon fill="#8faf9a" points="28,40 37,34 36,49"/>
+  <polygon fill="#fff4d0" points="13,32 49,14 51,14 39,20"/>
+</svg>

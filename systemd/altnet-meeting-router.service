@@ -1,0 +1,15 @@
+[Unit]
+Description=Stable Yggdrasil identity for AltNet rendezvous
+Requires=altnet-meeting-net.service
+After=altnet-meeting-net.service
+PartOf=altnet-meeting-net.service
+
+[Service]
+NetworkNamespacePath=/run/netns/altnet-meeting
+ExecStart=/usr/sbin/yggdrasil -useconffile /var/lib/altnet-meeting/router.json -loglevel warn
+Restart=on-failure
+RestartSec=3
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW

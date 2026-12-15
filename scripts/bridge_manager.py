@@ -1,9 +1,13 @@
 """Own one local Tor connection. Fetching catalogs and testing candidates are independent."""
 import json
+import ipaddress
 import random
+import re
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from bridge_sources import atomic_json, catalog
 from bridge_tor import Health, Instance
@@ -11,12 +15,36 @@ from bridge_route import check
 from bridge_power import Budget
 
 
+def manual_bridge(line):
+    if not line.startswith("webtunnel "):
+        return catalog.canonical_bridge(line)
+    if len(line) > 2048 or not line.isascii() or not line.isprintable() or any(c in line for c in ('"', "'", "\\", "#")):
+        raise ValueError("Некорректная строка WebTunnel")
+    fields = line.split()
+    if len(fields) not in (4, 5) or not re.fullmatch(r"[0-9a-fA-F]{40}", fields[2]):
+        raise ValueError("Проверьте адрес и отпечаток WebTunnel")
+    endpoint = urlsplit("//" + fields[1])
+    if endpoint.username is not None or endpoint.path or endpoint.query or not endpoint.port or "%" in fields[1]:
+        raise ValueError("Недопустимый адрес моста")
+    ipaddress.ip_address(endpoint.hostname or "")
+    params = dict(field.split("=", 1) for field in fields[3:])
+    if (len(params) != len(fields) - 3 or set(params) - {"url", "ver"} or not params.get("url")
+            or params.get("ver", "0.0.1") != "0.0.1"):
+        raise ValueError("Проверьте параметры WebTunnel")
+    target = urlsplit(params["url"])
+    if (target.scheme != "https" or not target.hostname or target.username is not None or
+            target.password is not None or target.port == 0 or target.path in ("", "/")):
+        raise ValueError("Укажите полный HTTPS-адрес WebTunnel из строки моста")
+    fields[2] = fields[2].upper()
+    return " ".join(fields)
+
+
 def manual_lines(value):
     if not isinstance(value, str) or len(value) > 16384:
-        raise ValueError("Вставьте от одной до шестнадцати строк obfs4")
-    lines = [catalog.canonical_bridge(line.strip().removeprefix("Bridge ")) for line in value.splitlines() if line.strip()]
+        raise ValueError("Вставьте от одной до шестнадцати строк obfs4 или WebTunnel")
+    lines = [manual_bridge(line.strip().removeprefix("Bridge ")) for line in value.splitlines() if line.strip()]
     if not 1 <= len(lines) <= 16:
-        raise ValueError("Вставьте от одной до шестнадцати строк obfs4")
+        raise ValueError("Вставьте от одной до шестнадцати строк obfs4 или WebTunnel")
     return list(dict.fromkeys(lines))
 
 
@@ -33,6 +61,7 @@ class Manager:
         self.state, self.sources = state, sources
         self.tor, self.transport, self.factory, self.clock = tor, transport, factory, clock
         self.snowflake = snowflake
+        self.webtunnel = Path(transport).stem.lower() == "lyrebird"
         self.prefs = state / "connection.json"
         self.saved = json.loads(self.prefs.read_text()) if self.prefs.exists() else {}
         self.paused = self.saved.get("paused", False)
@@ -60,6 +89,9 @@ class Manager:
         self.route_event = threading.Event()
         self.route_state = "unchecked"
         self.route_misses = 0
+        self.mailbox_readers = 0
+        # Local counters only. No bridge lines, peer identifiers or timestamps.
+        self.checks = dict(starts=0, process=0, control=0, circuit=0, hop=0, deferred=0)
 
     @property
     def candidate(self):
@@ -73,14 +105,17 @@ class Manager:
 
     def public_status(self):
         with self.lock:
-            return dict(phase=self.phase, progress=self.progress, connected=bool(self.active_port),
+            return dict(phase=self.phase, progress=self.progress, connected=bool(self.active_port) and not self.misses,
+                        checks=self.checks.copy(),
                         source=self.sources.status, publicCount=len((self.sources.current or {}).get("bridges", [])),
                         manualCount=len(self.saved.get("manual", [])), lastVerified=self.confirmed,
-                        transport=self.active.lines[0].split()[0] if self.active else None,
+                        transport=next((x.split()[0] for x in self.active.lines if x.split()[2].upper() in self.health.hops), None) if self.active else None,
+                        webtunnel=self.webtunnel,
                         internet=self.route_state,
                         probes=len(self.trials), probeLimit=self.limit, power=self.power,
                         busy=bool(self.queued or self.candidate),
-                        userAction=bool(self.queued or (self.candidate and self.kind not in ("auto", "refresh"))),
+                        userAction=bool((self.queued and self.queued[0] != "web") or
+                                        (self.candidate and self.kind not in ("auto", "refresh", "web"))),
                         note=self.note,
                         retryIn=max(0, int(self.next_try - self.clock())) if self.phase == "waiting" else 0)
 
@@ -108,7 +143,11 @@ class Manager:
             if action not in ("refresh", "switch", "manual"):
                 raise ValueError("Неизвестное действие")
             lines = manual_lines(value) if action == "manual" else None
-            if self.candidate and self.kind in ("auto", "refresh") and action in ("switch", "manual"):
+            if lines and not self.webtunnel and any(x.startswith("webtunnel ") for x in lines):
+                raise ValueError("WebTunnel требует установленного транспорта Lyrebird")
+            if self.queued and self.queued[0] == "web":
+                self.queued = None
+            if self.candidate and self.kind in ("auto", "refresh", "web") and action in ("switch", "manual"):
                 self.close_trials()
             if self.candidate or self.queued:
                 raise ValueError("Проверка уже выполняется")
@@ -152,19 +191,57 @@ class Manager:
                                       seek_newer=exhausted)
             with self.lock:
                 if not self.paused and ok and old != self.sources.current["sha256"]:
-                    self.next_try = 0
-                    if self.candidate and self.kind == "auto" and not self.active:
-                        self.close_trials()
-                    known = {x.split()[2].upper() for x in self.pool() + self.sources.current.get("snowflake", [])}
-                    if self.active and not known.intersection(self.health.hops) and not self.queued:
-                        self.switch_tried.clear()
-                        self.queued = ("switch", None)
-                    self.wake.set()
+                    self.catalog_changed()
             delay = 86400 if ok else 180 + random.uniform(0, 30)
+
+    def catalog_changed(self):
+        self.next_try = 0
+        if self.candidate and self.kind == "auto" and not self.active:
+            self.close_trials()
+        known = {x.split()[2].upper() for x in self.pool() + self.sources.current.get("snowflake", [])}
+        if self.active and not known.intersection(self.health.hops) and (not self.queued or self.queued[0] == "web"):
+            if self.candidate and self.kind == "web":
+                self.close_trials()
+            self.switch_tried.clear()
+            self.queued = ("switch", None)
+        self.wake.set()
+
+    def import_catalog(self, paths):
+        with self.lock:
+            if self.paused or self.stop.is_set():
+                raise ValueError("Клиент приостановлен")
+            epoch = self.epoch
+            previous = (self.sources.current or {}).get("sha256")
+        def cancelled():
+            return self.paused or self.stop.is_set() or self.epoch != epoch
+        verified = self.sources.import_files(paths, cancelled)
+        with self.lock:
+            if cancelled():
+                raise InterruptedError()
+            if verified["sha256"] != previous:
+                self.catalog_changed()
+            self.sources.status = "imported"
 
     def pool(self):
         public = (self.sources.current or {}).get("bridges", [])
-        return list(dict.fromkeys(self.saved.get("manual", []) + public))
+        manual = [x for x in self.saved.get("manual", []) if self.webtunnel or not x.startswith("webtunnel ")]
+        return list(dict.fromkeys(manual + public))
+
+    def route_result(self, active, port, result):
+        with self.lock:
+            if self.active is not active or self.active_port != port:
+                return
+            self.route_state = result
+            self.route_misses = self.route_misses + 1 if result == "unreachable" else 0
+            if self.route_misses >= 2 and not self.queued and not self.candidate:
+                # The exit probe says nothing about reachability of onion services.
+                self.route_misses = 0
+                if self.mailbox_readers:
+                    self.checks["deferred"] += 1
+                    return
+                self.switch_tried.clear()
+                self.queued = ("web", None)
+                self.wake.set()
 
     def route_loop(self):
         delay = 0
@@ -179,15 +256,7 @@ class Manager:
                 delay = 300
                 continue
             result = check(port)
-            with self.lock:
-                if self.active is active and self.active_port == port:
-                    self.route_state = result
-                    self.route_misses = self.route_misses + 1 if result == "unreachable" else 0
-                    if self.route_misses >= 2 and not self.queued and not self.candidate:
-                        self.switch_tried.clear()
-                        self.queued = ("switch", None)
-                        self.route_misses = 0
-                        self.wake.set()
+            self.route_result(active, port, result)
             delay = 45 if result == "unreachable" else 300
 
     def unsuccessful(self, message):
@@ -222,6 +291,7 @@ class Manager:
         if self.active:
             self.retired.append((now + 30, self.active))
         self.active = winner
+        self.checks["starts"] += 1
         self.health, self.active_port = health, health.socks
         self.progress = 100
         self.route_state, self.route_misses = "checking", 0
@@ -255,13 +325,18 @@ class Manager:
             if h.progress > trial.progress:
                 trial.advanced = now
             trial.progress = h.progress
+            # Only shorten an early bootstrap if there is another route to try.
+            stalled = (self.kind in ("auto", "refresh") and not self.active and h.bridges_enabled
+                       and not h.established and h.progress < 45 and now - trial.advanced >= 45
+                       and (len(self.trials) > 1 or self.parallel_reserve()))
             failed = (trial.instance.process.poll() is not None or now - trial.start >= 180 or now - trial.advanced >= 85
+                      or stalled
                       or (h.repeated_failure and h.progress <= 10 and now - trial.start >= 25
                           and trial.instance.lines[0].startswith("obfs4 ")))
             if failed:
-                if self.kind == "switch" and self.active_port:
+                if self.kind in ("switch", "web") and self.active_port:
                     self.switch_tried.update(x.split()[2].upper() for x in trial.instance.lines)
-                    self.queued = ("switch", None)
+                    self.queued = (self.kind, None)
                 self.trials.remove(trial)
                 trial.instance.close()
         if not self.trials:
@@ -293,6 +368,8 @@ class Manager:
             if self.active:
                 health = self.active.health()
                 if health.ready and health.socks:
+                    if self.health.hops - health.hops:
+                        self.checks["hop"] += 1
                     self.misses = 0
                     self.health = health
                     self.active_port = health.socks
@@ -305,8 +382,11 @@ class Manager:
                         except OSError:
                             self.note = "Маршрут работает. Не удалось сохранить последнюю проверку на диск."
                 else:
+                    dead = self.active.process.poll() is not None
+                    if not self.misses:
+                        self.checks["process" if dead else "control" if not health.socks else "circuit"] += 1
                     self.misses += 1
-                    if self.misses >= 2 or self.active.process.poll() is not None:
+                    if self.misses >= 2 or dead:
                         self.avoid.update(self.health.hops)
                         self.active_port = 0
                         self.route_state = "unchecked"
@@ -317,6 +397,14 @@ class Manager:
                         self.misses = 0
                         if now - self.last_fetch > 120:
                             self.fetch.set()
+            if ((self.queued and self.queued[0] == "web") or (self.trials and self.kind == "web")) and (
+                    not self.active or self.mailbox_readers or self.route_state != "unreachable"):
+                # A lease can start while an exit-only replacement is queued or warming up.
+                self.close_trials()
+                self.queued = None
+                if self.active:
+                    self.phase, self.progress = "ready", 100
+                    self.checks["deferred"] += 1
             if self.trials:
                 self.poll_trials(now)
                 return
@@ -326,10 +414,10 @@ class Manager:
             self.queued = None
             self.note = ""
             if lines is None:
-                excluded = (self.health.hops | self.switch_tried) if self.kind == "switch" and self.active else self.avoid
-                lines = [line for line in self.pool() if line.split()[2] not in excluded]
+                excluded = (self.health.hops | self.switch_tried) if self.kind in ("switch", "web") and self.active else self.avoid
+                lines = [line for line in self.pool() if line.split()[2].upper() not in excluded]
                 snow = [x for x in (self.sources.current or {}).get("snowflake", []) if x.split()[2].upper() not in excluded]
-                if self.snowflake and snow and (not lines or (self.kind == "switch" and self.switch_tried)
+                if self.snowflake and snow and (not lines or (self.kind in ("switch", "web") and self.switch_tried)
                         or (not self.active and self.failures % 2 == 1)
                         or (not self.failures and any(x.split()[2].upper() in self.saved.get("lastGood", []) for x in snow))):
                     lines = snow

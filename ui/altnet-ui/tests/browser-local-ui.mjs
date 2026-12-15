@@ -2,20 +2,27 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { chromium, firefox, webkit } from "playwright";
+import { checkConversationBrowser } from "./conversation-browser-flow.mjs";
 
 const { values } = parseArgs({ options: { url: { type: "string", default: "http://127.0.0.1:5179/" }, engine: { type: "string", default: "chromium" }, screenshots: { type: "string" } } });
 const engines = { chromium, firefox, webkit };
+const origin = new URL(values.url).origin;
 if (!Object.hasOwn(engines, values.engine)) throw new Error("Unsupported browser engine");
 const browser = await engines[values.engine].launch(values.engine === "chromium" ? { executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe" } : {});
 try {
   for (const width of [320, 390, 768, 1440]) {
-    const context = await browser.newContext({ viewport: { width, height: 900 } });
+    const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } });
+    await context.addInitScript(expectedOrigin => {
+      if (location.origin === expectedOrigin && window.top === window) {
+        localStorage.setItem("altnet.security.dismissed.v1", JSON.stringify(["intro/anon", "intro/fast"]));
+      }
+    }, origin);
     const requests = [];
     await context.route("**/*", route => {
       const url = route.request().url();
-      if (/^https?:/.test(url) && !url.startsWith(values.url)) {
+      if (/^https?:/.test(url) && new URL(url).origin !== origin) {
         const host = new URL(url).hostname;
-        if (!["gc.kis.v2.scr.kaspersky-labs.com", "ff.kis.v2.scr.kaspersky-labs.com", "local.adguard.org"].includes(host)) requests.push(host);
+        if (!["gc.kis.v2.scr.kaspersky-labs.com", "ff.kis.v2.scr.kaspersky-labs.com", "me.kis.v2.scr.kaspersky-labs.com", "local.adguard.org"].includes(host)) requests.push(host);
         return route.abort();
       }
       return route.continue();
@@ -42,7 +49,7 @@ try {
     });
     if (width < 768) await page.getByRole("button", { name: "Ещё", exact: true }).click();
     await page.getByRole("button", { name: "Браузер .alt", exact: true }).click();
-    await page.getByText("Браузер AltNet пока не встроен в клиент").waitFor();
+    await page.getByText("Нативный браузер AltNet", { exact: true }).waitFor();
     const launch = page.getByRole("button", { name: "Открыть отдельное окно" });
     await launch.click();
     await page.getByRole("status").filter({ hasText: "Команда запуска отправлена" }).waitFor();
@@ -50,7 +57,7 @@ try {
     const profileNotice = page.locator(".browser-profile-notice");
     await profileNotice.getByText("Профиль AltNet: анонимный", { exact: false }).waitFor();
     await profileNotice.locator("summary").click();
-    assert.equal(await profileNotice.getByText("Выбор профиля пока не управляет маршрутом этого браузера.", { exact: false }).isVisible(), true);
+    await profileNotice.getByText("Выбор профиля пока не управляет маршрутом этого браузера.", { exact: false }).waitFor();
     await page.evaluate(() => {
       localStorage.setItem("altnet.profile.v1", "fast");
       window.dispatchEvent(new CustomEvent("altnet:profile", { detail: { profile: "fast" } }));
@@ -147,6 +154,8 @@ try {
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("altnet.browser.bookmarks.v1.fast")).length), 0);
     const dimensions = await page.locator("html").evaluate(element => ({ width: element.clientWidth, scroll: element.scrollWidth }));
     assert.ok(dimensions.scroll <= dimensions.width + 1, `${width}: ${JSON.stringify(dimensions)}`);
+    const screenshots = width === 390 || width === 1440 ? values.screenshots : undefined;
+    await checkConversationBrowser({ page, url: values.url, width, screenshots });
     assert.deepEqual(requests, []);
     assert.deepEqual(errors, []);
     await context.close();
@@ -187,5 +196,5 @@ try {
   await profilePage.getByRole("button", { name: /^Старая закладка/ }).waitFor();
   assert.equal(await profilePage.evaluate(() => localStorage.getItem("altnet.browser.bookmarks.v1")), legacy);
   await separate.close();
-  console.log(values.engine, "PASS: local navigation, tabs, bookmarks, corruption handling, isolation and responsive layout");
+  console.log(values.engine, "PASS: local navigation, tabs, bookmarks, corruption handling, isolated Alt/IPFS viewing, responsive layout and conversation return");
 } finally { await browser.close(); }

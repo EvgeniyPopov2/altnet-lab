@@ -1,0 +1,63 @@
+name: AltNet external video and speech
+on:
+  push:
+    branches: [qa/ubuntu-external-av-20261130]
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install exact Ubuntu build
+        env:
+          QA_TRANSFER: ${{ secrets.ALTNET_EXTERNAL_AV_QA_20261130 }}
+        run: /usr/bin/python3 -IBu tests/external-air-av.py install
+      - name: Check camera consent and recovery against the installed camera module
+        run: |
+          cmp browser/tor-browser/linux/air_video.py /opt/altnet-browser/Browser/altnet-linux/air_video.py
+          cmp browser/tor-browser/linux/air_motion.py /opt/altnet-browser/Browser/altnet-linux/air_motion.py
+          cmp browser/tor-browser/linux/contact_air.py /opt/altnet-browser/Browser/altnet-linux/contact_air.py
+          cmp browser/tor-browser/linux/voice_transport.py /opt/altnet-browser/Browser/altnet-linux/voice_transport.py
+          cmp browser/tor-browser/linux/rnnoise/librnnoise.so /opt/altnet-browser/Browser/altnet-linux/rnnoise/librnnoise.so
+          /usr/bin/python3 -IB tests/air-camera-consent.py
+          /usr/bin/python3 -IB tests/air-video-quality.py
+          /usr/bin/python3 -IB tests/air-motion.py
+      - name: Prepare isolated audio, display and virtual camera
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=90 install -y --no-install-recommends xvfb xauth openbox xdotool pulseaudio espeak-ng dbus-x11 acl v4l-utils alsa-utils alsa-base python3-pil python3-numpy
+          if ! sudo modprobe videodev; then
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+          fi
+          if ! modinfo v4l2loopback >/dev/null 2>&1; then
+            sudo apt-get install -y "linux-headers-$(uname -r)" v4l2loopback-dkms
+          fi
+          curl --fail --silent --show-error --location --retry 2 --output tests/qa-typing.wav https://raw.githubusercontent.com/microsoft/MS-SNSD/master/noise_test/Typing_2.wav
+          echo 'd4907dea2f84cc04a440ad3f57374428c5b6b54a931017eda474b5e56bcb822c  tests/qa-typing.wav' | sha256sum --check
+          curl --fail --silent --show-error --location --retry 2 --output tests/qa-typing-node1.wav https://raw.githubusercontent.com/microsoft/MS-SNSD/master/noise_test/Typing_1.wav
+          echo '47980660888977fb45e5cdfd4a14d6585139e90267c0e61a01eeadb4a5891222  tests/qa-typing-node1.wav' | sha256sum --check
+      - name: Check strong noise suppression at five microphone frame offsets and with quiet speech
+        run: ALTNET_TEST_LINUX=/opt/altnet-browser/Browser/altnet-linux /usr/bin/python3 -IBu tests/air-noise-phases.py tests/qa-typing-node1.wav tests/qa-typing.wav
+      - name: Measure duplex video and speech with changing WAN bandwidth and an outage
+        id: external
+        env:
+          QA_TRANSFER: ${{ secrets.ALTNET_EXTERNAL_AV_QA_20261130 }}
+        run: /usr/bin/python3 -IBu tests/external-air-av.py call
+      - name: Verify bandwidth transitions on the installed client over a local Yggdrasil pair
+        run: sudo -n unshare -n env ALTNET_TEST_LINUX=/opt/altnet-browser/Browser/altnet-linux /usr/bin/python3 -IBu tests/air-video.py --mesh --sweep-only
+      - name: Verify the same call with 160 ms of added delay per direction
+        run: sudo -n unshare -n env ALTNET_TEST_LINUX=/opt/altnet-browser/Browser/altnet-linux /usr/bin/python3 -IBu tests/air-video.py --mesh --sweep-only --delay-ms 160
+      - name: Require keyboard attenuation and speech preservation at both WAN speakers
+        if: ${{ !cancelled() && steps.external.outputs.noise_ok != '' }}
+        env:
+          NOISE_OK: ${{ steps.external.outputs.noise_ok }}
+        run: test "$NOISE_OK" = true
+      - name: Require continuous remote speech and full adaptation across every WAN phase
+        if: ${{ !cancelled() && steps.external.outputs.sweep_ok != '' }}
+        env:
+          SWEEP_OK: ${{ steps.external.outputs.sweep_ok }}
+        run: test "$SWEEP_OK" = true

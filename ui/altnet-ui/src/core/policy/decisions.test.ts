@@ -119,7 +119,7 @@ describe("policy decisions", () => {
     expectDenied(dec, "ANON_PATH_NOT_READY");
   });
 
-  it("call: TURN required in anon-family", () => {
+  it("call: anonymous calls refuse a missing relay", () => {
     const dec = checkStartCall(
       mkCallInput({
         kind: "voice",
@@ -128,7 +128,7 @@ describe("policy decisions", () => {
         hasTurnAllowList: false,
       }),
     );
-    expectDenied(dec, "TURN_REQUIRED");
+    expectDenied(dec, "ANON_CALL_UNAVAILABLE");
   });
 
   it("call: video blocked in anon by default", () => {
@@ -140,10 +140,10 @@ describe("policy decisions", () => {
         allowVideoInAnon: false,
       }),
     );
-    expectDenied(dec, "VIDEO_BLOCKED_IN_ANON");
+    expectDenied(dec, "ANON_CALL_UNAVAILABLE");
   });
 
-  it("call: ok anon voice (relay policy expected)", () => {
+  it("call: anonymous calls refuse a configured relay", () => {
     const dec = checkStartCall(
       mkCallInput({
         kind: "voice",
@@ -151,14 +151,10 @@ describe("policy decisions", () => {
         contact: mkContact("c-anon", true, false),
       }),
     );
-    expectOk(dec);
-    if (dec.ok) {
-      expect(dec.esm.family).toBe("anon");
-      expect(dec.rtc?.iceTransportPolicy).toBe("relay");
-    }
+    expectDenied(dec, "ANON_CALL_UNAVAILABLE");
   });
 
-  it("call: ok fast (all candidates policy expected)", () => {
+  it("call: fast calls use Yggdrasil", () => {
     const dec = checkStartCall(
       mkCallInput({
         kind: "voice",
@@ -169,7 +165,7 @@ describe("policy decisions", () => {
     expectOk(dec);
     if (dec.ok) {
       expect(dec.esm.family).toBe("fast");
-      expect(dec.rtc?.iceTransportPolicy).toBe("all");
+      expect(dec.rtc?.transport).toBe("yggdrasil");
     }
   });
 });
