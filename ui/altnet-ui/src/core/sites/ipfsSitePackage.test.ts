@@ -117,6 +117,39 @@ describe("проверяемый IPLD-пакет сайта", () => {
     expect(view.complete).toBe(true);
     expect(view.loadMedia).toBeUndefined();
   });
+  it("сверяет CID диапазонов, включая несовпадающие границы base64, и исключает повторное чтение", async () => {
+    const data = Uint8Array.from({ length: SITE_CHUNK_BYTES * 5 + 2 }, (_,i) => (i * 13 + Math.floor(i / 16381)) & 255);
+    const url = "data:video/webm;base64," + Buffer.from(data).toString("base64");
+    const site = await createSitePackage("Кино", [{...pages[0],html:`<video src="${url}"></video>`}]);
+    const reader = await CarReader.fromBytes(site.car);
+    const blocks: { cid: CID; bytes: Uint8Array }[] = [];
+    for await (const block of reader.blocks()) blocks.push(block);
+    let corrupt = false;
+    const fetch = vi.fn(async (ids: "start" | string[]) => {
+      const result = await archive(await reader.getRoots(), blocks.filter((b,i) => !i || (ids==="start" ? i===1 : ids.includes(b.cid.toString()))));
+      if (corrupt) result[result.length-1] ^= 1;
+      return result;
+    });
+    const view = await openSitePage(site.root, "index.html", fetch);
+    let active = true;
+    const file = (await view.loadMedia!.video!(0,()=>active))!;
+    expect(file.size).toBe(data.length);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toHaveLength(2);
+    const boundary = SITE_CHUNK_BYTES * 3 / 4;
+    for (const [a,b] of [[0,5],[boundary-21,boundary+5],[data.length-9,data.length],[boundary-19,boundary+1]]) {
+      expect(await file.read(a,b)).toEqual(data.slice(a,b));
+    }
+    expect(fetch).toHaveBeenCalledTimes(3);
+    await expect(file.read(-1,4)).rejects.toThrow();
+    await expect(file.read(1,data.length+1)).rejects.toThrow();
+    corrupt=true;
+    await expect(file.read(boundary*3,boundary*3+80)).rejects.toThrow(/целостности/);
+    corrupt=false;
+    expect(await file.read(boundary*3,boundary*3+80)).toEqual(data.slice(boundary*3,boundary*3+80));
+    active=false;
+    await expect(file.read(0,8)).rejects.toThrow(/закрыта/);
+  });
   it("выносит фото, постер и ролик из настоящего экспорта конструктора", async () => {
     const photo = "data:image/jpeg;base64," + "A".repeat(8192);
     const video = "data:video/webm;base64," + "C".repeat(65536);

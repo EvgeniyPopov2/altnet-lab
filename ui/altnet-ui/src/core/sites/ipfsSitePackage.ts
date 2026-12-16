@@ -30,7 +30,15 @@ type SiteManifest = {
   title: string;
   pages: SitePage[];
 };
-export type MediaLoader = (ids: number[], active: () => boolean) => Promise<string[]>;
+export type VideoFile = {
+  container: "webm" | "mp4";
+  size: number;
+  read: (start: number, end: number) => Promise<Uint8Array>;
+};
+export type MediaLoader = {
+  (ids: number[], active: () => boolean): Promise<string[]>;
+  video?: (id: number, active: () => boolean) => Promise<VideoFile | null>;
+};
 export type SiteSlice = "start" | string[];
 const inline = /(\s(?:src|poster)\s*=\s*["'])(data:(?:image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm)|audio\/(?:mpeg|ogg|wav));base64,[a-z0-9+/]+={0,2})(?=["'])/gi;
 const validMedia = /^data:(?:image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm)|audio\/(?:mpeg|ogg|wav));base64,[a-z0-9+/]+={0,2}$/i;
@@ -265,5 +273,45 @@ export async function openSitePage(root: string, path: string, fetch: (slice: Si
     await ensure(files, active);
     return files.map(file => mediaUrl(file, blocks));
   });
+  // У v2 границы блоков проходят прямо через base64. Привязываем интервал
+  // декодированных байтов к четвёркам base64 и только затем к CID.
+  if (assets && loadMedia) loadMedia.video = async (id, active) => {
+    if (!Number.isInteger(id) || id < 0 || id >= assets.length) throw new Error("Нет такого вложения.");
+    const file = assets[id];
+    if (file.chunks.length < 3) return null;
+    const piece = async (from: number, to: number) => {
+      if (!active()) throw new Error("Вкладка закрыта.");
+      const index = Math.floor(from / SITE_CHUNK_BYTES);
+      const chunks = file.chunks.slice(index, Math.ceil(to / SITE_CHUNK_BYTES));
+      await ensure([{ size: file.size, chunks }], active);
+      return chunks.map((cid, i) => {
+        const base = (index + i) * SITE_CHUNK_BYTES;
+        return decoder.decode(blocks.get(cid.toString())!.subarray(Math.max(0, from - base), to - base));
+      }).join("");
+    };
+    // Последний блок нужен для точной длины и таблицы перемотки в конце файла.
+    await ensure([{ size: file.size, chunks: [file.chunks[0], file.chunks[file.chunks.length - 1]] }], active);
+    const head = /^data:video\/(webm|mp4);base64,/i.exec(await piece(0, 32));
+    if (!head) return null;
+    const prefix = head[0].length;
+    const tail = await piece(file.size - 4, file.size);
+    if ((file.size - prefix) % 4 || !/^[a-z0-9+/]{2,4}={0,2}$/i.test(tail)) return null;
+    const size = (file.size - prefix) / 4 * 3 - (tail.endsWith("==") ? 2 : tail.endsWith("=") ? 1 : 0);
+    return {
+      container: head[1].toLowerCase() === "webm" ? "webm" : "mp4", size,
+      async read(start, end) {
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= end || end > size)
+          throw new Error("Неверный диапазон видео.");
+        const left = Math.floor(start / 3), right = Math.ceil(end / 3);
+        const text = await piece(prefix + left * 4, prefix + right * 4);
+        if (!/^[a-z0-9+/]+={0,2}$/i.test(text)) throw new Error("Повреждён фрагмент видео.");
+        const binary = atob(text), shift = start % 3;
+        if (binary.length < shift + end - start) throw new Error("Недостаточно данных.");
+        const result = new Uint8Array(end - start);
+        for (let i = 0; i < result.length; i++) result[i] = binary.charCodeAt(shift + i);
+        return result;
+      },
+    };
+  };
   return { root, title: manifest.title, pages, loadMedia, assetCount: assets?.length, complete };
 }

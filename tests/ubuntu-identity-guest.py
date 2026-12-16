@@ -540,6 +540,15 @@ class Panel:
                     assert media("""if(v.currentSrc || v.hasAttribute('src'))return false;
                       v.muted=true;v.scrollIntoView();d.querySelector('.alt-media-load').click();return true;""")
                     wait(lambda:media("return !v.error && v.videoWidth===640 && v.currentTime>0.4;"),"видео",40)
+                    if data.get("streaming"):
+                        assert media("""if (!v.currentSrc.startsWith('blob:') || !(v.duration>17) ||
+                          !v.buffered.length || v.buffered.end(0)>10) return false;
+                          v.currentTime=14.1;return true;""")
+                        wait(lambda:media("""return !v.error && !v.seeking && v.currentTime>14.4 &&
+                          v.buffered.length>=2 && v.buffered.end(0)<10 && v.buffered.start(1)>11;"""),"переход вперёд",45)
+                        assert media("v.currentTime=.5;return true;")
+                        wait(lambda:media("""return v.currentSrc.startsWith('blob:') && !v.error &&
+                          !v.seeking && v.currentTime>2.35 && v.currentTime<9;"""),"возврат к началу",45)
                     self.click(".browser-on-demand button","Сохранить для просмотра офлайн")
                     wait(lambda:not self.visible(".browser-on-demand"),"полная копия",45)
                 return self.b.panel("""

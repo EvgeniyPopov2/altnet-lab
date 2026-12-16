@@ -41,6 +41,10 @@ def devices(files):
 
 def main(installed=None,nodes=nodes):
     showcase=None
+    streaming='--stream-video' in sys.argv[3:]
+    if streaming:
+        assert '--neighbors-media' in sys.argv[3:] and '--neighbors-failover' not in sys.argv[3:]
+        sys.argv.remove('--stream-video')
     demand='--demand-media' in sys.argv[3:]
     if demand:
         assert set(sys.argv[3:])=={'--demand-media','--auto','--distributed'} and installed
@@ -55,7 +59,7 @@ def main(installed=None,nodes=nodes):
         assert '--showcase-car' not in sys.argv[3:] and (neighbors or demand or '--striped' in sys.argv[3:])
         if neighbors:assert set(sys.argv[3:])=={'--neighbors-media','--auto','--distributed'}
         if not demand:sys.argv.remove('--neighbors-media' if neighbors else '--striped-media')
-        header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs']+(['--album'] if failover else []),
+        header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs']+(['--album'] if failover else ['--stream'] if streaming else []),
                                                 cwd=root/'ui/altnet-ui',
                                                 timeout=50).split(b'\n',1)
         assert len(header)==59 and ((8*1024**2<len(showcase)<24*1024**2) if failover else (1024**2<len(showcase)<3*1024**2))
@@ -95,7 +99,7 @@ def main(installed=None,nodes=nodes):
             'installedBuild':installed['package'] if installed else None,
             'sha256':{k:hashlib.sha256(v).hexdigest() for k,v in files.items()},'events':[]}
     if media:
-        meta=dict(cid=header.decode('ascii'),size=len(showcase))
+        meta=dict(cid=header.decode('ascii'),size=len(showcase),streaming=streaming)
         files['atlas-meta.json']=json.dumps(meta).encode('ascii')
         result['media']=dict(meta,sha256=hashlib.sha256(showcase).hexdigest())
     helper=runpy.run_path(str(qa['WORK']/'air-reserve-history/install_release.py'))
@@ -125,6 +129,9 @@ def main(installed=None,nodes=nodes):
         assert 0<samples['pageBytes']<len(showcase)//10
         assert samples['attachmentBytes']>len(showcase)//2
         assert 0<samples['text']<=samples['photo']<=samples['gallery']<samples['video']
+        if streaming:
+            assert samples['video']<samples['seek']<samples['back']
+            assert samples['pageBytes']+samples['attachmentBytes']<len(showcase)
     def order(n,op,other=None,code=None):
         if auto:
             assert code is None and op not in ('offer','accept')

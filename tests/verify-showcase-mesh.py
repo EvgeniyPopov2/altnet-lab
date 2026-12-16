@@ -13,7 +13,7 @@ def main(args):
     manifest=json.loads(args.manifest.read_text())
     if args.progressive:
         import subprocess
-        header,media=subprocess.check_output(["node","tests/showcase-media.mjs"],cwd=root.parent/"ui/altnet-ui",timeout=60).split(b"\n",1)
+        header,media=subprocess.check_output(["node","tests/showcase-media.mjs"]+(["--stream"] if args.stream_video else []),cwd=root.parent/"ui/altnet-ui",timeout=60).split(b"\n",1)
         assert len(header)==59 and 1024**2<len(media)<3*1024**2
         args.cid=header.decode("ascii")
     config=json.loads(args.connections.read_text(encoding="utf-8-sig"))
@@ -133,11 +133,12 @@ def main(args):
                 empty=status(b)
                 assert not empty["has"] and not empty["cached"] and empty["used"]==0
                 passed("noAuthorNoLocalCopyOnlyIndirectAfterRestart")
-                assert b.cmd("open_showcase",id=ids[0],cid=args.cid,progressive=args.progressive)
+                assert b.cmd("open_showcase",id=ids[0],cid=args.cid,progressive=args.progressive,streaming=args.stream_video)
                 assert status(b)["cached"] and not status(b)["has"]
                 if args.progressive:
                     report["mediaBytes"]=len(car)
                     passed("verifiedProgressiveReadThenExplicitSave")
+                    if args.stream_video:passed("streamAndSeekBothDirections")
                 passed("readViaIndirectKeeper")
                 assert b.cmd("return_to_card")
             elif args.demand:
@@ -242,7 +243,9 @@ if __name__=="__main__":
     method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
     parser.add_argument("--neighbors",action="store_true",help="Цепочка node1 → node2 → node3. Проверка отдельного согласия и чтения без автора")
     parser.add_argument("--demand",action="store_true",help="Проверить спрос по чтению разными владельцами и реакцию на заполнение хранилища")
+    parser.add_argument("--stream-video",action="store_true",help="Потоковое видео с перемоткой при --progressive")
     args=parser.parse_args()
+    if args.stream_video and not args.progressive:parser.error("--stream-video requires --progressive")
     if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")
     if args.progressive:args.neighbors=True
     if args.neighbors and not (args.fast_copies or args.progressive):parser.error("--neighbors requires --fast-copies")

@@ -1,7 +1,9 @@
 // Генерируем CAR в памяти. В stdout только байты для автора, без файлов профиля.
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {readFileSync} from "node:fs";
+import {readFileSync,mkdtempSync,unlinkSync,rmdirSync,existsSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {build} from "esbuild";
 
@@ -24,7 +26,23 @@ if(process.argv.includes("--limit")){
   process.stdout.write(site.root+"\n");
   process.stdout.write(site.car);
 }else{
-  const video=execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
+  const mp4=process.argv.includes("--mp4");
+  const stream=mp4||process.argv.includes("--stream");
+  function movie(){
+    const dir=mkdtempSync(join(tmpdir(),"altnet-stream-"));
+    const file=join(dir,mp4?"movie.mp4":"movie.webm");
+    try{
+      execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
+        "-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=size=640x360:rate=24:duration=18",
+        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=18",
+        "-c:v",mp4?"libx264":"libvpx","-g","48","-threads","2","-b:v","490k",
+        ...(mp4?["-preset","fast","-sc_threshold","0"]:["-deadline","realtime"]),
+        "-c:a",mp4?"aac":"libopus","-b:a","40k",file
+      ],{windowsHide:true});
+      return readFileSync(file);
+    }finally{if(existsSync(file))unlinkSync(file);rmdirSync(dir);}
+  }
+  const video=stream ? movie() : execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
     "-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=size=640x360:rate=24:duration=2",
     "-an","-c:v","libvpx","-threads","2","-b:v","640k","-deadline","realtime","-f","webm","pipe:1"
   ],{maxBuffer:2**21,windowsHide:true});
@@ -33,7 +51,7 @@ if(process.argv.includes("--limit")){
     return '<img width="320" height="180" alt="'+name+'" src="data:image/jpeg;base64,'+data.toString("base64")+'">';
   });
   const html='<!doctype html><meta charset="utf-8"><title>Орбита</title><h1>Северная обсерватория</h1>'+
-    '<video width="320" height="180" controls muted src="data:video/webm;base64,'+video.toString("base64")+'"></video><br>'+images[0]+
+    '<video width="320" height="180" controls muted src="data:video/'+(mp4?'mp4':'webm')+';base64,'+video.toString("base64")+'"></video><br>'+images[0]+
     '<div style="height:240vh"></div>'+images[1]+images[2];
   const pages=[{path:"index.html",title:"Орбита",html}];
   const album=process.argv.includes("--album");

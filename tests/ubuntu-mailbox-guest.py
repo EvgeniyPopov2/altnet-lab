@@ -690,6 +690,30 @@ def address_cid(probe=None):
               return !v.error&&v.videoWidth===640&&v.videoHeight===360&&v.currentTime>0.4;
             """),phase,85)
             if probe:probe("video")
+            if probe and meta.get('streaming'):
+                phase='video-buffer'
+                assert browser.script("""
+                  const v=document.querySelector('video');
+                  if(!v.currentSrc.startsWith('blob:') || !(v.duration>17) ||
+                     !v.buffered.length || v.buffered.end(v.buffered.length-1)>10)return false;
+                  v.pause();v.currentTime=14.1;v.play().catch(()=>{});return true;
+                """)
+                phase='video-forward'
+                wait(lambda:browser.script("""
+                  const v=document.querySelector('video');
+                  return !v.error && !v.seeking && v.currentTime>14.4 && v.buffered.length>=2 &&
+                    v.buffered.end(0)<10 && v.buffered.start(v.buffered.length-1)>11;
+                """),phase,85)
+                probe("seek")
+                phase='video-back'
+                assert browser.script("""
+                  const v=document.querySelector('video');v.currentTime=.5;return true;
+                """)
+                wait(lambda:browser.script("""
+                  const v=document.querySelector('video');
+                  return v.currentSrc.startsWith('blob:') && !v.error && !v.seeking && v.currentTime>2.35 && v.currentTime<9;
+                """),phase,85)
+                probe("back")
         client.call("WebDriver:SwitchToFrame",{"id":None})
     finally:
         client.call("Marionette:SetContext",{"value":"chrome"})

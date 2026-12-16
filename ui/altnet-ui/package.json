@@ -54,6 +54,7 @@
     "jszip": "^3.10.1",
     "lottie-web": "5.13.0",
     "lucide-react": "^0.562.0",
+    "mediabunny": "1.66.8",
     "multiformats": "14.0.7",
     "qrcode": "1.5.4",
     "react": "^19.1.1",
