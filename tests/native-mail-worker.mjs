@@ -327,6 +327,57 @@ test("холодный поиск ждёт объявление хранител
   assert.equal(writes.filter(w=>w.lookup).length,1);
   await worker.close();
 });
+test("первое открытие через единственную копию переживает разрыв до начала передачи",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({cids:[]}),false,"replica");
+  const result=worker.lookup(siteCid,()=>{});
+  await emit({type:"showcase",seq:1,index:0});
+  await emit({type:"replicas",index:0,offer:replicaOffer(siteCid)});
+  scheduled.get(500)();
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+  await emit({type:"site",lookup:1,index:0,end:false,retryable:true});
+  await emit({type:"replicas",index:0,offer:replicaOffer(siteCid,"2".repeat(32))});
+  scheduled.get(750)();
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,2));
+  assert.deepEqual(writes.at(-1),{cid:siteCid,index:0,lookup:2,replica:true});
+  await emit({type:"site",lookup:1,index:0,size:1,chunk:"Ag"});
+  await emit({type:"site",lookup:2,index:0,size:1,chunk:"AQ"});
+  await emit({type:"site",lookup:2,index:0,end:true});
+  assert.deepEqual([...new Uint8Array(await result)],[1]);
+  await worker.close();
+});
+for(const scenario of ["withdraw","changed","denied","partial","close","limit","deadline"]){
+  test("ограничение повтора чтения сайта: "+scenario,async t=>{
+    globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+    t.after(()=>delete globalThis.ChromeUtils);
+    const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({cids:[]}),false,"replica");
+    await emit({type:"showcase",seq:1,index:0});
+    await emit({type:"replicas",index:0,offer:replicaOffer(siteCid)});
+    let active=true;
+    const result=assert.rejects(worker.lookup(siteCid,()=>{if(!active)throw Error();}));
+    await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+    if(scenario==="partial")await emit({type:"site",lookup:1,index:0,size:2,chunk:"AQ"});
+    if(scenario==="deadline"){
+      const later=Date.now()+119000;
+      t.mock.method(Date,"now",()=>later);
+    }
+    await emit({type:"site",lookup:1,index:0,end:false,retryable:scenario!=="denied"});
+    if(scenario==="withdraw")await emit({type:"replicas",index:0,offer:null});
+    if(scenario==="changed")await emit({type:"replicas",index:0,offer:replicaOffer("b"+"a".repeat(58))});
+    if(scenario==="close")active=false;
+    if(["partial","denied","deadline"].includes(scenario))assert.equal(scheduled.has(750),false);
+    else scheduled.get(750)();
+    if(scenario==="limit"){
+      await t.waitFor(()=>assert.equal(writes.at(-1).lookup,2));
+      await emit({type:"site",lookup:2,index:0,end:false,retryable:true});
+    }
+    await result;
+    assert.equal(writes.filter(w=>w.lookup && w.cid).length,scenario==="limit"?2:1);
+    if(scenario==="deadline")assert.deepEqual(writes.at(-1),{lookup:1,cancel:true});
+    await worker.close();
+  });
+}
 test("смена области хранения исключает повторное использование процесса Tor",async()=>{
   const s=await connectedWorker(false,null,false,"replica");
   assert.ok(s.worker.hold());
@@ -368,7 +419,7 @@ test("если копия недоступна, пробуем подтверж�
   const result=worker.lookup(siteCid,()=>{});
   await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
   assert.deepEqual(writes.at(-1),{cid:siteCid,index:1,lookup:1,replica:true});
-  await emit({type:"site",lookup:1,index:1,end:false});
+  await emit({type:"site",lookup:1,index:1,end:false,retryable:true});
   assert.deepEqual(writes.at(-1),{cid:siteCid,index:0,lookup:2});
   await emit({type:"site",lookup:2,index:0,size:1,chunk:"AQ"});
   await emit({type:"site",lookup:2,index:0,end:true});

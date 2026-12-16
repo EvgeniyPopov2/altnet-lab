@@ -43,7 +43,7 @@ def main(installed=None,nodes=nodes):
     showcase=None
     media='--striped-media' in sys.argv[3:]
     if media:
-        assert installed is None and '--showcase-car' not in sys.argv[3:] and '--striped' in sys.argv[3:]
+        assert '--showcase-car' not in sys.argv[3:] and '--striped' in sys.argv[3:]
         sys.argv.remove('--striped-media')
         header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs'],cwd=root/'ui/altnet-ui',
                                                 timeout=50).split(b'\n',1)
@@ -52,7 +52,7 @@ def main(installed=None,nodes=nodes):
         i=sys.argv.index('--showcase-car')
         showcase=Path(sys.argv[i+1]).read_bytes()
         del sys.argv[i:i+2]
-        assert installed is None and hashlib.sha256(showcase).hexdigest()=='bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3'
+        assert hashlib.sha256(showcase).hexdigest()=='bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3'
     assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica','--distributed','--survivor-node2','--replace-custodian','--repair-offline','--striped','--heal'}
     offline='--offline-replica' in sys.argv[3:]
     distributed='--distributed' in sys.argv[3:]
@@ -140,7 +140,10 @@ def main(installed=None,nodes=nodes):
             client=clients[n]=ssh({**configs[host],'authTimeout':45,'bannerTimeout':60},via)
             supplied={**files,'atlas.car':showcase} if showcase and n=='node1' else files
             stages[n]=qa['Stage'](n,client,supplied)
-            guests[n]=qa['GeckoGuest'](stages[n],'ubuntu-mailbox-guest.py',installed=installed)
+            publication={k:hashlib.sha256(v).hexdigest() for k,v in supplied.items()
+                         if k in ('atlas.car','atlas-meta.json')}
+            guests[n]=qa['GeckoGuest'](stages[n],'ubuntu-mailbox-guest.py',installed=installed,
+                                       publication=publication)
         for n in nodes:
             cards[n]=receive(n,'card')['card']
             assert set(cards[n])=={'token','issuer','device'}
@@ -170,7 +173,7 @@ def main(installed=None,nodes=nodes):
             links[survivor].append('reader')
             result.update(readerOnlyKnowsCustodian=True,readerHost='node1',survivor=survivor)
         counts=[len(links[n]) for n in nodes]
-        for n in nodes:guests[n].send({'peers':[cards[m] for m in links[n]],'bridges':bridges,'rateMaterial':installed is not None})
+        for n in nodes:guests[n].send({'peers':[cards[m] for m in links[n]],'bridges':bridges,'rateMaterial':installed is not None and not showcase})
         if offline:
             assert links['node3']==['node2'] and links['node1']==['node2']
             result['readerOnlyKnowsCustodian']=True
@@ -575,7 +578,7 @@ def main(installed=None,nodes=nodes):
         for n in nodes:receive(n,'ready')
         until(lambda rows:all(r['paired']==2 and r['saved']==2 and r['count']==2 for r in rows),50)
         result['retainedAfterRestart']=True
-        if installed:
+        if installed and not showcase:
             for n in nodes:order(n,'votes')
             for n in nodes:assert receive(n,'votes')['counts']==[2,0,0]
             result['twoVerifiedMaterialVotesPerOwner']=True

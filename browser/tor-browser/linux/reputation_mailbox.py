@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from anonymous_personal_onion import PersonalOnion, _offline_key
-from anonymous_reputation_transport import PROTOCOL, SERIES, DUPLEX, DeliveryChannel, RouteSignal, send_one, serve_onion_listener, recipient_socket, _token, _pin, _read, _write
+from anonymous_reputation_transport import PROTOCOL, SERIES, DUPLEX, DeliveryChannel, RouteSignal, RouteUnavailable, send_one, serve_onion_listener, recipient_socket, _token, _pin, _read, _write
 from anonymous_tor_credentials import TorClientAuthLeases
 from anonymous_tor_session import PrivateTorSession
 import anonymous_tor_session as platform_tor
@@ -1154,6 +1154,14 @@ async def recover(lookup,primary,catalogs,cid,locations,repair=None):
         await asyncio.gather(*tasks,return_exceptions=True)
 
 
+def retryable_read(error, job):
+    # Только чтение целого сайта. Сертификат, отказ, некорректный ответ,
+    # фоновые записи и восстановление частей не перезапускаем.
+    return ("parts" not in job and "mirror" not in job and
+            not isinstance(error, ssl.SSLError) and
+            isinstance(error, (RouteUnavailable, ConnectionError, asyncio.IncompleteReadError, asyncio.TimeoutError)))
+
+
 async def serve():
     inbox = asyncio.StreamReader(limit=DEVICE_LIMIT+1024)
     loop = asyncio.get_running_loop()
@@ -1206,8 +1214,9 @@ async def serve():
                 group = await asyncio.wait_for(catalog.fetch(key,cid,job.get("replica") is True,
                     job.get("mirror"),job.get("striped") is True),105)
             success = catalog.current()
-        except (OSError, ValueError, RuntimeError, asyncio.IncompleteReadError, asyncio.TimeoutError):
-            pass
+        except (OSError, ValueError, RuntimeError, asyncio.IncompleteReadError, asyncio.TimeoutError) as error:
+            if retryable_read(error, job) and catalog.current():
+                group = {"retryable": True}
         finally:
             downloads.pop(key, None)
             if not stop.is_set():

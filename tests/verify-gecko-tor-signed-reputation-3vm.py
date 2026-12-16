@@ -75,7 +75,7 @@ print(hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest())"""
  assert command(ssh,shlex.join(['python3','-IB','-c',program,path]),90).strip()==digest
 
 class GeckoGuest:
- def __init__(self,stage,script,*,installed=None,candidate=None):
+ def __init__(self,stage,script,*,installed=None,candidate=None,publication=None):
   self.stage=stage;self.closed=False;self.profile=None;self.stdin=None
   root='/opt/altnet-browser'
   if candidate is not None:
@@ -83,7 +83,11 @@ class GeckoGuest:
    root=candidate
   if installed is not None:
    assert script=='ubuntu-mailbox-guest.py'
-   assert set(stage.hashes)<={'ubuntu-workspace.py','ubuntu-password-driver.py','tor-native-ui.py',
+   fixtures=publication or {}
+   assert set(fixtures)<={'atlas.car','atlas-meta.json'}
+   assert 'atlas.car' not in fixtures or stage.node=='node1'
+   assert all(stage.hashes.get(name)==digest for name,digest in fixtures.items())
+   assert set(stage.hashes)-set(fixtures)<={'ubuntu-workspace.py','ubuntu-password-driver.py','tor-native-ui.py',
        'ubuntu-mailbox-guest.py','mailbox-tools.py','mailbox-fixture.js','device-fixture.js'}
    verify_installation(stage.ssh,installed,root)
   self.profile=command(stage.ssh,'umask 077; mktemp -d /dev/shm/altnet-gecko-profile.XXXXXXXX').strip()

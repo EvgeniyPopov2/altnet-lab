@@ -553,10 +553,20 @@ def address_cid():
         def loaded():
             return browser.script("""
               const s=document.querySelector('iframe[title="Орбита"]');
-              return !!s || !!document.querySelector('[role=alert]');
+              return !!s || (!document.querySelector('[role=status]') && !!document.querySelector('[role=alert]'));
             """)
         wait(loaded,phase,138)
-        assert browser.script("return !!document.querySelector('iframe[title=\"Орбита\"]');")
+        if not browser.script("return !!document.querySelector('iframe[title=\"Орбита\"]');"):
+            # Только категория. Не записывать содержимое страницы, адрес или контакты.
+            phase=browser.script("""
+              const text=document.querySelector('[role=alert]')?.textContent || '';
+              if(text.startsWith('Не удалось прочитать'))return 'address-fetch-or-verify';
+              if(text.startsWith('Не удалось открыть'))return 'address-prepare';
+              if(text.startsWith('Локальная копия'))return 'address-cache';
+              if(text.startsWith('Страница отсутствует'))return 'address-missing-page';
+              return 'address-other-alert';
+            """)
+            raise AssertionError(phase)
         phase='address-render'
         el=client.call("WebDriver:FindElement",{"using":"css selector","value":"iframe"})["value"]
         client.call("WebDriver:SwitchToFrame",{"element":el})

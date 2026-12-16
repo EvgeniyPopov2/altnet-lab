@@ -93,6 +93,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     offers.clear();
     for(const job of reads.values())job.finish(false);
   }
+  const retryRead=Symbol("retryRead");
   function sitePart(event){
     const job=reads.get(event.lookup);
     if(!job)return; // ответ после отмены
@@ -117,6 +118,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         if(job.repair && event.end===true){
           if(event.repairBytes!==2*job.repair.bytes || pairSize(job.offset)!==job.repair.bytes)throw Error();
           job.repair.received=event.repairBytes;
+        }
+        if(event.end===false && event.retryable===true && !job.bytes && !job.mirror && !job.repair &&
+           !("chunk" in event) && !("size" in event)){
+          job.finish(false,false,retryRead);
+          return;
         }
         job.finish(event.end===true && !!job.bytes && job.bytes.length===job.offset);
         return;
@@ -272,6 +278,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
     const deadline=Date.now()+118000;
     const tried=new Set(),matches=new WeakMap(),stripes=new WeakMap();
+    let pendingRetry,retried=false;
     // Сверяем CID с объявлениями в памяти родителя. Ожидание отключённого
     // автора не мешает использовать готовую копию другого участника.
     while(Date.now()<deadline){
@@ -293,13 +300,15 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
             valid();scope();
             matches.set(offer,offer.tags.has(tag));
           }
-          if(offers.get(index)===offer && matches.get(offer)){
+          if(offers.get(index)!==offer){waiting=true;continue;}
+          if(matches.get(offer)){
             candidate=r;replica=true;break;
           }
           if(!stripes.has(offer))stripes.set(offer,await stripeGroup(offer,cid));
           valid();scope();
           const group=stripes.get(offer);
-          if(group!==undefined && offers.get(index)===offer && !pairs.has(group))pairs.set(group,r);
+          if(offers.get(index)!==offer){waiting=true;continue;}
+          if(group!==undefined && !pairs.has(group))pairs.set(group,r);
         }
         if(!candidate && sources.get(index)?.includes(cid) && !tried.has("site"+index))candidate=r;
         if(snapshot?.replicaScope && !offers.has(index))waiting=true;
@@ -327,17 +336,32 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         }
       }
       if(!candidate){
+        // Сначала пробуем другие источники. Один повтор на всё открытие,
+        // в том же сеансе и только после новой проверки объявления CID.
+        if(pendingRetry && Date.now()<=deadline-18000){
+          const retry=pendingRetry;
+          pendingRetry=null;
+          retried=true;
+          await new Promise(resolve=>after(resolve,750));
+          if(proc!==retry.child)throw Error();
+          tried.delete(retry.key);
+          continue;
+        }
         if(!waiting || Date.now()>deadline-18000)break;
         await new Promise(resolve=>after(resolve,500));
         continue;
       }
       if(!child || child!==proc || reads.size>=2)break;
       const {index,expires}=candidate;
-      tried.add((replica?"copy":"site")+index);
-      if(expires<=Date.now()/1000 || !(replica?sources.has(index):sources.get(index)?.includes(cid)))continue;
+      const key=(replica?"copy":"site")+index;
+      tried.add(key);
+      if(expires<=Date.now()/1000 || !(replica?sources.has(index)&&offers.get(index)?.until>Date.now()&&
+          matches.get(offers.get(index)):sources.get(index)?.includes(cid)))continue;
       try{
         return await download(child,candidate,cid,scope,deadline,replica);
-      }catch{ /* Проверить следующий подходящий источник. */ }
+      }catch(error){
+        if(error===retryRead && !retried && !pendingRetry)pendingRetry={child,key};
+      }
     }
     throw Error("У проверенных контактов Tor нет доступной копии");
   }
@@ -349,11 +373,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         valid();scope();
         if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
            !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
-      },finish(ok,reserved=false){
+      },finish(ok,reserved=false,error){
         if(!reads.delete(lookup))return;
         cancel(watch);
         if(ok)resolve(reserved?null:job.bytes.buffer);
-        else {job.bytes?.fill(0);reject(Error());}
+        else {job.bytes?.fill(0);reject(error??Error());}
       },abort(){
         job.finish(false);
         void child.stdin.write(JSON.stringify({lookup,cancel:true})+"\n").catch(()=>{});

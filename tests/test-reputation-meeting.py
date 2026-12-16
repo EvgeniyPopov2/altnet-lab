@@ -247,6 +247,32 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             decode.assert_called_once()
             emit.assert_not_called()
 
+    @unittest.skipUnless(sys.platform=="linux","Unix socket")
+    async def test_only_valid_transient_socks_replies_allow_retry(self):
+        proxy = Path("/run/tor/socks")
+        for code in (1, 2, 3, 4, 5, 6, 7, 8):
+            reader = asyncio.StreamReader()
+            reader.feed_data(b'\x05\x02\x01\x00' + bytes([5, code, 0, 1]))
+            reader.feed_eof()
+            writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+            with patch.object(transport, 'allowed_proxies', return_value=(proxy,)), \
+                    patch.object(transport, 'onion_address', return_value='fixture.onion'), \
+                    patch.object(asyncio, 'open_unix_connection', AsyncMock(return_value=(reader, writer))), \
+                    self.assertRaises(ValueError) as failure:
+                await transport.tor_socket(proxy, 'fixture.onion')
+            writer.close.assert_called_once()
+            self.assertEqual(mail.retryable_read(failure.exception, {"cid": self.cid}), code in (3, 4, 5, 6))
+
+    def test_only_transient_site_read_failures_allow_retry(self):
+        for error in (transport.RouteUnavailable(), ConnectionResetError(), asyncio.TimeoutError(),
+                      asyncio.IncompleteReadError(b"", 4)):
+            self.assertTrue(mail.retryable_read(error, {"cid": self.cid, "replica": True}))
+            self.assertTrue(mail.retryable_read(error, {"cid": self.cid}))
+            for key in ("parts", "mirror"):
+                self.assertFalse(mail.retryable_read(error, {"cid": self.cid, key: 1}))
+        for error in (ValueError(), RuntimeError(), mail.ssl.SSLError(), PermissionError()):
+            self.assertFalse(mail.retryable_read(error, {"cid": self.cid}))
+
     async def test_close_during_auth_cleanup_does_not_enter_backoff(self):
         catalog = mail.Showcase(None, None, {"index": 2}, None, None, Mock(side_effect=[True, False]))
         catalog.request = Mock(side_effect=RuntimeError("controller closed"))

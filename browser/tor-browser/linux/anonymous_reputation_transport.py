@@ -147,6 +147,10 @@ async def _read(reader, *, header_timeout=20):
     return json.loads(raw.decode('ascii'), object_pairs_hook=pairs)
 
 
+class RouteUnavailable(ValueError):
+    """Tor ответил, но путь к узлу сейчас не установлен."""
+
+
 async def tor_socket(proxy, host):
     """SOCKS5 через локальный сокет Tor. Разрешение имени только внутри Tor.
 
@@ -202,6 +206,8 @@ async def tor_socket(proxy, host):
         name = host.encode('ascii')
         await asyncio.wait_for(send(b'\x05\x01\x00\x03' + bytes([len(name)]) + name + (443).to_bytes(2, 'big')), 10)
         reply = await asyncio.wait_for(read(4), 60)
+        if (reply[0] == 5 and reply[1] in (3, 4, 5, 6) and reply[2] == 0 and reply[3] in (1, 3, 4)):
+            raise RouteUnavailable()
         _check(reply[:3] == b'\x05\x00\x00' and reply[3] in (1, 3, 4))
         length = (await asyncio.wait_for(read(1), 10))[0] if reply[3] == 3 else (4 if reply[3] == 1 else 16)
         _check(length > 0)
