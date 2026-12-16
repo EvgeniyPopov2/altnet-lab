@@ -6,7 +6,10 @@ import {readFile} from "node:fs/promises";
 import {chromium,firefox} from "playwright";
 import assert from "node:assert/strict";
 const builder=process.argv.includes("--builder");
-const files=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs"],{maxBuffer:6*1024**2})).map((s,i)=>({
+const encoded=process.env.ALTNET_TEST_WEBM_DIR;
+const files=encoded?await Promise.all([360,720,1080].map(async h=>({
+  name:h+".webm",mimeType:"video/webm",buffer:await readFile(join(encoded,h+".webm")),
+}))):JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs"],{maxBuffer:6*1024**2})).map((s,i)=>({
   name:i+".webm",mimeType:"video/webm",buffer:Buffer.from(s,"base64"),
 }));
 const bundle=await build({stdin:{contents:`
@@ -95,7 +98,19 @@ for(const engine of [firefox,chromium]){
   await page.addScriptTag({content:bundle.outputFiles[0].text});
   await page.locator("summary").click();
   await page.locator("[data-film-title]").fill("Северная обсерватория");
+  await page.locator("[data-film-files]").setInputFiles(files[0]);
+  const encoding=page.locator("[data-film-encoding]");
+  assert.equal(await encoding.inputValue(),"auto");
+  assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+  if(process.env.ALTNET_SHOTS && !builder)
+    await page.screenshot({path:join(process.env.ALTNET_SHOTS,"encode-"+width+".png")});
+  for(const mode of ["720","360","source"]){
+    await encoding.selectOption(mode);
+    assert.equal(await encoding.inputValue(),mode);
+  }
+  assert(await page.getByText(/исходными дорожками и метаданными/).isVisible());
   await page.locator("[data-film-files]").setInputFiles(files);
+  assert.equal(await encoding.count(),0);
   await page.locator("[data-film-prepare]").click();
   const address=await page.locator("[data-film-root]").innerText({timeout:8000});
   assert.equal(address.length,66);
@@ -125,6 +140,20 @@ for(const engine of [firefox,chromium]){
       await page.waitForTimeout(100);
     }
     throw Error(JSON.stringify({wanted:h,state:await v.evaluate(el=>[el.currentTime,el.videoHeight,el.error?.message]),errors}));
+  }
+  if(encoded){
+    await see(360);
+    const select=frame.locator("select");
+    assert.equal(await select.locator("option").count(),4);
+    await select.selectOption("2");
+    await v.evaluate(el=>{el.currentTime=12.1;});
+    await see(1080);
+    await v.evaluate(el=>el.pause());
+    assert(await v.evaluate(el=>el.currentTime>=12.1&&!el.seeking&&el.buffered.length>1));
+    await shot("full-hd");
+    assert.deepEqual(errors,[]);
+    console.log(engine.name(),width,"seek",JSON.stringify(levels));
+    continue;
   }
   await see(180);
   await see(360);

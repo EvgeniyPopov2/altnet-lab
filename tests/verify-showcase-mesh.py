@@ -13,7 +13,7 @@ def main(args):
     manifest=json.loads(args.manifest.read_text())
     if args.movie:
         import subprocess
-        movies=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"],cwd=root.parent/"ui/altnet-ui",timeout=60))
+        movies=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode"] if args.encode else []),cwd=root.parent/"ui/altnet-ui",timeout=60))
     if args.progressive:
         import subprocess
         header,media=subprocess.check_output(["node","tests/showcase-media.mjs"]+(["--stream"] if args.stream_video else []),cwd=root.parent/"ui/altnet-ui",timeout=60).split(b"\n",1)
@@ -64,11 +64,12 @@ def main(args):
             if args.movie:
                 def publish(ep):
                     assert ep.cmd("fast_join")
-                    return ep.cmd("movie_publish",movies=movies)
+                    return ep.cmd("movie_publish",movies=movies,encode=args.encode)
                 if args.mirror:
                     args.cid=publish(a)
                     assert c.cmd("fast_join")
                     passed("onePublisher")
+                    if args.encode:passed("oneMP4To360p720p1080p")
                 else:
                     args.cid,copy=list(pool.map(publish,[a,c]))
                     assert args.cid==copy and len(copy)==59
@@ -107,7 +108,7 @@ def main(args):
             summary("trusted")
             passed("retainedAfterRestart")
             if args.movie:
-                assert b.cmd("open_showcase",id=ids[0],cid=args.cid,movie=True)
+                assert b.cmd("open_showcase",id=ids[0],cid=args.cid,movie=True,encode=args.encode)
                 passed("playLowThenSeekHigh")
                 wait(lambda:b.cmd("movie_sources"),lambda n:n>0,"two simultaneous sources",45)
                 report["dualReads"]=b.cmd("movie_sources")
@@ -271,7 +272,9 @@ if __name__=="__main__":
     parser.add_argument("--demand",action="store_true",help="Проверить спрос по чтению разными владельцами и реакцию на заполнение хранилища")
     parser.add_argument("--stream-video",action="store_true",help="Потоковое видео с перемоткой при --progressive")
     parser.add_argument("--mirror",action="store_true",help="Второй хранитель получает ролик по ссылке от первого")
+    parser.add_argument("--encode",action="store_true",help="Подготовить три версии из одного исходника 1080p")
     args=parser.parse_args()
+    if args.encode and not args.mirror:parser.error("--encode requires --mirror")
     if args.mirror and not args.movie:parser.error("--mirror requires --movie")
     if args.stream_video and not args.progressive:parser.error("--stream-video requires --progressive")
     if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")

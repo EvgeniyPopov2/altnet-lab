@@ -492,6 +492,49 @@ test("холодный поиск ждёт объявление хранител
   assert.equal(writes.filter(w=>w.lookup).length,1);
   await worker.close();
 });
+for(const empty of [true,false]){
+  test("поиск нового ролика ждёт обновления "+(empty?"пустого":"устаревшего")+" списка без рассылки CID",async t=>{
+    globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+    t.after(()=>delete globalThis.ChromeUtils);
+    const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({cids:[]}),false,"replica");
+    await emit({type:"showcase",seq:1,index:0});
+    await emit({type:"replicas",index:0,offer:empty?null:replicaOffer("b"+"a".repeat(58))});
+    await assert.rejects(worker.lookup(siteCid,()=>{}));
+    scheduled.delete(500); // В тестовом планировщике остался отработавший таймер запуска.
+    const result=worker.lookup(siteCid,()=>{},undefined,true);
+    await t.waitFor(()=>assert.ok(scheduled.has(500)));
+    assert.equal(writes.filter(w=>w.lookup).length,0);
+    await emit({type:"replicas",index:0,offer:replicaOffer(siteCid)});
+    await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+    assert.deepEqual(writes.at(-1),{cid:siteCid,index:0,lookup:1,replica:true});
+    await emit({type:"site",lookup:1,index:0,size:1,chunk:"Ag"});
+    await emit({type:"site",lookup:1,index:0,end:true});
+    assert.deepEqual([...new Uint8Array(await result)],[2]);
+    await worker.close();
+  });
+}
+
+for(const cancelled of [true,false]){
+  test("поиск новой публикации прекращается "+(cancelled?"при отмене":"по истечении времени"),async t=>{
+    const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({cids:[]}),false,"replica");
+    await emit({type:"showcase",seq:1,index:0});
+    await emit({type:"replicas",index:0,offer:null});
+    let active=true;
+    const result=worker.lookup(siteCid,()=>{if(!active)throw Error("cancel");},undefined,true);
+    await t.waitFor(()=>assert.ok(scheduled.has(500)));
+    if(cancelled)active=false;
+    else {
+      const now=Date.now();
+      t.mock.method(Date,"now",()=>now+76000);
+    }
+    scheduled.get(500)();
+    await assert.rejects(result);
+    t.mock.restoreAll();
+    assert.equal(writes.filter(w=>w.lookup).length,0);
+    await worker.close();
+  });
+}
+
 test("первое открытие через единственную копию переживает разрыв до начала передачи",async t=>{
   globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
   t.after(()=>delete globalThis.ChromeUtils);

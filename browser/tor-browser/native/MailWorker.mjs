@@ -410,10 +410,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     valid();scope();
     return [data];
   }
-  async function lookup(cid,scope,select){
+  async function lookup(cid,scope,select,waitForPublication=false){
     valid();scope();
     if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
     const deadline=Date.now()+118000;
+    const publicationDeadline=deadline-43000;
     const tried=new Set(),matches=new WeakMap(),stripes=new WeakMap();
     let pendingRetry,retried=false;
     // Сверяем CID с объявлениями в памяти родителя. Ожидание отключённого
@@ -492,7 +493,12 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           tried.delete(retry.key);
           continue;
         }
-        if(!waiting || Date.now()>deadline-18000)break;
+        // Участник может получить ссылку до того, как обновится уже известный
+        // список копий. Ждём обычного объявления, не передавая CID другим пирам.
+        // После попытки чтения действуют только прежние правила повтора и отзыва.
+        const fresh=waitForPublication && snapshot?.replicaScope && !tried.size &&
+          Date.now()<publicationDeadline && order.some(r=>r.showcase && r.expires>Date.now()/1000);
+        if((!waiting && !fresh) || Date.now()>deadline-18000)break;
         await waitForOffers();
         continue;
       }

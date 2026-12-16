@@ -58,11 +58,26 @@ export async function makeMovie(title:string, files:File[], progress:Progress, s
   return {...index,title,tracks,parts};
 }
 
-export async function fetchMovie(address:string,profile:PrivacyProfile):Promise<MoviePlan>{
+export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:AbortSignal):Promise<MoviePlan>{
   const root=parseSiteRoot(address.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")).toString();
   const api=workspaceRecords();
   if(!api)throw Error("Откройте приложение AltNet.");
-  const [raw]=await api.batch("site-transport",[{cid:root,profile}]);
+  signal?.throwIfAborted();
+  const movieLink=profile==="anon" && signal ? Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("") : undefined;
+  const cancel=()=>{
+    if(movieLink)void api.batch("site-transport",[{op:"cancel",key:movieLink}]).catch(()=>{});
+  };
+  signal?.addEventListener("abort",cancel,{once:true});
+  let raw:unknown;
+  try {
+    [raw]=await api.batch("site-transport",[{cid:root,profile,movieLink}]);
+    signal?.throwIfAborted();
+  } catch {
+    signal?.throwIfAborted();
+    throw Error("Не удалось получить оглавление. Проверьте ссылку и доступность хранителей в выбранном профиле.");
+  } finally {
+    signal?.removeEventListener("abort",cancel);
+  }
   if(!(raw instanceof ArrayBuffer))throw Error("Индекс недоступен.");
   const car=new Uint8Array(raw);
   const {tracks,title,proof}=await filmIndex(car,root);

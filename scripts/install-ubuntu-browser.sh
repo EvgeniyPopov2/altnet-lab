@@ -32,6 +32,7 @@ else
     release=$stage/altnet-browser
 fi
 test -f "$release/Browser/altnet-linux/site_transport.py"
+test -f "$release/Browser/altnet-linux/movie_encoder.py"
 test -f "$release/Browser/altnet-linux/voice_transport.py"
 test -f "$release/Browser/altnet-linux/contact_air.py"
 test -f "$release/Browser/altnet-linux/contact_sync.py"
@@ -64,7 +65,7 @@ fi
 install_missing nftables
 /bin/sh "$release/network/install-fast-ingress.sh"
 install_missing tor yggdrasil desktop-file-utils python3-cryptography openssl iproute2 \
-    ffmpeg zenity x11-utils python3-av python3-pil libopus0 pulseaudio-utils libgtk-3-0 libdbus-glib-1-2 libx11-xcb1
+    ffmpeg bubblewrap zenity x11-utils python3-av python3-pil libopus0 pulseaudio-utils libgtk-3-0 libdbus-glib-1-2 libx11-xcb1
 if [ -f "$release/network/altnet-bridges.service" ]; then
     install_missing gpgv obfs4proxy
     install -D -m644 "$release/network/altnet-bridges.service" /etc/systemd/user/altnet-bridges.service

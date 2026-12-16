@@ -1089,6 +1089,109 @@ const filmPlans=new WeakMap();
 function filmTools(){
   return ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
 }
+// Один локальный процесс на разблокированный сеанс. Страницы и просмотрщик
+// не получают этот канал. Из интерфейса не принимаем пути или аргументы FFmpeg.
+let movieJob=null;
+const movieBlock=2*1024*1024;
+function stopMovie(job){
+  if(!job || job!==movieJob)return;
+  movieJob=null;
+  clearTimeout(job.watch);
+  if(job.proc){
+    transports.delete(job.proc);
+    void job.proc.kill().catch(()=>{});
+  }
+}
+
+async function movieReply(proc,binary){
+  const prefix=new Uint8Array(5);
+  let length=0,bytes,offset=0;
+  while(true){
+    const chunk=new Uint8Array(await proc.stdout.read());
+    if(!chunk.length)throw Error();
+    const take=Math.min(5-length,chunk.length);
+    prefix.set(chunk.subarray(0,take),length);
+    length+=take;
+    if(length<5)continue;
+    if(!bytes){
+      const size=new DataView(prefix.buffer).getUint32(1);
+      if(!size || prefix[0]>1 || (prefix[0]&&!binary) || size>(prefix[0]?movieBlock:2048))throw Error();
+      bytes=new Uint8Array(size);
+    }
+    bytes.set(chunk.subarray(take),offset);
+    offset+=chunk.length-take;
+    if(offset===bytes.length){
+      if(prefix[0])return bytes.buffer;
+      const reply=JSON.parse(new TextDecoder().decode(bytes));
+      if(binary && !reply.error)throw Error();
+      return reply;
+    }
+  }
+}
+
+async function movieEncode(msg,changes){
+  if(Services.appinfo.OS!=="Linux" || !Array.isArray(changes) || changes.length!==1)throw Error();
+  const {op,key,value}=changes[0];
+  const panel=msg.target,inner=msg.data.inner,win=panel.ownerDocument.defaultView;
+  if(op==="start"){
+    if(movieJob || !msg.data.gesture || Services.focus.activeWindow!==win ||
+       !/^[a-f0-9]{32}$/.test(key) || !["mp4","webm"].includes(value?.container) ||
+       ![360,720,1080].includes(value.ceiling) || !Number.isSafeInteger(value.size) ||
+       value.size<1 || value.size>2**30 || !Number.isSafeInteger(value.budget) ||
+       value.budget<0 || value.budget>2**30)throw Error();
+    const profile=selectedProfile();
+    if(value.profile!==profile)throw Error();
+    const session=profile==="anon"?privateSession:air;
+    const job={key,panel,inner,busy:false,last:Date.now(),until:Date.now()+7200000};
+    job.check=()=>{
+      if(movieJob!==job || !session || scope(msg)!=="panel" || owners.get(win)!==panel ||
+         profile!==selectedProfile() || localOperation("panel","get","altnet.panic.v1")==="1" ||
+         Date.now()>job.until || Date.now()-job.last>28000)throw Error();
+      if(profile==="anon")checkReplicaOwner(msg,session);
+      else if(profile!=="fast" || session!==air || session.profile!=="fast" || session.panel!==panel ||
+         !session.owner || session.inner!==inner || !voiceReady(msg) || session.active)throw Error();
+    };
+    movieJob=job;
+    const watch=()=>{
+      try{job.check();job.watch=setTimeout(watch,500);}
+      catch{stopMovie(job);}
+    };
+    watch();
+  }
+  const job=movieJob;
+  if(!job || job.panel!==panel || job.key!==key || job.inner!==inner)throw Error();
+  if(op==="cancel"){stopMovie(job);return [true];}
+  if(job.busy)throw Error();
+  job.busy=true;
+  try{
+    job.check();
+    job.last=Date.now();
+    let command;
+    if(op==="start"){
+      const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+      const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","movie_encoder.py");
+      const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",script]});
+      if(job!==movieJob){await proc.kill();throw Error();}
+      job.proc=proc;
+      transports.add(proc);
+      command={op,container:value.container,ceiling:value.ceiling,size:value.size,budget:value.budget};
+    }else if(op==="put"){
+      if(!(value instanceof ArrayBuffer) || !value.byteLength || value.byteLength>movieBlock)throw Error();
+      command={op,bytes:value.byteLength};
+    }else if(op==="status" || op==="read"){
+      command={op};
+    }else throw Error();
+    job.check();
+    await job.proc.stdin.write(JSON.stringify(command)+"\n");
+    if(op==="put")await job.proc.stdin.write(value);
+    const reply=await movieReply(job.proc,op==="read");
+    job.check();
+    if(reply.error)stopMovie(job);
+    return [reply];
+  }catch(e){stopMovie(job);throw e;}
+  finally{job.busy=false;}
+}
+
 async function mediaStorage(msg,changes){
   if(Services.appinfo.OS!=="Linux" || !Array.isArray(changes) || changes.length!==1)throw Error();
   const {op,key,value}=changes[0];
@@ -1143,9 +1246,17 @@ async function mediaStorage(msg,changes){
 }
 
 let reads = 0;
+const pendingMovieLinks=new WeakMap();
 async function fetchSite(msg, role, changes) {
   if (!["panel","viewer"].includes(role) ||
-      !Array.isArray(changes) || changes.length !== 1 || reads >= 2) throw new Error("Маршрут недоступен");
+      !Array.isArray(changes) || changes.length !== 1) throw new Error("Маршрут недоступен");
+  if (changes[0]?.op==="cancel") {
+    const current=pendingMovieLinks.get(msg.target);
+    if(role!=="panel" || !current || current.inner!==msg.data.inner || current.key!==changes[0].key)throw Error();
+    pendingMovieLinks.delete(msg.target);
+    return [true];
+  }
+  if(reads>=2)throw new Error("Маршрут недоступен");
   const { profile, cid:root, onion = "", select, volume, proof } = changes[0];
   let cid=root;
   if(select!==undefined){
@@ -1176,16 +1287,22 @@ async function fetchSite(msg, role, changes) {
   }
   if (contacts) {
     const owner=privateSession;
+    const key=changes[0].movieLink;
+    const ticket=key===undefined?null:{key,inner:msg.data.inner};
+    if(ticket && (role!=="panel" || !msg.data.gesture || volume!==undefined || select!==undefined ||
+       typeof key!=="string" || !/^[a-f0-9]{32}$/.test(key) || pendingMovieLinks.has(msg.target)))throw Error();
     const check=()=>{
+      if (ticket && pendingMovieLinks.get(msg.target)!==ticket)throw Error("Запрос отменён");
       if (!owner?.worker || privateSession!==owner || scope(msg)!==role || !mailOwner(owner.panel) ||
           (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
           owner.panel.ownerDocument.defaultView!==msg.target.ownerDocument.defaultView ||
           (role==="panel" && owner.panel!==msg.target) || selectedProfile()!=="anon" ||
           localOperation("panel","get","altnet.panic.v1")==="1") throw new Error("Запрос отменён");
     };
-    check();
+    if(ticket)pendingMovieLinks.set(msg.target,ticket);
     reads++;
     try {
+      check();
       if(Services.appinfo.OS==="Linux" && owner.replicaScope){
         // Своя закреплённая копия доступна и без работающего контакта.
         try{
@@ -1199,10 +1316,13 @@ async function fetchSite(msg, role, changes) {
         check();
         return [merged];
       }
-      const car=await owner.worker.lookup(cid,check,select);
+      const car=await owner.worker.lookup(cid,check,select,!!ticket);
       check();
       return [car];
-    } finally { reads--; }
+    } finally {
+      if(ticket && pendingMovieLinks.get(msg.target)===ticket)pendingMovieLinks.delete(msg.target);
+      reads--;
+    }
   }
   const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
   const script = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "altnet-linux", "site_transport.py");
@@ -1373,6 +1493,8 @@ const listenRecords = async msg => {
       reply = {inner,id,ok:true,value:await bridgeSettings(msg,changes)};
     } else if (role === "panel" && bucket === "tor-replica-settings") {
       reply = {inner,id,ok:true,value:await torReplicaSettings(msg,changes)};
+    } else if (role === "panel" && bucket === "movie-encoder") {
+      reply = {inner,id,ok:true,value:await movieEncode(msg,changes)};
     } else if (role === "panel" && bucket === "media-storage") {
       reply = {inner,id,ok:true,value:await mediaStorage(msg,changes)};
     } else if (role === "panel" && bucket === "replica-settings") {
@@ -1397,7 +1519,7 @@ export function bindWorkspaceRecords(window, panel) {
   panel.messageManager.loadFrameScript(policyFrame,true);
   owners.set(window,panel);
   panels.add(panel);
-  const closeVoice = () => {voice.release(panel); closeAir(panel);};
+  const closeVoice = () => {if(movieJob?.panel===panel)stopMovie(movieJob);voice.release(panel); closeAir(panel);};
   const visibility = new window.MutationObserver(() => {
     if (!panel.isConnected || panel.parentElement.hidden) closeVoice();
   });

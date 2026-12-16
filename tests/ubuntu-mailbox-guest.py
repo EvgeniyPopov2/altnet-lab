@@ -516,7 +516,7 @@ def publish_movie(link=None):
         import re
         assert not media and not (root/"atlas.car").exists() and re.fullmatch("b[a-z2-7]{58}",link)
     else:
-        assert media and meta.get("movie") and len(meta["movie"])==2
+        assert media and meta.get("movie") and len(meta["movie"]) in (1,2)
     click(browser,'[data-tor-copies]')
     wait(lambda:visible('[data-copy-quota]'),phase,12)
     click(browser,'[data-copy-preset="128"]')
@@ -540,25 +540,41 @@ def publish_movie(link=None):
           const dt=new content.DataTransfer();
           for(const [i,s] of args[0].entries()){
             const a=Uint8Array.from(atob(s),x=>x.charCodeAt(0));
-            dt.items.add(new content.File(Cu.cloneInto([a],content),i+".webm",Cu.cloneInto({type:"video/webm"},content)));
+            const ext=args[0].length===1?"mp4":"webm";
+            dt.items.add(new content.File(Cu.cloneInto([a],content),i+"."+ext,Cu.cloneInto({type:"video/"+ext},content)));
           }
           el.files=dt.files;
           el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
-          return el.files.length===2;
+          return el.files.length===args[0].length;
         """,meta["movie"])
+    if link:
+        wait(lambda:browser.panel("return win.document.querySelector('[data-film-address]').value===args[0];","ipfs://"+link),phase,8)
     click(browser,'[data-film-prepare]')
     for selector in ('[data-film-store]','[data-film-result=saved]'):
         wait(lambda:visible(selector) or visible('[data-film-library] [role=alert]'),phase,180 if link else 45)
-        assert visible(selector)
+        if not visible(selector):
+            if selector=='[data-film-store]' and link:
+                phase=browser.panel("""
+                  const text=win.document.querySelector('[data-film-library] [role=alert]')?.textContent||'';
+                  return text.includes('Индекс недоступен')?'movie-index-unavailable':
+                         text.includes('ролика')?'movie-index-invalid':'movie-index-read';
+                """)
+            raise RuntimeError(phase)
         if selector=='[data-film-store]':
             phase="movie-store"
+            if not link and len(meta["movie"])==1:
+                versions=browser.panel(r"""
+                  const text=win.document.querySelector('[data-film-root]').previousElementSibling.textContent;
+                  return Array.from(text.matchAll(/(\d+)p · /g),m=>Number(m[1]));
+                """)
+                assert versions==[360,720],("Prepared heights",versions)
             click(browser,selector)
     cid=browser.panel("return win.document.querySelector('[data-film-root]').textContent.slice(7);")
     assert len(replica_state()[2].split(','))==3
     click(browser,'dialog[open] [data-copy-close]')
     return cid
 
-def read_movie(cid):
+def read_movie(cid,encoded=False):
     global phase
     import re
     assert re.fullmatch("b[a-z2-7]{58}",cid) and not media and not (root/'atlas.car').exists()
@@ -579,17 +595,18 @@ def read_movie(cid):
           v.muted=true;document.querySelector('.alt-media-load').click();return true;
         """)
         phase="movie-low"
-        wait(lambda:browser.script("""
+        base,top=(360,720) if encoded else (180,360)
+        wait(lambda:browser.script(f"""
           const v=document.querySelector("video");
           return v.currentSrc.startsWith("blob:") && !v.error && v.currentTime>0.3 &&
-            v.videoHeight===180 && document.querySelector("select")?.options.length===3;
+            v.videoHeight==={base} && document.querySelector("select")?.options.length===3;
         """),phase,115)
         low=round(time.monotonic()-start,2)
         phase="movie-high"
         browser.script("document.querySelector('select').value='1';document.querySelector('video').currentTime=12.1;return true;")
-        wait(lambda:browser.script("""
+        wait(lambda:browser.script(f"""
           const v=document.querySelector("video");
-          return !v.error && v.currentTime>12.4 && !v.seeking && v.videoHeight===360 && v.buffered.length>1;
+          return !v.error && v.currentTime>12.4 && !v.seeking && v.videoHeight==={top} && v.buffered.length>1;
         """),phase,115)
         high=round(time.monotonic()-start,2)
         browser.script("document.querySelector('video').pause();return true;")
@@ -602,7 +619,7 @@ def read_movie(cid):
       return s.transfers?.dualReads||0;
     """)
     assert dual>0
-    return dict(text=text,low=low,high=high,dualReads=dual)
+    return dict(text=text,low=low,high=high,dualReads=dual,levels=[base,top])
 
 def change_replica(pin):
     global phase
@@ -871,7 +888,7 @@ def run():
                     elif op=='movie-mirror':
                         send(status='published',cid=publish_movie(msg['cid']))
                     elif op=='movie-read':
-                        send(status='played',metrics=read_movie(msg['cid']))
+                        send(status='played',metrics=read_movie(msg['cid'],msg.get('encoded',False)))
                     elif op=='address-timed':
                         start=time.monotonic()
                         samples={}

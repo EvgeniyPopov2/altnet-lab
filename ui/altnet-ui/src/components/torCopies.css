@@ -131,5 +131,7 @@
 .tc-film-file {display:flex;align-items:center;gap:8px;position:relative;min-height:36px;padding:0 10px;color:var(--an-accent,#c1eb87);border:1px dashed var(--an-line,#586473);border-radius:8px}
 .tc-film-file:focus-within {outline:2px solid currentColor}
 .tor-copies .tc-film .tc-film-file input {position:absolute;inset:0;height:100%;margin:0;cursor:pointer;opacity:0}
+.tc-film select {width:100%;min-width:0;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid var(--an-line,#39434c);color:inherit;background:var(--an-surface,#283038);font:inherit}
+.tc-film select:focus-visible {outline:2px solid var(--an-accent,#c1eb87);outline-offset:2px}
 .tc-film progress {accent-color:var(--an-accent,#c1eb87);flex:1;min-width:50px}
 .tc-film [role=alert] {color:var(--an-danger,#ff9784)}

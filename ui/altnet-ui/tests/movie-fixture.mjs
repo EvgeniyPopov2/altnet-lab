@@ -16,7 +16,21 @@ function movie(width,height,rate){
   }finally{if(existsSync(path))rmSync(path);}
 }
 try{
-  const variants=[movie(320,180,210),movie(640,360,600)];
+  const encode=process.argv.includes("--encode");
+  const variants=encode?[]:[movie(320,180,210),movie(640,360,600)];
+  if(encode){
+    const path=join(dir,"input.mp4");
+    const resolution=process.argv.includes("--hd")?"1280x720":"1920x1080";
+    try{
+      execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
+        "-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=size="+resolution+":rate=24:duration=16",
+        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=16",
+        "-c:v","libx264","-g","48","-threads","2","-b:v","1030k","-preset","veryfast",
+        "-c:a","aac","-b:a","80k","-metadata","title=source-only-metadata",path
+      ],{windowsHide:true});
+      variants.push(readFileSync(path).toString("base64"));
+    }finally{if(existsSync(path))rmSync(path);}
+  }
   if(process.argv.includes("--three"))variants.splice(1,0,movie(480,270,380));
   process.stdout.write(JSON.stringify(variants));
 }

@@ -144,10 +144,12 @@ def tap(browser, selector, match=None):
             const el=[...win.document.querySelectorAll(args[0])].find(e=>e.getClientRects().length && !e.matches(":disabled") &&
              (!args[1] || e.innerText?.trim().startsWith(args[1]) || e.getAttribute('aria-label') === args[1]));
           if (!el) return null;
-          el.scrollIntoView({block:'center'}); const r=el.getBoundingClientRect();
-          return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)];""", selector, match)
-    x,y = wait(locate, selector + " " + str(match), 25)
+          el.scrollIntoView({block:'center',behavior:'instant'}); const r=el.getBoundingClientRect();
+          const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+          return el.contains(win.document.elementFromPoint(x,y)) ? [x,y] : null;""", selector, match)
+    # Focusing the panel may scroll the previous input back into view.
     browser.script(workspace["WINDOW"]+"w.focus();b.focus();")
+    x,y = wait(locate, selector + " " + str(match), 25)
     browser.panel("""
       const [x,y,sel,label]=args;
       const hit=win.document.elementFromPoint(x,y)?.closest(sel);

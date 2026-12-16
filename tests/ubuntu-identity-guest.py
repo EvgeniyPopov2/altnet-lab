@@ -379,7 +379,7 @@ class Panel:
         if op in ("movie_publish","movie_mirror"):
             assert Path.home()==Path("/tmp/home")
             if op=="movie_publish":
-                assert len(data["movies"])==2 and all(0<len(m)<3500000 for m in data["movies"])
+                assert len(data["movies"])==(1 if data.get("encode") else 2) and all(0<len(m)<3500000 for m in data["movies"])
             else:
                 assert "movies" not in data and len(data["cid"])==59
             self.home()
@@ -404,17 +404,29 @@ class Panel:
                     const dt=new content.DataTransfer();
                     for(const [i,s] of args[0].entries()){
                       const a=Uint8Array.from(atob(s),x=>x.charCodeAt(0));
-                      dt.items.add(new content.File(Cu.cloneInto([a],content),i+".webm",Cu.cloneInto({type:"video/webm"},content)));
+                      const ext=args[0].length===1?"mp4":"webm";
+                      dt.items.add(new content.File(Cu.cloneInto([a],content),i+"."+ext,Cu.cloneInto({type:"video/"+ext},content)));
                     }
                     el.files=dt.files;
                     el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
-                    return el.files.length===2;
+                    return el.files.length===args[0].length;
                 """,data["movies"])
-            self.click("[data-film-prepare]")
+            if data.get("encode"):
+                self.wait("[data-film-encoding]")
+                assert self.b.panel("return win.document.querySelector('[data-film-encoding]').value==='auto';")
+                tap(self.b,"[data-film-prepare]")
+            else:self.click("[data-film-prepare]")
             for action in ("[data-film-store]","[data-film-result=saved]"):
-                wait(lambda:self.visible(action) or self.visible("[data-film-library] [role=alert]"),action,60)
-                assert self.visible(action),action
-                if action=="[data-film-store]":tap(self.b,action)
+                wait(lambda:self.visible(action) or self.visible("[data-film-library] [role=alert]"),action,160)
+                assert self.visible(action),self.b.panel("return win.document.querySelector('[data-film-library] [role=alert]')?.textContent?.slice(0,125);")
+                if action=="[data-film-store]":
+                    if data.get("encode"):
+                        versions=self.b.panel(r"""
+                          const text=win.document.querySelector('[data-film-root]').previousElementSibling.textContent;
+                          return Array.from(text.matchAll(/(\d+)p · /g),m=>Number(m[1]));
+                        """)
+                        assert versions==[360,720,1080],("Prepared heights",versions)
+                    tap(self.b,action)
             return self.b.panel("""
                 const root=win.document.querySelector("[data-film-root]").textContent.slice(7);
                 win.document.querySelector("[data-fast-store]").open=false;
@@ -573,10 +585,22 @@ class Panel:
                         """+js)
                     wait(lambda:screen("return !!d.querySelector('.alt-media-load') && !v.currentSrc;"),"видео до нажатия",25)
                     assert screen("v.muted=true;d.querySelector('.alt-media-load').click();return true;")
-                    wait(lambda:screen("""return v.currentSrc.startsWith("blob:") && !v.error && v.currentTime>0.3 &&
-                      v.videoHeight===180 && d.querySelector("select")?.options.length===3;"""),"низкое качество",70)
-                    assert screen("d.querySelector('select').value='1';v.currentTime=12.1;return true;")
-                    wait(lambda:screen("return !v.error && v.currentTime>12.4 && !v.seeking && v.videoHeight===360;"),"высокое качество",60)
+                    low,high,level=(360,1080,2) if data.get("encode") else (180,360,1)
+                    def playing(height, after, phase, seconds):
+                        last={}
+                        def sample():
+                            state=screen("""return {blob:v.currentSrc.startsWith("blob:"),time:v.currentTime,
+                                height:v.videoHeight,error:v.error?.code||0,seek:v.seeking,ready:v.readyState,
+                                options:Array.from(d.querySelector("select")?.options||[],o=>o.textContent)};""")
+                            if not state:return False
+                            last.update(state)
+                            return (state["blob"] and not state["error"] and state["time"]>after and
+                                    not state["seek"] and state["height"]==height and len(state["options"])==level+2)
+                        try:wait(sample,phase,seconds)
+                        except Exception as exc:raise RuntimeError(f"{phase} {last}") from exc
+                    playing(low,0.3,"низкое качество",70)
+                    assert screen(f"d.querySelector('select').value='{level}';v.currentTime=12.1;return true;")
+                    playing(high,12.4,"высокое качество",60)
                     assert screen("v.pause();return v.buffered.length>=2;")
                     return True
                 if data.get("progressive"):

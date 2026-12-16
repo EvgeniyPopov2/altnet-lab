@@ -43,14 +43,18 @@ def main(installed=None,nodes=nodes):
     showcase=None
     movie="--movie" in sys.argv[3:]
     mirror="--mirror" in sys.argv[3:]
+    encode="--encode" in sys.argv[3:]
+    if encode:
+        assert mirror and movie
+        sys.argv.remove("--encode")
     if mirror:
         assert movie
         sys.argv.remove("--mirror")
     if movie:
         assert installed and set(sys.argv[3:])=={"--movie","--auto"}
         sys.argv.remove("--movie")
-        clips=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"],cwd=root/"ui/altnet-ui",timeout=60))
-        assert len(clips)==2 and all(0<len(c)<3500000 for c in clips)
+        clips=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode","--hd"] if encode else []),cwd=root/"ui/altnet-ui",timeout=60))
+        assert len(clips)==(1 if encode else 2) and all(0<len(c)<3500000 for c in clips)
     streaming='--stream-video' in sys.argv[3:]
     if streaming:
         assert '--neighbors-media' in sys.argv[3:] and '--neighbors-failover' not in sys.argv[3:]
@@ -325,14 +329,18 @@ def main(installed=None,nodes=nodes):
                 cid=receive('node1','published')['cid']
                 if mirror:
                     log('only node1 received input files')
-                    time.sleep(70)
+                    if not encode:time.sleep(70)
+                    mirrorStart=time.monotonic()
                     guests['node3'].send({'op':'movie-mirror','cid':cid})
                 assert cid==receive('node3','published')['cid']
+                if encode:
+                    result['immediateMirrorSeconds']=round(time.monotonic()-mirrorStart,2)
                 result['mirrorByLink']=mirror
                 log('two holders pinned the same film through the UI')
                 # Дать установленным парам обменяться свежими объявлениями томов.
                 time.sleep(70)
-                guests['node2'].send({'op':'movie-read','cid':cid})
+                guests['node2'].send({'op':'movie-read','cid':cid,'encoded':encode})
+                result['encodedFromOneFile']=encode
                 result['movie']=receive('node2','played')['metrics']
                 assert result['movie']['dualReads']>0
                 log(result['movie'])
