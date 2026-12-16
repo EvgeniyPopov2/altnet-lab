@@ -348,16 +348,17 @@ class Node2:
 
 
 @contextmanager
-def node2(files,installed=None):
+def node2(files,installed=None,*,name='node2'):
+    assert name in ('node1','node2')
     helper=runpy.run_path(str(qa['WORK']/'air-reserve-history/install_release.py'))
     assert qa['sha'](helper['MESH'])==helper['MESH_SHA']
-    settings=json.loads(helper['CONNECTIONS'].read_text(encoding='utf-8-sig'))['node2']
+    settings=json.loads(helper['CONNECTIONS'].read_text(encoding='utf-8-sig'))[name]
     client=runpy.run_path(str(helper['MESH']))['PinnedSSH']({**settings,'authTimeout':45,'bannerTimeout':60},None)
     stage=guest=None
     try:
-        assert qa['command'](client,'hostname').strip()=='node2'
-        stage=qa['Stage']('node2',client,files)
-        report['node2Files']=stage.hashes
+        assert qa['command'](client,'hostname').strip()==name
+        stage=qa['Stage'](name,client,files)
+        report[name+'Files']=stage.hashes
         guest=qa['GeckoGuest'](stage,'ubuntu-mailbox-guest.py',installed=installed,
                                candidate=installed.get('candidate') if installed else None)
         remote=Node2(guest)
@@ -378,13 +379,119 @@ def node2(files,installed=None):
                             qa['assert_no_stage_processes'](client,[guest.profile,stage.directory])
                             guest.cleanup_profile()
                         stage.cleanup()
-                        report['node2Clean']=True
+                        report[name+'Clean']=True
                         break
                     except Exception:
                         if retry==4:raise
                         time.sleep(2)
         finally:
             client.close()
+
+
+def replica_exchange(folder,exe,files,archive):
+    """Только автор получает тестовый архив. У читателя одна пара, с Windows."""
+    import hashlib
+    site=archive.read_bytes()
+    assert hashlib.sha256(site).hexdigest()=='bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3'
+    assert 'atlas.car' not in files
+    def who(card):return card['issuer']+'/'+card['device']
+    def usage():
+        return ui['browser'].panel("return await win.altNetSecurity.torCopies({op:'status',key:''});")
+    def received():
+        info=usage()
+        assert info['automatic'] and info['quota']==134217728
+        if not info['items']:return False
+        assert info['items']==[dict(cid=ui['material'],bytes=len(site))]
+        return True
+    with node2(files,name='node1') as reader:
+        with node2({**files,'atlas.car':site}) as author:
+            with session(folder,exe) as b:
+                remotes=(author,reader)
+                contacts=[r.receive('card')['card'] for r in remotes]
+                local=ui['begin_identity'](b,files['mailbox-fixture.js'].decode())
+                assert len({c['issuer'] for c in contacts+[local]})==3
+                for r in remotes:
+                    r.peer=who(local)
+                    r.guest.send({'peers':[local],'bridges':False})
+                row=ui['finish_identity'](b,contacts,ui['material'])
+                assert b.panel("return await win.altNetAccount.read()===null;")
+                assert b.panel("return await win.altNetAccount.write(0,args[0]);",row)
+                log('three independent identities')
+            for r in remotes:r.receive('ready')
+            with session(folder,exe) as b:
+                ui['login']()
+                for r,c in zip(remotes,contacts):
+                    r.order('auto')
+                    actions('auto',who(c))
+                last=None
+                def ready():
+                    nonlocal last
+                    w=state()
+                    pairs=[state(r)['paired'] for r in remotes]
+                    status=dict(phase=w['phase'],bridge=w['transport'],windowsPairs=w['paired'],ubuntuPairs=pairs)
+                    if status!=last:log(status)
+                    last=status
+                    if w['paired']==2 and w['transport']!='none' and w['phase']=='listening' and pairs==[1,1]:
+                        return True
+                    time.sleep(2)
+                    return False
+                wait(ready,'Windows Tor and Ubuntu pairs',360)
+                log('Windows connected to both Ubuntu profiles via Tor')
+                author.order('edit-card','edited')
+                author.order('distribution','configured')
+                assert usage()['used']==usage()['quota']==0
+                assert b.panel("""
+                  try{await win.altNetSecurity.torCopies({op:'configure',key:'',
+                        value:{quota:1,reserve:0,automatic:true}});return false;}catch{return true;}
+                """)
+                assert not usage()['automatic']
+                click(b,'[data-tor-copies]')
+                wait(lambda:ui['visible']('[data-copy-quota]'),'quota',15)
+                for sel in ('[data-copy-preset="128"]','[data-copy-auto]','[data-copy-apply]'):click(b,sel)
+                wait(lambda:usage()['automatic'],'volunteer opt-in',15)
+                click(b,'dialog[open] [data-copy-close]')
+                for r,c in zip(remotes,contacts):
+                    r.order('cards')
+                    actions('cards',who(c))
+                    wait(ready,'reload contacts',240)
+                wait(lambda:all(r.order('card-status','cards')['counts']==[1,1] for r in remotes),
+                     'signed cards on both VMs',280)
+                end=time.monotonic()+240
+                while not received():
+                    if time.monotonic()>end:raise TimeoutError('Windows automatic copy')
+                    time.sleep(3)
+                report['windowsAutomatic']=True
+                log('Windows saved the publication without opening it')
+                lock(folder,exe)
+                assert b.panel("try{await win.altNetSecurity.torCopies({op:'status',key:''});return false;}catch{return true}")
+                assert b.panel("try{await win.altNetSecurity.contactCar(args[0]);return false;}catch{return true}",ui['material'])
+                report['windowsLocked']=True
+        assert report['node2Clean']
+        log('Ubuntu author stopped')
+        reader.order('restart','ready')
+        reader.order('no-copy','empty')
+        with session(folder,exe) as b:
+            ui['login']()
+            assert received()
+            report['windowsRetained']=True
+            wait(lambda:state()['phase']=='listening' and state()['transport']!='none','restart Tor',280)
+            wait(lambda:reader.order('card-status','cards')['counts']==[1,1],'reader rediscovered Windows',220)
+            start=time.monotonic()
+            reader.order('address-cid','site')
+            report['secondsFromWindows']=round(time.monotonic()-start,1)
+            log('Ubuntu reader opened site from Windows after restart with author offline')
+            assert b.panel("""const car=await win.altNetSecurity.contactCar(args[0]);
+              return car instanceof content.ArrayBuffer && car.byteLength===args[1];""",ui['material'],len(site))
+            report['windowsLocalRead']=True
+            click(b,'[data-tor-copies]')
+            wait(lambda:ui['visible']('[data-copy-pause]'),'pause',15)
+            click(b,'[data-copy-pause]')
+            wait(lambda:usage()['quota']==0,'paused',15)
+            assert usage()['used']==len(site) and not usage()['automatic']
+            report['zeroQuotaPreservesCopy']=True
+            click(b,'dialog[open] [data-copy-close]')
+            lock(folder,exe)
+    assert report['node1Clean']
 
 
 def recovery_flags(version):
@@ -761,6 +868,7 @@ def main():
     parser.add_argument('dist',type=Path)
     parser.add_argument('output',type=Path)
     parser.add_argument('--node2',action='store_true')
+    parser.add_argument('--replica-car',type=Path)
     parser.add_argument('--require-duplex',action='store_true',help='Требовать первую встречную квитанцию по входящему потоку')
     parser.add_argument('--receipt-image',type=Path)
     parser.add_argument('--connected',action='store_true',help='Оставить оба тестовых профиля открытыми для замеров')
@@ -773,6 +881,9 @@ def main():
     parser.add_argument('--windows-role',choices=('listen','dial'),help='Направление встречи для новой тестовой пары')
     parser.add_argument('--restarts',type=int,choices=(1,2,3),default=1)
     args=parser.parse_args()
+    if args.replica_car:
+        assert args.node2 and not (args.installed_manifest or args.devices or args.receipt_image or
+            args.connected or args.offline_seconds or args.require_duplex)
     if args.require_duplex and (not args.node2 or args.devices):
         parser.error('--require-duplex требует проверки оценок на node2')
     if args.offline_seconds and (not args.node2 or args.devices or args.connected or not 1<=args.offline_seconds<=600):
@@ -828,7 +939,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix='alt-win-qa-') as name:
             folder=Path(name).resolve(strict=True)
             assert folder.parent==Path(tempfile.gettempdir()).resolve() and folder.name.startswith('alt-win-qa-')
-            if args.devices:devices(folder,exe,files,installed,args.restarts,args.windows_role,args.live_edit,args.device_images)
+            if args.replica_car:replica_exchange(folder,exe,files,args.replica_car)
+            elif args.devices:devices(folder,exe,files,installed,args.restarts,args.windows_role,args.live_edit,args.device_images)
             elif args.node2:cross_platform(folder,exe,files,installed,args.receipt_image,args.connected,args.offline_seconds)
             else:smoke(folder,exe,files)
         if args.require_duplex:

@@ -25,6 +25,46 @@ if sys.platform=='win32':
 
 @unittest.skipUnless(sys.platform=='win32','Windows only')
 class WindowsMail(unittest.TestCase):
+    def test_replica_permissions_quota_and_restart(self):
+        import base64, hashlib, io
+        import windows_replicas as disk
+        body=b"altnet"
+        block=b"\x01\x55\x12\x20"+hashlib.sha256(body).digest()
+        cid="b"+base64.b32encode(block).decode().lower().rstrip("=")
+        header=b"\xa2\x65roots\x81\xd8\x2a\x58\x25\x00"+block+b"\x67version\x01"
+        car=bytes([len(header)])+header+bytes([len(block)+len(body)])+block+body
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,ALTNET_REPLICA_PROFILE=folder):
+            scope="7"*64
+            state=disk.tor_state(scope)
+            def do(op,data=car,**kw):
+                return disk.tor_control(dict(namespace=scope,op=op,cid=cid,**kw),io.BytesIO(data))
+            self.assertFalse(do("status")["automatic"])
+            self.assertFalse(state.exists())
+            with self.assertRaises(ValueError):disk.tor_state("../settings")
+            with self.assertRaises(ValueError):do("configure",quota=1,reserve=0,distribute=True)
+            do("configure",quota=1,reserve=0)
+            with self.assertRaises(ValueError):do("mirror")
+            do("configure",quota=1,reserve=8388608,automatic=True)
+            self.assertFalse(disk.accepts(state,cid,len(car)))
+            with self.assertRaises(ValueError):do("mirror")
+            do("configure",quota=1,reserve=0,automatic=True)
+            self.assertTrue(disk.accepts(state,cid,len(car)))
+            with self.assertRaises(ValueError):do("mirror",car[:-1]+b"X")
+            self.assertEqual(do("mirror")["used"],len(car))
+            self.assertFalse(disk.accepts(state,cid,len(car)))
+            self.assertEqual(disk.read(cid,state=state),car)
+            self.assertEqual(disk.tor_status(disk.tor_state("8"*64))["items"],[])
+            self.assertEqual(do("configure",quota=0,reserve=0)["used"],len(car))
+            with self.assertRaises(ValueError):disk.read(cid,state=state)
+            do("unpin")
+            do("configure",quota=1,reserve=0,automatic=True)
+            with self.assertRaises(ValueError):do("mirror")
+            self.assertEqual(do("pin")["used"],len(car))
+            os.link(state/(cid+".car"),Path(folder)/"link")
+            with self.assertRaises(ValueError):disk.read(cid,state=state)
+            with self.assertRaises(ValueError):do("unpin")
+            self.assertEqual((Path(folder)/"link").read_bytes(),car)
+
     def test_exact_owner_of_connected_socket(self):
         with socket.socket() as listener:
             listener.bind(('127.0.0.1',0))

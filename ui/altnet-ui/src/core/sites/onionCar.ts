@@ -14,9 +14,10 @@ export async function fetchOnionCar(onion: string, cid: string, profile: Privacy
 /** Только парный транспорт AltNet. Запрос CID не передаётся веб-серверу или DHT. */
 export async function fetchContactCar(cid:string,profile:PrivacyProfile,signal?:AbortSignal):Promise<Uint8Array>{
   const native=workspaceRecords();
-  if(!native || profile!=="anon" || parseBrowserRoot(cid).toString()!==cid)throw new Error("Нужны приложение AltNet и анонимный профиль.");
+  const windows=typeof window!=="undefined" && window.location.protocol==="resource:" ? window.altNetSecurity?.contactCar : undefined;
+  if((!native&&!windows) || profile!=="anon" || parseBrowserRoot(cid).toString()!==cid)throw new Error("Нужны приложение AltNet и анонимный профиль.");
   signal?.throwIfAborted();
-  const [data]=await native.batch("site-transport",[{cid,profile}]);
+  const data=windows?await windows(cid):(await native!.batch("site-transport",[{cid,profile}]))[0];
   signal?.throwIfAborted();
   if(!(data instanceof ArrayBuffer) || !data.byteLength || data.byteLength>SITE_MAX_CAR_BYTES)throw new Error("Некорректный ответ контакта.");
   return new Uint8Array(data);

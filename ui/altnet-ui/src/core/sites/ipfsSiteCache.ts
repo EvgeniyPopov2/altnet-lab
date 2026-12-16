@@ -75,6 +75,14 @@ async function readCar(key: string): Promise<unknown> {
   });
 }
 
+/** Только для ручного закрепления в панели Windows. Обычный кэш остаётся на месте. */
+export async function cachedAnonArchive(root:string):Promise<ArrayBuffer>{
+  const bytes=await readCar(ipfsCacheKey(root,"anon"));
+  if(!(bytes instanceof ArrayBuffer) || !bytes.byteLength || bytes.byteLength>SITE_MAX_CAR_BYTES)throw Error();
+  await verifyCar(new Uint8Array(bytes),root);
+  return bytes;
+}
+
 export async function readCachedSite(root: string, profile?: PrivacyProfile): Promise<VerifiedSite | null> {
   const canonical = parseBrowserRoot(root).toString();
   const value = await readCar(ipfsCacheKey(canonical, profile));

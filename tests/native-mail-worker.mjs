@@ -21,6 +21,14 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
       snapshot.routes.push({...route,index:1,host:"second"});
     }
   }
+  if(cards==="reserve"){
+    snapshot.replicaScope="3".repeat(64);
+    route.expires+=100000;
+    for(const index of [1,2]){
+      snapshot.peers.push({...peer,issuer:String(index).repeat(64),device:String(index).repeat(64)});
+      snapshot.routes.push({...route,index,host:"copy"+index});
+    }
+  }
   if(own){
     peer.own=true;delete peer.local;
     snapshot.routes[0]={index:0,deviceSync:true,expires:route.expires,jobs:[],
@@ -110,6 +118,53 @@ test("смена подписанной подборки и повреждённ
 const replicaOffer=(cid,salt="1".repeat(32))=>({salt,tags:[
   createHash("sha256").update("altnet-replica-v1:"+salt+":"+cid).digest("hex")
 ]});
+test("резерв требует разрешения, отсутствия автора и единственного хранителя",async t=>{
+  const before=Date.now;
+  let now=before();
+  Date.now=()=>now;
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>{Date.now=before;delete globalThis.ChromeUtils;});
+  let saves=0,checks=0;
+  const {worker,emit,writes}=await connectedWorker(false,e=>({changed:false,cids:e.index?[]:[siteCid]}),false,"reserve",{
+    verify:async()=>checks++,save:async(cid,car,current)=>{current();saves++;}
+  });
+  const inventory=index=>emit({type:"replicas",index,offer:replicaOffer(siteCid)});
+  const grant=async()=>{
+    await emit({type:"seed",index:0,cid:siteCid,bytes:2});
+    const {lookup}=writes.at(-1);
+    await emit({type:"site",lookup,index:0,standby:true});
+    await emit({type:"site",lookup,index:0,end:true});
+    assert.equal(worker.standbyCount(),1);
+  };
+  for(let index=0;index<=2;index++)await emit({type:"showcase",seq:index+1,index});
+  await inventory(1);
+  assert.equal(writes.filter(w=>w.lookup).length,0);
+  await grant();
+  now+=179999;
+  await inventory(1);
+  now++;
+  await inventory(2);
+  assert.equal(writes.filter(w=>w.lookup).length,1);
+  now+=150001;
+  await inventory(2);
+  await new Promise(resolve=>setTimeout(resolve,12));
+  assert.deepEqual(writes.at(-1),{index:2,cid:siteCid,lookup:2,replica:true,mirror:2});
+  await emit({type:"site",lookup:2,index:2,size:2,chunk:"AQI"});
+  await emit({type:"site",lookup:2,index:2,end:true});
+  assert.equal(checks,1);
+  assert.equal(saves,1);
+  assert.equal(worker.standbyCount(),0);
+  await grant();
+  await emit({type:"replicas",index:0,offer:null});
+  assert.equal(worker.standbyCount(),0);
+  await grant();
+  worker.cancelStandby();
+  assert.equal(worker.standbyCount(),0);
+  await grant();
+  now+=86400000;
+  assert.equal(worker.standbyCount(),0);
+  await worker.close();
+});
 test("счётчик автора различает владельцев и учитывает только объявления о нужном CID",async()=>{
   for(const kind of ["twoDevices","twoOwners"]){
     const {worker,emit,writes}=await connectedWorker(false,()=>({changed:false,cids:[]}),false,kind);

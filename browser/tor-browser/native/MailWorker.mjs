@@ -78,7 +78,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   const valid=()=>{if(closed||held)throw Error();guard();};
   let request=0,mirroring=false;
   const sources=new Map(),offers=new Map(),reads=new Map();
+  // Разрешения храним в памяти одного сеанса, без записи связей между контактами.
+  const standby=new Map();
+  const reserveLifetime=24*60*60*1000;
   function clearCatalog(){
+    standby.clear();
     sources.clear();
     offers.clear();
     for(const job of reads.values())job.finish(false);
@@ -90,6 +94,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     try{
       job.check();
       if(job.index!==event.index)throw Error();
+      if(event.standby===true){
+        if(job.replica || !job.mirror || job.bytes || "end" in event || "chunk" in event)throw Error();
+        job.finish(true,true);
+        return;
+      }
       if("end" in event){
         job.finish(event.end===true && !!job.bytes && job.bytes.length===job.offset);
         return;
@@ -123,10 +132,61 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     try{
       const car=await download(child,route,cid,check,Date.now()+110000,false,bytes);
       check();
+      if(car===null){
+        standby.set(index,{cid,bytes,issued:Date.now()});
+        return;
+      }
       await box.verifyMirror(car,cid);
       check();
       await saveMirror(cid,car,check);
     }finally{mirroring=false;}
+  }
+  function pruneStandby(){
+    for(const [index,permit] of standby){
+      const age=Date.now()-permit.issued;
+      if(age<0 || age>=reserveLifetime || !sources.get(index)?.includes(permit.cid))
+        standby.delete(index);
+    }
+  }
+  async function repair(child){
+    pruneStandby();
+    if(!standby.size || mirroring || reads.size || !saveMirror || phase!=="listening")return;
+    const state=snapshot;
+    for(const [author,permit] of standby){
+      const {cid,bytes,issued}=permit;
+      if(Date.now()-issued<180000)continue;
+      const owner=state.routes.find(r=>r.index===author);
+      const holders=new Map();
+      for(const r of state.routes){
+        const index=r.index,offer=offers.get(index);
+        if(!r.showcase || state.peers[index].issuer===state.peers[author].issuer ||
+           !sources.has(index) || !offer?.tags || offer.until<=Date.now() || r.expires<=Date.now()/1000)continue;
+        const tag=await digest("altnet-replica-v1:"+offer.salt+":"+cid);
+        if(offers.get(index)!==offer || state!==snapshot)return;
+        if(offer.tags.has(tag))holders.set(state.peers[index].issuer,{r,offer});
+      }
+      if(holders.size!==1 || mirroring || reads.size)continue;
+      const {r,offer}=holders.values().next().value;
+      const check=()=>{
+        valid();
+        const now=Date.now();
+        if(child!==proc || state!==snapshot || phase!=="listening" || standby.get(author)!==permit ||
+           !sources.get(author)?.includes(cid) || owner.expires<=now/1000 || now-issued<180000 ||
+           now-issued>=reserveLifetime || !sources.has(r.index) ||
+           offers.get(r.index)!==offer || now>=offer.until)throw Error();
+      };
+      check();
+      mirroring=true;
+      try{
+        const car=await download(child,r,cid,check,Date.now()+110000,true,bytes);
+        check();
+        await box.verifyMirror(car,cid);
+        check();
+        await saveMirror(cid,car,check);
+        standby.delete(author);
+      }finally{mirroring=false;}
+      return;
+    }
   }
   async function lookup(cid,scope){
     valid();scope();
@@ -179,14 +239,14 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     return new Promise((resolve,reject)=>{
       const lookup=++request;
       let watch;
-      const job={index,offset:0,mirror,check(){
+      const job={index,offset:0,mirror,replica,check(){
         valid();scope();
         if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
            !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
-      },finish(ok){
+      },finish(ok,reserved=false){
         if(!reads.delete(lookup))return;
         cancel(watch);
-        if(ok)resolve(job.bytes.buffer);
+        if(ok)resolve(reserved?null:job.bytes.buffer);
         else {job.bytes?.fill(0);reject(Error());}
       },abort(){
         job.finish(false);
@@ -279,11 +339,15 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         if(event.type==="replicas"){
           const {index,offer}=event;
           if(!sources.has(index) || !routes.some(r=>r.index===index&&r.showcase&&r.expires>Date.now()/1000))return;
+          // Любой новый ответ автора отменяет прошлое разрешение. Продлить
+          // его может только новый прямой ответ на запрос о размещении.
+          standby.delete(index);
           if(offer===null){offers.set(index,null);return;}
           if(typeof offer?.salt!=="string" || !/^[0-9a-f]{32}$/.test(offer.salt) ||
              !Array.isArray(offer.tags) || !offer.tags.length || offer.tags.length>256 ||
              !offer.tags.every(t=>typeof t==="string"&&/^[0-9a-f]{64}$/.test(t)))throw Error();
           offers.set(index,{salt:offer.salt,tags:new Set(offer.tags),until:Date.now()+150000});
+          void repair(child).catch(()=>{});
           return;
         }
         if(event.type==="showcase"){
@@ -438,6 +502,8 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   schedule(500);
   return {
     lookup,
+    standbyCount(){valid();pruneStandby();return standby.size;},
+    cancelStandby(){standby.clear();},
     // В настройках показываем число различных владельцев, объявивших
     // именно этот CID. Выданное разрешение на загрузку ещё не копия.
     async copyReport(cid){

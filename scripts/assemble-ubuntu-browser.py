@@ -147,7 +147,7 @@ def build(source, target, dist, transport_peers=None, bridge_seed=None, gpgv="gp
             add(out,"Browser/altnet-linux/air_tor.py",(linux/"air_tor.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/onion_proxy.py",(linux/"onion_proxy.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/bridge_tor.py",(ROOT/"scripts/bridge_tor.py").read_bytes(),0o644)
-            for name in ("reputation_mailbox.py", "mailbox_bridge.py", "anonymous_personal_onion.py", "anonymous_reputation_transport.py",
+            for name in ("reputation_mailbox.py", "replica_car.py", "mailbox_bridge.py", "anonymous_personal_onion.py", "anonymous_reputation_transport.py",
                          "anonymous_tor_credentials.py", "anonymous_tor_session.py"):
                 add(out,"Browser/altnet-linux/"+name,(linux/name).read_bytes(),0o644)
             for name in ("bridge_sources.py","tor-bridge-catalog.py","bridge_power.py","bridge_exchange.py","bridge_manager.py"):

@@ -4,7 +4,7 @@ import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import "./torCopies.css";
 
 const mib=2**20;
-type Usage={online:boolean;quota:number;reserve:number;used:number|null;additional:number;items:{cid:string;bytes:number}[];automatic?:boolean;distribute?:boolean;custodians?:number|null};
+type Usage={online:boolean;quota:number;reserve:number;used:number|null;additional:number;items:{cid:string;bytes:number}[];automatic?:boolean;distribute?:boolean;custodians?:number|null;standby?:number};
 type Action="status"|"configure"|"pin"|"unpin";
 const fmt=(bytes:number)=>new Intl.NumberFormat("ru-RU",{maximumFractionDigits:1}).format(bytes>=mib?bytes/mib:bytes/1024)+(bytes>=mib?" МиБ":" КиБ");
 const valid=(text:string)=>/^\d{1,7}$/.test(text)&&Number(text)<=8388608;
@@ -17,20 +17,28 @@ export default function TorCopies({cid}:{cid?:string}){
   const [note,setNote]=useState(""),[error,setError]=useState(""),[remove,setRemove]=useState("");
   useEffect(()=>()=>{dialog.current?.close();},[]);
   const native=workspaceRecords();
-  if(!native?.linuxSites)return null;
+  const windows=typeof window!=="undefined" && window.location.protocol==="resource:" ? window.altNetSecurity?.torCopies : undefined;
+  const [archive,setArchive]=useState<ArrayBuffer>();
+  if(!native?.linuxSites&&!windows)return null;
   const pinned=usage?.items.some(item=>item.cid===cid);
   const dirty=usage && (Number(quota)*mib!==usage.quota || Number(reserve)*mib!==usage.reserve ||
     automatic!==!!usage.automatic || distribute!==!!usage.distribute);
   async function act(op:Action,key="",pause=false){
-    if(!native||busy)return;
+    if((!native&&!windows)||busy)return;
     setBusy(true);setError("");setNote("");setRemove("");
     try{
       const value=op==="configure"?{
         quota:pause?0:Number(quota),reserve:pause&&usage?usage.reserve/mib:Number(reserve),
         automatic:!pause&&Number(quota)>0&&automatic,distribute:pause?!!usage?.distribute:distribute
       }:undefined;
-      const [row]=await native.batch("tor-replica-settings",[{op,key,value}]);
+      const row=windows?await windows({op,key,value,...(op==="pin"?{archive}:{})}):
+        (await native!.batch("tor-replica-settings",[{op,key,value}]))[0];
       const next=row as Usage;
+      if(windows && cid && op!=="pin" && !next.items.some(item=>item.cid===cid)){
+        const {cachedAnonArchive}=await import("../core/sites/ipfsSiteCache");
+        const car=await cachedAnonArchive(cid).catch(()=>undefined);
+        if(dialog.current?.open)setArchive(car);
+      }else setArchive(undefined);
       setUsage(next);setQuota(String(next.quota/mib));setReserve(String(next.reserve/mib));
       setAutomatic(!!next.automatic);setDistribute(!!next.distribute);
       if(op==="configure")setNote(next.quota?"Лимит сохранён.":next.distribute?"Распределение своих публикаций включено. Приём чужих копий выключен.":"Раздача копий остановлена. Закреплённые файлы сохранены.");
@@ -45,7 +53,7 @@ export default function TorCopies({cid}:{cid?:string}){
     <button type="button" className="tc-open" data-tor-copies disabled={busy} onClick={()=>{
       setUsage(undefined);dialog.current?.showModal();void act("status");
     }}><HardDrive size={16}/>{cid?(pinned?"Копия закреплена":"Хранить копию для сети"):"Копии через Tor"}</button>
-    <dialog ref={dialog} aria-label="Копии через Tor">
+    <dialog ref={dialog} onClose={()=>setArchive(undefined)} aria-label="Копии через Tor">
       <header><HardDrive size={21}/><h2>Копии через Tor</h2>
         <button type="button" data-copy-close aria-label="Закрыть" onClick={()=>dialog.current?.close()}><X size={18}/></button>
       </header>
@@ -57,9 +65,9 @@ export default function TorCopies({cid}:{cid?:string}){
           <span>Занято {usage.used===null?"—":fmt(usage.used)}</span><span>Доступно {fmt(usage.additional)}</span>
         </div>
         <fieldset disabled={busy}>
-          <label className="tc-choice"><input type="checkbox" data-copy-distribute checked={distribute} onChange={e=>setDistribute(e.target.checked)}/>
-            <span><b>Распределять мои публикации</b>Предлагать активный сайт Tor из моей карточки двум разным хранителям. Их копии могут остаться после снятия публикации.</span>
-          </label>
+          {native?.linuxSites && <label className="tc-choice"><input type="checkbox" data-copy-distribute checked={distribute} onChange={e=>setDistribute(e.target.checked)}/>
+            <span><b>Распределять мои публикации</b>Предлагать активный сайт Tor из моей карточки двум разным хранителям. Если автор и один хранитель офлайн, запасной контакт сможет восстановить копию. Снятие публикации не удалит копии.</span>
+          </label>}
           {usage.distribute && <p data-copy-coverage={usage.custodians??""} role="status">
             {usage.custodians===undefined?"Для распределения опубликуйте сайт AltNet через Tor.":
              usage.custodians===null?"Добавьте CID в свою карточку и включите обмен карточками с контактами.":
@@ -68,6 +76,7 @@ export default function TorCopies({cid}:{cid?:string}){
           <label className="tc-choice"><input type="checkbox" data-copy-auto checked={automatic} onChange={e=>setAutomatic(e.target.checked)}/>
             <span><b>Стать хранителем</b>Автоматически принимать и раздавать публичные сайты контактов в пределах лимита. Копии сохраняются без шифрования.</span>
           </label>
+          {usage.automatic && <p data-copy-standby={usage.standby??0}>В резерве — {usage.standby??0}. По разрешению автора можно получить недостающую копию у другого контакта. Разрешение действует до суток в этом сеансе.</p>}
           {automatic && !Number(quota) && <p role="status">Для автоматического приёма задайте лимит больше нуля.</p>}
           <div className="tc-grid">
             <label>Лимит, МиБ<input type="number" data-copy-quota min="0" max="8388608" value={quota} onChange={e=>{setQuota(e.target.value);if(e.target.value==="0")setAutomatic(false);}}/></label>
@@ -85,7 +94,7 @@ export default function TorCopies({cid}:{cid?:string}){
           {cid && !pinned && <section>
             <strong>Этот сайт</strong><code>{cid}</code>
             <p>Контакт, знающий CID, сможет узнать, что у вас есть копия. Она останется доступна и после снятия публикации автором.</p>
-            <button type="button" className="tc-primary" data-copy-pin disabled={!usage.additional||dirty||usage.items.length>=256}
+            <button type="button" className="tc-primary" data-copy-pin disabled={!!windows&&!archive||!usage.additional||dirty||usage.items.length>=256}
               onClick={()=>void act("pin",cid)}><ShieldCheck size={16}/>Закрепить и раздавать</button>
           </section>}
           {!!usage.items.length && <section><strong>Закреплённые копии</strong>

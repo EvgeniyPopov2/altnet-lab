@@ -12,7 +12,7 @@ export default function NetworkStorage({panic}:{panic:boolean}){
   const [profile]=usePrivacyProfile();
   if(panic)return null;
   if(profile==="anon")return <TorCopies/>;
-  return <Storage/>;
+  return window.altNetRecords?.linuxSites?<Storage/>:null;
 }
 
 function Storage(){
@@ -70,4 +70,3 @@ function Storage(){
     </div>}
   </details>;
 }
-

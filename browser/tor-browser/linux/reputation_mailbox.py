@@ -25,7 +25,7 @@ from anonymous_tor_session import PrivateTorSession
 import anonymous_tor_session as platform_tor
 from bridge_tor import command
 from site_onion import onion_address, site_cid, MAX_CAR
-from anonymous_reputation_transport import SHOWCASE, REPLICAS, DISTRIBUTION
+from anonymous_reputation_transport import SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY
 from mailbox_bridge import BridgeLease, direct_allowed
 
 
@@ -560,10 +560,26 @@ class Distribution:
 
     def __init__(self):
         self.slots = {}
+        self.spare = None
+
+    def standby(self, owner, device, cid):
+        # Один запасной получатель на выпуск. Не выдаём ему список остальных.
+        now = time.monotonic()
+        self.prune(cid, now)
+        if len(self.slots) < self.TARGET or owner in self.slots:
+            return False
+        if self.spare and self.spare[:2] != (owner, device):
+            return False
+        self.spare = (owner, device, cid, now+self.TTL)
+        return True
 
     def prune(self, cid, now):
         self.slots = {owner: row for owner, row in self.slots.items()
                       if row[0] == cid and now < row[2]}
+        if self.spare:
+            owner, _, prior, until = self.spare
+            if owner in self.slots or prior != cid or now >= until:
+                self.spare = None
 
     def reserve(self, owner, device, cid):
         now = time.monotonic()
@@ -582,12 +598,20 @@ class Distribution:
             self.slots[owner] = (cid, device, now+self.TTL)
 
 
+def replica_store():
+    if sys.platform == "win32":
+        import windows_replicas as store
+    else:
+        import network_store as store
+    return store
+
+
 def replica_tags(local):
     # Список содержит только закреплённые сайты. Новая соль для каждого
     # ответа. Зная конкретный CID, получатель может проверить его наличие.
-    if sys.platform != "linux" or not local.get("scope"):
+    if sys.platform not in ("linux","win32") or not local.get("scope"):
         return None
-    import network_store
+    network_store = replica_store()
     state = network_store.tor_state(local["scope"])
     status = network_store.tor_status(state)
     if not status["quota"] or not status["items"]:
@@ -612,9 +636,9 @@ def check_tags(offer):
 
 
 async def serve_copy(writer, local, cid, current):
-    if sys.platform != "linux" or not local.get("scope") or not current():
+    if sys.platform not in ("linux","win32") or not local.get("scope") or not current():
         raise ValueError()
-    import network_store
+    network_store = replica_store()
     state = network_store.tor_state(local["scope"])
     # Проверяем хеши до отправки первого байта. Удаление закрепления и
     # выключение квоты действуют и во время уже открытой передачи.
@@ -629,7 +653,7 @@ async def serve_copy(writer, local, cid, current):
         await asyncio.wait_for(writer.drain(), 15)
 
 
-async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None):
+async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False):
     request = await _read(reader)
     if not current() or not isinstance(request, dict):
         raise ValueError()
@@ -672,9 +696,12 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
                 raise ValueError()
             if mirror:
                 plan = {"cid": cid, "bytes": info.st_size}
-                if (publication_offer(local) != plan or not current() or
-                        not distribution.reserve(*peer, cid)):
+                if publication_offer(local) != plan or not current():
                     await _write(writer, {"size": 0})
+                    return
+                if not distribution.reserve(*peer, cid):
+                    grant = standby and distribution.standby(*peer, cid)
+                    await _write(writer, {"size": 0, "standby": True} if grant else {"size": 0})
                     return
             remaining = info.st_size
             await _write(writer, {"size": remaining})
@@ -720,16 +747,21 @@ class Showcase:
                 raise
             try:
                 protocol = _pin(writer, self.peer, showcase=True)
-                if (protocol not in (SHOWCASE, REPLICAS, DISTRIBUTION) or not self.current() or
+                if (protocol not in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY) or not self.current() or
                         ("replica" in query and protocol == SHOWCASE) or
-                        ("mirror" in query and protocol != DISTRIBUTION)):
+                        ("mirror" in query and protocol not in (DISTRIBUTION, STANDBY))):
                     raise ValueError()
                 await _write(writer, query)
                 header = await _read(reader)
+                if (protocol == STANDBY and "mirror" in query and isinstance(header, dict)
+                        and set(header) == {"size", "standby"} and header["standby"] is True
+                        and type(header["size"]) is int and header["size"] == 0):
+                    yield reader, 0, None, "standby"
+                    return
                 fields = {"size"}
                 if "card" in query and protocol != SHOWCASE:
                     fields.add("copies")
-                    if protocol == DISTRIBUTION:
+                    if protocol in (DISTRIBUTION, STANDBY):
                         fields.add("seed")
                 if (not self.current() or not isinstance(header, dict) or set(header) != fields or
                         type(header["size"]) is not int or not 0 <= header["size"] <= limit):
@@ -746,7 +778,7 @@ class Showcase:
                 writer.close()
 
     def update_distribution(self, offer, seed):
-        if sys.platform != "linux" or self.distribution is None:
+        if sys.platform not in ("linux","win32") or self.distribution is None:
             return None
         local = self.route["showcase"]
         try:
@@ -754,7 +786,7 @@ class Showcase:
             if plan:
                 self.distribution.observe(self.route["group"], self.index, plan["cid"], offer)
             if seed and local.get("scope"):
-                import network_store
+                network_store = replica_store()
                 state = network_store.tor_state(local["scope"])
                 if network_store.accepts(state, seed["cid"], seed["bytes"]):
                     return seed
@@ -794,14 +826,17 @@ class Showcase:
 
     async def fetch(self, lookup, cid, replica=False, mirror=None):
         if mirror is not None:
-            if replica or sys.platform != "linux" or type(mirror) is not int:
+            if sys.platform not in ("linux","win32") or type(mirror) is not int:
                 raise ValueError()
-            import network_store
+            network_store = replica_store()
             state = network_store.tor_state(self.route["showcase"]["scope"])
             if not network_store.accepts(state, cid, mirror):
                 raise ValueError()
-        op = "mirror" if mirror is not None else "replica" if replica else "cid"
+        op = "replica" if replica else "mirror" if mirror is not None else "cid"
         async with self.request({op: site_cid(cid)}, MAX_CAR) as (reader, size, _, _seed):
+            if _seed == "standby" and not replica and mirror is not None and self.current():
+                emit(type="site", lookup=lookup, index=self.index, standby=True)
+                return
             if not size or (mirror is not None and size != mirror):
                 raise ValueError()
             left = size
@@ -1172,16 +1207,16 @@ async def serve():
                 stack.callback(channel.close)
                 share = None
                 if r.get('showcase'):
-                    srv.set_alpn_protocols([DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
+                    srv.set_alpn_protocols([STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
                     _, ctx = contexts(local, peer)
-                    ctx.set_alpn_protocols([DISTRIBUTION, REPLICAS, SHOWCASE])
+                    ctx.set_alpn_protocols([STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
                     catalog = Showcase(tor, auth, r, peer, ctx, current, spares, distribution)
                     catalogs[r['index']] = catalog
                     tasks.append(asyncio.create_task(catalog.poll(confirm, polls)))
                     async def share(reader, writer, protocol):
-                        planner = distribution if protocol == DISTRIBUTION and 'group' in r else None
+                        planner = distribution if protocol in (DISTRIBUTION, STANDBY) and 'group' in r else None
                         await asyncio.wait_for(serve_showcase(reader, writer, r['showcase'], current, sends,
-                            protocol != SHOWCASE, planner, (r.get('group'), r['index'])), 110)
+                            protocol != SHOWCASE, planner, (r.get('group'), r['index']), protocol == STANDBY), 110)
                 servers.append(await serve_onion_listener(service.listener.dup(), srv, peer, current=current,
                                                            save_verified=save, channel=channel, showcase=share))
                 queue = asyncio.Queue(maxsize=1)

@@ -349,6 +349,8 @@ function windowsMailFiles(){
 }
 async function windowsMailProcess(mode,Subprocess){
   const manifest=windowsMailFiles();
+  const storage=mode==="tor" || mode==="tor-read";
+  if(storage && (!manifest?.["windows_replicas.py"]||!manifest["replica_car.py"]))throw Error();
   if(!manifest||!manifest["python.exe"]||!manifest["reputation_mailbox.py"]||
      !manifest["tor.exe"]||!manifest["lyrebird.exe"]||!manifest["catalog.json"])throw Error();
   const root=Services.dirsvc.get("GreD",Ci.nsIFile).clone();
@@ -380,8 +382,9 @@ async function windowsMailProcess(mode,Subprocess){
     try {profileCache=Services.dirsvc.get("ProfLD",Ci.nsIFile).path;} catch {}
   }
   const proc=await Subprocess.call({command:PathUtils.join(root.path,"python.exe"),workdir:root.path,stderr:"pipe",
-    environmentAppend:true,environment:{ALTNET_MAIL_CACHE_PROFILE:profileCache},
-    arguments:["-I","-S","-B","-u",PathUtils.join(root.path,"reputation_mailbox.py"),mode]});
+    environmentAppend:true,environment:{ALTNET_MAIL_CACHE_PROFILE:profileCache,
+      ALTNET_REPLICA_PROFILE:storage||mode==="serve"?Services.dirsvc.get("ProfD",Ci.nsIFile).path:""},
+    arguments:["-I","-S","-B","-u",PathUtils.join(root.path,storage?"windows_replicas.py":"reputation_mailbox.py"),mode]});
   (async()=>{while((await proc.stderr.read()).byteLength){}})().catch(()=>{});
   return proc;
 }
@@ -474,7 +477,7 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
              policy?.panic||policy?.profile!=="anon"||policy.revision!==revision||!mailOwner(panel))throw Error();
         };
         const runtime={...mailRuntime,guard:valid,
-          saveMirror:Services.appinfo.OS==="Linux"?async(cid,car,current)=>{
+          saveMirror:["Linux","WINNT"].includes(Services.appinfo.OS)?async(cid,car,current)=>{
             const check=()=>{current();valid();vault.check();};
             check();
             await torReplicaCommand({op:"mirror",namespace:owner.replicaScope,cid},car,check);
@@ -567,6 +570,24 @@ function bindSecurity(panel) {
       else if(op==="password"&&gesture===true)reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,next)};
       else if(op==="edit"||op==="mail")reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,next?.accountRevision,
         {action:next?.action,gesture:gesture===true,mail:op==="mail"})};
+      else if(op==="torCopies" && Services.appinfo.OS==="WINNT"){
+        const [value]=await torReplicaSettings(msg,[next]);
+        reply={id,inner,ok:true,value};
+      }
+      else if(op==="contactCar" && Services.appinfo.OS==="WINNT"){
+        if(reads>=2 || typeof next!=="string" || !/^b[a-z2-7]{58}$/.test(next))throw Error();
+        const owner=privateSession;
+        const check=()=>checkReplicaOwner(msg,owner);
+        check();
+        reads++;
+        try{
+          let car;
+          try{[car]=await torReplicaCommand({op:"local",namespace:owner.replicaScope,cid:next},null,check);}
+          catch{check();car=await owner.worker.lookup(next,check);}
+          check();
+          reply={id,inner,ok:true,value:car};
+        }finally{reads--;}
+      }
       else if(op==="mailStatus" && !securityBusy && !securityFailed && !passwordChange){
         const active=privateSession;
         if(active?.panel===panel && active.inner===inner && active.worker && readPolicy()?.revision===active.revision){
@@ -780,15 +801,17 @@ const listenLocal = msg => {
 };
 // Операции с добровольными копиями разрешены только владельцу открытой
 // панели. CID, файл или путь из содержимого сайта здесь не принимаются.
+function checkReplicaOwner(msg,owner){
+  const windows=Services.appinfo.OS==="WINNT";
+  if(!owner?.replicaScope || owner!==privateSession || owner.panel!==msg.target ||
+     owner.inner!==msg.data.inner || !mailOwner(owner.panel) || securityBusy || securityFailed || passwordChange ||
+     !securityOwner(owner.panel,owner.inner) || selectedProfile()!=="anon" || readPolicy()?.panic ||
+     (!windows && (scope(msg)!=="panel" || localOperation("panel","get","altnet.panic.v1")==="1")))throw Error();
+  owner.vault.check();
+}
 async function torReplicaSettings(msg,changes){
   const owner=privateSession,win=msg.target.ownerDocument.defaultView;
-  function check(){
-    if(Services.appinfo.OS!=="Linux" || !owner?.replicaScope || owner!==privateSession ||
-       owner.panel!==msg.target || owner.inner!==msg.data.inner || owners.get(win)!==owner.panel ||
-       scope(msg)!=="panel" || !mailOwner(owner.panel) || securityBusy || securityFailed || passwordChange ||
-       selectedProfile()!=="anon" || readPolicy()?.panic || localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
-    owner.vault.check();
-  }
+  const check=()=>checkReplicaOwner(msg,owner);
   check();
   if(!Array.isArray(changes)||changes.length!==1)throw Error();
   const {op,key,value}=changes[0];
@@ -810,7 +833,8 @@ async function torReplicaSettings(msg,changes){
     if(typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key) || value!==undefined)throw Error();
     command.cid=key;
     if(op==="pin"){
-      [car]=await workspaceRecordBatch(win,"altnet-ipfs-site-cache",[{op:"read",key:"profile:anon:"+key}]);
+      if(Services.appinfo.OS==="WINNT")car=changes[0].archive;
+      else [car]=await workspaceRecordBatch(win,"altnet-ipfs-site-cache",[{op:"read",key:"profile:anon:"+key}]);
       check();
       // IndexedDB возвращает буфер из окна браузера. Проверяем его тип
       // встроенным геттером без привязки к конструктору текущего модуля.
@@ -820,6 +844,8 @@ async function torReplicaSettings(msg,changes){
     }
   }
   const [status]=await torReplicaCommand(command,car,check);
+  if(!status.automatic)owner.worker?.cancelStandby();
+  status.standby=status.automatic?owner.worker?.standbyCount()??0:0;
   const publication=status.publication;
   delete status.publication;
   if(publication){
@@ -833,7 +859,9 @@ async function torReplicaCommand(command,car,check){
   const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
   const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","network_store.py");
   const reading=command.op==="local";
-  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,reading?"tor-read":"tor"]});
+  const mode=reading?"tor-read":"tor";
+  const proc=Services.appinfo.OS==="WINNT"?await windowsMailProcess(mode,Subprocess):
+    await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,mode]});
   transports.add(proc);
   const timer=setTimeout(()=>proc.kill(),24000);
   try{

@@ -45,7 +45,8 @@ export default function BridgeConnection({ panic }: { panic: boolean }) {
   // Состояние его собственного моста доступно у выбранного адресата.
   if (typeof window !== "undefined" && nativePanel() && window.altNetSecurity?.mailStatus &&
       !document.querySelector<HTMLMetaElement>('meta[name="altnet-session"]')?.content) {
-    return panic ? <div role="status" className="px-3 py-2 text-sm">Паника включена</div> : null;
+    return panic ? <div role="status" className="px-3 py-2 text-sm">Паника включена</div> :
+      window.altNetSecurity.torCopies?<NetworkStorage panic={panic}/>:null;
   }
   return <ManagedConnection panic={panic} />;
 }
@@ -185,4 +186,3 @@ function ManagedConnection({ panic, native=false }: { panic: boolean; native?:bo
     </div>
   );
 }
-

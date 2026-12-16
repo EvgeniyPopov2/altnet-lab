@@ -11,7 +11,7 @@ export default function ProfileSiteImport({profile,root,mesh,onReady}:Props){
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const pending=useRef<AbortController|null>(null);
-  const contacts=profile==="anon" && !!workspaceRecords();
+  const contacts=profile==="anon" && (!!workspaceRecords() || (window.location.protocol==="resource:" && !!window.altNetSecurity?.contactCar));
   useEffect(()=>{
     // Отложенный старт исключает повторный запрос при повторном монтировании React.
     const start=contacts?window.setTimeout(()=>void load("contacts"),0):undefined;

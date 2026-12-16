@@ -11,6 +11,8 @@ type PanelBridge = {
   deviceSyncMode?():Promise<unknown>;
   mailbox?(revision:number,accountRevision:number,action:string):Promise<unknown>;
   mailStatus?():Promise<MailStatus|null>;
+  torCopies?(change:{op:string;key:string;value?:unknown;archive?:ArrayBuffer}):Promise<unknown>;
+  contactCar?(cid:string):Promise<ArrayBuffer>;
   lock(): Promise<boolean>;
 };
 export type MailStatus={phase:string;transport?:"obfs4"|"webtunnel"|"snowflake"|null;peers:MailPeer[]};

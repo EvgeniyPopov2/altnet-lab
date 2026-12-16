@@ -17,7 +17,7 @@ if (!this.altNetAccountFrameLoaded) {
     const call = (op, expected, next, security=false) => new win.Promise((resolve, reject) => {
       if (!current(doc) || jobs.size >= 8) { reject(new win.Error("Хранилище недоступно")); return; }
       const id = ++sequence;
-      const timer = win.setTimeout(() => { jobs.delete(id); reject(new win.Error("Хранилище не ответило")); }, ["password","edit","unlock","mail"].includes(op)?180000:10000);
+      const timer = win.setTimeout(() => { jobs.delete(id); reject(new win.Error("Хранилище не ответило")); }, ["password","edit","unlock","mail","contactCar","torCopies"].includes(op)?180000:10000);
       jobs.set(id, {inner, doc, resolve, reject, timer,security});
       const gesture=win.windowUtils.isHandlingUserInput===true&&win.navigator.userActivation?.isActive===true;
       try { sendAsyncMessage(security?"AltNet:Security":"AltNet:Account", {inner,id,op,expected,gesture,next:next && typeof next==="object" ? Cu.waiveXrays(next) : next}); }
@@ -64,6 +64,10 @@ if (!this.altNetAccountFrameLoaded) {
         return call("mail",revision,{accountRevision,action},true);
       },policy,{defineAs:"mailbox"});
       Cu.exportFunction(()=>call("mailStatus",undefined,undefined,true),policy,{defineAs:"mailStatus"});
+      if(Services.appinfo.OS==="WINNT"){
+        Cu.exportFunction(change=>call("torCopies",undefined,change,true),policy,{defineAs:"torCopies"});
+        Cu.exportFunction(cid=>call("contactCar",undefined,cid,true),policy,{defineAs:"contactCar"});
+      }
     }
     Cu.exportFunction(()=>call("lock",undefined,undefined,true),policy,{defineAs:"lock"});
     Object.defineProperty(page,"altNetSecurity",{value:policy,configurable:false});

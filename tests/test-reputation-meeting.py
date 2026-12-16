@@ -67,6 +67,23 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(planner.reserve(3,4,self.cid))
             self.assertTrue(planner.reserve(3,4,"other"))
 
+    def test_only_one_standby_device_can_repair_a_full_plan(self):
+        planner=mail.Distribution()
+        with patch.object(mail.time,"monotonic",return_value=0) as now:
+            self.assertFalse(planner.standby(3,3,self.cid))
+            for i in [1,2]:self.assertTrue(planner.reserve(i,i,self.cid))
+            self.assertFalse(planner.standby(1,9,self.cid))
+            self.assertTrue(planner.standby(3,3,self.cid))
+            self.assertFalse(planner.standby(3,4,self.cid))
+            self.assertFalse(planner.standby(4,4,self.cid))
+            now.return_value=60
+            self.assertTrue(planner.standby(3,3,self.cid))
+            now.return_value=180
+            self.assertTrue(planner.reserve(3,3,self.cid))
+            self.assertFalse(planner.standby(3,3,self.cid))
+            self.assertFalse(planner.standby(4,4,"changed"))
+            self.assertIsNone(planner.spare)
+
     async def test_v2_and_manual_publishers_do_not_assign_sites(self):
         writer=Mock(drain=AsyncMock())
         local={"items":[self.cid],"token":"signed"}

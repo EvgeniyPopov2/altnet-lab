@@ -592,6 +592,13 @@ def run():
                         send(status='configured')
                     elif op=='auto-copy':
                         send(status='copy',present=has_auto_copy())
+                    elif op=='standby':
+                        phase='standby'
+                        value=browser.panel("""
+                          const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                          return [s.standby,s.items.length,s.automatic];
+                        """)
+                        send(status='standby',state=value)
                     elif op=='coverage':
                         verify_coverage()
                         send(status='confirmed')

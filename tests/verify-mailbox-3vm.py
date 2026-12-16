@@ -18,7 +18,7 @@ def build(dist,*,installed=False):
     return files
 
 def add_runtime(files):
-    for name in ('reputation_mailbox','network_store','mailbox_bridge','bridge_runtime','anonymous_personal_onion','anonymous_tor_credentials',
+    for name in ('reputation_mailbox','network_store','replica_car','mailbox_bridge','bridge_runtime','anonymous_personal_onion','anonymous_tor_credentials',
                  'anonymous_tor_session','anonymous_reputation_transport'):
         files[name+'.py']=(root/'browser/tor-browser/linux'/(name+'.py')).read_bytes()
     for name in ('bridge_tor','site_onion','bridge_route','bridge_manager','bridge_power','bridge_sources',
@@ -46,10 +46,12 @@ def main(installed=None,nodes=nodes):
         showcase=Path(sys.argv[i+1]).read_bytes()
         del sys.argv[i:i+2]
         assert installed is None and hashlib.sha256(showcase).hexdigest()=='bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3'
-    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica','--distributed','--survivor-node2','--replace-custodian'}
+    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica','--distributed','--survivor-node2','--replace-custodian','--repair-offline'}
     offline='--offline-replica' in sys.argv[3:]
     distributed='--distributed' in sys.argv[3:]
-    replace='--replace-custodian' in sys.argv[3:]
+    repair='--repair-offline' in sys.argv[3:]
+    replace='--replace-custodian' in sys.argv[3:] or repair
+    if repair:assert '--replace-custodian' not in sys.argv[3:]
     if replace:assert distributed and '--survivor-node2' not in sys.argv[3:]
     if '--survivor-node2' in sys.argv[3:]:assert distributed
     survivor='node2' if '--survivor-node2' in sys.argv[3:] else 'node3'
@@ -135,6 +137,10 @@ def main(installed=None,nodes=nodes):
         if replace:
             # Четвёртый участник сначала знает только автора и не хранит сайты.
             links={'node1':['node2','node3','reader'],'node2':['node1'],'node3':['node1'],'reader':['node1']}
+            if repair:
+                for n in ('node2','node3'):
+                    links[n].append('reader')
+                    links['reader'].append(n)
             result.update(spareHost='node1')
         elif distributed:
             links={'node1':['node2','node3'],'node2':['node1'],'node3':['node1'],'reader':[survivor]}
@@ -247,6 +253,18 @@ def main(installed=None,nodes=nodes):
                     receive('reader','empty')
                     order('reader','distribution')
                     receive('reader','configured')
+                    if repair:
+                        end=time.monotonic()+210
+                        while True:
+                            order('reader','standby')
+                            observed=receive('reader','standby')['state']
+                            assert observed in ([0,0,True],[1,0,True])
+                            if observed[0]==1:break
+                            if time.monotonic()>end:raise TimeoutError('No standby')
+                            time.sleep(3)
+                        result['standbyEmpty']=True
+                        log('standby authorized but empty with two copies online')
+                        stop_client('node1')
                     stop_client('node2')
                     stamp=time.monotonic()
                     # Реальные часы. Не перезапускаем автора и не сокращаем
@@ -258,10 +276,17 @@ def main(installed=None,nodes=nodes):
                         time.sleep(5)
                     result['secondsReplacement']=round(time.monotonic()-stamp,1)
                     log('third volunteer automatically filled the expired slot')
-                    order('node1','coverage')
-                    receive('node1','confirmed')
-                    result['coverageRestored']=True
-                    stop_client('node1')
+                    if repair:
+                        assert result['secondsReplacement']>=160
+                        order('node3','auto-copy')
+                        assert receive('node3','copy')['present'] is True
+                        result['repairWithoutAuthor']=True
+                        log('two live copies after repair without author')
+                    else:
+                        order('node1','coverage')
+                        receive('node1','confirmed')
+                        result['coverageRestored']=True
+                        stop_client('node1')
                     stop_client('node3')
                     order('reader','restart')
                     receive('reader','ready')

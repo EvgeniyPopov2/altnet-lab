@@ -67,12 +67,12 @@ def bundle(target, signed, seed, *, client=None):
                 continue
             z.write(path,rel.as_posix())
     (folder/'python314._pth').write_text('python314.zip\n.\n',encoding='ascii')
-    for origin,names in ((BASE/'windows',('anonymous_tor_session','mailbox_bridge','windows_mail','mail_directory')),
-            (BASE/'linux',('reputation_mailbox','anonymous_personal_onion','anonymous_tor_credentials',
+    for origin,names in ((BASE/'windows',('anonymous_tor_session','mailbox_bridge','windows_mail','mail_directory','windows_replicas')),
+            (BASE/'linux',('reputation_mailbox','replica_car','anonymous_personal_onion','anonymous_tor_credentials',
                            'anonymous_reputation_transport','contact_sync')),
             (BASE/'native',('attach_windows',)),(ROOT/'scripts',('bridge_tor','site_onion','bridge_route'))):
         for name in names:
             shutil.copyfile(origin/(name+'.py'),folder/(name+'.py'))
-    subprocess.run([str(folder/'python.exe'),'-ISB','-c','import reputation_mailbox,windows_mail,mailbox_bridge'],
+    subprocess.run([str(folder/'python.exe'),'-ISB','-c','import reputation_mailbox,windows_mail,mailbox_bridge,windows_replicas'],
                    cwd=folder,check=True,timeout=20)
     return {p.relative_to(folder).as_posix():sha(p) for p in sorted(folder.rglob('*')) if p.is_file()}
