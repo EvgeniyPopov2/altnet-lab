@@ -138,7 +138,7 @@ export async function createSitePackage(title: string, pages: PublishedPage[], f
 }
 
 /** Проверяет CAR, корневой CID и каждый блок до передачи HTML в песочницу. */
-async function checkedBlocks(car: Uint8Array, expectedRoot: string) {
+export async function checkedBlocks(car: Uint8Array, expectedRoot: string) {
   const root = parseSiteRoot(expectedRoot);
   if (!(car instanceof Uint8Array) || !car.length || car.length > SITE_MAX_CAR_BYTES) throw new Error("Некорректный размер архива сайта.");
   let reader: CarBlockIterator;

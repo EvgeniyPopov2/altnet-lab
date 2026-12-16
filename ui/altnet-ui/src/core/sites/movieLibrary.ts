@@ -1,4 +1,4 @@
-import {checkTracks,filmVolume,MAX_FILM,VOLUME,volumeBlocks,type FilmTrack} from "./film";
+import {BLOCK,checkTracks,filmVolume,MAX_FILM,VOLUME,volumeBlocks,mergeVolumes,type FilmTrack} from "./film";
 import {createSitePackage,filmIndex,parseSiteRoot} from "./ipfsSitePackage";
 import {workspaceRecords} from "../nativeWorkspaceRecords";
 import {isRecord} from "../records";
@@ -83,18 +83,57 @@ export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:A
   return fromIndex(root,profile,raw);
 }
 
-async function fromIndex(root:string,profile:PrivacyProfile,raw:ArrayBuffer):Promise<MoviePlan>{
+export type MovieTransfer={
+  ticket:number;
+  limited:()=>boolean;
+  before:(bytes:number)=>Promise<void>;
+  received:(bytes:number,position:number)=>void;
+  verified:(bytes:number)=>void;
+};
+
+async function fromIndex(root:string,profile:PrivacyProfile,raw:ArrayBuffer,transfer?:MovieTransfer):Promise<MoviePlan>{
   const api=workspaceRecords();
   if(!api)throw Error("Медиатека недоступна.");
   const car=new Uint8Array(raw);
   const {tracks,title,proof}=await filmIndex(car,root);
   const parts:MoviePlan["parts"]=new Map();
-  for(const t of tracks)for(const link of t.parts){
-    const volume=link.toString();
-    parts.set(volume,async()=>{
-      const [data]=await api.batch("site-transport",[{cid:root,profile,volume,proof}]);
+  for(const t of tracks)for(const [n,link] of t.parts.entries()){
+    const volume=link.toString(), size=Math.min(VOLUME,t.size-n*VOLUME);
+    const read=async(select?:string[])=>{
+      const [data]=await api.batch("site-transport",[{cid:root,profile,volume,proof,
+        ...(select?{select}:{}),...(transfer?{queueTicket:transfer.ticket}:{})}]);
       if(!(data instanceof ArrayBuffer))throw Error("Часть недоступна.");
-      const bytes=new Uint8Array(data);
+      return data;
+    };
+    parts.set(volume,async()=>{
+      if(!transfer || !transfer.limited()){
+        if(transfer)await transfer.before(size);
+        const bytes=new Uint8Array(await read());
+        const {blocks}=await volumeBlocks(bytes,volume);
+        transfer?.received([...blocks.values()].reduce((s,b)=>s+b.bytes.length,0),size);
+        return bytes;
+      }
+      // При лимите запрашиваем только следующий блок. Повторяющиеся блоки
+      // учитываем в объёме файла, но не оплачиваем трафиком дважды.
+      const offset=n*VOLUME/BLOCK;
+      const ids=t.chunks.slice(offset,offset+Math.ceil(size/BLOCK)).map(c=>c.toString());
+      const unique=new Map<string,number>();
+      ids.forEach((id,i)=>unique.set(id,Math.min(BLOCK,size-i*BLOCK)));
+      const replies:ArrayBuffer[]=[];
+      const got=new Set<string>();
+      for(const [id,length] of unique){
+        if(got.has(id))continue;
+        await transfer.before(length);
+        const data=await read([id]);
+        const {blocks}=await volumeBlocks(new Uint8Array(data),volume,[id]);
+        replies.push(data);
+        let useful=0;
+        for(const [key,block] of blocks)if(!got.has(key)){
+          got.add(key);useful+=block.bytes.length;
+        }
+        transfer.received(useful,ids.reduce((sum,k)=>sum+(got.has(k)?unique.get(k)!:0),0));
+      }
+      const bytes=new Uint8Array(await mergeVolumes(replies,volume,[...unique.keys()]));
       await volumeBlocks(bytes,volume);
       return bytes;
     });
@@ -126,7 +165,7 @@ export class MovieWriteError extends Error {}
 
 // Оглавление публикуется последним. До чтения источника сверяем наличие
 // и содержимое томов в нативном хранилище выбранного владельца.
-export async function storeMovie(input:MoviePlan|string,progress:Progress,signal:AbortSignal,profile:PrivacyProfile){
+export async function storeMovie(input:MoviePlan|string,progress:Progress,signal:AbortSignal,profile:PrivacyProfile,transfer?:MovieTransfer){
   const api=workspaceRecords();
   if(!api)throw Error("Нужен открытый профиль AltNet.");
   const root=typeof input==="string"?input:input.root;
@@ -136,18 +175,23 @@ export async function storeMovie(input:MoviePlan|string,progress:Progress,signal
   signal.addEventListener("abort",cancel,{once:true});
   try{
     const [row]=await api.batch("media-storage",[typeof input==="string"?
-      {op:"resume",key:root}:
+      (transfer?{op:"dequeue",key:root,value:{ticket:transfer.ticket}}:{op:"resume",key:root}):
       {op:"plan",key:root,value:{index:input.car.slice().buffer,remote:!!input.remote}}]);
     signal.throwIfAborted();
     if(!isRecord(row)||!Array.isArray(row.missing))throw Error("Не удалось проверить сохранённые тома.");
     const plan=typeof input==="string"?
-      (row.index instanceof ArrayBuffer?await fromIndex(root,profile,row.index):null):input;
+      (row.index instanceof ArrayBuffer?await fromIndex(root,profile,row.index,transfer):null):input;
     if(!plan)throw Error("Оглавление недоступно.");
     const {car,parts}=plan;
     const missing=row.missing;
     if(new Set(missing).size!==missing.length||missing.some(k=>typeof k!=="string"||!parts.has(k)))
       throw Error("Изменился состав публикации.");
     const skipped=parts.size-missing.length;
+    const sizes=new Map<string,number>();
+    if(transfer)for(const t of plan.tracks)t.parts.forEach((v,i)=>sizes.set(v.toString(),Math.min(VOLUME,t.size-i*VOLUME)));
+    let verified=0;
+    for(const [id,size] of sizes)if(!missing.includes(id))verified+=size;
+    transfer?.verified(verified);
     let n=skipped;
     progress(n,parts.size+1);
     for(const key of [...missing,root]){
@@ -164,6 +208,8 @@ export async function storeMovie(input:MoviePlan|string,progress:Progress,signal
       if(saved!==true)throw new MovieWriteError(key===root?
         "Не удалось закрепить оглавление. Проверьте сохранённые части и свободное место.":
         "Не удалось сохранить часть. Проверьте выделенное место и доступ к хранилищу.");
+      verified+=sizes.get(key)??0;
+      transfer?.verified(verified);
       progress(++n,parts.size+1);
     }
     return {plan,skipped};

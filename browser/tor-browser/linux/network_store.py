@@ -436,7 +436,81 @@ def movie_job(command, stream):
     def journal():
         return sorted(p.name[len(prefix):-5] for p in directory.iterdir()
                       if re.fullmatch(prefix+r"b[a-z2-7]{58}\.json",p.name))
+    # Отсутствие явной записи о согласии всегда означает ручной режим.
+    # Очередь, лимит и пауза сохраняются одной атомарной заменой.
+    qname=prefix+"queue.json"
+    def queue():
+        try:
+            with os.fdopen(os.open(directory/qname,os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+                s=os.fstat(f.fileno())
+                if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_uid!=os.getuid() or s.st_size>65536:raise ValueError()
+                data=json.loads(f.read(65536))
+        except FileNotFoundError:
+            return dict(paused=False,limit=0,items=[])
+        if (type(data["paused"]) is not bool or type(data["limit"]) is not int or
+                data["limit"] not in (0,64,128,256,512,1024,2048,4096,8192) or
+                not isinstance(data["items"],list) or len(data["items"])>8):raise ValueError()
+        roots=set()
+        for item in data["items"]:
+            cid=key(item["root"])
+            if cid in roots or type(item["paused"]) is not bool:raise ValueError()
+            roots.add(cid)
+        return data
+    def enabled(root):
+        data=queue()
+        return not data["paused"] and any(i["root"]==root and not i["paused"] for i in data["items"])
     with policy_lock(state):
+        if op in ("film-queue","film-control","film-site-done"):
+            q=queue()
+            items=q["items"]
+            if op=="film-site-done":
+                root=key(command["cid"])
+                item=next((x for x in items if x["root"]==root),None)
+                if not item or not item.get("stage") or item["stage"]!=command["stage"]:raise ValueError()
+                items.remove(item)
+                save_policy(directory,q,qname)
+                return True
+            if op=="film-control":
+                action=command["action"]
+                if action=="limit":
+                    limit=command["limit"]
+                    if type(limit) is not int or limit not in (0,64,128,256,512,1024,2048,4096,8192):raise ValueError()
+                    q["limit"]=limit
+                elif action=="site":
+                    root=key(command["cid"])
+                    existing=journal()
+                    if (len(existing)+sum("stage" in i for i in items)>=8 or
+                            len(items)>=8 or root in existing or any(x["root"]==root for x in items)):raise ValueError()
+                    items.append(dict(root=root,paused=False,title="Сайт для чтения",stage=secrets.token_hex(16)))
+                elif action in ("pause-all","run-all"):
+                    q["paused"]=action=="pause-all"
+                else:
+                    root=key(command["cid"])
+                    item=next((x for x in items if x["root"]==root),None)
+                    if not item:raise ValueError()
+                    if action=="first":
+                        items.remove(item)
+                        items.insert(0,item)
+                    elif action in ("pause","run"):
+                        item["paused"]=action=="pause"
+                    else:raise ValueError()
+                save_policy(directory,q,qname)
+            for item in items:
+                if item.get("stage"):
+                    item.update(present=0,count=0,done=0,total=0)
+                    continue
+                try:
+                    job=load(item["root"])
+                    if not job["remote"] or len(job["parts"])!=len(item["sizes"]):raise ValueError()
+                    present=[available(cid,state=state) for cid in job["parts"]]
+                    item["present"]=sum(present)
+                    item["done"]=sum(n for n,ok in zip(item["sizes"],present) if ok)
+                    item["total"]=sum(item.pop("sizes"))
+                    item["count"]=len(present)
+                except (KeyError,ValueError,TypeError,OSError):
+                    item.pop("sizes",None)
+                    item.update(damaged=True,present=0,done=0,total=0,count=0)
+            return q
         if op=="film-list":
             rows=[]
             for root in journal()[:8]:
@@ -449,13 +523,17 @@ def movie_job(command, stream):
             return rows
         root=key(command["cid"])
         if op=="film-forget":
+            q=queue()
+            remaining=[i for i in q["items"] if i["root"]!=root]
+            if len(remaining)!=len(q["items"]):
+                save_policy(directory,dict(q,items=remaining),qname)
             jobfile(root).unlink(missing_ok=True)
             return True
         cfg=settings(state)
         if not cfg or not cfg["quota"]:raise ValueError()
         if op=="film-read":
             job=load(root)
-            if not job["remote"]:raise ValueError()
+            if not job["remote"] or (command.get("automatic") and not enabled(root)):raise ValueError()
             data=base64.b64decode(job['index'],validate=True)
             verify(data,root)
             return data
@@ -468,13 +546,32 @@ def movie_job(command, stream):
         if len(data)>MIB:raise ValueError()
         verify(data,root)
         jobs=journal()
-        if root not in jobs and len(jobs)>=8:raise ValueError()
+        if root not in jobs and len(jobs)+sum("stage" in i for i in queue()["items"])>=8:raise ValueError()
+        automatic=command.get("automatic",False)
+        enqueue=command.get("enqueue",False)
+        q=queue()
+        managed=any(i["root"]==root for i in q["items"])
+        if automatic:
+            prior=load(root)
+            if (not remote or not enabled(root) or not prior["remote"] or parts!=prior["parts"] or
+                    base64.b64decode(prior["index"],validate=True)!=data):raise ValueError()
+        elif managed:raise ValueError()
+        if enqueue:
+            sizes=command["sizes"]
+            title=command["title"]
+            if (not remote or automatic or len(q["items"])>=8 or not isinstance(title,str) or len(title)>120 or
+                    not isinstance(sizes,list) or len(sizes)!=len(parts) or
+                    any(type(n) is not int or not 1<=n<=8*MIB for n in sizes) or sum(sizes)>GIB):raise ValueError()
+            if root in jobs and not load(root)["remote"]:raise ValueError()
+            q["items"].append(dict(root=root,paused=False,title=title,sizes=sizes))
         missing=[]
         for cid in parts:
             try:read(cid,state=state)
             except FileNotFoundError:missing.append(cid)
-        save_policy(directory,dict(root=root,parts=parts,remote=remote,index=base64.b64encode(data).decode('ascii')),
-                    jobfile(root).name)
+        if not automatic:
+            save_policy(directory,dict(root=root,parts=parts,remote=remote,index=base64.b64encode(data).decode('ascii')),
+                        jobfile(root).name)
+            if enqueue:save_policy(directory,q,qname)
         return missing
 
 

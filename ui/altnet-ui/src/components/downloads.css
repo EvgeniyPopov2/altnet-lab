@@ -1,0 +1,44 @@
+.an-queue-open{position:relative;display:inline-grid;place-items:center;min-width:32px;height:32px;border-radius:9px;color:var(--an-ink,#eff3f6)}
+.an-queue-open:hover{background:var(--an-surface,#303840)}
+.an-queue-open b{position:absolute;right:-2px;top:-3px;border-radius:8px;min-width:14px;background:var(--an-accent,#bbed7d);color:var(--an-on-accent,#15221e);font:700 10px/14px system-ui}
+.an-downloads,.an-transfers{--q-panel:var(--an-panel,#1c2228);--q-muted:var(--an-muted,#abb7c4);--q-line:var(--an-line,#39434c);--q-glow:var(--an-accent,#bbed7d);color:var(--an-ink,#edf1f3);text-align:left;font:13px/1.48 "AltNet Manrope",system-ui,sans-serif;overflow-wrap:anywhere;white-space:normal;min-width:0}
+.an-downloads{width:min(434px,calc(100vw - 20px));max-height:calc(100dvh - 26px);padding:0;margin:auto;overflow:auto;overscroll-behavior:contain;color-scheme:dark;background:var(--q-panel);border:1px solid var(--q-line);box-shadow:0 20px 70px #080f1850;border-radius:18px}
+.an-downloads::backdrop{background:#07101b85;backdrop-filter:blur(4px)}
+[data-appearance=folio] .an-downloads{color-scheme:light}
+.an-download-head,.an-transfer-title,.an-transfer-info,.an-transfer-tools,.an-transfer-tools label,.an-downloads summary,.an-transfer-history summary{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.an-download-head{background:var(--q-panel);border-bottom:1px solid var(--q-line);padding:16px 19px;position:sticky;top:0;z-index:1}
+.an-download-head h2{margin:1px 0 0;font-size:20px;line-height:1.28;letter-spacing:-.03em;font-weight:740}
+.an-downloads small,.an-transfers small,.an-transfer-info{font-size:12px;color:var(--q-muted)}
+.an-download-head small,.an-transfer-title svg,.an-transfer-title b,.an-transfer-add summary{color:var(--q-glow)}
+.an-download-body,.an-transfers,.an-transfers article{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.an-download-body{padding:16px 19px 19px}
+.an-transfer-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-radius:12px;padding:13px 14px;gap:8px;background:linear-gradient(115deg,color-mix(in srgb,var(--q-glow) 12%,transparent),transparent),var(--an-bg,#13181f)}
+.an-transfer-summary strong{display:block;font-size:16px;letter-spacing:-.03em;margin-top:3px}
+.an-downloads :is(button,input,select),.an-transfers :is(button,select){border-radius:8px;border:1px solid var(--q-line);background:var(--an-surface,#222b32);font:inherit;color:inherit;min-height:32px;padding:5px 9px;min-width:0;max-width:100%;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.an-downloads :is(button,select,summary),.an-transfers :is(button,select,summary){cursor:pointer}
+.an-downloads :disabled,.an-transfers :disabled{opacity:.5;cursor:default}
+.an-downloads :is(button,select):hover,.an-transfers button:hover{border-color:var(--q-glow)}
+.an-downloads :focus-visible,.an-transfers :focus-visible{outline:2px solid var(--q-glow);outline-offset:2px}
+.an-downloads summary,.an-transfer-history summary{font-weight:650;list-style:none;padding:6px 0}
+.an-downloads .an-transfer-add summary{justify-content:flex-start}
+.an-transfer-add input{margin:8px 0;width:100%;box-sizing:border-box}
+.an-transfer-add small{display:block;margin:6px 0}
+.an-transfer-tools,.an-transfer-tools label,.an-transfer-buttons,.an-transfer-info{flex-wrap:wrap}
+.an-transfer-tools label{width:100%;color:var(--q-muted);font-size:12px}
+.an-transfer-tools label select{width:auto;color:var(--an-ink,#edf1f3);padding-right:7px}
+.an-transfers article{border:1px solid var(--q-line);border-radius:11px;padding:12px;gap:8px;background:var(--an-bg,#151b21)}
+.an-transfer-title strong{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.an-transfers article[data-queue-state=running]{border-color:color-mix(in srgb,var(--q-glow) 50%,var(--q-line))}
+.an-transfers progress{border:0;border-radius:3px;overflow:hidden;appearance:none;background:var(--q-line);accent-color:var(--q-glow);width:100%;height:5px}
+.an-transfers progress::-moz-progress-bar{background:var(--q-glow)}
+.an-transfers progress::-webkit-progress-bar{background:var(--q-line)}
+.an-transfers progress::-webkit-progress-value{background:var(--q-glow)}
+.an-transfer-buttons{display:flex;align-items:center;gap:6px}
+.an-transfer-buttons button:first-child{margin-right:auto}
+.an-transfer-empty{border:1px dashed var(--q-line);padding:20px;display:grid;justify-items:center;gap:7px;text-align:center;border-radius:12px}
+.an-transfers [role=alert]{color:var(--an-danger,#ff9784)}
+.an-transfer-history article{margin-top:7px}
+.tc-film .an-transfers{margin-block:12px}
+@media (prefers-reduced-motion:no-preference){.an-downloads[open]{animation:queue-arrive .18s ease-out}.an-transfers article{animation:queue-arrive .16s ease-out}}
+@keyframes queue-arrive{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+@media(max-width:480px){.an-download-body,.an-download-head{padding:13px}.an-downloads .an-transfer-buttons button,.an-downloads select{min-height:39px}.an-queue-open.altnet-header-tool{width:32px}.an-transfer-summary{padding:11px}}

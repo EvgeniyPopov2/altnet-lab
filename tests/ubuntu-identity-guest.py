@@ -20,6 +20,21 @@ class Panel:
     def __init__(self, browser):
         self.b = browser
 
+    def set_download_limit(self,container,rate):
+        self.wait(container+" [data-queue-limit]:enabled")
+        assert self.b.panel("""
+          const el=win.document.querySelector(args[1]+' [data-queue-limit]');
+          el.value=args[0];
+          el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+          return el.value===args[0];
+        """,str(rate),container)
+        self.wait(container+" [data-queue-apply]:enabled")
+        tap(self.b,container+" [data-queue-apply]")
+        wait(lambda:self.b.panel("""
+          const d=win.document.querySelector(args[1]);
+          return !d.querySelector('[data-queue-apply]')&&d.querySelector('[data-queue-limit]:enabled')?.value===args[0];
+        """,str(rate),container),"скорость сохранена")
+
     def large_movie(self):
         # Только в изолированном профиле издателя. Передаём в File частями,
         # чтобы тестовый канал не хранил весь WebM в виде одной строки.
@@ -428,19 +443,15 @@ class Panel:
             self.wait("[data-film-library]")
             self.b.panel("win.document.querySelector('[data-film-library]').open=true;return true;")
             if op=="movie_resume":
-                self.wait("[data-film-resume]")
-                assert self.b.panel("return win.document.querySelector('[data-film-pending]').dataset.filmPending===args[0];",data["cid"])
-                tap(self.b,"[data-film-resume]")
-                wait(lambda:self.visible("[data-film-result=saved]") or self.visible("[data-film-library] [role=alert]"),"возобновление",210)
-                assert self.visible("[data-film-result=saved]"),self.b.panel("""
-                  const d=win.document.querySelector("[data-film-library]");
-                  return {saved:d.querySelector("[data-film-pending] progress")?.value};
-                """)
+                self.wait("[data-film-library] [data-queue-limit]:enabled")
+                assert self.b.panel("return win.document.querySelector('[data-film-library] [data-queue-limit]').value==='2048';")
+                wait(lambda:self.visible("[data-film-library] [data-queue-state=running]"),"автостарт",90)
+                self.set_download_limit("[data-film-library]",0)
+                wait(lambda:self.visible("[data-film-library] [data-queue-complete]"),"возобновление",240)
                 return self.b.panel("""
-                  const count=Number(win.document.querySelector("[data-film-skipped]")?.dataset.filmSkipped);
-                  const same=win.document.querySelector("[data-film-root]").textContent==="ipfs://"+args[0];
+                  const d=win.document.querySelector("[data-film-library] [data-queue-complete]").dataset;
                   win.document.querySelector("[data-fast-store]").open=false;
-                  return {count,same};
+                  return {count:Number(d.queueReused),same:d.queueComplete===args[0],bytes:Number(d.queueBytes)};
                 """,data["cid"])
             if op=="movie_mirror":
                 self.click("[data-film-library] button","Хранить по ссылке")
@@ -483,13 +494,26 @@ class Panel:
                         assert versions==[360,720,1080],("Prepared heights",versions)
                     tap(self.b,action)
                     if data.get("interrupt"):
-                        wait(lambda:self.b.panel("return (win.document.querySelector('[data-film-library] progress[aria-label=\"Обработка видео\"]')?.value||0)>=15;"),"записаны первые тома",100)
-                        tap(self.b,"[data-film-library] button","Остановить")
-                        self.wait("[data-film-resume]")
-                        return self.b.panel("""
-                          const p=win.document.querySelector("[data-film-pending] progress");
-                          return {present:p.value,total:p.max};
+                        wait(lambda:self.visible("[data-film-library] [data-queue-job]") or self.visible("[data-film-library] [role=alert]"),"очередь",30)
+                        assert self.visible("[data-film-library] [data-queue-job]"),self.b.panel("""
+                          const [q]=await win.altNetRecords.batch('media-storage',Cu.cloneInto([{op:'queue',key:''}],content));
+                          return {ticket:q.ticket,count:q.items.length};
                         """)
+                        self.wait("[data-film-library] [data-queue-all]:enabled")
+                        tap(self.b,"[data-film-library] [data-queue-all]")
+                        self.wait("[data-film-library] [data-queue-all][aria-pressed=true]:enabled")
+                        def sample():
+                            return self.b.panel("""
+                              const d=win.document.querySelector("[data-film-library] [data-queue-job]")?.dataset;
+                              return d?{present:Number(d.queuePresent),total:Number(d.queueCount),speed:Number(d.queueSpeed)}:null;
+                            """)
+                        self.set_download_limit("[data-film-library]",2048)
+                        paused=sample()
+                        time.sleep(1)
+                        assert paused and sample()==paused and paused["speed"]==0
+                        tap(self.b,"[data-film-library] [data-queue-all]")
+                        wait(lambda:(sample() or {}).get("present",0)>paused["present"],"записаны первые тома",140)
+                        return sample()
             cid=self.b.panel("""
                 const root=win.document.querySelector("[data-film-root]").textContent.slice(7);
                 win.document.querySelector("[data-fast-store]").open=false;
@@ -706,7 +730,22 @@ class Panel:
                         assert media("v.currentTime=.5;return true;")
                         wait(lambda:media("""return v.currentSrc.startsWith('blob:') && !v.error &&
                           !v.seeking && v.currentTime>2.35 && v.currentTime<9;"""),"возврат к началу",45)
-                    self.click(".browser-on-demand button","Сохранить для просмотра офлайн")
+                        tap(self.b,".browser-tab-tools [data-download-center]")
+                        self.set_download_limit(".an-downloads[open]",128)
+                        tap(self.b,".an-downloads[open] [aria-label='Закрыть загрузки']")
+                    tap(self.b,"[data-offline-copy]")
+                    if data.get("streaming"):
+                        tap(self.b,".browser-tab-tools [data-download-center]")
+                        wait(lambda:self.b.panel("""
+                          const d=win.document.querySelector('.an-downloads[open] [data-queue-job]')?.dataset;
+                          return Number(d?.queuePresent)>=2 && Number(d.queuePresent)<Number(d.queueCount);
+                        """),"проверенные блоки сайта",38)
+                        progress=self.b.panel("""
+                          const d=win.document.querySelector('.an-downloads[open] [data-queue-job]').dataset;
+                          return {present:Number(d.queuePresent),total:Number(d.queueCount),speed:Number(d.queueSpeed)};
+                        """)
+                        tap(self.b,".an-downloads[open] [aria-label='Закрыть загрузки']")
+                        return progress
                     wait(lambda:not self.visible(".browser-on-demand"),"полная копия",45)
                 return self.b.panel("""
                     const rows=await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto(
@@ -715,6 +754,20 @@ class Panel:
                 """,data["cid"])
             finally:
                 if op=="has_showcase":self.contacts()
+        if op=="site_resume":
+            self.home()
+            self.fast()
+            tap(self.b,"[data-download-center]")
+            wait(lambda:self.visible(".an-downloads[open] [data-queue-complete]"),"автопродолжение сайта",110)
+            proof=self.b.panel("""
+              const d=win.document.querySelector('.an-downloads[open] [data-queue-complete]').dataset;
+              const rows=await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto(
+                ['fast','anon'].map(p=>({op:'read',key:'profile:'+p+':'+d.queueComplete})),content));
+              return {same:d.queueComplete===args[0],reused:Number(d.queueReused),bytes:Number(d.queueBytes),
+                isolated:rows[0]!==undefined && rows[1]===undefined};
+            """,data["cid"])
+            tap(self.b,".an-downloads[open] [aria-label='Закрыть загрузки']")
+            return proof
         if op=="rename_fast":
             self.home()
             self.fast()

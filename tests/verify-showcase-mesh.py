@@ -105,7 +105,10 @@ def main(args):
                     assert c.cmd("unlock",password=passwords[2])==ids[2]
                     wait(lambda:c.cmd("reputation_network_ready",contact=ids[0]),bool,"контакт доступен")
                     result=c.cmd("movie_resume",cid=args.cid)
-                    assert result["same"] and result["count"]==progress["present"]
+                    assert result["same"] and progress["present"]<=result["count"]<progress["total"]
+                    assert result["bytes"]>0 and 0<progress["speed"]<=2048*1024
+                    report["receivedAfterRestart"]=result["bytes"]
+                    passed("pauseRateLimitAndAutomaticStart")
                     report["reusedVolumes"]=result["count"]
                     passed("resumedAfterProcessRestart")
                 else:assert c.cmd("movie_mirror",cid=args.cid)==args.cid
@@ -184,14 +187,28 @@ def main(args):
                 empty=status(b)
                 assert not empty["has"] and not empty["cached"] and empty["used"]==0
                 passed("noAuthorNoLocalCopyOnlyIndirectAfterRestart")
-                assert b.cmd("open_showcase",id=ids[0],cid=args.cid,progressive=args.progressive,streaming=args.stream_video)
+                opened=b.cmd("open_showcase",id=ids[0],cid=args.cid,progressive=args.progressive,streaming=args.stream_video)
+                assert opened
+                if args.stream_video:
+                    report["sitePartial"]=opened
+                    assert 0<opened["present"]<opened["total"] and 0<opened["speed"]<=128*1024
+                    assert not status(b)["cached"]
+                    passed("verifiedPartWithoutCompleteCache")
+                    assert b.cmd("return_to_card")
+                    b.cmd("restart")
+                    assert b.cmd("unlock",password=passwords[1])==ids[1]
+                    proof=b.cmd("site_resume",cid=args.cid)
+                    assert proof["same"] and proof["isolated"] and proof["bytes"]>0
+                    assert opened["present"]<=proof["reused"]<opened["total"]
+                    report["siteReceipt"]=proof
+                    passed("automaticPrivateSiteAfterRestart")
                 assert status(b)["cached"] and not status(b)["has"]
                 if args.progressive:
                     report["mediaBytes"]=len(car)
                     passed("verifiedProgressiveReadThenExplicitSave")
                     if args.stream_video:passed("streamAndSeekBothDirections")
                 passed("readViaIndirectKeeper")
-                assert b.cmd("return_to_card")
+                if not args.stream_video:assert b.cmd("return_to_card")
             elif args.demand:
                 car=args.fast_copies.read_bytes()
                 assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"

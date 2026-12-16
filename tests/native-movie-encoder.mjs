@@ -177,6 +177,7 @@ function resumeHost(){
   h.ctx.journal=async(command,car,guard)=>{
     guard();
     calls.push(command.op);
+    if(command.op==="film-queue")return [{items:[],paused:false,limit:0}];
     if(command.op==="film-read")return [bytes];
     assert.equal(command.op,"film-plan");
     assert.equal(command.remote,true);
@@ -190,6 +191,24 @@ function resumeHost(){
   return {...h,root,part,calls,resume:(target=h.panel,data={})=>
     h.send({op:"resume",key:root},target,{bucket:"media-storage",...data})};
 }
+
+test("автозапуск привязан к сеансу, изменение очереди требует действия владельца",async()=>{
+  const h=resumeHost();
+  const background={bucket:"media-storage",gesture:false};
+  const get={op:"queue",key:""};
+  assert.equal((await h.send(get,h.viewer,background)).ok,false);
+  const [{ticket,profile}]=(await h.send(get,h.panel,background)).value;
+  assert.equal(profile,"fast");
+  const task={op:"dequeue",key:h.root,value:{ticket}};
+  assert.equal((await h.send({...task,value:{}},h.panel,background)).ok,false);
+  assert.equal((await h.send({...task,value:{ticket:ticket+1}},h.panel,background)).ok,false);
+  assert.equal((await h.send({...task,op:"control",value:{ticket,action:"run-all"}},h.panel,background)).ok,false);
+  assert.equal((await h.send({...task,op:"enqueue"},h.panel,background)).ok,false);
+  assert.deepEqual(h.calls,["film-queue"]);
+  assert.equal((await h.send(task,h.panel,background)).ok,true);
+  assert.equal(h.run("filmPlans.get(panel).automatic"),true);
+  assert.deepEqual(h.calls,["film-queue","film-read","film-plan"]);
+});
 
 test("возобновление сохраняет буфер оглавления для панели после записи в процесс Gecko",async()=>{
   const h=resumeHost();

@@ -571,14 +571,10 @@ def publish_movie(link=None,interrupt=False):
             click(browser,selector)
             if link and interrupt:
                 phase="movie-interrupt"
-                wait(lambda:browser.panel("""return (win.document.querySelector(
-                  '[data-film-library] .tc-actions progress')?.value||0)>=30;"""),phase,145)
-                click(browser,'[data-film-library] .tc-actions progress + button')
-                wait(lambda:visible('[data-film-resume]'),phase,15)
-                assert browser.panel("""
-                  const p=win.document.querySelector('[data-film-pending] progress');
-                  return p.value===1 && p.max===2;
-                """)
+                wait(lambda:browser.panel("""
+                  const d=win.document.querySelector('[data-film-library] [data-queue-job]')?.dataset;
+                  return d?.queuePresent==='1' && d.queueCount==='2' && d.queueState==='running';
+                """),phase,145)
                 assert link not in replica_state()[2].split(',')
                 click(browser,'dialog[open] [data-copy-close]')
                 return None
@@ -591,12 +587,9 @@ def resume_movie(mouse=False):
     global phase
     phase="movie-resume"
     assert not media and not (root/"atlas.car").exists()
-    click(browser,'[data-tor-copies]')
-    # Поле лимита видно ещё до получения статистики. Медиатека появляется позже.
-    wait(lambda:visible('dialog[open] [data-film-library] summary'),phase,30)
+    # Только наблюдаем результат в менеджере. Адрес заново не передаётся.
     assert replica_state()[0]==128*1024*1024
-    # После повторного входа только нативное нажатие в окне ВМ даёт
-    # панели право начать чтение сохранённого плана.
+    wait(lambda:visible('[data-download-center]'),phase,30)
     def enter(selector):
         assert browser.panel("""
           const el=win.document.querySelector(args[0]);
@@ -620,18 +613,14 @@ def resume_movie(mouse=False):
         x,y=round((x+bx)*scale),round((y+by)*scale)
         assert 0<x<1440 and 0<y<1000
         subprocess.run(["xdotool","mousemove",str(x),str(y),"click","1"],check=True,timeout=4,capture_output=True)
-    phase="movie-expand"
-    enter('dialog[open] [data-film-library] summary')
-    phase="movie-pending"
-    wait(lambda:visible('[data-film-resume]'),phase,16)
-    phase="movie-resume"
-    enter('dialog[open] [data-film-resume]')
-    wait(lambda:visible('[data-film-result=saved]') or visible('[data-film-library] [role=alert]'),phase,200)
-    assert visible('[data-film-result=saved]')
-    assert browser.panel("return win.document.querySelector('[data-film-skipped]').dataset.filmSkipped==='1';")
-    cid=browser.panel("return win.document.querySelector('[data-film-root]').textContent.slice(7);")
-    assert len(replica_state()[2].split(','))==3
-    click(browser,'dialog[open] [data-copy-close]')
+    enter('[data-download-center]')
+    wait(lambda:visible('.an-downloads[open] [data-queue-complete]'),phase,200)
+    cid=browser.panel("""
+      const d=win.document.querySelector('.an-downloads[open] [data-queue-complete]').dataset;
+      return d.queueReused==='1' && Number(d.queueBytes)>0 && d.queueComplete;
+    """)
+    assert cid and len(replica_state()[2].split(','))==3
+    click(browser,'.an-downloads[open] [aria-label="Закрыть загрузки"]')
     return cid
 
 def read_movie(cid,encoded=False,cold=False):

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import "./index.css";
+import {DownloadButton,DownloadScope} from "./components/DownloadCenter";
 import { AnimatePresence, motion, MotionConfig, useReducedMotion } from "framer-motion";
 import { ArrowRight, ChevronDown, Compass, Globe2, House, Layers3, Mail as MailIcon, MessageCircle, Mic, Palette, Radio, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Star, UserRound, VenetianMask, Zap, type LucideIcon } from "lucide-react";
 import AppearanceDialog from "./components/AppearanceDialog";
@@ -555,7 +556,7 @@ export default function App() {
   );
 
   return (
-    <MotionConfig reducedMotion="user"><div className="altnet-shell h-screen flex overflow-hidden" data-appearance={appearance}>
+    <MotionConfig reducedMotion="user"><DownloadScope profile={profile} owner={!panic&&account.status==="unlocked"?account.profiles?.[profile].id:undefined}><div className="altnet-shell h-screen flex overflow-hidden" data-appearance={appearance}>
       <div className="altnet-client-layout" data-appearance={appearance} hidden={siteSurface !== null}>
       {mobilePanelOpen && (
         <button type="button" className="altnet-mobile-backdrop" aria-label="Закрыть меню" onClick={() => setMobilePanelOpen(false)} />
@@ -695,6 +696,7 @@ export default function App() {
                 <Globe2 size={17} aria-hidden="true" /> <span>Браузер</span>
               </button>
             )}
+            <DownloadButton key={profile}/>
             {panicPill}
             {profileSwitch}
 
@@ -855,6 +857,6 @@ export default function App() {
       {/* Voice & Video Settings */}
       <VoiceVideoSettingsModal open={voiceVideoOpen} profile={profile} onClose={() => setVoiceVideoOpen(false)} />
       <AppearanceDialog dialog={themeDialog} value={appearance} select={selectAppearance} accent={accent} selectAccent={selectAccent}/>
-    </div></MotionConfig>
+    </div></DownloadScope></MotionConfig>
   );
 }

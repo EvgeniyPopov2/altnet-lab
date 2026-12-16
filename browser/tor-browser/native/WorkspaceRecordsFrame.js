@@ -93,6 +93,12 @@ if (!this.altNetRecordsFrameLoaded) {
     if (ok) job.resolve(Cu.cloneInto(value,job.win));
     else job.reject(new job.win.Error(voice ? "Эфир недоступен в этом профиле" : "Операция не сохранена"));
   }
+  addMessageListener("AltNet:DownloadsReady",msg=>{
+    if(content?.windowGlobalChild?.innerWindowId===msg.data.inner &&
+       content.document.nodePrincipal.originNoSuffix==="resource://altnet-workspace"){
+      content.dispatchEvent(new content.Event("altnet-downloads-ready"));
+    }
+  });
   addMessageListener("AltNet:RecordsReply", msg => finish(msg, false));
   addMessageListener("AltNet:VoiceReply", msg => finish(msg, true));
   addEventListener("DOMWindowCreated", event=>install(event.target),true);

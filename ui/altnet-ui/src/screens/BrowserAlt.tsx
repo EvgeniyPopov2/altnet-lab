@@ -4,6 +4,8 @@ import "./browserAlt.css";
 import LocalSiteFrame from "../components/LocalSiteFrame";
 import ProfileSiteImport from "../components/ProfileSiteImport";
 import TorCopies from "../components/TorCopies";
+import {DownloadButton} from "../components/DownloadCenter";
+import {useDownloads} from "../components/downloadContext";
 import {importSiteCar} from "../core/sites/importSiteCar";
 import { isContactLink } from "../components/identity/contactAddress";
 import ReputationControl from "../components/identity/ReputationControl";
@@ -57,7 +59,16 @@ function SaveReadingCopy({profile,root,onSaved}:{profile:PrivacyProfile;root:str
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => () => request.current?.abort(), []);
+  const {queue,state}=useDownloads();
+  const waiting=state?.items.some(j=>j.root===root);
+  const completed=state?.finished.some(j=>j.stage&&j.root===root);
+  useEffect(()=>{void queue?.reload();},[queue,root]);
+  useEffect(()=>{if(completed)onSaved();},[completed,onSaved]);
   async function save() {
+    if(queue){
+      setFailed(!await queue.control("site",root));
+      return;
+    }
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
@@ -75,7 +86,7 @@ function SaveReadingCopy({profile,root,onSaved}:{profile:PrivacyProfile;root:str
   }
   return <div className="browser-on-demand">
     <span role="status">{failed ? "Не удалось сохранить копию. Просмотр доступен." : busy ? "Загружаем полную копию…" : "Фото при прокрутке · Видео по нажатию"}</span>
-    <button type="button" disabled={busy} onClick={() => void save()}>{failed ? "Повторить" : "Сохранить для просмотра офлайн"}</button>
+    <button type="button" data-offline-copy disabled={busy||waiting||(!!queue&&!state?.online)} onClick={() => void save()}>{completed?"Готово · Сайт сохранён":waiting?"В очереди загрузок":failed ? "Повторить" : "Сохранить для просмотра офлайн"}</button>
   </div>;
 }
 
@@ -809,6 +820,7 @@ export default function BrowserAlt({
             <Plus size={16} />
           </button>
         <div className="browser-tab-tools">
+          <DownloadButton key={privacyProfile} browser/>
           {canBookmark && <a href={siteTabHash(activeTab.url, privacyProfile)} target="_blank" rel="noopener noreferrer" className="browser-icon-button" aria-label="Открыть во вкладке браузера" title="Открыть во вкладке браузера"><ExternalLink size={16} /></a>}
           {securityActions && <button type="button" className="browser-panic" aria-label="Паника" aria-pressed={securityActions.panic} onClick={securityActions.togglePanic} title={securityActions.panic ? "Выключить режим паники" : "Включить режим паники"}>
             <ShieldAlert size={17} aria-hidden="true" />{securityActions.panic && <span>Паника</span>}

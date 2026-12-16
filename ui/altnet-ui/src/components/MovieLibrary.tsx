@@ -3,6 +3,8 @@ import {Clapperboard,Copy,FileVideo,Radio} from "lucide-react";
 import {MovieWriteError,fetchMovie,makeMovie,storeMovie,pendingMovies,forgetMovie,type PendingMovie,type MoviePlan} from "../core/sites/movieLibrary";
 import {encodeMovie,type Encoding} from "../core/sites/movieEncoder";
 import {fmt} from "./storageFormat";
+import {useDownloads} from "./downloadContext";
+import {TransferList} from "./DownloadCenter";
 import type {PrivacyProfile} from "../core/policy/types";
 
 export default function MovieLibrary({profile,available,refresh}:{profile:PrivacyProfile;available:number;refresh:()=>void}){
@@ -16,8 +18,21 @@ export default function MovieLibrary({profile,available,refresh}:{profile:Privac
   const [jobs,setJobs]=useState<PendingMovie[]>([]);
   const [skipped,setSkipped]=useState(0);
   const serial=useRef(0);
+  const {queue,state}=useDownloads();
+  const remote=plan?.remote&&queue;
+  const queued=state?.items.some(row=>row.root===plan?.root);
+  const receipt=remote?state?.finished.find(row=>row.root===plan.root):undefined;
+  const manualJobs=jobs.filter(j=>!state?.items.some(row=>row.root===j.root)&&!state?.finished.some(row=>row.root===j.root));
+  const recent=state?.finished[0]?.root;
+  const seen=useRef(recent);
+  useEffect(()=>{
+    if(!recent||recent===seen.current)return;
+    seen.current=recent;
+    refresh();
+  },[recent,refresh]);
   useEffect(()=>()=>{serial.current++;pending.current?.abort();},[]);
   const updateJobs=()=>{
+    void queue?.reload();
     const seq=++serial.current;
     void pendingMovies().then(list=>{if(serial.current===seq)setJobs(list);})
       .catch(()=>{if(serial.current===seq)setJobs([]);});
@@ -76,9 +91,10 @@ export default function MovieLibrary({profile,available,refresh}:{profile:Privac
   }
   return <details className="tc-film" data-film-library onToggle={e=>{if(e.currentTarget.open)updateJobs();}}>
     <summary><Clapperboard size={16}/> Медиатека <span>WebM · MP4</span></summary>
-    {jobs.length>0 && !busy && <section className="tc-pending" aria-label="Незавершённые загрузки">
-      <strong>Незавершённые загрузки · {jobs.length}</strong>
-      {jobs.map(job=><div key={job.root} data-film-pending={job.root}>
+    <TransferList compact/>
+    {manualJobs.length>0 && !busy && <section className="tc-pending" aria-label="Незавершённые загрузки">
+      <strong>Незавершённые загрузки · {manualJobs.length}</strong>
+      {manualJobs.map(job=><div key={job.root} data-film-pending={job.root}>
         <code title={job.root}>{job.root.slice(0,12)}…{job.root.slice(-8)}</code>
         {job.damaged?<p>Не удалось прочитать запись</p>:<>
           <progress value={job.present} max={job.total} aria-label="Тома на устройстве"/>
@@ -117,9 +133,13 @@ export default function MovieLibrary({profile,available,refresh}:{profile:Privac
       <strong>{plan.title}</strong>
       <p>{plan.tracks.map(t=>t.height+"p · "+fmt(t.size)).join(" / ")} · {plan.parts.size} томов</p>
       <code data-film-root>ipfs://{plan.root}</code>
-      {!done && <><p>Доступно {fmt(available)}. Закреплённые части смогут получать участники через {profile==="anon"?"Tor":"Yggdrasil"}. {profile==="fast"?"Для обмена с контактами включите приём копий в быстром профиле.":""} Остановка сохранит уже записанные части.</p>
-        <button type="button" data-film-store disabled={busy} onClick={()=>void run(true)}><Radio size={15}/>Закрепить и раздавать</button></>}
-      {done && <button type="button" onClick={()=>void navigator.clipboard.writeText("ipfs://"+plan.root).then(()=>setNote("Ссылка скопирована."),()=>setError("Скопируйте адрес из строки выше."))}><Copy size={15}/>Скопировать ссылку</button>}
+      {!done && !queued && !receipt && <><p>Доступно {fmt(available)}. Закреплённые части смогут получать участники через {profile==="anon"?"Tor":"Yggdrasil"}. {profile==="fast"?"Для обмена с контактами включите приём копий в быстром профиле.":""} Остановка сохранит уже записанные части.</p>
+        {remote?<><p>Очередь автоматически продолжит загрузку при входе в этот профиль.</p>
+          <button type="button" data-film-store disabled={busy||!state?.online||state.busy}
+            onClick={()=>void remote.enqueue(plan)}><Radio size={15}/>В очередь и раздавать</button></>:
+          <button type="button" data-film-store disabled={busy||!!state?.active} onClick={()=>void run(true)}><Radio size={15}/>Закрепить и раздавать</button>}</>}
+      {receipt&&<p role="status" data-film-result="saved">Видео закреплено. Адрес можно передать контактам.</p>}
+      {(done||receipt) && <button type="button" onClick={()=>void navigator.clipboard.writeText("ipfs://"+plan.root).then(()=>setNote("Ссылка скопирована."),()=>setError("Скопируйте адрес из строки выше."))}><Copy size={15}/>Скопировать ссылку</button>}
     </>}
     {busy && <div className="tc-actions"><span>{percent}%</span><progress max={100} value={percent} aria-label="Обработка видео"/><button type="button" onClick={()=>pending.current?.abort()}>Остановить</button></div>}
     {done && skipped>0 && <p data-film-skipped={skipped}>Уже были на устройстве · {skipped} из {plan?.parts.size}</p>}

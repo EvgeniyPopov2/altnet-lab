@@ -347,6 +347,7 @@ def main(installed=None,nodes=nodes):
                         guests['node3'].send({'op':'movie-interrupt','cid':cid})
                         receive('node3','interrupted')
                         log('one volume stored, index not yet shared')
+                        rebootStart=time.monotonic()
                         order('node3','restart')
                         receive('node3','ready')
                         until(lambda rows:all(r['phase']=='listening' and r['paired']==2 for r in rows))
@@ -360,7 +361,9 @@ def main(installed=None,nodes=nodes):
                 if resume_movie:
                     result['resumedAfterRestartSeconds']=round(time.monotonic()-mirrorStart,2)
                     result['reusedVolumes']=1
-                    result['resumedWithMouse']=mouse
+                    result['automaticResume']=True
+                    result['openedStatusWithMouse']=mouse
+                    result['includingRestartSeconds']=round(time.monotonic()-rebootStart,2)
                 elif encode:
                     result['immediateMirrorSeconds']=round(time.monotonic()-mirrorStart,2)
                 result['mirrorByLink']=mirror

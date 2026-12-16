@@ -44,6 +44,67 @@ class Replicas(unittest.TestCase):
               remote=remote,cid=root[0],parts=parts if parts is not None else [self.a[0],self.b[0]]),
               io.BytesIO(root[1]))
 
+    def queue(self,op="queue",root=None,**params):
+        cid,data=root or fixture(b"index")
+        command=dict(op="film-"+op,profile="fast",namespace="1"*64,cid=cid,
+                     parts=[self.a[0],self.b[0]],remote=True,sizes=[1,1],title="Видео")
+        command.update(params)
+        return store.movie_job(command,io.BytesIO(data))
+
+    def test_queue_requires_consent_and_respects_both_pauses(self):
+        store.configure(self.parent,store.MIB,0)
+        self.film("plan")
+        with self.assertRaises(ValueError):self.queue("read",automatic=True)
+        self.queue("plan",enqueue=True)
+        self.queue("control",action="pause")
+        self.queue("control",action="pause-all")
+        self.queue("control",action="run-all")
+        with self.assertRaises(ValueError):self.queue("read",automatic=True)
+        self.queue("control",action="run")
+        self.assertEqual(self.queue("read",automatic=True),fixture(b"index")[1])
+        self.queue("control",action="pause-all")
+        with self.assertRaises(ValueError):self.queue("plan",automatic=True)
+        self.queue("forget")
+        self.assertFalse(self.queue()["items"])
+
+    def test_queue_persists_order_limit_and_isolates_owner(self):
+        store.configure(self.parent,store.MIB,0)
+        self.queue("plan",enqueue=True)
+        second=fixture(b"second")
+        self.queue("plan",second,enqueue=True)
+        self.queue("control",second,action="first")
+        self.queue("control",action="limit",limit=256)
+        store.pin(*self.a)
+        self.assertEqual(self.queue()["items"][0]["root"],second[0])
+        self.assertEqual(self.queue()["items"][1]["done"],1)
+        self.assertEqual(self.queue()["limit"],256)
+        self.assertEqual(self.queue(namespace="2"*64),dict(items=[],limit=0,paused=False))
+        self.assertEqual(self.queue(profile="anon"),dict(items=[],limit=0,paused=False))
+        with self.assertRaises(ValueError):self.queue("plan",enqueue=True)
+        for limit in [True,1,-1,65536,"256"]:
+            with self.assertRaises(ValueError):self.queue("control",action="limit",limit=limit)
+
+    def test_one_shared_capacity_for_manual_movies_and_private_sites(self):
+        store.configure(self.parent,store.MIB,0)
+        self.film("plan")
+        roots=[fixture(bytes([n])) for n in range(8)]
+        for root in roots[:7]:self.queue("control",root,action="site")
+        with self.assertRaises(ValueError):self.queue("control",roots[7],action="site")
+        self.queue("forget")
+        self.queue("control",roots[7],action="site")
+        self.assertEqual(len(self.queue()["items"]),8)
+
+    def test_queue_offline_is_private_and_never_uses_replica_quota(self):
+        roots=[fixture(bytes([n])) for n in range(9)]
+        for root in roots[:8]:self.queue("control",root,action="site")
+        with self.assertRaises(ValueError):self.queue("control",roots[8],action="site")
+        with self.assertRaises(ValueError):self.queue("site-done",roots[0],stage="x")
+        self.assertEqual(self.queue()["items"][0]["count"],0)
+        self.queue("site-done",roots[0],stage=self.queue()["items"][0]["stage"])
+        self.assertEqual(len(self.queue()["items"]),7)
+        self.assertFalse(self.film("list"))
+        self.assertIsNone(store.settings())
+
     def test_resume_only_missing_verified_parts_and_keep_index_private(self):
         store.configure(self.parent,store.MIB,0)
         self.assertEqual(self.film("plan"),[self.a[0],self.b[0]])

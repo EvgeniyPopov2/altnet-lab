@@ -510,6 +510,7 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
       }
       privateSession=owner;
       prepared=null;
+      notifyDownloadSession(panel,inner);
     };
     if(login){
       try {
@@ -747,7 +748,9 @@ async function airCommand(msg, op, raw, internal=false) {
     if (result.value && Object.hasOwn(result.value,"room")) current.active=!!result.value.room;
     if(op==="airEnable"){
       const owner=JSON.parse(raw).me?.id;
+      if(current.owner!==owner)downloadSessions.delete(current);
       current.owner=/^[a-f0-9]{64}$/.test(owner)?owner:null;
+      if(current.owner&&!downloadSessions.has(current))notifyDownloadSession(panel,inner);
       current.stats=null;
     }
     if(op==="airPoll" && result.value?.replicas && current.owner){
@@ -1087,6 +1090,13 @@ async function publication(msg, changes) {
 // Разрешение только на тома проверенного индекса, в пределах одной разблокированной
 // сессии. Отдельная команда не даёт прав на изменение квоты или удаление копий.
 const filmPlans=new WeakMap();
+const downloadSessions=new WeakMap();
+let downloadSessionId=0;
+// После изменения контактов процесс транспорта может смениться без смены
+// профиля. Уведомление только запрашивает перечитывание, без прав на запись.
+function notifyDownloadSession(panel,inner){
+  try{panel.messageManager?.sendAsyncMessage("AltNet:DownloadsReady",{inner});}catch{}
+}
 function filmTools(){
   return ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
 }
@@ -1210,24 +1220,64 @@ async function mediaStorage(msg,changes){
     op:"film-"+op,profile,namespace:profile==="anon"?session.replicaScope:session.owner,cid,...params
   },car,guard);
   if(op==="pending")return journal("list");
+  if(!downloadSessions.has(session))downloadSessions.set(session,++downloadSessionId);
+  const ticket=downloadSessions.get(session);
+  const activated=msg.data.gesture===true && Services.focus.activeWindow===win;
+  if(op==="queue"){
+    const [state]=await journal("queue");
+    check();
+    return [{...state,ticket,profile}];
+  }
+  if(op==="site-done"){
+    if(value?.ticket!==ticket || typeof value.stage!=="string" || !/^[a-f0-9]{32}$/.test(value.stage))throw Error();
+    return journal("site-done",key,{stage:value.stage});
+  }
+  if(op==="control" || op==="enqueue"){
+    if(!activated || value?.ticket!==ticket)throw Error();
+    if(op==="control"){
+      const {action,limit}=value;
+      if(!["site","limit","pause-all","run-all","pause","run","first"].includes(action))throw Error();
+      const [state]=await journal("control",key,{action,limit});
+      check();
+      return [{...state,ticket,profile}];
+    }
+    const index=value.index;
+    if(!(index instanceof ArrayBuffer) || !index.byteLength || index.byteLength>1024*1024 ||
+       typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key))throw Error();
+    const {tracks,title}=await filmTools().filmIndex(new Uint8Array(index),key);
+    check();
+    const sizes=new Map();
+    const volume=8*1024*1024;
+    for(const t of tracks)t.parts.forEach((cid,i)=>sizes.set(cid.toString(),Math.min(volume,t.size-i*volume)));
+    await journal("plan",key,{parts:[...sizes.keys()],remote:true,enqueue:true,title,sizes:[...sizes.values()]},index);
+    const [state]=await journal("queue");
+    check();
+    return [{...state,ticket,profile}];
+  }
   if(op==="cancel"){
     const active=filmPlans.get(panel);
     if(active?.root===key && active.session===session)filmPlans.delete(panel);
     return [true];
   }
-  if(op==="plan" || op==="resume" || op==="forget"){
-    if(!msg.data.gesture || Services.focus.activeWindow!==win ||
-       typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key) || filmPlans.get(panel)?.writing)throw Error();
-    if(op==="forget")return journal("forget",key);
-    const plan={profile,session,inner:msg.data.inner,root:key,until:Date.now()+3600000,writing:true};
+  const automatic=op==="dequeue";
+  if(op==="plan" || op==="resume" || op==="forget" || automatic){
+    if((automatic?value?.ticket!==ticket:!activated) ||
+       typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key))throw Error();
+    const current=filmPlans.get(panel);
+    if(op==="forget"){
+      if(current?.root===key && current.session===session)throw Error();
+      return journal("forget",key);
+    }
+    if(current?.session===session && current.until>Date.now())throw Error();
+    const plan={profile,session,inner:msg.data.inner,root:key,automatic,until:Date.now()+3600000,writing:true};
     filmPlans.set(panel,plan);
     const guard=()=>{
       check();
       if(filmPlans.get(panel)!==plan)throw Error();
     };
     try{
-      const resume=op==="resume";
-      const index=resume?(await journal("read",key,{},null,guard))[0]:value?.index;
+      const resume=op==="resume" || automatic;
+      const index=resume?(await journal("read",key,{automatic},null,guard))[0]:value?.index;
       const remote=resume || value?.remote;
       if(typeof remote!=="boolean" || !(index instanceof ArrayBuffer) || !index.byteLength || index.byteLength>1024*1024)throw Error();
       const {tracks}=await filmTools().filmIndex(new Uint8Array(index),key);
@@ -1236,7 +1286,7 @@ async function mediaStorage(msg,changes){
       if(!parts.length || parts.length>130 || parts.includes(key))throw Error();
       // Subprocess.stdin.write передаёт владение буфером рабочему потоку Gecko.
       // При продолжении оригинал ещё нужен для ответа панели.
-      const [missing]=await journal("plan",key,{parts,remote},resume?index.slice(0):index,guard);
+      const [missing]=await journal("plan",key,{parts,remote,automatic},resume?index.slice(0):index,guard);
       guard();
       if(!Array.isArray(missing) || new Set(missing).size!==missing.length || missing.some(k=>!parts.includes(k)))throw Error();
       plan.parts=parts;
@@ -1319,7 +1369,15 @@ async function fetchSite(msg, role, changes) {
     cid=volume;
   }
   // Ожидать объявления после входа может только текущая загрузка из медиатеки.
-  const movie=role==="panel" && volume && !select ? filmPlans.get(msg.target) : null;
+  const offline=changes[0].offlineTicket;
+  const checkOffline=()=>{
+    if(offline!==undefined && (role!=="panel" || volume || !select || !Number.isSafeInteger(offline) ||
+       downloadSessions.get(contacts?privateSession:air)!==offline))throw Error();
+  };
+  checkOffline();
+  const queued=changes[0].queueTicket;
+  const movie=role==="panel" && volume && (!select || queued!==undefined) ? filmPlans.get(msg.target) : null;
+  if(queued!==undefined && (!movie?.automatic || downloadSessions.get(movie.session)!==queued))throw Error();
   const checkMovie=()=>{
     if(movie && (movie!==filmPlans.get(msg.target) || movie.session!==(contacts?privateSession:air) ||
        movie.inner!==msg.data.inner || movie.profile!==profile || movie.root!==root ||
@@ -1333,7 +1391,7 @@ async function fetchSite(msg, role, changes) {
     if(ticket && (role!=="panel" || !msg.data.gesture || volume!==undefined || select!==undefined ||
        typeof key!=="string" || !/^[a-f0-9]{32}$/.test(key) || pendingMovieLinks.has(msg.target)))throw Error();
     const check=()=>{
-      checkMovie();
+      checkMovie();checkOffline();
       if (ticket && pendingMovieLinks.get(msg.target)!==ticket)throw Error("Запрос отменён");
       if (!owner?.worker || privateSession!==owner || scope(msg)!==role || !mailOwner(owner.panel) ||
           (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
@@ -1351,14 +1409,14 @@ async function fetchSite(msg, role, changes) {
           return await torReplicaCommand({op:"local",namespace:owner.replicaScope,cid},null,check);
         }catch{check();}
       }
-      if(volume && select){
+      if(volume && select && !movie){
         const {volumeBlocks,mergeVolumes}=filmTools();
         const replies=await owner.worker.lookupVolume(cid,check,select,volumeBlocks);
         const merged=await mergeVolumes(replies,cid,select);
         check();
         return [merged];
       }
-      const opening=!!ticket || !!movie || (role==="viewer" && !volume && select==="start");
+      const opening=!!ticket || !!movie || offline!==undefined || (role==="viewer" && !volume && select==="start");
       const car=await owner.worker.lookup(cid,check,select,opening,opening && Services.appinfo.OS==="Linux");
       check();
       return [car];
@@ -1376,7 +1434,7 @@ async function fetchSite(msg, role, changes) {
     if(profile==="fast" && session?.profile==="fast" && session.owner && !session.active &&
        session.panel.ownerDocument.defaultView===msg.target.ownerDocument.defaultView){
       const check=()=>{
-        checkMovie();
+        checkMovie();checkOffline();
         if(session!==air || scope(msg)!==role || selectedProfile()!=="fast" ||
            (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
            localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
@@ -1389,7 +1447,7 @@ async function fetchSite(msg, role, changes) {
       for(let delay=250;;delay=Math.min(2000,delay*2)){
         request=await fastReplica(session,"lookup",{cid,select}).catch(()=>null);
         check();
-        if(request?.id || !movie || session.active || Date.now()+delay>until)break;
+        if(request?.id || (!movie && offline===undefined) || session.active || Date.now()+delay>until)break;
         await new Promise(resolve=>setTimeout(resolve,delay));
         check();
       }
