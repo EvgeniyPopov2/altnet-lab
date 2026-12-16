@@ -164,7 +164,7 @@ def select(peer):
       el.scrollIntoView({block:'center',behavior:'instant'});el.focus();
       return [...el.options].findIndex(x=>x.value===args[0]);
     """,peer)
-    assert position in (1,2)
+    assert position in (1,2,3)  # Четвёртый участник может быть запасным хранителем.
     subprocess.run(["xdotool","key","Home",*["Down"]*position],check=True,timeout=4,capture_output=True)
     wait(lambda:browser.panel("return win.document.querySelector('[data-mail-peer]').value===args[0] && !!win.document.querySelector('[data-mail-state]');",peer),phase,10)
 
@@ -361,6 +361,49 @@ def replica_state():
       return [s.quota,s.used,s.items.map(item=>item.cid).join(',')];
     """)
 
+def configure_distribution(author):
+    global phase
+    phase='prepare-distribution'
+    assert replica_state()==[0,0,'']
+    click(browser,'[data-tor-copies]')
+    wait(lambda:visible('[data-copy-quota]'),phase,12)
+    if not author:click(browser,'[data-copy-preset="128"]')
+    click(browser,'[data-copy-distribute]' if author else '[data-copy-auto]')
+    wait(lambda:visible('[data-copy-apply]:not(:disabled)'),phase,5)
+    click(browser,'[data-copy-apply]')
+    phase='save-distribution'
+    wait(lambda:browser.panel("""
+        const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+        return s.distribute===args[0] && s.automatic===!args[0] && s.quota===(args[0]?0:134217728);
+    """,author),phase,15)
+    click(browser,'dialog[open] [data-copy-close]')
+
+def has_auto_copy():
+    global phase
+    phase='verify-distribution'
+    assert not (root/'atlas.car').exists()
+    value=replica_state()
+    assert value in ([128*1024*1024,0,''],[128*1024*1024,1056,material])
+    assert browser.panel("""
+        const rows=await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto(
+          ['anon','fast'].map(p=>({op:'read',key:'profile:'+p+':'+args[0]})),content));
+        return rows.every(v=>v===undefined);
+    """,material)
+    return bool(value[1])
+
+def verify_coverage():
+    global phase
+    phase='verify-custodians'
+    click(browser,'[data-tor-copies]')
+    for _ in range(32):
+        wait(lambda:visible('[data-copy-refresh]:not(:disabled)'),phase,12)
+        if visible('[data-copy-coverage="2"]'):
+            click(browser,'dialog[open] [data-copy-close]')
+            return
+        time.sleep(5)
+        click(browser,'[data-copy-refresh]')
+    raise TimeoutError(phase)
+
 def change_replica(pin):
     global phase
     phase='locate-replica-control'
@@ -544,6 +587,17 @@ def run():
                     elif op=='address-cid':
                         address_cid()
                         send(status='site')
+                    elif op=='distribution':
+                        configure_distribution(publisher)
+                        send(status='configured')
+                    elif op=='auto-copy':
+                        send(status='copy',present=has_auto_copy())
+                    elif op=='coverage':
+                        verify_coverage()
+                        send(status='confirmed')
+                    elif op=='no-copy':
+                        assert replica_state()==[0,0,'']
+                        send(status='empty')
                     elif op=='pin':
                         see_card(msg['peer'],True,True,True)
                         send(status='changed')

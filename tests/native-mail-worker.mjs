@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {runMailbox} from "../browser/tor-browser/native/MailWorker.mjs";
 
-async function connectedWorker(listeningForAck=false,apply,own=false,cards=false){
+async function connectedWorker(listeningForAck=false,apply,own=false,cards=false,mirror={}){
   const action={op:"queue",issuer:"a".repeat(64),device:"b".repeat(64),kind:"content",id:"subject"};
   const job={token:"signed",hash:"c".repeat(64)};
   const peer={issuer:action.issuer,device:action.device,local:{key:"private"},jobs:[]};
@@ -15,8 +15,9 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
     route.showcase={token:"private-card",items:[]};
     if(cards==="cold")route.knownItems=[siteCid];
     if(cards==="replica")snapshot.replicaScope="3".repeat(64);
-    if(cards===2){
-      snapshot.peers.push({...peer,issuer:"d".repeat(64),device:"e".repeat(64)});
+    if(cards===2 || cards==="twoDevices" || cards==="twoOwners"){
+      if(typeof cards==="string")route.showcase.items=[siteCid];
+      snapshot.peers.push({...peer,issuer:cards==="twoDevices"?peer.issuer:"d".repeat(64),device:"e".repeat(64)});
       snapshot.routes.push({...route,index:1,host:"second"});
     }
   }
@@ -44,11 +45,11 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
     stdout:{readString:()=>new Promise(resolve=>{release=resolve;})},
     wait:async()=>({exitCode:0}),kill:()=>assert.fail(),
   };
-  const runtime={spawn:async()=>child,guard:()=>{},changed:()=>{},failedRollback:()=>assert.fail(),
+  const runtime={saveMirror:mirror.save,spawn:async()=>child,guard:()=>{},changed:()=>{},failedRollback:()=>assert.fail(),
     after:(fn,delay)=>{scheduled.set(delay,fn);return delay;},cancel:id=>scheduled.delete(id)};
   const tick=()=>new Promise(resolve=>setImmediate(resolve));
   const emit=async event=>{release(JSON.stringify(event)+"\n");await tick();};
-  const worker=runMailbox({routes:async()=>snapshot,device:async()=>({review:0,packet:null}),apply:event=>{
+  const worker=runMailbox({verifyMirror:mirror.verify,routes:async()=>snapshot,device:async()=>({review:0,packet:null}),apply:event=>{
     if(apply)return apply(event);
     if(listeningForAck && event.type==="introAck")return "linked";
     assert.fail("old vault");
@@ -62,9 +63,73 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
 }
 
 const siteCid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+test("автоприём требует свежую подпись, совпадение CID и полную проверку сайта",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const steps=[];
+  const {worker,emit,writes}=await connectedWorker(false,()=>({changed:false,cids:[siteCid]}),false,"replica",{
+    verify:async(bytes,cid)=>{steps.push(["check",bytes.byteLength,cid]);},
+    save:async(cid,bytes,current)=>{current();steps.push(["save",cid,[...new Uint8Array(bytes)]]);}
+  });
+  const seed={type:"seed",index:0,cid:siteCid,bytes:2};
+  await emit(seed);
+  await emit({type:"showcase",seq:1,index:0});
+  for(const bad of [{index:2},{cid:"b"+"a".repeat(58)},{bytes:0},{bytes:75*1024*1024}])await emit({...seed,...bad});
+  assert.equal(writes.filter(w=>w.lookup).length,0);
+  await emit(seed);await emit(seed);
+  assert.deepEqual(writes.filter(w=>w.lookup),[{index:0,lookup:1,cid:siteCid,mirror:2}]);
+  assert.equal(worker.hold(),false);
+  await emit({type:"site",lookup:1,index:0,size:2,chunk:"AQI"});
+  await emit({type:"site",lookup:1,index:0,end:true});
+  assert.deepEqual(steps,[["check",2,siteCid],["save",siteCid,[1,2]]]);
+  assert.doesNotMatch(JSON.stringify(worker.status()),/bafyreie|private-card/);
+  await worker.close();
+});
+test("смена подписанной подборки и повреждённый архив отменяют сохранение",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  let saves=0,checks=0;
+  const {worker,emit}=await connectedWorker(false,e=>({changed:true,cids:e.seq===2?[]:[siteCid]}),false,"replica",{
+    verify:async()=>{checks++;throw Error("broken");},save:async()=>saves++
+  });
+  const seed={type:"seed",index:0,cid:siteCid,bytes:2};
+  await emit({type:"showcase",seq:1,index:0});
+  await emit(seed);
+  await emit({type:"showcase",seq:2,index:0});
+  await emit({type:"site",lookup:1,index:0,size:2,chunk:"AQI"});
+  await emit({type:"showcase",seq:3,index:0});
+  await emit(seed);
+  await emit({type:"site",lookup:2,index:0,size:1,chunk:"AQ"});
+  await emit(seed);
+  await emit({type:"site",lookup:3,index:0,size:2,chunk:"AQI"});
+  await emit({type:"site",lookup:3,index:0,end:true});
+  assert.equal(checks,1);
+  assert.equal(saves,0);
+  await worker.close();
+});
 const replicaOffer=(cid,salt="1".repeat(32))=>({salt,tags:[
   createHash("sha256").update("altnet-replica-v1:"+salt+":"+cid).digest("hex")
 ]});
+test("счётчик автора различает владельцев и учитывает только объявления о нужном CID",async()=>{
+  for(const kind of ["twoDevices","twoOwners"]){
+    const {worker,emit,writes}=await connectedWorker(false,()=>({changed:false,cids:[]}),false,kind);
+    const [a,b]=writes[0];
+    assert.equal(a.group===b.group,kind==="twoDevices");
+    assert.equal(await worker.copyReport("b"+"a".repeat(58)),null);
+    assert.equal(await worker.copyReport(siteCid),0);
+    for(let index=0;index<2;index++){
+      await emit({type:"showcase",seq:index+1,index});
+      await emit({type:"replicas",index,offer:replicaOffer(siteCid)});
+    }
+    assert.equal(await worker.copyReport(siteCid),kind==="twoDevices"?1:2);
+    await emit({type:"replicas",index:1,offer:null});
+    assert.equal(await worker.copyReport(siteCid),1);
+    await emit({type:"replicas",index:0,offer:replicaOffer("b"+"a".repeat(58))});
+    assert.equal(await worker.copyReport(siteCid),0);
+    await worker.close();
+    await assert.rejects(worker.copyReport(siteCid));
+  }
+});
 test("холодный поиск ждёт объявление хранителя без карточки автора, старые метки истекают",async t=>{
   globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
   t.after(()=>delete globalThis.ChromeUtils);

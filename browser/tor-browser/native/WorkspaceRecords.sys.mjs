@@ -474,6 +474,11 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
              policy?.panic||policy?.profile!=="anon"||policy.revision!==revision||!mailOwner(panel))throw Error();
         };
         const runtime={...mailRuntime,guard:valid,
+          saveMirror:Services.appinfo.OS==="Linux"?async(cid,car,current)=>{
+            const check=()=>{current();valid();vault.check();};
+            check();
+            await torReplicaCommand({op:"mirror",namespace:owner.replicaScope,cid},car,check);
+          }:undefined,
           failedRollback:()=>{securityFailed=true;notifySecurity();},
           changed:revoked=>{
             if(revoked){voice.release();closeAir();}
@@ -795,6 +800,12 @@ async function torReplicaSettings(msg,changes){
     if(![value?.quota,value?.reserve].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8388608))throw Error();
     command.quota=value.quota;
     command.reserve=value.reserve;
+    for(const flag of ["automatic","distribute"]){
+      if(value[flag]!==undefined){
+        if(typeof value[flag]!=="boolean")throw Error();
+        command[flag]=value[flag];
+      }
+    }
   }else if(op==="pin" || op==="unpin"){
     if(typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key) || value!==undefined)throw Error();
     command.cid=key;
@@ -808,9 +819,21 @@ async function torReplicaSettings(msg,changes){
       car=new Uint8Array(car).slice().buffer;
     }
   }
+  const [status]=await torReplicaCommand(command,car,check);
+  const publication=status.publication;
+  delete status.publication;
+  if(publication){
+    status.custodians=await owner.worker?.copyReport(publication.cid)??null;
+    check();
+  }
+  return [status];
+}
+async function torReplicaCommand(command,car,check){
+  check();
   const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
   const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","network_store.py");
-  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,"tor"]});
+  const reading=command.op==="local";
+  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,reading?"tor-read":"tor"]});
   transports.add(proc);
   const timer=setTimeout(()=>proc.kill(),24000);
   try{
@@ -819,6 +842,24 @@ async function torReplicaSettings(msg,changes){
     if(car){check();await proc.stdin.write(car);}
     check();
     await proc.stdin.close();
+    if(reading){
+      const chunks=[];
+      let total=0;
+      while(true){
+        const part=await proc.stdout.read();
+        if(!part.byteLength)break;
+        check();
+        total+=part.byteLength;
+        if(total>72*1024*1024)throw Error();
+        chunks.push(new Uint8Array(part));
+      }
+      if((await proc.wait()).exitCode!==0 || !total)throw Error();
+      check();
+      const bytes=new Uint8Array(total);
+      let offset=0;
+      for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+      return [bytes.buffer];
+    }
     let result="",part;
     while((part=await proc.stdout.readString())){result+=part;if(result.length>32768)throw Error();}
     if((await proc.wait()).exitCode!==0)throw Error();
@@ -962,6 +1003,12 @@ async function fetchSite(msg, role, changes) {
     check();
     reads++;
     try {
+      if(Services.appinfo.OS==="Linux" && owner.replicaScope){
+        // Своя закреплённая копия доступна и без работающего контакта.
+        try{
+          return await torReplicaCommand({op:"local",namespace:owner.replicaScope,cid},null,check);
+        }catch{check();}
+      }
       const car=await owner.worker.lookup(cid,check);
       check();
       return [car];

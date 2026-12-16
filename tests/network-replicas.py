@@ -121,6 +121,67 @@ class Replicas(unittest.TestCase):
             store.tor_control(dict(namespace=scope,op="unpin",cid="../policy"),None)
         self.assertEqual(store.tor_status(state)["used"],len(self.a[1]))
 
+    def test_mirror_opt_in_is_distinct_from_quota_and_author_permission(self):
+        scope="7"*64
+        state=store.tor_state(scope)
+        cid,data=self.a
+        def action(op,**kw):
+            return store.tor_control(dict(op=op,namespace=scope,cid=cid,**kw),io.BytesIO(data))
+        flags=action("configure",quota=1,reserve=0,distribute=True)
+        self.assertTrue(flags["distribute"])
+        self.assertFalse(flags["automatic"])
+        with self.assertRaises(ValueError):action("mirror")
+        for bad in (1,"yes",{}):
+            with self.assertRaises(ValueError):action("configure",quota=1,reserve=0,automatic=bad)
+        flags=action("configure",quota=1,reserve=0,automatic=True,distribute=False)
+        self.assertTrue(flags["automatic"])
+        self.assertFalse(flags["distribute"])
+        self.assertTrue(store.accepts(state,cid,len(data)))
+        self.assertFalse(store.accepts(state,cid,store.MIB+1))
+        self.assertFalse(store.accepts(state,cid,True))
+        action("configure",quota=0,reserve=0)
+        action("configure",quota=1,reserve=0)
+        self.assertFalse(store.accepts(state,cid,len(data)))
+        with self.assertRaises(ValueError):action("mirror")
+
+    def test_author_must_choose_a_current_public_altnet_site(self):
+        state=store.tor_state("9"*64)
+        root=self.parent/"published-car"
+        root.mkdir()
+        cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq"
+        car=root/(cid+".car")
+        car.write_bytes(b"example")
+        (root/"current").write_text(cid+" tor")
+        store.configure(state,0,0,state=state)
+        self.assertIsNone(store.distributable(state))
+        store.configure(state,0,0,state=state,distribute=True)
+        self.assertEqual(store.distributable(state),{"cid":cid,"bytes":7})
+        (root/"paused").touch()
+        self.assertIsNone(store.distributable(state))
+        (root/"paused").unlink()
+        (root/"current").write_text(cid+" fast")
+        self.assertIsNone(store.distributable(state))
+        (root/"current").write_text(cid+" both")
+        car.unlink()
+        car.symlink_to(root/"current")
+        self.assertIsNone(store.distributable(state))
+
+    def test_removed_site_cannot_be_restored_by_background_job(self):
+        scope="6"*64
+        state=store.tor_state(scope)
+        cid,data=self.a
+        def action(op,**kw):
+            return store.tor_control(dict(op=op,namespace=scope,cid=cid,**kw),io.BytesIO(data))
+        action("configure",quota=1,reserve=0,automatic=True)
+        self.assertEqual(action("mirror")["used"],len(data))
+        self.assertFalse(store.accepts(state,cid,len(data)))
+        self.assertEqual(action("unpin")["used"],0)
+        action("configure",quota=2,reserve=0,automatic=True)
+        self.assertFalse(store.accepts(state,cid,len(data)))
+        with self.assertRaises(ValueError):action("mirror")
+        self.assertTrue(store.accepts(state,self.b[0],len(self.b[1])))
+        self.assertEqual(action("pin")["used"],len(data))
+
     def test_volume_and_competing_writers(self):
         store.configure(self.parent,len(self.a[1]),0)
         directory=Path(store.settings()["path"])

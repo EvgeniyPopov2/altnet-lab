@@ -72,11 +72,11 @@ function sameDestinations(old,fresh){
     return r.host && !a.own && !b.own && !r.meet && !next.meet && !next.deviceSync && identity(r)===identity(next);
   });
 }
-export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}){
+export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,saveMirror}){
   let closed=false,timer,proc,running,delay=3000,phase="starting",transport=null,peers=[];
   let held=false,processing=false,snapshot,closing,holdTimer,resumeIdle;
   const valid=()=>{if(closed||held)throw Error();guard();};
-  let request=0;
+  let request=0,mirroring=false;
   const sources=new Map(),offers=new Map(),reads=new Map();
   function clearCatalog(){
     sources.clear();
@@ -95,6 +95,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
         return;
       }
       if(!Number.isSafeInteger(size) || size<=0 || size>72*1024*1024 ||
+         (job.mirror!==undefined && size!==job.mirror) ||
          typeof chunk!=="string" || chunk.length>43691 || !/^[\w-]+$/.test(chunk))throw Error();
       job.bytes??=new Uint8Array(size);
       if(job.bytes.length!==size)throw Error();
@@ -103,6 +104,29 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
       job.bytes.set(part,job.offset);
       job.offset+=part.length;
     }catch{job.abort();}
+  }
+  // Фоновая передача занимает не более одного из двух слотов. Она
+  // привязана к конкретному подтверждённому автору без поиска у соседей.
+  async function mirrorSite(event,child){
+    const {index,cid,bytes}=event;
+    if(!saveMirror || mirroring || reads.size || !snapshot?.replicaScope ||
+       !Number.isSafeInteger(bytes) || bytes<=0 || bytes>72*1024*1024 ||
+       typeof cid!=="string" || !/^b[a-z2-7]{58}$/.test(cid))return;
+    const route=snapshot.routes.find(r=>r.index===index && r.showcase);
+    const check=()=>{
+      valid();
+      if(child!==proc || !route || phase!=="listening" || route.expires<=Date.now()/1000 ||
+         !sources.get(index)?.includes(cid))throw Error();
+    };
+    check();
+    mirroring=true;
+    try{
+      const car=await download(child,route,cid,check,Date.now()+110000,false,bytes);
+      check();
+      await box.verifyMirror(car,cid);
+      check();
+      await saveMirror(cid,car,check);
+    }finally{mirroring=false;}
   }
   async function lookup(cid,scope){
     valid();scope();
@@ -146,32 +170,35 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
       tried.add((replica?"copy":"site")+index);
       if(expires<=Date.now()/1000 || !(replica?sources.has(index):sources.get(index)?.includes(cid)))continue;
       try{
-        return await new Promise((resolve,reject)=>{
-          const lookup=++request;
-          let watch;
-          const job={index,offset:0,check(){
-            valid();scope();
-            if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
-               !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
-          },finish(ok){
-            if(!reads.delete(lookup))return;
-            cancel(watch);
-            if(ok)resolve(job.bytes.buffer);
-            else {job.bytes?.fill(0);reject(Error());}
-          },abort(){
-            job.finish(false);
-            void child.stdin.write(JSON.stringify({lookup,cancel:true})+"\n").catch(()=>{});
-          }};
-          function checkScope(){
-            try{job.check();watch=after(checkScope,500);}catch{job.abort();}
-          }
-          reads.set(lookup,job);
-          watch=after(checkScope,500);
-          void child.stdin.write(JSON.stringify({lookup,index,cid,...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
-        });
+        return await download(child,candidate,cid,scope,deadline,replica);
       }catch{ /* Проверить следующий подходящий источник. */ }
     }
     throw Error("У проверенных контактов Tor нет доступной копии");
+  }
+  function download(child,{index,expires},cid,scope,deadline,replica,mirror){
+    return new Promise((resolve,reject)=>{
+      const lookup=++request;
+      let watch;
+      const job={index,offset:0,mirror,check(){
+        valid();scope();
+        if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
+           !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
+      },finish(ok){
+        if(!reads.delete(lookup))return;
+        cancel(watch);
+        if(ok)resolve(job.bytes.buffer);
+        else {job.bytes?.fill(0);reject(Error());}
+      },abort(){
+        job.finish(false);
+        void child.stdin.write(JSON.stringify({lookup,cancel:true})+"\n").catch(()=>{});
+      }};
+      function checkScope(){
+        try{job.check();watch=after(checkScope,500);}catch{job.abort();}
+      }
+      reads.set(lookup,job);
+      watch=after(checkScope,500);
+      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
+    });
   }
   const schedule=ms=>{
     if(!closed)timer=after(()=>{
@@ -195,8 +222,13 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
     phase="starting";
     // У всех разрешённых пар одна и та же публичная карточка владельца.
     let shared=false;
+    const groups=new Map();
     const payload=JSON.stringify(routes.map(({knownItems,...r})=>{
       if(!r.showcase)return r;
+      // Транспорту достаточно номера группы, идентификатор личности не нужен.
+      const issuer=snapshot.peers[r.index].issuer;
+      if(!groups.has(issuer))groups.set(issuer,groups.size);
+      r.group=groups.get(issuer);
       if(shared)return {...r,showcase:true};
       shared=true;
       return {...r,showcase:{...r.showcase,scope:snapshot.replicaScope}};
@@ -239,6 +271,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
         }
         if(!announced)throw Error();
         if(event.type==="site"){sitePart(event);return;}
+        if(event.type==="seed"){
+          // Не блокировать чтение stdout, по нему же придут части сайта.
+          void mirrorSite(event,child).catch(()=>{}); // Повтор при следующем опросе.
+          return;
+        }
         if(event.type==="replicas"){
           const {index,offer}=event;
           if(!sources.has(index) || !routes.some(r=>r.index===index&&r.showcase&&r.expires>Date.now()/1000))return;
@@ -401,10 +438,28 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
   schedule(500);
   return {
     lookup,
+    // В настройках показываем число различных владельцев, объявивших
+    // именно этот CID. Выданное разрешение на загрузку ещё не копия.
+    async copyReport(cid){
+      valid();
+      const current=snapshot;
+      if(!current?.routes.some(r=>r.showcase?.items.includes(cid)))return null;
+      const owners=new Set();
+      for(const {index,expires,showcase} of current.routes){
+        const offer=offers.get(index);
+        if(!showcase || !sources.has(index) || !offer?.tags || offer.until<=Date.now())continue;
+        const tag=await digest("altnet-replica-v1:"+offer.salt+":"+cid);
+        valid();
+        if(current!==snapshot)return null;
+        if(expires>Date.now()/1000 && offers.get(index)===offer && offer.tags.has(tag))
+          owners.add(current.peers[index].issuer);
+      }
+      return owners.size;
+    },
     // Удерживается только свободный обработчик. Входящий документ во
     // время ввода пароля закрывает его без выдачи квитанции.
     hold(){
-      if(closed||held||processing||reads.size||!proc||phase!=="listening"||!snapshot ||
+      if(closed||held||processing||mirroring||reads.size||!proc||phase!=="listening"||!snapshot ||
          snapshot.routes.some(r=>!r.deviceSync && (!r.host||r.meet)) ||
          peers.some(p=>p.own && (p.state!=="synced"||p.review||!p.lastSeen||
            Math.abs(Date.now()/1000-p.lastSeen)>35)) ||
@@ -431,7 +486,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback}
       peers=displayPeers(fresh);
       snapshot=fresh;
       box=nextBox;
-      ({guard,changed,failedRollback}=runtime);
+      ({guard,changed,failedRollback,saveMirror}=runtime);
       cancel(holdTimer);
       held=false;
       if(resumeIdle)after(resumeIdle,0);

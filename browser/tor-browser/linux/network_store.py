@@ -98,9 +98,26 @@ def store(cfg):
     finally:os.close(fd)
 
 
-def configure(directory,quota,reserve,*,state=None):
+def save_policy(state,cfg):
+    with tempfile.NamedTemporaryFile(mode="w",dir=state,delete=False) as f:
+        tmp=Path(f.name)
+        try:
+            json.dump(cfg,f);f.flush();os.fsync(f.fileno())
+        except BaseException:
+            tmp.unlink(missing_ok=True);raise
+    try:
+        os.replace(tmp,state/"policy.json")
+        fd=os.open(state,DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    finally:tmp.unlink(missing_ok=True)
+
+
+def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=None):
     if any(type(n) is not int or not 0<=n<2**63 for n in (quota,reserve)):
         raise ValueError("Проверьте квоту и резерв")
+    if any(v is not None and type(v) is not bool for v in (automatic,distribute)):
+        raise ValueError()
     with policy_lock(state):
         cfg=settings(state)
         path=Path(directory)
@@ -120,14 +137,11 @@ def configure(directory,quota,reserve,*,state=None):
             finally:os.close(parent)
             cfg=dict(parent=str(path),path=str(path/name),device=s.st_dev,inode=s.st_ino)
         cfg.update(quota=quota,reserve=reserve)
-        with tempfile.NamedTemporaryFile(mode="w",dir=state or STATE,delete=False) as f:
-            tmp=Path(f.name)
-            try:
-                json.dump(cfg,f);f.flush();os.fsync(f.fileno())
-            except BaseException:
-                tmp.unlink(missing_ok=True);raise
-        try:os.replace(tmp,(state or STATE)/"policy.json")
-        finally:tmp.unlink(missing_ok=True)
+        if state:
+            if automatic is not None:cfg["automatic"]=automatic
+            if distribute is not None:cfg["distribute"]=distribute
+            if not quota:cfg["automatic"]=False
+        save_policy(state or STATE,cfg)
 
 
 def capacity(fd,cfg):
@@ -142,11 +156,30 @@ def capacity(fd,cfg):
                 additional=max(0,min(cfg["quota"]-used,free-cfg["reserve"])))
 
 
-def pin(cid,data,*,state=None):
+def exclusion(state,cid):
+    return state/("removed-"+hashlib.sha256(site_cid(cid).encode("ascii")).hexdigest())
+
+
+def allowed(state,cfg,cid):
+    return bool(cfg and cfg["quota"] and cfg.get("automatic") is True
+                and not os.path.lexists(exclusion(state,cid)))
+
+
+def accepts(state,cid,size):
+    cfg=settings(state)
+    if type(size) is not int or not 0<size<=MAX_CAR or not allowed(state,cfg,cid):return False
+    with store(cfg) as fd:
+        entries=os.listdir(fd)
+        return (cid+".car" not in entries and len(entries)<MAX_PINS
+                and size<=capacity(fd,cfg)["additional"])
+
+
+def pin(cid,data,*,state=None,automatic=False):
     verify(data,cid)
     with policy_lock(state):
         cfg=settings(state)
         if not cfg or not cfg["quota"]:raise ValueError("Выделите место для публичных реплик")
+        if automatic and (not state or not allowed(state,cfg,cid)):raise ValueError("Автоприём отключён")
         with store(cfg) as fd:
             name=cid+".car"
             for entry in os.listdir(fd):
@@ -215,7 +248,8 @@ def tor_state(namespace):
 
 def tor_status(state):
     cfg=settings(state)
-    if not cfg:return dict(quota=0,reserve=512*MIB,used=0,additional=0,online=True,items=[])
+    if not cfg:return dict(quota=0,reserve=512*MIB,used=0,additional=0,online=True,items=[],automatic=False,distribute=False)
+    flags=dict(automatic=cfg.get("automatic") is True,distribute=cfg.get("distribute") is True)
     try:
         with store(cfg) as fd:
             usage=capacity(fd,cfg)
@@ -227,9 +261,29 @@ def tor_status(state):
                     raise ValueError()
                 items.append(dict(cid=site_cid(name[:-4]),bytes=s.st_size))
                 if len(items)>MAX_PINS:raise ValueError()
-            return dict(**usage,online=True,items=items)
+            return dict(**usage,**flags,online=True,items=items)
     except (OSError,ValueError):
-        return dict(quota=cfg["quota"],reserve=cfg["reserve"],used=None,additional=0,online=False,items=[])
+        return dict(quota=cfg["quota"],reserve=cfg["reserve"],used=None,additional=0,online=False,items=[],**flags)
+
+
+def distributable(state):
+    """Строго текущий публичный сайт AltNet. Подписанную подборку сверяет владелец сеанса."""
+    cfg=settings(state)
+    if not cfg or cfg.get("distribute") is not True:return None
+    root=STATE.parent/"published-car"
+    active=root/"current"
+    if root.resolve()!=root or (root/"paused").exists():return None
+    try:
+        with os.fdopen(os.open(active,os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):return None
+            cid,mode=f.read(256).decode("ascii").split()
+        if mode not in ("tor","both"):return None
+        if base64.b32decode(site_cid(cid)[1:].upper()+"======")[1]!=0x71:return None
+        info=(root/(cid+".car")).lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=MAX_CAR:
+            return {"cid":cid,"bytes":info.st_size}
+    except (OSError,ValueError):
+        return None
 
 
 def tor_control(command,stream):
@@ -238,18 +292,40 @@ def tor_control(command,stream):
     if op=="configure":
         quota,reserve=command["quota"],command["reserve"]
         if not all(type(v) is int and 0<=v<=8388608 for v in (quota,reserve)):raise ValueError()
-        configure(state,quota*MIB,reserve*MIB,state=state)
-    elif op=="pin":
-        pin(command["cid"],stream.read(MAX_CAR+1),state=state)
+        configure(state,quota*MIB,reserve*MIB,state=state,automatic=command.get("automatic"),
+                  distribute=command.get("distribute"))
+    elif op in ("pin","mirror"):
+        pin(command["cid"],stream.read(MAX_CAR+1),state=state,automatic=op=="mirror")
     elif op=="unpin":
-        with policy_lock(state),store(settings(state)) as fd:
-            os.unlink(site_cid(command["cid"])+".car",dir_fd=fd)
-            os.fsync(fd)
+        cid=site_cid(command["cid"])
+        with policy_lock(state):
+            cfg=settings(state)
+            with store(cfg) as fd:
+                # Удалённый вручную сайт не должен вернуться при следующем
+                # опросе или по завершении уже начатой фоновой загрузки.
+                name=cid+".car"
+                os.stat(name,dir_fd=fd,follow_symlinks=False)
+                try:
+                    marker=os.open(exclusion(state,cid),os.O_CREAT|os.O_EXCL|os.O_WRONLY|NOFOLLOW,0o600)
+                    os.close(marker)
+                    directory=os.open(state,DIRECTORY)
+                    try:os.fsync(directory)
+                    finally:os.close(directory)
+                except FileExistsError:pass
+                os.unlink(name,dir_fd=fd)
+                os.fsync(fd)
     elif op!="status":raise ValueError()
-    return tor_status(state)
+    status=tor_status(state)
+    if status["distribute"]:status["publication"]=distributable(state)
+    return status
 
 
-if __name__=="__main__" and sys.argv[1:]==["tor"]:
+if __name__=="__main__" and sys.argv[1:]==["tor-read"]:
+    try:
+        command=json.loads(sys.stdin.buffer.readline(1024))
+        sys.stdout.buffer.write(read(command["cid"],state=tor_state(command["namespace"])))
+    except (OSError,ValueError,TypeError,KeyError):sys.exit(1)
+elif __name__=="__main__" and sys.argv[1:]==["tor"]:
     try:
         os.umask(0o077)
         print(json.dumps(tor_control(json.loads(sys.stdin.buffer.readline(1024)),sys.stdin.buffer)))

@@ -5,6 +5,7 @@ import {changeAccountPassword, lockAccount, openAccountData, openReputationData,
 import {AccountService,readBook} from "../../../ui/altnet-ui/src/core/identity/accountService.ts";
 import {digest} from "../../../ui/altnet-ui/src/core/identity/accountCrypto.ts";
 import {validateStored} from "../../../ui/altnet-ui/src/core/identity/accountStore.ts";
+import {verifySitePackage} from "../../../ui/altnet-ui/src/core/sites/ipfsSitePackage.ts";
 import {describeEdit,performEdit} from "./AccountEdit.mjs";
 import {createEncryptedTorTable,openTorReader,sealTorState} from "./EncryptedTorTable.experimental.mjs";
 import {decodeMailbox,encodeMailbox,mailAction,planMailAction,routesFor,applyMailEvent,forgetMailbox,activeOwnPair,receiveShowcase} from "./TorMailbox.mjs";
@@ -219,6 +220,11 @@ function makeSession(db,initial,session,reader,deviceRows,replicaScope) {
   const versions=new Map();
   mailboxes.set(vault,Object.freeze({
     replicaScope,
+    async verifyMirror(car,cid){
+      check();
+      await verifySitePackage(new Uint8Array(car),cid);
+      check();
+    },
     async device(index,token,known,guard,failedRollback){
       check();guard();requireState(!busy);busy=true;
       let updated;

@@ -4,7 +4,7 @@ import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import "./torCopies.css";
 
 const mib=2**20;
-type Usage={online:boolean;quota:number;reserve:number;used:number|null;additional:number;items:{cid:string;bytes:number}[]};
+type Usage={online:boolean;quota:number;reserve:number;used:number|null;additional:number;items:{cid:string;bytes:number}[];automatic?:boolean;distribute?:boolean;custodians?:number|null};
 type Action="status"|"configure"|"pin"|"unpin";
 const fmt=(bytes:number)=>new Intl.NumberFormat("ru-RU",{maximumFractionDigits:1}).format(bytes>=mib?bytes/mib:bytes/1024)+(bytes>=mib?" МиБ":" КиБ");
 const valid=(text:string)=>/^\d{1,7}$/.test(text)&&Number(text)<=8388608;
@@ -13,21 +13,27 @@ export default function TorCopies({cid}:{cid?:string}){
   const dialog=useRef<HTMLDialogElement>(null);
   const [usage,setUsage]=useState<Usage>(),[busy,setBusy]=useState(false);
   const [quota,setQuota]=useState("0"),[reserve,setReserve]=useState("512");
+  const [automatic,setAutomatic]=useState(false),[distribute,setDistribute]=useState(false);
   const [note,setNote]=useState(""),[error,setError]=useState(""),[remove,setRemove]=useState("");
   useEffect(()=>()=>{dialog.current?.close();},[]);
   const native=workspaceRecords();
   if(!native?.linuxSites)return null;
   const pinned=usage?.items.some(item=>item.cid===cid);
-  const dirty=usage && (Number(quota)*mib!==usage.quota || Number(reserve)*mib!==usage.reserve);
-  async function act(op:Action,key="",limit=quota){
+  const dirty=usage && (Number(quota)*mib!==usage.quota || Number(reserve)*mib!==usage.reserve ||
+    automatic!==!!usage.automatic || distribute!==!!usage.distribute);
+  async function act(op:Action,key="",pause=false){
     if(!native||busy)return;
     setBusy(true);setError("");setNote("");setRemove("");
     try{
-      const value=op==="configure"?{quota:Number(limit),reserve:Number(reserve)}:undefined;
+      const value=op==="configure"?{
+        quota:pause?0:Number(quota),reserve:pause&&usage?usage.reserve/mib:Number(reserve),
+        automatic:!pause&&Number(quota)>0&&automatic,distribute:pause?!!usage?.distribute:distribute
+      }:undefined;
       const [row]=await native.batch("tor-replica-settings",[{op,key,value}]);
       const next=row as Usage;
       setUsage(next);setQuota(String(next.quota/mib));setReserve(String(next.reserve/mib));
-      if(op==="configure")setNote(next.quota?"Лимит сохранён.":"Раздача остановлена. Закреплённые файлы сохранены.");
+      setAutomatic(!!next.automatic);setDistribute(!!next.distribute);
+      if(op==="configure")setNote(next.quota?"Лимит сохранён.":next.distribute?"Распределение своих публикаций включено. Приём чужих копий выключен.":"Раздача копий остановлена. Закреплённые файлы сохранены.");
       if(op==="pin")setNote("Копия закреплена. Контакты увидят её после обновления через Tor.");
       if(op==="unpin")setNote("Раздача этой копии остановлена. Кэш браузера сохранён.");
     }catch{
@@ -43,24 +49,39 @@ export default function TorCopies({cid}:{cid?:string}){
       <header><HardDrive size={21}/><h2>Копии через Tor</h2>
         <button type="button" data-copy-close aria-label="Закрыть" onClick={()=>dialog.current?.close()}><X size={18}/></button>
       </header>
-      <p>Помогайте открывать сайты, когда автор офлайн. Только выбранные вами публичные сайты доступны проверенным контактам с взаимным обменом карточками, пока ваш профиль открыт.</p>
+      <p>Пока профиль открыт, копии доступны проверенным контактам с взаимным обменом карточками. Просмотр сайта сам по себе не включает раздачу.</p>
       {usage && <>
-        <div className="tc-usage"><strong>{!usage.online?"Диск недоступен":!usage.quota?"Раздача выключена":"Раздача включена"}</strong>
+        <div className="tc-usage"><strong>{!usage.online?"Диск недоступен":!usage.quota?"Раздача копий выключена":"Раздача копий включена"}</strong>
           <span data-copy-count={usage.items.length}>{usage.items.length} / 256</span>
           <progress max={usage.quota||1} value={usage.quota?Math.min(usage.quota,usage.used??0):0}/>
           <span>Занято {usage.used===null?"—":fmt(usage.used)}</span><span>Доступно {fmt(usage.additional)}</span>
         </div>
         <fieldset disabled={busy}>
+          <label className="tc-choice"><input type="checkbox" data-copy-distribute checked={distribute} onChange={e=>setDistribute(e.target.checked)}/>
+            <span><b>Распределять мои публикации</b>Предлагать активный сайт Tor из моей карточки двум разным хранителям. Их копии могут остаться после снятия публикации.</span>
+          </label>
+          {usage.distribute && <p data-copy-coverage={usage.custodians??""} role="status">
+            {usage.custodians===undefined?"Для распределения опубликуйте сайт AltNet через Tor.":
+             usage.custodians===null?"Добавьте CID в свою карточку и включите обмен карточками с контактами.":
+             <>Хранителей с копией — <strong>{usage.custodians}</strong>. Желаемое число — 2. Сведения обновляются через Tor примерно раз в минуту.</>}
+          </p>}
+          <label className="tc-choice"><input type="checkbox" data-copy-auto checked={automatic} onChange={e=>setAutomatic(e.target.checked)}/>
+            <span><b>Стать хранителем</b>Автоматически принимать и раздавать публичные сайты контактов в пределах лимита. Копии сохраняются без шифрования.</span>
+          </label>
+          {automatic && !Number(quota) && <p role="status">Для автоматического приёма задайте лимит больше нуля.</p>}
           <div className="tc-grid">
-            <label>Лимит, МиБ<input type="number" data-copy-quota min="0" max="8388608" value={quota} onChange={e=>setQuota(e.target.value)}/></label>
+            <label>Лимит, МиБ<input type="number" data-copy-quota min="0" max="8388608" value={quota} onChange={e=>{setQuota(e.target.value);if(e.target.value==="0")setAutomatic(false);}}/></label>
             <label>Оставить свободными, МиБ<input type="number" data-copy-reserve min="0" max="8388608" value={reserve} onChange={e=>setReserve(e.target.value)}/></label>
           </div>
           <div className="tc-actions">
             {[128,512,1024].map(n=><button type="button" data-copy-preset={n} key={n} onClick={()=>setQuota(String(n))}>{n===1024?"1 ГиБ":n+" МиБ"}</button>)}
-            <button type="button" className="tc-primary" data-copy-apply disabled={!dirty||!valid(quota)||!valid(reserve)} onClick={()=>void act("configure")}>Применить</button>
+            <button type="button" className="tc-primary" data-copy-apply disabled={!dirty||!valid(quota)||!valid(reserve)||(automatic&&!Number(quota))} onClick={()=>void act("configure")}>Применить</button>
           </div>
-          <p>Лимит 0 останавливает раздачу без удаления файлов. Кэш просмотра учитывается отдельно. Копии сохраняются на диске в открытом виде.</p>
-          {!!usage.quota && <button type="button" data-copy-pause disabled={!valid(reserve)} onClick={()=>void act("configure","","0")}>Остановить раздачу</button>}
+          <p>Лимит 0 останавливает приём и раздачу копий без удаления файлов. Кэш просмотра учитывается отдельно. Контакт с известным CID может проверить наличие копии.</p>
+          <div className="tc-actions">
+            {!!usage.quota && <button type="button" data-copy-pause onClick={()=>void act("configure","",true)}>Остановить раздачу копий</button>}
+            <button type="button" data-copy-refresh disabled={dirty} onClick={()=>void act("status")}>Обновить список</button>
+          </div>
           {cid && !pinned && <section>
             <strong>Этот сайт</strong><code>{cid}</code>
             <p>Контакт, знающий CID, сможет узнать, что у вас есть копия. Она останется доступна и после снятия публикации автором.</p>

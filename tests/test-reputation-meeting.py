@@ -42,6 +42,75 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             transport._pin(writer, cert, duplex=True, series=True)
         self.assertEqual(transport._pin(writer, cert, showcase=True), mail.REPLICAS)
+        tls.selected_alpn_protocol.return_value = mail.DISTRIBUTION
+        with self.assertRaises(ValueError):
+            transport._pin(writer,cert,series=True,duplex=True)
+        self.assertEqual(transport._pin(writer,cert,showcase=True),mail.DISTRIBUTION)
+
+    def test_expired_slot_goes_to_another_owner_but_not_to_a_second_device(self):
+        planner=mail.Distribution()
+        salt="d"*32
+        offer={"salt":salt,"tags":[hashlib.sha256(
+            ("altnet-replica-v1:"+salt+":"+self.cid).encode()).hexdigest()]}
+        with patch.object(mail.time,"monotonic",return_value=0) as now:
+            self.assertTrue(planner.reserve(0,0,self.cid))
+            self.assertFalse(planner.reserve(0,1,self.cid))
+            self.assertTrue(planner.reserve(1,2,self.cid))
+            self.assertFalse(planner.reserve(2,3,self.cid))
+            now.return_value=120
+            planner.observe(0,0,self.cid,offer)
+            planner.observe(1,2,self.cid,None)
+            now.return_value=181
+            self.assertFalse(planner.reserve(0,1,self.cid))
+            self.assertTrue(planner.reserve(2,3,self.cid))
+            self.assertEqual(set(planner.slots),{0,2})
+            self.assertFalse(planner.reserve(3,4,self.cid))
+            self.assertTrue(planner.reserve(3,4,"other"))
+
+    async def test_v2_and_manual_publishers_do_not_assign_sites(self):
+        writer=Mock(drain=AsyncMock())
+        local={"items":[self.cid],"token":"signed"}
+        with patch.object(mail,"_read",AsyncMock(return_value={"mirror":self.cid})), \
+                patch.object(mail,"_write",AsyncMock()) as write:
+            with self.assertRaises(ValueError):
+                await mail.serve_showcase(None,writer,local,lambda:True,asyncio.Semaphore(2),True)
+            write.assert_not_awaited()
+        self.assertIsNone(mail.publication_offer(local))
+
+    async def test_third_volunteer_can_take_an_expired_slot_without_replacing_live_copy(self):
+        from tempfile import TemporaryDirectory
+        planner = mail.Distribution()
+        slots = asyncio.Semaphore(2)
+        local = {"items":[self.cid],"token":"signed","scope":"8"*64}
+        with TemporaryDirectory() as tmp, patch.object(mail.Path,"home",return_value=Path(tmp)), \
+                patch.object(mail.sys,"platform","linux"), \
+                patch.object(mail,"_read",AsyncMock(return_value={"mirror":self.cid})), \
+                patch.object(mail,"_write",AsyncMock()) as header, \
+                patch.object(mail,"publication_offer",return_value={"cid":self.cid,"bytes":5}) as plan, \
+                patch.object(mail,"time") as timer:
+            clock=timer.monotonic
+            clock.return_value=0
+            root=Path(tmp)/".local/share/altnet/published-car"
+            root.mkdir(parents=True)
+            (root/"current").write_text(self.cid+" tor")
+            (root/(self.cid+".car")).write_bytes(b"hello")
+            async def request(owner,device):
+                writer=Mock(drain=AsyncMock())
+                await mail.serve_showcase(None,writer,local,lambda:True,slots,True,planner,(owner,device))
+                content=b"".join(c.args[0] for c in writer.write.call_args_list)
+                self.assertEqual(header.await_args.args[1],{"size":len(content)})
+                return content
+            self.assertEqual(await request(0,0),b"hello")
+            self.assertEqual(await request(0,1),b"")
+            clock.return_value=60
+            self.assertEqual(await request(1,2),b"hello")
+            self.assertEqual(await request(2,3),b"")
+            clock.return_value=181
+            self.assertEqual(await request(2,3),b"hello")
+            self.assertEqual(await request(0,0),b"")
+            clock.return_value=450
+            plan.return_value=None
+            self.assertEqual(await request(0,0),b"")
 
     def test_replica_offer_is_bounded_and_rotates_per_response(self):
         state = Mock()

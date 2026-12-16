@@ -1,4 +1,4 @@
-"""Три одноразовых клиента. SSH используется только для запуска и действий тестировщика."""
+"""Одноразовые клиенты на трёх ВМ. SSH используется только для запуска и действий тестировщика."""
 from pathlib import Path
 import hashlib,json,runpy,subprocess,sys,time
 
@@ -39,15 +39,23 @@ def devices(files):
     files['ubuntu-mailbox-guest.py']=(root/'tests/ubuntu-device-tor-guest.py').read_bytes()
     files['device-fixture.js']=fixture('device-tor')
 
-def main(installed=None):
+def main(installed=None,nodes=nodes):
     showcase=None
     if '--showcase-car' in sys.argv[3:]:
         i=sys.argv.index('--showcase-car')
         showcase=Path(sys.argv[i+1]).read_bytes()
         del sys.argv[i:i+2]
         assert installed is None and hashlib.sha256(showcase).hexdigest()=='bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3'
-    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica'}
+    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica','--distributed','--survivor-node2','--replace-custodian'}
     offline='--offline-replica' in sys.argv[3:]
+    distributed='--distributed' in sys.argv[3:]
+    replace='--replace-custodian' in sys.argv[3:]
+    if replace:assert distributed and '--survivor-node2' not in sys.argv[3:]
+    if '--survivor-node2' in sys.argv[3:]:assert distributed
+    survivor='node2' if '--survivor-node2' in sys.argv[3:] else 'node3'
+    if distributed:
+        assert showcase and not offline and '--auto' in sys.argv[3:]
+        nodes+=('reader',)
     if offline:assert showcase and '--auto' in sys.argv[3:]
     auto='--auto' in sys.argv[3:]
     bridges='--bridges' in sys.argv[3:]
@@ -111,18 +119,27 @@ def main(installed=None):
     try:
         for n in nodes:
             via=clients['node1'].get_transport() if n=='node3' and configs[n].get('privateHost') else None
-            client=clients[n]=ssh({**configs[n],'authTimeout':45,'bannerTimeout':60},via)
+            host='node1' if n=='reader' else n
+            client=clients[n]=ssh({**configs[host],'authTimeout':45,'bannerTimeout':60},via)
             supplied={**files,'atlas.car':showcase} if showcase and n=='node1' else files
             stages[n]=qa['Stage'](n,client,supplied)
             guests[n]=qa['GeckoGuest'](stages[n],'ubuntu-mailbox-guest.py',installed=installed)
         for n in nodes:
             cards[n]=receive(n,'card')['card']
             assert set(cards[n])=={'token','issuer','device'}
-        assert len({c['issuer'] for c in cards.values()})==3
-        log('three independent identities')
+        assert len({c['issuer'] for c in cards.values()})==len(nodes)
+        log('four independent identities' if distributed else 'three independent identities')
         # Для копий проверяем цепочку. Читатель не получает даже исходную
         # карточку автора, единственным общим контактом остаётся хранитель.
         links={n:[m for m in nodes if n!=m and (not offline or 'node2' in (n,m))] for n in nodes}
+        if replace:
+            # Четвёртый участник сначала знает только автора и не хранит сайты.
+            links={'node1':['node2','node3','reader'],'node2':['node1'],'node3':['node1'],'reader':['node1']}
+            result.update(spareHost='node1')
+        elif distributed:
+            links={'node1':['node2','node3'],'node2':['node1'],'node3':['node1'],'reader':[survivor]}
+            links[survivor].append('reader')
+            result.update(readerOnlyKnowsCustodian=True,readerHost='node1',survivor=survivor)
         counts=[len(links[n]) for n in nodes]
         for n in nodes:guests[n].send({'peers':[cards[m] for m in links[n]],'bridges':bridges,'rateMaterial':installed is not None})
         if offline:
@@ -130,7 +147,7 @@ def main(installed=None):
             result['readerOnlyKnowsCustodian']=True
         for n in nodes:receive(n,'ready')
         log('signed in')
-        rounds=[[(n,nodes[(i+step)%3]) for i,n in enumerate(nodes)] for step in (1,2)]
+        rounds=[[(n,nodes[(i+step)%len(nodes)]) for i,n in enumerate(nodes)] for step in range(1,len(nodes))]
         rounds=[[(n,m) for n,m in pairs if m in links[n]] for pairs in rounds]
         if auto:
             order('node1','auto','node2')
@@ -164,7 +181,7 @@ def main(installed=None):
             for n in nodes:order(n,'same-tor')
             result['sameTorDuringLink']=[receive(n,'checked')['same'] for n in nodes]
             assert all(result['sameTorDuringLink'])
-        log('three listeners')
+        log('all listeners ready')
         if showcase:
             def wait_cards(expected,limit=260):
                 end=time.monotonic()+limit
@@ -184,9 +201,15 @@ def main(installed=None):
             for n in nodes:receive(n,'edited')
             log('profiles edited independently')
             until(lambda rows:all(r['phase']=='listening' and r['paired']==k for r,k in zip(rows,counts)),180)
+            if distributed:
+                # Единственная настройка хранителей до передачи. Ни один
+                # не открывает сайт и не закрепляет конкретный CID вручную.
+                for n in nodes[:3]:order(n,'distribution')
+                for n in nodes[:3]:receive(n,'configured')
+                log('one author and two volunteers opted in through UI')
             order('node1','cards','node2')
             receive('node1','done')
-            wait_cards([[1,0],[0,0],[0,0]])
+            wait_cards([[1,0]]+[[0,0]]*(len(nodes)-1))
             until(lambda rows:rows[0]['phase']=='listening',180)
             for pairs in rounds:
                 batch=[(n,m) for n,m in pairs if (n,m)!=('node1','node2')]
@@ -194,6 +217,91 @@ def main(installed=None):
                 for n,m in batch:receive(n,'done')
                 until(lambda rows:all(r['phase']=='listening' for r in rows),180)
             wait_cards([[k,k] for k in counts])
+            if distributed:
+                holders=('node2','node3')
+                pending=set(holders)
+                end=time.monotonic()+210
+                while pending and time.monotonic()<end:
+                    for n in sorted(pending):
+                        order(n,'auto-copy')
+                        if receive(n,'copy')['present'] is True:
+                            pending.remove(n)
+                            log(n+' automatically stored the publication without opening it')
+                    if pending:time.sleep(5)
+                assert not pending
+                result['automaticCopies']=list(holders)
+                order('node1','coverage')
+                receive('node1','confirmed')
+                result['confirmedInAuthorUI']=2
+                log('author sees two distinct custodians with matching copies')
+                result['stopped']=[]
+                def stop_client(n):
+                    order(n,'finish')
+                    receive(n,'finished')
+                    guests[n].finish()
+                    qa['assert_no_stage_processes'](clients[n],[guests[n].profile,stages[n].directory])
+                    result['stopped'].append(n)
+                    log(n+' stopped')
+                if replace:
+                    order('reader','no-copy')
+                    receive('reader','empty')
+                    order('reader','distribution')
+                    receive('reader','configured')
+                    stop_client('node2')
+                    stamp=time.monotonic()
+                    # Реальные часы. Не перезапускаем автора и не сокращаем
+                    # срок назначения. Ожидается автоматический повтор опроса.
+                    while True:
+                        order('reader','auto-copy')
+                        if receive('reader','copy')['present'] is True:break
+                        if time.monotonic()-stamp>400:raise TimeoutError('No replacement')
+                        time.sleep(5)
+                    result['secondsReplacement']=round(time.monotonic()-stamp,1)
+                    log('third volunteer automatically filled the expired slot')
+                    order('node1','coverage')
+                    receive('node1','confirmed')
+                    result['coverageRestored']=True
+                    stop_client('node1')
+                    stop_client('node3')
+                    order('reader','restart')
+                    receive('reader','ready')
+                    order('reader','auto-copy')
+                    assert receive('reader','copy')['present'] is True
+                    result['retainedAfterRestart']=True
+                    order('reader','address-cid')
+                    receive('reader','site')
+                    result['localWithAllOthersOffline']=True
+                    stop_client('reader')
+                    result['locked']=True
+                    log('replacement rendered site with all original clients offline')
+                    return
+                for n in ('node1',next(n for n in holders if n!=survivor)):
+                    stop_client(n)
+                for n in (survivor,'reader'):order(n,'restart')
+                for n in (survivor,'reader'):receive(n,'ready')
+                order(survivor,'auto-copy')
+                assert receive(survivor,'copy')['present'] is True
+                result['retainedAfterRestart']=True
+                order('reader','no-copy')
+                receive('reader','empty')
+                stamp=time.monotonic()
+                order('reader','address-cid')
+                receive('reader','site')
+                result['secondsTwoOffline']=round(time.monotonic()-stamp,1)
+                log('reader rendered site with author and one volunteer offline')
+                order('reader','finish')
+                receive('reader','finished')
+                guests['reader'].finish()
+                qa['assert_no_stage_processes'](clients['reader'],[guests['reader'].profile,stages['reader'].directory])
+                order(survivor,'address-cid')
+                receive(survivor,'site')
+                result['localWithAllOthersOffline']=True
+                order(survivor,'finish')
+                receive(survivor,'finished')
+                guests[survivor].finish()
+                result['locked']=True
+                log('last volunteer rendered local copy with all other clients stopped')
+                return
             order('node1','refresh-card')
             receive('node1','edited')
             log('node1 changed its callsign and bio after all paired cards were verified')
@@ -324,7 +432,7 @@ def main(installed=None):
         result['locked']=True
         log('complete')
     finally:
-        clean=len(guests)==3
+        clean=len(guests)==len(nodes)
         for n,g in guests.items():
             try:
                 if not g.closed:
@@ -347,7 +455,8 @@ def main(installed=None):
         result['cleanup']=clean
         result['accepted']=clean and result.get('locked',False) and result.get('retainedAfterRestart',False)
         with output.open('x',encoding='utf-8') as f:json.dump(result,f,indent=2)
-        if showcase and result.get('locked'):assert result['accepted'] and result['copyRemoved' if offline else 'cardsDisabledLocally']
+        if showcase and result.get('locked'):
+            assert result['accepted'] and result['localWithAllOthersOffline' if distributed else 'copyRemoved' if offline else 'cardsDisabledLocally']
     assert result['accepted']
 if __name__=='__main__':
     manifest=None
