@@ -19,8 +19,8 @@ export default function NetworkStorage({panic}:{panic:boolean}){
   return window.altNetRecords?.linuxSites?<Storage/>:null;
 }
 
-function Storage(){
-  const [open,setOpen]=useState(false),[usage,setUsage]=useState<Usage>();
+export function Storage({embedded=false}:{embedded?:boolean}){
+  const [open,setOpen]=useState(embedded),[usage,setUsage]=useState<Usage>();
   const [directory,setDirectory]=useState(""),[quota,setQuota]=useState("0"),[reserve,setReserve]=useState("10");
   const [file,setFile]=useState<File>(),[cid,setCid]=useState("");
   const [checked,setChecked]=useState<ArrayBuffer>(),[note,setNote]=useState(""),[busy,setBusy]=useState(false);
@@ -75,11 +75,9 @@ function Storage(){
     }catch{if(run===revision.current)setNote("Не удалось проверить CAR и корневой CID.");}
     finally{setBusy(false);}
   }
-  return <details data-fast-store className="tor-copies tc-fast px-4 py-2 text-sm" onToggle={e=>{if(e.target===e.currentTarget){setOpen(e.currentTarget.open);setDraft(undefined);}}}>
-    <summary>Место для сети</summary>
-    {open && <div className="grid gap-2 py-2">
+  const controls=open&&<div className="grid gap-2 py-2">
       {usage&&<SpaceMeter usage={usage}/>}
-        {usage&&<MovieLibrary profile="fast" available={usage.additional} refresh={()=>setRefresh(x=>x+1)}/>}
+        {!embedded&&usage&&<MovieLibrary profile="fast" available={usage.additional} refresh={()=>setRefresh(x=>x+1)}/>}
       <p>Быстрый профиль · Yggdrasil. Хранилище и выбранный диск используются отдельно от копий Tor.</p>
       {usage?.contacts && rights?<section className="tc-mode" data-fast-contacts>
         <strong className="tc-kicker">Проверенные контакты</strong>
@@ -153,6 +151,10 @@ function Storage(){
         <><code>{cid.trim()}</code><button onClick={()=>setConfirm(false)}>Отмена</button>
         <button data-copy-confirm disabled={busy} onClick={()=>void perform("unpin")}>Удалить с диска</button></>}</div>
       {note && <p role="status">{note}</p>}
-    </div>}
+    </div>;
+  if(embedded)return <section className="tor-copies tc-fast" data-network-storage="fast">{controls}</section>;
+  return <details data-fast-store className="tor-copies tc-fast px-4 py-2 text-sm" onToggle={e=>{if(e.target===e.currentTarget){setOpen(e.currentTarget.open);setDraft(undefined);}}}>
+    <summary>Место для сети</summary>
+    {controls}
   </details>;
 }

@@ -1,5 +1,6 @@
 import type {PrivacyProfile} from "../policy/types";
 import {workspaceRecords} from "../nativeWorkspaceRecords";
+import {type Activity,type Schedule,anytime,inWindow,noActivity,observe,scheduleFrom} from "./networkPlan";
 import {isRecord} from "../records";
 import {parseSiteRoot} from "./ipfsSitePackage";
 import {storeMovie,type MoviePlan,type MovieTransfer} from "./movieLibrary";
@@ -7,12 +8,12 @@ import {storeMovie,type MoviePlan,type MovieTransfer} from "./movieLibrary";
 export const rates=[0,64,128,256,512,1024,2048,4096,8192];
 export type QueueAction="site"|"run"|"pause"|"first"|"remove"|"pause-all"|"run-all"|"limit";
 export type Download={stage?:string;root:string;title:string;paused:boolean;damaged?:boolean;present:number;count:number;total:number;done:number};
-type Saved={items:Download[];limit:number;paused:boolean;ticket:number};
+type Saved={call:boolean;schedule:Schedule;items:Download[];limit:number;paused:boolean;ticket:number};
 type Active={title:string;count:number;total:number;root:string;done:number;present:number;speed:number;received:number};
 type Receipt=Download & {skipped:number;received:number;speed:number};
-type State=Saved & {online:boolean;busy:boolean;error:string;active?:Active;finished:Receipt[];
+type State=Saved & {activity:Activity;outside:boolean;online:boolean;busy:boolean;error:string;active?:Active;finished:Receipt[];
   retries:Record<string,{attempt:number;at:number}>;traffic:number};
-const initial=():State=>({items:[],paused:false,limit:0,ticket:0,online:false,busy:false,error:"",
+const initial=():State=>({activity:noActivity(),outside:false,call:false,schedule:{...anytime},items:[],paused:false,limit:0,ticket:0,online:false,busy:false,error:"",
   finished:[],retries:{},traffic:0});
 
 function decode(value:unknown,profile:PrivacyProfile):Saved{
@@ -33,7 +34,7 @@ function decode(value:unknown,profile:PrivacyProfile):Saved{
       done<0||done>total||total>2**30||(!stage&&!row.damaged&&(!count||!total)))throw Error();
     return {stage,root,title:row.title,present,count,done,total,paused:row.paused,damaged:row.damaged===true};
   });
-  return {items,limit:value.limit,paused:value.paused,ticket:value.ticket};
+  return {items,limit:value.limit,paused:value.paused,ticket:value.ticket,call:value.call===true,schedule:scheduleFrom(value.schedule)};
 }
 
 function sleep(ms:number,signal:AbortSignal){
@@ -63,7 +64,7 @@ export class TrafficGate{
   }
 }
 
-type Request={op:"queue"|"control"|"enqueue"|"forget";key:string;value?:unknown};
+type Request={op:"schedule"|"traffic"|"queue"|"control"|"enqueue"|"forget";key:string;value?:unknown};
 async function request(change:Request){
   const api=workspaceRecords();
   if(!api?.linuxSites)throw Error();
@@ -76,6 +77,7 @@ async function request(change:Request){
 export class DownloadQueue{
   private state=initial();
   private listeners=new Set<()=>void>();
+  private timeCheck?:ReturnType<typeof setTimeout>;
   private timer?:ReturnType<typeof setTimeout>;
   private generation=0;
   private running=false;
@@ -98,6 +100,7 @@ export class DownloadQueue{
       ++this.generation;
       ++this.revision;
       clearTimeout(this.timer);
+      clearTimeout(this.timeCheck);
       this.controller?.abort();
       this.controller=undefined;
       this.state=initial();
@@ -107,6 +110,42 @@ export class DownloadQueue{
     clearTimeout(this.timer);
     if(this.running)this.timer=setTimeout(()=>void this.reload(),ms);
   }
+  private policy(data:Saved){
+    const outside=!inWindow(data.schedule,new Date());
+    const changed=this.state.ticket!==data.ticket;
+    this.set({...data,outside,...(changed?{activity:noActivity(),retries:{}}:{})});
+    if(changed||outside||data.call||data.paused)this.controller?.abort();
+    clearTimeout(this.timeCheck);
+    if(data.schedule.enabled){
+      const tick=()=>{
+        if(!this.running)return;
+        const outside=!inWindow(this.state.schedule,new Date());
+        if(outside!==this.state.outside){
+          this.set({outside});
+          if(outside)this.controller?.abort();
+          else void this.reload();
+        }
+        this.timeCheck=setTimeout(tick,60030-Date.now()%60000);
+      };
+      this.timeCheck=setTimeout(tick,60030-Date.now()%60000);
+    }
+  }
+  async sample(){
+    const {ticket,online}=this.state;
+    const generation=this.generation;
+    if(!this.running||!online)return;
+    try{
+      const data=await request({op:"traffic",key:"",value:{ticket}});
+      if(!this.running||generation!==this.generation||ticket!==this.state.ticket||!isRecord(data)||
+        data.profile!==this.profile||data.ticket!==ticket||typeof data.call!=="boolean")return;
+      const {incoming,outgoing}=data;
+      if(typeof incoming!=="number"||typeof outgoing!=="number"||
+        ![incoming,outgoing].every(n=>Number.isSafeInteger(n)&&n>=0))return;
+      this.set({activity:observe(this.state.activity,{time:performance.now(),incoming,outgoing})});
+      if(data.call!==this.state.call)void this.reload();
+    }catch{ /* При закрытии сеанса счётчики не читаются. */ }
+  }
+  schedule=(schedule:Schedule)=>this.change({op:"schedule",key:"",value:{ticket:this.state.ticket,schedule}});
   reload=async()=>{
     if(!this.running||this.state.busy)return;
     const seq=++this.revision;
@@ -114,8 +153,8 @@ export class DownloadQueue{
       const data=decode(await request({op:"queue",key:""}),this.profile);
       if(seq!==this.revision)return;
       this.failures=0;
-      if(this.state.ticket&&data.ticket!==this.state.ticket)this.controller?.abort();
-      this.set({...data,online:true});
+      this.policy(data);
+      this.set({online:true});
       this.pump();
     }catch{
       if(seq!==this.revision)return;
@@ -155,7 +194,8 @@ export class DownloadQueue{
       const retries={...this.state.retries};
       if(change.key)delete retries[change.key];
       const finished=change.op==="enqueue"||action==="site"?this.state.finished.filter(j=>j.root!==change.key):this.state.finished;
-      this.set({...data,retries,finished});
+      this.policy(data);
+      this.set({retries,finished});
       if(action==="pause-all"||(action==="pause"&&change.key===this.state.active?.root))this.controller?.abort();
       return true;
     }catch{
@@ -172,7 +212,7 @@ export class DownloadQueue{
   }
   private pump(){
     const s=this.state;
-    if(!this.running||!s.online||s.busy||this.controller||s.paused)return;
+    if(!this.running||!s.online||s.busy||this.controller||s.paused||s.call||s.outside)return;
     clearTimeout(this.timer);
     let next=Infinity;
     for(const job of s.items){

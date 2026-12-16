@@ -1,0 +1,48 @@
+import {isRecord} from "../records";
+
+export type Schedule={enabled:boolean;days:number;start:number;end:number;sharingPaused:boolean};
+export const anytime:Schedule={enabled:false,days:127,start:0,end:420,sharingPaused:false};
+
+export function scheduleFrom(value:unknown):Schedule{
+  if(value===undefined)return {...anytime};
+  if(!isRecord(value)||typeof value.enabled!=="boolean"||typeof value.sharingPaused!=="boolean"
+    ||typeof value.days!=="number"||typeof value.start!=="number"||typeof value.end!=="number"
+    ||!Number.isInteger(value.days)||value.days<1||value.days>127
+    ||![value.start,value.end].every(v=>Number.isInteger(v)&&v>=0&&v<1440))throw Error("Некорректное расписание");
+  const {enabled,days,start,end,sharingPaused}=value;
+  return {enabled,days,start,end,sharingPaused};
+}
+
+export function inWindow(rule:Schedule,at:Date){
+  if(!rule.enabled)return true;
+  let day=(at.getUTCDay()+6)%7;
+  const minute=at.getUTCHours()*60+at.getUTCMinutes();
+  const {start,end}=rule;
+  if(start<end&&(minute<start||minute>=end))return false;
+  if(start>end){
+    if(minute>=end&&minute<start)return false;
+    if(minute<end)day=(day+6)%7;
+  }
+  return !!(rule.days&(1<<day));
+}
+
+export type Amounts={incoming:number;outgoing:number};
+export type Sample=Amounts & {time:number};
+export type Activity={total:Amounts;points:Sample[];last?:Sample};
+export const noActivity=():Activity=>({total:{incoming:0,outgoing:0},points:[]});
+
+// Считаем по монотонным часам. Сброс счётчика процесса не создаёт
+// отрицательной скорости, разрыв наблюдения не рисует всплеск.
+export function observe(activity:Activity,sample:Sample):Activity{
+  const prev=activity.last;
+  if(prev&&prev.time>=sample.time)return activity;
+  const dt=prev?sample.time-prev.time:0;
+  const delta=(key:keyof Amounts)=>sample[key]-(prev&&sample[key]>=prev[key]?prev[key]:0);
+  const total={incoming:activity.total.incoming+delta("incoming"),outgoing:activity.total.outgoing+delta("outgoing")};
+  const points=activity.points.filter(row=>row.time>=sample.time-60000);
+  if(prev&&dt>=250&&dt<=12000){
+    const rate=(key:keyof Amounts)=>Math.round(delta(key)*1000/dt);
+    points.push({time:sample.time,incoming:rate("incoming"),outgoing:rate("outgoing")});
+  }
+  return {total,points,last:sample};
+}

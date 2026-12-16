@@ -192,6 +192,24 @@ function resumeHost(){
     h.send({op:"resume",key:root},target,{bucket:"media-storage",...data})};
 }
 
+test("просмотр трафика не меняет расписание и не запускает передачу во время звонка",async()=>{
+  const h=resumeHost();
+  const background={bucket:"media-storage",gesture:false};
+  const query={op:"queue",key:""};
+  const [{ticket}]=(await h.send(query,h.panel,background)).value;
+  const usage={op:"traffic",key:"",value:{ticket}};
+  h.run("air.active=true;air.stats={incomingBytes:45,outgoingBytes:12}");
+  const [sample]=(await h.send(usage,h.panel,background)).value;
+  assert.equal(sample.call,true);
+  assert.equal(sample.incoming,45);
+  assert.equal(sample.outgoing,12);
+  for(const [request,source] of [[usage,h.viewer],[{...usage,value:{ticket:ticket+1}},h.panel],
+    [{...usage,op:"schedule"},h.panel],[{...usage,op:"dequeue",key:h.root},h.panel]]){
+    assert.equal((await h.send(request,source,background)).ok,false);
+  }
+  assert.deepEqual(h.calls,["film-queue"]);
+});
+
 test("автозапуск привязан к сеансу, изменение очереди требует действия владельца",async()=>{
   const h=resumeHost();
   const background={bucket:"media-storage",gesture:false};

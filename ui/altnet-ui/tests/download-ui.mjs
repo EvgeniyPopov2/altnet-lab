@@ -40,7 +40,22 @@ import {CID} from "multiformats/cid";
    state.limit=128;
    window.dispatchEvent(new Event("altnet-downloads-ready"));
  };
- window.mock={linuxSites:true,async batch(bucket,[{op,key,value,select}]){
+ let ticks=0,received=0,sent=0;
+ window.mock=window.altNetRecords={linuxSites:true,async batch(bucket,[{op,key,value,select}]){
+   if(bucket===(window.profile==="anon"?"tor-replica-settings":"replica-settings")&&op==="status")
+     return [{quota:4*1024**3,reserve:2*1024**3,free:35*1024**3,used:768*1024**2,items:[],
+       additional:3328*1024**2,contacts:{},online:true}];
+   if(op==="traffic"){
+     if(value.ticket!==state.ticket)throw Error();
+     ticks++;
+     received+=Math.round((450+Math.sin(ticks*.39)*270+Math.cos(ticks*.98)*110)*1024);
+     sent+=Math.round((130+Math.sin(ticks*.24)*75+Math.cos(ticks*.77)*30)*1024);
+     return [{...state,call:false,incoming:received,outgoing:sent}];
+   }
+   if(op==="schedule"){
+     if(value.ticket!==state.ticket)throw Error();
+     state.schedule=value.schedule;
+   }
    if(bucket==="site-transport"){
      if(select==="start")return [await fragment(sample)];
      await new Promise(resolve=>setTimeout(resolve,900));
@@ -81,6 +96,7 @@ for(const engine of [firefox,chromium]){
      contentType:"text/html",body:'<!doctype html><meta charset=utf-8><html data-appearance="'+appearance+'"><style>'+css+
        'body{background:var(--an-bg)}button{background:none;border:none}*{box-sizing:border-box}</style><main></main></html>'
     }):(errors.push("network"),route.abort()));
+   await page.clock.install({time:new Date("2026-12-16T12:00Z")});
    await page.goto("http://127.0.0.1/");
    await page.evaluate(value=>{window.profile=value;},profile);
    await page.addStyleTag({content:bundle.outputFiles.find(f=>f.path.endsWith(".css")).text});
@@ -94,6 +110,36 @@ for(const engine of [firefox,chromium]){
    await click("[data-queue-apply]");
    await page.waitForSelector("[data-queue-apply]",{state:"detached"});
    const dialog=page.locator(".an-downloads");
+   // Изолированный источник счётчиков. Воспроизводим минуту выборок, пока очередь на паузе.
+   await page.clock.runFor(61000);
+   await page.waitForSelector(".nc-plot path.nc-in[d*='L']",{state:"attached"});
+   await page.waitForSelector(".nc-plot path.nc-out[d*='L']",{state:"attached"});
+   const shot=async label=>{
+     await dialog.evaluate(el=>el.scrollTop=0);
+     assert.ok(await dialog.evaluate(el=>el.clientWidth>=el.scrollWidth&&el.getBoundingClientRect().right<=innerWidth));
+     if(process.env.ALTNET_SHOTS)await dialog.screenshot({path:join(process.env.ALTNET_SHOTS,label+"-"+engine.name()+"-"+width+".png")});
+   };
+   await click("[data-net-tab=storage]");
+   await page.waitForSelector("[data-network-storage="+profile+"] "+(profile==="fast"?"[data-fast-contacts]":"[data-copy-quota]"));
+   await click("[data-net-share]");
+   await page.waitForSelector("[data-net-share][aria-pressed=true]");
+   await shot("storage");
+   await click("[data-net-tab=hours]");
+   await click("[data-net-enabled]");
+   await page.fill("[data-net-time=start]","22:15");
+   await page.fill("[data-net-time=end]","06:30");
+   const weekday=await page.evaluate(()=>(new Date().getUTCDay()+6)%7);
+   for(const i of [weekday,(weekday+6)%7])await click(".nc-days button:nth-child("+(i+1)+")");
+   await click("[data-net-save]");
+   await page.waitForSelector("[data-net-mode=outside]");
+   await shot("hours");
+   await click("[data-net-enabled]");
+   await click("[data-net-save]");
+   await page.waitForSelector("[data-net-mode=open]");
+   assert.equal(await page.locator("[data-net-share]").getAttribute("aria-pressed"),"true");
+   await click("[data-net-share]");
+   await page.waitForSelector("[data-net-share][aria-pressed=false]");
+   await click("[data-net-tab=downloads]");
    assert.ok(await dialog.evaluate(el=>el.clientWidth>=el.scrollWidth&&el.getBoundingClientRect().right<=innerWidth));
    if(process.env.ALTNET_SHOTS)await dialog.screenshot({path:join(process.env.ALTNET_SHOTS,"queue-"+engine.name()+"-"+width+".png")});
    await click("[data-queue-first]");

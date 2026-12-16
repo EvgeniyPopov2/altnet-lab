@@ -133,12 +133,16 @@ class FastCopies:
         self.refresh_at=0
         self.stored=0
         self.received=0
+        self.incomingBytes=0
+        self.outgoingBytes=0
+        self.window=store.TransferWindow(self.owner)
+        self.priority=False
         self.last_read={}
         self.closed=False
         self.route_ok=True
 
     def idle(self):
-        if self.closed or self.sync.lobby.room or not self.route_ok:return False
+        if self.closed or self.priority or self.sync.lobby.room or not self.route_ok:return False
         self.route_ok=self.sync.lobby.route_current()
         return self.route_ok
 
@@ -302,6 +306,7 @@ class FastCopies:
         target=self.demand.target(self.publication[0],time.monotonic()) if self.publication else 2
         return dict(copies=len(owners),target=target,relief=sum(owners.values()),published=bool(self.publication),
                     stored=self.stored,received=self.received,indirect=self.confirmed,
+                    incomingBytes=self.incomingBytes,outgoingBytes=self.outgoingBytes,
                     viaStored=self.via_stored,dualReads=self.dual_reads,assisting=self.assignment is not None,
                     pending=job["id"] if job and job["auto"] and job.get("data") else None)
 
@@ -323,10 +328,10 @@ class FastCopies:
         if self.refresh_at<=time.monotonic():await self.refresh()
         now=time.monotonic()
         job=self.download
-        if job and (job["until"]<=now or not self.idle()):
+        if job and (job["until"]<=now or not self.idle() or (job["auto"] and not self.window.allows())):
             self.discard(job)
         if self.plan_due<=now:self.plan_neighbors()
-        if self.download or self.pressure or not self.idle():return
+        if self.download or self.pressure or not self.idle() or not self.window.allows():return
         for p,row in self.live():
             cid=row.get("site")
             if not cid or not p.get("route") or cid not in self.sites.get(p["id"],[]):continue
@@ -442,6 +447,11 @@ class FastCopies:
 
     async def command(self,arg):
         op=arg["op"]
+        if op=="priority":
+            if type(arg.get("busy")) is not bool:raise ValueError()
+            self.priority=arg["busy"]
+            if self.priority and self.download:self.discard(self.download)
+            return True
         if op=="refresh":
             self.refresh_at=0
             return {}
@@ -490,7 +500,7 @@ class FastCopies:
         return enabled(self.owner) and store.available(cid)
 
     async def send(self,p,request,writer):
-        if self.sending or p.get("own") or not self.idle():raise ValueError()
+        if self.sending or p.get("own") or not self.idle() or not self.window.allows(True):raise ValueError()
         if not isinstance(request,dict) or set(request) not in ({"cid","auto"},{"cid","auto","via"},{"cid","auto","select"}):raise ValueError()
         if type(request["auto"]) is not bool or ("via" in request and request["via"] is not True):raise ValueError()
         cid=checked_site(request["cid"])
@@ -515,8 +525,11 @@ class FastCopies:
             for offset in range(0,len(data),CHUNK):
                 if not self.idle() or not await asyncio.to_thread(self.current,cid,plan):raise ValueError()
                 if via and not self.can_forward(p,cid):raise ValueError()
-                writer.write(data[offset:offset+CHUNK])
+                if not self.window.allows(True):raise ValueError()
+                part=data[offset:offset+CHUNK]
+                writer.write(part)
                 await asyncio.wait_for(writer.drain(),8)
+                self.outgoingBytes+=len(part)
             if not request["auto"] and not plan and self.idle() and self.current(cid,plan):
                 now=time.monotonic()
                 self.outgoing.completed(p["id"],now-started,now)

@@ -101,9 +101,59 @@ def main(args):
                     report["stopped"]=progress
                     print("Verified volumes",progress,flush=True)
                     passed("stoppedAfterVerifiedParts")
+                    if args.network_center:
+                        def meter(ep):return ep.cmd("network_meter")
+                        def air(ep,phase):
+                            wait(lambda:ep.cmd("airview"),lambda row:row["phase"]==phase,"Эфир "+phase,55)
+                        def action(ep,op):
+                            ep.cmd("airclick",selector='[data-air-action="'+op+'"]')
+                        a.cmd("air_server")
+                        air(a,"choose")
+                        a.cmd("airclick",selector='[data-air-contact="'+ids[2]+'"]')
+                        action(a,"create")
+                        air(c,"invited")
+                        action(c,"accept")
+                        for ep in (a,c):
+                            air(ep,"connected")
+                            assert meter(ep)["call"]
+                        time.sleep(1.5)
+                        before=[meter(a)["outgoing"],meter(c)["incoming"]]
+                        assert min(before)>0 and not meter(b)["call"]
+                        time.sleep(4)
+                        assert before==[meter(a)["outgoing"],meter(c)["incoming"]]
+                        assert all(meter(ep)["call"] for ep in (a,c))
+                        report["voicePriority"]=dict(before=before,seconds=4)
+                        passed("bothDirectionsQuietDuringCall")
+                        # Комната поддерживает несколько участников. Оба покидают её явно.
+                        action(a,"leave")
+                        if c.cmd("airview")["phase"]!="closed":action(c,"leave")
+                        wait(lambda:meter(a),lambda row:not row["call"],"выход отправителя",15)
+                        wait(lambda:meter(c),lambda row:not row["call"],"выход получателя",15)
+                        wait(lambda:meter(c),lambda row:not row["call"] and row["incoming"]>before[1],"автопродолжение после выхода",60)
+                        assert not meter(a)["call"] and meter(a)["outgoing"]>before[0]
+                        passed("automaticResumeAfterCall")
+                        share=a.cmd("network_control",action="sharing",paused=True)
+                        assert share["outgoing"]>0 and meter(a)["muted"]
+                        time.sleep(1.5)
+                        frozen=meter(a)["outgoing"]
+                        time.sleep(2)
+                        assert frozen==meter(a)["outgoing"]
+                        received=c.cmd("network_control",action="hours",paused=True)
+                        assert received["incoming"]>0 and meter(c)["scheduled"] and not meter(c)["paused"]
+                        a.cmd("network_control",action="sharing",paused=False)
+                        assert not meter(a)["muted"]
+                        report["graphBytes"]=[share["outgoing"],received["incoming"]]
+                        passed("scheduleAndIndependentUploadPause")
                     c.cmd("restart")
                     assert c.cmd("unlock",password=passwords[2])==ids[2]
                     wait(lambda:c.cmd("reputation_network_ready",contact=ids[0]),bool,"контакт доступен")
+                    if args.network_center:
+                        assert meter(c)["scheduled"] and not meter(c)["paused"]
+                        before=meter(c)["incoming"]
+                        time.sleep(3)
+                        assert meter(c)["incoming"]==before
+                        c.cmd("network_control",action="hours",paused=False)
+                        passed("scheduleHeldAcrossRestart")
                     result=c.cmd("movie_resume",cid=args.cid)
                     assert result["same"] and progress["present"]<=result["count"]<progress["total"]
                     assert result["bytes"]>0 and 0<progress["speed"]<=2048*1024
@@ -303,6 +353,7 @@ def main(args):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--network-center",action="store_true",help="Проверить паузы и приоритет звонка во время --movie --mirror --large")
     for arg in ("connections","manifest","out"):parser.add_argument(arg,type=Path)
     parser.add_argument("--cid",default="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq")
     method=parser.add_mutually_exclusive_group()
@@ -320,6 +371,7 @@ if __name__=="__main__":
     if args.large and (not args.mirror or args.encode):parser.error("--large requires --movie --mirror without --encode")
     if args.encode and not args.mirror:parser.error("--encode requires --mirror")
     if args.mirror and not args.movie:parser.error("--mirror requires --movie")
+    if args.network_center and not (args.large and args.movie and args.mirror):parser.error("--network-center requires --movie --mirror --large")
     if args.stream_video and not args.progressive:parser.error("--stream-video requires --progressive")
     if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")
     if args.progressive:args.neighbors=True

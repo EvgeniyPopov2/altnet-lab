@@ -12,6 +12,7 @@ import secrets
 import stat
 import sys
 import tempfile
+import time
 
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
@@ -409,6 +410,65 @@ def tor_control(command,stream):
 
 # Вне каталога раздачи. Только после явного закрепления в панели.
 # До восьми небольших оглавлений на владельца. Пути исходных файлов не записываются.
+def check_schedule(value):
+    if not isinstance(value,dict) or set(value)!={"enabled","days","start","end","sharingPaused"}:
+        raise ValueError()
+    if any(type(value[k]) is not bool for k in ("enabled","sharingPaused")):raise ValueError()
+    if any(type(value[k]) is not int or not 0<=value[k]<1440 for k in ("start","end")):raise ValueError()
+    if type(value["days"]) is not int or not 1<=value["days"]<=127:raise ValueError()
+    return value
+
+
+def schedule_name(token):
+    if not isinstance(token,str) or not re.fullmatch("[a-f0-9]{64}",token):raise ValueError()
+    return "hours-"+hashlib.sha256(token.encode("ascii")).hexdigest()+".json"
+
+
+def read_schedule(directory,token):
+    try:
+        with os.fdopen(os.open(directory/schedule_name(token),os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+            s=os.fstat(f.fileno())
+            if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_uid!=os.getuid() or s.st_size>1024:raise ValueError()
+            return check_schedule(json.loads(f.read(1024)))
+    except FileNotFoundError:return None
+
+
+def in_window(rule,now=None):
+    if not rule or not rule["enabled"]:return True
+    # Единые часы UTC для Gecko и обоих процессов, включая переход через полночь.
+    t=time.gmtime(now)
+    day=t.tm_wday
+    minute=t.tm_hour*60+t.tm_min
+    start,end=rule["start"],rule["end"]
+    if start<end and not start<=minute<end:return False
+    if start>end:
+        if end<=minute<start:return False
+        if minute<end:day=(day-1)%7
+    return bool(rule["days"] & (1<<day))
+
+
+class TransferWindow:
+    """Решение на уровне полезной нагрузки. Сигнализация и обмен карточками продолжаются."""
+    def __init__(self,token,anonymous=False):
+        self.token=token
+        self.anonymous=anonymous
+        self.until=0
+        self.rule=None
+        self.valid=False
+
+    def allows(self,upload=False):
+        now=time.monotonic()
+        if now>=self.until:
+            self.until=now+0.5
+            try:
+                directory=tor_state(self.token) if self.anonymous else STATE
+                self.rule=read_schedule(directory,self.token)
+                self.valid=True
+            except (OSError,ValueError,TypeError):
+                self.valid=False
+        return self.valid and in_window(self.rule) and not (upload and self.rule and self.rule["sharingPaused"])
+
+
 def movie_job(command, stream):
     op=command['op']
     token=command['namespace']
@@ -458,10 +518,14 @@ def movie_job(command, stream):
         return data
     def enabled(root):
         data=queue()
-        return not data["paused"] and any(i["root"]==root and not i["paused"] for i in data["items"])
+        return (not data["paused"] and in_window(read_schedule(directory,token)) and
+                any(i["root"]==root and not i["paused"] for i in data["items"]))
     with policy_lock(state):
-        if op in ("film-queue","film-control","film-site-done"):
+        if op in ("film-queue","film-control","film-site-done","film-schedule"):
             q=queue()
+            if op=="film-schedule":
+                setting=check_schedule(command["schedule"])
+                save_policy(directory,setting,schedule_name(token))
             items=q["items"]
             if op=="film-site-done":
                 root=key(command["cid"])
@@ -495,6 +559,8 @@ def movie_job(command, stream):
                         item["paused"]=action=="pause"
                     else:raise ValueError()
                 save_policy(directory,q,qname)
+            setting=read_schedule(directory,token)
+            if setting is not None:q["schedule"]=setting
             for item in items:
                 if item.get("stage"):
                     item.update(present=0,count=0,done=0,total=0)

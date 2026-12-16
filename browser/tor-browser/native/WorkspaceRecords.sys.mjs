@@ -509,6 +509,7 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
         owner.stop=async()=>{await Promise.all([owner.worker.close(),vault.close()]);return !securityFailed;};
       }
       privateSession=owner;
+      owner.worker?.setVoicePriority?.(voiceBusy());
       prepared=null;
       notifyDownloadSession(panel,inner);
     };
@@ -655,10 +656,26 @@ const voice = createVoiceSession({setTimeout, clearTimeout, launch: launchVoice}
 const airOps = new Set(["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airReputationSend","airReputationNext","airReputationAck","airReputationDiscard","airReputationStatus","airOwnSyncSend","airOwnSyncNext","airOwnSyncAck","airOwnSyncStatus","airClose"]);
 const anonymousOps = new Set(["anonCreate","anonJoin","anonApprove","anonMicOn","anonMicOff","anonPoll","anonLeave"]);
 let air;
+function voiceBusy(){
+  return !!(voice.active || air?.active || air?.speakingSession);
+}
+// Состояние берём только у нативных транспортов, включая ожидание восстановления.
+function updatePriority(){
+  const busy=voiceBusy();
+  privateSession?.worker?.setVoicePriority?.(busy);
+  const target=selectedProfile()==="anon"?privateSession:air;
+  if(!target||!!target.lastPriority===busy)return;
+  target.lastPriority=busy;
+  if(target===air&&air.profile==="fast"&&air.owner&&(!air.active || voice.active)){
+    void fastReplica(air,"priority",{busy:!!voice.active}).catch(()=>{});
+  }
+  notifyDownloadSession(target.panel,target.inner);
+}
 function closeAir(panel, inner) {
   if (!air || (panel && (air.panel !== panel || (inner !== undefined && air.inner !== inner)))) return;
   const prev=air;
   air=null;
+  if(prev.speakingSession)updatePriority();
   clearTimeout(prev.timer);
   if (prev.proc) void prev.proc.kill(1200).catch(()=>{});
 }
@@ -746,6 +763,8 @@ async function airCommand(msg, op, raw, internal=false) {
       return {airError:result.error};
     }
     if (result.value && Object.hasOwn(result.value,"room")) current.active=!!result.value.room;
+    if(anonymous)current.speakingSession=op!=="anonLeave"&&
+      ["accepted","connecting","ringing","connected","reconnecting"].includes(result.value?.phase);
     if(op==="airEnable"){
       const owner=JSON.parse(raw).me?.id;
       if(current.owner!==owner)downloadSessions.delete(current);
@@ -822,6 +841,7 @@ async function listenVoice(msg) {
     }
     reply = { inner, id, ok: true, value: state };
   } catch { /* closed document, blocked privacy profile, or invalid command */ }
+  updatePriority();
   if (voiceAccess(msg)) panel.messageManager?.sendAsyncMessage("AltNet:VoiceReply", reply);
 }
 function detachVoice(msg) {
@@ -1213,7 +1233,8 @@ async function mediaStorage(msg,changes){
        localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
     if(profile==="anon")checkReplicaOwner(msg,session);
     else if(profile!=="fast" || session!==air || session.profile!=="fast" || session.panel!==panel ||
-         !session.owner || session.inner!==msg.data.inner || !voiceReady(msg) || session.active)throw Error();
+         !session.owner || session.inner!==msg.data.inner || !voiceReady(msg))throw Error();
+    if(voiceBusy()&&!["queue","traffic","schedule","control","pending","cancel","forget"].includes(op))throw Error();
   }
   check();
   const journal=(op,cid,params={},car=null,guard=check)=>torReplicaCommand({
@@ -1223,10 +1244,17 @@ async function mediaStorage(msg,changes){
   if(!downloadSessions.has(session))downloadSessions.set(session,++downloadSessionId);
   const ticket=downloadSessions.get(session);
   const activated=msg.data.gesture===true && Services.focus.activeWindow===win;
-  if(op==="queue"){
-    const [state]=await journal("queue");
+  if(op==="traffic"){
+    if(value?.ticket!==ticket)throw Error();
+    const counts=profile==="fast"?session.stats:session.worker?.transfers();
+    return [{ticket,profile,call:voiceBusy(),incoming:counts?.incomingBytes??0,outgoing:counts?.outgoingBytes??0}];
+  }
+  const reply=state=>[{...state,ticket,profile,call:voiceBusy()}];
+  if(op==="queue" || op==="schedule"){
+    if(op==="schedule"&&(!activated||value?.ticket!==ticket))throw Error();
+    const [state]=await journal(op,"",op==="schedule"?{schedule:value.schedule}:{});
     check();
-    return [{...state,ticket,profile}];
+    return reply(state);
   }
   if(op==="site-done"){
     if(value?.ticket!==ticket || typeof value.stage!=="string" || !/^[a-f0-9]{32}$/.test(value.stage))throw Error();
@@ -1239,7 +1267,7 @@ async function mediaStorage(msg,changes){
       if(!["site","limit","pause-all","run-all","pause","run","first"].includes(action))throw Error();
       const [state]=await journal("control",key,{action,limit});
       check();
-      return [{...state,ticket,profile}];
+      return reply(state);
     }
     const index=value.index;
     if(!(index instanceof ArrayBuffer) || !index.byteLength || index.byteLength>1024*1024 ||
@@ -1252,7 +1280,7 @@ async function mediaStorage(msg,changes){
     await journal("plan",key,{parts:[...sizes.keys()],remote:true,enqueue:true,title,sizes:[...sizes.values()]},index);
     const [state]=await journal("queue");
     check();
-    return [{...state,ticket,profile}];
+    return reply(state);
   }
   if(op==="cancel"){
     const active=filmPlans.get(panel);

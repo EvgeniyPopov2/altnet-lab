@@ -948,6 +948,38 @@ def check_tags(offer, balance=False):
         raise ValueError()
 
 
+class PublicationTraffic:
+    """Один разблокированный профиль на процесс. Счётчики остаются в памяти."""
+    def __init__(self):
+        self.window=None
+        self.priority=False
+        self.pending=None
+        self.incoming=self.outgoing=0
+
+    def allowed(self,upload=False):
+        return not self.priority and (self.window is None or self.window.allows(upload))
+
+    def count(self,incoming=0,outgoing=0):
+        if self.window is None:return
+        self.incoming+=incoming
+        self.outgoing+=outgoing
+        if not self.pending:self.pending=asyncio.get_running_loop().call_later(.4,self.flush)
+
+    def flush(self):
+        self.pending=None
+        emit(type="traffic",incoming=self.incoming,outgoing=self.outgoing)
+        self.incoming=self.outgoing=0
+
+    async def write(self,writer,data):
+        if not self.allowed(True):raise ValueError()
+        writer.write(data)
+        await asyncio.wait_for(writer.drain(),15)
+        self.count(outgoing=len(data))
+
+
+traffic=PublicationTraffic()
+
+
 async def serve_copy(writer, local, cid, current, group=None, *, offset=0, select=None):
     if sys.platform not in ("linux","win32") or not local.get("scope") or not current():
         raise ValueError()
@@ -969,8 +1001,7 @@ async def serve_copy(writer, local, cid, current, group=None, *, offset=0, selec
     for start in range(offset, len(data), SITE_CHUNK):
         if not current() or not network_store.available(cid, **args):
             raise ValueError()
-        writer.write(data[start:start+SITE_CHUNK])
-        await asyncio.wait_for(writer.drain(), 15)
+        await traffic.write(writer,data[start:start+SITE_CHUNK])
     return time.monotonic()-started
 
 
@@ -1051,6 +1082,7 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
 
 
 async def serve_payload(request,writer,local,current,sends,copies,distribution,peer,standby,signer,healing,balance,neighbors,select):
+    if not traffic.allowed(True):raise ValueError()
     if neighbors and distribution is not None and set(request) in ({"via"},{"via","offset"}) and not sends.locked():
         cid=site_cid(request["via"])
         offset=request.get("offset",0)
@@ -1109,8 +1141,7 @@ async def serve_payload(request,writer,local,current,sends,copies,distribution,p
                 await _write(writer,{"size":len(pair)})
                 for pos in range(0,len(pair),SITE_CHUNK):
                     if not current() or publication_offer(local)!=plan:raise ValueError()
-                    writer.write(pair[pos:pos+SITE_CHUNK])
-                    await asyncio.wait_for(writer.drain(),15)
+                    await traffic.write(writer,pair[pos:pos+SITE_CHUNK])
                 if not current() or publication_offer(local)!=plan:raise ValueError()
                 await _write(writer,{"group":group,"signature":b64(sig)})
                 return
@@ -1135,8 +1166,7 @@ async def serve_payload(request,writer,local,current,sends,copies,distribution,p
                     raise ValueError()
                 remaining -= len(data)
                 if stripe:digest.update(data)
-                writer.write(data)
-                await asyncio.wait_for(writer.drain(), 15)
+                await traffic.write(writer,data)
             if not mirror and select in (None,"start") and distribution and peer and current():
                 # Один просмотр или старт страницы. Дочерние блоки не считаем.
                 # Служебные запросы копий, частей и докачки сюда не попадают.
@@ -1403,7 +1433,7 @@ class Showcase:
         state=store.tor_state(local["scope"])
         peer=(self.route["group"],self.index)
         def allowed():
-            return (self.current() and neighbor_policy(local).get("accept") and self.distribution
+            return (traffic.allowed() and self.current() and neighbor_policy(local).get("accept") and self.distribution
                     and self.distribution.neighbors.permitted(peer,cid,size))
         offset=0
         for attempt in range(3):
@@ -1416,6 +1446,7 @@ class Showcase:
                     while offset<size:
                         count=min(size-offset,SITE_CHUNK)
                         data=await asyncio.wait_for(reader.readexactly(count),20)
+                        traffic.count(incoming=len(data))
                         if not allowed() or len(data)!=count:raise ValueError()
                         emit(type="site",lookup=lookup,index=self.index,size=size,chunk=b64(data))
                         offset+=count
@@ -1457,7 +1488,9 @@ class Showcase:
                 raise ValueError()
             left = size
             while left:
+                if traffic.priority or (mirror is not None and not traffic.allowed()):raise ValueError()
                 data = await asyncio.wait_for(reader.readexactly(min(left, SITE_CHUNK)), 20)
+                traffic.count(incoming=len(data))
                 if not self.current():
                     raise ValueError()
                 left -= len(data)
@@ -1474,7 +1507,10 @@ class Showcase:
             data=bytearray()
             while len(data)<size:
                 if not self.current():raise ValueError()
-                data.extend(await asyncio.wait_for(reader.readexactly(min(SITE_CHUNK,size-len(data))),20))
+                if traffic.priority or (expected is not None and not traffic.allowed()):raise ValueError()
+                part=await asyncio.wait_for(reader.readexactly(min(SITE_CHUNK,size-len(data))),20)
+                traffic.count(incoming=len(part))
+                data.extend(part)
             return await asyncio.to_thread(unpack_pair,data,cid,group)
 
 
@@ -1590,6 +1626,8 @@ async def serve():
             r["showcase"] = shared
         elif isinstance(r.get("showcase"), dict):
             shared = r["showcase"]
+    if sys.platform=="linux" and shared and shared.get("scope"):
+        traffic.window=replica_store().TransferWindow(shared["scope"],anonymous=True)
     stop = asyncio.Event()
     listening = asyncio.Event()
     gate = asyncio.Lock()
@@ -1610,6 +1648,7 @@ async def serve():
         group = None
         try:
             cid = site_cid(job["cid"])
+            if traffic.priority or (("repair" in job or "mirror" in job) and not traffic.allowed()):raise ValueError()
             if "parts" in job:
                 group=await asyncio.wait_for(recover(key,catalog,catalogs,cid,job["parts"],job.get("repair")),105)
             else:
@@ -1631,6 +1670,11 @@ async def serve():
                 data = json.loads(line)
                 if data == {'stop': True}:
                     return
+                if set(data)=={"voicePriority"} and type(data["voicePriority"]) is bool:
+                    traffic.priority=data["voicePriority"]
+                    if traffic.priority:
+                        for task in list(downloads.values()):task.cancel()
+                    continue
                 if 'refreshOffers' in data:
                     indexes=data["refreshOffers"]
                     if (set(data)!={"refreshOffers"} or not isinstance(indexes,list) or

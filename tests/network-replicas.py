@@ -51,6 +51,31 @@ class Replicas(unittest.TestCase):
         command.update(params)
         return store.movie_job(command,io.BytesIO(data))
 
+    def test_per_profile_schedule_and_midnight(self):
+        import calendar
+        rule=dict(enabled=True,days=1,start=1380,end=60,sharingPaused=False)
+        monday=calendar.timegm((2026,12,14,0,0,0))
+        for minute,expected in [(59,False),(1379,False),(1380,True),(1499,True),(1500,False),(2820,False)]:
+            self.assertEqual(store.in_window(rule,monday+minute*60),expected)
+        self.assertTrue(store.in_window(dict(rule,start=60),monday))
+        self.queue("schedule",schedule=rule)
+        self.assertEqual(self.queue()["schedule"],rule)
+        self.assertNotIn("schedule",self.queue(profile="anon"))
+        self.assertNotIn("schedule",self.queue(namespace="2"*64))
+        for edit in (dict(days=0),dict(days=True),dict(days=128),dict(start=-1),dict(end=1440),dict(enabled=1),dict(extra=1)):
+            with self.assertRaises(ValueError):self.queue("schedule",schedule={**rule,**edit})
+        self.assertEqual(self.queue()["schedule"],rule)
+
+    def test_shared_schedule_gate_keeps_manual_permissions(self):
+        rule=dict(enabled=False,days=127,start=0,end=0,sharingPaused=True)
+        self.queue("schedule",schedule=rule)
+        for anon in (False,True):
+            self.queue("schedule",schedule=rule,profile="anon" if anon else "fast")
+            gate=store.TransferWindow("1"*64,anonymous=anon)
+            self.assertTrue(gate.allows())
+            self.assertFalse(gate.allows(True))
+            self.assertFalse(self.queue(profile="anon" if anon else "fast")["paused"])
+
     def test_queue_requires_consent_and_respects_both_pauses(self):
         store.configure(self.parent,store.MIB,0)
         self.film("plan")

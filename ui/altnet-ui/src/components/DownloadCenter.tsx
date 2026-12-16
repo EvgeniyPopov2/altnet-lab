@@ -8,6 +8,7 @@ import type {PrivacyProfile} from "../core/policy/types";
 import {QueueContext,useDownloads} from "./downloadContext";
 import {fmt} from "./storageFormat";
 import "./downloads.css";
+import NetworkCenter from "./NetworkCenter";
 
 export function DownloadScope({children,owner,profile}:{children:ReactNode;owner?:string;profile:PrivacyProfile}){
   const queue=useMemo(()=>owner&&workspaceRecords()?.linuxSites?new DownloadQueue(profile):null,[owner,profile]);
@@ -56,10 +57,10 @@ export function TransferList({compact=false}:{compact?:boolean}){
     {items.map((item,index)=>{
       const {root,paused,damaged}=item,run=active?.root===root?active:undefined;
       const row=run??item,retry=s.retries[root];
-      const status=damaged?"Повреждена запись":paused?"Приостановлено":s.paused?"Пауза очереди":run?
+      const status=damaged?"Повреждена запись":paused?"Приостановлено":s.paused?"Пауза очереди":s.call?"Приоритет звонка":s.outside?"По расписанию":run?
         (run.speed?"Загрузка":"Подключение…"):retry?"Ждём повторной попытки":"В очереди";
       const progress=row.total?Math.min(100,Math.floor(row.done*100/row.total)):0;
-      return <article key={root} data-queue-job={root} data-queue-state={paused||s.paused?"paused":run?"running":retry?"waiting":"queued"}
+      return <article key={root} data-queue-job={root} data-queue-state={paused||s.paused||s.call||s.outside?"paused":run?"running":retry?"waiting":"queued"}
         data-queue-present={row.present} data-queue-count={row.count} data-queue-speed={run?.speed??0}>
         <div className="an-transfer-title">{item.stage?<Globe2 size={17}/>:<FileVideo2 size={17}/>}
           <strong title={root}>{row.title||root}</strong><b>{row.total?progress+"%":"…"}</b></div>
@@ -134,22 +135,21 @@ export function DownloadButton({browser=false}:{browser?:boolean}){
   if(!queue||!state)return null;
   return <>
     <button className={(browser?"browser-icon-button":"altnet-header-tool")+" an-queue-open"} type="button"
-      data-download-center aria-label="Загрузки" title="Загрузки" onClick={()=>{
+      data-download-center aria-label="Сетевой центр · Загрузки" title="Сетевой центр" onClick={()=>{
         setOpen(true);dialog.current?.showModal();void queue.reload();
       }}>
       <Download size={17}/>{state.items.length>0&&<b>{state.items.length}</b>}
     </button>
-    <dialog ref={dialog} className="an-downloads" aria-label="Загрузки" onClose={()=>setOpen(false)}>
+    <dialog ref={dialog} className="an-downloads an-network" aria-label="Сетевой центр" onClose={()=>setOpen(false)}>
       {open&&<>
-        <div className="an-download-head"><div><small>{queue.profile==="anon"?"Tor · Анонимный":"Yggdrasil · Быстрый"}</small><h2>Загрузки</h2></div>
+        <div className="an-download-head"><div><small>{queue.profile==="anon"?"Tor · Анонимный":"Yggdrasil · Быстрый"}</small><h2>Сетевой центр</h2></div>
           <button type="button" title="Закрыть" aria-label="Закрыть загрузки" onClick={()=>dialog.current?.close()}><X size={19}/></button></div>
-        <div className="an-download-body">
-          <div className="an-transfer-summary"><div><small>Средняя скорость</small><strong>{state.active?.speed?speed(state.active.speed):"—"}</strong></div>
-            <div><small>Получено за сеанс</small><strong>{fmt(state.traffic)}</strong></div></div>
+        <NetworkCenter>
+          <small>Очередь · Проверено за сеанс {fmt(state.traffic)}</small>
           <AddTransfer/>
           <TransferList/>
           <small>После входа в профиль активные загрузки продолжатся автоматически. Лимит действует на следующие запросы очереди. Считаем проверенные данные без служебного трафика.</small>
-        </div>
+        </NetworkCenter>
       </>}
     </dialog>
   </>;

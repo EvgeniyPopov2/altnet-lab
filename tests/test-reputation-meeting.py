@@ -16,6 +16,47 @@ import reputation_mailbox as mail
 import anonymous_reputation_transport as transport
 
 
+class TrafficPriority(unittest.IsolatedAsyncioTestCase):
+    async def test_blocks_upload_before_first_byte_and_respects_manual_pause_after_call(self):
+        traffic=mail.PublicationTraffic()
+        traffic.window=Mock()
+        traffic.window.allows.side_effect=lambda upload: not upload
+        sink=Mock(drain=AsyncMock())
+        traffic.priority=True
+        self.assertFalse(traffic.allowed())
+        with self.assertRaises(ValueError):
+            await traffic.write(sink,b"voice")
+        traffic.priority=False
+        self.assertTrue(traffic.allowed())
+        with self.assertRaises(ValueError):
+            await traffic.write(sink,b"pause")
+        sink.write.assert_not_called()
+        self.assertEqual(traffic.outgoing,0)
+        self.assertIsNone(traffic.pending)
+
+    async def test_aggregates_only_payload_and_stops_before_next_chunk(self):
+        traffic=mail.PublicationTraffic()
+        traffic.window=Mock()
+        traffic.window.allows.return_value=True
+        sink=Mock(drain=AsyncMock())
+        with patch.object(mail,"emit") as output:
+            await traffic.write(sink,b"1234")
+            timer=traffic.pending
+            self.addCleanup(timer.cancel)
+            traffic.count(incoming=17)
+            await traffic.write(sink,b"56")
+            self.assertIs(traffic.pending,timer)
+            traffic.priority=True
+            with self.assertRaises(ValueError):
+                await traffic.write(sink,b"789")
+            self.assertEqual(sink.write.call_count,2)
+            output.assert_not_called()
+            timer.cancel()
+            traffic.flush()
+            output.assert_called_once_with(type="traffic",incoming=17,outgoing=6)
+            self.assertEqual((traffic.incoming,traffic.outgoing,traffic.pending),(0,0,None))
+
+
 class Showcases(unittest.IsolatedAsyncioTestCase):
     cid = 'bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq'
 

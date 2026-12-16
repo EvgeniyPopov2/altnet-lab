@@ -79,6 +79,20 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
   return {worker,writes,scheduled,action,job,fresh,emit,updated,done:()=>done,attach:()=>worker.attach(box,fresh,runtime,action)};
 }
 
+test("счётчики передачи и приоритет звонка не содержат адресов и не меняют контакты",async()=>{
+  const {worker,emit,writes}=await connectedWorker(false,undefined,false,"replica");
+  try{
+    await emit({type:"traffic",incoming:1234,outgoing:7});
+    await emit({type:"traffic",incoming:66,outgoing:99});
+    assert.equal(worker.transfers().incomingBytes,1300);
+    assert.equal(worker.transfers().outgoingBytes,106);
+    worker.setVoicePriority(true);
+    worker.setVoicePriority(true);
+    worker.setVoicePriority(false);
+    assert.deepEqual(writes.slice(1),[{voicePriority:true},{voicePriority:false}]);
+  }finally{await worker.close();}
+});
+
 const siteCid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
 test("автоприём требует свежую подпись, совпадение CID и полную проверку сайта",async t=>{
   globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};

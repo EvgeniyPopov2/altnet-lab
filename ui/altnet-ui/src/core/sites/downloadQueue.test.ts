@@ -148,3 +148,42 @@ it("не блокирует следующие задания при отказ�
     expect(q.snapshot().traffic).toBe(0);
   }finally{stop();}
 });
+
+
+it("продолжает по расписанию, уступает звонку и сохраняет ручную паузу",async()=>{
+  const {root}=await fixture();
+  const api=await import("./offlineQueue");
+  const signals:AbortSignal[]=[];
+  const mock=vi.spyOn(api,"offlineCopy").mockImplementation((_cid,_stage,_profile,signal)=>{
+    signals.push(signal);
+    return new Promise<number>((_,reject)=>signal.addEventListener("abort",()=>reject(signal.reason),{once:true}));
+  });
+  const saved={...state(root),call:false,schedule:{enabled:true,days:1,start:120,end:121,sharingPaused:false}};
+  batch.mockImplementation(async()=>[{...saved,incoming:100,outgoing:20}]);
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-14T01:59:59Z"));
+  const q=new DownloadQueue("anon"),stop=q.start();
+  try{
+    await q.reload();
+    expect(q.snapshot().outside).toBe(true);
+    expect(signals).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1100);
+    await vi.waitFor(()=>expect(signals).toHaveLength(1));
+    saved.call=true;
+    await q.sample();
+    await vi.waitFor(()=>expect(signals[0].aborted).toBe(true));
+    expect(q.snapshot().retries).toEqual({});
+    saved.paused=true;
+    saved.call=false;
+    await q.reload();
+    expect(signals).toHaveLength(1);
+    saved.paused=false;
+    await q.reload();
+    await vi.waitFor(()=>expect(signals).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(signals[1].aborted).toBe(true);
+    expect(q.snapshot().outside).toBe(true);
+    expect(q.snapshot().retries).toEqual({});
+  }finally{stop();mock.mockRestore();}
+  expect(vi.getTimerCount()).toBe(0);
+});

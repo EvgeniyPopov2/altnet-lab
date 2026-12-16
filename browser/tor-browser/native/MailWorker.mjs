@@ -78,6 +78,13 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   const valid=()=>{if(closed||held)throw Error();guard();};
   let request=0,mirroring=false,repairEpoch=0;
   const transfers={placedBytes:0,repairBytes:0,repaired:0};
+  let voicePriority=false;
+  function setVoicePriority(active){
+    if(voicePriority===active)return;
+    voicePriority=active;
+    const child=proc;
+    if(child&&!closed)void child.stdin.write(JSON.stringify({voicePriority})+"\n").catch(()=>{});
+  }
   let demand;
   const waitingForOffers=new Set(),cooldown=new Map();
   let nextInventoryRefresh=0;
@@ -602,6 +609,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     try{
       valid();
       await child.stdin.write(payload);
+      if(voicePriority)await child.stdin.write('{"voicePriority":true}\n');
       await lines(child,routes.some(r=>r.deviceSync||r.showcase)?4195328:65536,async event=>{
         // Пока владелец подтверждает правку, можно отложить только пустой
         // опрос своего устройства. Данные и квитанции не буферизуются.
@@ -632,6 +640,14 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           phase="listening";delay=3000;return;
         }
         if(!announced)throw Error();
+        if(event.type==="traffic"){
+          for(const key of ["incoming","outgoing"]){
+            const n=event[key];
+            if(!Number.isSafeInteger(n)||n<0||n>2**32)throw Error();
+            transfers[key+"Bytes"]=(transfers[key+"Bytes"]??0)+n;
+          }
+          return;
+        }
         if(event.type==="site"){sitePart(event);return;}
         if(event.type==="demand"){
           if(!Number.isInteger(event.seconds) || event.seconds<0 || event.seconds>300 ||
@@ -843,7 +859,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   }
   schedule(500);
   return {
-    lookup,lookupVolume,
+    lookup,lookupVolume,setVoicePriority,
     standbyCount(){valid();pruneStandby();return standby.size;},
     cancelStandby(){standby.clear();},
     cancelRepair,

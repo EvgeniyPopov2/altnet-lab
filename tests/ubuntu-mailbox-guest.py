@@ -615,11 +615,16 @@ def resume_movie(mouse=False):
         subprocess.run(["xdotool","mousemove",str(x),str(y),"click","1"],check=True,timeout=4,capture_output=True)
     enter('[data-download-center]')
     wait(lambda:visible('.an-downloads[open] [data-queue-complete]'),phase,200)
+    wait(lambda:browser.panel("""
+      return Number(win.document.querySelector('.an-downloads[open] [data-traffic-in]')?.dataset.trafficIn)>0;
+    """),"tor graph incoming",20)
     cid=browser.panel("""
       const d=win.document.querySelector('.an-downloads[open] [data-queue-complete]').dataset;
       return d.queueReused==='1' && Number(d.queueBytes)>0 && d.queueComplete;
     """)
     assert cid and len(replica_state()[2].split(','))==3
+    enter('.an-downloads[open] [data-net-tab="storage"]')
+    wait(lambda:visible('.an-downloads[open] [data-network-storage=anon] [data-copy-quota]'),"tor storage",20)
     click(browser,'.an-downloads[open] [aria-label="Закрыть загрузки"]')
     return cid
 
@@ -663,13 +668,14 @@ def read_movie(cid,encoded=False,cold=False):
     finally:
         client.call("Marionette:SetContext",{"value":"chrome"})
     phase="movie-parallel"
-    dual,refresh=browser.panel("""
+    dual,refresh,inbytes=browser.panel("""
       const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
-      return [s.transfers?.dualReads||0,s.transfers?.inventoryRequests||0];
+      return [s.transfers?.dualReads||0,s.transfers?.inventoryRequests||0,s.transfers?.incomingBytes||0];
     """)
+    assert inbytes>0
     if not cold:assert dual>0
     assert 0<text<=low<high
-    return dict(text=text,low=low,high=high,dualReads=dual,levels=[base,top],inventoryRequests=refresh)
+    return dict(text=text,low=low,high=high,dualReads=dual,levels=[base,top],inventoryRequests=refresh,networkIncomingBytes=inbytes)
 
 def change_replica(pin):
     global phase

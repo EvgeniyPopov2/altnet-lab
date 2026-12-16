@@ -813,7 +813,15 @@ class Sync:
             # При нескольких источниках ограничиваем только ожидание заголовка.
             # Для самого архива сохраняем полный срок передачи.
             reader,length=await asyncio.wait_for(begin(),setup_timeout)
-            return await asyncio.wait_for(reader.readexactly(length),75)
+            async def body():
+                data=bytearray()
+                while len(data)<length:
+                    check(self.copies.idle() and (size is None or self.copies.window.allows()))
+                    part=await reader.readexactly(min(192*1024,length-len(data)))
+                    self.copies.incomingBytes+=len(part)
+                    data.extend(part)
+                return bytes(data)
+            return await asyncio.wait_for(body(),75)
         finally:
             if w:w.close()
 

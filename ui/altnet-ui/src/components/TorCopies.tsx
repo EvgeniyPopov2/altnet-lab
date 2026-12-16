@@ -11,7 +11,7 @@ type Usage={extend?:boolean;assist?:boolean;accept?:boolean;balance?:boolean;rel
 type Action="status"|"configure"|"pin"|"unpin";
 const valid=(text:string)=>/^\d{1,7}$/.test(text)&&Number(text)<=8388608;
 
-export default function TorCopies({cid}:{cid?:string}){
+export default function TorCopies({cid,embedded=false}:{cid?:string;embedded?:boolean}){
   const dialog=useRef<HTMLDialogElement>(null);
   const [usage,setUsage]=useState<Usage>(),[busy,setBusy]=useState(false);
   const [suggested,setSuggested]=useState(false);
@@ -26,7 +26,7 @@ export default function TorCopies({cid}:{cid?:string}){
   const [balance,setBalance]=useState(false);
   const [extend,setExtend]=useState(false),[assist,setAssist]=useState(false),[accept,setAccept]=useState(false);
   const [filter,setFilter]=useState(""),[order,setOrder]=useState("size");
-  const [inspect,setInspect]=useState(""),[open,setOpen]=useState(false);
+  const [inspect,setInspect]=useState(""),[open,setOpen]=useState(embedded);
   const [updated,setUpdated]=useState(0);
   const generation=useRef(0);
   const loaded=!!usage;
@@ -39,7 +39,7 @@ export default function TorCopies({cid}:{cid?:string}){
     let active=true,reading=false;
     const seq=generation.current;
     const refresh=async()=>{
-      if(document.hidden||reading||!dialog.current?.open||seq!==generation.current)return;
+      if(document.hidden||reading||(!embedded&&!dialog.current?.open)||seq!==generation.current)return;
       reading=true;
       const request={op:"status" as const,key:inspect};
       try{
@@ -56,7 +56,12 @@ export default function TorCopies({cid}:{cid?:string}){
     const timer=setInterval(refresh,20000);
     document.addEventListener("visibilitychange",refresh);
     return ()=>{active=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
-  },[open,busy,loaded,inspect,native,windows]);
+  },[open,busy,loaded,inspect,native,windows,embedded]);
+  useEffect(()=>{
+    if(embedded)void act("status");
+    // Последующие обновления статистики сохраняют редактируемые поля.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[embedded]);
   if(!native?.linuxSites&&!windows)return null;
   const items=(usage?.items??[]).filter(i=>(order!=="parts"||i.group!==undefined) &&
     (order!=="whole"||i.group===undefined) && i.cid.includes(filter.trim().toLowerCase()))
@@ -95,21 +100,10 @@ export default function TorCopies({cid}:{cid?:string}){
         "Изменение не подтверждено. Проверьте свободное место, лимит и доступность копии в браузере.");
     }finally{setBusy(false);}
   }
-  return <div className="tor-copies">
-    <button type="button" className="tc-open" data-tor-copies disabled={busy} onClick={()=>{
-      setUsage(undefined);setFilter("");setOrder("size");setOpen(true);
-      dialog.current?.showModal();dialog.current?.scrollTo(0,0);void act("status");
-    }}><HardDrive size={16}/>{cid?(pinned?.group!==undefined?"Хранятся 2 части":pinned?"Копия закреплена":"Хранить копию для сети"):"Хранилище сети"}</button>
-    <dialog ref={dialog} onClose={()=>{setOpen(false);setArchive(undefined);}} aria-label="Хранилище сети">
-      <header><div className="tc-badge"><Layers3 size={22}/></div>
-        <div className="tc-title"><h2>Хранилище сети</h2><small>Tor · Анонимный профиль</small></div>
-        <button type="button" aria-label="Обновить статистику" title="Обновить статистику" data-copy-refresh disabled={dirty||busy} onClick={()=>void act("status",inspect)}><RefreshCw size={16}/></button>
-        <button type="button" data-copy-close aria-label="Закрыть" onClick={()=>dialog.current?.close()}><X size={18}/></button>
-      </header>
-      <div className="tc-body">
+  const controls=<div className="tc-body">
       {usage && <>
         <SpaceMeter usage={usage} tor/>
-        {native?.linuxSites && open && <MovieLibrary profile="anon" available={usage.additional} refresh={()=>void act("status")}/>}
+        {!embedded && native?.linuxSites && open && <MovieLibrary profile="anon" available={usage.additional} refresh={()=>void act("status")}/>}
         <p>Копии доступны проверенным контактам, пока открыт профиль и включён взаимный обмен карточками. Просмотр сайта не включает раздачу.</p>
         <fieldset disabled={busy}>
           {native?.linuxSites&&<div className="tc-kicker"><Network size={15}/>Моя публикация</div>}
@@ -228,7 +222,22 @@ export default function TorCopies({cid}:{cid?:string}){
       {busy && <p role="status">Проверяем хранилище…</p>}
       {note && <p role="status">{note}</p>}
       {error && <p role="alert">{error}</p>}
-      </div>
+      </div>;
+  if(embedded)return <section className="tor-copies" data-network-storage="anon">
+    <button type="button" disabled={dirty||busy} data-copy-refresh onClick={()=>void act("status",inspect)}><RefreshCw size={15}/>Обновить статистику</button>
+    {controls}</section>;
+  return <div className="tor-copies">
+    <button type="button" className="tc-open" data-tor-copies disabled={busy} onClick={()=>{
+      setUsage(undefined);setFilter("");setOrder("size");setOpen(true);
+      dialog.current?.showModal();dialog.current?.scrollTo(0,0);void act("status");
+    }}><HardDrive size={16}/>{cid?(pinned?.group!==undefined?"Хранятся 2 части":pinned?"Копия закреплена":"Хранить копию для сети"):"Хранилище сети"}</button>
+    <dialog ref={dialog} onClose={()=>{setOpen(false);setArchive(undefined);}} aria-label="Хранилище сети">
+      <header><div className="tc-badge"><Layers3 size={22}/></div>
+        <div className="tc-title"><h2>Хранилище сети</h2><small>Tor · Анонимный профиль</small></div>
+        <button type="button" aria-label="Обновить статистику" title="Обновить статистику" data-copy-refresh disabled={dirty||busy} onClick={()=>void act("status",inspect)}><RefreshCw size={16}/></button>
+        <button type="button" data-copy-close aria-label="Закрыть" onClick={()=>dialog.current?.close()}><X size={18}/></button>
+      </header>
+      {controls}
     </dialog>
   </div>;
 }

@@ -766,6 +766,34 @@ class Panel:
               return {same:d.queueComplete===args[0],reused:Number(d.queueReused),bytes:Number(d.queueBytes),
                 isolated:rows[0]!==undefined && rows[1]===undefined};
             """,data["cid"])
+            # Вкладки в верхней строке. Возвращаем прокрутку в начало, чтобы
+            # при клике закреплённый заголовок не оказался поверх цели.
+            def select_tab(name):
+                selector='.an-downloads[open] [data-net-tab="'+name+'"]'
+                def point():
+                    return self.b.panel("""
+                      const el=win.document.querySelector(args[0]);
+                      el.closest('dialog').scrollTop=0;
+                      const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+                      return el.contains(win.document.elementFromPoint(x,y)) ? [x,y] : null;
+                    """,selector)
+                # После загрузки параметров диска высота диалога меняется.
+                # Не кликаем по старым координатам до окончания переразметки.
+                def stable():
+                    pos=point()
+                    if not pos:return None
+                    time.sleep(.4)
+                    return pos if point()==pos else None
+                x,y=wait(stable,"указатель над вкладкой "+name,8)
+                bx,by,scale=self.b.script(native["WINDOW"]+"const r=b.getBoundingClientRect();return [w.mozInnerScreenX+r.x,w.mozInnerScreenY+r.y,w.devicePixelRatio];")
+                x,y=round((x+bx)*scale),round((y+by)*scale)
+                assert 0<x<1440 and 0<y<1000
+                subprocess.run(["xdotool","mousemove",str(x),str(y),"click","1"],check=True,timeout=4)
+                wait(lambda:self.visible(selector+"[aria-pressed=true]"),"выбор "+name,8)
+                if name=="storage":
+                    wait(lambda:self.visible(".an-downloads[open] [data-fast-contacts]"),"встроенное хранилище",25)
+            for name in ("storage","hours","downloads"):select_tab(name)
+            proof["pointerTabs"]=True
             tap(self.b,".an-downloads[open] [aria-label='Закрыть загрузки']")
             return proof
         if op=="rename_fast":
@@ -873,6 +901,61 @@ class Panel:
             self.click("[data-network-invite]")
             self.wait("[data-network-sent]")
             return self.b.panel("return win.document.querySelector('[data-network-sent]').innerText;")
+        if op=="network_meter":
+            return self.b.panel("""
+              const read=async q=>(await win.altNetRecords.batch('media-storage',Cu.cloneInto([q],content)))[0];
+              const q=await read({op:'queue',key:''});
+              const sample=await read({op:'traffic',key:'',value:{ticket:q.ticket}});
+              return {call:sample.call,incoming:sample.incoming,outgoing:sample.outgoing,
+                scheduled:q.schedule?.enabled===true,muted:q.schedule?.sharingPaused===true,
+                volumes:q.items[0]?.present??0,paused:q.paused};
+            """)
+        if op=="network_control":
+            self.home()
+            self.fast()
+            opener="[data-download-center]"
+            box=".an-downloads[open] "
+            tap(self.b,opener)
+            self.wait(box+"[data-net-share]:enabled")
+            def press(selector):
+                # Клавиатурный ввод даёт настоящее пользовательское действие и
+                # не зависит от высоты закреплённой шапки прокручиваемого окна.
+                def focus():
+                    return self.b.panel("""
+                      const el=win.document.querySelector(args[0]);
+                      if(!el||el.disabled||!el.getClientRects().length)return false;
+                      el.scrollIntoView(Cu.cloneInto({block:'center',behavior:'instant'},content));
+                      el.focus();
+                      return win.document.activeElement===el;
+                    """,box+selector)
+                wait(focus,selector,20)
+                subprocess.run(["xdotool","key","--clearmodifiers","space"],check=True,timeout=4)
+            if data["action"]=="sharing":
+                press("[data-net-tab=storage]")
+                self.wait(box+"[data-network-storage=fast] [data-fast-contacts]")
+                press("[data-net-share]")
+                self.wait(box+"[data-net-share][aria-pressed="+str(data["paused"]).lower()+"]:enabled")
+            else:
+                press("[data-net-tab=hours]")
+                self.wait(box+"[data-net-enabled]")
+                if data["paused"]:
+                    assert self.b.panel("return !win.document.querySelector('[data-net-enabled]').checked;")
+                    press("[data-net-enabled]")
+                    # Только послезавтра. В момент теста окно гарантированно закрыто.
+                    keep=self.b.panel("return (new Date().getUTCDay()+1)%7;")
+                    for i in range(7):
+                        if i!=keep:press(f".nc-days button:nth-child({i+1})")
+                else:
+                    wait(lambda:self.b.panel("return !!win.document.querySelector('[data-net-enabled]')?.checked;"),"расписание пережило перезапуск",35)
+                    press("[data-net-enabled]")
+                press("[data-net-save]")
+                self.wait(box+("[data-net-mode=outside]" if data["paused"] else "[data-net-mode=open]"))
+            row=self.b.panel("""
+              const d=win.document.querySelector(".an-downloads[open] [data-traffic-in]").dataset;
+              return {incoming:Number(d.trafficIn),outgoing:Number(d.trafficOut)};
+            """)
+            press("[aria-label='Закрыть загрузки']")
+            return row
         if op=="network_ui":
             return self.b.panel("""const d=win.document.querySelector('[data-network-offer]');
                 return {sender:d?.dataset.networkOffer,issuer:d?.querySelector('code')?.textContent,

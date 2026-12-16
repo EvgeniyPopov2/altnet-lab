@@ -479,6 +479,21 @@ class Fast(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):fast.parse_neighbor(bad,self.stamped())
         with self.assertRaises(ValueError):fast.parse_neighbor(dict(assist=True,offer=self.cid,size=1),{})
 
+    async def test_publication_gate_and_call_never_clear_pins(self):
+        w=SimpleNamespace(write=unittest.mock.Mock(),drain=AsyncMock())
+        store.pin(self.cid,self.data)
+        self.manager.window.allows=lambda upload=False:not upload
+        with self.assertRaises(ValueError):
+            await self.manager.send(self.peers[0],dict(cid=self.cid,auto=False),w)
+        self.manager.window.allows=lambda upload=False:True
+        await self.manager.command(dict(op="priority",busy=True))
+        self.assertFalse(self.manager.idle())
+        await self.manager.command(dict(op="priority",busy=False))
+        self.assertTrue(self.manager.idle())
+        self.assertEqual(store.read(self.cid),self.data)
+        self.assertEqual(self.manager.report()["outgoingBytes"],0)
+        w.write.assert_not_called()
+
     async def test_withdrawal_while_sending_prevents_bytes(self):
         m=await self.forward()
         writer=SimpleNamespace(write=unittest.mock.Mock(),drain=AsyncMock())
