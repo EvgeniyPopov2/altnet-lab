@@ -40,3 +40,103 @@ def verify(data,cid):
         seen.add(block)
         pos=end
     if root not in seen:raise ValueError("Корневой блок отсутствует")
+
+# Систематический код (6,4) над GF(256), полином x^8+x^4+x^3+x^2+1.
+# Строки P и Q независимы для любой пары потерянных исходных полос.
+_ROWS = ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1), (1,1,1,1), (1,2,4,8))
+GROUPS = (0,1,2)
+HEADER = 4+32+32
+
+
+def _mul(a,b):
+    v=0
+    while b:
+        if b&1:v^=a
+        a=(a<<1) ^ (0x11d if a&128 else 0)
+        b>>=1
+    return v
+
+
+def _combine(row,blocks):
+    # translate и сложение целых работают в нативном коде. Нет цикла Python по байтам.
+    v=0
+    for coefficient,data in zip(row,blocks):
+        if coefficient:
+            if coefficient!=1:
+                data=bytes(data).translate(bytes(_mul(coefficient,x) for x in range(256)))
+            v^=int.from_bytes(data,"little")
+    return v.to_bytes(len(blocks[0]),"little")
+
+
+def pair_size(size):
+    if type(size) is not int or not 0<size<=MAX_CAR:raise ValueError()
+    return HEADER+2*((size+3)//4)
+
+
+def part_name(cid,group=None):
+    if group is not None and (type(group) is not int or group not in GROUPS):raise ValueError()
+    return site_cid(cid)+(".car" if group is None else ".p"+str(group))
+
+
+def stored_item(name,size):
+    stem,_,ext=name.rpartition(".")
+    if ext=="car":
+        return dict(cid=site_cid(stem),bytes=size)
+    if ext in ("p0","p1","p2"):
+        if not HEADER<size<=pair_size(MAX_CAR) or (size-HEADER)%2:raise ValueError()
+        return dict(cid=site_cid(stem),bytes=size,group=int(ext[1]))
+
+
+def _checksum(cid,group,head,payload):
+    h=hashlib.sha256(b"altnet-pair-v1\0"+part_name(cid,group).encode("ascii")+head)
+    h.update(payload)
+    return h.digest()
+
+
+def encode_pair(data,cid,group):
+    part_name(cid,group)
+    width=(pair_size(len(data))-HEADER)//2
+    padded=data.ljust(4*width,b"\0")
+    if group==2:
+        blocks=[padded[i:i+width] for i in range(0,len(padded),width)]
+        payload=b"".join(_combine(row,blocks) for row in _ROWS[4:])
+    elif group in (0,1):
+        payload=padded[group*2*width:(group+1)*2*width]
+    else:raise ValueError()
+    head=len(data).to_bytes(4,"big")+hashlib.sha256(data).digest()
+    return head+_checksum(cid,group,head,payload)+payload
+
+
+def unpack_pair(data,cid,group):
+    head=data[:36]
+    size=int.from_bytes(head[:4],"big")
+    payload=memoryview(data)[HEADER:]
+    if (group is None or len(data)!=pair_size(size) or
+            data[36:HEADER]!=_checksum(cid,group,head,payload)):raise ValueError()
+    half=len(payload)//2
+    return head,{2*group:payload[:half],2*group+1:payload[half:]}
+
+
+def restore(head,parts,cid):
+    size=int.from_bytes(head[:4],"big")
+    width=(pair_size(size)-HEADER)//2
+    if len(head)!=36 or len(parts)!=4 or any(type(i) is not int or not 0<=i<6 or
+            len(part)!=width for i,part in parts.items()):raise ValueError()
+    # Обращаем только матрицу 4x4. Целые исходные полосы не пересчитываем.
+    matrix=[list(_ROWS[k]+_ROWS[i]) for i,k in enumerate(parts)]
+    for i in range(4):
+        pivot=next(j for j in range(i,4) if matrix[j][i])
+        matrix[i],matrix[pivot]=matrix[pivot],matrix[i]
+        inv=next(k for k in range(1,256) if _mul(matrix[i][i],k)==1)
+        matrix[i]=[_mul(x,inv) for x in matrix[i]]
+        for j in range(4):
+            if j!=i and matrix[j][i]:
+                factor=matrix[j][i]
+                matrix[j]=[x^_mul(factor,y) for x,y in zip(matrix[j],matrix[i])]
+    blocks=list(parts.values())
+    data=b"".join(parts[i] if i in parts else _combine(matrix[i][4:],blocks) for i in range(4))
+    if any(data[size:]):raise ValueError()
+    data=data[:size]
+    if hashlib.sha256(data).digest()!=head[4:]:raise ValueError()
+    verify(data,cid)
+    return data

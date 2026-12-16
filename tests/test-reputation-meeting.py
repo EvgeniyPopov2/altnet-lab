@@ -19,6 +19,107 @@ import anonymous_reputation_transport as transport
 class Showcases(unittest.IsolatedAsyncioTestCase):
     cid = 'bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq'
 
+    @unittest.skipUnless(sys.platform=="linux","Linux isolated startup")
+    def test_isolated_launch_resolves_sibling_modules(self):
+        import subprocess
+        import tempfile
+        import shutil
+        with tempfile.TemporaryDirectory() as temp:
+            for parent in (ROOT/"scripts",ROOT/"browser/tor-browser/linux"):
+                for src in parent.glob("*.py"):
+                    if src.name.startswith(("bridge_","anonymous_")) or src.name in {
+                            "site_onion.py","site_mesh.py","contact_sync.py","mailbox_bridge.py","reputation_mailbox.py","replica_car.py"}:
+                        shutil.copyfile(src,Path(temp)/src.name)
+            subprocess.run([sys.executable,"-IB","-c","import runpy;runpy.run_path('reputation_mailbox.py')"],
+                           cwd=temp,check=True,timeout=12)
+
+    def test_stripes_hidden_from_old_peers_and_assignments_are_distinct(self):
+        store=Mock()
+        status={"quota":512,"items":[{"cid":self.cid,"group":1}]}
+        store.tor_status.return_value=status
+        with patch.object(mail,"replica_store",return_value=store):
+            self.assertIsNone(mail.replica_tags({"scope":"a"*64}))
+            offer=mail.replica_tags({"scope":"a"*64},True)
+        self.assertFalse(mail.matches_copy(offer,self.cid))
+        planner=mail.Distribution()
+        with patch.object(mail.time,"monotonic",return_value=1) as now:
+            planner.assign(2,1,self.cid,offer)
+            self.assertIsNone(planner.assign(2,2,self.cid))
+            self.assertEqual(planner.assign(0,0,self.cid),0)
+            self.assertEqual(planner.assign(3,3,self.cid),2)
+            self.assertIsNone(planner.assign(4,4,self.cid))
+            now.return_value=120
+            planner.assign(2,1,self.cid,offer)
+            now.return_value=185
+            self.assertEqual(planner.assign(4,4,self.cid),0)
+            self.assertEqual(planner.assign(5,5,self.cid),2)
+
+    def test_assignment_signature_binds_cid_group_size_content_and_pair(self):
+        key=mail.ed25519.Ed25519PrivateKey.generate()
+        digest=hashlib.sha256(b"public CAR").digest()
+        sig=mail.b64(key.sign(mail.manifest(self.cid,0,10,digest)))
+        with patch.object(mail.x509,"load_der_x509_certificate") as cert:
+            cert.return_value.public_key.return_value=key.public_key()
+            def check(group=0,cid=self.cid,size=10,value=digest):
+                return mail.check_manifest(dict(signature=sig,group=group),b"cert",cid,size,value)
+            self.assertEqual(check(),0)
+            for args in (dict(group=True),dict(group=1),dict(group=3),dict(size=11),dict(value=b"x"*32),
+                         dict(cid=self.cid[:-2]+"aa")):
+                with self.assertRaises(ValueError):check(**args)
+            cert.return_value.public_key.return_value=mail.ed25519.Ed25519PrivateKey.generate().public_key()
+            with self.assertRaises(ValueError):check()
+
+    async def test_one_missing_pair_still_renders_and_duplicate_never_counts(self):
+        store=Mock()
+        store.read.side_effect=FileNotFoundError()
+        routes={i:Mock(index=i,route={"showcase":{"scope":"a"*64}},current=lambda:True) for i in range(3)}
+        for i,r in routes.items():
+            r.fetch_pair=AsyncMock(return_value=(b"h",{2*i:b"x",2*i+1:b"y"}))
+        routes[0].fetch_pair.side_effect=ValueError()
+        with patch.object(mail,"replica_store",return_value=store), patch.object(mail,"emit") as emit, \
+                patch.object(mail,"restore",return_value=b"car") as decode:
+            for loc in ([[0,0]],[[1,1],[2,1]],[[0,0],[1,1]]):
+                with self.assertRaises(ValueError):await mail.recover(1,routes[0],routes,self.cid,loc)
+            emit.assert_not_called()
+            await mail.recover(1,routes[0],routes,self.cid,[[0,0],[1,1],[2,2]])
+            self.assertEqual(set(decode.call_args.args[1]),{2,3,4,5})
+            self.assertEqual(emit.call_args.kwargs["chunk"],mail.b64(b"car"))
+
+    async def test_v4_sees_no_stripe_plan_and_cannot_request_an_assignment(self):
+        plan=dict(cid=self.cid,bytes=1056,striped=True)
+        local=dict(items=[self.cid],token="signed")
+        writer=Mock(drain=AsyncMock())
+        with patch.object(mail,"_read",AsyncMock(return_value={"card":None})) as request, \
+                patch.object(mail,"publication_offer",return_value=plan), \
+                patch.object(mail,"_write",AsyncMock()) as reply:
+            await mail.serve_showcase(None,writer,local,lambda:True,asyncio.Semaphore(2),
+                                      True,mail.Distribution(),(0,0),True)
+            self.assertIsNone(reply.await_args.args[1]["seed"])
+            for query in ({"stripe":self.cid},{"part":self.cid,"group":0}):
+                request.return_value=query
+                with self.assertRaises(ValueError):
+                    await mail.serve_showcase(None,writer,local,lambda:True,asyncio.Semaphore(2),
+                                              True,mail.Distribution(),(0,0),True)
+
+    async def test_conflicting_archives_never_merge_and_revoked_local_pair_stops_delivery(self):
+        store=Mock()
+        store.read.side_effect=FileNotFoundError()
+        routes={i:Mock(index=i,route={"showcase":{"scope":"a"*64}},current=lambda:True) for i in range(2)}
+        for i,r in routes.items():
+            r.fetch_pair=AsyncMock(return_value=(bytes([i]),{2*i:b"x",2*i+1:b"y"}))
+        with patch.object(mail,"replica_store",return_value=store), patch.object(mail,"emit") as emit, \
+                patch.object(mail,"restore",return_value=b"car") as decode, \
+                patch.object(mail,"unpack_pair",return_value=(bytes([1]),{0:b"x",1:b"y"})):
+            with self.assertRaises(ValueError):
+                await mail.recover(1,routes[0],routes,self.cid,[[0,0],[1,1]])
+            decode.assert_not_called()
+            store.read.side_effect=None
+            store.available.side_effect=[True,False]
+            with self.assertRaises(ValueError):
+                await mail.recover(1,routes[1],routes,self.cid,[[1,1]])
+            decode.assert_called_once()
+            emit.assert_not_called()
+
     async def test_close_during_auth_cleanup_does_not_enter_backoff(self):
         catalog = mail.Showcase(None, None, {"index": 2}, None, None, Mock(side_effect=[True, False]))
         catalog.request = Mock(side_effect=RuntimeError("controller closed"))

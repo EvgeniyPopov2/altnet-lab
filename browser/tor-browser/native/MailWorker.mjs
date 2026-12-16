@@ -95,11 +95,15 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       job.check();
       if(job.index!==event.index)throw Error();
       if(event.standby===true){
-        if(job.replica || !job.mirror || job.bytes || "end" in event || "chunk" in event)throw Error();
+        if(job.assignment || job.replica || !job.mirror || job.bytes || "end" in event || "chunk" in event)throw Error();
         job.finish(true,true);
         return;
       }
       if("end" in event){
+        if(job.assignment && event.end===true){
+          if(![0,1,2].includes(event.group))throw Error();
+          job.assignment.group=event.group;
+        }else if("group" in event)throw Error();
         job.finish(event.end===true && !!job.bytes && job.bytes.length===job.offset);
         return;
       }
@@ -130,7 +134,8 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     check();
     mirroring=true;
     try{
-      const car=await download(child,route,cid,check,Date.now()+110000,false,bytes);
+      const assignment=event.striped===true?{}:undefined;
+      const car=await download(child,route,cid,check,Date.now()+110000,false,bytes,assignment);
       check();
       if(car===null){
         standby.set(index,{cid,bytes,issued:Date.now()});
@@ -138,7 +143,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       }
       await box.verifyMirror(car,cid);
       check();
-      await saveMirror(cid,car,check);
+      await saveMirror(cid,car,check,assignment?.group);
     }finally{mirroring=false;}
   }
   function pruneStandby(){
@@ -188,11 +193,16 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       return;
     }
   }
+  async function stripeGroup(offer,cid){
+    for(const group of [0,1,2]){
+      if(offer.tags.has(await digest("altnet-stripe-v1:"+group+":"+offer.salt+":"+cid)))return group;
+    }
+  }
   async function lookup(cid,scope){
     valid();scope();
     if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
     const deadline=Date.now()+118000;
-    const tried=new Set(),matches=new WeakMap();
+    const tried=new Set(),matches=new WeakMap(),stripes=new WeakMap();
     // Сверяем CID с объявлениями в памяти родителя. Ожидание отключённого
     // автора не мешает использовать готовую копию другого участника.
     while(Date.now()<deadline){
@@ -200,6 +210,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       if(phase==="policy" || phase==="idle" || reads.size>=2)break;
       const child=proc;
       let candidate,replica=false,waiting=!snapshot;
+      const pairs=new Map();
       for(const r of snapshot?.routes??[]){
         if(!r.showcase || r.expires<=Date.now()/1000)continue;
         const index=r.index,offer=offers.get(index);
@@ -216,9 +227,35 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           if(offers.get(index)===offer && matches.get(offer)){
             candidate=r;replica=true;break;
           }
+          if(!stripes.has(offer))stripes.set(offer,await stripeGroup(offer,cid));
+          valid();scope();
+          const group=stripes.get(offer);
+          if(group!==undefined && offers.get(index)===offer && !pairs.has(group))pairs.set(group,r);
         }
         if(!candidate && sources.get(index)?.includes(cid) && !tried.has("site"+index))candidate=r;
         if(snapshot?.replicaScope && !offers.has(index))waiting=true;
+      }
+      // Одна удалённая пара может дополнить собственные части. Передаём
+      // только адреса из подтверждённых в этом сеансе карточек с меткой CID.
+      if(!replica && pairs.size && child && child===proc && reads.size<2){
+        const parts=Array.from(pairs,([group,r])=>[r.index,group]);
+        const key="parts"+JSON.stringify(parts);
+        if(!tried.has(key)){
+          tried.add(key);
+          const check=()=>{
+            scope();
+            for(const r of pairs.values()){
+              if(!sources.has(r.index)||r.expires<=Date.now()/1000||!(offers.get(r.index)?.until>Date.now()))throw Error();
+            }
+          };
+          try{
+            const car=await download(child,pairs.values().next().value,cid,check,deadline,true,undefined,undefined,parts);
+            check();valid();
+            await box.verifyMirror(car,cid);
+            check();valid();
+            return car;
+          }catch{ /* Если частей не хватило, проверяем автора и новые объявления. */ }
+        }
       }
       if(!candidate){
         if(!waiting || Date.now()>deadline-18000)break;
@@ -235,11 +272,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     }
     throw Error("У проверенных контактов Tor нет доступной копии");
   }
-  function download(child,{index,expires},cid,scope,deadline,replica,mirror){
+  function download(child,{index,expires},cid,scope,deadline,replica,mirror,assignment,parts){
     return new Promise((resolve,reject)=>{
       const lookup=++request;
       let watch;
-      const job={index,offset:0,mirror,replica,check(){
+      const job={index,offset:0,mirror,replica,assignment,check(){
         valid();scope();
         if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
            !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
@@ -257,7 +294,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       }
       reads.set(lookup,job);
       watch=after(checkScope,500);
-      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
+      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
     });
   }
   const schedule=ms=>{
@@ -506,7 +543,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     cancelStandby(){standby.clear();},
     // В настройках показываем число различных владельцев, объявивших
     // именно этот CID. Выданное разрешение на загрузку ещё не копия.
-    async copyReport(cid){
+    async copyReport(cid,striped=false){
       valid();
       const current=snapshot;
       if(!current?.routes.some(r=>r.showcase?.items.includes(cid)))return null;
@@ -514,11 +551,14 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       for(const {index,expires,showcase} of current.routes){
         const offer=offers.get(index);
         if(!showcase || !sources.has(index) || !offer?.tags || offer.until<=Date.now())continue;
+        const group=striped?await stripeGroup(offer,cid):undefined;
         const tag=await digest("altnet-replica-v1:"+offer.salt+":"+cid);
         valid();
         if(current!==snapshot)return null;
-        if(expires>Date.now()/1000 && offers.get(index)===offer && offer.tags.has(tag))
-          owners.add(current.peers[index].issuer);
+        if(expires>Date.now()/1000 && offers.get(index)===offer){
+          if(striped && group!==undefined)owners.add(group);
+          if(!striped && offer.tags.has(tag))owners.add(current.peers[index].issuer);
+        }
       }
       return owners.size;
     },

@@ -14,7 +14,7 @@ import time
 import pywintypes
 import win32file
 from windows_mail import private_access
-from replica_car import verify
+from replica_car import verify, part_name, stored_item, encode_pair, unpack_pair, GROUPS
 from site_onion import MAX_CAR, site_cid
 
 MIB = 1024**2
@@ -122,11 +122,13 @@ def tor_status(state):
     items = []
     if os.path.lexists(state):
         directory(state)
-        for f in sorted(state.glob("*.car")):
-            cid = site_cid(f.stem)
+        for f in sorted(state.iterdir()):
+            if f.suffix.lower() not in (".car",".p0",".p1",".p2"):
+                continue
             size = file_info(f).st_size
-            require(0 < size <= MAX_CAR and len(items) < MAX_PINS and f.name == cid+".car")
-            items.append(dict(cid=cid, bytes=size))
+            item = stored_item(f.name,size)
+            require(item and 0 < size <= MAX_CAR and len(items) < MAX_PINS)
+            items.append(item)
     used = sum(it["bytes"] for it in items)
     free = shutil.disk_usage(state.parent).free
     return dict(**cfg, online=True, distribute=False, items=items, used=used,
@@ -141,20 +143,27 @@ def fits(status,size):
     return type(size) is int and 0 < size <= min(MAX_CAR,status["additional"]) and len(status["items"]) < MAX_PINS
 
 
+def existing(state,cid):
+    matches=[state/part_name(cid,g) for g in (None,*GROUPS) if os.path.lexists(state/part_name(cid,g))]
+    require(len(matches)<=1)
+    return matches[0] if matches else None
+
+
 def accepts(state,cid,size):
     if not settings(state)["automatic"] or os.path.lexists(exclusion(state,cid)):
         return False
-    return not os.path.lexists(state/(cid+".car")) and fits(tor_status(state),size)
+    return not existing(state,cid) and fits(tor_status(state),size)
 
 
-def available(cid,*,state):
-    return bool(settings(state)["quota"] and file_info(state/(site_cid(cid)+".car")).st_size)
+def available(cid,*,state,group=None):
+    return bool(settings(state)["quota"] and file_info(state/part_name(cid,group)).st_size)
 
 
-def read(cid,*,state):
-    require(available(cid,state=state))
-    data = read_file(state/(cid+".car"),MAX_CAR)
-    verify(data,cid)
+def read(cid,*,state,group=None):
+    require(available(cid,state=state,group=group))
+    data = read_file(state/part_name(cid,group),MAX_CAR)
+    if group is None:verify(data,cid)
+    else:unpack_pair(data,cid,group)
     return data
 
 
@@ -166,10 +175,13 @@ def tor_control(command,stream):
     require(op in ("configure","pin","mirror","unpin"))
     if op != "configure":
         cid = site_cid(command["cid"])
-        path = state/(cid+".car")
+        group = command.get("group")
+        require(group is None or op == "mirror")
+        path = state/part_name(cid,group)
         if op != "unpin":
             data = stream.read(MAX_CAR+1)
             verify(data,cid)
+            if group is not None:data=encode_pair(data,cid,group)
     with writing(state):
         if op == "configure":
             quota,reserve = command["quota"],command["reserve"]
@@ -179,6 +191,8 @@ def tor_control(command,stream):
             cfg = dict(quota=quota*MIB,reserve=reserve*MIB,automatic=auto and quota>0)
             store(state/"policy.json",json.dumps(cfg).encode("ascii"))
         elif op == "unpin":
+            path = existing(state,cid)
+            require(path)
             file_info(path)
             store(exclusion(state,cid),b'1')
             path.unlink()
@@ -186,8 +200,9 @@ def tor_control(command,stream):
             status = tor_status(state)
             require(status["quota"] and (op != "mirror" or status["automatic"]
                     and not os.path.lexists(exclusion(state,cid))))
+            require(existing(state,cid) in (None,path))
             if os.path.lexists(path):
-                read(cid,state=state)
+                read(cid,state=state,group=group)
             else:
                 require(fits(status,len(data)))
                 store(path,data)

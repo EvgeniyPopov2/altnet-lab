@@ -65,6 +65,34 @@ class WindowsMail(unittest.TestCase):
             with self.assertRaises(ValueError):do("unpin")
             self.assertEqual((Path(folder)/"link").read_bytes(),car)
 
+    def test_striped_mirror_removal_and_pause(self):
+        import base64, hashlib, io
+        import windows_replicas as disk
+        import replica_car as codec
+        payload=b"site"*9
+        root=b"\x01\x55\x12\x20"+hashlib.sha256(payload).digest()
+        cid="b"+base64.b32encode(root).decode().lower().rstrip("=")
+        header=b"\xa2\x65roots\x81\xd8\x2a\x58\x25\x00"+root+b"\x67version\x01"
+        car=bytes([len(header)])+header+bytes([len(root)+len(payload)])+root+payload
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,ALTNET_REPLICA_PROFILE=folder):
+            scope="b"*64
+            state=disk.tor_state(scope)
+            def do(op,**kw):
+                return disk.tor_control(dict(namespace=scope,op=op,cid=cid,**kw),io.BytesIO(car))
+            do("configure",quota=1,reserve=0,automatic=True)
+            with self.assertRaises(ValueError):do("pin",group=0)
+            with self.assertRaises(ValueError):do("mirror",group=True)
+            items=do("mirror",group=0)["items"]
+            self.assertEqual(items,[dict(cid=cid,group=0,bytes=codec.pair_size(len(car)))])
+            self.assertEqual(disk.read(cid,state=state,group=0),codec.encode_pair(car,cid,0))
+            with self.assertRaises(FileNotFoundError):disk.read(cid,state=state)
+            with self.assertRaises(ValueError):do("mirror",group=2)
+            do("configure",quota=0,reserve=0)
+            with self.assertRaises(ValueError):disk.read(cid,state=state,group=0)
+            self.assertEqual(do("unpin")["items"],[])
+            do("configure",quota=1,reserve=0,automatic=True)
+            with self.assertRaises(ValueError):do("mirror",group=1)
+
     def test_exact_owner_of_connected_socket(self):
         with socket.socket() as listener:
             listener.bind(('127.0.0.1',0))

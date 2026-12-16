@@ -43,7 +43,7 @@ try{
         if(bucket!=="tor-replica-settings")throw Error();
         const {op,key,value}=action;
         window.ops.push(op);
-        if(op==="configure"){s.quota=value.quota*mib;s.reserve=value.reserve*mib;s.automatic=value.automatic;s.distribute=value.distribute;}
+        if(op==="configure"){s.quota=value.quota*mib;s.reserve=value.reserve*mib;s.automatic=value.automatic;s.distribute=value.distribute;s.striped=value.striped;s.custodians=value.striped?2:0;}
         if(op==="pin"){
           if(key!==cid||value!==undefined||!s.quota)throw Error();
           s.items=[{cid,bytes:1056}];s.used=1056;
@@ -69,6 +69,8 @@ try{
     await control("auto").check();
     assert.ok(await control("apply").isDisabled());
     await control("distribute").check();
+    assert.ok(!await control("striped").isChecked());
+    await control("striped").check();
     await control("reserve").fill("-1");
     await dialog.locator('[data-copy-preset="128"]').click();
     assert.ok(await control("apply").isDisabled());
@@ -77,12 +79,16 @@ try{
     await dialog.getByText("Лимит сохранён.").waitFor();
     assert.deepEqual(await p.evaluate(()=>window.ops),["status","configure"]);
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await dialog.getByText("4 из 6 частей").waitFor();
+    assert.equal(await dialog.locator(".tc-present").count(),2);
+    await dialog.evaluate(el=>{el.scrollTop=0;});
     if(shots)await p.screenshot({path:join(shots,"copies-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
     await control("pin").click();
     await dialog.locator('[data-copy-count="1"]').waitFor();
     await control("close").click();
     await p.locator("[data-tor-copies]").first().click();
     assert.ok(await control("auto").isChecked()&&await control("distribute").isChecked());
+    assert.ok(await control("striped").isChecked());
     await control("pause").click();
     await dialog.getByText("Раздача копий выключена").waitFor();
     assert.ok(!await control("auto").isChecked()&&await control("distribute").isChecked());

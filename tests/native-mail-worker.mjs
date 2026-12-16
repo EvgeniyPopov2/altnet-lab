@@ -115,6 +115,49 @@ test("смена подписанной подборки и повреждённ
   assert.equal(saves,0);
   await worker.close();
 });
+test("части сохраняются только после проверки полного CAR и назначения пары",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const steps=[];
+  const {worker,emit,writes}=await connectedWorker(false,()=>({cids:[siteCid]}),false,"replica",{
+    verify:async(bytes,cid)=>{steps.push(["check",bytes.byteLength,cid]);},
+    save:async(cid,bytes,current,group)=>{current();steps.push(["pair",group]);}
+  });
+  await emit({type:"showcase",seq:1,index:0});
+  let lookup=0;
+  for(const group of [null,true,3,0]){
+    await emit({type:"seed",index:0,cid:siteCid,bytes:2,striped:true});
+    assert.equal(writes.at(-1).striped,true);
+    await emit({type:"site",lookup:++lookup,index:0,size:2,chunk:"AQI"});
+    await emit({type:"site",lookup,index:0,end:true,group});
+  }
+  assert.deepEqual(steps,[["check",2,siteCid],["pair",0]]);
+  await worker.close();
+});
+test("пары ищутся без контакта издателя и не засчитываются как целые копии",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const checks=[];
+  const {worker,emit,writes}=await connectedWorker(false,()=>({cids:[]}),false,"twoOwners",{
+    verify:async(car,cid)=>{checks.push([car.byteLength,cid]);}
+  });
+  for(const index of [0,1]){
+    await emit({type:"showcase",seq:1+index,index});
+    const salt=String(index).repeat(32);
+    const tag=createHash("sha256").update("altnet-stripe-v1:"+index+":"+salt+":"+siteCid).digest("hex");
+    await emit({type:"replicas",index,offer:{salt,tags:[tag]}});
+  }
+  assert.equal(await worker.copyReport(siteCid),0);
+  assert.equal(await worker.copyReport(siteCid,true),2);
+  const result=worker.lookup(siteCid,()=>{});
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+  assert.deepEqual(writes.at(-1).parts,[[0,0],[1,1]]);
+  await emit({type:"site",index:0,lookup:1,size:2,chunk:"AQI"});
+  await emit({type:"site",index:0,lookup:1,end:true});
+  assert.equal((await result).byteLength,2);
+  assert.deepEqual(checks,[[2,siteCid]]);
+  await worker.close();
+});
 const replicaOffer=(cid,salt="1".repeat(32))=>({salt,tags:[
   createHash("sha256").update("altnet-replica-v1:"+salt+":"+cid).digest("hex")
 ]});

@@ -2,6 +2,7 @@
 import base64
 import concurrent.futures
 import hashlib
+import itertools
 import io
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import patch
 root=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(root/"scripts"),str(root/"browser/tor-browser/linux")]
 import network_store as store
+import replica_car as codec
 
 
 def fixture(payload):
@@ -35,6 +37,53 @@ class Replicas(unittest.TestCase):
         ctx=patch.object(store,"STATE",self.parent/"policy")
         ctx.start();self.addCleanup(ctx.stop)
         self.a,self.b=fixture(b"a"),fixture(b"b")
+
+    def test_every_four_of_six_with_padding_and_corruption(self):
+        for size in (250,251,252,253):
+            cid,data=fixture(bytes(range(size)))
+            stripes={}
+            for group in codec.GROUPS:
+                pair=codec.encode_pair(data,cid,group)
+                self.assertEqual(len(pair),codec.pair_size(len(data)))
+                head,parts=codec.unpack_pair(pair,cid,group)
+                stripes.update(parts)
+                for bad in (pair[:-1],pair+b"x",pair[:-1]+bytes([pair[-1]^1])):
+                    with self.assertRaises(ValueError):codec.unpack_pair(bad,cid,group)
+                with self.assertRaises(ValueError):codec.unpack_pair(pair,cid,(group+1)%3)
+                with self.assertRaises(ValueError):codec.unpack_pair(pair,self.a[0],group)
+            for keys in itertools.combinations(range(6),4):
+                self.assertEqual(codec.restore(head,{i:stripes[i] for i in reversed(keys)},cid),data)
+            with self.assertRaises(ValueError):codec.restore(head,parts,cid)
+            with self.assertRaises(ValueError):codec.restore(head,{i:stripes[i] for i in range(4)},self.b[0])
+            with self.assertRaises(ValueError):codec.restore(head,{0:stripes[1],1:stripes[1],2:stripes[2],3:stripes[3]},cid)
+
+    def test_pair_charged_at_stored_size_and_never_advertised_as_full(self):
+        scope="d"*64
+        state=store.tor_state(scope)
+        cid,data=fixture(os.urandom(1500001))
+        def action(op,**kw):
+            return store.tor_control(dict(op=op,namespace=scope,cid=cid,**kw),io.BytesIO(data))
+        action("configure",quota=1,reserve=0,automatic=True)
+        for group in (True,-1,3,"0"):
+            with self.assertRaises(ValueError):action("mirror",group=group)
+        with self.assertRaises(ValueError):action("pin",group=1)
+        with self.assertRaises(ValueError):action("mirror")
+        self.assertTrue(store.accepts(state,cid,codec.pair_size(len(data))))
+        record=action("mirror",group=2)
+        self.assertEqual(record["used"],codec.pair_size(len(data)))
+        self.assertEqual(record["items"],[dict(cid=cid,bytes=record["used"],group=2)])
+        with self.assertRaises(ValueError):action("mirror",group=1)
+        self.assertFalse(store.available(cid,state=state))
+        with self.assertRaises(FileNotFoundError):store.read(cid,state=state)
+        self.assertEqual(store.read(cid,state=state,group=2),codec.encode_pair(data,cid,2))
+        action("configure",quota=0,reserve=0)
+        with self.assertRaises(FileNotFoundError):store.read(cid,state=state,group=2)
+        action("configure",quota=1,reserve=0,automatic=True)
+        path=Path(store.settings(state)["path"])/(cid+".p2")
+        path.write_bytes(path.read_bytes()[:-2])
+        with self.assertRaises(ValueError):store.read(cid,state=state,group=2)
+        self.assertEqual(action("unpin")["used"],0)
+        with self.assertRaises(ValueError):action("mirror",group=2)
 
     def test_integrity_limit_and_restart(self):
         self.assertEqual(store.status()["quota"],0)
@@ -204,4 +253,3 @@ class Replicas(unittest.TestCase):
 
 
 if __name__=="__main__":unittest.main()
-

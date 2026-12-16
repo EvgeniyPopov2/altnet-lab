@@ -16,7 +16,7 @@ import tempfile
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 from site_onion import MAX_CAR, site_cid
-from replica_car import verify
+from replica_car import verify, part_name, stored_item, encode_pair, unpack_pair, GROUPS
 
 STATE=Path.home()/".local/share/altnet/replica-policy"
 GIB=2**30
@@ -76,10 +76,10 @@ def save_policy(state,cfg):
     finally:tmp.unlink(missing_ok=True)
 
 
-def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=None):
+def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=None,striped=None):
     if any(type(n) is not int or not 0<=n<2**63 for n in (quota,reserve)):
         raise ValueError("Проверьте квоту и резерв")
-    if any(v is not None and type(v) is not bool for v in (automatic,distribute)):
+    if any(v is not None and type(v) is not bool for v in (automatic,distribute,striped)):
         raise ValueError()
     with policy_lock(state):
         cfg=settings(state)
@@ -103,6 +103,7 @@ def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=Non
         if state:
             if automatic is not None:cfg["automatic"]=automatic
             if distribute is not None:cfg["distribute"]=distribute
+            if striped is not None:cfg["striped"]=striped
             if not quota:cfg["automatic"]=False
         save_policy(state or STATE,cfg)
 
@@ -128,23 +129,33 @@ def allowed(state,cfg,cid):
                 and not os.path.lexists(exclusion(state,cid)))
 
 
+def existing(entries,cid):
+    matches=[part_name(cid,g) for g in (None,*GROUPS) if part_name(cid,g) in entries]
+    if len(matches)>1:raise ValueError()
+    return matches[0] if matches else None
+
+
 def accepts(state,cid,size):
     cfg=settings(state)
     if type(size) is not int or not 0<size<=MAX_CAR or not allowed(state,cfg,cid):return False
     with store(cfg) as fd:
         entries=os.listdir(fd)
-        return (cid+".car" not in entries and len(entries)<MAX_PINS
+        return (not existing(entries,cid) and len(entries)<MAX_PINS
                 and size<=capacity(fd,cfg)["additional"])
 
 
-def pin(cid,data,*,state=None,automatic=False):
+def pin(cid,data,*,state=None,automatic=False,group=None):
     verify(data,cid)
+    name=part_name(cid,group)
+    if group is not None:
+        if not automatic:raise ValueError()
+        data=encode_pair(data,cid,group)
     with policy_lock(state):
         cfg=settings(state)
         if not cfg or not cfg["quota"]:raise ValueError("Выделите место для публичных реплик")
         if automatic and (not state or not allowed(state,cfg,cid)):raise ValueError("Автоприём отключён")
         with store(cfg) as fd:
-            name=cid+".car"
+            if existing(os.listdir(fd),cid) not in (None,name):raise ValueError()
             for entry in os.listdir(fd):
                 if re.fullmatch(r"\.pending-[0-9a-f]{24}",entry):os.unlink(entry,dir_fd=fd)
             try:
@@ -153,7 +164,9 @@ def pin(cid,data,*,state=None,automatic=False):
             if prior is not None:
                 with os.fdopen(prior,"rb") as f:
                     if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise ValueError("Ожидался обычный файл CAR")
-                    verify(f.read(MAX_CAR+1),cid)
+                    prior_data=f.read(MAX_CAR+1)
+                    if group is None:verify(prior_data,cid)
+                    else:unpack_pair(prior_data,cid,group)
                 return
             if state and len(os.listdir(fd))>=MAX_PINS:raise ValueError("Достигнут предел числа копий")
             if len(data)>capacity(fd,cfg)["additional"]:raise ValueError("Квота исчерпана или достигнут резерв тома")
@@ -169,24 +182,26 @@ def pin(cid,data,*,state=None,automatic=False):
                 except FileNotFoundError:pass
 
 
-def read(cid,*,state=None):
+def read(cid,*,state=None,group=None):
     site_cid(cid)
     cfg=settings(state)
     if not cfg or not cfg["quota"]:raise FileNotFoundError()
     with store(cfg) as fd:
-        with os.fdopen(os.open(cid+".car",os.O_RDONLY|os.O_NONBLOCK|NOFOLLOW,dir_fd=fd),"rb") as f:
+        with os.fdopen(os.open(part_name(cid,group),os.O_RDONLY|os.O_NONBLOCK|NOFOLLOW,dir_fd=fd),"rb") as f:
             s=os.fstat(f.fileno())
             if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1:raise ValueError("Ожидался обычный файл CAR")
             data=f.read(MAX_CAR+1)
-    verify(data,cid)
+    if group is None:verify(data,cid)
+    else:unpack_pair(data,cid,group)
     return data
 
 
-def available(cid,*,state=None):
+def available(cid,*,state=None,group=None):
     cfg=settings(state)
     if not cfg or not cfg["quota"]:return False
     with store(cfg) as fd:
-        s=os.stat(site_cid(cid)+".car",dir_fd=fd,follow_symlinks=False)
+        try:s=os.stat(part_name(cid,group),dir_fd=fd,follow_symlinks=False)
+        except FileNotFoundError:return False
         return stat.S_ISREG(s.st_mode) and s.st_nlink==1
 
 
@@ -212,17 +227,17 @@ def tor_state(namespace):
 def tor_status(state):
     cfg=settings(state)
     if not cfg:return dict(quota=0,reserve=512*MIB,used=0,additional=0,online=True,items=[],automatic=False,distribute=False)
-    flags=dict(automatic=cfg.get("automatic") is True,distribute=cfg.get("distribute") is True)
+    flags=dict(striped=cfg.get("striped") is True,automatic=cfg.get("automatic") is True,distribute=cfg.get("distribute") is True)
     try:
         with store(cfg) as fd:
             usage=capacity(fd,cfg)
             items=[]
             for name in sorted(os.listdir(fd)):
-                if not name.endswith(".car"):continue
+                if not name.endswith((".car",".p0",".p1",".p2")):continue
                 s=os.stat(name,dir_fd=fd,follow_symlinks=False)
                 if s.st_nlink!=1 or not stat.S_ISREG(s.st_mode) or not 0<s.st_size<=MAX_CAR:
                     raise ValueError()
-                items.append(dict(cid=site_cid(name[:-4]),bytes=s.st_size))
+                items.append(stored_item(name,s.st_size))
                 if len(items)>MAX_PINS:raise ValueError()
             return dict(**usage,**flags,online=True,items=items)
     except (OSError,ValueError):
@@ -244,7 +259,9 @@ def distributable(state):
         if base64.b32decode(site_cid(cid)[1:].upper()+"======")[1]!=0x71:return None
         info=(root/(cid+".car")).lstat()
         if stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=MAX_CAR:
-            return {"cid":cid,"bytes":info.st_size}
+            plan={"cid":cid,"bytes":info.st_size}
+            if cfg.get("striped") is True:plan["striped"]=True
+            return plan
     except (OSError,ValueError):
         return None
 
@@ -256,9 +273,9 @@ def tor_control(command,stream):
         quota,reserve=command["quota"],command["reserve"]
         if not all(type(v) is int and 0<=v<=8388608 for v in (quota,reserve)):raise ValueError()
         configure(state,quota*MIB,reserve*MIB,state=state,automatic=command.get("automatic"),
-                  distribute=command.get("distribute"))
+                  distribute=command.get("distribute"),striped=command.get("striped"))
     elif op in ("pin","mirror"):
-        pin(command["cid"],stream.read(MAX_CAR+1),state=state,automatic=op=="mirror")
+        pin(command["cid"],stream.read(MAX_CAR+1),state=state,automatic=op=="mirror",group=command.get("group"))
     elif op=="unpin":
         cid=site_cid(command["cid"])
         with policy_lock(state):
@@ -266,7 +283,8 @@ def tor_control(command,stream):
             with store(cfg) as fd:
                 # Удалённый вручную сайт не должен вернуться при следующем
                 # опросе или по завершении уже начатой фоновой загрузки.
-                name=cid+".car"
+                name=existing(os.listdir(fd),cid)
+                if not name:raise FileNotFoundError()
                 os.stat(name,dir_fd=fd,follow_symlinks=False)
                 try:
                     marker=os.open(exclusion(state,cid),os.O_CREAT|os.O_EXCL|os.O_WRONLY|NOFOLLOW,0o600)

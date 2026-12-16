@@ -1,0 +1,43 @@
+// Генерируем CAR в памяти. В stdout только байты для автора, без файлов профиля.
+import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
+import {readFileSync} from "node:fs";
+import {fileURLToPath} from "node:url";
+import {build} from "esbuild";
+
+const input=fileURLToPath(new URL("../src/core/sites/ipfsSitePackage.ts",import.meta.url));
+const bundle=await build({entryPoints:[input],bundle:true,format:"esm",platform:"node",write:false});
+const {createSitePackage,verifySitePackage,SITE_MAX_PAGE_BYTES,SITE_MAX_TOTAL_BYTES,SITE_CHUNK_BYTES}=await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+if(process.argv.includes("--limit")){
+  // Уникальные блоки без дедупликации. Тот же упаковщик и те же ограничения,
+  // что в клиенте. Пятая страница превышает общий лимит ровно на один байт.
+  const pages=Array.from({length:SITE_MAX_TOTAL_BYTES/SITE_MAX_PAGE_BYTES},(_,page)=>{
+    const html=Array.from({length:SITE_MAX_PAGE_BYTES/SITE_CHUNK_BYTES},(_,chunk)=>
+      ("<p>"+page+"-"+chunk+"</p>").padEnd(SITE_CHUNK_BYTES," ")).join("");
+    return {path:page?"page-"+page+".html":"index.html",title:"Atlas",html};
+  });
+  const site=await createSitePackage("Atlas",pages);
+  assert(site.car.length>SITE_MAX_TOTAL_BYTES);
+  const check=await verifySitePackage(site.car,site.root);
+  assert.deepEqual(check.pages,pages);
+  await assert.rejects(createSitePackage("Atlas",[...pages,{path:"z.html",title:"",html:"x"}]),/размер/);
+  process.stdout.write(site.root+"\n");
+  process.stdout.write(site.car);
+}else{
+  const video=execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
+    "-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=size=640x360:rate=24:duration=2",
+    "-an","-c:v","libvpx","-threads","2","-b:v","640k","-deadline","realtime","-f","webm","pipe:1"
+  ],{maxBuffer:2**21,windowsHide:true});
+  const images=["cinema-coast","cinema-mountain","cinema"].map(name=>{
+    const data=readFileSync(new URL("../src/screens/SiteBuilder/template-assets/"+name+".jpg",import.meta.url));
+    return '<img alt="'+name+'" src="data:image/jpeg;base64,'+data.toString("base64")+'">';
+  });
+  const html='<!doctype html><meta charset="utf-8"><title>Орбита</title><h1>Северная обсерватория</h1>'+
+    '<video controls muted src="data:video/webm;base64,'+video.toString("base64")+'"></video>'+images.join("");
+  const site=await createSitePackage("Звёздная карта",[{path:"index.html",title:"Орбита",html}]);
+  const check=await verifySitePackage(site.car,site.root);
+  assert.equal(check.pages[0].html,html);
+  assert(site.car.length>1024*1024&&site.car.length<3*1024*1024);
+  process.stdout.write(site.root+"\n");
+  process.stdout.write(site.car);
+}

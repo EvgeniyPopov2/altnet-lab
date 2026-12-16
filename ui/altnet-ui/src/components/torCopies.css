@@ -25,3 +25,9 @@
 .tor-copies .tc-choice b {display:block;font-size:13px;color:var(--an-ink,#edf1f3)}
 .tor-copies .tc-choice input {flex:none;appearance:auto;width:17px;height:17px;min-height:0;padding:0;margin:2px 0;accent-color:var(--an-accent,#c1eb87)}
 .tor-copies .tc-grid {margin-top:8px}
+
+.tor-copies .tc-mode {margin:2px 0 6px;padding:2px 10px 4px;border-radius:10px;background:var(--an-surface,#293138)}
+.tor-copies .tc-stripes {display:flex;gap:8px;margin:3px 0 7px}
+.tor-copies .tc-stripes span {display:flex;flex:1;gap:2px;color:var(--an-line,#39434c)}
+.tor-copies .tc-stripes .tc-present {color:var(--an-accent,#c1eb87)}
+.tor-copies .tc-stripes span::before,.tor-copies .tc-stripes span::after {content:"";flex:1;background:currentColor;height:5px;border-radius:3px}

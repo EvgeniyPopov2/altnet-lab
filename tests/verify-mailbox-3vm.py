@@ -41,23 +41,32 @@ def devices(files):
 
 def main(installed=None,nodes=nodes):
     showcase=None
+    media='--striped-media' in sys.argv[3:]
+    if media:
+        assert installed is None and '--showcase-car' not in sys.argv[3:] and '--striped' in sys.argv[3:]
+        sys.argv.remove('--striped-media')
+        header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs'],cwd=root/'ui/altnet-ui',
+                                                timeout=50).split(b'\n',1)
+        assert len(header)==59 and 1024**2<len(showcase)<3*1024**2
     if '--showcase-car' in sys.argv[3:]:
         i=sys.argv.index('--showcase-car')
         showcase=Path(sys.argv[i+1]).read_bytes()
         del sys.argv[i:i+2]
         assert installed is None and hashlib.sha256(showcase).hexdigest()=='bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3'
-    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica','--distributed','--survivor-node2','--replace-custodian','--repair-offline'}
+    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica','--distributed','--survivor-node2','--replace-custodian','--repair-offline','--striped'}
     offline='--offline-replica' in sys.argv[3:]
     distributed='--distributed' in sys.argv[3:]
     repair='--repair-offline' in sys.argv[3:]
     replace='--replace-custodian' in sys.argv[3:] or repair
+    striped='--striped' in sys.argv[3:]
+    if striped:assert distributed and not replace and '--survivor-node2' not in sys.argv[3:]
     if repair:assert '--replace-custodian' not in sys.argv[3:]
     if replace:assert distributed and '--survivor-node2' not in sys.argv[3:]
     if '--survivor-node2' in sys.argv[3:]:assert distributed
     survivor='node2' if '--survivor-node2' in sys.argv[3:] else 'node3'
     if distributed:
         assert showcase and not offline and '--auto' in sys.argv[3:]
-        nodes+=('reader',)
+        nodes+=('reader','third') if striped else ('reader',)
     if offline:assert showcase and '--auto' in sys.argv[3:]
     auto='--auto' in sys.argv[3:]
     bridges='--bridges' in sys.argv[3:]
@@ -69,6 +78,10 @@ def main(installed=None,nodes=nodes):
     result={'testOnly':True,'userProfile':False,'installed':installed is not None,'accepted':False,'cleanup':False,'auto':auto,'bridges':bridges,
             'installedBuild':installed['package'] if installed else None,
             'sha256':{k:hashlib.sha256(v).hexdigest() for k,v in files.items()},'events':[]}
+    if media:
+        meta=dict(cid=header.decode('ascii'),size=len(showcase))
+        files['atlas-meta.json']=json.dumps(meta).encode('ascii')
+        result['media']=dict(meta,sha256=hashlib.sha256(showcase).hexdigest())
     helper=runpy.run_path(str(qa['WORK']/'air-reserve-history/install_release.py'))
     assert qa['sha'](helper['MESH'])==helper['MESH_SHA']
     configs=json.loads(helper['CONNECTIONS'].read_text(encoding='utf-8-sig'))
@@ -121,7 +134,7 @@ def main(installed=None,nodes=nodes):
     try:
         for n in nodes:
             via=clients['node1'].get_transport() if n=='node3' and configs[n].get('privateHost') else None
-            host='node1' if n=='reader' else n
+            host={'reader':'node1','third':'node2'}.get(n,n)
             client=clients[n]=ssh({**configs[host],'authTimeout':45,'bannerTimeout':60},via)
             supplied={**files,'atlas.car':showcase} if showcase and n=='node1' else files
             stages[n]=qa['Stage'](n,client,supplied)
@@ -130,11 +143,15 @@ def main(installed=None,nodes=nodes):
             cards[n]=receive(n,'card')['card']
             assert set(cards[n])=={'token','issuer','device'}
         assert len({c['issuer'] for c in cards.values()})==len(nodes)
-        log('four independent identities' if distributed else 'three independent identities')
+        log('five independent identities' if striped else 'four independent identities' if distributed else 'three independent identities')
         # Для копий проверяем цепочку. Читатель не получает даже исходную
         # карточку автора, единственным общим контактом остаётся хранитель.
         links={n:[m for m in nodes if n!=m and (not offline or 'node2' in (n,m))] for n in nodes}
-        if replace:
+        if striped:
+            links={'node1':['node2','node3','third'],'node2':['node1','reader','node3'],
+                   'node3':['node1','reader','node2'],'third':['node1'],'reader':['node2','node3']}
+            result.update(readerHost='node1',thirdHost='node2',readerOnlyKnowsCustodians=True)
+        elif replace:
             # Четвёртый участник сначала знает только автора и не хранит сайты.
             links={'node1':['node2','node3','reader'],'node2':['node1'],'node3':['node1'],'reader':['node1']}
             if repair:
@@ -210,9 +227,12 @@ def main(installed=None,nodes=nodes):
             if distributed:
                 # Единственная настройка хранителей до передачи. Ни один
                 # не открывает сайт и не закрепляет конкретный CID вручную.
-                for n in nodes[:3]:order(n,'distribution')
-                for n in nodes[:3]:receive(n,'configured')
-                log('one author and two volunteers opted in through UI')
+                # Для медиа включаем node3 последним, чтобы после отключения
+                # третьего участника пришлось использовать контрольные полосы.
+                initial=[n for n in nodes if n!='reader' and not (media and n=='node3')]
+                for n in initial:order(n,'striped' if striped and n=='node1' else 'distribution')
+                for n in initial:receive(n,'configured')
+                log('opted in through UI on '+', '.join(initial))
             order('node1','cards','node2')
             receive('node1','done')
             wait_cards([[1,0]]+[[0,0]]*(len(nodes)-1))
@@ -224,6 +244,68 @@ def main(installed=None,nodes=nodes):
                 until(lambda rows:all(r['phase']=='listening' for r in rows),180)
             wait_cards([[k,k] for k in counts])
             if distributed:
+                if striped:
+                    groups={}
+                    deadline=time.monotonic()+420
+                    delayed=media
+                    while len(groups)<3:
+                        if delayed and len(groups)==2:
+                            order('node3','distribution')
+                            receive('node3','configured')
+                            delayed=False
+                            log('third pair requested by node3')
+                        for n in ('node2','node3','third'):
+                            if n in groups or (delayed and n=='node3'):continue
+                            order(n,'part')
+                            group=receive(n,'part')['group']
+                            if group is not None:
+                                assert group in (0,1,2) and group not in groups.values()
+                                groups[n]=group
+                                log(n+' received a distinct pair')
+                        if time.monotonic()>deadline:raise TimeoutError('Incomplete stripes')
+                        if len(groups)<3:time.sleep(4)
+                    if media:assert groups["node3"]==2
+                    result.update(groups=groups,bytesPerHolder=68+2*((len(showcase)+3)//4))
+                    order('node1','part-coverage')
+                    receive('node1','confirmed')
+                    result['confirmedInAuthorUI']=6
+                    log('confirmed all six parts')
+                    for n in ('node1','third'):
+                        order(n,'finish')
+                        receive(n,'finished')
+                        guests[n].finish()
+                        qa['assert_no_stage_processes'](clients[n],[guests[n].profile,stages[n].directory])
+                    result['stopped']=['node1','third']
+                    log('author and third volunteer stopped')
+                    live=('node2','node3','reader')
+                    for n in live:order(n,'restart')
+                    for n in live:receive(n,'ready')
+                    for n in live[:2]:
+                        order(n,'part')
+                        assert receive(n,'part')['group']==groups[n]
+                    result['retainedAfterRestart']=True
+                    order('reader','no-copy')
+                    receive('reader','empty')
+                    stamp=time.monotonic()
+                    order('reader','address-cid')
+                    receive('reader','site')
+                    result['secondsTwoOffline']=round(time.monotonic()-stamp,1)
+                    result['renderedFromFour']=True
+                    log('cold reader rendered site with two remote pairs')
+                    order('reader','finish')
+                    receive('reader','finished')
+                    guests['reader'].finish()
+                    order('node2','address-cid')
+                    receive('node2','site')
+                    result['renderedLocalAndRemote']=True
+                    if media:result['mediaDecodedOnBoth']=True
+                    log('volunteer rendered site with own pair and one remote pair')
+                    for n in live[:2]:
+                        order(n,'finish')
+                        receive(n,'finished')
+                        guests[n].finish()
+                    result['locked']=True
+                    return
                 holders=('node2','node3')
                 pending=set(holders)
                 end=time.monotonic()+210
@@ -481,7 +563,7 @@ def main(installed=None,nodes=nodes):
         result['accepted']=clean and result.get('locked',False) and result.get('retainedAfterRestart',False)
         with output.open('x',encoding='utf-8') as f:json.dump(result,f,indent=2)
         if showcase and result.get('locked'):
-            assert result['accepted'] and result['localWithAllOthersOffline' if distributed else 'copyRemoved' if offline else 'cardsDisabledLocally']
+            assert result['accepted'] and result['renderedLocalAndRemote' if striped else 'localWithAllOthersOffline' if distributed else 'copyRemoved' if offline else 'cardsDisabledLocally']
     assert result['accepted']
 if __name__=='__main__':
     manifest=None

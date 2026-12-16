@@ -4,7 +4,7 @@ import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import "./torCopies.css";
 
 const mib=2**20;
-type Usage={online:boolean;quota:number;reserve:number;used:number|null;additional:number;items:{cid:string;bytes:number}[];automatic?:boolean;distribute?:boolean;custodians?:number|null;standby?:number};
+type Usage={online:boolean;quota:number;reserve:number;used:number|null;additional:number;items:{cid:string;bytes:number;group?:number}[];striped?:boolean;automatic?:boolean;distribute?:boolean;custodians?:number|null;standby?:number};
 type Action="status"|"configure"|"pin"|"unpin";
 const fmt=(bytes:number)=>new Intl.NumberFormat("ru-RU",{maximumFractionDigits:1}).format(bytes>=mib?bytes/mib:bytes/1024)+(bytes>=mib?" МиБ":" КиБ");
 const valid=(text:string)=>/^\d{1,7}$/.test(text)&&Number(text)<=8388608;
@@ -14,22 +14,24 @@ export default function TorCopies({cid}:{cid?:string}){
   const [usage,setUsage]=useState<Usage>(),[busy,setBusy]=useState(false);
   const [quota,setQuota]=useState("0"),[reserve,setReserve]=useState("512");
   const [automatic,setAutomatic]=useState(false),[distribute,setDistribute]=useState(false);
+  const [striped,setStriped]=useState(false);
   const [note,setNote]=useState(""),[error,setError]=useState(""),[remove,setRemove]=useState("");
   useEffect(()=>()=>{dialog.current?.close();},[]);
   const native=workspaceRecords();
   const windows=typeof window!=="undefined" && window.location.protocol==="resource:" ? window.altNetSecurity?.torCopies : undefined;
   const [archive,setArchive]=useState<ArrayBuffer>();
   if(!native?.linuxSites&&!windows)return null;
-  const pinned=usage?.items.some(item=>item.cid===cid);
+  const pinned=usage?.items.find(item=>item.cid===cid);
   const dirty=usage && (Number(quota)*mib!==usage.quota || Number(reserve)*mib!==usage.reserve ||
-    automatic!==!!usage.automatic || distribute!==!!usage.distribute);
+    automatic!==!!usage.automatic || distribute!==!!usage.distribute || striped!==!!usage.striped);
   async function act(op:Action,key="",pause=false){
     if((!native&&!windows)||busy)return;
     setBusy(true);setError("");setNote("");setRemove("");
     try{
       const value=op==="configure"?{
         quota:pause?0:Number(quota),reserve:pause&&usage?usage.reserve/mib:Number(reserve),
-        automatic:!pause&&Number(quota)>0&&automatic,distribute:pause?!!usage?.distribute:distribute
+        automatic:!pause&&Number(quota)>0&&automatic,distribute:pause?!!usage?.distribute:distribute,
+        striped:pause?!!usage?.striped:distribute&&striped
       }:undefined;
       const row=windows?await windows({op,key,value,...(op==="pin"?{archive}:{})}):
         (await native!.batch("tor-replica-settings",[{op,key,value}]))[0];
@@ -40,7 +42,7 @@ export default function TorCopies({cid}:{cid?:string}){
         if(dialog.current?.open)setArchive(car);
       }else setArchive(undefined);
       setUsage(next);setQuota(String(next.quota/mib));setReserve(String(next.reserve/mib));
-      setAutomatic(!!next.automatic);setDistribute(!!next.distribute);
+      setAutomatic(!!next.automatic);setDistribute(!!next.distribute);setStriped(!!next.striped);
       if(op==="configure")setNote(next.quota?"Лимит сохранён.":next.distribute?"Распределение своих публикаций включено. Приём чужих копий выключен.":"Раздача копий остановлена. Закреплённые файлы сохранены.");
       if(op==="pin")setNote("Копия закреплена. Контакты увидят её после обновления через Tor.");
       if(op==="unpin")setNote("Раздача этой копии остановлена. Кэш браузера сохранён.");
@@ -52,7 +54,7 @@ export default function TorCopies({cid}:{cid?:string}){
   return <div className="tor-copies">
     <button type="button" className="tc-open" data-tor-copies disabled={busy} onClick={()=>{
       setUsage(undefined);dialog.current?.showModal();void act("status");
-    }}><HardDrive size={16}/>{cid?(pinned?"Копия закреплена":"Хранить копию для сети"):"Копии через Tor"}</button>
+    }}><HardDrive size={16}/>{cid?(pinned?.group!==undefined?"Хранятся 2 части":pinned?"Копия закреплена":"Хранить копию для сети"):"Копии через Tor"}</button>
     <dialog ref={dialog} onClose={()=>setArchive(undefined)} aria-label="Копии через Tor">
       <header><HardDrive size={21}/><h2>Копии через Tor</h2>
         <button type="button" data-copy-close aria-label="Закрыть" onClick={()=>dialog.current?.close()}><X size={18}/></button>
@@ -65,16 +67,27 @@ export default function TorCopies({cid}:{cid?:string}){
           <span>Занято {usage.used===null?"—":fmt(usage.used)}</span><span>Доступно {fmt(usage.additional)}</span>
         </div>
         <fieldset disabled={busy}>
-          {native?.linuxSites && <label className="tc-choice"><input type="checkbox" data-copy-distribute checked={distribute} onChange={e=>setDistribute(e.target.checked)}/>
-            <span><b>Распределять мои публикации</b>Предлагать активный сайт Tor из моей карточки двум разным хранителям. Если автор и один хранитель офлайн, запасной контакт сможет восстановить копию. Снятие публикации не удалит копии.</span>
+          {native?.linuxSites && <label className="tc-choice"><input type="checkbox" data-copy-distribute checked={distribute} onChange={e=>{setDistribute(e.target.checked);if(!e.target.checked)setStriped(false);}}/>
+            <span><b>Распределять мои публикации</b>Только активный сайт Tor из моей карточки. Снятие публикации не удалит копии у контактов.</span>
           </label>}
-          {usage.distribute && <p data-copy-coverage={usage.custodians??""} role="status">
+          {native?.linuxSites && distribute && <div className="tc-mode">
+            <label className="tc-choice"><input type="checkbox" data-copy-striped checked={striped} onChange={e=>setStriped(e.target.checked)}/>
+              <span><b>Хранить по частям</b>{striped?
+                "Три хранителя получают по две части. Для открытия нужны любые две разные пары. Старые копии сохранятся.":
+                "Сейчас каждый из двух хранителей получает весь сайт. Если один уйдёт, его сможет заменить запасной контакт."}</span>
+            </label>
+            {striped && usage.striped && typeof usage.custodians==="number" && <div className="tc-stripes" aria-hidden="true">
+              {[0,1,2].map(n=><span key={n} className={n<usage.custodians!?"tc-present":""}/>)}
+            </div>}
+          </div>}
+          {usage.distribute && distribute && !!usage.striped===striped && <p data-copy-coverage={usage.custodians??""} role="status">
             {usage.custodians===undefined?"Для распределения опубликуйте сайт AltNet через Tor.":
              usage.custodians===null?"Добавьте CID в свою карточку и включите обмен карточками с контактами.":
+             striped?<><strong>{usage.custodians*2} из 6 частей</strong> · {usage.custodians===3?"Есть запас на отказ одного хранителя.":usage.custodians===2?"Можно собрать сайт. Ждём третью пару для резерва.":"Для сборки пока не хватает частей."} По объявлениям контактов.</>:
              <>Хранителей с копией — <strong>{usage.custodians}</strong>. Желаемое число — 2. Сведения обновляются через Tor примерно раз в минуту.</>}
           </p>}
           <label className="tc-choice"><input type="checkbox" data-copy-auto checked={automatic} onChange={e=>setAutomatic(e.target.checked)}/>
-            <span><b>Стать хранителем</b>Автоматически принимать и раздавать публичные сайты контактов в пределах лимита. Копии сохраняются без шифрования.</span>
+            <span><b>Стать хранителем</b>Принимать публичные сайты контактов в пределах лимита. Проверяем весь сайт, храним копию или две части без шифрования.</span>
           </label>
           {usage.automatic && <p data-copy-standby={usage.standby??0}>В резерве — {usage.standby??0}. По разрешению автора можно получить недостающую копию у другого контакта. Разрешение действует до суток в этом сеансе.</p>}
           {automatic && !Number(quota) && <p role="status">Для автоматического приёма задайте лимит больше нуля.</p>}
@@ -100,10 +113,10 @@ export default function TorCopies({cid}:{cid?:string}){
           {!!usage.items.length && <section><strong>Закреплённые копии</strong>
             {usage.items.map(item=><div key={item.cid} className="tc-item">
               <code>{item.cid}</code>
-              <div className="tc-actions"><span>{fmt(item.bytes)}</span>
+              <div className="tc-actions"><span>{item.group!==undefined?`Части ${item.group*2+1} и ${item.group*2+2} из 6 · `:""}{fmt(item.bytes)}</span>
                 {remove===item.cid?<><button type="button" onClick={()=>setRemove("")}>Отмена</button>
                   <button type="button" data-copy-confirm onClick={()=>void act("unpin",item.cid)}>Удалить с диска</button></>:
-                  <button type="button" data-copy-remove={item.cid} onClick={()=>setRemove(item.cid)}>Удалить копию</button>}
+                  <button type="button" data-copy-remove={item.cid} onClick={()=>setRemove(item.cid)}>{item.group!==undefined?"Удалить части":"Удалить копию"}</button>}
               </div></div>)}
           </section>}
         </fieldset>
