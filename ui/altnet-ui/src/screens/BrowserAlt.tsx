@@ -13,7 +13,7 @@ import { MotifArtwork, RoomMark } from "../design/MotifArt";
 import { BOOKMARKS_KEY, bookmarksKey, copyLegacyBookmarks, readBookmarks, toggleBookmark, type BrowserBookmark } from "../core/sites/browserBookmarks";
 import type { PrivacyProfile } from "../core/policy/types";
 import { browserTabTitle, createBrowserTab, parseBrowserAddress, type BrowserTab } from "../core/sites/browserNavigation";
-import type { VerifiedSite } from "../core/sites/ipfsSitePackage";
+import type { ReadingSite } from "../components/ProfileSiteImport";
 import { encodeSitePath } from "../core/sites/sitePath";
 import { siteTabHash } from "../core/sites/siteTabAddress";
 import {
@@ -50,6 +50,33 @@ function fmtTime(ts: number): string {
   } catch {
     return String(ts);
   }
+}
+
+function SaveReadingCopy({profile,root,onSaved}:{profile:PrivacyProfile;root:string;onSaved:()=>void}) {
+  const request = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => () => request.current?.abort(), []);
+  async function save() {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setFailed(false);
+    try {
+      await importSiteCar({source:profile === "anon" ? "contacts" : "mesh"}, root, profile, controller.signal);
+      if (!controller.signal.aborted) onSaved();
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return <div className="browser-on-demand">
+    <span role="status">{failed ? "Не удалось сохранить копию. Просмотр доступен." : busy ? "Загружаем полную копию…" : "Фото при прокрутке · Видео по нажатию"}</span>
+    <button type="button" disabled={busy} onClick={() => void save()}>{failed ? "Повторить" : "Сохранить для просмотра офлайн"}</button>
+  </div>;
 }
 
 export default function BrowserAlt({
@@ -104,7 +131,7 @@ export default function BrowserAlt({
   const carImportBusy = useRef(false);
   const carAbort = useRef<AbortController | null>(null);
   const [siteState, setSiteState] = useState<{ slug: string; loading: boolean; site: PublishedSite | null; error: string } | null>(null);
-  const [ipfsState, setIpfsState] = useState<{ root: string; loading: boolean; site: VerifiedSite | null; error: string } | null>(null);
+  const [ipfsState, setIpfsState] = useState<{ root: string; loading: boolean; site: ReadingSite | null; error: string } | null>(null);
   const [ipfsDeleteError, setIpfsDeleteError] = useState("");
   const deletingIpfs = useRef(new Set<string>());
   const copyingIpfs = useRef(false);
@@ -699,7 +726,7 @@ export default function BrowserAlt({
     if (state.error) return <div role="alert" className="rounded-2xl border border-amber-400/50 p-6 text-amber-100">{state.error} <button type="button" className="underline" onClick={() => void deleteIpfsCopy(address.root)}>Удалить копию IPFS</button></div>;
     if (!state.site) return <div className="rounded-2xl border border-white/10 bg-white/5 p-6 text-white/80">
       <ProfileSiteImport key={JSON.stringify([privacyProfile,activeTab.id,address.url,activeTab.reloadToken])}
-        profile={privacyProfile} root={address.root} mesh={meshConfigured}
+        profile={privacyProfile} root={address.root} path={address.path} mesh={meshConfigured}
         onReady={site=>setIpfsState(current=>current?.root===site.root?{...current,site,loading:false,error:""}:current)}/>
       <button type="button" disabled={copyingIpfsVisible} className="mt-3 mr-2 rounded bg-white/10 px-3 py-2 disabled:opacity-50" onClick={() => void copyOldIpfs(address.root)}>{copyingIpfsVisible ? "Проверяем…" : "Скопировать старую копию"}</button>
       <button type="button" className="mt-3 rounded bg-white/10 px-3 py-2" onClick={() => { setCarCid(address.root); setActiveUrl("alt://home"); }}>На главную</button>
@@ -707,8 +734,8 @@ export default function BrowserAlt({
     const page = state.site.pages.find(item => item.path === address.path);
     if (!page) return <div role="alert" className="p-6 text-amber-100">Страница отсутствует в проверенном пакете. <button type="button" className="underline" onClick={() => setActiveUrl(`ipfs://${address.root}`)}>На главную сайта</button></div>;
     return <div className="browser-reader">
-      {privacyProfile==="anon" && <TorCopies key={address.root} cid={address.root}/>}
-      <LocalSiteFrame key={`${activeTab.id}:${address.url}:${activeTab.reloadToken}`} frameRef={siteFrameRef} title={page.title} html={page.html} paths={state.site.pages.map(item => item.path)} fragment={address.fragment} resources={state.site.resources} pagePath={page.path} className="browser-page-frame" />
+      {state.site.partial ? <SaveReadingCopy key={`${privacyProfile}:${address.url}`} profile={privacyProfile} root={address.root} onSaved={()=>setIpfsState(old=>old?.site===state.site?{...old,site:{...state.site!,partial:false}}:old)}/> : privacyProfile==="anon" && <TorCopies key={address.root} cid={address.root}/>}
+      <LocalSiteFrame key={`${activeTab.id}:${address.url}:${activeTab.reloadToken}`} frameRef={siteFrameRef} title={page.title} html={page.html} paths={state.site.pages.map(item => item.path)} fragment={address.fragment} assetCount={state.site.assetCount} loadMedia={state.site.loadMedia} resources={state.site.resources} pagePath={page.path} className="browser-page-frame" />
     </div>;
   };
 
@@ -899,14 +926,14 @@ export default function BrowserAlt({
         {currentPage && (currentIpfs || currentSite) && <section>
           <h3>{currentPage.title}</h3>
           <code>{activeTab.url}</code>
-          <p>{currentIpfs ? "Копия проверена по CID. Авторство не подтверждено. Скрипты и внешние ресурсы сайта отключены." : "Локальная публикация. Внешние ссылки, формы и медиа отключены в этом режиме просмотра."}</p>
+          <p>{currentIpfs?.partial ? "Вкладка получает только нужные части сайта. Каждый блок проверяется по CID. Авторство не подтверждено." : currentIpfs ? "Копия проверена по CID. Авторство не подтверждено. Скрипты и внешние ресурсы сайта отключены." : "Локальная публикация. Внешние ссылки, формы и медиа отключены в этом режиме просмотра."}</p>
           <div className="browser-menu-actions">
             <button type="button" className="browser-menu-action" onClick={() => { menuRef.current?.close(); void copyText(activeTab.url); }}>Копировать адрес</button>
-            <button type="button" className="browser-menu-action" onClick={() => {
+            {!currentIpfs?.partial && <button type="button" className="browser-menu-action" onClick={() => {
               menuRef.current?.close();
               if (activeAddress?.kind === "ipfs") void deleteIpfsCopy(activeAddress.root);
               else if (activeSlug) void deletePublication(activeSlug, true);
-            }}>{currentIpfs ? "Удалить копию IPFS" : "Удалить локальную публикацию"}</button>
+            }}>{currentIpfs ? "Удалить копию IPFS" : "Удалить локальную публикацию"}</button>}
           </div>
         </section>}
       </dialog>

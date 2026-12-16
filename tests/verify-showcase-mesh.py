@@ -11,6 +11,11 @@ wait=runpy.run_path(str(root/'verify-reputation-network.py'))['wait']
 
 def main(args):
     manifest=json.loads(args.manifest.read_text())
+    if args.progressive:
+        import subprocess
+        header,media=subprocess.check_output(["node","tests/showcase-media.mjs"],cwd=root.parent/"ui/altnet-ui",timeout=60).split(b"\n",1)
+        assert len(header)==59 and 1024**2<len(media)<3*1024**2
+        args.cid=header.decode("ascii")
     config=json.loads(args.connections.read_text(encoding="utf-8-sig"))
     assert not args.out.exists() and manifest['package']
     files={p:(root/p).read_bytes() for p in ('ubuntu-workspace.py','ubuntu-password-driver.py',
@@ -32,7 +37,7 @@ def main(args):
             passwords=[secrets.token_urlsafe(27) for _ in nodes]
             def register(i):
                 nodes[i].launch(files,installed=manifest,showcase_port=17938 if i==1 and args.open_site else None,
-                                private_publisher=i==0 and bool(args.fast_copies))
+                                private_publisher=i==0 and bool(args.fast_copies or args.progressive))
                 return mesh["provision"](nodes[i],"Станция "+str(i+1),passwords[i])
             ids=list(pool.map(register,range(3)))
             assert len(set(ids))==3
@@ -83,12 +88,13 @@ def main(args):
             summary("trusted")
             passed("retainedAfterRestart")
             if args.neighbors:
-                car=args.fast_copies.read_bytes()
-                assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
+                car=media if args.progressive else args.fast_copies.read_bytes()
+                digest=hashlib.sha256(car).hexdigest()
+                if not args.progressive:assert digest=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
                 def status(ep):return ep.cmd("fast_status",cid=args.cid)
                 def grant(ep,key,enabled=True):
                     assert ep.cmd("fast_neighbor",key=key,enabled=enabled)
-                assert a.cmd("fast_publish",cid=args.cid,car=base64.b64encode(car).decode())
+                assert a.cmd("fast_publish",cid=args.cid,car=base64.b64encode(car).decode(),generated=digest if args.progressive else None)
                 assert b.cmd("fast_join") and c.cmd("fast_join")
                 grant(a,"extend")
                 grant(b,"assist")
@@ -127,8 +133,11 @@ def main(args):
                 empty=status(b)
                 assert not empty["has"] and not empty["cached"] and empty["used"]==0
                 passed("noAuthorNoLocalCopyOnlyIndirectAfterRestart")
-                assert b.cmd("open_showcase",id=ids[0],cid=args.cid)
+                assert b.cmd("open_showcase",id=ids[0],cid=args.cid,progressive=args.progressive)
                 assert status(b)["cached"] and not status(b)["has"]
+                if args.progressive:
+                    report["mediaBytes"]=len(car)
+                    passed("verifiedProgressiveReadThenExplicitSave")
                 passed("readViaIndirectKeeper")
                 assert b.cmd("return_to_card")
             elif args.demand:
@@ -228,11 +237,13 @@ if __name__=="__main__":
     for arg in ("connections","manifest","out"):parser.add_argument(arg,type=Path)
     parser.add_argument("--cid",default="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq")
     method=parser.add_mutually_exclusive_group()
+    method.add_argument("--progressive",action="store_true",help="Использовать тестовый сайт с тремя фотографиями и видео")
     method.add_argument("--fast-copies",type=Path,help="Архив atlas.car для проверки автоматических копий без статического маршрута")
     method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
     parser.add_argument("--neighbors",action="store_true",help="Цепочка node1 → node2 → node3. Проверка отдельного согласия и чтения без автора")
     parser.add_argument("--demand",action="store_true",help="Проверить спрос по чтению разными владельцами и реакцию на заполнение хранилища")
     args=parser.parse_args()
     if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")
-    if args.neighbors and not args.fast_copies:parser.error("--neighbors requires --fast-copies")
+    if args.progressive:args.neighbors=True
+    if args.neighbors and not (args.fast_copies or args.progressive):parser.error("--neighbors requires --fast-copies")
     main(args)

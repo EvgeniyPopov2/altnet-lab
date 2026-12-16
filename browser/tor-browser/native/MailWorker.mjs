@@ -145,8 +145,17 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           return;
         }
         const complete=event.end===true && !!job.bytes && job.bytes.length===job.offset;
-        if(complete && event.reused===true && !job.mirror && !job.repair)
-          transfers.reused=(transfers.reused??0)+1;
+        if(complete && !job.mirror && !job.repair){
+          const media=Array.isArray(job.select);
+          if(job.select){
+            const key=media?"attachmentBytes":"pageBytes";
+            transfers[key]=(transfers[key]??0)+job.offset;
+          }
+          if(event.reused===true){
+            const key=media?"attachmentReused":"reused";
+            transfers[key]=(transfers[key]??0)+1;
+          }
+        }
         job.finish(complete);
         return;
       }
@@ -341,7 +350,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   }
   const recentReads=new Map();
   let turn=0;
-  async function lookup(cid,scope){
+  async function lookup(cid,scope,select){
     valid();scope();
     if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
     const deadline=Date.now()+118000;
@@ -435,7 +444,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           matches.get(offers.get(index)):sources.get(index)?.includes(cid)))continue;
       try{
         recentReads.set(index,++turn);
-        const car=await download(child,candidate,cid,scope,deadline,replica);
+        const car=await download(child,candidate,cid,scope,deadline,replica,undefined,undefined,undefined,undefined,false,select);
         cooldown.delete(index);
         return car;
       }catch(error){
@@ -447,11 +456,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     }
     throw Error("У проверенных контактов Tor нет доступной копии");
   }
-  function download(child,{index,expires},cid,scope,deadline,replica,mirror,assignment,parts,repair,via=false){
+  function download(child,{index,expires},cid,scope,deadline,replica,mirror,assignment,parts,repair,via=false,select){
     return new Promise((resolve,reject)=>{
       const lookup=++request;
       let watch;
-      const job={index,offset:0,mirror,replica,assignment,repair,check(){
+      const job={index,offset:0,mirror,replica,assignment,repair,select,check(){
         valid();scope();
         if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
            !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
@@ -469,7 +478,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       }
       reads.set(lookup,job);
       watch=after(checkScope,500);
-      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,...(via?{via:true}:{}),...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
+      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,select,...(via?{via:true}:{}),...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
     });
   }
   const schedule=ms=>{

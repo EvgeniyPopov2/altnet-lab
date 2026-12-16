@@ -9,7 +9,7 @@ import stat
 import time
 
 import network_store as store
-from replica_car import DirectDemand, SendPressure, MAX_CAR, needs_relief, verify
+from replica_car import DirectDemand, SendPressure, MAX_CAR, needs_relief, verify, selection, select_car
 from site_onion import site_cid
 
 FRESH=150
@@ -346,8 +346,8 @@ class FastCopies:
                 if not self.download and self.idle():self.start(cid,[p],near["size"],via=True)
                 return
 
-    def start(self,cid,peers,size=None,via=False):
-        job=dict(id=secrets.token_hex(16),cid=cid,auto=size is not None,via=via,until=time.monotonic()+110)
+    def start(self,cid,peers,size=None,via=False,select=None):
+        job=dict(id=secrets.token_hex(16),cid=cid,auto=size is not None,via=via,select=select,until=time.monotonic()+110)
         self.download=job
         job["task"]=asyncio.create_task(self.pull(job,peers,size))
         return job["id"]
@@ -357,7 +357,8 @@ class FastCopies:
         task=job["task"]
         if not task.done() and task is not asyncio.current_task():task.cancel()
 
-    def lookup(self,cid):
+    def lookup(self,cid,select=None):
+        if select is not None:selection(select)
         if not self.idle():return None
         checked_site(cid)
         if cid in self.pins and store.available(cid):return None
@@ -372,7 +373,7 @@ class FastCopies:
         if self.download:
             if not self.download["auto"]:return None
             self.discard(self.download)
-        return self.start(cid,peers[:4])
+        return self.start(cid,peers[:4],select=select)
 
     async def pull(self,job,peers,size):
         try:
@@ -387,6 +388,7 @@ class FastCopies:
                 try:
                     if job["via"] and not self.via_source(p["dev"],job["cid"]):return
                     options={"via":True} if job["via"] else {}
+                    if job.get("select") is not None:options["select"]=job["select"]
                     if not job["auto"] and i+1<len(peers):options["setup_timeout"]=8
                     data=await asyncio.wait_for(self.sync.fetch_copy(p,job["cid"],size,**options),85)
                     await asyncio.to_thread(verify,data,job["cid"])
@@ -405,7 +407,7 @@ class FastCopies:
         if op=="refresh":
             self.refresh_at=0
             return {}
-        if op=="lookup":return {"id":self.lookup(arg["cid"])}
+        if op=="lookup":return {"id":self.lookup(arg["cid"],arg.get("select"))}
         job=self.download
         if not job or arg.get("id")!=job["id"] or not self.idle():return {}
         if op=="drop":
@@ -451,9 +453,12 @@ class FastCopies:
 
     async def send(self,p,request,writer):
         if self.sending or p.get("own") or not self.idle():raise ValueError()
-        if not isinstance(request,dict) or set(request) not in ({"cid","auto"},{"cid","auto","via"}):raise ValueError()
+        if not isinstance(request,dict) or set(request) not in ({"cid","auto"},{"cid","auto","via"},{"cid","auto","select"}):raise ValueError()
         if type(request["auto"]) is not bool or ("via" in request and request["via"] is not True):raise ValueError()
         cid=checked_site(request["cid"])
+        if "select" in request:
+            if request["auto"]:raise ValueError()
+            selection(request["select"])
         via=request.get("via",False)
         if via:
             if not request["auto"] or not self.can_forward(p,cid):raise ValueError()
@@ -464,6 +469,9 @@ class FastCopies:
                 data,plan=await asyncio.to_thread(store.read,cid),None
                 if not self.can_forward(p,cid):raise ValueError()
             else:data,plan=await asyncio.to_thread(self.source,cid,request["auto"])
+            if "select" in request:
+                data=await asyncio.to_thread(select_car,data,cid,request["select"])
+                if not self.idle() or not self.current(cid,plan):raise ValueError()
             started=time.monotonic()
             await self.sync.write(writer,{"bytes":len(data)})
             for offset in range(0,len(data),CHUNK):
@@ -474,7 +482,7 @@ class FastCopies:
             if not request["auto"] and not plan and self.idle() and self.current(cid,plan):
                 now=time.monotonic()
                 self.outgoing.completed(p["id"],now-started,now)
-            if not request["auto"] and plan and self.publication==plan and self.idle() and self.current(cid,plan):
+            if not request["auto"] and request.get("select","start")=="start" and plan and self.publication==plan and self.idle() and self.current(cid,plan):
                 self.demand.completed(cid,p["id"],time.monotonic())
         finally:self.sending=False
 

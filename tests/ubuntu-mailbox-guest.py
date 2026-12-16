@@ -645,22 +645,51 @@ def address_cid(probe=None):
         client.call("WebDriver:SwitchToFrame",{"element":el})
         wait(lambda:'Северная обсерватория' in browser.script("return document.body?.innerText || '';"),phase,12)
         if media:
-            phase='media-decode'
+            phase='media-first-paint'
+            if probe:probe("text")
+            deferred=browser.script("""
+              const photos=Array.from(document.images),v=document.querySelector('video');
+              if(!v || photos.length!==3)return false;
+              return !!document.querySelector('.alt-media-load') && !v.hasAttribute('src') &&
+                photos.slice(1).every(i=>!i.hasAttribute('src') && i.getBoundingClientRect().top>innerHeight);
+            """)
+            if probe:assert deferred
+            phase='media-visible-photo'
             wait(lambda:browser.script("""
-              const photos=Array.from(document.images);
-              return photos.length===3&&photos.every(i=>i.complete&&i.naturalWidth>100);
-            """),phase,18)
+              const i=document.images[0];
+              return i.complete && i.naturalWidth>100;
+            """),phase,85)
+            if probe:probe("photo")
+            if deferred:
+                assert browser.script("""
+                  const v=document.querySelector('video');
+                  return !v.currentSrc && !v.hasAttribute('src') &&
+                    Array.from(document.images).slice(1).every(i=>!i.hasAttribute('src'));
+                """)
+            phase='media-scroll'
+            for i in [1,2]:
+                browser.script("document.images[arguments[0]].scrollIntoView({block:'center'});return true;",i)
+                wait(lambda:browser.script("""
+                  const i=document.images[arguments[0]];
+                  return i.complete && i.naturalWidth>100;
+                """,i),phase,85)
+            if probe:probe("gallery")
+            phase='media-start-video'
             assert browser.script("""
               const v=document.querySelector('video');
-              if(!v)return false;
               v.muted=true;
-              v.play().catch(()=>{});
+              v.scrollIntoView();
+              if(arguments[0]){
+                if(v.currentSrc || v.hasAttribute('src'))return false;
+                document.querySelector('.alt-media-load').click();
+              }else v.play().catch(()=>{});
               return true;
-            """)
+            """,deferred)
             wait(lambda:browser.script("""
               const v=document.querySelector('video');
               return !v.error&&v.videoWidth===640&&v.videoHeight===360&&v.currentTime>0.4;
-            """),phase,20)
+            """),phase,85)
+            if probe:probe("video")
         client.call("WebDriver:SwitchToFrame",{"id":None})
     finally:
         client.call("Marionette:SetContext",{"value":"chrome"})
@@ -721,10 +750,11 @@ def run():
                         start=time.monotonic()
                         samples={}
                         origin=None
-                        def probe():
+                        def probe(stage=None):
                             # Оцениваем интервал до блока и до полного объёма по счётчику
                             # локальной службы. Содержимое и адреса в отчёт не попадают.
                             nonlocal origin
+                            if stage:samples[stage]=round(time.monotonic()-start,2)
                             if "volume" in samples or samples.get("restarted"):return
                             try:
                                 pair,count=mailbox_output()
@@ -742,11 +772,13 @@ def run():
                         address_cid(probe)
                         probe()
                         elapsed=round(time.monotonic()-start,1)
-                        reused=browser.panel("""
+                        metrics=browser.panel("""
                           const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
-                          return s.transfers?.reused??0;
+                          const t=s.transfers||{};
+                          return [t.reused||0,t.pageBytes||0,t.attachmentBytes||0,t.attachmentReused||0];
                         """)
-                        send(status='site',elapsed=elapsed,reused=reused,samples=samples)
+                        samples.update(pageBytes=metrics[1],attachmentBytes=metrics[2],attachmentReused=metrics[3])
+                        send(status='site',elapsed=elapsed,reused=metrics[0],samples=samples)
                     elif op=='demand':
                         click(browser,'[data-tor-copies]')
                         wait(lambda:visible('[data-copy-target]'),'demand-goal',15)
@@ -844,7 +876,7 @@ def run():
                     elif op=='same-tor':
                         send(status='checked',same=bool(initial_pair) and initial_pair==private_pair())
                     elif op=='reply-proof':
-                        reused=browser.panel("""
+                        metrics=browser.panel("""
                             const s=await win.altNetSecurity.mailStatus();
                             const jobs=s.peers.flatMap(p=>p.jobs);
                             return jobs.length===1 && jobs[0].saved && jobs[0].reused===true;

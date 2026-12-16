@@ -8,7 +8,10 @@ import { encodeSitePath } from "../core/sites/sitePath";
 import { parseSiteTabHash, siteTabHash, type SiteTabAddress } from "../core/sites/siteTabAddress";
 import type { PublishedPage } from "../core/sites/publishedDb";
 
-type SiteContent = { pages: PublishedPage[]; resources?: { path: string; mime: string; data: string }[]; warning?: string };
+import { parseBrowserRoot } from "../core/sites/siteCid";
+import { openSitePage, type MediaLoader, type SiteSlice } from "../core/sites/ipfsSitePackage";
+
+type SiteContent = { loadMedia?: MediaLoader; assetCount?: number; pages: PublishedPage[]; resources?: { path: string; mime: string; data: string }[]; warning?: string };
 type LoadState = { key: string; content: SiteContent | null; error: string };
 
 export default function SiteTabView() {
@@ -34,13 +37,17 @@ export default function SiteTabView() {
         if (site) return site;
         const records = workspaceRecords();
         if (!records) return null;
-        const sourceKey = target.profile + ":" + current.root;
+        const sourceKey = target.profile + ":" + (current.kind === "ipfs" ? current.root + "/" + current.path : current.url);
         if (network.current?.key === sourceKey) return network.current.pending;
-        const pending = records.batch("site-transport", [{ profile:target.profile, cid:current.root, onion:current.kind === "onion-share" ? current.onion : undefined }])
-          .then(([bytes]) => {
-            if (!(bytes instanceof ArrayBuffer)) throw new Error("Пустой ответ узла");
-            return verifyCar(new Uint8Array(bytes), current.root);
-          });
+        const read = async (select?: SiteSlice) => {
+          const [bytes] = await records.batch("site-transport", [{ profile:target.profile, cid:current.root,
+            onion:current.kind === "onion-share" ? current.onion : undefined, ...(select ? { select } : {}) }]);
+          if (!(bytes instanceof ArrayBuffer)) throw new Error("Пустой ответ узла");
+          return new Uint8Array(bytes);
+        };
+        const pending = current.kind === "ipfs" && parseBrowserRoot(current.root).code === 0x71
+          ? openSitePage(current.root, current.path, read)
+          : read().then(bytes => verifyCar(bytes, current.root));
         network.current = {key:sourceKey,pending};
         try { return await pending; } catch (error) { if (network.current?.pending === pending) network.current = null; throw error; }
       }
@@ -95,9 +102,9 @@ export default function SiteTabView() {
       state.error ? <p role="alert" className="p-5">{state.error}</p> :
       !content ? <p role="alert" className="p-5">Локальная копия сайта не найдена в этом профиле браузера.</p> :
       !page ? <p role="alert" className="p-5">Страница отсутствует в локальной копии сайта.</p> : <>
-        <p className="shrink-0 bg-slate-900 px-4 py-1 text-xs text-slate-300">{current?.kind !== "site" ? "Копия проверена по CID; автор не подтверждён. " : "Локальная публикация. "}Внешние ресурсы и произвольные скрипты отключены.</p>
+        <p className="shrink-0 bg-slate-900 px-4 py-1 text-xs text-slate-300">{content.loadMedia ? "Страница проверена по CID. Фото по мере прокрутки, видео по нажатию. " : current?.kind !== "site" ? "Копия проверена по CID; автор не подтверждён. " : "Локальная публикация. "}Внешние ресурсы и произвольные скрипты отключены.</p>
         {content.warning && <p role="alert" className="px-4 py-1 text-xs text-amber-300">{content.warning}</p>}
-        <LocalSiteFrame key={key} frameRef={frame} title={page.title} html={page.html} paths={paths} fragment={current?.kind === "ipfs" || current?.kind === "site" ? current.fragment : ""} resources={content.resources} pagePath={page.path} className="min-h-0 w-full flex-1 border-0 bg-white" />
+        <LocalSiteFrame key={key} frameRef={frame} title={page.title} html={page.html} paths={paths} fragment={current?.kind === "ipfs" || current?.kind === "site" ? current.fragment : ""} loadMedia={content.loadMedia} assetCount={content.assetCount} resources={content.resources} pagePath={page.path} className="min-h-0 w-full flex-1 border-0 bg-white" />
       </>}
   </main>;
 }

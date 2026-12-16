@@ -667,7 +667,7 @@ async function fastReplica(current,op,params={}){
   const msg={target:current.panel,data:{inner:current.inner}};
   return airCommand(msg,"airReplica",JSON.stringify({op,...params}),true);
 }
-async function readFastCopy(current,id,requested,check){
+async function readFastCopy(current,id,requested,check,select){
   if(!/^[a-f0-9]{32}$/.test(id))throw Error();
   const deadline=Date.now()+105000;
   let bytes,cid,offset=0;
@@ -690,8 +690,9 @@ async function readFastCopy(current,id,requested,check){
       offset+=data.length;
     }
     check();
-    const {verifySitePackage}=ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
-    await verifySitePackage(bytes,cid);
+    const {verifySitePackage,verifySiteSlice}=ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
+    if(requested && select)await verifySiteSlice(bytes,cid);
+    else await verifySitePackage(bytes,cid);
     check();
     if(!requested && !(await fastReplica(current,"commit",{id,cid}))?.stored)throw Error();
     return bytes.buffer;
@@ -1084,7 +1085,12 @@ let reads = 0;
 async function fetchSite(msg, role, changes) {
   if (!["panel","viewer"].includes(role) ||
       !Array.isArray(changes) || changes.length !== 1 || reads >= 2) throw new Error("Маршрут недоступен");
-  const { profile, cid, onion = "" } = changes[0];
+  const { profile, cid, onion = "", select } = changes[0];
+  if(select!==undefined){
+    if(onion!=="" || (select!=="start" && (!Array.isArray(select) ||
+       !select.length || select.length>64 || new Set(select).size!==select.length ||
+       !select.every(id=>typeof id==="string" && /^bafkrei[a-z2-7]{52}$/.test(id)))))throw Error();
+  }
   const contacts = profile === "anon" && onion === "";
   const viewerURI=role==="viewer"?msg.target.browsingContext.currentWindowGlobal.documentURI.spec:null;
   if (Services.appinfo.OS !== "Linux" && !(Services.appinfo.OS === "WINNT" && contacts)) throw new Error();
@@ -1115,7 +1121,7 @@ async function fetchSite(msg, role, changes) {
           return await torReplicaCommand({op:"local",namespace:owner.replicaScope,cid},null,check);
         }catch{check();}
       }
-      const car=await owner.worker.lookup(cid,check);
+      const car=await owner.worker.lookup(cid,check,select);
       check();
       return [car];
     } finally { reads--; }
@@ -1134,10 +1140,10 @@ async function fetchSite(msg, role, changes) {
            localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
       };
       check();
-      const request=await fastReplica(session,"lookup",{cid}).catch(()=>null);
+      const request=await fastReplica(session,"lookup",{cid,select}).catch(()=>null);
       check();
       if(request?.id){
-        try{return [await readFastCopy(session,request.id,cid,check)];}
+        try{return [await readFastCopy(session,request.id,cid,check,select)];}
         catch{check();}
       }
     }

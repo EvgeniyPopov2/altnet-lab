@@ -19,6 +19,46 @@ import anonymous_reputation_transport as transport
 class Showcases(unittest.IsolatedAsyncioTestCase):
     cid = 'bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq'
 
+    def test_progressive_scoped_selection_integrity_and_legacy(self):
+        def cid(data,codec):
+            return bytes([1,codec,18,32])+hashlib.sha256(data).digest()
+        def text(key):
+            return "b"+base64.b32encode(key).decode("ascii").lower().rstrip("=")
+        def block(data,codec=0x55):
+            return bytes([36+len(data)])+cid(data,codec)+data
+        page=block(b"article")
+        image=block(b"photo")
+        video=block(b"movie")
+        photo_key=text(cid(b"photo",0x55))
+        for version in (1,2):
+            data=b"\xa1\x67version"+bytes([version])
+            root=cid(data,0x71)
+            header=b"\xa2\x65roots\x81\xd8\x2a\x58\x25\x00"+root+b"\x67version\x01"
+            head=bytes([len(header)])+header+block(data,0x71)
+            car=head+page+image+video
+            self.assertEqual(mail.select_car(car,text(root),"start"),head+page if version==2 else car)
+            self.assertEqual(mail.select_car(car,text(root),[photo_key]),head+image if version==2 else car)
+            with self.assertRaises(ValueError):
+                mail.select_car(car[:-1]+b"!",text(root),"start")
+        for invalid in ([],[photo_key,photo_key],[text(root)],["../photo"],[text(cid(b"other",0x55))],
+                        [photo_key]*65,True,{},None):
+            with self.assertRaises(ValueError):mail.select_car(car,text(root),invalid)
+
+    async def test_v10_followup_cannot_change_publication_or_role(self):
+        for other in ({"replica":self.cid,"select":"start"},{"cid":"different","select":"start"},
+                      {"cid":self.cid},{"mirror":self.cid,"select":"start"}):
+            first={"cid":self.cid,"select":"start"}
+            with patch.object(mail,"_read",AsyncMock(side_effect=[first,other])), \
+                 patch.object(mail,"serve_payload",AsyncMock()) as serve:
+                with self.assertRaises(ValueError):
+                    await mail.serve_showcase(None,None,{},lambda:True,None,progressive=True)
+                self.assertEqual(serve.await_count,1)
+        with patch.object(mail,"_read",AsyncMock(return_value={"mirror":self.cid,"select":"start"})), \
+             patch.object(mail,"serve_payload",AsyncMock()) as serve:
+            with self.assertRaises(ValueError):
+                await mail.serve_showcase(None,None,{},lambda:True,None,progressive=True)
+            serve.assert_not_called()
+
     def test_hot_target_owner_expiry_and_only_one_relief(self):
         plan=mail.Distribution()
         cid=self.cid

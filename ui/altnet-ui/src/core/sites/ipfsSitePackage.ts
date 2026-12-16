@@ -22,12 +22,19 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const validPath = (path: string) => /^[a-z0-9][a-z0-9-]{0,63}\.html$/.test(path);
 const validTitle = (value: unknown): value is string => typeof value === "string" && value.length <= 300;
 
+type FileRef = { size: number; chunks: CID[] };
+type SitePage = FileRef & { path: string; title: string; assets?: FileRef[] };
 type SiteManifest = {
   format: "altnet-site";
-  version: 1;
+  version: 1 | 2;
   title: string;
-  pages: { path: string; title: string; size: number; chunks: CID[] }[];
+  pages: SitePage[];
 };
+export type MediaLoader = (ids: number[], active: () => boolean) => Promise<string[]>;
+export type SiteSlice = "start" | string[];
+const inline = /(\s(?:src|poster)\s*=\s*["'])(data:(?:image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm)|audio\/(?:mpeg|ogg|wav));base64,[a-z0-9+/]+={0,2})(?=["'])/gi;
+const validMedia = /^data:(?:image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm)|audio\/(?:mpeg|ogg|wav));base64,[a-z0-9+/]+={0,2}$/i;
+const token = /alt-media:(\d+):/g;
 type Block = { cid: CID; bytes: Uint8Array };
 export type SitePackage = { root: string; car: Uint8Array };
 export type VerifiedSite = { root: string; title: string; pages: PublishedPage[]; resources?: { path: string; mime: string; data: string }[] };
@@ -66,17 +73,31 @@ export async function createSitePackage(title: string, pages: PublishedPage[]): 
     const bytes = encoder.encode(page.html);
     total += bytes.length;
     if (bytes.length > SITE_MAX_PAGE_BYTES || total > SITE_MAX_TOTAL_BYTES) throw new Error("Сайт превышает допустимый размер.");
-    const links: CID[] = [];
-    for (let i = 0; i < bytes.length; i += SITE_CHUNK_BYTES) {
-      const block = await makeBlock(raw.code, bytes.slice(i, i + SITE_CHUNK_BYTES));
-      links.push(block.cid);
-      chunks.set(block.cid.toString(), block);
-      if (chunks.size > MAX_BLOCKS) throw new Error("Слишком много блоков сайта.");
-    }
-    records.push({ path: page.path, title: page.title, size: bytes.length, chunks: links });
+    const assets: FileRef[] = [];
+    const urls: string[] = [];
+    // Только адреса встроенных файлов. Зарезервированная строка в тексте
+    // пользователя остаётся обычным текстом без подстановок.
+    const html = page.html.includes("alt-media:") ? page.html :
+      page.html.replace(inline, (_, prefix: string, url: string) => {
+        if (url.length < 128 || urls.length >= MAX_BLOCKS) return prefix + url;
+        return prefix + "alt-media:" + (urls.push(url) - 1) + ":";
+      });
+    const file = async (data: Uint8Array): Promise<FileRef> => {
+      const links: CID[] = [];
+      for (let i = 0; i < data.length; i += SITE_CHUNK_BYTES) {
+        const block = await makeBlock(raw.code, data.slice(i, i + SITE_CHUNK_BYTES));
+        links.push(block.cid);
+        chunks.set(block.cid.toString(), block);
+        if (chunks.size > MAX_BLOCKS) throw new Error("Слишком много блоков сайта.");
+      }
+      return { size: data.length, chunks: links };
+    };
+    const body = await file(urls.length ? encoder.encode(html) : bytes);
+    for (const url of urls) assets.push(await file(encoder.encode(url)));
+    records.push({ path: page.path, title: page.title, ...body, ...(assets.length ? { assets } : {}) });
   }
   if (!seen.has("index.html")) throw new Error("В сайте отсутствует главная страница.");
-  const manifest: SiteManifest = { format: "altnet-site", version: 1, title, pages: records };
+  const manifest: SiteManifest = { format: "altnet-site", version: records.some(page => page.assets) ? 2 : 1, title, pages: records };
   const manifestBytes = cbor.encode(manifest);
   if (manifestBytes.length > MAX_MANIFEST_BYTES) throw new Error("Описание сайта слишком большое.");
   const root = await makeBlock(cbor.code, manifestBytes);
@@ -92,13 +113,16 @@ export async function createSitePackage(title: string, pages: PublishedPage[]): 
     return join(parts, size);
   })();
   await writer.put(root);
-  for (const block of chunks.values()) await writer.put(block);
+  // В версии 2 начальный ответ состоит из манифеста и первого блока главной.
+  const first = manifest.version === 2 ? records.find(page => page.path === "index.html")!.chunks[0].toString() : "";
+  if (first) await writer.put(chunks.get(first)!);
+  for (const [key, block] of chunks) if (key !== first) await writer.put(block);
   await writer.close();
   return { root: root.cid.toString(), car: await reading };
 }
 
 /** Проверяет CAR, корневой CID и каждый блок до передачи HTML в песочницу. */
-export async function verifySitePackage(car: Uint8Array, expectedRoot: string): Promise<VerifiedSite> {
+async function checkedBlocks(car: Uint8Array, expectedRoot: string) {
   const root = parseSiteRoot(expectedRoot);
   if (!(car instanceof Uint8Array) || !car.length || car.length > SITE_MAX_CAR_BYTES) throw new Error("Некорректный размер архива сайта.");
   let reader: CarBlockIterator;
@@ -123,29 +147,123 @@ export async function verifySitePackage(car: Uint8Array, expectedRoot: string): 
   if (!rootBytes) throw new Error("Отсутствует описание сайта.");
   let manifest: unknown;
   try { manifest = cbor.decode(rootBytes); } catch { throw new Error("Описание сайта повреждено."); }
-  if (!isRecord(manifest) || Object.keys(manifest).sort().join(",") !== "format,pages,title,version" || manifest.format !== "altnet-site" || manifest.version !== 1 || !validTitle(manifest.title) || !Array.isArray(manifest.pages) || !manifest.pages.length || manifest.pages.length > MAX_PAGES) throw new Error("Некорректное описание сайта.");
-  const used = new Set([root.toString()]), paths = new Set<string>();
-  const pages: PublishedPage[] = [];
-  let total = 0;
-  for (const page of manifest.pages) {
-    if (!isRecord(page) || Object.keys(page).sort().join(",") !== "chunks,path,size,title" || typeof page.path !== "string" || !validPath(page.path) || paths.has(page.path) || !validTitle(page.title) || typeof page.size !== "number" || !Number.isInteger(page.size) || page.size < 1 || page.size > SITE_MAX_PAGE_BYTES || !Array.isArray(page.chunks) || page.chunks.length !== Math.ceil(page.size / SITE_CHUNK_BYTES)) throw new Error("Некорректное описание страницы.");
-    paths.add(page.path);
-    total += page.size;
-    if (total > SITE_MAX_TOTAL_BYTES) throw new Error("Сайт превышает допустимый размер.");
-    const parts: Uint8Array[] = [];
-    for (const [index, value] of page.chunks.entries()) {
+  if (!isRecord(manifest) || Object.keys(manifest).sort().join(",") !== "format,pages,title,version" || manifest.format !== "altnet-site" || (manifest.version !== 1 && manifest.version !== 2) || !validTitle(manifest.title) || !Array.isArray(manifest.pages) || !manifest.pages.length || manifest.pages.length > MAX_PAGES) throw new Error("Некорректное описание сайта.");
+  const sizes = new Map<string, number>(), paths = new Set<string>();
+  const checkFile = (file: unknown, keys: string): number => {
+    if (!isRecord(file) || Object.keys(file).sort().join(",") !== keys ||
+        typeof file.size !== "number" || !Number.isInteger(file.size) || file.size < 1 || file.size > SITE_MAX_PAGE_BYTES ||
+        !Array.isArray(file.chunks) || file.chunks.length !== Math.ceil(file.size / SITE_CHUNK_BYTES)) throw new Error("Некорректное описание страницы.");
+    for (const [i, value] of file.chunks.entries()) {
       const cid = CID.asCID(value);
       if (!cid) throw new Error("Некорректная ссылка на блок.");
       assertCid(cid, raw.code);
-      const key = cid.toString(), bytes = blocks.get(key);
-      const expected = index === page.chunks.length - 1 ? page.size - index * SITE_CHUNK_BYTES : SITE_CHUNK_BYTES;
-      if (!bytes || bytes.length !== expected) throw new Error("Блок страницы отсутствует или повреждён.");
-      used.add(key); parts.push(bytes);
+      const key = cid.toString(), size = Math.min(file.size - i * SITE_CHUNK_BYTES, SITE_CHUNK_BYTES);
+      if (sizes.has(key) && sizes.get(key) !== size) throw new Error("Противоречивый размер блока.");
+      sizes.set(key, size);
+      if (sizes.size > MAX_BLOCKS) throw new Error("Слишком много блоков сайта.");
     }
-    let html: string;
-    try { html = decoder.decode(join(parts, page.size)); } catch { throw new Error("Страница содержит неверный UTF-8."); }
-    pages.push({ path: page.path, title: page.title, html });
+    return file.size;
+  };
+  let total = 0;
+  for (const page of manifest.pages) {
+    if (!isRecord(page) || typeof page.path !== "string" || !validPath(page.path) || paths.has(page.path) || !validTitle(page.title)) throw new Error("Некорректное описание страницы.");
+    paths.add(page.path);
+    const media = manifest.version === 2 && "assets" in page;
+    let size = checkFile(page, media ? "assets,chunks,path,size,title" : "chunks,path,size,title");
+    if (media) {
+      if (!Array.isArray(page.assets) || !page.assets.length || page.assets.length > MAX_BLOCKS) throw new Error("Неверный список вложений.");
+      for (const [i, asset] of page.assets.entries()) {
+        const bytes = checkFile(asset, "chunks,size");
+        if (bytes < 128) throw new Error("Неверная длина вложения.");
+        size += bytes - ("alt-media:" + i + ":").length;
+      }
+    }
+    total += size;
+    if (size > SITE_MAX_PAGE_BYTES || total > SITE_MAX_TOTAL_BYTES) throw new Error("Сайт превышает допустимый размер.");
   }
-  if (!paths.has("index.html") || used.size !== blocks.size) throw new Error("Архив содержит лишние или отсутствующие данные.");
-  return { root: root.toString(), title: manifest.title, pages };
+  blocks.delete(root.toString());
+  if (!paths.has("index.html")) throw new Error("Архив содержит лишние или отсутствующие данные.");
+  for (const [key, data] of blocks) {
+    if (!sizes.has(key)) throw new Error("Архив содержит лишние данные.");
+    if (sizes.get(key) !== data.length) throw new Error("Блок страницы отсутствует или повреждён.");
+  }
+  return { manifest: manifest as SiteManifest, blocks, sizes };
+}
+
+type Blocks = Map<string, Uint8Array>;
+function readFile(file: FileRef, blocks: Blocks) {
+  const parts = file.chunks.map(cid => {
+    const data = blocks.get(cid.toString());
+    if (!data) throw new Error("Блок страницы отсутствует или повреждён.");
+    return data;
+  });
+  return decoder.decode(join(parts, file.size));
+}
+
+function mediaUrl(file: FileRef, blocks: Blocks) {
+  const url = readFile(file, blocks);
+  if (!validMedia.test(url)) throw new Error("Недопустимый формат вложения.");
+  return url;
+}
+
+function readPage(page: SitePage, blocks: Blocks, expand: boolean) {
+  let html = readFile(page, blocks);
+  if (page.assets) {
+    let count = 0;
+    const assets = page.assets;
+    html = html.replace(token, (match, id: string) => {
+      if (id !== String(count) || count >= assets.length) throw new Error("Неверный номер вложения.");
+      const asset = assets[count++];
+      return expand ? mediaUrl(asset, blocks) : match;
+    });
+    if (count !== assets.length) throw new Error("Отсутствует ссылка на вложение.");
+  }
+  return { path: page.path, title: page.title, html };
+}
+
+/** Предварительная проверка транспорта. Полноту запрошенного набора проверяет вкладка. */
+export async function verifySiteSlice(car: Uint8Array, root: string): Promise<void> {
+  await checkedBlocks(car, root);
+}
+
+/** Полный импорт и закрепление всегда требуют ВСЕ блоки. */
+export async function verifySitePackage(car: Uint8Array, expectedRoot: string): Promise<VerifiedSite> {
+  const { manifest, blocks, sizes } = await checkedBlocks(car, expectedRoot);
+  if (blocks.size !== sizes.size) throw new Error("Блок страницы отсутствует или повреждён.");
+  return { root: expectedRoot, title: manifest.title, pages: manifest.pages.map(page => readPage(page, blocks, true)) };
+}
+
+/** Только чтение вкладкой. Частичный CAR не попадает в хранилище полных копий. */
+export async function openSitePage(root: string, path: string, fetch: (slice: SiteSlice) => Promise<Uint8Array>) {
+  const { manifest, blocks, sizes } = await checkedBlocks(await fetch("start"), root);
+  if (manifest.version === 1 && blocks.size !== sizes.size) throw new Error("Неполная копия сайта.");
+  async function ensure(files: FileRef[], active: () => boolean) {
+    const missing = new Map<string, CID>();
+    for (const file of files) for (const cid of file.chunks) {
+      if (!blocks.has(cid.toString())) missing.set(cid.toString(), cid);
+    }
+    const ids = [...missing.values()];
+    for (let i = 0; i < ids.length; i += 64) {
+      if (!active()) throw new Error("Вкладка закрыта.");
+      const batch = ids.slice(i, i + 64);
+      const { blocks: received } = await checkedBlocks(await fetch(batch.map(cid => cid.toString())), root);
+      if (!active()) throw new Error("Вкладка закрыта.");
+      if (received.size !== batch.length && received.size !== sizes.size) throw new Error("Лишние блоки в ответе.");
+      for (const cid of batch) if (!received.has(cid.toString())) throw new Error("Не получено вложение.");
+      for (const [key, data] of received) blocks.set(key, data);
+      if (blocks.size === sizes.size) break;
+    }
+  }
+  const complete = blocks.size === sizes.size;
+  const selected = manifest.pages.find(page => page.path === path);
+  if (selected) await ensure([selected], () => true);
+  const pages = manifest.pages.map(page => page === selected ? readPage(page, blocks, false) : { path: page.path, title: page.title, html: "" });
+  const assets = selected?.assets;
+  const loadMedia: MediaLoader | undefined = assets && (async (ids, active) => {
+    if (ids.length > 12 || !ids.every(id => Number.isInteger(id) && id >= 0 && id < assets.length)) throw new Error("Нет такого вложения.");
+    const files = ids.map(id => assets[id]);
+    await ensure(files, active);
+    return files.map(file => mediaUrl(file, blocks));
+  });
+  return { root, title: manifest.title, pages, loadMedia, assetCount: assets?.length, complete };
 }

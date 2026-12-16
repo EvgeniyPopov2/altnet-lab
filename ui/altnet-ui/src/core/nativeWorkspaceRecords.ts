@@ -1,6 +1,6 @@
 /** Доступен только установленному интерфейсу AltNet в его нативном окне. */
 export type BridgeAction = "status"|"pause"|"resume"|"enable"|"disable"|"manual"|"refresh"|"switch"|"exchange"|"import";
-type Change = { profile: "anon" | "fast"; cid: string; onion?: string } | { op: BridgeAction | "contacts" | "configure" | "pin" | "unpin" | "read" | "add" | "put" | "delete" | "metadata" | "start" | "stop" | "mesh-configured" | "route-status"; key: string; value?: unknown };
+type Change = { profile: "anon" | "fast"; cid: string; onion?: string; select?: "start" | string[] } | { op: BridgeAction | "contacts" | "configure" | "pin" | "unpin" | "read" | "add" | "put" | "delete" | "metadata" | "start" | "stop" | "mesh-configured" | "route-status"; key: string; value?: unknown };
 type Records = { linuxSites?: boolean; batch(database: string, changes: Change[]): Promise<unknown[]> };
 declare global { interface Window { altNetRecords?: Records } }
 

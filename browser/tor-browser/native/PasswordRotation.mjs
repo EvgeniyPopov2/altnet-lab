@@ -5,11 +5,11 @@ import {changeAccountPassword, lockAccount, openAccountData, openReputationData,
 import {AccountService,readBook} from "../../../ui/altnet-ui/src/core/identity/accountService.ts";
 import {digest} from "../../../ui/altnet-ui/src/core/identity/accountCrypto.ts";
 import {validateStored} from "../../../ui/altnet-ui/src/core/identity/accountStore.ts";
-import {verifySitePackage} from "../../../ui/altnet-ui/src/core/sites/ipfsSitePackage.ts";
+import {verifySitePackage,verifySiteSlice} from "../../../ui/altnet-ui/src/core/sites/ipfsSitePackage.ts";
 import {describeEdit,performEdit} from "./AccountEdit.mjs";
 import {createEncryptedTorTable,openTorReader,sealTorState} from "./EncryptedTorTable.experimental.mjs";
 import {decodeMailbox,encodeMailbox,mailAction,planMailAction,routesFor,applyMailEvent,forgetMailbox,activeOwnPair,receiveShowcase} from "./TorMailbox.mjs";
-export {verifySitePackage};
+export {verifySitePackage,verifySiteSlice};
 export {makeEndpoint,runMailbox} from "./MailWorker.mjs";
 import {inspectSessionIntro} from "./AccountStoredIntroVerifier.experimental.ts";
 

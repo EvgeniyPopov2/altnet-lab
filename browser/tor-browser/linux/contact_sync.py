@@ -740,7 +740,7 @@ class Sync:
             if hello.get("copy1") is True:
                 check(self.copies and not p["own"] and valid_id(hello["nonce"]))
                 check(hmac.compare_digest(b64(mac(p["key"],"copy-login:"+challenge+self.local_pin)),hello["proof"]))
-                await self.write(w,{"proof":b64(mac(p["key"],"copy-server:"+hello["nonce"]+challenge+self.local_pin))})
+                await self.write(w,{"slices":True,"proof":b64(mac(p["key"],"copy-server:"+hello["nonce"]+challenge+self.local_pin))})
                 await self.copies.send(p,await self.read(reader),w)
                 return
             expected=b64(mac(p["key"],"login:"+challenge+self.local_pin))
@@ -785,7 +785,7 @@ class Sync:
             else:sock.close()
             raise
 
-    async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None):
+    async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None,select=None):
         # Свой запрос в отдельном потоке TLS. Репутация, приглашения и звук не ждут файл.
         check(not p.get("own") and self.copies and self.copies.idle())
         chosen=p["route"]
@@ -802,7 +802,10 @@ class Sync:
             response=await self.read(reader)
             check(hmac.compare_digest(response["proof"],b64(mac(p["key"],"copy-server:"+nonce+challenge+digest))))
             check(self.copies.idle())
-            await self.write(w,{"cid":cid,"auto":size is not None,**({"via":True} if via else {})})
+            request={"cid":cid,"auto":size is not None,**({"via":True} if via else {})}
+            if select is not None and size is None and not via and response.get("slices") is True:
+                request["select"]=select
+            await self.write(w,request)
             length=(await self.read(reader))["bytes"]
             check(type(length) is int and 0<length<=72*1024*1024 and (size is None or size==length))
             return reader,length

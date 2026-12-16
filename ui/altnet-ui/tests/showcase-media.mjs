@@ -30,16 +30,22 @@ if(process.argv.includes("--limit")){
   ],{maxBuffer:2**21,windowsHide:true});
   const images=["cinema-coast","cinema-mountain","cinema"].map(name=>{
     const data=readFileSync(new URL("../src/screens/SiteBuilder/template-assets/"+name+".jpg",import.meta.url));
-    return '<img alt="'+name+'" src="data:image/jpeg;base64,'+data.toString("base64")+'">';
+    return '<img width="320" height="180" alt="'+name+'" src="data:image/jpeg;base64,'+data.toString("base64")+'">';
   });
   const html='<!doctype html><meta charset="utf-8"><title>Орбита</title><h1>Северная обсерватория</h1>'+
-    '<video controls muted src="data:video/webm;base64,'+video.toString("base64")+'"></video>'+images.join("");
+    '<video width="320" height="180" controls muted src="data:video/webm;base64,'+video.toString("base64")+'"></video><br>'+images[0]+
+    '<div style="height:240vh"></div>'+images[1]+images[2];
   const pages=[{path:"index.html",title:"Орбита",html}];
   const album=process.argv.includes("--album");
   if(album){
-    // Разные смещения вложений дают уникальные блоки для всех восьми страниц.
+    // JPEG-комментарии разной длины дают разные блоки даже при отдельной упаковке фото.
     for(let i=1;i<8;i++){
-      const article=html.replace("<video",`<p>Съёмка ${i} · ${"Орбита ".repeat(i)}</p><video`);
+      const article=html.replace("<video",`<p>Съёмка ${i}</p><video`)
+        .replace(/data:image\/jpeg;base64,([a-z0-9+/=]+)/gi,(_,url)=>{
+          const bytes=Buffer.from(url,"base64");
+          const comment=Buffer.concat([Buffer.from([255,254,0,i+2]),Buffer.alloc(i,65)]);
+          return "data:image/jpeg;base64,"+Buffer.concat([bytes.subarray(0,2),comment,bytes.subarray(2)]).toString("base64");
+        });
       pages.push({path:"page-"+i+".html",title:"Съёмка "+i,html:article});
     }
   }

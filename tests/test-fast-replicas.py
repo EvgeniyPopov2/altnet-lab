@@ -37,6 +37,15 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         store.configure(self.root,store.GIB,0)
         self.plan={"site":self.cid,"bytes":len(self.data)}
 
+    async def test_partial_read_is_never_an_automatic_placement(self):
+        for request in [dict(cid=self.cid,auto=True,select="start"),
+                        dict(cid=self.cid,auto=False,select=["../file"]),
+                        dict(cid=self.cid,auto=True,via=True,select="start")]:
+            with self.assertRaises(ValueError):
+                await self.manager.send(self.peers[0],request,None)
+        self.assertIsNone(self.manager.download)
+        self.assertFalse(self.manager.sending)
+
     async def test_direct_reads_from_different_owners_raise_target_only_for_active_site(self):
         store.set_consent(self.id,False,True)
         folder=self.root/"published-car";folder.mkdir()

@@ -104,6 +104,60 @@ def verify(data,cid):
         pos=end
     if root not in seen:raise ValueError("Корневой блок отсутствует")
 
+def selection(value):
+    """Только CID сырых блоков. Клиент не может передать путь или смещение."""
+    if value == "start":
+        return value
+    if not isinstance(value, list) or not 1 <= len(value) <= 64:
+        raise ValueError()
+    keys = set()
+    for item in value:
+        if not isinstance(item, str) or len(item) != 59 or item[0] != "b":
+            raise ValueError()
+        try:
+            cid = base64.b32decode(item[1:].upper() + "======")
+        except (ValueError, TypeError):
+            raise ValueError() from None
+        if (len(cid) != 36 or cid[:4] != b"\x01\x55\x12\x20" or cid in keys or
+                base64.b32encode(cid).rstrip(b"=").lower() != item[1:].encode("ascii")):
+            raise ValueError()
+        keys.add(cid)
+    return keys
+
+
+def select_car(data, root, value):
+    """Подмножество одного уже разрешённого CAR. Манифест всегда идёт целиком."""
+    wanted = selection(value)
+    verify(data, root)
+    root_key = base64.b32decode(root[1:].upper() + "======")
+    size, pos = varint(data, 0)
+    pos += size
+    header = data[:pos]
+    manifest = None
+    raw = []
+    while pos < len(data):
+        start = pos
+        size, pos = varint(data, pos)
+        end = pos + size
+        key = data[pos:pos+36]
+        if key == root_key:
+            manifest = data[start:end]
+        elif key[:4] == b"\x01\x55\x12\x20":
+            if wanted == "start":
+                if not raw:
+                    raw.append(memoryview(data)[start:end])
+            elif key in wanted:
+                raw.append(memoryview(data)[start:end])
+        pos = end
+    # Канонический DAG-CBOR AltNet v2 заканчивается полем version.
+    # Это только выбор режима передачи. Получатель проверяет всю схему и хеши.
+    if not manifest or root_key[1] != 0x71 or not manifest.endswith(b"\x67version\x02"):
+        return data
+    if len(raw) != (1 if wanted == "start" else len(wanted)):
+        raise ValueError("Отсутствует блок публикации")
+    return b"".join([header, manifest, *raw])
+
+
 # Систематический код (6,4) над GF(256), полином x^8+x^4+x^3+x^2+1.
 # Строки P и Q независимы для любой пары потерянных исходных полос.
 _ROWS = ((1,0,0,0), (0,1,0,0), (0,0,1,0), (0,0,0,1), (1,1,1,1), (1,2,4,8))

@@ -396,7 +396,10 @@ class Panel:
             if publish:
                 import base64,hashlib
                 car=base64.b64decode(data["car"],validate=True)
-                assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
+                if data.get("generated"):
+                    assert 1024**2<len(car)<3*1024**2 and hashlib.sha256(car).hexdigest()==data["generated"]
+                else:
+                    assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
                 assert re.fullmatch("b[a-z2-7]{58}",data["cid"])
                 created=self.b.panel("""
                   const car=Uint8Array.from(atob(args[1]),s=>s.charCodeAt(0)).buffer;
@@ -512,6 +515,33 @@ class Panel:
                 self.click(".browser-profile-import button","Получить через Yggdrasil")
                 wait(lambda:self.visible('iframe[title="Орбита"]') or self.visible('.browser-profile-import [role=alert]'),"публикация из карточки",45)
                 assert self.visible('iframe[title="Орбита"]')
+                if data.get("progressive"):
+                    # Только QA-драйвер с системными правами видит изолированный документ.
+                    def media(js):
+                        return self.b.panel("""
+                          const f=content.document.querySelector('iframe[title="Орбита"]');
+                          if(!f || f.sandbox.value!=='allow-scripts')return false;
+                          const d=f.contentDocument;
+                          if(!d)return false;
+                          const v=d.querySelector("video"),imgs=Array.from(d.images);
+                          if(!v || imgs.length!==3)return false;
+                        """+js)
+                    wait(lambda:media("""return imgs[0].naturalWidth>100 &&
+                        imgs.slice(1).every(i=>!i.hasAttribute('src')) && !v.hasAttribute('src') &&
+                        d.body.innerText.includes('Северная обсерватория');"""),"отложенные медиа",40)
+                    assert self.b.panel("""
+                      const [row]=await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto(
+                        [{op:'read',key:'profile:fast:'+args[0]}],content));
+                      return row===undefined;
+                    """,data["cid"])
+                    for i in [1,2]:
+                        assert media("imgs["+str(i)+"].scrollIntoView();return true;")
+                        wait(lambda:media("return imgs["+str(i)+"].naturalWidth>100;"),"прокрутка",40)
+                    assert media("""if(v.currentSrc || v.hasAttribute('src'))return false;
+                      v.muted=true;v.scrollIntoView();d.querySelector('.alt-media-load').click();return true;""")
+                    wait(lambda:media("return !v.error && v.videoWidth===640 && v.currentTime>0.4;"),"видео",40)
+                    self.click(".browser-on-demand button","Сохранить для просмотра офлайн")
+                    wait(lambda:not self.visible(".browser-on-demand"),"полная копия",45)
                 return self.b.panel("""
                     const rows=await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto(
                       ['fast','anon'].map(p=>({op:'read',key:'profile:'+p+':'+args[0]})),content));

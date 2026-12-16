@@ -120,6 +120,11 @@ def main(installed=None,nodes=nodes):
             raise RuntimeError('Guest failed on '+node)
         if packet.get('status')!=status:raise RuntimeError('Unexpected stage')
         return packet
+    def check_progress(report):
+        samples=report['samples']
+        assert 0<samples['pageBytes']<len(showcase)//10
+        assert samples['attachmentBytes']>len(showcase)//2
+        assert 0<samples['text']<=samples['photo']<=samples['gallery']<samples['video']
     def order(n,op,other=None,code=None):
         if auto:
             assert code is None and op not in ('offer','accept')
@@ -542,6 +547,7 @@ def main(installed=None,nodes=nodes):
                     result['offlineRenderSeconds']=report['elapsed']
                     result['offlineReused']=report['reused']
                     result['offlineSamples']=report['samples']
+                    check_progress(report)
                     result['remoteAfterMediatorOffline']=True
                     log('cold reader rendered photos and played video with author and helpers offline')
                     stop_neighbor(cold)
@@ -595,6 +601,7 @@ def main(installed=None,nodes=nodes):
                         report=receive(n,'site')
                         assert type(report['reused']) is int and report['reused'] in (0,1)
                         assert 0<report['elapsed']<=time.monotonic()-stamps[n]+1
+                        check_progress(report)
                         result['cold'][n]=dict(seconds=report['elapsed'],reused=report['reused'],samples=report['samples'])
                     log(result['cold'])
                     assert current_goal()==3

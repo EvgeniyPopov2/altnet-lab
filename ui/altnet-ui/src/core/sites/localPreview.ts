@@ -5,19 +5,21 @@ import { cleanPreviewCss, dataResource } from "./previewResources";
 import { popupSettings } from "../../screens/SiteBuilder/popup";
 import { resolveSitePath, validSitePath } from "./sitePath";
 
+import { MEDIA_RUNTIME, MEDIA_HASH } from "./mediaRuntime";
+
 const localMedia = /^data:(?:image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm)|audio\/(?:mpeg|ogg|wav));base64,/i;
 export const LOCAL_NAV_RUNTIME = "(()=>{const m=document.querySelector('meta[name=altnet-local-fragment]');if(m){const t=document.getElementById(m.content);if(t)t.scrollIntoView()}document.addEventListener('click',e=>{const a=e.target instanceof Element?e.target.closest('a'):null;if(!a)return;if(a.dataset.altLocalPage){e.preventDefault();parent.postMessage({type:'altnet.local-page',path:a.dataset.altLocalPage,fragment:a.dataset.altLocalFragment||''},'*');return}const h=a.getAttribute('href');if(!h||!/^#[a-zA-Z0-9_-]{0,128}$/.test(h))return;e.preventDefault();if(h.length>1){const t=document.getElementById(h.slice(1));if(t)t.scrollIntoView()}})})();";
 export const LOCAL_NAV_HASH = "iQgeaKaDvZlBIemSOFlm0Y80sxSxhDoAH3P1NI7PzAs=";
-const policy = `default-src 'none'; script-src 'sha256-${SITE_RUNTIME_HASH}' 'sha256-${LOCAL_NAV_HASH}' 'sha256-${LOTTIE_HASH}'; script-src-attr 'none'; style-src data:; style-src-attr 'none'; img-src data:; media-src data:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`;
+const policy = `default-src 'none'; script-src 'sha256-${SITE_RUNTIME_HASH}' 'sha256-${LOCAL_NAV_HASH}' 'sha256-${LOTTIE_HASH}' 'sha256-${MEDIA_HASH}'; script-src-attr 'none'; style-src data:; style-src-attr 'none'; img-src data:; media-src data:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`;
 const escapeText = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** Изолирует локально опубликованную страницу до появления профильного транспорта. */
-export async function prepareLocalSite(html: string, pagePaths: readonly string[] = [], fragment = "", resources: readonly { path: string; mime: string; data: string }[] = [], pagePath = "index.html") {
+export async function prepareLocalSite(html: string, pagePaths: readonly string[] = [], fragment = "", resources: readonly { path: string; mime: string; data: string }[] = [], pagePath = "index.html", assetCount = 0) {
   const engine = html.includes("data-alt-animation") ? await loadLottieRenderer() : "";
-  return prepareLocalPreviewHtml(html, pagePaths, fragment, engine, resources, pagePath);
+  return prepareLocalPreviewHtml(html, pagePaths, fragment, engine, resources, pagePath, assetCount);
 }
 
-export function prepareLocalPreviewHtml(html: string, pagePaths: readonly string[] = [], fragment = "", animationEngine = "", resources: readonly { path: string; mime: string; data: string }[] = [], pagePath = "index.html"): string {
+export function prepareLocalPreviewHtml(html: string, pagePaths: readonly string[] = [], fragment = "", animationEngine = "", resources: readonly { path: string; mime: string; data: string }[] = [], pagePath = "index.html", assetCount = 0): string {
   const guard = `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
   const localPages = new Set(pagePaths.filter(path => validSitePath(path) && /\.html?$/i.test(path)));
   if (html.length > 64_000_000) throw new Error("Страница превышает допустимый размер.");
@@ -154,13 +156,33 @@ export function prepareLocalPreviewHtml(html: string, pagePaths: readonly string
       element.removeAttribute("data-map-open"); element.setAttribute("disabled", "");
       element.setAttribute("title", "Подробная карта доступна в экспортированном сайте");
     }
+    // Никогда не доверяем служебным атрибутам автора.
+    element.removeAttribute("data-alt-src");
+    element.removeAttribute("data-alt-poster");
+    if (element.localName === "img") {
+      element.setAttribute("decoding", "async");
+      if (!element.hasAttribute("loading")) element.setAttribute("loading", "lazy");
+    }
+    if (["video", "audio"].includes(element.localName) && !element.hasAttribute("autoplay")) element.setAttribute("preload", "none");
     element.removeAttribute("data-alt-local-page");
     element.removeAttribute("data-alt-local-fragment");
     for (const attribute of Array.from(element.attributes)) {
       const name = attribute.name.toLowerCase();
       const value = attribute.value.trim();
       if (name.startsWith("on") || ["srcset", "ping", "formaction", "action"].includes(name)) element.removeAttribute(attribute.name);
-      else if (["src", "poster"].includes(name) && value && !localMedia.test(value)) element.removeAttribute(attribute.name);
+      else if (["src", "poster"].includes(name) && value && !localMedia.test(value)) {
+        const match = /^alt-media:(\d{1,4}):$/.exec(value);
+        const supported = name === "poster" ? element.localName === "video" :
+          ["img", "video", "audio"].includes(element.localName) ||
+          (element.localName === "source" && element.parentElement?.matches("video, audio"));
+        if (supported && match && Number(match[1]) < assetCount) {
+          element.setAttribute("data-alt-" + name, match[1]);
+          // Видимость уже проверяет наш наблюдатель. Второй lazy-барьер
+          // откладывает декодирование при быстрой прокрутке узкого экрана.
+          if (element.localName === "img") element.setAttribute("loading", "eager");
+        }
+        element.removeAttribute(attribute.name);
+      }
       else if ((name === "href" || name === "xlink:href") && value && !value.startsWith("#")) {
         element.removeAttribute(attribute.name);
         if (element.tagName.toLowerCase() === "a") {
@@ -195,10 +217,15 @@ export function prepareLocalPreviewHtml(html: string, pagePaths: readonly string
     }
     template.content.appendChild(trustedScript(LOCAL_NAV_RUNTIME, LOCAL_NAV_HASH));
   }
-  if (css) {
+  if (assetCount) template.content.appendChild(trustedScript(MEDIA_RUNTIME, MEDIA_HASH));
+  if (css || assetCount) {
     const stylesheet = document.createElement("link");
     stylesheet.rel = "stylesheet";
-    stylesheet.href = dataResource("text/css", css);
+    stylesheet.href = dataResource("text/css", css + (assetCount ? `
+img[data-alt-src]:not([height]){min-height:clamp(90px,26vw,260px);background:#80808018}
+.alt-media-load{display:block;cursor:pointer;margin:.6rem 0;padding:.65rem 1rem;border:1px solid #8794a2;border-radius:20px;background:#1a222d;color:#dcfaad;font:600 14px system-ui}
+.alt-media-load:disabled{opacity:.7;cursor:progress}
+` : ""));
     template.content.prepend(stylesheet);
   }
   return `<!doctype html>${guard}${template.innerHTML}`;
