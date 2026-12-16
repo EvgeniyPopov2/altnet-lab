@@ -10,9 +10,14 @@ export type VideoPart = {
   start: number;
   end: number;
   bytes: Uint8Array;
+  levels?: number[];
+  quality?: number;
 };
 export type VideoReader = {
-  part: (time: number) => Promise<VideoPart>;
+  height: number;
+  duration: number;
+  mime: string;
+  part: (time: number, quality?: number) => Promise<VideoPart>;
   dispose: () => void;
 };
 
@@ -102,9 +107,75 @@ export async function videoReader(file: VideoFile): Promise<VideoReader | null> 
       for (const piece of pieces) { bytes.set(piece, offset); offset += piece.length; }
       return { mime, duration: length, start, end, bytes };
     }
-    return { part, dispose: () => input.dispose() };
+    return { height:await video.getDisplayHeight(), duration:length, mime, part, dispose: () => input.dispose() };
   } catch (error) {
     input.dispose();
     throw error;
   }
+}
+
+export function chooseLevel(rates:number[], speed:number, current:number, late:boolean) {
+  if (late) return Math.max(0,current-1);
+  if (!(speed>0)) return current;
+  if (speed<rates[current]*1.12) return Math.max(0,current-1);
+  return current+1<rates.length && speed>rates[current+1]*1.5 ? current+1 : current;
+}
+
+export async function adaptiveReader(film:NonNullable<import("./ipfsSitePackage").MediaLoader["film"]>, active:()=>boolean):Promise<VideoReader> {
+  const sources=new Map<number,VideoReader>();
+  const rates=film.tracks.map(t=>t.size/t.duration);
+  const levels=film.tracks.map(t=>t.height);
+  let speed=0, current=0, next=0, closed=false, stable=0, previousEnd=-1;
+  const alive=()=>!closed && active();
+  const dispose=()=>{closed=true; for(const r of sources.values()) r.dispose(); sources.clear();};
+  async function get(i:number) {
+    const cached=sources.get(i);
+    if(cached)return cached;
+    // Считаем проверенные байты сети, а не размер маленького чтения из кэша декодера.
+    const file=film.file(i,alive,(bytes,seconds)=>{
+      if(bytes<16384)return;
+      const measured=Math.min(rates.at(-1)!*4,bytes/seconds);
+      speed=speed ? speed*0.55+measured*0.45 : measured;
+    });
+    const r=await videoReader(file);
+    const spec=film.tracks[i];
+    if(!r || !alive() || Math.abs(r.duration-spec.duration)>0.25 || r.height!==spec.height ||
+       (sources.size && r.mime!==sources.values().next().value!.mime)) {
+      r?.dispose();
+      throw new Error("Варианты видео несовместимы.");
+    }
+    sources.set(i,r);
+    return r;
+  }
+  let first: VideoReader;
+  try {first=await get(0);} catch(e){dispose();throw e;}
+  return {...first,dispose,async part(time, quality=-1){
+    const start=performance.now();
+    const requested=Number.isInteger(quality)&&quality>=0&&quality<levels.length ? quality : next;
+    let use=requested;
+    const read=async(i:number)=>(await get(i)).part(Math.min(time,film.tracks[i].duration-0.001));
+    let part:VideoPart;
+    try{part=await read(use);}
+    catch(e){
+      if(!alive() || use===0)throw e;
+      use=0;
+      part=await read(use);
+    }
+    // Не перекрываем уже декодированные кадры, если сетки ключевых кадров расходятся.
+    if(use!==current && Math.abs(time-previousEnd)<0.05 && Math.abs(previousEnd-part.start)>0.08 && time<film.tracks[current].duration) {
+      use=current;
+      part=await read(use);
+    }
+    if(!alive())throw new Error("Просмотр завершён.");
+    const elapsed=(performance.now()-start)/1000;
+    const span=part.end-part.start;
+    const slow=elapsed>span*0.8;
+    stable=slow?0:stable+1;
+    current=use;
+    previousEnd=part.end;
+    const target=chooseLevel(rates,speed || (elapsed<span*0.25?Infinity:0),current,slow);
+    next=target>current && stable<2 ? current : target;
+    if(next!==current)stable=0;
+    return {...part,levels,quality:current};
+  }};
 }

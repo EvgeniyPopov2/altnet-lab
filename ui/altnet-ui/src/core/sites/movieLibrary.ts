@@ -1,0 +1,102 @@
+import {checkTracks,filmVolume,MAX_FILM,VOLUME,volumeBlocks,type FilmTrack} from "./film";
+import {createSitePackage,filmIndex,parseSiteRoot} from "./ipfsSitePackage";
+import {workspaceRecords} from "../nativeWorkspaceRecords";
+import type {PrivacyProfile} from "../policy/types";
+
+export type MoviePlan={
+  root:string; title:string; tracks:FilmTrack[]; car:Uint8Array;
+  parts:Map<string,()=>Promise<Uint8Array>>;
+};
+type Progress=(done:number,total:number)=>void;
+
+export async function makeMovie(title:string, files:File[], progress:Progress, signal:AbortSignal):Promise<MoviePlan>{
+  title=title.trim();
+  const total=files.reduce((n,f)=>n+f.size,0);
+  if (!title || title.length>120 || !files.length || files.length>3 || !total || total>MAX_FILM)
+    throw Error("Укажите название и до трёх файлов общим размером до 1 ГиБ.");
+  const parts:MoviePlan["parts"]=new Map();
+  const tracks:FilmTrack[]=[];
+  let done=0,mime="";
+  const {videoReader}=await import("./videoReader");
+  for (const f of [...files].sort((a,b)=>a.size-b.size)){
+    signal.throwIfAborted();
+    if(!f.size || !/\.(webm|mp4)$/i.test(f.name))throw Error("Выберите WebM или MP4.");
+    const container=/\.webm$/i.test(f.name)?"webm":"mp4";
+    const reader=await videoReader({size:f.size,container,read:async(a,b)=>{
+      signal.throwIfAborted();
+      return new Uint8Array(await f.slice(a,b).arrayBuffer());
+    }}).catch(()=>null);
+    if(!reader) throw Error("Не удалось прочитать видео. Проверьте дорожки и длительность.");
+    const track:FilmTrack={size:f.size,height:reader.height,duration:reader.duration,container,chunks:[],parts:[]};
+    try{
+      if(mime && mime!==reader.mime)throw Error("Для переключения нужны одинаковые контейнер и кодеки видео и звука.");
+      if(typeof MediaSource!=="undefined" && !MediaSource.isTypeSupported(reader.mime))throw Error("Этот формат не поддерживается плеером.");
+      mime=reader.mime;
+      await reader.part(0);
+    }finally{reader.dispose();}
+    for(let i=0;i<Math.ceil(f.size/VOLUME);i++){
+      signal.throwIfAborted();
+      const {chunks,cid}=await filmVolume(f,i);
+      track.chunks.push(...chunks);
+      track.parts.push(cid);
+      parts.set(cid.toString(),async()=>{
+        const piece=await filmVolume(f,i);
+        if(!piece.cid.equals(cid))throw Error("Выбранный файл изменился.");
+        return piece.car();
+      });
+      done+=Math.min(f.size-i*VOLUME,VOLUME);
+      progress(done,total);
+    }
+    tracks.push(track);
+  }
+  try{checkTracks(tracks);}catch{throw Error("Версии должны совпадать по длительности и отличаться разрешением и размером.");}
+  const safe=title.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+  const html='<!doctype html><meta charset="utf-8"><title>'+safe+
+    '</title><style>body{color-scheme:light dark;margin:0;background:#14191f;color:#f2f7fb;font:16px system-ui}main{max-width:1120px;margin:auto;padding:clamp(12px,4vw,48px)}h1{font-size:clamp(20px,4vw,32px);overflow-wrap:anywhere}video{display:block;width:100%;max-height:75vh;background:#080b0f;border-radius:12px}small{color:#abe2f7;letter-spacing:.14em}button{padding:10px 18px;margin:12px 0;background:#bceb7f;border:0;border-radius:9px;color:#18201f;font:inherit}@media(prefers-color-scheme:light){body{background:#f4f6f7;color:#18222c}small{color:#135f73}}</style>'+
+    '<main><small>ALTNET / ВИДЕО</small><h1>'+safe+'</h1><video controls playsinline preload="none" src="alt-film:0:"></video></main>';
+  const index=await createSitePackage(title,[{path:"index.html",title,html}],new Map([["index.html",tracks]]));
+  return {...index,title,tracks,parts};
+}
+
+export async function fetchMovie(address:string,profile:PrivacyProfile):Promise<MoviePlan>{
+  const root=parseSiteRoot(address.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")).toString();
+  const api=workspaceRecords();
+  if(!api)throw Error("Откройте приложение AltNet.");
+  const [raw]=await api.batch("site-transport",[{cid:root,profile}]);
+  if(!(raw instanceof ArrayBuffer))throw Error("Индекс недоступен.");
+  const car=new Uint8Array(raw);
+  const {tracks,title,proof}=await filmIndex(car,root);
+  const parts:MoviePlan["parts"]=new Map();
+  for(const t of tracks)for(const link of t.parts){
+    const volume=link.toString();
+    parts.set(volume,async()=>{
+      const [data]=await api.batch("site-transport",[{cid:root,profile,volume,proof}]);
+      if(!(data instanceof ArrayBuffer))throw Error("Часть недоступна.");
+      const bytes=new Uint8Array(data);
+      await volumeBlocks(bytes,volume);
+      return bytes;
+    });
+  }
+  return {root,car,title,tracks,parts};
+}
+
+// Передаём только один том за раз. Страница появляется последней.
+export async function storeMovie(plan:MoviePlan,progress:Progress,signal:AbortSignal){
+  const api=workspaceRecords();
+  if(!api)throw Error("Нужен открытый профиль AltNet.");
+  const {root,car,parts}=plan;
+  signal.throwIfAborted();
+  const [count]=await api.batch("media-storage",[{op:"plan",key:root,value:car.slice().buffer}]);
+  try{
+    if(count!==parts.size)throw Error("Изменился состав публикации.");
+    let n=0;
+    for(const [key,read] of [...parts,[root,async()=>car] as const]){
+      signal.throwIfAborted();
+      const bytes=await read();
+      signal.throwIfAborted();
+      const [saved]=await api.batch("media-storage",[{op:"store",key,value:bytes.slice().buffer}]);
+      if(saved!==true)throw Error("Том не сохранён.");
+      progress(++n,parts.size+1);
+    }
+  }finally{await api.batch("media-storage",[{op:"cancel",key:root}]).catch(()=>{});}
+}

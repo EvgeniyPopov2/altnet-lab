@@ -1,0 +1,141 @@
+// Рендер настоящий. Ответы двух хранителей и задержка сети воспроизводятся в памяти.
+import {build} from "esbuild";
+import {execFileSync} from "node:child_process";
+import {join} from "node:path";
+import {readFile} from "node:fs/promises";
+import {chromium,firefox} from "playwright";
+import assert from "node:assert/strict";
+const builder=process.argv.includes("--builder");
+const files=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs"],{maxBuffer:6*1024**2})).map((s,i)=>({
+  name:i+".webm",mimeType:"video/webm",buffer:Buffer.from(s,"base64"),
+}));
+const bundle=await build({stdin:{contents:`
+import {createRoot} from "react-dom/client";
+import {createRef} from "react";
+import MovieLibrary from "./src/components/MovieLibrary";
+import LocalSiteFrame from "./src/components/LocalSiteFrame";
+import {createSitePackage,openSitePage,filmIndex} from "./src/core/sites/ipfsSitePackage";
+import {bindLibraryVideo} from "./src/core/sites/builderFilm";
+import {adaptFromSiteBuilderDoc,exportSingleHtml} from "./src/builder/exporter";
+import {verifyFilmLink,volumeBlocks} from "./src/core/sites/film";
+const store=new Map();
+let info;
+window.mock={async batch(bucket,[{op,key,value,cid,volume,proof}]){
+  if(bucket==="site-transport") {
+    if(volume)await verifyFilmLink(new Uint8Array(proof),cid,volume);
+    return [store.get(volume??cid)];
+  }
+  if(bucket==="altnet-ipfs-site-cache" && op==="put" && key==="profile:anon:"+[...store.keys()].at(-1)){
+    await filmIndex(new Uint8Array(value),key.split(":").at(-1));
+    window.cachedIndex=value;
+    return [true];
+  }
+  if(bucket==="altnet-ipfs-site-cache" && op==="read" && key==="profile:anon:"+[...store.keys()].at(-1)){
+    return [window.cachedIndex];
+  }
+  if(bucket!=="media-storage")throw Error("unexpected access");
+  if(op==="plan"){
+    info=await filmIndex(new Uint8Array(value),key);
+    return [new Set(info.tracks.flatMap(t=>t.parts.map(c=>c.toString()))).size];
+  }
+  if(op==="store"){
+    store.set(key,value);
+    return [true];
+  }
+  if(op!=="cancel") throw Error("not allowed");
+}};
+const app=createRoot(document.querySelector("main"));
+app.render(<MovieLibrary profile="anon" available={1024**3} refresh={()=>{}}/>);
+window.playMovie=async ([cid,builder])=>{
+  let car=store.get(cid);
+  if(builder){
+    const model=adaptFromSiteBuilderDoc({title:"Медиатека",blocks:[{type:"video",src:"ipfs://"+cid}]});
+    const blob=await exportSingleHtml(model,{bundleAssets:true,restrictExternalMedia:true,deterministic:true});
+    const {html,tracks}=await bindLibraryVideo(await blob.text(),"anon");
+    if(!tracks)throw Error("missing player");
+    const page=await createSitePackage("Медиатека",[{path:"index.html",title:"Мой ролик",html}],new Map([["index.html",tracks]]));
+    cid=page.root;
+    car=page.car;
+  }
+  const site=await openSitePage(cid,"index.html",async(ids,ctx)=>{
+    if(!ctx)return new Uint8Array(car);
+    await verifyFilmLink(new Uint8Array(ctx.proof),cid,ctx.volume);
+    const bytes=new Uint8Array(store.get(ctx.volume));
+    await volumeBlocks(bytes,ctx.volume,ids);
+    if(window.slow && info.tracks[1].parts[0].toString()===ctx.volume){
+      window.slow=false;
+      window.didSlow=true;
+      await new Promise(r=>setTimeout(r,1950));
+    }
+    return bytes;
+  });
+  document.querySelector("main").style.maxWidth="none";
+  app.render(<LocalSiteFrame frameRef={createRef()} title="Просмотр" html={site.pages[0].html} paths={["index.html"]} fragment=""
+    loadMedia={site.loadMedia} assetCount={site.assetCount}/>);
+};
+`,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",bundle:true,platform:"browser",write:false,
+plugins:[{name:"isolated",setup(ctx){
+  ctx.onLoad({filter:/nativeWorkspaceRecords\.ts$/},()=>({contents:"export const workspaceRecords=()=>window.mock;"}));
+  ctx.onLoad({filter:/.*/},async a=>a.suffix==="?raw"?{loader:"text",contents:await readFile(a.path,"utf8")}:undefined);
+}}],outdir:"test",define:{"process.env.NODE_ENV":'"production"'}});
+const css=await readFile("./src/components/torCopies.css","utf8");
+for(const engine of [firefox,chromium]){
+ const browser=await engine.launch(engine===chromium?{executablePath:process.env.DESIGN_BROWSER}:{});
+ try{
+  const width=(engine===firefox)!==builder?360:1280;
+  const page=await browser.newPage({viewport:{width,height:780},locale:"ru-RU"});
+  const errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  await page.route("**/*",route=>{
+    if(route.request().url()==="http://127.0.0.1/")return route.fulfill({contentType:"text/html",body:
+      '<!doctype html><meta charset=utf-8><style>body{background:#171c21;color:#eee}main{max-width:440px;margin:auto}iframe{width:100%;height:calc(100vh - 20px);border:0}'+css+'</style><main class="tor-copies"></main>'});
+    errors.push("network");return route.abort();
+  });
+  await page.goto("http://127.0.0.1/");
+  await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await page.locator("summary").click();
+  await page.locator("[data-film-title]").fill("Северная обсерватория");
+  await page.locator("[data-film-files]").setInputFiles(files);
+  await page.locator("[data-film-prepare]").click();
+  const address=await page.locator("[data-film-root]").innerText({timeout:8000});
+  assert.equal(address.length,66);
+  assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+  const shot=async n=>{if(process.env.ALTNET_SHOTS)await page.screenshot({path:join(process.env.ALTNET_SHOTS,(builder?"builder-":"")+n+"-"+width+".png")});};
+  await shot("library");
+  await page.locator("[data-film-store]").click();
+  await page.locator("[data-film-result=saved]").waitFor({timeout:8000});
+  assert(await page.evaluate(()=>window.cachedIndex?.byteLength>0));
+  await page.getByText("Хранить по ссылке").click();
+  await page.locator("[data-film-address]").fill(address);
+  await page.locator("[data-film-prepare]").click();
+  await page.locator("[data-film-store]").click({timeout:7000});
+  await page.locator("[data-film-result=saved]").waitFor({timeout:8000});
+  await page.evaluate(input=>window.playMovie(input),[address.slice(7),builder]);
+  const frame=page.frameLocator("iframe");
+  const v=frame.locator("video");
+  await v.evaluate(el=>{el.muted=true;});
+  await frame.getByText("Включить видео").click();
+  await frame.locator("video[src]").waitFor({timeout:8000});
+  await v.evaluate(el=>el.play());
+  const levels=[];
+  async function see(h){
+    for(let i=0;i<130;i++){
+      const ok=await v.evaluate((el,h)=>!el.error && el.videoHeight===h && el.currentTime>0.1 && el.src.startsWith("blob:"),h);
+      if(ok){levels.push(h);return;}
+      await page.waitForTimeout(100);
+    }
+    throw Error(JSON.stringify({wanted:h,state:await v.evaluate(el=>[el.currentTime,el.videoHeight,el.error?.message]),errors}));
+  }
+  await see(180);
+  await see(360);
+  const bounds=await v.evaluate(el=>[el.clientWidth,el.ownerDocument.documentElement.scrollWidth,el.ownerDocument.documentElement.clientWidth]);
+  assert(bounds[0]>width*0.55 && bounds[1]<=bounds[2],JSON.stringify(bounds));
+  await shot("adaptive");
+  await page.evaluate(()=>window.slow=true);
+  await see(180);
+  assert(await page.evaluate(()=>window.didSlow));
+  await see(360);
+  assert.deepEqual(errors,[]);
+  console.log(engine.name(),width,"auto",JSON.stringify(levels));
+ }finally{await browser.close();}
+}

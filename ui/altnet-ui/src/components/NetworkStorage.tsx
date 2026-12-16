@@ -4,6 +4,7 @@ import { verifyCar } from "../core/sites/ipfsSiteCache";
 import { usePrivacyProfile } from "../core/settings/profile";
 import TorCopies from "./TorCopies";
 import {CopyGoal,SpaceMeter,type Space} from "./StorageOverview";
+import MovieLibrary from "./MovieLibrary";
 import {fmt} from "./storageFormat";
 
 type Permissions={automatic:boolean;distribute:boolean;extend?:boolean;assist?:boolean;accept?:boolean};
@@ -78,6 +79,7 @@ function Storage(){
     <summary>Место для сети</summary>
     {open && <div className="grid gap-2 py-2">
       {usage&&<SpaceMeter usage={usage}/>}
+        {usage&&<MovieLibrary profile="fast" available={usage.additional} refresh={()=>setRefresh(x=>x+1)}/>}
       <p>Быстрый профиль · Yggdrasil. Хранилище и выбранный диск используются отдельно от копий Tor.</p>
       {usage?.contacts && rights?<section className="tc-mode" data-fast-contacts>
         <strong className="tc-kicker">Проверенные контакты</strong>

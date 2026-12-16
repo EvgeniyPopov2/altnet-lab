@@ -4,9 +4,11 @@ import { CID } from "multiformats/cid";
 import * as raw from "multiformats/codecs/raw";
 import { sha256 } from "multiformats/hashes/sha2";
 import { equals as digestEquals } from "multiformats/hashes/digest";
+import { checkTracks, verifyTrackVolumes, filmFile, type FilmTrack, type PartRequest } from "./film";
 import { isRecord } from "../records";
 import type { PublishedPage } from "./publishedDb";
 import { parseSiteRoot } from "./siteCid";
+export type { PartRequest } from "./film";
 export { parseSiteRoot } from "./siteCid";
 
 // Ограничения применяются до разбора и до выделения памяти под страницы.
@@ -23,7 +25,7 @@ const validPath = (path: string) => /^[a-z0-9][a-z0-9-]{0,63}\.html$/.test(path)
 const validTitle = (value: unknown): value is string => typeof value === "string" && value.length <= 300;
 
 type FileRef = { size: number; chunks: CID[] };
-type SitePage = FileRef & { path: string; title: string; assets?: FileRef[] };
+type SitePage = FileRef & { path: string; title: string; assets?: FileRef[]; film?: FilmTrack[] };
 type SiteManifest = {
   format: "altnet-site";
   version: 1 | 2;
@@ -37,6 +39,7 @@ export type VideoFile = {
 };
 export type MediaLoader = {
   (ids: number[], active: () => boolean): Promise<string[]>;
+  film?: {id:number; tracks:FilmTrack[]; file:(i:number, active:()=>boolean, sample?:(bytes:number,seconds:number)=>void)=>VideoFile};
   video?: (id: number, active: () => boolean) => Promise<VideoFile | null>;
 };
 export type SiteSlice = "start" | string[];
@@ -45,7 +48,7 @@ const validMedia = /^data:(?:image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm)|au
 const token = /alt-media:(\d+):/g;
 type Block = { cid: CID; bytes: Uint8Array };
 export type SitePackage = { root: string; car: Uint8Array };
-export type VerifiedSite = { root: string; title: string; pages: PublishedPage[]; resources?: { path: string; mime: string; data: string }[] };
+export type VerifiedSite = { film?:boolean; loadMedia?: MediaLoader; assetCount?: number; root: string; title: string; pages: PublishedPage[]; resources?: { path: string; mime: string; data: string }[] };
 
 function assertCid(cid: CID, codec: number) {
   if (cid.version !== 1 || cid.code !== codec || cid.multihash.code !== sha256.code || cid.multihash.size !== 32) {
@@ -66,7 +69,7 @@ function join(parts: Uint8Array[], length: number): Uint8Array {
 }
 
 /** Создаёт настоящий CAR с IPLD-ссылками, но не устанавливает сетевое соединение. */
-export async function createSitePackage(title: string, pages: PublishedPage[]): Promise<SitePackage> {
+export async function createSitePackage(title: string, pages: PublishedPage[], films?: Map<string,FilmTrack[]>): Promise<SitePackage> {
   if (!validTitle(title) || !Array.isArray(pages) || pages.length < 1 || pages.length > MAX_PAGES) throw new Error("Некорректный состав сайта.");
   if (pages.some(page => !page || typeof page.path !== "string")) throw new Error("Некорректная страница сайта.");
   const ordered = [...pages].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
@@ -102,10 +105,15 @@ export async function createSitePackage(title: string, pages: PublishedPage[]): 
     };
     const body = await file(urls.length ? encoder.encode(html) : bytes);
     for (const url of urls) assets.push(await file(encoder.encode(url)));
-    records.push({ path: page.path, title: page.title, ...body, ...(assets.length ? { assets } : {}) });
+    const film=films?.get(page.path);
+    if (film) {
+      checkTracks(film);
+      if (html.split("alt-film:0:").length !== 2) throw new Error("На странице нужен один видеоплеер.");
+    }
+    records.push({ path: page.path, title: page.title, ...body, ...(film ? {film} : {}), ...(assets.length ? { assets } : {}) });
   }
   if (!seen.has("index.html")) throw new Error("В сайте отсутствует главная страница.");
-  const manifest: SiteManifest = { format: "altnet-site", version: records.some(page => page.assets) ? 2 : 1, title, pages: records };
+  const manifest: SiteManifest = { format: "altnet-site", version: records.some(page => page.assets || page.film) ? 2 : 1, title, pages: records };
   const manifestBytes = cbor.encode(manifest);
   if (manifestBytes.length > MAX_MANIFEST_BYTES) throw new Error("Описание сайта слишком большое.");
   const root = await makeBlock(cbor.code, manifestBytes);
@@ -177,7 +185,9 @@ async function checkedBlocks(car: Uint8Array, expectedRoot: string) {
     if (!isRecord(page) || typeof page.path !== "string" || !validPath(page.path) || paths.has(page.path) || !validTitle(page.title)) throw new Error("Некорректное описание страницы.");
     paths.add(page.path);
     const media = manifest.version === 2 && "assets" in page;
-    let size = checkFile(page, media ? "assets,chunks,path,size,title" : "chunks,path,size,title");
+    const film = manifest.version === 2 && "film" in page;
+    if (film) checkTracks(page.film);
+    let size = checkFile(page, (media ? "assets," : "") + "chunks," + (film ? "film," : "") + "path,size,title");
     if (media) {
       if (!Array.isArray(page.assets) || !page.assets.length || page.assets.length > MAX_BLOCKS) throw new Error("Неверный список вложений.");
       for (const [i, asset] of page.assets.entries()) {
@@ -195,7 +205,7 @@ async function checkedBlocks(car: Uint8Array, expectedRoot: string) {
     if (!sizes.has(key)) throw new Error("Архив содержит лишние данные.");
     if (sizes.get(key) !== data.length) throw new Error("Блок страницы отсутствует или повреждён.");
   }
-  return { manifest: manifest as SiteManifest, blocks, sizes };
+  return { manifest: manifest as SiteManifest, blocks, sizes, proof:rootBytes.slice().buffer };
 }
 
 type Blocks = Map<string, Uint8Array>;
@@ -226,6 +236,10 @@ function readPage(page: SitePage, blocks: Blocks, expand: boolean) {
     });
     if (count !== assets.length) throw new Error("Отсутствует ссылка на вложение.");
   }
+  if (page.film) {
+    if (html.split("alt-film:0:").length!==2) throw new Error("Нет ссылки на видео.");
+    html=html.replace("alt-film:0:", "alt-media:"+(page.assets?.length??0)+":");
+  }
   return { path: page.path, title: page.title, html };
 }
 
@@ -234,16 +248,26 @@ export async function verifySiteSlice(car: Uint8Array, root: string): Promise<vo
   await checkedBlocks(car, root);
 }
 
+export async function filmIndex(car:Uint8Array, root:string) {
+  if(car.length>1024*1024) throw Error("Слишком большой индекс.");
+  const {manifest,proof,blocks,sizes}=await checkedBlocks(car,root);
+  const page=manifest.pages[0];
+  if(manifest.pages.length!==1 || !page.film || page.assets || blocks.size!==sizes.size) throw Error("Это не страница ролика.");
+  readPage(page,blocks,true);
+  await verifyTrackVolumes(page.film);
+  return {tracks:page.film,title:manifest.title,proof};
+}
+
 /** Полный импорт и закрепление всегда требуют ВСЕ блоки. */
 export async function verifySitePackage(car: Uint8Array, expectedRoot: string): Promise<VerifiedSite> {
   const { manifest, blocks, sizes } = await checkedBlocks(car, expectedRoot);
   if (blocks.size !== sizes.size) throw new Error("Блок страницы отсутствует или повреждён.");
-  return { root: expectedRoot, title: manifest.title, pages: manifest.pages.map(page => readPage(page, blocks, true)) };
+  return { root: expectedRoot, title: manifest.title, ...(manifest.pages.some(p=>p.film)?{film:true}:{}), pages: manifest.pages.map(page => readPage(page, blocks, true)) };
 }
 
 /** Только чтение вкладкой. Частичный CAR не попадает в хранилище полных копий. */
-export async function openSitePage(root: string, path: string, fetch: (slice: SiteSlice) => Promise<Uint8Array>) {
-  const { manifest, blocks, sizes } = await checkedBlocks(await fetch("start"), root);
+export async function openSitePage(root: string, path: string, fetch: (slice: SiteSlice, media?:PartRequest) => Promise<Uint8Array>) {
+  const { manifest, blocks, sizes, proof } = await checkedBlocks(await fetch("start"), root);
   if (manifest.version === 1 && blocks.size !== sizes.size) throw new Error("Неполная копия сайта.");
   async function ensure(files: FileRef[], active: () => boolean) {
     const missing = new Map<string, CID>();
@@ -266,7 +290,8 @@ export async function openSitePage(root: string, path: string, fetch: (slice: Si
   const selected = manifest.pages.find(page => page.path === path);
   if (selected) await ensure([selected], () => true);
   const pages = manifest.pages.map(page => page === selected ? readPage(page, blocks, false) : { path: page.path, title: page.title, html: "" });
-  const assets = selected?.assets;
+  const tracks=selected?.film;
+  const assets = selected?.assets ?? (tracks ? [] : undefined);
   const loadMedia: MediaLoader | undefined = assets && (async (ids, active) => {
     if (ids.length > 12 || !ids.every(id => Number.isInteger(id) && id >= 0 && id < assets.length)) throw new Error("Нет такого вложения.");
     const files = ids.map(id => assets[id]);
@@ -313,5 +338,9 @@ export async function openSitePage(root: string, path: string, fetch: (slice: Si
       },
     };
   };
-  return { root, title: manifest.title, pages, loadMedia, assetCount: assets?.length, complete };
+  if (tracks && loadMedia && assets) {
+    loadMedia.film={id:assets.length,tracks,file:(i,active,sample)=>filmFile(tracks[i],proof,fetch,active,sample)};
+  }
+  return { root, title: manifest.title, pages, loadMedia, assetCount: tracks ? (assets?.length??0)+1 : assets?.length, complete,
+    ...(tracks ? {film:true} : {}) };
 }

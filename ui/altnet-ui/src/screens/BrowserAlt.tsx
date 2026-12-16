@@ -213,7 +213,7 @@ export default function BrowserAlt({
     let active = true;
     const root = address.root;
     setIpfsState({ root, loading: true, site: null, error: "" });
-    import("../core/sites/ipfsSiteCache").then(({ readCachedSite }) => readCachedSite(root, privacyProfile)).then(site => {
+    import("../core/sites/ipfsSiteCache").then(({ readCachedSite }) => readCachedSite(root, privacyProfile, address.path)).then(site => {
       if (active) setIpfsState({ root, loading: false, site, error: "" });
     }, error => {
       if (active) setIpfsState({ root, loading: false, site: null, error: error instanceof Error ? error.message : "Не удалось проверить локальную копию IPFS." });
@@ -734,7 +734,7 @@ export default function BrowserAlt({
     const page = state.site.pages.find(item => item.path === address.path);
     if (!page) return <div role="alert" className="p-6 text-amber-100">Страница отсутствует в проверенном пакете. <button type="button" className="underline" onClick={() => setActiveUrl(`ipfs://${address.root}`)}>На главную сайта</button></div>;
     return <div className="browser-reader">
-      {state.site.partial ? <SaveReadingCopy key={`${privacyProfile}:${address.url}`} profile={privacyProfile} root={address.root} onSaved={()=>setIpfsState(old=>old?.site===state.site?{...old,site:{...state.site!,partial:false}}:old)}/> : privacyProfile==="anon" && <TorCopies key={address.root} cid={address.root}/>}
+      {state.site.film ? <p role="note">Видео загружается по частям. Для хранения ролика откройте «Медиатеку» и укажите ссылку на сам ролик.</p> : state.site.partial ? <SaveReadingCopy key={`${privacyProfile}:${address.url}`} profile={privacyProfile} root={address.root} onSaved={()=>setIpfsState(old=>old?.site===state.site?{...old,site:{...state.site!,partial:false}}:old)}/> : privacyProfile==="anon" && <TorCopies key={address.root} cid={address.root}/>}
       <LocalSiteFrame key={`${activeTab.id}:${address.url}:${activeTab.reloadToken}`} frameRef={siteFrameRef} title={page.title} html={page.html} paths={state.site.pages.map(item => item.path)} fragment={address.fragment} assetCount={state.site.assetCount} loadMedia={state.site.loadMedia} resources={state.site.resources} pagePath={page.path} className="browser-page-frame" />
     </div>;
   };

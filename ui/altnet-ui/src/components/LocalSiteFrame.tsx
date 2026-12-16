@@ -25,15 +25,17 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
     let live = true;
     const queued = new Set<number>();
     const pending = new Set<number>();
-    const times = new Map<number, number>();
+    const times = new Map<number, {at:number; quality:number}>();
     const readers = new Map<number, VideoReader>();
-    async function segment(id: number, at: number, active: () => boolean) {
+    async function segment(id: number, at: number, quality:number, active: () => boolean) {
       let reader = readers.get(id);
       if (!reader) {
-        const file = await loadMedia?.video?.(id, active);
-        if (!file) return null;
-        const { videoReader } = await import("../core/sites/videoReader");
-        const opened = await videoReader(file);
+        const film=loadMedia?.film;
+        const adaptive=film && film.id===id;
+        const file=adaptive ? null : await loadMedia?.video?.(id,active);
+        if (!adaptive && !file) return null;
+        const {videoReader,adaptiveReader}=await import("../core/sites/videoReader");
+        const opened=adaptive ? await adaptiveReader(film,active) : await videoReader(file!);
         if (!opened) return null;
         if (!active()) { opened.dispose(); return null; }
         if (readers.size >= 3) {
@@ -44,7 +46,7 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
         readers.set(id, opened);
         reader = opened;
       }
-      return reader.part(at);
+      return reader.part(at,quality);
     }
     let busy = false;
     async function flush() {
@@ -57,10 +59,10 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
         const source = frameRef.current?.contentWindow;
         const active = () => live && !!source && frameRef.current?.contentWindow === source;
         if (video !== undefined) {
-          const at = times.get(video)!;
+          const {at,quality} = times.get(video)!;
           times.delete(video);
           try {
-            const part = await segment(video, at, active);
+            const part = await segment(video, at, quality, active);
             if (part && active()) {
               pending.delete(video);
               source!.postMessage({ type: "altnet.media-result", id: video, part }, "*", [part.bytes.buffer]);
@@ -91,7 +93,8 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
       const at = event.data.at;
       if (at !== undefined) {
         if (!Number.isFinite(at) || at < 0 || at > 86400) return;
-        times.set(id, at);
+        const quality=event.data.quality;
+        times.set(id,{at,quality:Number.isInteger(quality) && quality>=0 && quality<3 ? quality : -1});
       } else {
         readers.get(id)?.dispose();
         readers.delete(id);

@@ -125,6 +125,25 @@ def selection(value):
     return keys
 
 
+def combine_selected(first, second, root, ids):
+    """Два независимых ответа с одним общим проверенным заголовком."""
+    if len(ids)!=2:raise ValueError()
+    sections=[]
+    for data,key in zip((first,second),ids):
+        part=select_car(data,root,[key])
+        length,pos=varint(part,0)
+        length,pos=varint(part,pos+length)
+        boundary=pos+length
+        if not part[:boundary].endswith(b"\x67version\x02") or len(part)-boundary>262208:raise ValueError()
+        size,start=varint(part,boundary)
+        if start+size!=len(part) or part[start:start+36] not in selection([key]):raise ValueError()
+        sections.append((part[:boundary],part[boundary:]))
+    if sections[0][0]!=sections[1][0]:raise ValueError()
+    merged=sections[0][0]+sections[0][1]+sections[1][1]
+    verify(merged,root)
+    return merged
+
+
 def select_car(data, root, value):
     """Подмножество одного уже разрешённого CAR. Манифест всегда идёт целиком."""
     wanted = selection(value)

@@ -25,14 +25,14 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       button.className = "alt-media-load";
       button.textContent = target instanceof HTMLAudioElement ? "▶ Включить аудио" : "▶ Включить видео";
       const streamable = player && target instanceof HTMLVideoElement && typeof MediaSource !== "undefined";
-      let stream, buffer, objectUrl, failed = false, started = false, full = false, resume = 0;
+      let level, stream, buffer, objectUrl, failed = false, started = false, full = false, resume = 0;
       const ask = at => {
         if (slot.pending || !slots.has(id)) return;
         slot.pending = true;
         button.disabled = true;
         button.textContent = "Загружаем…";
         target.setAttribute("aria-busy","true");
-        parent.postMessage({type:"altnet.media",id,at},"*");
+        parent.postMessage({type:"altnet.media",id,at,quality:level?Number(level.value):-1},"*");
       };
       const done = () => {
         slot.pending = false;
@@ -115,6 +115,18 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         else ask(streamable && !full ? 0 : undefined);
       }, apply({url,part}) {
         if (part && streamable && !full) {
+          if (part.levels && part.levels.length>1) {
+            if (!level) {
+              level=document.createElement("select");
+              level.setAttribute("aria-label","Качество видео");
+              level.title="Выбор применяется со следующего фрагмента";
+              level.style.cssText="display:block;max-width:100%;margin:6px 0;padding:5px 9px;border-radius:8px;font:inherit;color:#dcf7ff;background:#18242e;border:1px solid #476577";
+              level.add(new Option("Авто","-1"));
+              part.levels.forEach((v,i)=>level.add(new Option(v+"p",String(i))));
+              target.after(level);
+            }
+            level.options[0].textContent="Авто · "+part.levels[part.quality]+"p";
+          }
           if (!MediaSource.isTypeSupported(part.mime)) { fallback(); return; }
           if (stream) { append(part); return; }
           try {
@@ -155,4 +167,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "YhwIgdWBGuvPNnXkmXWcUtdo0LCB8fsLQO/jKmcXHqY=";
+export const MEDIA_HASH = "xLnvsYbO03RTcU0TxIGd+jhO0ZsrfSt+vinG9pnnjuE=";

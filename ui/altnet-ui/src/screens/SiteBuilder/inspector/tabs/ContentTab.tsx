@@ -654,7 +654,7 @@ export default function ContentTab({ block, onPatch, device }: Props) {
       <LocalImageInput onLoad={poster => onPatch({ poster })} />
       {([ ["controls", "Показывать управление", true], ["muted", "Без звука", false], ["loop", "Повторять", false] ] as const).map(([key, label, initial]) =>
         <label key={key} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={block[key] ?? initial} onChange={e => onPatch({ [key]: e.target.checked })} />{label}</label>)}
-      <p className="text-xs text-[#c9d0e9]">В локальном пространстве Alt внешние адреса видео не загружаются; файл по адресу не включается в экспорт автоматически.</p>
+      <p className="text-xs text-[#c9d0e9]">Для публикации в CAR вставьте ссылку ipfs:// из «Медиатеки» этого профиля. На странице можно разместить один такой ролик. Файл остаётся у хранителей. Внешние видео в Alt не загружаются.</p>
     </div>;
   }
 

@@ -121,3 +121,15 @@
   .tor-copies dialog[open] {animation:none}
   .tc-meter i {transition:none}
 }
+.tor-copies .tc-film {min-width:0;margin:10px 0;padding:10px 12px;border:1px solid var(--an-line,#39434c);border-radius:14px;overflow-wrap:anywhere}
+.tc-film summary {display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700}
+.tc-film summary span {margin-left:auto;font-size:11px;color:var(--an-muted,#bdc3ca)}
+.tc-film summary svg,.tc-film button[aria-pressed=true] {color:var(--an-accent,#c1eb87)}
+.tc-film .tc-actions,.tc-film strong,.tc-film [data-film-root] {margin:10px 0}
+.tc-film label,.tc-film [data-film-root] {display:grid;min-width:0;font-size:12px;gap:4px;margin-bottom:8px}
+.tor-copies .tc-film input {min-width:0;max-width:100%;width:100%;box-sizing:border-box}
+.tc-film-file {display:flex;align-items:center;gap:8px;position:relative;min-height:36px;padding:0 10px;color:var(--an-accent,#c1eb87);border:1px dashed var(--an-line,#586473);border-radius:8px}
+.tc-film-file:focus-within {outline:2px solid currentColor}
+.tor-copies .tc-film .tc-film-file input {position:absolute;inset:0;height:100%;margin:0;cursor:pointer;opacity:0}
+.tc-film progress {accent-color:var(--an-accent,#c1eb87);flex:1;min-width:50px}
+.tc-film [role=alert] {color:var(--an-danger,#ff9784)}

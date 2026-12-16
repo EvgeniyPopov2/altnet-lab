@@ -41,6 +41,16 @@ def devices(files):
 
 def main(installed=None,nodes=nodes):
     showcase=None
+    movie="--movie" in sys.argv[3:]
+    mirror="--mirror" in sys.argv[3:]
+    if mirror:
+        assert movie
+        sys.argv.remove("--mirror")
+    if movie:
+        assert installed and set(sys.argv[3:])=={"--movie","--auto"}
+        sys.argv.remove("--movie")
+        clips=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"],cwd=root/"ui/altnet-ui",timeout=60))
+        assert len(clips)==2 and all(0<len(c)<3500000 for c in clips)
     streaming='--stream-video' in sys.argv[3:]
     if streaming:
         assert '--neighbors-media' in sys.argv[3:] and '--neighbors-failover' not in sys.argv[3:]
@@ -165,6 +175,9 @@ def main(installed=None,nodes=nodes):
             host={'reader':'node1','third':'node2'}.get(n,n)
             client=clients[n]=ssh({**configs[host],'authTimeout':45,'bannerTimeout':60},via)
             supplied={**files,'atlas.car':showcase} if showcase and n=='node1' else files
+            if movie and (n=="node1" or (n=="node3" and not mirror)):
+                meta=dict(cid='bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq',size=sum(map(len,clips)),movie=clips)
+                supplied={**files,'atlas-meta.json':json.dumps(meta).encode("ascii")}
             stages[n]=qa['Stage'](n,client,supplied)
             publication={k:hashlib.sha256(v).hexdigest() for k,v in supplied.items()
                          if k in ('atlas.car','atlas-meta.json')}
@@ -219,7 +232,7 @@ def main(installed=None,nodes=nodes):
             links[survivor].append('reader')
             result.update(readerOnlyKnowsCustodian=True,readerHost='node1',survivor=survivor)
         counts=[len(links[n]) for n in nodes]
-        for n in nodes:guests[n].send({'peers':[cards[m] for m in links[n]],'bridges':bridges,'rateMaterial':installed is not None and not showcase})
+        for n in nodes:guests[n].send({'peers':[cards[m] for m in links[n]],'bridges':bridges,'rateMaterial':installed is not None and not showcase and not movie})
         if offline:
             assert links['node3']==['node2'] and links['node1']==['node2']
             result['readerOnlyKnowsCustodian']=True
@@ -260,7 +273,7 @@ def main(installed=None,nodes=nodes):
             result['sameTorDuringLink']=[receive(n,'checked')['same'] for n in nodes]
             assert all(result['sameTorDuringLink'])
         log('all listeners ready')
-        if showcase:
+        if showcase or movie:
             def wait_cards(expected,limit=260):
                 end=time.monotonic()+limit
                 last=None
@@ -306,6 +319,27 @@ def main(installed=None,nodes=nodes):
                 for n,m in batch:receive(n,'done')
                 until(lambda rows:all(r['phase']=='listening' for r in rows),180)
             wait_cards([[k,k] for k in counts])
+            if movie:
+                order('node1','movie-publish')
+                if not mirror:order('node3','movie-publish')
+                cid=receive('node1','published')['cid']
+                if mirror:
+                    log('only node1 received input files')
+                    time.sleep(70)
+                    guests['node3'].send({'op':'movie-mirror','cid':cid})
+                assert cid==receive('node3','published')['cid']
+                result['mirrorByLink']=mirror
+                log('two holders pinned the same film through the UI')
+                # Дать установленным парам обменяться свежими объявлениями томов.
+                time.sleep(70)
+                guests['node2'].send({'op':'movie-read','cid':cid})
+                result['movie']=receive('node2','played')['metrics']
+                assert result['movie']['dualReads']>0
+                log(result['movie'])
+                for n in nodes:order(n,'finish')
+                for n in nodes:receive(n,'finished');guests[n].finish()
+                result['locked']=True
+                return
             if distributed:
                 def coverage():
                     order('node1','coverage-stats')
@@ -915,7 +949,7 @@ def main(installed=None,nodes=nodes):
                 clean=False
         for client in reversed(list(clients.values())):client.close()
         result['cleanup']=clean
-        result['accepted']=clean and result.get('locked',False) and result.get('retainedAfterRestart',False)
+        result['accepted']=clean and result.get('locked',False) and (bool(result.get('movie')) if movie else result.get('retainedAfterRestart',False))
         with output.open('x',encoding='utf-8') as f:json.dump(result,f,indent=2)
         if showcase and result.get('locked'):
             assert result['accepted'] and result['renderedLocalAndRemote' if striped else 'localWithAllOthersOffline' if distributed else 'copyRemoved' if offline else 'cardsDisabledLocally']

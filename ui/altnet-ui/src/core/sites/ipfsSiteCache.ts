@@ -1,5 +1,5 @@
 import { workspaceRecords } from "../nativeWorkspaceRecords";
-import { SITE_MAX_CAR_BYTES, verifySitePackage, type VerifiedSite } from "./ipfsSitePackage";
+import { SITE_MAX_CAR_BYTES, filmIndex, verifySitePackage, type VerifiedSite } from "./ipfsSitePackage";
 import { parseBrowserRoot } from "./siteCid";
 import type { PrivacyProfile } from "../policy/types";
 
@@ -83,12 +83,29 @@ export async function cachedAnonArchive(root:string):Promise<ArrayBuffer>{
   return bytes;
 }
 
-export async function readCachedSite(root: string, profile?: PrivacyProfile): Promise<VerifiedSite | null> {
+// Экспорт конструктора не должен отправлять в сеть адрес из чужого шаблона.
+export async function cachedFilmTracks(root:string, profile:PrivacyProfile) {
+  const bytes=await readCar(ipfsCacheKey(root,profile));
+  if (!(bytes instanceof ArrayBuffer)) throw Error("Сначала откройте ссылку на ролик в этом профиле AltNet.");
+  return (await filmIndex(new Uint8Array(bytes),root)).tracks;
+}
+
+export async function readCachedSite(root: string, profile?: PrivacyProfile, path="index.html"): Promise<VerifiedSite | null> {
   const canonical = parseBrowserRoot(root).toString();
   const value = await readCar(ipfsCacheKey(canonical, profile));
   if (value === undefined) return null;
   if (!(value instanceof ArrayBuffer) || !value.byteLength || value.byteLength > SITE_MAX_CAR_BYTES) throw new Error("Локальная копия IPFS повреждена; данные не изменены.");
-  return verifyCar(new Uint8Array(value), canonical);
+  const site=await verifyCar(new Uint8Array(value), canonical);
+  if (!site.film || !profile) return site;
+  const {openSitePage}=await import("./ipfsSitePackage");
+  return openSitePage(canonical,path,async (select,media)=>{
+    if (!media) return new Uint8Array(value);
+    const records=workspaceRecords();
+    if (!records) throw new Error("Требуется клиент AltNet.");
+    const [part]=await records.batch("site-transport",[{cid:canonical,profile,select,...media}]);
+    if (!(part instanceof ArrayBuffer)) throw new Error("Часть недоступна.");
+    return new Uint8Array(part);
+  });
 }
 
 export async function deleteCachedSite(root: string, profile?: PrivacyProfile): Promise<void> {

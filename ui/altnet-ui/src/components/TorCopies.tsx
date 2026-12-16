@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {HardDrive,ShieldCheck,X,RefreshCw,Network,Layers3,SlidersHorizontal} from "lucide-react";
 import {SpaceMeter,CopyGoal,Resilience,type Health,type Item} from "./StorageOverview";
+import MovieLibrary from "./MovieLibrary";
 import {fmt} from "./storageFormat";
 import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import "./torCopies.css";
@@ -108,6 +109,7 @@ export default function TorCopies({cid}:{cid?:string}){
       <div className="tc-body">
       {usage && <>
         <SpaceMeter usage={usage} tor/>
+        {native?.linuxSites && open && <MovieLibrary profile="anon" available={usage.additional} refresh={()=>void act("status")}/>}
         <p>Копии доступны проверенным контактам, пока открыт профиль и включён взаимный обмен карточками. Просмотр сайта не включает раздачу.</p>
         <fieldset disabled={busy}>
           {native?.linuxSites&&<div className="tc-kicker"><Network size={15}/>Моя публикация</div>}

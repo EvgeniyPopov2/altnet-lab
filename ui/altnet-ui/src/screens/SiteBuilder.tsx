@@ -912,6 +912,10 @@ export default function SiteBuilder({
       const entries = pagesForBuild(doc);
       if (entries.length < 1 || entries.length > 500) throw new Error("Недопустимое число страниц сайта.");
       const {createSitePackage,verifySitePackage,SITE_MAX_PAGE_BYTES,SITE_MAX_TOTAL_BYTES} = await import("../core/sites/ipfsSitePackage");
+      const {bindLibraryVideo} = await import("../core/sites/builderFilm");
+      const {getPrivacyProfile} = await import("../core/settings/profile");
+      const profile = getPrivacyProfile();
+      const films = new Map<string,import("../core/sites/film").FilmTrack[]>();
       const pages: PublishedPage[] = [];
       let totalBytes = 0;
       for (const [index, entry] of entries.entries()) {
@@ -921,12 +925,14 @@ export default function SiteBuilder({
         const blob = await exportSingleHtml(model, {bundleAssets:true, restrictExternalMedia:true, deterministic:true});
         totalBytes += blob.size;
         if (blob.size > SITE_MAX_PAGE_BYTES || totalBytes > SITE_MAX_TOTAL_BYTES) throw new Error("Сайт превышает допустимый размер пакета.");
-        const html = await blob.text();
+        const {html,tracks} = await bindLibraryVideo(await blob.text(),profile);
+        if (tracks) films.set(entry.path,tracks);
         pages.push({path:entry.path,title:entry.document.title,html});
         setExportState({format:"car",phase:"pages",done:index+1,total:entries.length});
       }
       setExportState({format:"car",phase:"build",done:0,total:0});
-      const result = await createSitePackage(doc.title || "Сайт", pages);
+      if (films.size && getPrivacyProfile() !== profile) throw Error("Профиль сменился. Повторите экспорт.");
+      const result = await createSitePackage(doc.title || "Сайт", pages, films);
       await verifySitePackage(result.car, result.root);
       if (mode === "download") {
         downloadBlob(new Blob([new Uint8Array(result.car).buffer], {type:"application/vnd.ipld.car"}), prettyFileName(doc.title || "site", "car"));

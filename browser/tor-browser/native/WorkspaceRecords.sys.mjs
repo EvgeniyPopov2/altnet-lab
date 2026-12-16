@@ -667,7 +667,7 @@ async function fastReplica(current,op,params={}){
   const msg={target:current.panel,data:{inner:current.inner}};
   return airCommand(msg,"airReplica",JSON.stringify({op,...params}),true);
 }
-async function readFastCopy(current,id,requested,check,select){
+async function readFastCopy(current,id,requested,check,select,volume){
   if(!/^[a-f0-9]{32}$/.test(id))throw Error();
   const deadline=Date.now()+105000;
   let bytes,cid,offset=0;
@@ -691,7 +691,8 @@ async function readFastCopy(current,id,requested,check,select){
     }
     check();
     const {verifySitePackage,verifySiteSlice}=ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
-    if(requested && select)await verifySiteSlice(bytes,cid);
+    if(volume)await filmTools().volumeBlocks(bytes,cid,select);
+    else if(requested && select)await verifySiteSlice(bytes,cid);
     else await verifySitePackage(bytes,cid);
     check();
     if(!requested && !(await fastReplica(current,"commit",{id,cid}))?.stored)throw Error();
@@ -960,12 +961,12 @@ async function torReplicaCommand(command,car,check){
   }finally{clearTimeout(timer);transports.delete(proc);await proc.kill();}
 }
 
-async function replicaSettings(msg, changes) {
+async function replicaSettings(msg, changes, mediaCheck) {
   if (owners.get(msg.target.ownerDocument.defaultView)!==msg.target) throw new Error();
   if (scope(msg)!=="panel" || Services.appinfo.OS!=="Linux" || selectedProfile()!=="fast" ||
       localOperation("panel","get","altnet.panic.v1")==="1" || !Array.isArray(changes) || changes.length!==1) throw new Error();
   const {op,key,value}=changes[0];
-  if(!["status","configure","pin","unpin","contacts"].includes(op) || (op!=="status" &&
+  if(!["status","configure","pin","unpin","contacts"].includes(op) || (op!=="status" && !(op==="pin" && mediaCheck) &&
       (!msg.data.gesture || Services.focus.activeWindow!==msg.target.ownerDocument.defaultView))) throw new Error();
   const session=air?.profile==="fast" && air.panel===msg.target && air.inner===msg.data.inner && air.owner?air:null;
   const args=session?["--account",op]:[op];
@@ -994,6 +995,7 @@ async function replicaSettings(msg, changes) {
       if(session!==air || !voiceReady(msg))throw Error();
       await proc.stdin.write(session.owner+"\n");
     }
+    mediaCheck?.();
     if(op==="pin") await proc.stdin.write(value);
     await proc.stdin.close();
     let result="",chunk;
@@ -1081,11 +1083,71 @@ async function publication(msg, changes) {
   } finally { clearTimeout(timer); await proc.kill(); }
 }
 
+// Разрешение только на тома проверенного индекса, в пределах одной разблокированной
+// сессии. Отдельная команда не даёт прав на изменение квоты или удаление копий.
+const filmPlans=new WeakMap();
+function filmTools(){
+  return ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
+}
+async function mediaStorage(msg,changes){
+  if(Services.appinfo.OS!=="Linux" || !Array.isArray(changes) || changes.length!==1)throw Error();
+  const {op,key,value}=changes[0];
+  const panel=msg.target,profile=selectedProfile(),session=profile==="anon"?privateSession:air;
+  const win=panel.ownerDocument.defaultView;
+  function check(){
+    if(!session || scope(msg)!=="panel" || owners.get(win)!==panel || selectedProfile()!==profile ||
+       localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
+    if(profile==="anon")checkReplicaOwner(msg,session);
+    else if(profile!=="fast" || session!==air || session.profile!=="fast" || session.panel!==panel ||
+         !session.owner || session.inner!==msg.data.inner || !voiceReady(msg) || session.active)throw Error();
+  }
+  check();
+  if(op==="cancel"){filmPlans.delete(panel);return [true];}
+  if(op==="plan"){
+    if(!msg.data.gesture || Services.focus.activeWindow!==win || !(value instanceof ArrayBuffer) ||
+       value.byteLength>1024*1024 || !/^b[a-z2-7]{58}$/.test(key))throw Error();
+    filmPlans.delete(panel);
+    const {tracks}=await filmTools().filmIndex(new Uint8Array(value),key);
+    check();
+    const parts=[...new Set(tracks.flatMap(t=>t.parts.map(c=>c.toString())))];
+    if(parts.length>130 || parts.includes(key))throw Error();
+    filmPlans.set(panel,{profile,session,inner:msg.data.inner,root:key,remaining:[...parts,key],
+      until:Date.now()+3600000,writing:false});
+    return [parts.length];
+  }
+  const plan=filmPlans.get(panel);
+  const current=()=>{
+    check();
+    if(!plan || filmPlans.get(panel)!==plan || plan.inner!==msg.data.inner ||
+       plan.session!==session || plan.profile!==profile || plan.until<Date.now() ||
+       plan.remaining[0]!==key)throw Error();
+  };
+  current();
+  if(op!=="store" || plan.writing || !(value instanceof ArrayBuffer) ||
+     !value.byteLength || value.byteLength>8*1024*1024+8192)throw Error();
+  plan.writing=true;
+  try{
+    if(key===plan.root)await filmTools().filmIndex(new Uint8Array(value),key);
+    else await filmTools().volumeBlocks(new Uint8Array(value),key);
+    current();
+    if(profile==="anon"){
+      await torReplicaCommand({op:"pin",namespace:session.replicaScope,cid:key},value,current);
+    }else{
+      await replicaSettings(msg,[{op:"pin",key,value}],current);
+    }
+    current();
+    plan.remaining.shift();
+    if(!plan.remaining.length)filmPlans.delete(panel);
+    return [true];
+  }finally{plan.writing=false;}
+}
+
 let reads = 0;
 async function fetchSite(msg, role, changes) {
   if (!["panel","viewer"].includes(role) ||
       !Array.isArray(changes) || changes.length !== 1 || reads >= 2) throw new Error("Маршрут недоступен");
-  const { profile, cid, onion = "", select } = changes[0];
+  const { profile, cid:root, onion = "", select, volume, proof } = changes[0];
+  let cid=root;
   if(select!==undefined){
     if(onion!=="" || (select!=="start" && (!Array.isArray(select) ||
        !select.length || select.length>64 || new Set(select).size!==select.length ||
@@ -1102,6 +1164,15 @@ async function fetchSite(msg, role, changes) {
     if ((params.get("profile") ?? "anon") !== profile ||
         (profile === "anon" && !contacts ? address !== `alt://onion/${onion}/${cid}` :
           !(address === `ipfs://${cid}` || address?.startsWith(`ipfs://${cid}/`) || address?.startsWith(`ipfs://${cid}#`)))) throw new Error("Адрес вкладки изменился");
+  }
+  if(volume!==undefined || proof!==undefined){
+    if(onion || typeof volume!=="string" || !(proof instanceof ArrayBuffer) || !proof.byteLength ||
+       proof.byteLength>512*1024 || (select!==undefined && (!Array.isArray(select)||select.length>2)))throw Error();
+    await filmTools().verifyFilmLink(new Uint8Array(proof),root,volume);
+    if(scope(msg)!==role || selectedProfile()!==profile || reads>=2 ||
+       (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
+       localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
+    cid=volume;
   }
   if (contacts) {
     const owner=privateSession;
@@ -1120,6 +1191,13 @@ async function fetchSite(msg, role, changes) {
         try{
           return await torReplicaCommand({op:"local",namespace:owner.replicaScope,cid},null,check);
         }catch{check();}
+      }
+      if(volume && select){
+        const {volumeBlocks,mergeVolumes}=filmTools();
+        const replies=await owner.worker.lookupVolume(cid,check,select,volumeBlocks);
+        const merged=await mergeVolumes(replies,cid,select);
+        check();
+        return [merged];
       }
       const car=await owner.worker.lookup(cid,check,select);
       check();
@@ -1143,7 +1221,7 @@ async function fetchSite(msg, role, changes) {
       const request=await fastReplica(session,"lookup",{cid,select}).catch(()=>null);
       check();
       if(request?.id){
-        try{return [await readFastCopy(session,request.id,cid,check,select)];}
+        try{return [await readFastCopy(session,request.id,cid,check,select,volume)];}
         catch{check();}
       }
     }
@@ -1295,6 +1373,8 @@ const listenRecords = async msg => {
       reply = {inner,id,ok:true,value:await bridgeSettings(msg,changes)};
     } else if (role === "panel" && bucket === "tor-replica-settings") {
       reply = {inner,id,ok:true,value:await torReplicaSettings(msg,changes)};
+    } else if (role === "panel" && bucket === "media-storage") {
+      reply = {inner,id,ok:true,value:await mediaStorage(msg,changes)};
     } else if (role === "panel" && bucket === "replica-settings") {
       reply = {inner,id,ok:true,value:await replicaSettings(msg,changes)};
     } else if (role === "panel" && bucket === "site-publication") {

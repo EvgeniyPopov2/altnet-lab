@@ -9,7 +9,7 @@ import { parseSiteTabHash, siteTabHash, type SiteTabAddress } from "../core/site
 import type { PublishedPage } from "../core/sites/publishedDb";
 
 import { parseBrowserRoot } from "../core/sites/siteCid";
-import { openSitePage, type MediaLoader, type SiteSlice } from "../core/sites/ipfsSitePackage";
+import { openSitePage, type MediaLoader, type SiteSlice, type PartRequest } from "../core/sites/ipfsSitePackage";
 
 type SiteContent = { loadMedia?: MediaLoader; assetCount?: number; pages: PublishedPage[]; resources?: { path: string; mime: string; data: string }[]; warning?: string };
 type LoadState = { key: string; content: SiteContent | null; error: string };
@@ -33,15 +33,15 @@ export default function SiteTabView() {
     const current = parseBrowserAddress(target.address);
     const load = async (): Promise<SiteContent | null> => {
       if (current.kind === "ipfs" || current.kind === "onion-share") {
-        const site = await readCachedSite(current.root, target.profile);
+        const site = await readCachedSite(current.root, target.profile, current.kind==="ipfs"?current.path:undefined);
         if (site) return site;
         const records = workspaceRecords();
         if (!records) return null;
         const sourceKey = target.profile + ":" + (current.kind === "ipfs" ? current.root + "/" + current.path : current.url);
         if (network.current?.key === sourceKey) return network.current.pending;
-        const read = async (select?: SiteSlice) => {
+        const read = async (select?: SiteSlice, media?:PartRequest) => {
           const [bytes] = await records.batch("site-transport", [{ profile:target.profile, cid:current.root,
-            onion:current.kind === "onion-share" ? current.onion : undefined, ...(select ? { select } : {}) }]);
+            onion:current.kind === "onion-share" ? current.onion : undefined, ...(select ? { select } : {}), ...media }]);
           if (!(bytes instanceof ArrayBuffer)) throw new Error("Пустой ответ узла");
           return new Uint8Array(bytes);
         };

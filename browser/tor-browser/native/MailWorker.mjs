@@ -100,6 +100,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     for(const offer of offers.values())if(offer)delete offer.repair;
   }
   const sources=new Map(),offers=new Map(),reads=new Map();
+  const activeVolumes=new Set();
   // Разрешения храним в памяти одного сеанса, без записи связей между контактами.
   const standby=new Map();
   const reserveLifetime=24*60*60*1000;
@@ -111,6 +112,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     wakeLookups();
     sources.clear();
     offers.clear();
+    activeVolumes.clear();
     for(const job of reads.values())job.finish(false);
   }
   const retryRead=Symbol("retryRead");
@@ -350,6 +352,64 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   }
   const recentReads=new Map();
   let turn=0;
+  // Только разные подтверждённые владельцы, которые уже объявили этот CID.
+  // В канал не попадают адреса других хранителей или идентификатор зрителя.
+  async function lookupVolume(cid,scope,select,verifyPart){
+    valid();scope();
+    const child=proc;
+    if(child && !reads.size && select.length>=2){
+      const picks=[],owners=new Set();
+      for(const r of snapshot?.routes??[]){
+        const offer=offers.get(r.index),owner=snapshot.peers[r.index]?.issuer;
+        if(!r.showcase || !owner || owners.has(owner) || !sources.has(r.index) ||
+           !offer?.tags || offer.relief || cooldown.get(r.index)>Date.now() ||
+           r.expires<=Date.now()/1000 || offer.until<=Date.now())continue;
+        if(!offer.tags.has(await digest("altnet-replica-v1:"+offer.salt+":"+cid)))continue;
+        picks.push({r,offer,cid});owners.add(owner);
+        if(picks.length===2)break;
+      }
+      valid();scope();
+      if(picks.length===2 && !reads.size && child===proc){
+        const half=Math.ceil(select.length/2);
+        const parts=[select.slice(0,half),select.slice(half)];
+        const read=async(target,ids)=>{
+          const {r}=target;
+          const check=()=>{
+            const {offer}=target;
+            scope();valid();
+            if(proc!==child || offers.get(r.index)!==offer || !sources.has(r.index) ||
+               offer.until<=Date.now() || r.expires<=Date.now()/1000)throw Error();
+          };
+          check();
+          recentReads.set(r.index,++turn);
+          const data=await download(child,r,cid,check,Date.now()+45000,true,undefined,undefined,undefined,undefined,false,ids);
+          check();
+          await verifyPart(new Uint8Array(data),cid,ids);
+          check();
+          return data;
+        };
+        for(const target of picks)activeVolumes.add(target);
+        try{
+          const results=await Promise.allSettled(picks.map((p,i)=>read(p,parts[i])));
+          valid();scope();
+          const ok=results.findIndex(v=>v.status==="fulfilled");
+          if(ok>=0){
+            if(results[1-ok].status==="fulfilled"){
+              transfers.dualReads=(transfers.dualReads??0)+1;
+              return results.map(v=>v.value);
+            }
+            return [results[ok].value,await read(picks[ok],parts[1-ok])];
+          }
+        }finally{
+          for(const target of picks)activeVolumes.delete(target);
+        }
+      }
+    }
+    const data=await lookup(cid,scope,select);
+    await verifyPart(new Uint8Array(data),cid,select);
+    valid();scope();
+    return [data];
+  }
   async function lookup(cid,scope,select){
     valid();scope();
     if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
@@ -590,8 +650,23 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
                 ?previous.permit:{cid,bytes};
             }
           }
-          offers.set(index,{salt:offer.salt,tags,permit,until:Date.now()+150000,repair:event.repair,
-                            relief:offer.relief===true,indirect:event.indirect});
+          const previous=offers.get(index);
+          const next={salt:offer.salt,tags,permit,until:Date.now()+150000,repair:event.repair,
+                      relief:offer.relief===true,indirect:event.indirect};
+          // Опрос меняет соль даже у неизменившейся копии. Продлеваем только
+          // непрерывное разрешение от того же владельца на тот же том.
+          if(previous?.until>Date.now() && !next.relief){
+            const renewed=[];
+            for(const target of activeVolumes){
+              if(target.r.index!==index || target.offer!==previous)continue;
+              const tag=await digest("altnet-replica-v1:"+next.salt+":"+target.cid);
+              valid();
+              if(child!==proc || !sources.has(index) || offers.get(index)!==previous)return;
+              if(tags.has(tag))renewed.push(target);
+            }
+            if(previous.until>Date.now())for(const target of renewed)target.offer=next;
+          }
+          offers.set(index,next);
           wakeLookups();
           void repair(child).catch(()=>{});
           return;
@@ -747,7 +822,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   }
   schedule(500);
   return {
-    lookup,
+    lookup,lookupVolume,
     standbyCount(){valid();pruneStandby();return standby.size;},
     cancelStandby(){standby.clear();},
     cancelRepair,

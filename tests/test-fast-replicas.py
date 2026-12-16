@@ -37,6 +37,57 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         store.configure(self.root,store.GIB,0)
         self.plan={"site":self.cid,"bytes":len(self.data)}
 
+    def two_blocks(self):
+        def cid(key):
+            return "b"+base64.b32encode(key).decode().lower().rstrip("=")
+        def record(value,codec):
+            key=bytes((1,codec,18,32))+hashlib.sha256(value).digest()
+            return key,bytes([len(key)+len(value)])+key+value
+        raw=[record(v,0x55) for v in (b"alpha",b"omega")]
+        root,manifest=record(b"\xa1\x67version\x02",0x71)
+        head=b"\xa2\x65roots\x81\xd8\x2a\x58\x25\x00"+root+b"\x67version\x01"
+        data=bytes([len(head)])+head+manifest+b"".join(v for _,v in raw)
+        salt="a"*32
+        for p in self.peers[:2]:
+            self.manager.observe(p,dict(salt=salt,tags=[fast.tag(salt,cid(root))]))
+        return cid(root),[cid(k) for k,_ in raw],data
+
+    async def test_split_read_retries_only_the_corrupt_half(self):
+        root,ids,data=self.two_blocks()
+        m=self.manager
+        self.sync.fetch_copy.side_effect=[data,data[:-1]+b"!",data]
+        m.start(root,self.peers[:2],select=ids)
+        await m.download["task"]
+        self.assertEqual(m.download["data"],data)
+        calls=self.sync.fetch_copy.await_args_list
+        self.assertEqual([c.kwargs["select"] for c in calls],[[ids[0]],[ids[1]],[ids[1]]])
+        self.assertEqual([c.args[0] for c in calls],[self.peers[i] for i in [0,1,0]])
+        self.assertEqual(m.dual_reads,0)
+
+    async def test_two_devices_of_one_owner_are_not_two_sources(self):
+        root,ids,data=self.two_blocks()
+        self.peers[1]["id"]=self.peers[0]["id"]
+        self.sync.fetch_copy.return_value=data
+        m=self.manager
+        m.start(root,self.peers[:2],select=ids)
+        await m.download["task"]
+        self.assertEqual(m.download["data"],data)
+        self.sync.fetch_copy.assert_awaited_once()
+        self.assertEqual(self.sync.fetch_copy.await_args.kwargs["select"],ids)
+        self.assertEqual(m.dual_reads,0)
+
+    async def test_call_during_split_read_discards_both_halves(self):
+        root,ids,data=self.two_blocks()
+        async def answer(*args,**kwargs):
+            self.sync.lobby.room=True
+            return data
+        self.sync.fetch_copy.side_effect=answer
+        m=self.manager
+        m.start(root,self.peers[:2],select=ids)
+        await m.download["task"]
+        self.assertIsNone(m.download)
+        self.assertEqual(m.dual_reads,0)
+
     async def test_partial_read_is_never_an_automatic_placement(self):
         for request in [dict(cid=self.cid,auto=True,select="start"),
                         dict(cid=self.cid,auto=False,select=["../file"]),

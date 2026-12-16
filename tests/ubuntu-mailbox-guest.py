@@ -508,6 +508,102 @@ def verify_coverage(striped=False):
         click(browser,'[data-copy-refresh]')
     raise TimeoutError(phase)
 
+def publish_movie(link=None):
+    global phase
+    phase="movie-quota"
+    assert replica_state()==[0,0,'']
+    if link:
+        import re
+        assert not media and not (root/"atlas.car").exists() and re.fullmatch("b[a-z2-7]{58}",link)
+    else:
+        assert media and meta.get("movie") and len(meta["movie"])==2
+    click(browser,'[data-tor-copies]')
+    wait(lambda:visible('[data-copy-quota]'),phase,12)
+    click(browser,'[data-copy-preset="128"]')
+    click(browser,'[data-copy-apply]')
+    wait(lambda:replica_state()==[128*1024*1024,0,''],phase,16)
+    phase="movie-prepare"
+    click(browser,'dialog[open] [data-film-library] summary')
+    if link:
+        phase="movie-mirror"
+        click(browser,'[data-film-library] button[aria-pressed=false]')
+        wait(lambda:visible('[data-film-address]'),phase,12)
+        click(browser,'[data-film-address]')
+        browser.script('Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(arguments[0]);',"ipfs://"+link)
+        subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","ctrl+v"],check=True,timeout=5)
+    else:
+        click(browser,'[data-film-title]')
+        browser.script('Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(arguments[0]);',"Орбита")
+        subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","ctrl+v"],check=True,timeout=5)
+        assert browser.panel("""
+          const el=win.document.querySelector("[data-film-files]");
+          const dt=new content.DataTransfer();
+          for(const [i,s] of args[0].entries()){
+            const a=Uint8Array.from(atob(s),x=>x.charCodeAt(0));
+            dt.items.add(new content.File(Cu.cloneInto([a],content),i+".webm",Cu.cloneInto({type:"video/webm"},content)));
+          }
+          el.files=dt.files;
+          el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+          return el.files.length===2;
+        """,meta["movie"])
+    click(browser,'[data-film-prepare]')
+    for selector in ('[data-film-store]','[data-film-result=saved]'):
+        wait(lambda:visible(selector) or visible('[data-film-library] [role=alert]'),phase,180 if link else 45)
+        assert visible(selector)
+        if selector=='[data-film-store]':
+            phase="movie-store"
+            click(browser,selector)
+    cid=browser.panel("return win.document.querySelector('[data-film-root]').textContent.slice(7);")
+    assert len(replica_state()[2].split(','))==3
+    click(browser,'dialog[open] [data-copy-close]')
+    return cid
+
+def read_movie(cid):
+    global phase
+    import re
+    assert re.fullmatch("b[a-z2-7]{58}",cid) and not media and not (root/'atlas.car').exists()
+    phase="movie-address"
+    start=time.monotonic()
+    browser.address("ipfs://"+cid)
+    client=browser.client
+    client.call("Marionette:SetContext",{"value":"content"})
+    try:
+        wait(lambda:browser.script("return !!document.querySelector('iframe') || !!document.querySelector('[role=alert]');"),phase,135)
+        el=client.call("WebDriver:FindElement",{"using":"css selector","value":"iframe"})["value"]
+        client.call("WebDriver:SwitchToFrame",{"element":el})
+        wait(lambda:browser.script("return !!document.querySelector('.alt-media-load');"),phase,20)
+        text=round(time.monotonic()-start,2)
+        assert browser.script("""
+          const v=document.querySelector("video");
+          if(v.currentSrc)return false;
+          v.muted=true;document.querySelector('.alt-media-load').click();return true;
+        """)
+        phase="movie-low"
+        wait(lambda:browser.script("""
+          const v=document.querySelector("video");
+          return v.currentSrc.startsWith("blob:") && !v.error && v.currentTime>0.3 &&
+            v.videoHeight===180 && document.querySelector("select")?.options.length===3;
+        """),phase,115)
+        low=round(time.monotonic()-start,2)
+        phase="movie-high"
+        browser.script("document.querySelector('select').value='1';document.querySelector('video').currentTime=12.1;return true;")
+        wait(lambda:browser.script("""
+          const v=document.querySelector("video");
+          return !v.error && v.currentTime>12.4 && !v.seeking && v.videoHeight===360 && v.buffered.length>1;
+        """),phase,115)
+        high=round(time.monotonic()-start,2)
+        browser.script("document.querySelector('video').pause();return true;")
+        client.call("WebDriver:SwitchToFrame",{"id":None})
+    finally:
+        client.call("Marionette:SetContext",{"value":"chrome"})
+    phase="movie-parallel"
+    dual=browser.panel("""
+      const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+      return s.transfers?.dualReads||0;
+    """)
+    assert dual>0
+    return dict(text=text,low=low,high=high,dualReads=dual)
+
 def change_replica(pin):
     global phase
     phase='locate-replica-control'
@@ -770,6 +866,12 @@ def run():
                         current=state()
                         startup=mailbox_sample() if managed and current['phase']=='bridge' else None
                         send(status='state',state=current,bridge=bridge_sample(),mailboxBootstrap=startup)
+                    elif op=='movie-publish':
+                        send(status='published',cid=publish_movie())
+                    elif op=='movie-mirror':
+                        send(status='published',cid=publish_movie(msg['cid']))
+                    elif op=='movie-read':
+                        send(status='played',metrics=read_movie(msg['cid']))
                     elif op=='address-timed':
                         start=time.monotonic()
                         samples={}

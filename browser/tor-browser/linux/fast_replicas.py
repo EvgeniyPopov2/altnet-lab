@@ -9,7 +9,7 @@ import stat
 import time
 
 import network_store as store
-from replica_car import DirectDemand, SendPressure, MAX_CAR, needs_relief, verify, selection, select_car
+from replica_car import DirectDemand, SendPressure, MAX_CAR, needs_relief, verify, selection, select_car, combine_selected
 from site_onion import site_cid
 
 FRESH=150
@@ -122,6 +122,7 @@ class FastCopies:
         self.helper_attempts={}
         self.confirmed=False
         self.via_stored=0
+        self.dual_reads=0
         self.slots={}
         self.demand=DirectDemand()
         self.outgoing=SendPressure()
@@ -301,7 +302,7 @@ class FastCopies:
         target=self.demand.target(self.publication[0],time.monotonic()) if self.publication else 2
         return dict(copies=len(owners),target=target,relief=sum(owners.values()),published=bool(self.publication),
                     stored=self.stored,received=self.received,indirect=self.confirmed,
-                    viaStored=self.via_stored,assisting=self.assignment is not None,
+                    viaStored=self.via_stored,dualReads=self.dual_reads,assisting=self.assignment is not None,
                     pending=job["id"] if job and job["auto"] and job.get("data") else None)
 
     async def refresh(self):
@@ -375,8 +376,45 @@ class FastCopies:
             self.discard(self.download)
         return self.start(cid,peers[:4],select=select)
 
+    async def dual_pull(self,job,peers):
+        ids=job["select"]
+        if not isinstance(ids,list) or len(ids)!=2 or job["auto"]:return False
+        active=[]
+        def ready(peer):
+            expiry,row=self.offers.get(peer["dev"],(0,{}))
+            return (self.idle() and self.download is job and expiry>time.monotonic() and
+                    self.sync.peers.get(peer["dev"]) is peer and peer.get("route") and
+                    not row.get("relief") and has_copy(row,job["cid"]) and
+                    self.slow_until.get(peer["dev"],0)<=time.monotonic())
+        for p in peers:
+            if ready(p) and (not active or active[0]["id"]!=p["id"]):active.append(p)
+            if len(active)==2:break
+        if len(active)!=2:return False
+        async def piece(peer,key):
+            self.last_read[peer["dev"]]=time.monotonic()
+            data=await asyncio.wait_for(self.sync.fetch_copy(peer,job["cid"],None,select=[key],setup_timeout=8),35)
+            subset=await asyncio.to_thread(select_car,data,job["cid"],[key])
+            if not ready(peer):raise ValueError()
+            return subset
+        values=await asyncio.gather(*(piece(p,k) for p,k in zip(active,ids)),return_exceptions=True)
+        for i,v in enumerate(values):
+            if isinstance(v,BaseException):
+                if isinstance(values[1-i],BaseException) or not ready(active[1-i]):return False
+                self.slow_until[active[i]["dev"]]=time.monotonic()+90
+                active[i]=active[1-i]
+                values[i]=await piece(active[i],ids[i])
+        data=await asyncio.to_thread(combine_selected,*values,job["cid"],ids)
+        if not all(ready(peer) for peer in active):return False
+        job.update(data=data,source=active[0]["dev"])
+        if active[0] is not active[1]:self.dual_reads+=1
+        return True
+
     async def pull(self,job,peers,size):
         try:
+            try:
+                if await self.dual_pull(job,peers):return
+            except (OSError,ValueError,TypeError,KeyError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                pass
             for i,p in enumerate(peers):
                 if not self.idle() or self.download is not job:return
                 if not job["auto"]:

@@ -33,9 +33,9 @@ export default function ProfileSiteImport({profile,root,path,mesh,onReady}:Props
       if(records && progressive && (source==="contacts" || source==="mesh")){
         const {openSitePage}=await import("../core/sites/ipfsSitePackage");
         let initial:Uint8Array|undefined;
-        const page=await openSitePage(root,path,async select=>{
+        const page=await openSitePage(root,path,async (select,media)=>{
           request.signal.throwIfAborted();
-          const [bytes]=await records.batch("site-transport",[{cid:root,profile,select}]);
+          const [bytes]=await records.batch("site-transport",[{cid:root,profile,select,...media}]);
           request.signal.throwIfAborted();
           if(!(bytes instanceof ArrayBuffer))throw new Error("Нет данных сайта.");
           const data=new Uint8Array(bytes);
@@ -46,7 +46,7 @@ export default function ProfileSiteImport({profile,root,path,mesh,onReady}:Props
         if(initial && page.complete){
           const {cacheVerifiedSite}=await import("../core/sites/ipfsSiteCache");
           const site=await cacheVerifiedSite(initial,root,profile,request.signal);
-          if(!request.signal.aborted)onReady(site);
+          if(!request.signal.aborted)onReady(site.film?page:site);
         }else{
           initial=undefined;
           onReady({...page,partial:true});
@@ -54,7 +54,12 @@ export default function ProfileSiteImport({profile,root,path,mesh,onReady}:Props
         return;
       }
       const site=await importSiteCar(source==="file"?{source,file}:source==="onion"?{source,onion}:{source},root,profile,request.signal);
-      if(!request.signal.aborted)onReady(site);
+      if (site.film) {
+        const {readCachedSite}=await import("../core/sites/ipfsSiteCache");
+        const selected=await readCachedSite(root,profile,path);
+        if (!selected) throw Error("Нет описания ролика.");
+        if(!request.signal.aborted)onReady(selected);
+      } else if(!request.signal.aborted)onReady(site);
     }catch(e){
       if(!request.signal.aborted)setError(source==="contacts"?"Через Tor не удалось получить проверенную копию. Проверьте обмен карточками и повторите поиск, когда автор или контакт с закреплённой копией будет в сети.":e instanceof Error?e.message:"Не удалось проверить сайт.");
     }finally{

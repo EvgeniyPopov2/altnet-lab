@@ -11,6 +11,9 @@ wait=runpy.run_path(str(root/'verify-reputation-network.py'))['wait']
 
 def main(args):
     manifest=json.loads(args.manifest.read_text())
+    if args.movie:
+        import subprocess
+        movies=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"],cwd=root.parent/"ui/altnet-ui",timeout=60))
     if args.progressive:
         import subprocess
         header,media=subprocess.check_output(["node","tests/showcase-media.mjs"]+(["--stream"] if args.stream_video else []),cwd=root.parent/"ui/altnet-ui",timeout=60).split(b"\n",1)
@@ -58,6 +61,18 @@ def main(args):
                 assert a.cmd("fast_unknown",known=ids[1],other=ids[2])
                 assert c.cmd("fast_unknown",known=ids[1],other=ids[0])
                 passed("onlyEdges12And23")
+            if args.movie:
+                def publish(ep):
+                    assert ep.cmd("fast_join")
+                    return ep.cmd("movie_publish",movies=movies)
+                if args.mirror:
+                    args.cid=publish(a)
+                    assert c.cmd("fast_join")
+                    passed("onePublisher")
+                else:
+                    args.cid,copy=list(pool.map(publish,[a,c]))
+                    assert args.cid==copy and len(copy)==59
+                    passed("twoPublishersSameIndex")
             assert not has(b) and (args.neighbors or not has(c))
             assert a.cmd("edit_showcase",cid=args.cid)==ids[0]
             passed("primaryEditedWithoutChangingIdentity")
@@ -65,6 +80,10 @@ def main(args):
                 wait(lambda:has(ep),bool,"updated contact through mesh",180)
             list(pool.map(received,[b] if args.neighbors else [b,c]))
             passed("signedShowcaseOnlyAtHelper" if args.neighbors else "automaticSignedShowcaseBothContacts")
+            if args.mirror:
+                # Только адрес из подписанной карточки. Файлы переданы лишь node1.
+                assert c.cmd("movie_mirror",cid=args.cid)==args.cid
+                passed("mirrorByLinkWithoutInputFiles")
             def summary(mark):
                 expected={k:int(k==mark) for k in ("trusted","caution","blocked")}
                 assert b.cmd("reputation_network_summary",cid=args.cid)==expected
@@ -87,6 +106,12 @@ def main(args):
             assert b.cmd("reputation_network_count")==4
             summary("trusted")
             passed("retainedAfterRestart")
+            if args.movie:
+                assert b.cmd("open_showcase",id=ids[0],cid=args.cid,movie=True)
+                passed("playLowThenSeekHigh")
+                wait(lambda:b.cmd("movie_sources"),lambda n:n>0,"two simultaneous sources",45)
+                report["dualReads"]=b.cmd("movie_sources")
+                passed("differentBlocksFromTwoOwners")
             if args.neighbors:
                 car=media if args.progressive else args.fast_copies.read_bytes()
                 digest=hashlib.sha256(car).hexdigest()
@@ -238,13 +263,16 @@ if __name__=="__main__":
     for arg in ("connections","manifest","out"):parser.add_argument(arg,type=Path)
     parser.add_argument("--cid",default="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq")
     method=parser.add_mutually_exclusive_group()
+    method.add_argument("--movie",action="store_true",help="Два хранителя и выбор качества видео")
     method.add_argument("--progressive",action="store_true",help="Использовать тестовый сайт с тремя фотографиями и видео")
     method.add_argument("--fast-copies",type=Path,help="Архив atlas.car для проверки автоматических копий без статического маршрута")
     method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
     parser.add_argument("--neighbors",action="store_true",help="Цепочка node1 → node2 → node3. Проверка отдельного согласия и чтения без автора")
     parser.add_argument("--demand",action="store_true",help="Проверить спрос по чтению разными владельцами и реакцию на заполнение хранилища")
     parser.add_argument("--stream-video",action="store_true",help="Потоковое видео с перемоткой при --progressive")
+    parser.add_argument("--mirror",action="store_true",help="Второй хранитель получает ролик по ссылке от первого")
     args=parser.parse_args()
+    if args.mirror and not args.movie:parser.error("--mirror requires --movie")
     if args.stream_video and not args.progressive:parser.error("--stream-video requires --progressive")
     if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")
     if args.progressive:args.neighbors=True

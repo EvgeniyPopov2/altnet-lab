@@ -376,6 +376,55 @@ class Panel:
               return contacts.some(e=>e.dataset.identityContact===args[0]) &&
                 !contacts.some(e=>e.dataset.identityContact===args[1]);
             """,data["known"],data["other"])
+        if op in ("movie_publish","movie_mirror"):
+            assert Path.home()==Path("/tmp/home")
+            if op=="movie_publish":
+                assert len(data["movies"])==2 and all(0<len(m)<3500000 for m in data["movies"])
+            else:
+                assert "movies" not in data and len(data["cid"])==59
+            self.home()
+            self.fast()
+            self.wait("[data-fast-store]")
+            self.b.panel("win.document.querySelector('[data-fast-store]').open=true;return true;")
+            self.wait("[data-film-library]")
+            self.b.panel("win.document.querySelector('[data-film-library]').open=true;return true;")
+            if op=="movie_mirror":
+                self.click("[data-film-library] button","Хранить по ссылке")
+                self.wait("[data-film-address]")
+                tap(self.b,"[data-film-address]")
+                self.b.script('Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(arguments[0]);',"ipfs://"+data["cid"])
+                subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","ctrl+v"],check=True)
+            else:
+                self.wait("[data-film-title]")
+                tap(self.b,"[data-film-title]")
+                self.b.script('Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(arguments[0]);',"Орбита")
+                subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","ctrl+v"],check=True)
+                assert self.b.panel("""
+                    const el=win.document.querySelector("[data-film-files]");
+                    const dt=new content.DataTransfer();
+                    for(const [i,s] of args[0].entries()){
+                      const a=Uint8Array.from(atob(s),x=>x.charCodeAt(0));
+                      dt.items.add(new content.File(Cu.cloneInto([a],content),i+".webm",Cu.cloneInto({type:"video/webm"},content)));
+                    }
+                    el.files=dt.files;
+                    el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+                    return el.files.length===2;
+                """,data["movies"])
+            self.click("[data-film-prepare]")
+            for action in ("[data-film-store]","[data-film-result=saved]"):
+                wait(lambda:self.visible(action) or self.visible("[data-film-library] [role=alert]"),action,60)
+                assert self.visible(action),action
+                if action=="[data-film-store]":tap(self.b,action)
+            return self.b.panel("""
+                const root=win.document.querySelector("[data-film-root]").textContent.slice(7);
+                win.document.querySelector("[data-fast-store]").open=false;
+                return root;
+            """)
+        if op=="movie_sources":
+            return self.b.panel("""
+              const [u]=await win.altNetRecords.batch('replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+              return u.stats?.dualReads||0;
+            """)
         if op in ("fast_publish","fast_join","fast_status","fast_pressure","fast_release","fast_neighbor","fast_remove_fixture","fast_confirmed_ui"):
             assert Path.home()==Path("/tmp/home") and not Path("/etc/altnet-browser/mesh.json").exists()
             if op=="fast_status":
@@ -515,6 +564,21 @@ class Panel:
                 self.click(".browser-profile-import button","Получить через Yggdrasil")
                 wait(lambda:self.visible('iframe[title="Орбита"]') or self.visible('.browser-profile-import [role=alert]'),"публикация из карточки",45)
                 assert self.visible('iframe[title="Орбита"]')
+                if data.get("movie"):
+                    def screen(js):
+                        return self.b.panel("""
+                          const f=content.document.querySelector('iframe[title="Орбита"]');
+                          const d=f.contentDocument,v=d.querySelector("video");
+                          if(!v || f.sandbox.value!=="allow-scripts")return false;
+                        """+js)
+                    wait(lambda:screen("return !!d.querySelector('.alt-media-load') && !v.currentSrc;"),"видео до нажатия",25)
+                    assert screen("v.muted=true;d.querySelector('.alt-media-load').click();return true;")
+                    wait(lambda:screen("""return v.currentSrc.startsWith("blob:") && !v.error && v.currentTime>0.3 &&
+                      v.videoHeight===180 && d.querySelector("select")?.options.length===3;"""),"низкое качество",70)
+                    assert screen("d.querySelector('select').value='1';v.currentTime=12.1;return true;")
+                    wait(lambda:screen("return !v.error && v.currentTime>12.4 && !v.seeking && v.videoHeight===360;"),"высокое качество",60)
+                    assert screen("v.pause();return v.buffered.length>=2;")
+                    return True
                 if data.get("progressive"):
                     # Только QA-драйвер с системными правами видит изолированный документ.
                     def media(js):

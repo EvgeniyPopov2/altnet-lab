@@ -575,6 +575,50 @@ test("автор недоступен, CID уходит только подтв�
   assert.equal(writes.filter(w=>w.lookup).length,1);
   await worker.close();
 });
+for (const mode of ["параллельно","при отказе второго","при отзыве копии","при исчезновении тома","при обновлении объявления"])
+test("две части видео от разных владельцев "+mode,async t=>{
+  const fallback=mode!=="параллельно" && mode!=="при обновлении объявления";
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes}=await connectedWorker(false,()=>({changed:true,cids:[]}),false,2);
+  for(const index of [0,1]){
+    await emit({type:"showcase",seq:index+1,index});
+    await emit({type:"replicas",index,offer:replicaOffer(siteCid)});
+  }
+  const ids=["first","second"];
+  const result=worker.lookupVolume(siteCid,()=>{},ids,async(data,cid,want)=>{
+    assert.equal(cid,siteCid);
+    assert.deepEqual([...data],[ids.indexOf(want[0])+1]);
+  });
+  const requests=()=>writes.filter(v=>v.lookup&&!v.cancel);
+  await t.waitFor(()=>assert.equal(requests().length,2));
+  assert.deepEqual(requests().map(v=>[v.index,v.select]),[[0,["first"]],[1,["second"]]]);
+  async function answer(index,lookup,chunk){
+    await emit({type:"site",lookup,index,size:1,chunk});
+    await emit({type:"site",lookup,index,end:true});
+  }
+  await answer(0,1,"AQ");
+  if(fallback){
+    if(mode==="при отказе второго")await emit({type:"site",lookup:2,index:1,end:false});
+    else {
+      await emit({type:"replicas",index:1,offer:mode==="при отзыве копии"?null:replicaOffer("other","2".repeat(32))});
+      await answer(1,2,"Ag");
+    }
+    await t.waitFor(()=>assert.equal(requests().length,3));
+    assert.equal(requests()[2].index,0);
+    assert.deepEqual(requests()[2].select,["second"]);
+    await answer(0,3,"Ag");
+  }else{
+    if(mode==="при обновлении объявления"){
+      for(const salt of ["2","3"])await emit({type:"replicas",index:1,offer:replicaOffer(siteCid,salt.repeat(32))});
+    }
+    await answer(1,2,"Ag");
+    assert.equal(requests().length,2);
+  }
+  assert.deepEqual((await result).map(v=>new Uint8Array(v)[0]),[1,2]);
+  assert.equal(worker.transfers().dualReads??0,fallback?0:1);
+  await worker.close();
+});
 test("если копия недоступна, пробуем подтверждённую публикацию того же CID",async t=>{
   globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
   t.after(()=>delete globalThis.ChromeUtils);
