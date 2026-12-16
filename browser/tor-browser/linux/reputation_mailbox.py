@@ -683,6 +683,18 @@ class Distribution:
         self.parts = {}
         self.pool = RepairPool()
         self.spare = None
+        self.recheck_budget = 6
+        self.first_seen = {}
+
+    def next_poll(self,index,volunteer,offer,hint):
+        # У нового добровольца пока нет пар. Сближаем несколько проверок
+        # с концом ожидания замены. Бюджет общий для всех его контактов.
+        if not (volunteer and offer and not hint and self.recheck_budget):return 60
+        now=time.monotonic()
+        age=now-self.first_seen.setdefault(index,now)
+        if not 75<=age<=240:return 60
+        self.recheck_budget-=1
+        return 20
 
     def assign(self,owner,device,cid,offer=None):
         now=time.monotonic()
@@ -932,6 +944,7 @@ class Showcase:
         self.index = route["index"]
         self.distribution = distribution
         self.hint = None
+        self.new_volunteer = False
         self.lookup = RecipientLookup()
         self.spares = spares
 
@@ -962,10 +975,12 @@ class Showcase:
                     raise ValueError()
                 if "card" in query:
                     self.hint=None
+                    self.new_volunteer=False
                     if protocol in (HEALING, BALANCE) and query["card"] and self.distribution is not None:
                         status=await asyncio.to_thread(repair_status,r["showcase"])
                         if status and not status.get("relief") and status["additional"]>HEADER and len(status["items"])<256:
                             query=dict(query,volunteer=True)
+                            self.new_volunteer=not status["items"]
                 if not self.current():raise ValueError()
                 await _write(writer, query)
                 header = await _read(reader)
@@ -1043,7 +1058,8 @@ class Showcase:
                         if self.current() and self.update_distribution(offer, seed):
                             emit(type="seed", index=self.index, **seed)
                 delay = 5
-                await asyncio.sleep(60)
+                interval=self.distribution.next_poll(self.index,self.new_volunteer,offer,self.hint) if self.distribution else 60
+                await asyncio.sleep(interval)
             except (OSError, ValueError, RuntimeError, asyncio.IncompleteReadError, asyncio.TimeoutError):
                 # Отзыв разрешения закрывает Tor. Освобождение клиентского ключа
                 # может заменить CancelledError ошибкой уже закрытого контроллера.

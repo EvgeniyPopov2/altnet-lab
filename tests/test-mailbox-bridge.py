@@ -51,7 +51,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async def handler(reader,writer):
             try:
                 if json.loads(await reader.readline())==['mailbox-watch',None]:
-                    await bridge.watch(self.manager,reader,writer)
+                    try:
+                        await bridge.watch(self.manager,reader,writer)
+                    except (ConnectionResetError,BrokenPipeError):
+                        # Как в bridge_runtime.guarded, клиент мог закрыть сокет во время heartbeat.
+                        pass
             finally:
                 writer.close()
                 self.closed.set()
@@ -63,6 +67,14 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         lease = await asyncio.to_thread(bridge.BridgeLease)
         self.addCleanup(lease.close)
         return lease
+
+    async def test_closed_client_releases_slot_with_unread_heartbeat(self):
+        lease=await self.lease()
+        await asyncio.sleep(1.4)
+        lease.close()
+        await asyncio.wait_for(self.closed.wait(),2)
+        self.assertEqual(self.manager.mailbox_readers,0)
+        self.assertTrue((await self.lease()).current())
 
     async def test_slow_status_never_blocks_heartbeat_or_other_leases(self):
         from bridge_runtime import read_status

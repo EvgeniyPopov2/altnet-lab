@@ -1,0 +1,295 @@
+"""Добровольные полные копии между проверенными контактами быстрого профиля."""
+import asyncio
+import base64
+import hashlib
+import os
+import re
+import secrets
+import stat
+import time
+
+import network_store as store
+from replica_car import MAX_CAR, needs_relief, verify
+from site_onion import site_cid
+
+FRESH=150
+CHUNK=192*1024
+DIGEST=re.compile(r"[a-f0-9]{64}")
+
+
+def tag(salt,cid):
+    return hashlib.sha256(("altnet-fast-copy-v1:"+salt+":"+cid).encode("ascii")).hexdigest()
+
+
+def checked_site(cid):
+    if not isinstance(cid,str) or not re.fullmatch("b[a-z2-7]{58}",cid):raise ValueError()
+    if base64.b32decode(site_cid(cid)[1:].upper()+"======")[1]!=0x71:raise ValueError()
+    return cid
+
+
+def parse_offer(value):
+    if not isinstance(value,dict) or not set(value)<= {"site","bytes","salt","tags","relief"}:raise ValueError()
+    if "site" in value or "bytes" in value:
+        checked_site(value.get("site"))
+        if type(value.get("bytes")) is not int or not 0<value["bytes"]<=MAX_CAR:raise ValueError()
+    if any(k in value for k in ("salt","tags","relief")):
+        tags=value.get("tags")
+        if (not isinstance(tags,list) or not 1<=len(tags)<=store.MAX_PINS or
+            not isinstance(value.get("salt"),str) or not re.fullmatch("[a-f0-9]{32}",value["salt"]) or
+            any(not isinstance(t,str) or not DIGEST.fullmatch(t) for t in tags) or
+            ("relief" in value and value["relief"] is not True)):raise ValueError()
+    return value
+
+
+def has_copy(value,cid):
+    return "tags" in value and tag(value["salt"],cid) in value["tags"]
+
+
+def active(issuer,items):
+    folder=store.STATE.parent/"published-car"
+    if not items or not store.consent(issuer)["distribute"] or (folder/"paused").exists():return None
+    try:
+        if folder.resolve()!=folder:return None
+        with os.fdopen(os.open(folder/"current",os.O_RDONLY|os.O_NONBLOCK|store.NOFOLLOW),"rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):return None
+            cid,mode=f.read(256).decode("ascii").split()
+        if mode!="both" or cid not in items:return None
+        path=folder/(checked_site(cid)+".car")
+        info=path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=MAX_CAR:
+            return cid,info.st_size,path
+    except (OSError,ValueError):pass
+    return None
+
+
+def enabled(issuer):
+    return not (store.STATE.parent/"published-car"/"paused").exists() and store.consent(issuer)["automatic"]
+
+
+def local_state(issuer,items):
+    publication=active(issuer,items)
+    pins=[]
+    pressure=False
+    if enabled(issuer):
+        cfg=store.fast_policy(issuer,store.settings())
+        if cfg:
+            with store.store(cfg) as fd:
+                space=store.capacity(fd,cfg)
+                entries=sorted(os.listdir(fd))
+                pressure=needs_relief(cfg,space["used"],space["free"],len(entries))
+                for name in entries:
+                    if not re.fullmatch("b[a-z2-7]{58}\\.car",name):continue
+                    try:pins.append(checked_site(name[:-4]))
+                    except ValueError:continue
+                    if len(pins)>=store.MAX_PINS:break
+    return publication,pins,pressure
+
+
+class FastCopies:
+    def __init__(self,sync,sites):
+        self.sync=sync
+        self.owner=sync.me["id"]
+        self.sites=sites
+        self.mine=sites.get(self.owner,[])
+        self.publication=None
+        self.pins=[]
+        self.pressure=False
+        self.offers={}
+        self.slots={}
+        self.tried={}
+        self.sending=False
+        self.download=None
+        self.refresh_at=0
+        self.stored=0
+        self.received=0
+        self.last_read={}
+        self.closed=False
+        self.route_ok=True
+
+    def idle(self):
+        if self.closed or self.sync.lobby.room or not self.route_ok:return False
+        self.route_ok=self.sync.lobby.route_current()
+        return self.route_ok
+
+    def live(self):
+        now=time.monotonic()
+        return [(self.sync.peers[d],offer) for d,(expires,offer) in self.offers.items()
+                if expires>now and d in self.sync.peers]
+
+    def holders(self):
+        # Один владелец, даже если его сайт доступен с двух устройств.
+        owners={}
+        if self.publication:
+            for p,row in self.live():
+                if has_copy(row,self.publication[0]):
+                    owners[p["id"]]=owners.get(p["id"],True) and bool(row.get("relief"))
+        return owners
+
+    def reserve(self,p,cid):
+        now=time.monotonic()
+        owners=self.holders()
+        self.slots={who:t for who,t in self.slots.items() if t>now and who not in owners}
+        if p["id"] in owners:return False
+        if p["id"] not in self.slots:
+            if len(owners)+len(self.slots)>=3 or len(owners)-sum(owners.values())+len(self.slots)>=2:return False
+            self.slots[p["id"]]=now+180
+        return True
+
+    def announce(self):
+        row={}
+        if self.publication and active(self.owner,self.mine)==self.publication:
+            row.update(site=self.publication[0],bytes=self.publication[1])
+        if self.pins and enabled(self.owner):
+            salt=secrets.token_hex(16)
+            row.update(salt=salt,tags=sorted(tag(salt,cid) for cid in self.pins))
+            if self.pressure:row["relief"]=True
+        return row
+
+    def observe(self,p,raw):
+        if p.get("own"):return
+        try:value=parse_offer(raw)
+        except (TypeError,ValueError):value={}
+        if value:self.offers[p["dev"]]=(time.monotonic()+FRESH,value)
+        else:self.offers.pop(p["dev"],None)
+        if self.publication and has_copy(value,self.publication[0]):self.slots.pop(p["id"],None)
+
+    def report(self):
+        owners=self.holders()
+        job=self.download
+        return dict(copies=len(owners),relief=sum(owners.values()),published=bool(self.publication),
+                    stored=self.stored,received=self.received,
+                    pending=job["id"] if job and job["auto"] and job.get("data") else None)
+
+    async def refresh(self):
+        try:current,pins,pressure=await asyncio.to_thread(local_state,self.owner,self.mine)
+        except (OSError,ValueError,TypeError,KeyError):current,pins,pressure=None,[],False
+        if current!=self.publication:self.slots.clear()
+        if (current,pins,pressure)!=(self.publication,self.pins,self.pressure):
+            for p in self.sync.peers.values():
+                if not p.get("own") and not p.get("failed"):p["next"]=0
+        self.publication,self.pins,self.pressure=current,pins,pressure
+        self.refresh_at=time.monotonic()+8
+
+    async def tick(self):
+        if self.refresh_at<=time.monotonic():await self.refresh()
+        now=time.monotonic()
+        job=self.download
+        if job and (job["until"]<=now or not self.idle()):
+            self.discard(job)
+        if self.download or self.pressure or not self.idle():return
+        for p,row in self.live():
+            cid=row.get("site")
+            if not cid or not p.get("route") or cid not in self.sites.get(p["id"],[]):continue
+            if cid in self.pins or self.tried.get(p["dev"],0)>now:continue
+            self.tried[p["dev"]]=now+25
+            if await asyncio.to_thread(store.accepts,store.STATE,cid,row["bytes"],issuer=self.owner):
+                if not self.download and self.idle():self.start(cid,[p],row["bytes"])
+                return
+
+    def start(self,cid,peers,size=None):
+        job=dict(id=secrets.token_hex(16),cid=cid,auto=size is not None,until=time.monotonic()+110)
+        self.download=job
+        job["task"]=asyncio.create_task(self.pull(job,peers,size))
+        return job["id"]
+
+    def discard(self,job):
+        if self.download is job:self.download=None
+        task=job["task"]
+        if not task.done() and task is not asyncio.current_task():task.cancel()
+
+    def lookup(self,cid):
+        if not self.idle():return None
+        checked_site(cid)
+        if cid in self.pins and store.available(cid):return None
+        peers=[p for p,v in sorted(self.live(),key=lambda row:(bool(row[1].get("relief")),self.last_read.get(row[0]["dev"],0)))
+               if p.get("route") and (has_copy(v,cid) or
+               (v.get("site")==cid and cid in self.sites.get(p["id"],[])))]
+        if not peers:return None
+        if self.download:
+            if not self.download["auto"]:return None
+            self.discard(self.download)
+        return self.start(cid,peers[:4])
+
+    async def pull(self,job,peers,size):
+        try:
+            for p in peers:
+                if not self.idle() or self.download is not job:return
+                self.last_read[p["dev"]]=time.monotonic()
+                try:
+                    data=await asyncio.wait_for(self.sync.fetch_copy(p,job["cid"],size),85)
+                    await asyncio.to_thread(verify,data,job["cid"])
+                except (OSError,KeyError,ValueError,TypeError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                    continue
+                if self.idle() and self.download is job:
+                    job.update(data=data,source=p["dev"])
+                return
+        finally:
+            if not job.get("data") and self.download is job:self.download=None
+
+    async def command(self,arg):
+        op=arg["op"]
+        if op=="refresh":
+            self.refresh_at=0
+            return {}
+        if op=="lookup":return {"id":self.lookup(arg["cid"])}
+        job=self.download
+        if not job or arg.get("id")!=job["id"] or not self.idle():return {}
+        if op=="drop":
+            self.discard(job)
+            return {}
+        if not job.get("data"):return {"waiting":True}
+        data=job["data"]
+        cid=job["cid"]
+        if op=="chunk":
+            offset=arg["offset"]
+            if type(offset) is not int or not 0<=offset<len(data):raise ValueError()
+            return dict(size=len(data),cid=cid,chunk=base64.urlsafe_b64encode(data[offset:offset+CHUNK]).decode().rstrip("="))
+        if op=="commit" and job["auto"] and arg.get("cid")==cid:
+            # Команду выдаёт только нативная проверка всего архива и страниц.
+            source=self.offers.get(job["source"])
+            if not source or source[0]<=time.monotonic() or source[1].get("site")!=cid:raise ValueError()
+            await asyncio.to_thread(store.pin,cid,data,state=store.STATE,automatic=True,issuer=self.owner)
+            self.stored+=1
+            self.received+=len(data)
+            self.refresh_at=0
+            self.discard(job)
+            return {"stored":True}
+        raise ValueError()
+
+    def source(self,cid,automatic):
+        plan=active(self.owner,self.mine)
+        if plan and plan[0]==cid:
+            with os.fdopen(os.open(plan[2],os.O_RDONLY|store.NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise ValueError()
+                data=f.read(MAX_CAR+1)
+            if len(data)!=plan[1]:raise ValueError()
+            verify(data,cid)
+            return data,plan
+        if automatic or not enabled(self.owner) or cid not in self.pins:raise ValueError()
+        return store.read(cid),None
+
+    def current(self,cid,plan):
+        if plan:return active(self.owner,self.mine)==plan
+        return enabled(self.owner) and store.available(cid)
+
+    async def send(self,p,request,writer):
+        if self.sending or p.get("own") or not self.idle():raise ValueError()
+        if not isinstance(request,dict) or set(request)!={"cid","auto"} or type(request["auto"]) is not bool:raise ValueError()
+        cid=checked_site(request["cid"])
+        if request["auto"] and (not self.publication or self.publication[0]!=cid or not self.reserve(p,cid)):raise ValueError()
+        self.sending=True
+        try:
+            data,plan=await asyncio.to_thread(self.source,cid,request["auto"])
+            await self.sync.write(writer,{"bytes":len(data)})
+            for offset in range(0,len(data),CHUNK):
+                if not self.idle() or not await asyncio.to_thread(self.current,cid,plan):raise ValueError()
+                writer.write(data[offset:offset+CHUNK])
+                await asyncio.wait_for(writer.drain(),8)
+        finally:self.sending=False
+
+    async def close(self):
+        self.closed=True
+        if self.download:
+            job=self.download
+            self.discard(job)
+            await asyncio.gather(job["task"],return_exceptions=True)

@@ -20,7 +20,7 @@ def bundle(dist):
 
 class DeviceEndpoint(mesh["Endpoint"]):
     stage=None
-    def launch(self,files,*,installed=None,showcase_port=None):
+    def launch(self,files,*,installed=None,showcase_port=None,private_publisher=False):
         if installed is not None:
             assert set(files)=={"ubuntu-workspace.py","ubuntu-password-driver.py","tor-native-ui.py","ubuntu-identity-guest.py","ubuntu-voice-room.py"}
             qa["verify_installation"](self.ssh,installed)
@@ -32,6 +32,17 @@ class DeviceEndpoint(mesh["Endpoint"]):
             "mount -t tmpfs -o mode=0755,size=64k tmpfs /etc/altnet-browser",
             "install -o vagrant -g vagrant -d -m 0700 /tmp/home /tmp/user",
         ]
+        if private_publisher:
+            # Метаданные тестового издателя только в tmpfs. Здесь нет службы Tor и статического пира.
+            assert installed and self.name=="node1" and showcase_port is None
+            setup="""import base64,hashlib,secrets
+from pathlib import Path
+key=secrets.token_bytes(32)
+check=hashlib.sha3_256(b'.onion checksum'+key+bytes([3])).digest()[:2]
+host=base64.b32encode(key+check+bytes([3])).decode().lower()+'.onion'
+with Path('/etc/altnet-browser/publisher.onion').open('x') as out:out.write(host)
+"""
+            mounts.append("python3 -IB -c "+shlex.quote(setup))
         if showcase_port is not None:
             # Only the disposable node2 client sees the temporary publisher.
             # Preserve the configured peer, source address and Yggdrasil interface.
@@ -52,6 +63,7 @@ Path('/tmp/qa-mesh').write_text(json.dumps({**config,'port':17938}))
               "python3","-B","-u",d+"/ubuntu-identity-guest.py",self.name,"/tmp/user/profile",
               "--browser","/opt/altnet-browser/altnet-browser","--contact-air","--device-qa"]
         if showcase_port is not None:args.append("--showcase-site")
+        if private_publisher:args.append("--private-publisher")
         self.stdin,self.stdout,self.stderr=self.ssh.exec_command(shlex.join(args),timeout=280)
         raw=self.stdout.readline()
         if not raw or json.loads(raw).get("ready")!=self.name:

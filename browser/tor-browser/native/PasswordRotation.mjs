@@ -9,6 +9,7 @@ import {verifySitePackage} from "../../../ui/altnet-ui/src/core/sites/ipfsSitePa
 import {describeEdit,performEdit} from "./AccountEdit.mjs";
 import {createEncryptedTorTable,openTorReader,sealTorState} from "./EncryptedTorTable.experimental.mjs";
 import {decodeMailbox,encodeMailbox,mailAction,planMailAction,routesFor,applyMailEvent,forgetMailbox,activeOwnPair,receiveShowcase} from "./TorMailbox.mjs";
+export {verifySitePackage};
 export {makeEndpoint,runMailbox} from "./MailWorker.mjs";
 import {inspectSessionIntro} from "./AccountStoredIntroVerifier.experimental.ts";
 

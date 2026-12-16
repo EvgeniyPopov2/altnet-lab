@@ -559,10 +559,17 @@ class Sync:
         self.directory_worker=None
         self.mail=None
         self.cursor=0
+        self.copies=None
         self.reputation=ReputationDelivery(self)
         self.own_devices=OwnDeviceDelivery(self)
 
     async def start(self,settings,own,contacts):
+        if "sites" in settings:
+            import sys
+            folder=str(Path(__file__).resolve().parent)
+            if folder not in sys.path:sys.path.insert(0,folder)
+            from fast_replicas import FastCopies
+            self.copies=FastCopies(self,settings["sites"])
         self.own=own
         self.own_hash=hashlib.sha256(own.encode()).hexdigest()
         self.mail=Mailbox(self.lobby.pair.parent/"fast-mail.sqlite",binary(settings["storage"]))
@@ -658,7 +665,11 @@ class Sync:
 
     def payload(self,p,seen,wanted):
         if p.get("own") is True:return self.own_devices.outgoing(p)
-        return {"card":self.own if seen!=self.own_hash else None,"items":self.collect(wanted),
+        offer=None
+        if self.copies:
+            with suppress(ValueError,TypeError,KeyError,OSError):offer=self.copies.announce()
+        return {**({"copies1":offer} if offer else {}),
+                "card":self.own if seen!=self.own_hash else None,"items":self.collect(wanted),
                 **self.network.outgoing(p),**self.reputation.outgoing(p)}
 
     def accept_payload(self,p,data):
@@ -667,6 +678,7 @@ class Sync:
             p["last"]=time.monotonic()
             return
         self.ingest(p,data["items"])
+        if self.copies:self.copies.observe(p,data.get("copies1"))
         self.reputation.receive(p,data)
         with suppress(*self.network.api["ERRORS"]):
             self.network.receive(p,data)
@@ -701,6 +713,11 @@ class Sync:
         if len(data)>LIMIT and "meet1" in obj:
             # При большом первом обмене карточками поиск продолжится в следующем сеансе.
             data=encode({k:v for k,v in obj.items() if k!="meet1"})
+        # На первом обмене с большой карточкой объявления копий могут подождать.
+        if len(data)>LIMIT and isinstance(obj,dict):
+            lean=json.loads(data)
+            lean.get("payload",lean).pop("copies1",None)
+            data=encode(lean)
         check(len(data)<=LIMIT)
         w.write(struct.pack(">I",len(data))+data)
         await asyncio.wait_for(w.drain(),5)
@@ -718,6 +735,12 @@ class Sync:
             hello=await self.read(reader)
             p=self.auth[hello["tag"]]
             check(not p.get("own") or "meet1" not in hello)
+            if hello.get("copy1") is True:
+                check(self.copies and not p["own"] and valid_id(hello["nonce"]))
+                check(hmac.compare_digest(b64(mac(p["key"],"copy-login:"+challenge+self.local_pin)),hello["proof"]))
+                await self.write(w,{"proof":b64(mac(p["key"],"copy-server:"+hello["nonce"]+challenge+self.local_pin))})
+                await self.copies.send(p,await self.read(reader),w)
+                return
             expected=b64(mac(p["key"],"login:"+challenge+self.local_pin))
             check(hmac.compare_digest(expected,hello["proof"]))
             nonce=hello["nonce"]
@@ -742,21 +765,53 @@ class Sync:
             self.receivers.discard(task)
             w.close()
 
+    async def open_peer(self,chosen):
+        addr,digest=chosen
+        sock=self.lobby.bound(addr,PORT)
+        writer=None
+        try:
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
+            ctx.check_hostname=False
+            ctx.verify_mode=ssl.CERT_NONE  # До обмена сверяем точный отпечаток карточки.
+            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,PORT)),4)
+            reader,writer=await asyncio.open_connection(sock=sock,ssl=ctx,server_hostname="",ssl_handshake_timeout=4)
+            check(hmac.compare_digest(hashlib.sha256(writer.get_extra_info("ssl_object").getpeercert(True)).hexdigest(),digest))
+            return reader,writer
+        except BaseException:
+            if writer:writer.close()
+            else:sock.close()
+            raise
+
+    async def fetch_copy(self,p,cid,size):
+        # Свой запрос в отдельном потоке TLS. Репутация, приглашения и звук не ждут файл.
+        check(not p.get("own") and self.copies and self.copies.idle())
+        chosen=p["route"]
+        reader,w=await self.open_peer(chosen)
+        try:
+            challenge=(await self.read(reader))["challenge"]
+            check(valid_id(challenge))
+            nonce=secrets.token_hex(32)
+            digest=chosen[1]
+            await self.write(w,{"copy1":True,"nonce":nonce,"tag":b64(mac(p["key"],"peer:"+self.self_device)),
+                "proof":b64(mac(p["key"],"copy-login:"+challenge+digest))})
+            response=await self.read(reader)
+            check(hmac.compare_digest(response["proof"],b64(mac(p["key"],"copy-server:"+nonce+challenge+digest))))
+            check(self.copies.idle())
+            await self.write(w,{"cid":cid,"auto":size is not None})
+            length=(await self.read(reader))["bytes"]
+            check(type(length) is int and 0<length<=72*1024*1024 and (size is None or size==length))
+            return await asyncio.wait_for(reader.readexactly(length),75)
+        finally:w.close()
+
     async def exchange(self,p):
-        w=sock=None
+        w=None
         try:
             candidate=p.pop("candidate",None)
             chosen=candidate[0] if candidate and candidate[1]>time.time() else p["route"]
             if not chosen:return
-            addr,digest=chosen
-            sock=self.lobby.bound(addr,PORT)
-            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
-            ctx.check_hostname=False
-            ctx.verify_mode=ssl.CERT_NONE  # Точный отпечаток проверяется до чтения и записи данных.
-            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,PORT)),4)
-            reader,w=await asyncio.open_connection(sock=sock,ssl=ctx,server_hostname="",ssl_handshake_timeout=4)
-            check(hmac.compare_digest(hashlib.sha256(w.get_extra_info("ssl_object").getpeercert(True)).hexdigest(),digest))
+            digest=chosen[1]
+            reader,w=await self.open_peer(chosen)
             challenge=(await self.read(reader))["challenge"]
             check(valid_id(challenge))
             nonce=secrets.token_hex(32)
@@ -793,7 +848,6 @@ class Sync:
             p["delay"]=min(90,p["delay"]*2)
         finally:
             if w:w.close()
-            elif sock:sock.close()
             self.active.discard(p["dev"])
 
     async def loop(self):
@@ -804,6 +858,9 @@ class Sync:
                 self.mail.prune()
                 self.meeting.prune()
                 prune_at=now+150
+            if self.copies:
+                with suppress(OSError,ValueError,TypeError,KeyError):
+                    await self.copies.tick()
             due=[p for p in self.peers.values() if (p["route"] or p.get("candidate")) and p["dev"] not in self.active and p["next"]<=now]
             due.sort(key=lambda p:(not bool(p.get("candidate")),p["next"]))
             for p in due[:max(0,2-len(self.active))]:
@@ -822,5 +879,6 @@ class Sync:
         if self.directory_worker:tasks.append(self.directory_worker)
         for task in tasks:task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
+        if self.copies:await self.copies.close()
         if self.mail:self.mail.db.close()
 

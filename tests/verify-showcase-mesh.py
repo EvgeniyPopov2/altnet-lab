@@ -1,5 +1,5 @@
 """После сверки обычных карточек сменить оформление и передать его по Yggdrasil."""
-import argparse,json,runpy,secrets,time
+import argparse,base64,hashlib,json,runpy,secrets,time
 from pathlib import Path
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +31,8 @@ def main(args):
             a,b,c=nodes
             passwords=[secrets.token_urlsafe(27) for _ in nodes]
             def register(i):
-                nodes[i].launch(files,installed=manifest,showcase_port=17938 if i==1 and args.open_site else None)
+                nodes[i].launch(files,installed=manifest,showcase_port=17938 if i==1 and args.open_site else None,
+                                private_publisher=i==0 and bool(args.fast_copies))
                 return mesh["provision"](nodes[i],"Станция "+str(i+1),passwords[i])
             ids=list(pool.map(register,range(3)))
             assert len(set(ids))==3
@@ -77,6 +78,55 @@ def main(args):
             assert b.cmd("reputation_network_count")==4
             summary("trusted")
             passed("retainedAfterRestart")
+            if args.fast_copies:
+                car=args.fast_copies.read_bytes()
+                assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
+                def status(ep):return ep.cmd("fast_status",cid=args.cid)
+                for ep in (b,c):
+                    row=status(ep)
+                    assert not row["cached"] and not row["has"] and not row["automatic"]
+                assert a.cmd("fast_publish",cid=args.cid,car=base64.b64encode(car).decode())
+                assert c.cmd("fast_join")
+                passed("optInFromNativePanel")
+                def copied(row):
+                    return row["has"] and row["automatic"] and row["used"]==len(car) and not row["cached"]
+                wait(lambda:status(c),lambda row:copied(row) and row["stored"]==1,"verified automatic copy",180)
+                wait(lambda:status(a),lambda row:row["copies"]==1,"distinct keeper",120)
+                passed("oneVerifiedCopy")
+                assert a.cmd("offline")
+                c.cmd("restart")
+                assert c.cmd("unlock",password=passwords[2])==ids[2]
+                wait(lambda:c.cmd("reputation_network_ready",contact=ids[1]),bool,"keeper restarted")
+                wait(lambda:status(c),copied,"copy retained")
+                row=status(b)
+                assert not row["cached"] and not row["has"] and not row["automatic"]
+                passed("keeperRestartedAuthorOfflineReaderEmpty")
+                assert b.cmd("open_showcase",id=ids[0],cid=args.cid)
+                row=status(b)
+                assert row["cached"] and not row["has"] and not row["automatic"]
+                passed("readViaKeeperWithoutStaticRoute")
+                assert b.cmd("return_to_card")
+                passed("backToProfileWithoutRestart")
+                b.cmd("restart")
+                assert b.cmd("unlock",password=passwords[1])==ids[1]
+                row=status(b)
+                assert row["cached"] and not row["has"] and not row["automatic"]
+                passed("readerRetainedOnlyCache")
+                assert a.cmd("online")
+                assert a.cmd("unlock",password=passwords[0])==ids[0]
+                passed("authorSignedBackIn")
+                wait(lambda:a.cmd("reputation_network_ready",contact=ids[1]),bool,"author back")
+                assert b.cmd("fast_join")
+                passed("readerOptedInAfterRestart")
+                wait(lambda:status(b),lambda row:row["has"] and row["used"]==len(car) and row["stored"]==1,"second copy")
+                wait(lambda:status(a),lambda row:row["copies"]==2 and row["relief"]==0,"two distinct keepers")
+                passed("twoKeepersAfterAuthorRestart")
+                # Резерв 1 ГиБ превышает объём временной ФС. Реальный диск не заполняется.
+                for op,expected in (("fast_pressure",1),("fast_release",0)):
+                    assert c.cmd(op)
+                    wait(lambda:status(c),lambda row:copied(row) and row["reserve"]==expected*2**30,op)
+                    wait(lambda:status(a),lambda row:row["copies"]==2 and row["relief"]==expected,"load report")
+                    passed("pressureVisible" if expected else "reliefClearedBothCopiesRetained")
             if args.open_site:
                 assert b.cmd("open_showcase",id=ids[0],cid=args.cid)
                 passed("signedVoteAndVerifiedSiteFromCard")
@@ -88,5 +138,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     for arg in ("connections","manifest","out"):parser.add_argument(arg,type=Path)
     parser.add_argument("--cid",default="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq")
-    parser.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
+    method=parser.add_mutually_exclusive_group()
+    method.add_argument("--fast-copies",type=Path,help="Архив atlas.car для проверки автоматических копий без статического маршрута")
+    method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
     main(parser.parse_args())

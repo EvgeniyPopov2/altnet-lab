@@ -155,6 +155,7 @@ def build(source, target, dist, transport_peers=None, bridge_seed=None, gpgv="gp
             keyring=ROOT/"browser/tor-browser/assets/tor-browser-developers.gpg"
             add(out,"Browser/altnet-linux/tor-browser-developers.gpg",keyring.read_bytes(),0o644)
             add(out,"Browser/altnet-linux/bridge_runtime.py",(linux/"bridge_runtime.py").read_bytes(),0o644)
+            add(out,"Browser/altnet-linux/fast_replicas.py",(linux/"fast_replicas.py").read_bytes(),0o644)
             add(out,"Browser/altnet-linux/network_store.py",(linux/"network_store.py").read_bytes(),0o644)
             add(out,"network/altnet-bridges.service",(ROOT/"systemd/altnet-bridges.service").read_bytes().replace(b"\r\n",b"\n"),0o644)
             if bridge_seed:

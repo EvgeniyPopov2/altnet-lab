@@ -361,6 +361,60 @@ class Panel:
               .map(e=>({label:e.querySelector('strong')?.textContent,
                         mark:e.querySelector('.rep-mark')?.textContent,
                         detail:e.querySelector('small')?.textContent}));""")
+        if op=="return_to_card":
+            # При возврате из браузера адрес панели остаётся прежним. Нужна кнопка возврата.
+            tap(self.b,".browser-return")
+            self.wait("[data-identity-state=unlocked]")
+            self.wait("[data-profile-card=contact]")
+            return True
+        if op in ("fast_publish","fast_join","fast_status","fast_pressure","fast_release"):
+            assert Path.home()==Path("/tmp/home") and not Path("/etc/altnet-browser/mesh.json").exists()
+            if op=="fast_status":
+                return self.b.panel("""
+                  const [u]=await win.altNetRecords.batch('replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                  const rows=await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto(
+                    ['fast','anon'].map(p=>({op:'read',key:'profile:'+p+':'+args[0]})),content));
+                  return {cached:rows.some(r=>r!==undefined),used:u.used,has:!!u.items?.some(i=>i.cid===args[0]),
+                    automatic:u.contacts?.automatic===true,copies:u.stats?.copies??0,relief:u.stats?.relief??0,
+                    reserve:u.reserve,stored:u.stats?.stored??0};
+                """,data["cid"])
+            self.home()
+            self.fast()
+            publish=op=="fast_publish"
+            if publish:
+                import base64,hashlib
+                car=base64.b64decode(data["car"],validate=True)
+                assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
+                assert re.fullmatch("b[a-z2-7]{58}",data["cid"])
+                created=self.b.panel("""
+                  const car=Uint8Array.from(atob(args[1]),s=>s.charCodeAt(0)).buffer;
+                  const [r]=await win.altNetRecords.batch('site-publication',Cu.cloneInto(
+                    [{op:'start',key:args[0],value:{mode:'both',car}}],content));
+                  return r.active && r.mesh && r.cid===args[0];
+                """,data["cid"],data["car"])
+                assert created
+            self.wait("[data-fast-store]")
+            self.b.panel("win.document.querySelector('[data-fast-store]').open=true;return true;")
+            self.wait("[data-fast-contacts]")
+            if not publish:
+                fields=(("[data-fast-directory]","/tmp/home"),("[data-fast-quota]","1")) if op=="fast_join" else ()
+                fields+=(("[data-fast-reserve]","1" if op=="fast_pressure" else "0"),)
+                for selector,value in fields:
+                    tap(self.b,selector)
+                    self.b.script('Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(arguments[0]);',value)
+                    subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","ctrl+v"],check=True)
+                    wait(lambda:self.b.panel("return win.document.querySelector(args[0]).value===args[1];",selector,value),
+                         "поле хранилища "+selector,15)
+                tap(self.b,"[data-fast-save]")
+                if op!="fast_join":
+                    self.wait("[data-fast-store] [role=status]")
+                    self.b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
+                    return True
+            tap(self.b,"[data-fast-publish]" if publish else "[data-fast-auto]")
+            tap(self.b,"[data-fast-apply]")
+            self.wait("[data-fast-report]" if publish else "[data-fast-traffic]")
+            self.b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
+            return True
         if op=="edit_showcase":
             self.home()
             self.fast()
@@ -1116,6 +1170,7 @@ if __name__ == "__main__":
     p.add_argument("--contact-air",action="store_true")
     p.add_argument("--device-qa",action="store_true")
     p.add_argument("--showcase-site",action="store_true")
+    p.add_argument("--private-publisher",action="store_true")
     p.add_argument("--meeting-directory",action="store_true")
     p.add_argument("--meeting-network",action="store_true")
     args=p.parse_args()
@@ -1123,6 +1178,9 @@ if __name__ == "__main__":
     with ExitStack() as stack:
         if args.contact_air:
             expected={"meeting-network.json"} if args.meeting_network else {"meeting.json"} if args.meeting_directory else set()
+            if args.private_publisher:
+                assert args.device_qa and args.name=="node1" and not expected
+                expected={"publisher.onion"}
             if args.showcase_site:
                 assert args.device_qa and args.name=="node2" and not expected
                 assert json.loads(Path("/etc/altnet-browser/mesh.json").read_bytes())["port"]==17938

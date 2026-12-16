@@ -33,6 +33,18 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             subprocess.run([sys.executable,"-IB","-c","import runpy;runpy.run_path('reputation_mailbox.py')"],
                            cwd=temp,check=True,timeout=12)
 
+    def test_repair_recheck_window_respects_consent_and_global_budget(self):
+        plan=mail.Distribution()
+        with patch.object(mail.time,"monotonic",return_value=1) as now:
+            for i in range(10):self.assertEqual(plan.next_poll(i,True,True,None),60)
+            now.return_value=110
+            for args in ((False,True,None),(True,None,None),(True,True,{"group":1})):
+                self.assertEqual(plan.next_poll(0,*args),60)
+            self.assertEqual([plan.next_poll(i,True,True,None) for i in range(10)],[20]*6+[60]*4)
+            self.assertEqual(plan.next_poll(0,True,True,None),60)
+            now.return_value=300
+            self.assertEqual(plan.next_poll(1,True,True,None),60)
+
     def test_repair_uses_grace_one_leader_and_one_lease(self):
         def status(g):
             return {"items":[dict(cid=self.cid,group=g,bytes=596)]}

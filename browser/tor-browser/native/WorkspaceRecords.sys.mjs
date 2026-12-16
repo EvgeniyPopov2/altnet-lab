@@ -661,11 +661,50 @@ function closeAir(panel, inner) {
   clearTimeout(prev.timer);
   if (prev.proc) void prev.proc.kill(1200).catch(()=>{});
 }
-async function airCommand(msg, op, raw) {
+// Только внутри Gecko. Веб-страницы и даже панель не могут вызвать commit.
+async function fastReplica(current,op,params={}){
+  if(current!==air || current.profile!=="fast" || !current.owner)throw Error();
+  const msg={target:current.panel,data:{inner:current.inner}};
+  return airCommand(msg,"airReplica",JSON.stringify({op,...params}),true);
+}
+async function readFastCopy(current,id,requested,check){
+  if(!/^[a-f0-9]{32}$/.test(id))throw Error();
+  const deadline=Date.now()+105000;
+  let bytes,cid,offset=0;
+  try{
+    while(!bytes || offset<bytes.length){
+      check();
+      if(Date.now()>=deadline || current.active)throw Error();
+      const part=await fastReplica(current,"chunk",{id,offset});
+      if(part?.waiting && requested && !offset){
+        await new Promise(resolve=>setTimeout(resolve,200));
+        continue;
+      }
+      if(!part?.chunk || !Number.isSafeInteger(part.size) || part.size<=0 || part.size>72*1024*1024 ||
+         !/^b[a-z2-7]{58}$/.test(part.cid) || (requested && requested!==part.cid))throw Error();
+      if(!bytes){cid=part.cid;bytes=new Uint8Array(part.size);}
+      if(cid!==part.cid || bytes.length!==part.size)throw Error();
+      const data=new Uint8Array(ChromeUtils.base64URLDecode(part.chunk,{padding:"reject"}));
+      if(!data.length || data.length>bytes.length-offset)throw Error();
+      bytes.set(data,offset);
+      offset+=data.length;
+    }
+    check();
+    const {verifySitePackage}=ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
+    await verifySitePackage(bytes,cid);
+    check();
+    if(!requested && !(await fastReplica(current,"commit",{id,cid}))?.stored)throw Error();
+    return bytes.buffer;
+  }finally{
+    await fastReplica(current,"drop",{id}).catch(()=>{});
+  }
+}
+
+async function airCommand(msg, op, raw, internal=false) {
   const panel=msg.target, inner=msg.data.inner;
   const anonymous=anonymousOps.has(op);
   const profile=anonymous?"anon":"fast";
-  if (!voiceReady(msg,profile) || (!anonymous && (!hasAccountRecord() || !airOps.has(op))) ||
+  if (!voiceReady(msg,profile) || (!anonymous && (!hasAccountRecord() || (!airOps.has(op) && !(internal && op==="airReplica")))) ||
       typeof raw!=="string" || raw.length>(anonymous?5000:380000)) throw new Error();
   if (air && (air.panel!==panel || air.inner!==inner || air.profile!==profile)) throw new Error();
   if (op==="airClose") { closeAir(panel,inner); return null; }
@@ -704,6 +743,21 @@ async function airCommand(msg, op, raw) {
       return {airError:result.error};
     }
     if (result.value && Object.hasOwn(result.value,"room")) current.active=!!result.value.room;
+    if(op==="airEnable"){
+      const owner=JSON.parse(raw).me?.id;
+      current.owner=/^[a-f0-9]{64}$/.test(owner)?owner:null;
+      current.stats=null;
+    }
+    if(op==="airPoll" && result.value?.replicas && current.owner){
+      const {pending,...stats}=result.value.replicas;
+      current.stats=stats;
+      delete result.value.replicas;
+      if(pending && !current.active && !current.mirroring){
+        current.mirroring=true;
+        const check=()=>{if(current!==air || !voiceReady(msg) || current.active)throw Error();};
+        void readFastCopy(current,pending,null,check).catch(()=>{}).finally(()=>{current.mirroring=false;});
+      }
+    }
     return result.value;
   });
   current.tail=work.catch(()=>{ if(current===air)closeAir(); });
@@ -910,10 +964,15 @@ async function replicaSettings(msg, changes) {
   if (scope(msg)!=="panel" || Services.appinfo.OS!=="Linux" || selectedProfile()!=="fast" ||
       localOperation("panel","get","altnet.panic.v1")==="1" || !Array.isArray(changes) || changes.length!==1) throw new Error();
   const {op,key,value}=changes[0];
-  if(!["status","configure","pin","unpin"].includes(op) || (op!=="status" &&
+  if(!["status","configure","pin","unpin","contacts"].includes(op) || (op!=="status" &&
       (!msg.data.gesture || Services.focus.activeWindow!==msg.target.ownerDocument.defaultView))) throw new Error();
-  const args=[op];
-  if(op==="configure"){
+  const session=air?.profile==="fast" && air.panel===msg.target && air.inner===msg.data.inner && air.owner?air:null;
+  const args=session?["--account",op]:[op];
+  if(op==="contacts"){
+    if(!session || typeof value?.automatic!=="boolean" || typeof value?.distribute!=="boolean")throw Error();
+    if(value.automatic)args.push("--automatic");
+    if(value.distribute)args.push("--distribute");
+  }else if(op==="configure"){
     if(typeof value?.directory!=="string" || !value.directory.startsWith("/") || value.directory.length>4096 ||
         ![value.quota,value.reserve].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8388608)) throw new Error();
     args.push(value.directory,"--quota-gib",String(value.quota),"--reserve-gib",String(value.reserve));
@@ -926,12 +985,18 @@ async function replicaSettings(msg, changes) {
   const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,...args]});
   const timer=setTimeout(()=>proc.kill(),24000);
   try {
+    if(session){
+      if(session!==air || !voiceReady(msg))throw Error();
+      await proc.stdin.write(session.owner+"\n");
+    }
     if(op==="pin") await proc.stdin.write(value);
     await proc.stdin.close();
     let result="",chunk;
     while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>24576)throw new Error();}
     if((await proc.wait()).exitCode!==0 || scope(msg)!=="panel" || selectedProfile()!=="fast") throw new Error();
-    return [JSON.parse(result)];
+    if(session && (session!==air || !voiceReady(msg)))throw Error();
+    if(session && op!=="status")await fastReplica(session,"refresh").catch(()=>{});
+    return [{...JSON.parse(result),stats:session?.stats}];
   } finally {clearTimeout(timer);await proc.kill();}
 }
 
@@ -1056,6 +1121,22 @@ async function fetchSite(msg, role, changes) {
   let proc, timer;
   reads++;
   try {
+    const session=air;
+    if(profile==="fast" && session?.profile==="fast" && session.owner && !session.active &&
+       session.panel.ownerDocument.defaultView===msg.target.ownerDocument.defaultView){
+      const check=()=>{
+        if(session!==air || scope(msg)!==role || selectedProfile()!=="fast" ||
+           (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
+           localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
+      };
+      check();
+      const request=await fastReplica(session,"lookup",{cid}).catch(()=>null);
+      check();
+      if(request?.id){
+        try{return [await readFastCopy(session,request.id,cid,check)];}
+        catch{check();}
+      }
+    }
     proc = await Subprocess.call({command:"/usr/bin/python3", arguments:["-I","-B",script,"get",profile,cid,onion]});
     transports.add(proc);
     timer = setTimeout(() => proc.kill(), 125000);

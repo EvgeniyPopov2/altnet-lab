@@ -23,6 +23,10 @@ SHARE = Path.home() / ".local/share/altnet/published-car"
 def receive(profile, cid, onion):
     site_cid(cid)
     if profile == "fast" and not onion:
+        import network_store
+        if not (SHARE/"paused").exists():
+            try:return network_store.read(cid)
+            except (OSError,ValueError,TypeError):pass
         return MeshRoute.from_file(CONFIG / "mesh.json").fetch(cid, lambda: True)
     if profile == "anon" and onion:
         from bridge_runtime import ENABLE,RUNTIME

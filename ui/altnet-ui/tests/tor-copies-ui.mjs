@@ -174,10 +174,11 @@ try{
     await control("close").click();
     await p.evaluate(cid=>{
       window.fastOps=[];
-      const s={online:true,directory:"/mnt/alt",quota:2**30,free:2**32,reserve:2**30,used:1056,additional:2**30-1056,items:[{cid,bytes:1056}],count:1};
+      const s={contacts:{distribute:false,automatic:false},stats:{published:true,copies:2,relief:1,received:1056,stored:1},online:true,directory:"/mnt/alt",quota:2**30,free:2**32,reserve:2**30,used:1056,additional:2**30-1056,items:[{cid,bytes:1056}],count:1};
       window.altNetRecords.batch=async(bucket,[action])=>{
         if(bucket!=="replica-settings")throw Error("profile");
         window.fastOps.push(action.op);
+        if(action.op==="contacts")s.contacts=action.value;
         if(action.op==="unpin"){
           if(action.key!==cid)throw Error("cid");
           s.items=[];s.count=0;s.used=0;s.additional=s.quota;
@@ -186,7 +187,25 @@ try{
       };
       window.renderFast();
     },cid);
-    await p.getByText("Место для сети",{exact:true}).click();
+    await p.locator("[data-fast-store] > summary").click();
+    const storage=p.locator("[data-fast-store]");
+    await storage.locator("[data-fast-publish]").check();
+    await storage.locator("[data-fast-auto]").check();
+    await storage.locator("[data-fast-apply]").click();
+    await storage.locator('[data-fast-report="2"]').waitFor();
+    assert.match(await storage.locator("[data-fast-traffic]").innerText(),/Принято за сеанс · 1/);
+    assert.ok(await storage.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    if(shots)await p.screenshot({animations:"disabled",path:join(shots,"mesh-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
+    const report=storage.locator("[data-fast-report]");
+    await report.evaluate(el=>el.scrollIntoView({block:"end"}));
+    assert.ok(await report.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+    }));
+    if(shots)await storage.screenshot({animations:"disabled",path:join(shots,"keepers-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
+    await storage.locator("[data-fast-auto]").uncheck();
+    await storage.locator("[data-fast-apply]").click();
+    await storage.locator("[data-fast-traffic]").waitFor({state:"detached"});
     await p.getByText("Копий на диске",{exact:false}).click();
     await p.getByRole("button",{name:/Выбрать ·/}).click();
     await p.getByText("Удалить копию по CID").click();
@@ -195,7 +214,7 @@ try{
     await p.getByText("Удалить копию по CID").click();
     await p.getByText("Удалить с диска").click();
     await p.getByText("Публичная копия удалена.").waitFor();
-    assert.deepEqual((await p.evaluate(()=>window.fastOps)).filter(s=>s!=="status"),["unpin"]);
+    assert.deepEqual((await p.evaluate(()=>window.fastOps)).filter(s=>s!=="status"),["contacts","contacts","unpin"]);
     assert.deepEqual(errors,[]);
     await p.close();
     console.log("OK",width,theme);

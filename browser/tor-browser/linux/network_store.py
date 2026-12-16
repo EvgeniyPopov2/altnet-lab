@@ -43,7 +43,7 @@ def settings(state=None):
         with os.fdopen(os.open(directory/"policy.json",os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK),"rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise ValueError()
             cfg=json.loads(f.read(16384))
-        if state and (cfg["parent"]!=str(state) or Path(cfg["path"]).parent!=state or
+        if state and state!=STATE and (cfg["parent"]!=str(state) or Path(cfg["path"]).parent!=state or
                       not re.fullmatch(r"altnet-replicas-[0-9a-f]{24}",Path(cfg["path"]).name)):
             raise ValueError()
         return cfg
@@ -61,7 +61,7 @@ def store(cfg):
     finally:os.close(fd)
 
 
-def save_policy(state,cfg):
+def save_policy(state,cfg,name="policy.json"):
     with tempfile.NamedTemporaryFile(mode="w",dir=state,delete=False) as f:
         tmp=Path(f.name)
         try:
@@ -69,7 +69,7 @@ def save_policy(state,cfg):
         except BaseException:
             tmp.unlink(missing_ok=True);raise
     try:
-        os.replace(tmp,state/"policy.json")
+        os.replace(tmp,state/name)
         fd=os.open(state,DIRECTORY)
         try:os.fsync(fd)
         finally:os.close(fd)
@@ -110,6 +110,12 @@ def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=Non
             if not cfg.get("automatic"):
                 cfg["repair"]=False
                 cfg["balance"]=False
+        if not state and not quota and (STATE/"contacts.json").exists():
+            # Изменение квоты хранителя не выключает публикацию автора.
+            with os.fdopen(os.open(STATE/"contacts.json",os.O_RDONLY|NOFOLLOW),"rb") as f:
+                rights=json.loads(f.read(512))
+            rights["automatic"]=False
+            save_policy(STATE,rights,"contacts.json")
         save_policy(state or STATE,cfg)
 
 
@@ -140,8 +146,53 @@ def existing(entries,cid):
     return matches[0] if matches else None
 
 
-def accepts(state,cid,size):
+def consent(issuer):
+    # Разрешения быстрого профиля привязаны к владельцу. Рабочие ключи сюда не попадают.
+    if not isinstance(issuer,str) or not re.fullmatch("[0-9a-f]{64}",issuer):raise ValueError()
+    token=hashlib.sha256(issuer.encode("ascii")).hexdigest()
+    result=dict(automatic=False,distribute=False)
+    try:
+        with os.fdopen(os.open(STATE/"contacts.json",os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise ValueError()
+            value=json.loads(f.read(512))
+        if isinstance(value,dict) and value.get("owner")==token:
+            result.update(automatic=value.get("automatic") is True,distribute=value.get("distribute") is True)
+    except FileNotFoundError:pass
+    return dict(result,owner=token)
+
+
+def set_consent(issuer,automatic,distribute):
+    if type(automatic) is not bool or type(distribute) is not bool:raise ValueError()
+    with policy_lock():
+        opts=consent(issuer)
+        if automatic and not (settings() or {}).get("quota"):raise ValueError()
+        opts.update(automatic=automatic,distribute=distribute)
+        save_policy(STATE,opts,"contacts.json")
+
+
+def fast_policy(issuer,cfg):
+    if not cfg or not cfg["quota"] or not consent(issuer)["automatic"]:return None
+    return dict(cfg,automatic=True,balance=True)
+
+
+def fast_remove(cid):
+    cid=site_cid(cid)
+    with policy_lock(),store(settings()) as fd:
+        name=cid+".car"
+        os.stat(name,dir_fd=fd,follow_symlinks=False)
+        # Отказ от CID сохраняется до ручного закрепления и переживает перезапуск.
+        marker=exclusion(STATE,cid)
+        try:os.close(os.open(marker,os.O_CREAT|os.O_EXCL|os.O_WRONLY|NOFOLLOW,0o600))
+        except FileExistsError:pass
+        os.unlink(name,dir_fd=fd)
+        os.fsync(fd)
+
+
+def accepts(state,cid,size,*,issuer=None):
     cfg=settings(state)
+    if issuer is not None:
+        if state!=STATE:raise ValueError()
+        cfg=fast_policy(issuer,cfg)
     if type(size) is not int or not 0<size<=MAX_CAR or not allowed(state,cfg,cid):return False
     with store(cfg) as fd:
         entries=os.listdir(fd)
@@ -150,12 +201,15 @@ def accepts(state,cid,size):
                 and not needs_relief(cfg,space["used"],space["free"],len(entries)))
 
 
-def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=False):
+def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=False,issuer=None):
     data=for_storage(data,cid,group,automatic,packed,repair)
     name=part_name(cid,group)
     with policy_lock(state):
         cfg=settings(state)
         if not cfg or not cfg["quota"]:raise ValueError("Выделите место для публичных реплик")
+        if issuer is not None:
+            if state!=STATE or not automatic or group is not None:raise ValueError()
+            cfg=fast_policy(issuer,cfg)
         if automatic and (not state or not allowed(state,cfg,cid)):raise ValueError("Автоприём отключён")
         if repair and cfg.get("repair") is not True:raise ValueError("Восстановление отключено")
         with store(cfg) as fd:
@@ -183,6 +237,7 @@ def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=Fals
                 with os.fdopen(os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|NOFOLLOW,0o600,dir_fd=fd),"wb") as f:
                     f.write(data);f.flush();os.fsync(f.fileno())
                 os.replace(tmp,name,src_dir_fd=fd,dst_dir_fd=fd)
+                if state is None:exclusion(STATE,cid).unlink(missing_ok=True)
                 os.fsync(fd)
             finally:
                 try:os.unlink(tmp,dir_fd=fd)
@@ -345,17 +400,28 @@ elif __name__=="__main__" and sys.argv[1:]==["tor"]:
         sys.exit(1)
 elif __name__=="__main__":
     ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--account",action="store_true")
     sub=ap.add_subparsers(dest="op",required=True)
     config=sub.add_parser("configure")
     config.add_argument("directory",type=Path)
     config.add_argument("--quota-gib",required=True,type=int)
     config.add_argument("--reserve-gib",required=True,type=int)
     sub.add_parser("status")
+    contacts=sub.add_parser("contacts")
+    contacts.add_argument("--automatic",action="store_true")
+    contacts.add_argument("--distribute",action="store_true")
     put=sub.add_parser("pin");put.add_argument("cid")
     remove=sub.add_parser("unpin");remove.add_argument("cid")
     args=ap.parse_args()
-    if args.op=="configure":configure(args.directory,args.quota_gib*GIB,args.reserve_gib*GIB)
+    issuer=sys.stdin.buffer.readline(66).decode("ascii").strip() if args.account else None
+    if args.op=="contacts":set_consent(issuer,args.automatic,args.distribute)
+    elif args.op=="configure":configure(args.directory,args.quota_gib*GIB,args.reserve_gib*GIB)
     elif args.op=="pin":pin(args.cid,sys.stdin.buffer.read(MAX_CAR+1))
-    elif args.op=="unpin":
-        with policy_lock(),store(settings()) as fd:os.unlink(site_cid(args.cid)+".car",dir_fd=fd)
-    print(json.dumps(status()))
+    elif args.op=="unpin":fast_remove(args.cid)
+    result=status()
+    if issuer:
+        opts=consent(issuer)
+        result["contacts"]={k:opts[k] for k in ("automatic","distribute")}
+        if opts["automatic"] and result.get("online"):
+            result["relief"]=needs_relief(dict(result,automatic=True,balance=True),result["used"],result["free"],result["count"])
+    print(json.dumps(result))

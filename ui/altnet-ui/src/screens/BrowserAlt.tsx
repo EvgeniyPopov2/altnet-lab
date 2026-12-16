@@ -435,26 +435,22 @@ export default function BrowserAlt({
     } finally { copyingIpfs.current = false; setCopyingIpfsVisible(false); }
   };
 
-  const [meshConfigured, setMeshConfigured] = useState(false);
+  // В клиенте Ubuntu доступен также поиск у контактов и на своём диске без статического пира.
+  const nativeMesh = window.location.protocol === "resource:" && window.location.hostname === "altnet-workspace" &&
+    window.altNetRecords?.linuxSites === true;
+  const [webMesh, setWebMesh] = useState(false);
+  const meshConfigured = privacyProfile === "fast" && (nativeMesh || webMesh);
   useEffect(() => {
     const token = document.querySelector<HTMLMetaElement>('meta[name="altnet-session"]')?.content;
-    const native = window.location.protocol === "resource:" && window.location.hostname === "altnet-workspace" ? window.altNetRecords : undefined;
-    if (native?.linuxSites && privacyProfile === "fast") {
-      let active = true;
-      native.batch("site-publication", [{op:"mesh-configured",key:""}]).then(([ready]) => {
-        if (active) setMeshConfigured(ready === true);
-      }, () => { if (active) setMeshConfigured(false); });
-      return () => { active = false; };
-    }
-    if (!token || privacyProfile !== "fast") return;
+    if (nativeMesh || !token || privacyProfile !== "fast") return;
     const controller = new AbortController();
     fetch("/api/sites/mesh-route", { mode: "same-origin", cache: "no-store", redirect: "error",
       headers: { "X-AltNet-Session": token }, signal: controller.signal })
       .then(async response => response.ok && (await response.json()).configured === true)
-      .then(configured => { if (!controller.signal.aborted) setMeshConfigured(configured); })
-      .catch(() => { if (!controller.signal.aborted) setMeshConfigured(false); });
+      .then(configured => { if (!controller.signal.aborted) setWebMesh(configured); })
+      .catch(() => { if (!controller.signal.aborted) setWebMesh(false); });
     return () => controller.abort();
-  }, [privacyProfile]);
+  }, [nativeMesh, privacyProfile]);
 
   const importCar = async (source: "file" | "onion" | "mesh") => {
     if (carImportBusy.current || (source === "file" && !carFile)) return;

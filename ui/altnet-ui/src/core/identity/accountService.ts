@@ -729,7 +729,10 @@ export class AccountService {
     await this.fresh(live,signal);
     const trustedSince=Object.fromEntries(live.cards.fast.map((c,i)=>[c.id,live.book.fast[i].trustedSince??0]));
     const versions=await Promise.all(contacts.map(async c=>({device:c.air!.device,hash:await digest(c.token)})));
-    return {me,own,sync:{...sync,peers:[...sync.peers.map(p=>({...p,since:trustedSince[p.id]})),...ownPeers]},versions,contacts:contacts.map(c=>({member:{...c.air!,id:c.id,name:c.callsign},card:c.token}))};
+    // Только CID из уже проверенных подписанных карточек быстрого профиля.
+    const sites=Object.fromEntries([live.session.personas.fast,...live.cards.fast.filter((_,i)=>!live.book.fast[i].removed)]
+      .filter(c=>c.showcase?.items.length).map(c=>[c.id,c.showcase!.items.map(item=>item.cid)]));
+    return {me,own,sync:{...sync,sites,peers:[...sync.peers.map(p=>({...p,since:trustedSince[p.id]})),...ownPeers]},versions,contacts:contacts.map(c=>({member:{...c.air!,id:c.id,name:c.callsign},card:c.token}))};
   }
   async applyFastUpdate(sender:string,device:string,token:string,inRoom:boolean) {
     const signal=this.begin(), live=this.requireLive();

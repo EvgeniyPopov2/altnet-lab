@@ -22,6 +22,13 @@
 .tor-copies section {margin-top:15px;padding-top:12px;border-top:1px solid var(--an-line,#39434c)}
 .tor-copies code {display:block;font:12px/1.4 monospace;overflow-wrap:anywhere;white-space:normal;margin:9px 0}
 .tor-copies .tc-item + .tc-item {border-top:1px solid var(--an-line,#39434c);margin-top:10px}
+.tc-fast {max-width:640px;margin:auto;overflow-wrap:anywhere}
+.tc-fast[open] {max-height:72dvh;overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
+.tc-fast summary {cursor:pointer;color:var(--an-accent)}
+.tc-fast section.tc-mode {padding:14px;border:1px solid var(--an-line);border-radius:12px}
+.tc-fast section .tc-kicker {margin-bottom:5px}
+.tc-fast input {min-width:0}
+.tc-fast [role=status] {color:var(--an-accent)}
 .tor-copies .tc-choice {display:flex;align-items:flex-start;gap:10px;padding:8px 0;cursor:pointer;font-size:12px;color:var(--an-muted,#bdc3ca)}
 .tor-copies .tc-choice b {display:block;font-size:13px;color:var(--an-ink,#edf1f3)}
 .tor-copies .tc-choice input {flex:none;appearance:auto;width:17px;height:17px;min-height:0;padding:0;margin:2px 0;accent-color:var(--an-accent,#c1eb87)}

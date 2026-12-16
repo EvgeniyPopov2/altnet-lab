@@ -606,6 +606,9 @@ class Lobby:
         elif op=="airMute":
             require(type(arg.get("muted")) is bool and self.room)
             self.session.mute(arg["muted"])
+        elif op=="airReplica":
+            require(self.sync and self.sync.copies)
+            return await self.sync.copies.command(arg)
         elif op=="airPoll":
             if not self.route_current():
                 await self.shutdown()
@@ -618,7 +621,8 @@ class Lobby:
         await self.advance_call(state["phase"])
         inv=next(iter(self.pending.items()),None)
         update=self.sync.next_update() if self.sync else None
-        return {"links":await self.links.status() if self.links else {}, "room":self.room,"host":self.host,"roster":[v["id"] for v in self.roster],"state":state,"delivery":self.delivery,
+        return {"replicas":self.sync.copies.report() if self.sync and self.sync.copies else None,
+                "links":await self.links.status() if self.links else {}, "room":self.room,"host":self.host,"roster":[v["id"] for v in self.roster],"state":state,"delivery":self.delivery,
                 "update":update,"missed":self.sync.missed() if self.sync else [],
                 "networkInvites":self.sync.network.pending() if self.sync else [],
                 "invite":({"room":inv[0],"group":inv[1][4],"sender":inv[1][1],"cards":inv[1][2]} if inv else None)}
