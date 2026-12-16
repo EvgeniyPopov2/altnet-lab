@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from "react";
 import {HardDrive,ShieldCheck,X,RefreshCw,Network,Layers3,SlidersHorizontal} from "lucide-react";
-import {SpaceMeter,Resilience,type Health,type Item} from "./StorageOverview";
+import {SpaceMeter,CopyGoal,Resilience,type Health,type Item} from "./StorageOverview";
 import {fmt} from "./storageFormat";
 import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import "./torCopies.css";
@@ -118,7 +118,7 @@ export default function TorCopies({cid}:{cid?:string}){
             <label className="tc-choice"><input type="checkbox" data-copy-striped checked={striped} onChange={e=>{setStriped(e.target.checked);if(e.target.checked)setExtend(false);}}/>
               <span><b>Хранить по частям</b>{striped?
                 "Три хранителя получают по две части. Для открытия нужны две разные пары. Для замены без автора хранители включают восстановление.":
-                "Сейчас каждый из двух хранителей получает весь сайт. Если один уйдёт, его сможет заменить запасной контакт."}</span>
+                "Две полные копии. Если два разных контакта за пять минут получат сайт от вас, начнётся поиск третьего хранителя."}</span>
             </label>
             {!striped&&<label className="tc-choice"><input type="checkbox" data-copy-extend checked={extend} onChange={e=>setExtend(e.target.checked)}/>
               <span><b>Найти хранителя через знакомого</b>Если прямых копий меньше двух, попросить один проверенный контакт предложить сайт своему знакомому через Tor.</span>
@@ -134,11 +134,11 @@ export default function TorCopies({cid}:{cid?:string}){
                  {[0,1,2].map(n=><span key={n} className={(usage.health?usage.health.groups[n]>0:n<usage.custodians!)?"tc-present":""}>
                     {n*2+1} + {n*2+2}
                  </span>)}
-                </div></>:<strong>Полные копии · {usage.custodians} из 2 целевых</strong>}
+                </div></>:<CopyGoal target={usage.health?.target} total={usage.custodians} stable={usage.health?.stableFull??0}/>}
                <Resilience health={usage.health} striped={striped}/>
-               {usage.extend&&extend&&!striped&&<p data-copy-indirect={usage.health?.indirect?"yes":"no"}>
+               {usage.extend&&extend&&!striped&&(usage.health?.indirect||(usage.health?.stableFull??0)<2)&&<p data-copy-indirect={usage.health?.indirect?"yes":"no"}>
                  {usage.health?.indirect?"Знакомый подтвердил ещё одну копию. Она не входит в число прямых.":
-                   (usage.health?.stableFull??0)>=2?"Прямых копий достаточно.":"Ждём подтверждения от знакомого."}
+                   "Ждём подтверждения от знакомого."}
                </p>}
              </>}
           </section>}
@@ -163,7 +163,7 @@ export default function TorCopies({cid}:{cid?:string}){
               <span><b>Принимать по рекомендации</b>Доверять выбору знакомого, даже если вы не знаете автора. Клиент проверит сайт по CID и учтёт его в лимите Tor.</span>
             </label>
             <label className="tc-choice"><input type="checkbox" data-copy-balance checked={balance} onChange={e=>setBalance(e.target.checked)}/>
-              <span><b>Перераспределять нагрузку</b>При заполнении лимита на 90% или приближении к резерву приостановить приём. Попросить контакты подстраховать копии без передачи размера диска. Файлы останутся здесь.</span>
+              <span><b>Перераспределять нагрузку</b>Попросить подстраховку при затяжной отдаче или нехватке места. При заполнении лимита на 90% или приближении к резерву приём остановится. Копии останутся на диске.</span>
             </label>
             <label className="tc-choice"><input type="checkbox" data-copy-repair checked={repair} onChange={e=>setRepair(e.target.checked)}/>
               <span><b>Восстанавливать части без автора</b>После трёх минут без хранителя сообщать CID проверенному добровольцу и принимать такие запросы. Для замены загружаются две пары, сохраняется одна.</span>

@@ -19,6 +19,152 @@ import anonymous_reputation_transport as transport
 class Showcases(unittest.IsolatedAsyncioTestCase):
     cid = 'bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq'
 
+    def test_hot_target_owner_expiry_and_only_one_relief(self):
+        plan=mail.Distribution()
+        cid=self.cid
+        for now in range(10):plan.demand.completed(cid,1,now)
+        self.assertEqual(plan.demand.target(cid,10),2)
+        plan.demand.completed(cid,2,20)
+        self.assertEqual(plan.demand.target(cid,30),3)
+        self.assertEqual(plan.demand.target("old",30),2)
+        with patch.object(mail.time,"monotonic",return_value=25):
+            for i in range(3):self.assertTrue(plan.reserve(i,i,cid))
+            self.assertFalse(plan.reserve(0,7,cid))
+            self.assertFalse(plan.reserve(3,3,cid))
+            salt="1"*32
+            tag=hashlib.sha256(("altnet-replica-v1:"+salt+":"+cid).encode()).hexdigest()
+            for i in range(2):plan.observe(i,i,cid,dict(salt=salt,tags=[tag],relief=True))
+            self.assertTrue(plan.reserve(3,3,cid))
+            self.assertFalse(plan.reserve(4,4,cid))
+        self.assertEqual(plan.demand.target(cid,309),2)
+        for i in range(200):plan.demand.completed(cid,i,i)
+        self.assertEqual(len(plan.demand.recent),2)
+        plan.demand.completed("new",1,200)
+        self.assertEqual(plan.demand.target(cid,201),2)
+
+    def test_slow_senders_signal_only_with_permission_and_expire(self):
+        busy=mail.SendPressure()
+        busy.completed(1,9,10)
+        busy.completed(1,15,20)
+        busy.completed(2,7.99,30)
+        self.assertFalse(busy.active(31))
+        busy.completed(2,8,35)
+        self.assertTrue(busy.active(36))
+        self.assertFalse(busy.active(170))
+        local=dict(scope="2"*64)
+        with patch.object(mail,"replica_store") as storage:
+            cfg=dict(quota=1000,items=[dict(cid=self.cid)],automatic=True,balance=False)
+            storage.return_value.tor_status.return_value=cfg
+            self.assertNotIn("relief",mail.replica_tags(local,True,True,True))
+            cfg["balance"]=True
+            self.assertNotIn("relief",mail.replica_tags(local,True,False,True))
+            self.assertEqual(set(mail.replica_tags(local,True,True,True)),{"salt","tags","relief"})
+            cfg["automatic"]=False
+            self.assertNotIn("relief",mail.replica_tags(local,True,True,True))
+
+    async def test_v9_one_connection_v8_two_with_same_confirmed_read(self):
+        for version,want in [(mail.FOLLOW,1),(mail.NEIGHBORS,2)]:
+            route=dict(index=1,host="pair",auth=mail.b64(bytes(32)))
+            auth=Mock()
+            auth.lease.return_value=nullcontext()
+            cert=b"x"*256
+            client=mail.Showcase(None,auth,route,cert,None,lambda:True)
+            client.lookup=Mock(pending=Mock(side_effect=lambda *a:nullcontext(False)))
+            def channel():
+                reader=asyncio.StreamReader()
+                writer=Mock(is_closing=Mock(return_value=False))
+                tls=writer.get_extra_info.return_value
+                tls.version.return_value="TLSv1.3"
+                tls.getpeercert.return_value=cert
+                tls.selected_alpn_protocol.return_value=version
+                if version==mail.FOLLOW or not pairs:reader.feed_data(b"card")
+                if version==mail.FOLLOW or pairs:reader.feed_data(b"car")
+                pairs.append(writer)
+                return reader,writer
+            pairs=[]
+            headers=[dict(size=4,copies=None,seed=None),dict(size=3)]
+            with patch.object(mail,"circuit",AsyncMock(return_value=True)), \
+                    patch.object(mail,"recipient_socket",AsyncMock()) as connect, \
+                    patch.object(mail.asyncio,"open_connection",AsyncMock(side_effect=lambda **kw:channel())), \
+                    patch.object(mail,"_read",AsyncMock(side_effect=headers)), \
+                    patch.object(mail,"_write",AsyncMock()) as writes, patch.object(mail,"emit") as output:
+                async with client.request({"card":None},100) as (reader,size,_,_):
+                    self.assertEqual(await reader.readexactly(size),b"card")
+                    client.signed=(self.cid,)
+                result=await client.fetch(2,self.cid)
+            self.assertEqual(connect.await_count,want)
+            self.assertEqual(len(pairs),want)
+            self.assertEqual([x.args[1] for x in writes.await_args_list],[dict(card=None),dict(cid=self.cid)])
+            self.assertEqual(result,{"reused":True} if want==1 else None)
+            self.assertEqual(mail.raw(output.call_args.kwargs["chunk"]),b"car")
+            for writer in pairs:writer.close.assert_called_once()
+            self.assertIsNone(client.offer_channel)
+
+    async def test_expired_offer_channel_never_sends_after_sleep(self):
+        client=mail.Showcase(None,None,dict(index=1),None,None,lambda:True)
+        writer=Mock(is_closing=Mock(return_value=False))
+        client.signed=(self.cid,)
+        with patch.object(mail.time,"monotonic",return_value=0) as now:
+            client.retain_offer_channel(asyncio.StreamReader(),writer,None)
+            now.return_value=3
+            self.assertIsNone(client.take_offer_channel(dict(cid=self.cid)))
+        writer.close.assert_called_once()
+        self.assertIsNone(client.offer_channel)
+
+    async def test_offer_channel_restricted_to_confirmed_owner_or_tag_and_once(self):
+        alive=[True]
+        client=mail.Showcase(None,None,dict(index=1),None,None,lambda:alive[0])
+        reader=asyncio.StreamReader()
+        writer=Mock(is_closing=Mock(return_value=False))
+        client.retain_offer_channel(reader,writer,None)
+        for key in ("card","cid","replica","stripe","mirror","via"):
+            self.assertIsNone(client.take_offer_channel({key:self.cid}))
+        client.signed=(self.cid,)
+        self.assertEqual(client.take_offer_channel({"cid":self.cid}),(reader,writer))
+        self.assertIsNone(client.take_offer_channel({"cid":self.cid}))
+        salt="4"*32
+        tag=hashlib.sha256(("altnet-replica-v1:"+salt+":"+self.cid).encode()).hexdigest()
+        offer=dict(salt=salt,tags=[tag])
+        client.retain_offer_channel(reader,writer,offer)
+        self.assertEqual(client.take_offer_channel({"replica":self.cid}),(reader,writer))
+        client.retain_offer_channel(reader,writer,offer)
+        alive[0]=False
+        self.assertIsNone(client.take_offer_channel({"replica":self.cid}))
+        writer.close.assert_called_once()
+
+    async def test_only_first_card_v9_allows_one_read_never_a_placement(self):
+        local=dict(items=[],token="signed")
+        for version,known,action in [(8,None,"replica"),(9,"known","replica"),(9,None,"replica"),
+                                      (9,None,"card"),(9,None,"mirror"),(9,None,"via")]:
+            writer=Mock(drain=AsyncMock())
+            queries=[{"card":known},{action:self.cid}]
+            with patch.object(mail,"_read",AsyncMock(side_effect=queries)) as receive, \
+                    patch.object(mail,"_write",AsyncMock()),patch.object(mail,"serve_copy",AsyncMock()) as copy:
+                async def run():
+                    await mail.serve_showcase(None,writer,local,lambda:True,asyncio.Semaphore(2),True,follow=version==9)
+                if action!="replica":
+                    with self.assertRaises(ValueError):await run()
+                else:await run()
+                allowed=version==9 and known is None
+                self.assertEqual(receive.await_count,2 if allowed else 1)
+                self.assertEqual(copy.await_count,int(allowed and action=="replica"))
+
+    async def test_reused_connection_checks_tls_again_before_sending_cid(self):
+        route=dict(index=1,host="pair",auth=mail.b64(bytes(32)))
+        auth=Mock()
+        auth.lease.return_value=nullcontext()
+        client=mail.Showcase(None,auth,route,None,None,lambda:True)
+        reader=asyncio.StreamReader()
+        writer=Mock(is_closing=Mock(return_value=False))
+        client.signed=(self.cid,)
+        client.retain_offer_channel(reader,writer,None)
+        with patch.object(mail,"circuit",AsyncMock(return_value=True)),patch.object(mail,"_pin",side_effect=ValueError()), \
+                patch.object(mail,"_write",AsyncMock()) as send:
+            with self.assertRaises(ValueError):
+                async with client.request({"cid":self.cid},100):self.fail()
+            send.assert_not_awaited()
+        writer.close.assert_called_once()
+
     async def test_recommended_resume_at_verified_stream_boundary(self):
         chunk=mail.SITE_CHUNK
         data=b"A"*chunk+b"B"*chunk+b"end"
@@ -503,6 +649,9 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
         tls.selected_alpn_protocol.return_value=mail.NEIGHBORS
         with self.assertRaises(ValueError):transport._pin(writer,cert,series=True,duplex=True)
         self.assertEqual(transport._pin(writer,cert,showcase=True),mail.NEIGHBORS)
+        tls.selected_alpn_protocol.return_value=mail.FOLLOW
+        with self.assertRaises(ValueError):transport._pin(writer,cert,series=True,duplex=True)
+        self.assertEqual(transport._pin(writer,cert,showcase=True),mail.FOLLOW)
 
     def test_expired_slot_goes_to_another_owner_but_not_to_a_second_device(self):
         planner=mail.Distribution()

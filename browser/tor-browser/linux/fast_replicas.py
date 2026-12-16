@@ -9,7 +9,7 @@ import stat
 import time
 
 import network_store as store
-from replica_car import MAX_CAR, needs_relief, verify
+from replica_car import DirectDemand, SendPressure, MAX_CAR, needs_relief, verify
 from site_onion import site_cid
 
 FRESH=150
@@ -123,6 +123,9 @@ class FastCopies:
         self.confirmed=False
         self.via_stored=0
         self.slots={}
+        self.demand=DirectDemand()
+        self.outgoing=SendPressure()
+        self.slow_until={}
         self.tried={}
         self.sending=False
         self.download=None
@@ -262,10 +265,12 @@ class FastCopies:
         now=time.monotonic()
         owners=self.holders()
         self.slots={who:t for who,t in self.slots.items() if t>now and who not in owners}
-        if p["id"] in owners:return False
-        if p["id"] not in self.slots:
-            if len(owners)+len(self.slots)>=3 or len(owners)-sum(owners.values())+len(self.slots)>=2:return False
-            self.slots[p["id"]]=now+180
+        if p["id"] in owners or p["id"] in self.slots:return False
+        target=self.demand.target(cid,now)
+        # Только одна страховочная копия сверх текущей цели.
+        count=len(owners)+len(self.slots)
+        if count>=target+1 or count-sum(owners.values())>=target:return False
+        self.slots[p["id"]]=now+180
         return True
 
     def announce(self):
@@ -275,7 +280,7 @@ class FastCopies:
         if self.pins and enabled(self.owner):
             salt=secrets.token_hex(16)
             row.update(salt=salt,tags=sorted(tag(salt,cid) for cid in self.pins))
-            if self.pressure:row["relief"]=True
+            if self.pressure or self.outgoing.active(time.monotonic()):row["relief"]=True
         return row
 
     def observe(self,p,raw,neighbor=None):
@@ -293,7 +298,8 @@ class FastCopies:
     def report(self):
         owners=self.holders()
         job=self.download
-        return dict(copies=len(owners),relief=sum(owners.values()),published=bool(self.publication),
+        target=self.demand.target(self.publication[0],time.monotonic()) if self.publication else 2
+        return dict(copies=len(owners),target=target,relief=sum(owners.values()),published=bool(self.publication),
                     stored=self.stored,received=self.received,indirect=self.confirmed,
                     viaStored=self.via_stored,assisting=self.assignment is not None,
                     pending=job["id"] if job and job["auto"] and job.get("data") else None)
@@ -302,7 +308,9 @@ class FastCopies:
         try:current,pins,pressure,self.online,self.rights=await asyncio.to_thread(local_state,self.owner,self.mine)
         except (OSError,ValueError,TypeError,KeyError):
             current,pins,pressure,self.online,self.rights=None,[],False,False,{}
-        if current!=self.publication:self.slots.clear()
+        if current!=self.publication:
+            self.slots.clear()
+            self.demand.reset()
         if (current,pins,pressure)!=(self.publication,self.pins,self.pressure):
             for p in self.sync.peers.values():
                 if not p.get("own") and not p.get("failed"):p["next"]=0
@@ -353,7 +361,11 @@ class FastCopies:
         if not self.idle():return None
         checked_site(cid)
         if cid in self.pins and store.available(cid):return None
-        peers=[p for p,v in sorted(self.live(),key=lambda row:(bool(row[1].get("relief")),self.last_read.get(row[0]["dev"],0)))
+        now=time.monotonic()
+        def priority(row):
+            dev=row[0]["dev"]
+            return self.slow_until.get(dev,0)>now, bool(row[1].get("relief")), self.last_read.get(dev,0)
+        peers=[p for p,v in sorted(self.live(),key=priority)
                if p.get("route") and (has_copy(v,cid) or
                (v.get("site")==cid and cid in self.sites.get(p["id"],[])))]
         if not peers:return None
@@ -364,16 +376,24 @@ class FastCopies:
 
     async def pull(self,job,peers,size):
         try:
-            for p in peers:
+            for i,p in enumerate(peers):
                 if not self.idle() or self.download is not job:return
+                if not job["auto"]:
+                    expiry,row=self.offers.get(p["dev"],(0,{}))
+                    if (expiry<=time.monotonic() or self.sync.peers.get(p["dev"]) is not p or not p.get("route")
+                            or not (has_copy(row,job["cid"]) or (row.get("site")==job["cid"]
+                                    and job["cid"] in self.sites.get(p["id"],[])))):continue
                 self.last_read[p["dev"]]=time.monotonic()
                 try:
                     if job["via"] and not self.via_source(p["dev"],job["cid"]):return
                     options={"via":True} if job["via"] else {}
+                    if not job["auto"] and i+1<len(peers):options["setup_timeout"]=8
                     data=await asyncio.wait_for(self.sync.fetch_copy(p,job["cid"],size,**options),85)
                     await asyncio.to_thread(verify,data,job["cid"])
                 except (OSError,KeyError,ValueError,TypeError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                    if not job["auto"]:self.slow_until[p["dev"]]=time.monotonic()+90
                     continue
+                self.slow_until.pop(p["dev"],None)
                 if self.idle() and self.download is job:
                     job.update(data=data,source=p["dev"])
                 return
@@ -444,12 +464,18 @@ class FastCopies:
                 data,plan=await asyncio.to_thread(store.read,cid),None
                 if not self.can_forward(p,cid):raise ValueError()
             else:data,plan=await asyncio.to_thread(self.source,cid,request["auto"])
+            started=time.monotonic()
             await self.sync.write(writer,{"bytes":len(data)})
             for offset in range(0,len(data),CHUNK):
                 if not self.idle() or not await asyncio.to_thread(self.current,cid,plan):raise ValueError()
                 if via and not self.can_forward(p,cid):raise ValueError()
                 writer.write(data[offset:offset+CHUNK])
                 await asyncio.wait_for(writer.drain(),8)
+            if not request["auto"] and not plan and self.idle() and self.current(cid,plan):
+                now=time.monotonic()
+                self.outgoing.completed(p["id"],now-started,now)
+            if not request["auto"] and plan and self.publication==plan and self.idle() and self.current(cid,plan):
+                self.demand.completed(cid,p["id"],time.monotonic())
         finally:self.sending=False
 
     async def close(self):

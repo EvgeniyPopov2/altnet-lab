@@ -41,16 +41,20 @@ def devices(files):
 
 def main(installed=None,nodes=nodes):
     showcase=None
+    demand='--demand-media' in sys.argv[3:]
+    if demand:
+        assert set(sys.argv[3:])=={'--demand-media','--auto','--distributed'} and installed
+        sys.argv.remove('--demand-media')
     failover='--neighbors-failover' in sys.argv[3:]
     if failover:
         assert '--neighbors-media' in sys.argv[3:]
         sys.argv.remove('--neighbors-failover')
     neighbors='--neighbors-media' in sys.argv[3:]
-    media='--striped-media' in sys.argv[3:] or neighbors
+    media='--striped-media' in sys.argv[3:] or neighbors or demand
     if media:
-        assert '--showcase-car' not in sys.argv[3:] and (neighbors or '--striped' in sys.argv[3:])
+        assert '--showcase-car' not in sys.argv[3:] and (neighbors or demand or '--striped' in sys.argv[3:])
         if neighbors:assert set(sys.argv[3:])=={'--neighbors-media','--auto','--distributed'}
-        sys.argv.remove('--neighbors-media' if neighbors else '--striped-media')
+        if not demand:sys.argv.remove('--neighbors-media' if neighbors else '--striped-media')
         header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs']+(['--album'] if failover else []),
                                                 cwd=root/'ui/altnet-ui',
                                                 timeout=50).split(b'\n',1)
@@ -78,7 +82,7 @@ def main(installed=None,nodes=nodes):
     survivor='node2' if '--survivor-node2' in sys.argv[3:] else 'node3'
     if distributed:
         assert showcase and not offline and '--auto' in sys.argv[3:]
-        nodes+=('reader','third') if striped or failover else ('reader',)
+        nodes+=('reader','third') if striped or failover or demand else ('reader',)
     if offline:assert showcase and '--auto' in sys.argv[3:]
     auto='--auto' in sys.argv[3:]
     bridges='--bridges' in sys.argv[3:]
@@ -158,7 +162,7 @@ def main(installed=None,nodes=nodes):
             cards[n]=receive(n,'card')['card']
             assert set(cards[n])=={'token','issuer','device'}
         assert len({c['issuer'] for c in cards.values()})==len(nodes)
-        log('five independent identities' if striped or failover else 'four independent identities' if distributed else 'three independent identities')
+        log('five independent identities' if striped or failover or demand else 'four independent identities' if distributed else 'three independent identities')
         # Для копий проверяем цепочку. Читатель не получает даже исходную
         # карточку автора, единственным общим контактом остаётся хранитель.
         links={n:[m for m in nodes if n!=m and (not offline or 'node2' in (n,m))] for n in nodes}
@@ -173,6 +177,10 @@ def main(installed=None,nodes=nodes):
                 links['node1'].append('reader')
                 links['reader'].append('node1')
             result.update(readerHost='node1',thirdHost='node2',readerOnlyKnowsCustodians=not balance)
+        elif demand:
+            links={n:['node1'] for n in nodes if n!='node1'}
+            links['node1']=list(links)
+            result.update(demand=True,readerHost='node1',thirdHost='node2',authorOnly=True)
         elif neighbors:
             # Базовая цепочка 1–2–3–читатель. Автор и конечный хранитель не знакомы.
             links={'node1':['node2'],'node2':['node1','node3'],'node3':['node2','reader'],'reader':['node3']}
@@ -264,7 +272,7 @@ def main(installed=None,nodes=nodes):
                 # не открывает сайт и не закрепляет конкретный CID вручную.
                 # Для медиа включаем node3 последним, чтобы после отключения
                 # третьего участника пришлось использовать контрольные полосы.
-                initial=[n for n in nodes if n!='reader' and not (failover and n=='third')
+                initial=[n for n in nodes if n!='reader' and not ((failover or demand) and n=='third')
                          and not (striped and media and n=='node3')]
                 def opt_in():
                     for n in initial:
@@ -528,9 +536,12 @@ def main(installed=None,nodes=nodes):
                     order(cold,'no-copy')
                     receive(cold,'empty')
                     stamp=time.monotonic()
-                    order(cold,'address-cid')
-                    receive(cold,'site')
+                    order(cold,'address-timed')
+                    report=receive(cold,'site')
                     result['offlineReadSeconds']=round(time.monotonic()-stamp,1)
+                    result['offlineRenderSeconds']=report['elapsed']
+                    result['offlineReused']=report['reused']
+                    result['offlineSamples']=report['samples']
                     result['remoteAfterMediatorOffline']=True
                     log('cold reader rendered photos and played video with author and helpers offline')
                     stop_neighbor(cold)
@@ -564,6 +575,81 @@ def main(installed=None,nodes=nodes):
                     qa['assert_no_stage_processes'](clients[n],[guests[n].profile,stages[n].directory])
                     result['stopped'].append(n)
                     log(n+' stopped')
+                if demand:
+                    def current_goal():
+                        order('node1','demand')
+                        return receive('node1','target')['goal']
+                    readers=('reader','third')
+                    assert current_goal()==2 and coverage()==[2,2,0,1]
+                    for n in readers:
+                        order(n,'no-copy')
+                        receive(n,'empty')
+                        order(n,'restart')
+                    for n in readers:receive(n,'ready')
+                    stamps={}
+                    for n in readers:
+                        stamps[n]=time.monotonic()
+                        order(n,'address-timed')
+                    result['cold']={}
+                    for n in readers:
+                        report=receive(n,'site')
+                        assert type(report['reused']) is int and report['reused'] in (0,1)
+                        assert 0<report['elapsed']<=time.monotonic()-stamps[n]+1
+                        result['cold'][n]=dict(seconds=report['elapsed'],reused=report['reused'],samples=report['samples'])
+                    log(result['cold'])
+                    assert current_goal()==3
+                    result['demandGoal']=3
+                    log('two distinct cold readers raised target to three')
+                    # После чтения не меняем кэши вручную. У каждого читателя
+                    # только автор в контактах, а хранение ещё не включено.
+                    for n in readers:
+                        order(n,'no-copy')
+                        receive(n,'empty')
+                        order(n,'restart')
+                    for n in readers:receive(n,'ready')
+                    stamp=time.monotonic()
+                    for n in readers:order(n,'distribution')
+                    for n in readers:receive(n,'configured')
+                    result['hotCoverage']=wait_coverage([3,3,0,2],210)
+                    result['scaleSeconds']=round(time.monotonic()-stamp,1)
+                    limit=time.monotonic()+120
+                    while True:
+                        standby=[]
+                        for n in readers:
+                            order(n,'standby')
+                            stats=receive(n,'standby')['state']
+                            assert stats[2] is True and stats[1] in (0,1)
+                            standby.append(stats[:2])
+                        if sorted(standby)==[[0,1],[1,0]]:break
+                        if time.monotonic()>=limit:raise TimeoutError('No single hot standby')
+                        time.sleep(2)
+                    result['oneSpare']=True
+                    log('third direct copy confirmed, fourth volunteer held in reserve')
+                    assert current_goal()==3
+                    order('node2','pressure')
+                    receive('node2','configured')
+                    stamp=time.monotonic()
+                    result['pressureCoverage']=wait_coverage([4,3,1,3],235)
+                    result['pressureSeconds']=round(time.monotonic()-stamp,1)
+                    log('extra copy after disk pressure with original still readable')
+                    for n in readers:
+                        order(n,'stored-after-open')
+                        receive(n,'verified')
+                    order('node2','release-pressure')
+                    receive('node2','configured')
+                    result['releasedCoverage']=wait_coverage([4,4,0,3],210)
+                    for n in ('node1','node2',*readers):stop_client(n)
+                    order('node3','restart')
+                    receive('node3','ready')
+                    order('node3','auto-copy')
+                    assert receive('node3','copy')['present'] is True
+                    result['retainedAfterRestart']=True
+                    order('node3','address-cid')
+                    receive('node3','site')
+                    result['localWithAllOthersOffline']=True
+                    stop_client('node3')
+                    result['locked']=True
+                    return
                 if replace:
                     order('reader','no-copy')
                     receive('reader','empty')

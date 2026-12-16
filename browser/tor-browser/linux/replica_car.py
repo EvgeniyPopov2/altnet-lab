@@ -4,6 +4,56 @@ import hashlib
 from site_onion import MAX_CAR, site_cid
 
 
+class DirectDemand:
+    """Два последних разных владельца за пять минут, только в памяти сеанса."""
+    WINDOW = 300
+
+    def __init__(self):
+        self.cid = None
+        self.recent = {}
+
+    def reset(self):
+        self.cid = None
+        self.recent.clear()
+
+    def completed(self, cid, owner, now):
+        if owner is None:
+            return
+        if cid != self.cid:
+            self.reset()
+            self.cid = cid
+        self.recent.pop(owner, None)
+        self.recent[owner] = now
+        if len(self.recent) > 2:
+            del self.recent[next(iter(self.recent))]
+
+    def remaining(self, cid, now):
+        if cid != self.cid:
+            return 0
+        self.recent = {key:t for key,t in self.recent.items() if 0 <= now-t < self.WINDOW}
+        return self.WINDOW - (now-min(self.recent.values())) if len(self.recent)==2 else 0
+
+    def target(self, cid, now):
+        return 3 if self.remaining(cid, now) else 2
+
+
+class SendPressure:
+    """Два медленных получателя. Один контакт не может сам вызвать замену."""
+    WINDOW = 150
+    SLOW_SECONDS = 8
+
+    def __init__(self):
+        self.recent = DirectDemand()
+        self.recent.WINDOW = self.WINDOW
+
+    def completed(self, owner, elapsed, now):
+        if elapsed >= self.SLOW_SECONDS:
+            self.recent.completed("send", owner, now)
+
+    def active(self, now):
+        return bool(self.recent.remaining("send", now))
+
+
 def suggested_mib(free,reserve,used=0):
     """Только предложение для выключенной раздачи. Не меняет согласие или квоту."""
     available=free-max(reserve,2**31)

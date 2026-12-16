@@ -78,6 +78,22 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   const valid=()=>{if(closed||held)throw Error();guard();};
   let request=0,mirroring=false,repairEpoch=0;
   const transfers={placedBytes:0,repairBytes:0,repaired:0};
+  let demand;
+  const waitingForOffers=new Set(),cooldown=new Map();
+  function wakeLookups(){
+    for(const resume of waitingForOffers)resume();
+  }
+  function waitForOffers(){
+    return new Promise(resolve=>{
+      const resume=()=>{
+        if(!waitingForOffers.delete(resume))return;
+        cancel(timer);
+        resolve();
+      };
+      const timer=after(resume,500);
+      waitingForOffers.add(resume);
+    });
+  }
   const pairSize=bytes=>68+2*Math.ceil(bytes/4);
   function cancelRepair(){
     repairEpoch++;
@@ -90,6 +106,9 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   function clearCatalog(){
     standby.clear();
     recentReads.clear();
+    demand=undefined;
+    cooldown.clear();
+    wakeLookups();
     sources.clear();
     offers.clear();
     for(const job of reads.values())job.finish(false);
@@ -125,7 +144,10 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           job.finish(false,false,retryRead);
           return;
         }
-        job.finish(event.end===true && !!job.bytes && job.bytes.length===job.offset);
+        const complete=event.end===true && !!job.bytes && job.bytes.length===job.offset;
+        if(complete && event.reused===true && !job.mirror && !job.repair)
+          transfers.reused=(transfers.reused??0)+1;
+        job.finish(complete);
         return;
       }
       if(!Number.isSafeInteger(size) || size<=0 || size>72*1024*1024 ||
@@ -308,6 +330,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     const groups=[0,1,2].map(g=>count(live.filter(r=>r.group===g)));
     return {
       owners:count(live),full:count(live.filter(r=>r.full)),groups,
+      ...(publication && demand?.cid===cid && demand.until>now?{target:3}:{}),
       ...(publication && live.some(r=>r.full && r.offer.indirect===cid)?{indirect:true}:{}),
       available:losses(live)>0,tolerated:Math.max(0,losses(live)-1),
       stable:losses(stable)>0,stableFull:count(stable.filter(r=>r.full)),
@@ -335,7 +358,8 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       // Равномерная очередь среди доступных источников. Попросившие
       // подстраховку остаются доступны, если других копий нет.
       const order=[...(snapshot?.routes??[])];
-      const cost=r=>offers.get(r.index)?.relief?1:0;
+      const now=Date.now();
+      const cost=r=>cooldown.get(r.index)>now?2:offers.get(r.index)?.relief?1:0;
       const last=r=>recentReads.get(r.index)??0;
       for(const r of order.sort((a,b)=>cost(a)-cost(b)||last(a)-last(b))){
         if(!r.showcase || r.expires<=Date.now()/1000)continue;
@@ -352,7 +376,8 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           }
           if(offers.get(index)!==offer){waiting=true;continue;}
           if(matches.get(offer)){
-            candidate=r;replica=true;break;
+            if(!candidate || cost(candidate)>=cost(r)){candidate=r;replica=true;}
+            break;
           }
           if(!stripes.has(offer))stripes.set(offer,await stripeGroup(offer,cid));
           valid();scope();
@@ -399,7 +424,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           continue;
         }
         if(!waiting || Date.now()>deadline-18000)break;
-        await new Promise(resolve=>after(resolve,500));
+        await waitForOffers();
         continue;
       }
       if(!child || child!==proc || reads.size>=2)break;
@@ -410,9 +435,14 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           matches.get(offers.get(index)):sources.get(index)?.includes(cid)))continue;
       try{
         recentReads.set(index,++turn);
-        return await download(child,candidate,cid,scope,deadline,replica);
+        const car=await download(child,candidate,cid,scope,deadline,replica);
+        cooldown.delete(index);
+        return car;
       }catch(error){
-        if(error===retryRead && !retried && !pendingRetry)pendingRetry={child,key};
+        if(error===retryRead){
+          cooldown.set(index,Date.now()+90000);
+          if(!retried && !pendingRetry)pendingRetry={child,key};
+        }
       }
     }
     throw Error("У проверенных контактов Tor нет доступной копии");
@@ -513,6 +543,12 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         }
         if(!announced)throw Error();
         if(event.type==="site"){sitePart(event);return;}
+        if(event.type==="demand"){
+          if(!Number.isInteger(event.seconds) || event.seconds<0 || event.seconds>300 ||
+             !routes.some(r=>r.showcase?.items.includes(event.cid)))throw Error();
+          demand={cid:event.cid,until:Date.now()+event.seconds*1000};
+          return;
+        }
         if(event.type==="seed"){
           // Не блокировать чтение stdout, по нему же придут части сайта.
           void mirrorSite(event,child).catch(()=>{}); // Повтор при следующем опросе.
@@ -524,7 +560,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           // Любой новый ответ автора отменяет прошлое разрешение. Продлить
           // его может только новый прямой ответ на запрос о размещении.
           standby.delete(index);
-          if(offer===null){offers.set(index,null);return;}
+          if(offer===null){offers.set(index,null);wakeLookups();return;}
           if(("relief" in offer && offer.relief!==true) || typeof offer?.salt!=="string" || !/^[0-9a-f]{32}$/.test(offer.salt) ||
              !Array.isArray(offer.tags) || !offer.tags.length || offer.tags.length>256 ||
              !offer.tags.every(t=>typeof t==="string"&&/^[0-9a-f]{64}$/.test(t)))throw Error();
@@ -547,6 +583,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           }
           offers.set(index,{salt:offer.salt,tags,permit,until:Date.now()+150000,repair:event.repair,
                             relief:offer.relief===true,indirect:event.indirect});
+          wakeLookups();
           void repair(child).catch(()=>{});
           return;
         }

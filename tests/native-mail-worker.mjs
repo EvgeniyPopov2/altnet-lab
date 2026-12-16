@@ -440,6 +440,32 @@ test("счётчик автора различает владельцев и у�
     await assert.rejects(worker.copyReport(siteCid));
   }
 });
+test("временная цель видна только для своей действующей публикации",async t=>{
+  const {worker,emit}=await connectedWorker(false,()=>({cids:[]}),false,"twoOwners");
+  const now=Date.now();
+  await emit({type:"demand",cid:siteCid,seconds:10});
+  assert.equal((await worker.copyHealth(siteCid)).target,3);
+  assert.equal((await worker.copyHealth(siteCid,false)).target,undefined);
+  const clock=t.mock.method(Date,"now",()=>now+11000);
+  assert.equal((await worker.copyHealth(siteCid)).target,undefined);
+  clock.mock.restore();
+  await worker.close();
+});
+test("при перегрузке хранителя сначала обращаемся к автору по подтверждённой карточке",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes}=await connectedWorker(false,e=>({cids:e.index?[siteCid]:[]}),false,"twoOwners");
+  for(let index=0;index<2;index++)await emit({type:"showcase",seq:index+1,index});
+  await emit({type:"replicas",index:0,offer:{...replicaOffer(siteCid),relief:true}});
+  const result=worker.lookup(siteCid,()=>{});
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+  assert.equal(writes.at(-1).index,1);
+  await emit({type:"site",lookup:1,index:1,size:1,chunk:"Ag"});
+  await emit({type:"site",lookup:1,index:1,end:true,reused:true});
+  await result;
+  assert.equal(worker.transfers().reused,1);
+  await worker.close();
+});
 test("холодный поиск ждёт объявление хранителя без карточки автора, старые метки истекают",async t=>{
   globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
   t.after(()=>delete globalThis.ChromeUtils);
@@ -450,7 +476,7 @@ test("холодный поиск ждёт объявление хранител
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(writes.filter(w=>w.lookup).length,0);
   await emit({type:"replicas",index:0,offer:replicaOffer(siteCid)});
-  scheduled.get(500)();
+  // При получении объявления поиск просыпается сразу, без срабатывания таймера.
   await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
   assert.deepEqual(writes.at(-1),{cid:siteCid,index:0,lookup:1,replica:true});
   await emit({type:"site",lookup:1,index:0,size:1,chunk:"Ag"});
@@ -473,7 +499,7 @@ test("первое открытие через единственную копи
   const result=worker.lookup(siteCid,()=>{});
   await emit({type:"showcase",seq:1,index:0});
   await emit({type:"replicas",index:0,offer:replicaOffer(siteCid)});
-  scheduled.get(500)();
+  // При получении объявления поиск просыпается сразу, без срабатывания таймера.
   await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
   await emit({type:"site",lookup:1,index:0,end:false,retryable:true});
   await emit({type:"replicas",index:0,offer:replicaOffer(siteCid,"2".repeat(32))});

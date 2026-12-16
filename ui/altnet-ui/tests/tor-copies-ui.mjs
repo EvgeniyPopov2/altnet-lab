@@ -186,17 +186,29 @@ try{
     await control("close").click();
     await p.locator("[data-tor-copies]").first().click();
     for(const k of ["extend","assist","accept"])assert.ok(await control(k).isChecked());
-    await dialog.getByText("Полные копии · 1 из 2 целевых").waitFor();
+    await dialog.locator('[data-copy-target="2"]').getByText("Полные копии · 1").waitFor();
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
     await control("indirect").evaluate(el=>el.scrollIntoView({block:"center"}));
     if(shots)await p.screenshot({animations:"disabled",path:join(shots,"tor-relay-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
+    await p.evaluate(()=>{
+      const s=window.storageFixture;
+      s.custodians=3;
+      Object.assign(s.health,{target:3,full:3,owners:3,stableFull:2,tolerated:2,relief:1,indirect:false});
+    });
+    await control("refresh").click();
+    const demand=dialog.locator('[data-copy-target="3"]');
+    await demand.getByText(/Повышенный спрос/).waitFor();
+    assert.equal(await demand.locator(".ready").count(),2);
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await demand.evaluate(el=>el.scrollIntoView({block:"center"}));
+    if(shots)await p.screenshot({animations:"disabled",path:join(shots,"demand-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
     await control("auto").uncheck();
     await control("auto").check();
     for(const k of ["assist","accept"])assert.ok(!await control(k).isChecked());
     await control("close").click();
     await p.evaluate(cid=>{
       window.fastOps=[];
-      const s={contacts:{distribute:false,automatic:false},stats:{published:true,copies:2,relief:1,received:1056,stored:1,indirect:true,viaStored:1},online:true,directory:"/mnt/alt",quota:2**30,free:2**32,reserve:2**30,used:1056,additional:2**30-1056,items:[{cid,bytes:1056}],count:1};
+      const s={contacts:{distribute:false,automatic:false},stats:{published:true,copies:2,target:3,relief:1,received:1056,stored:1,indirect:true,viaStored:1},online:true,directory:"/mnt/alt",quota:2**30,free:2**32,reserve:2**30,used:1056,additional:2**30-1056,items:[{cid,bytes:1056}],count:1};
       window.altNetRecords.batch=async(bucket,[action])=>{
         if(bucket!=="replica-settings")throw Error("profile");
         window.fastOps.push(action.op);
@@ -230,6 +242,7 @@ try{
     await neighbors.locator("summary").click();
     await storage.locator("[data-fast-apply]").click();
     await storage.locator('[data-fast-report="2"]').waitFor();
+    assert.equal(await storage.locator('[data-copy-target="3"] .ready').count(),1);
     await storage.locator('[data-fast-indirect="yes"]').waitFor();
     assert.match(await storage.locator("[data-fast-received]").innerText(),/за сеанс · 1/);
     assert.match(await storage.locator("[data-fast-traffic]").innerText(),/Принято за сеанс · 1/);

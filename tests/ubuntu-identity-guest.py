@@ -385,6 +385,7 @@ class Panel:
                     ['fast','anon'].map(p=>({op:'read',key:'profile:'+p+':'+args[0]})),content));
                   return {cached:rows.some(r=>r!==undefined),used:u.used,has:!!u.items?.some(i=>i.cid===args[0]),
                     automatic:u.contacts?.automatic===true,copies:u.stats?.copies??0,relief:u.stats?.relief??0,
+                    target:u.stats?.target??0,published:u.stats?.published===true,
                     indirect:u.stats?.indirect===true,via:u.stats?.viaStored??0,
                     assist:u.contacts?.assist===true,accept:u.contacts?.accept===true,
                     reserve:u.reserve,stored:u.stats?.stored??0};
@@ -479,7 +480,7 @@ class Panel:
             tap(self.b,'[data-identity-action="rename"]')
             wait(lambda:self.visible('[data-profile-card=self] .pc-bio'),"сохранение витрины",35)
             return self.value("fingerprint")
-        if op in ("has_showcase","open_showcase"):
+        if op in ("has_showcase","open_showcase","open_demand"):
             self.home()
             self.fast()
             self.contacts()
@@ -500,10 +501,11 @@ class Panel:
                 """,data["cid"])
                 if op=="has_showcase" or not matches:return matches
                 self.click(sel+" [data-card-material]")
-                wait(lambda:self.b.panel("""
-                  const c=win.document.querySelector('[data-profile-card=contact]');
-                  return ['trusted','caution','blocked'].map(n=>c.querySelector('[data-reputation-count="'+n+'"] dd')?.textContent).join()==='1,0,0';
-                """),"итог оценок в карточке",20)
+                if op=="open_showcase":
+                    wait(lambda:self.b.panel("""
+                      const c=win.document.querySelector('[data-profile-card=contact]');
+                      return ['trusted','caution','blocked'].map(n=>c.querySelector('[data-reputation-count="'+n+'"] dd')?.textContent).join()==='1,0,0';
+                    """),"итог оценок в карточке",20)
                 self.click(sel+" [data-card-open]")
                 self.wait(".browser-profile-import code")
                 assert self.b.panel("return win.document.querySelector('.browser-profile-import code').textContent===args[0];",data["cid"])

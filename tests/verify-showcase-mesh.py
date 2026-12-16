@@ -131,6 +131,42 @@ def main(args):
                 assert status(b)["cached"] and not status(b)["has"]
                 passed("readViaIndirectKeeper")
                 assert b.cmd("return_to_card")
+            elif args.demand:
+                car=args.fast_copies.read_bytes()
+                assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
+                def status(ep):return ep.cmd("fast_status",cid=args.cid)
+                for ep in (b,c):
+                    row=status(ep)
+                    assert not row["cached"] and not row["has"] and not row["automatic"]
+                assert a.cmd("fast_publish",cid=args.cid,car=base64.b64encode(car).decode())
+                wait(lambda:status(a),lambda row:row["published"] and row["target"]==2,"обычный спрос")
+                passed("initialTargetTwo")
+                report["readSeconds"]=[]
+                for ep,op in [(b,"open_showcase"),(c,"open_demand")]:
+                    before=time.monotonic()
+                    assert ep.cmd(op,id=ids[0],cid=args.cid)
+                    report["readSeconds"].append(round(time.monotonic()-before,2))
+                    row=status(ep)
+                    assert row["cached"] and not row["has"] and not row["automatic"]
+                    assert ep.cmd("return_to_card")
+                    if ep==b:assert status(a)["target"]==2
+                wait(lambda:status(a),lambda row:row["target"]==3 and row["copies"]==0,"два читателя")
+                passed("twoReadersTargetThreeNoImplicitStorage")
+                for ep in (b,c):assert ep.cmd("fast_join")
+                wait(lambda:status(a),lambda row:row["target"]==3 and row["copies"]==2,"два добровольца")
+                for ep in (b,c):
+                    row=status(ep)
+                    assert row["stored"]==1 and row["has"] and row["used"]==len(car)
+                passed("twoRealKeepersOnly")
+                for op,expected in (("fast_pressure",1),("fast_release",0)):
+                    assert c.cmd(op)
+                    wait(lambda:status(a),lambda row:row["copies"]==2 and row["relief"]==expected,"перераспределение")
+                    assert status(c)["has"] and status(c)["stored"]==1
+                    passed("overloadReported" if expected else "retainedOnRelease")
+                a.cmd("restart")
+                assert a.cmd("unlock",password=passwords[0])==ids[0]
+                wait(lambda:status(a),lambda row:row["copies"]==2 and row["target"]==2,"новый сеанс")
+                passed("readDemandClearedAfterRestart")
             elif args.fast_copies:
                 car=args.fast_copies.read_bytes()
                 assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
@@ -195,6 +231,8 @@ if __name__=="__main__":
     method.add_argument("--fast-copies",type=Path,help="Архив atlas.car для проверки автоматических копий без статического маршрута")
     method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
     parser.add_argument("--neighbors",action="store_true",help="Цепочка node1 → node2 → node3. Проверка отдельного согласия и чтения без автора")
+    parser.add_argument("--demand",action="store_true",help="Проверить спрос по чтению разными владельцами и реакцию на заполнение хранилища")
     args=parser.parse_args()
+    if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")
     if args.neighbors and not args.fast_copies:parser.error("--neighbors requires --fast-copies")
     main(args)

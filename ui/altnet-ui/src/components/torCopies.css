@@ -94,6 +94,13 @@
 .tor-copies [data-copy-confirm] {color:var(--an-danger)}
 .tor-copies :focus-visible {outline:2px solid var(--an-accent);outline-offset:2px}
 .tor-copies :is(button,input,select) {scroll-margin-block:85px 10px}
+.tc-goal {display:grid;gap:7px;min-width:0;margin:6px 0;font-size:13px}
+.tc-goal>span {font-size:12px;color:var(--an-muted);font-variant-numeric:tabular-nums}
+.tc-goal-track {display:flex;gap:5px}
+.tc-goal-track i {flex:1;height:5px;border-radius:4px;background:color-mix(in srgb,currentColor 15%,transparent)}
+.tc-goal-track i.ready {background:var(--an-accent)}
+.tc-demand {display:flex;gap:7px;align-items:center;padding:8px 10px;border-radius:8px;color:var(--an-accent);background:color-mix(in srgb,var(--an-accent) 9%,transparent);line-height:1.45}
+.tc-demand svg {flex:none}
 @keyframes tc-arrive {from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media(max-width:520px){
   .tor-copies dialog {width:calc(100vw - 10px);max-height:calc(100dvh - 12px)}

@@ -3,12 +3,12 @@ import { SITE_MAX_CAR_BYTES } from "../core/sites/ipfsSitePackage";
 import { verifyCar } from "../core/sites/ipfsSiteCache";
 import { usePrivacyProfile } from "../core/settings/profile";
 import TorCopies from "./TorCopies";
-import {SpaceMeter,type Space} from "./StorageOverview";
+import {CopyGoal,SpaceMeter,type Space} from "./StorageOverview";
 import {fmt} from "./storageFormat";
 
 type Permissions={automatic:boolean;distribute:boolean;extend?:boolean;assist?:boolean;accept?:boolean};
 type Usage = Space & {directory?:string;count?:number;contacts?:Permissions;
-  stats?:{copies:number;relief:number;published:boolean;stored:number;received:number;indirect?:boolean;viaStored?:number;assisting?:boolean}};
+  stats?:{copies:number;target?:number;relief:number;published:boolean;stored:number;received:number;indirect?:boolean;viaStored?:number;assisting?:boolean}};
 const gib=2**30;
 
 export default function NetworkStorage({panic}:{panic:boolean}){
@@ -84,7 +84,7 @@ function Storage(){
         <fieldset disabled={busy}>
           <label className="tc-choice"><input type="checkbox" data-fast-publish checked={rights.distribute}
             onChange={e=>setDraft({...rights,distribute:e.target.checked,extend:e.target.checked&&rights.extend})}/>
-            <span><b>Распределять мой сайт</b>Только активный сайт из моей подписанной карточки, опубликованный для Yggdrasil. Цель — два разных хранителя.</span>
+            <span><b>Распределять мой сайт</b>Только активный сайт из моей подписанной карточки, опубликованный для Yggdrasil. Обычно нужны два хранителя. Если два разных контакта за пять минут получат сайт от вас, начнётся поиск третьего.</span>
           </label>
           <label className="tc-choice"><input type="checkbox" data-fast-auto checked={rights.automatic}
             disabled={!usage.quota&&!rights.automatic} onChange={e=>setDraft({...rights,automatic:e.target.checked,assist:e.target.checked&&rights.assist,accept:e.target.checked&&rights.accept})}/>
@@ -116,12 +116,12 @@ function Storage(){
             onClick={()=>void perform("contacts")}>Применить разрешения</button>
         </fieldset>
         {usage.contacts.distribute && <div className="tc-report" data-fast-report={usage.stats?.copies??0}>
-          {usage.stats?.published?<><b>Копий у контактов · {usage.stats.copies} из 2 целевых</b>
+          {usage.stats?.published?<><CopyGoal target={usage.stats.target} stable={usage.stats.copies-usage.stats.relief} total={usage.stats.copies}/>
             <p>Допустимо отключений — {Math.max(0,usage.stats.copies-1)}. Просят разгрузки — {usage.stats.relief}.</p>
             <p>По объявлениям за 150 секунд. Несколько устройств владельца считаются вместе.</p>
-            {usage.contacts.extend&&<p data-fast-indirect={usage.stats.indirect?"yes":"no"}>{usage.stats.indirect?
+            {usage.contacts.extend&&(usage.stats.indirect||usage.stats.copies-usage.stats.relief<2)&&<p data-fast-indirect={usage.stats.indirect?"yes":"no"}>{usage.stats.indirect?
               "Знакомый подтвердил копию у своего контакта. В число прямых копий она не входит.":
-              usage.stats.copies-usage.stats.relief>=2?"Прямых копий достаточно.":"Ждём подтверждения от знакомого."}</p>}</>:
+              "Ждём подтверждения от знакомого."}</p>}</>:
             <p>Ожидаем публикацию для Yggdrasil с CID из вашей карточки.</p>}
         </div>}
         {usage.contacts.automatic && <p data-fast-traffic>Принято за сеанс · {usage.stats?.stored??0} · {fmt(usage.stats?.received??0)}</p>}

@@ -785,12 +785,14 @@ class Sync:
             else:sock.close()
             raise
 
-    async def fetch_copy(self,p,cid,size,*,via=False):
+    async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None):
         # Свой запрос в отдельном потоке TLS. Репутация, приглашения и звук не ждут файл.
         check(not p.get("own") and self.copies and self.copies.idle())
         chosen=p["route"]
-        reader,w=await self.open_peer(chosen)
-        try:
+        w=None
+        async def begin():
+            nonlocal w
+            reader,w=await self.open_peer(chosen)
             challenge=(await self.read(reader))["challenge"]
             check(valid_id(challenge))
             nonce=secrets.token_hex(32)
@@ -803,8 +805,14 @@ class Sync:
             await self.write(w,{"cid":cid,"auto":size is not None,**({"via":True} if via else {})})
             length=(await self.read(reader))["bytes"]
             check(type(length) is int and 0<length<=72*1024*1024 and (size is None or size==length))
+            return reader,length
+        try:
+            # При нескольких источниках ограничиваем только ожидание заголовка.
+            # Для самого архива сохраняем полный срок передачи.
+            reader,length=await asyncio.wait_for(begin(),setup_timeout)
             return await asyncio.wait_for(reader.readexactly(length),75)
-        finally:w.close()
+        finally:
+            if w:w.close()
 
     async def exchange(self,p):
         w=None

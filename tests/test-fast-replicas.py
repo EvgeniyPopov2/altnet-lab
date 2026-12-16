@@ -37,6 +37,50 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         store.configure(self.root,store.GIB,0)
         self.plan={"site":self.cid,"bytes":len(self.data)}
 
+    async def test_direct_reads_from_different_owners_raise_target_only_for_active_site(self):
+        store.set_consent(self.id,False,True)
+        folder=self.root/"published-car";folder.mkdir()
+        (folder/(self.cid+".car")).write_bytes(self.data)
+        (folder/"current").write_text(self.cid+" both")
+        m=self.manager
+        self.sync.write=AsyncMock()
+        await m.refresh()
+        writer=SimpleNamespace(write=lambda block:None,drain=AsyncMock())
+        p,q,r,s=self.peers
+        await m.send(p,dict(cid=self.cid,auto=True),writer)
+        await m.send(q,dict(cid=self.cid,auto=False),writer)
+        await m.send(dict(q,dev="5"*64),dict(cid=self.cid,auto=False),writer)
+        self.assertEqual(m.report()["target"],2)
+        writer.drain.side_effect=OSError()
+        with self.assertRaises(OSError):await m.send(r,dict(cid=self.cid,auto=False),writer)
+        self.assertEqual(m.report()["target"],2)
+        writer.drain.side_effect=None
+        await m.send(r,dict(cid=self.cid,auto=False),writer)
+        self.assertEqual(m.report()["target"],3)
+        self.assertTrue(m.reserve(q,self.cid))
+        self.assertFalse(m.reserve(dict(q,dev="5"*64),self.cid))
+        self.assertTrue(m.reserve(r,self.cid))
+        self.assertFalse(m.reserve(s,self.cid))
+        (folder/"paused").touch()
+        await m.refresh()
+        self.assertEqual(m.report()["target"],2)
+        self.assertFalse(m.demand.recent)
+
+    async def test_alternative_gets_full_body_time_even_after_failed_first_route(self):
+        m=self.manager
+        first,second=self.peers[:2]
+        for p in (first,second):m.observe(p,self.plan)
+        self.sync.fetch_copy.side_effect=[asyncio.TimeoutError(),self.data,self.data]
+        key=m.lookup(self.cid)
+        await m.download["task"]
+        self.assertEqual(self.sync.fetch_copy.await_args_list[0].kwargs,dict(setup_timeout=8))
+        self.assertEqual(self.sync.fetch_copy.await_args_list[1].kwargs,{})
+        self.assertEqual(m.download["source"],second["dev"])
+        await m.command(dict(op="drop",id=key))
+        m.lookup(self.cid)
+        await m.download["task"]
+        self.assertEqual(m.download["source"],second["dev"])
+
     def test_explicit_and_scoped(self):
         self.assertFalse(store.consent(self.id)["automatic"])
         store.set_consent(self.id,True,True)

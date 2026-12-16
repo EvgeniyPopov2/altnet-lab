@@ -609,7 +609,7 @@ def see_card(peer, publisher, download, pin=False):
     browser.panel("win.location.hash='#section/reputation';return true;")
     wait(lambda:visible('[data-mail-peer]'),phase,20)
 
-def address_cid():
+def address_cid(probe=None):
     global phase
     phase='address-cold-cache'
     assert not (root/'atlas.car').exists()
@@ -623,6 +623,7 @@ def address_cid():
     client.call("Marionette:SetContext",{"value":"content"})
     try:
         def loaded():
+            if probe:probe()
             return browser.script("""
               const s=document.querySelector('iframe[title="Орбита"]');
               return !!s || (!document.querySelector('[role=status]') && !!document.querySelector('[role=alert]'));
@@ -716,6 +717,46 @@ def run():
                         current=state()
                         startup=mailbox_sample() if managed and current['phase']=='bridge' else None
                         send(status='state',state=current,bridge=bridge_sample(),mailboxBootstrap=startup)
+                    elif op=='address-timed':
+                        start=time.monotonic()
+                        samples={}
+                        origin=None
+                        def probe():
+                            # Оцениваем интервал до блока и до полного объёма по счётчику
+                            # локальной службы. Содержимое и адреса в отчёт не попадают.
+                            nonlocal origin
+                            if "volume" in samples or samples.get("restarted"):return
+                            try:
+                                pair,count=mailbox_output()
+                            except (OSError,ValueError,AssertionError,IndexError):
+                                return
+                            if origin is None:origin=(pair,count)
+                            if origin[0]!=pair:
+                                samples["restarted"]=True
+                                return
+                            delta=count-origin[1]
+                            t=round(time.monotonic()-start,2)
+                            if delta>=32768:samples.setdefault("first",t)
+                            if delta>=publication_size*4//3:samples.setdefault("volume",t)
+                        probe()
+                        address_cid(probe)
+                        probe()
+                        elapsed=round(time.monotonic()-start,1)
+                        reused=browser.panel("""
+                          const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                          return s.transfers?.reused??0;
+                        """)
+                        send(status='site',elapsed=elapsed,reused=reused,samples=samples)
+                    elif op=='demand':
+                        click(browser,'[data-tor-copies]')
+                        wait(lambda:visible('[data-copy-target]'),'demand-goal',15)
+                        goal=browser.panel("return Number(win.document.querySelector('[data-copy-target]').dataset.copyTarget);")
+                        click(browser,'dialog[open] [data-copy-close]')
+                        send(status='target',goal=goal)
+                    elif op=='stored-after-open':
+                        assert replica_state()==[128*1024*1024,publication_size,material]
+                        assert not (root/'atlas.car').exists()
+                        send(status='verified')
                     elif op=='address-cid':
                         address_cid()
                         send(status='site')

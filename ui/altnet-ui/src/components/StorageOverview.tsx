@@ -1,11 +1,11 @@
-import {Boxes, Database, HardDrive, ShieldCheck, ShieldAlert} from "lucide-react";
+import {Activity, Boxes, Database, HardDrive, ShieldCheck, ShieldAlert} from "lucide-react";
 import "./torCopies.css";
 
 import {fmt,format} from "./storageFormat";
 
 export type Item={cid:string;bytes:number;group?:number};
 export type Space={online?:boolean;quota:number;reserve?:number;used:number|null;free?:number|null;additional:number;items?:Item[];relief?:boolean};
-export type Health={owners:number;full:number;groups:number[];available:boolean;tolerated:number;stable:boolean;stableGroups:number;stableFull:number;relief:number;validUntil:number|null};
+export type Health={target?:number;owners:number;full:number;groups:number[];available:boolean;tolerated:number;stable:boolean;stableGroups:number;stableFull:number;relief:number;validUntil:number|null};
 
 export function SpaceMeter({usage:s,tor=false}:{usage:Space;tor?:boolean}){
   const used=s.used??0,items=s.items??[],parts=items.filter(i=>i.group!==undefined);
@@ -47,16 +47,31 @@ export function SpaceMeter({usage:s,tor=false}:{usage:Space;tor?:boolean}){
   </section>;
 }
 
+export function CopyGoal({target,stable,total}:{target?:number;stable:number;total:number}){
+  const goal=target===3?3:2;
+  const count=Math.max(0,Math.min(stable,goal));
+  return <div className="tc-goal" data-copy-target={goal}>
+    <strong>Полные копии · {total}</strong>
+    <div className="tc-goal-track" aria-hidden="true">
+      {Array.from({length:goal},(_,i)=><i key={i} className={i<count?"ready":""}/>)}
+    </div>
+    <span>Без перегрузки · {stable} · цель {goal}</span>
+    {goal===3&&<div className="tc-demand"><Activity size={16} aria-hidden="true"/>
+      <span>{count===goal?"Повышенный спрос. Три хранителя готовы.":"Повышенный спрос. Ищем дополнительного хранителя."}</span>
+    </div>}
+  </div>;
+}
+
 export function Resilience({health:h,striped=false,stored=false}:{health?:Health|null;striped?:boolean;stored?:boolean}){
   if(!h)return <p>Пока нет данных от проверенных контактов.</p>;
   const expired=h.validUntil!==null && h.validUntil<=Date.now();
   if(expired)return <p className="tc-warn">Подтверждения устарели. Ждём обновления от контактов.</p>;
-  const balanced=striped?h.stableGroups>=3:h.stableFull>=2;
+  const balanced=striped?h.stableGroups>=3:h.stableFull>=(h.target??2);
   const Icon=h.tolerated?ShieldCheck:ShieldAlert;
   return <div data-copy-health={h.tolerated} className="tc-health">
     <strong className={h.tolerated?"":"tc-warn"}><Icon size={16}/>{!h.available?"Нет подтверждённого набора":h.tolerated?"Допустимо отключений — "+h.tolerated:"Без запаса на отключение"}</strong>
-    <span>Владельцев · {h.owners}{"\u3000 Копий · "}{h.full}{"\u3000 Пар · "}{h.groups.filter(Boolean).length} из 3</span>
-    {h.relief>0&&<p className={!balanced?"tc-warn":""} data-copy-relief-count={h.relief}>Запросов на подстраховку · {h.relief}. {stored?"":balanced?"Резерв у других участников подтверждён.":"Идёт поиск свободного хранителя."}</p>}
+    {(striped||stored||h.groups.some(Boolean))&&<span>Владельцев · {h.owners}{"\u3000 Копий · "}{h.full}{"\u3000 Пар · "}{h.groups.filter(Boolean).length} из 3</span>}
+    {h.relief>0&&<p className={!balanced?"tc-warn":""} data-copy-relief-count={h.relief}>Запросов на подстраховку · {h.relief}. {stored||h.target===3?"":balanced?"Резерв у других участников подтверждён.":"Идёт поиск свободного хранителя."}</p>}
     <small>Оценка по объявлениям за последние 150 с без учёта этого устройства. Несколько устройств владельца считаются вместе.</small>
   </div>;
 }
