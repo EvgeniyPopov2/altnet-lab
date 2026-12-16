@@ -41,13 +41,20 @@ def devices(files):
 
 def main(installed=None,nodes=nodes):
     showcase=None
-    media='--striped-media' in sys.argv[3:]
+    failover='--neighbors-failover' in sys.argv[3:]
+    if failover:
+        assert '--neighbors-media' in sys.argv[3:]
+        sys.argv.remove('--neighbors-failover')
+    neighbors='--neighbors-media' in sys.argv[3:]
+    media='--striped-media' in sys.argv[3:] or neighbors
     if media:
-        assert '--showcase-car' not in sys.argv[3:] and '--striped' in sys.argv[3:]
-        sys.argv.remove('--striped-media')
-        header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs'],cwd=root/'ui/altnet-ui',
+        assert '--showcase-car' not in sys.argv[3:] and (neighbors or '--striped' in sys.argv[3:])
+        if neighbors:assert set(sys.argv[3:])=={'--neighbors-media','--auto','--distributed'}
+        sys.argv.remove('--neighbors-media' if neighbors else '--striped-media')
+        header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs']+(['--album'] if failover else []),
+                                                cwd=root/'ui/altnet-ui',
                                                 timeout=50).split(b'\n',1)
-        assert len(header)==59 and 1024**2<len(showcase)<3*1024**2
+        assert len(header)==59 and ((8*1024**2<len(showcase)<24*1024**2) if failover else (1024**2<len(showcase)<3*1024**2))
     if '--showcase-car' in sys.argv[3:]:
         i=sys.argv.index('--showcase-car')
         showcase=Path(sys.argv[i+1]).read_bytes()
@@ -71,7 +78,7 @@ def main(installed=None,nodes=nodes):
     survivor='node2' if '--survivor-node2' in sys.argv[3:] else 'node3'
     if distributed:
         assert showcase and not offline and '--auto' in sys.argv[3:]
-        nodes+=('reader','third') if striped else ('reader',)
+        nodes+=('reader','third') if striped or failover else ('reader',)
     if offline:assert showcase and '--auto' in sys.argv[3:]
     auto='--auto' in sys.argv[3:]
     bridges='--bridges' in sys.argv[3:]
@@ -151,7 +158,7 @@ def main(installed=None,nodes=nodes):
             cards[n]=receive(n,'card')['card']
             assert set(cards[n])=={'token','issuer','device'}
         assert len({c['issuer'] for c in cards.values()})==len(nodes)
-        log('five independent identities' if striped else 'four independent identities' if distributed else 'three independent identities')
+        log('five independent identities' if striped or failover else 'four independent identities' if distributed else 'three independent identities')
         # Для копий проверяем цепочку. Читатель не получает даже исходную
         # карточку автора, единственным общим контактом остаётся хранитель.
         links={n:[m for m in nodes if n!=m and (not offline or 'node2' in (n,m))] for n in nodes}
@@ -166,6 +173,19 @@ def main(installed=None,nodes=nodes):
                 links['node1'].append('reader')
                 links['reader'].append('node1')
             result.update(readerHost='node1',thirdHost='node2',readerOnlyKnowsCustodians=not balance)
+        elif neighbors:
+            # Базовая цепочка 1–2–3–читатель. Автор и конечный хранитель не знакомы.
+            links={'node1':['node2'],'node2':['node1','node3'],'node3':['node2','reader'],'reader':['node3']}
+            if failover:
+                links['node1'].append('reader')
+                links['reader'].append('node1')
+                # Четвёртый участник станет запасным посредником. Пятый читает
+                # с пустым кэшем и знает только получателя рекомендации.
+                links['third']=['node3']
+                links['node3'].append('third')
+                result.update(backupHelperHost='node1')
+            result.update(readerOnlyKnowsCustodian=True,readerHost='node2' if failover else 'node1',
+                          oneHop=True,failover=failover)
         elif replace:
             # Четвёртый участник сначала знает только автора и не хранит сайты.
             links={'node1':['node2','node3','reader'],'node2':['node1'],'node3':['node1'],'reader':['node1']}
@@ -244,11 +264,16 @@ def main(installed=None,nodes=nodes):
                 # не открывает сайт и не закрепляет конкретный CID вручную.
                 # Для медиа включаем node3 последним, чтобы после отключения
                 # третьего участника пришлось использовать контрольные полосы.
-                initial=[n for n in nodes if n!='reader' and not (media and n=='node3')]
+                initial=[n for n in nodes if n!='reader' and not (failover and n=='third')
+                         and not (striped and media and n=='node3')]
                 def opt_in():
                     for n in initial:
                         order(n,'striped' if striped and n=='node1' else 'healing' if heal else 'distribution')
                     for n in initial:receive(n,'configured')
+                    if neighbors:
+                        for n,role in [('node1','extend'),('node2','assist')]:
+                            order(n,role)
+                            receive(n,'checked')
                     log('opted in through UI on '+', '.join(initial))
                 if not heal:opt_in()
             order('node1','cards','node2')
@@ -415,6 +440,104 @@ def main(installed=None,nodes=nodes):
                         order(n,'finish')
                         receive(n,'finished')
                         guests[n].finish()
+                    result['locked']=True
+                    return
+                if neighbors:
+                    def check_copy(n):
+                        order(n,'auto-copy')
+                        return receive(n,'copy')['present']
+                    def stats(n):
+                        order(n,'neighbor-status')
+                        return receive(n,'neighbors')['values']
+                    def wait_neighbor(ok,reason,limit=330):
+                        end=time.monotonic()+limit
+                        while time.monotonic()<end:
+                            if ok():
+                                log(reason)
+                                return
+                            time.sleep(4)
+                        raise TimeoutError(reason)
+                    def stop_neighbor(n):
+                        order(n,'finish')
+                        receive(n,'finished')
+                        guests[n].finish()
+                        qa['assert_no_stage_processes'](clients[n],[guests[n].profile,stages[n].directory])
+                        result['stopped'].append(n)
+                        log(n+' stopped')
+                    result['stopped']=[]
+                    wait_neighbor(lambda:check_copy('node2') and stats('node1')[:2]==[1,False],
+                                  'direct keeper confirmed')
+                    assert stats('node1')[4:]==[True,False,False] and stats('node2')[4:]==[False,True,False]
+                    assert stats('node3')[4:]==[False,False,False]
+                    assert not check_copy('node3')
+                    # Дать контактам полный период обычного опроса без согласия на приём.
+                    if not failover:
+                        time.sleep(65)
+                        assert not check_copy('node3') and stats('node1')[:2]==[1,False]
+                        log('empty after a full poll period without consent')
+                    result['noCopyBeforeConsent']=True
+                    def measure():
+                        order('node3','measure-copy')
+                        return receive('node3','measured')['delta']
+                    assert measure()==0
+                    stamp=time.monotonic()
+                    order('node3','accept-neighbor')
+                    receive('node3','checked')
+                    wait_neighbor(lambda:check_copy('node3'),'recommended copy saved')
+                    result['copySeconds']=round(time.monotonic()-stamp,1)
+                    assert stats('node3')[2:]==[0,len(showcase),False,False,True]
+                    result['viaBytes']=len(showcase)
+                    # Процесс печатает блоки в base64url. Это верхняя оценка
+                    # переданных клиенту данных, без учёта сетевых заголовков Tor.
+                    result['workerOutputBytes']=measure()
+                    assert result['workerOutputBytes']>=len(showcase)*4//3
+                    log({'workerOutputBytes':result['workerOutputBytes']})
+                    wait_neighbor(lambda:stats('node1')[:2]==[1,True],'one direct keeper and separate indirect receipt')
+                    order('node1','confirmed-neighbor')
+                    receive('node1','checked')
+                    result['indirectInAuthorUI']=True
+                    if failover:
+                        # Включаем запасного до отключения основного. После отказа не меняем
+                        # ни одного разрешения, проверяем автоматический выбор и повторное
+                        # подтверждение уже существующей копии без передачи архива заново.
+                        order('reader','distribution')
+                        receive('reader','configured')
+                        order('reader','assist')
+                        receive('reader','checked')
+                        wait_neighbor(lambda:check_copy('reader') and stats('node1')[:2]==[2,False],
+                                      'two direct keepers, no indirect claim needed')
+                        assert stats('reader')[2:]==[len(showcase),0,False,True,False]
+                        stop_neighbor('node2')
+                        stamp=time.monotonic()
+                        wait_neighbor(lambda:stats('node1')[:2]==[1,True],
+                                      'remaining helper independently confirmed existing copy',510)
+                        result['failoverSeconds']=round(time.monotonic()-stamp,1)
+                        assert stats('node3')[2:]==[0,len(showcase),False,False,True]
+                        result['extraOutputAfterCopy']=measure()-result['workerOutputBytes']
+                        assert result['extraOutputAfterCopy']<len(showcase)
+                        result['noRepeatTransfer']=True
+                        for n in ('node1','reader'):stop_neighbor(n)
+                    else:
+                        for n in ('node1','node2'):stop_neighbor(n)
+                    cold='third' if failover else 'reader'
+                    assert links[cold]==['node3']
+                    for n in ('node3',cold):order(n,'restart')
+                    for n in ('node3',cold):receive(n,'ready')
+                    assert check_copy('node3') and stats('node3')[4:]==[False,False,True]
+                    result['retainedAfterRestart']=True
+                    order(cold,'no-copy')
+                    receive(cold,'empty')
+                    stamp=time.monotonic()
+                    order(cold,'address-cid')
+                    receive(cold,'site')
+                    result['offlineReadSeconds']=round(time.monotonic()-stamp,1)
+                    result['remoteAfterMediatorOffline']=True
+                    log('cold reader rendered photos and played video with author and helpers offline')
+                    stop_neighbor(cold)
+                    order('node3','address-cid')
+                    receive('node3','site')
+                    result['localWithAllOthersOffline']=True
+                    stop_neighbor('node3')
                     result['locked']=True
                     return
                 holders=('node2','node3')

@@ -56,7 +56,16 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
   const runtime={saveMirror:mirror.save,spawn:async()=>child,guard:()=>{},changed:()=>{},failedRollback:()=>assert.fail(),
     after:(fn,delay)=>{scheduled.set(delay,fn);return delay;},cancel:id=>scheduled.delete(id)};
   const tick=()=>new Promise(resolve=>setImmediate(resolve));
-  const emit=async event=>{release(JSON.stringify(event)+"\n");await tick();};
+  const emit=async event=>{
+    const previous=release;
+    previous(JSON.stringify(event)+"\n");
+    await tick();
+    // Новый readString появляется после асинхронной проверки метки.
+    if(event.recommendation){
+      for(let i=0;i<100 && release===previous;i++)await new Promise(r=>setTimeout(r,5));
+      assert.notEqual(release,previous);
+    }
+  };
   const worker=runMailbox({verifyMirror:mirror.verify,routes:async()=>snapshot,device:async()=>({review:0,packet:null}),apply:event=>{
     if(apply)return apply(event);
     if(listeningForAck && event.type==="introAck")return "linked";
@@ -234,6 +243,57 @@ test("два устройства одного владельца не сост�
 const replicaOffer=(cid,salt="1".repeat(32))=>({salt,tags:[
   createHash("sha256").update("altnet-replica-v1:"+salt+":"+cid).digest("hex")
 ]});
+test("копия по рекомендации требует действующее объявление и проверку архива",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const steps=[];
+  const {worker,emit,writes}=await connectedWorker(false,()=>({changed:false,cids:[]}),false,"replica",{
+    verify:async(bytes,cid)=>{steps.push(["check",bytes.byteLength,cid]);},
+    save:async(cid,bytes,current,group,packed,repair,via)=>{current();steps.push(["save",via,repair,group,packed]);}
+  });
+  const seed={type:"seed",index:0,cid:siteCid,bytes:2,via:true};
+  await emit({type:"showcase",seq:1,index:0});
+  assert.deepEqual(writes.at(-1).verified,[]);
+  await emit(seed);
+  await emit({type:"replicas",index:0,offer:replicaOffer("b"+"a".repeat(58))});
+  await emit(seed);
+  await new Promise(resolve=>setTimeout(resolve,12));
+  assert.equal(writes.filter(w=>w.lookup).length,0);
+  const recommendation={cid:siteCid,bytes:2};
+  for(const lookup of [1,2,3,4]){
+    await emit({type:"replicas",index:0,offer:replicaOffer(siteCid),recommendation});
+    await emit(seed);
+    for(let i=0;i<80&&writes.at(-1).lookup!==lookup;i++)await new Promise(r=>setTimeout(r,5));
+    assert.deepEqual(writes.at(-1),{index:0,cid:siteCid,lookup,replica:true,via:true,mirror:2});
+    await emit({type:"site",lookup,index:0,size:2,chunk:"AQI"});
+    // Соль меняется при каждом опросе. Действующим остаётся только точно
+    // такое же назначение, подтверждённое новой меткой хранения.
+    const renewal=replicaOffer(siteCid,"2".repeat(32));
+    if(lookup===1)await emit({type:"replicas",index:0,offer:null});
+    if(lookup===2)await emit({type:"replicas",index:0,offer:renewal});
+    if(lookup===3)await emit({type:"replicas",index:0,offer:renewal,recommendation:{...recommendation,bytes:3}});
+    if(lookup===4)await emit({type:"replicas",index:0,offer:renewal,recommendation});
+    await emit({type:"site",lookup,index:0,end:true});
+    if(lookup<4)assert.deepEqual(steps,[]);
+  }
+  assert.deepEqual(steps,[["check",2,siteCid],["save",true,false,undefined,undefined]]);
+  assert.equal(worker.transfers().viaBytes,2);
+  assert.equal(worker.transfers().placedBytes,0);
+  await worker.close();
+});
+test("подтверждение через Tor не увеличивает число владельцев и снимается вместе с объявлением",async()=>{
+  const {worker,emit}=await connectedWorker(false,()=>({changed:false,cids:[]}),false,"twoDevices");
+  await emit({type:"showcase",seq:1,index:0});
+  await emit({type:"replicas",index:0,offer:replicaOffer(siteCid),indirect:siteCid});
+  const first=await worker.copyHealth(siteCid);
+  assert.equal(first.indirect,true);
+  assert.equal(first.full,1);
+  assert.equal(first.owners,1);
+  assert.equal(first.tolerated,0);
+  await emit({type:"replicas",index:0,offer:replicaOffer(siteCid)});
+  assert.equal((await worker.copyHealth(siteCid)).indirect,undefined);
+  await worker.close();
+});
 test("резерв требует разрешения, отсутствия автора и единственного хранителя",async t=>{
   const before=Date.now;
   let now=before();

@@ -19,6 +19,194 @@ import anonymous_reputation_transport as transport
 class Showcases(unittest.IsolatedAsyncioTestCase):
     cid = 'bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq'
 
+    async def test_recommended_resume_at_verified_stream_boundary(self):
+        chunk=mail.SITE_CHUNK
+        data=b"A"*chunk+b"B"*chunk+b"end"
+        store=Mock()
+        plan=mail.Distribution()
+        route=dict(index=1,group=7,showcase=dict(scope="2"*64))
+        client=mail.Showcase(None,None,route,None,None,lambda:True,distribution=plan)
+        now=mail.time.monotonic()
+        plan.neighbors.waiting[7,1]=({"cid":self.cid,"bytes":len(data)},now+150)
+        for action in ("resume","cancel","cert","wrong-size","exhaust","unavailable"):
+            requests=[]
+            out=[]
+            rights=dict(accept=True)
+            @mail.asynccontextmanager
+            async def request(query,limit):
+                requests.append(query)
+                reader=asyncio.StreamReader()
+                wrong=action=="wrong-size" and len(requests)>1
+                if len(requests)==1:
+                    reader.feed_data(data[:chunk+36])
+                    if action=="cancel":rights["accept"]=False
+                elif action=="cert":raise mail.ssl.SSLError()
+                elif action=="unavailable":raise ValueError()
+                elif action!="exhaust":reader.feed_data(data[query["offset"]:])
+                reader.feed_eof()
+                yield reader,len(data)-int(wrong),None,None
+            client.request=request
+            with patch.object(mail,"replica_store",return_value=store), \
+                    patch.object(mail,"neighbor_policy",return_value=rights), \
+                    patch.object(mail,"emit",side_effect=lambda **v:out.append(mail.raw(v["chunk"]))), \
+                    patch.object(mail.asyncio,"sleep",AsyncMock()):
+                if action=="resume":
+                    await client.fetch(2,self.cid,True,len(data),via=True)
+                    self.assertEqual(b"".join(out),data)
+                else:
+                    with self.assertRaises((ValueError,mail.ssl.SSLError,asyncio.IncompleteReadError)):
+                        await client.fetch(2,self.cid,True,len(data),via=True)
+                    self.assertLess(len(b"".join(out)),len(data))
+            self.assertEqual(len(requests),1 if action=="cancel" else 3 if action=="exhaust" else 2)
+            self.assertEqual(requests[0],{"via":self.cid})
+            for q in requests[1:]:self.assertEqual(q,{"via":self.cid,"offset":chunk})
+
+    async def test_resume_response_excludes_prefix_and_rejects_bad_offsets(self):
+        chunk=mail.SITE_CHUNK
+        data=b"A"*chunk+b"B"
+        local=dict(scope="a"*64)
+        writer=Mock(drain=AsyncMock())
+        store=Mock()
+        store.read.return_value=data
+        with patch.object(mail,"replica_store",return_value=store),patch.object(mail,"_write",AsyncMock()) as header:
+            for bad in (-1,True,chunk-1,2*chunk):
+                with self.assertRaises(ValueError):
+                    await mail.serve_copy(writer,local,self.cid,lambda:True,offset=bad)
+            header.assert_not_called()
+            writer.write.assert_not_called()
+            await mail.serve_copy(writer,local,self.cid,lambda:True,offset=chunk)
+            header.assert_awaited_once_with(writer,{"size":len(data),"offset":chunk})
+            writer.write.assert_called_once_with(b"B")
+
+    async def test_v7_does_not_send_or_accept_neighbor_fields(self):
+        local=dict(items=[self.cid],token="signed")
+        writer=Mock(drain=AsyncMock())
+        plan=dict(cid=self.cid,bytes=100)
+        roles=dict(assist=True,accept=False)
+        planner=mail.Distribution()
+        async def send(request,v8):
+            with patch.object(mail,"_read",AsyncMock(return_value=request)), \
+                    patch.object(mail,"publication_offer",return_value=plan), \
+                    patch.object(mail,"neighbor_policy",return_value=dict(extend=True)), \
+                    patch.object(mail,"_write",AsyncMock()) as reply:
+                await mail.serve_showcase(None,writer,local,lambda:True,asyncio.Semaphore(2),
+                                          True,planner,(0,0),True,"key",True,True,v8)
+                return reply.await_args.args[1]
+        for version in (False,True):
+            self.assertEqual(set(await send(dict(card=None),version)),{"size","copies","seed"})
+        with self.assertRaises(ValueError):await send(dict(card=None,roles=roles),False)
+        with self.assertRaises(ValueError):await send(dict(card=None,roles=dict(roles,accept=1)),True)
+        verified=await send(dict(card=None,roles=roles),True)
+        self.assertEqual(verified["neighbor"],dict(ask=True,suggest=None,held=None))
+        self.assertEqual(verified["seed"],plan)
+
+    async def test_no_recommended_transfer_after_withdrawal(self):
+        local=dict(items=[],token="signed",scope="0"*64)
+        send=AsyncMock()
+        async def receive(writer,local,cid,current,*,offset=0):
+            if not current():raise ValueError()
+        send.side_effect=receive
+        planner=mail.Distribution()
+        async def fetch(peer):
+            with patch.object(mail,"_read",AsyncMock(return_value={"via":self.cid})), \
+                    patch.object(mail,"serve_copy",send):
+                await mail.serve_showcase(None,None,local,lambda:True,asyncio.Semaphore(2),
+                                          True,planner,peer,neighbors=True)
+        with patch.object(mail,"neighbor_policy",return_value=dict(assist=True)) as policy:
+            with self.assertRaises(ValueError):await fetch((1,1))
+            planner.neighbors.helping[(0,0)]=dict(item=dict(cid=self.cid,bytes=100),target=(1,1),
+                current=lambda:True,until=mail.time.monotonic()+60,lease=mail.time.monotonic()+60)
+            await fetch((1,1))
+            with self.assertRaises(ValueError):await fetch((1,2))
+            policy.return_value=dict(assist=False)
+            with self.assertRaises(ValueError):await fetch((1,1))
+
+    def test_neighbor_consent_and_message_boundaries(self):
+        seed=dict(cid=self.cid,bytes=1024)
+        roles=dict(assist=True,accept=True)
+        tags={"salt":"1"*32,"tags":[hashlib.sha256(
+            ("altnet-replica-v1:"+"1"*32+":"+self.cid).encode()).hexdigest()]}
+        msg=dict(ask=True,suggest=seed,held=self.cid)
+        mail.check_recommendation(msg,roles,seed,tags)
+        for bad in (None,dict(msg,ask=1),dict(msg,group=1),dict(msg,held="wrong"),
+                    dict(msg,suggest=dict(seed,bytes=True)),dict(msg,suggest=dict(seed,bytes=mail.MAX_CAR+1))):
+            with self.assertRaises(ValueError):mail.check_recommendation(bad,roles,seed,tags)
+        for flags,src,offer in ((roles,seed,None),(roles,None,tags),(roles,dict(seed,striped=True),tags),
+                                (dict(roles,accept=False),seed,tags),(dict(roles,assist=False),seed,tags)):
+            with self.assertRaises(ValueError):mail.check_recommendation(msg,flags,src,offer)
+
+    def test_one_hop_needs_signed_active_card_and_a_local_full_copy(self):
+        pool=mail.Neighbors()
+        a,c,d=(0,1),(1,3),(2,5)
+        seed=dict(cid=self.cid,bytes=1024)
+        flags=dict(assist=True,accept=True,extend=False)
+        msg=dict(ask=True,suggest=None,held=None)
+        tags={"salt":"2"*32,"tags":[hashlib.sha256(
+            ("altnet-replica-v1:"+"2"*32+":"+self.cid).encode()).hexdigest()]}
+        def reply(peer,roles=flags,inventory=tags):
+            return pool.reply(peer,roles,None,inventory,flags,{})
+        def observe(src,items,offer=None,request=None):
+            pool.observe(src,request,seed,items,offer,flags,lambda:True)
+        observe(a,[],request=msg)
+        self.assertIsNone(reply(c)["suggest"])
+        observe(a,[self.cid],request=msg)
+        self.assertIsNone(reply(c,inventory=None)["suggest"])
+        self.assertIsNone(reply((a[0],12))["suggest"])
+        self.assertIsNone(reply(c,dict(flags,accept=False))["suggest"])
+        self.assertEqual(reply(c)["suggest"],seed)
+        self.assertIsNone(reply(d)["suggest"])
+        self.assertTrue(pool.serving(c,self.cid))
+        self.assertFalse(pool.serving(d,self.cid))
+        self.assertIsNone(reply(a)["held"])
+        observe(c,[],tags)
+        self.assertEqual(reply(a)["held"],self.cid)
+        observe(c,[],dict(tags,relief=True))
+        self.assertIsNone(reply(a)["held"])
+        observe(a,[self.cid])
+        self.assertFalse(pool.serving(c,self.cid))
+        observe(a,[self.cid],request=dict(msg,ask=False,suggest=seed))
+        self.assertTrue(pool.permitted(a,self.cid,1024))
+        self.assertFalse(pool.permitted(a,self.cid,1025))
+        self.assertIsNone(reply(d)["suggest"])
+
+    def test_helper_timeout_and_late_receipt(self):
+        plan=dict(cid=self.cid,bytes=20)
+        pool=mail.Neighbors()
+        first,other=(1,3),(2,4)
+        with patch.object(mail.time,"monotonic") as clock:
+            clock.return_value=1
+            self.assertTrue(pool.choose(first,plan,{}))
+            clock.return_value=151
+            self.assertFalse(pool.choose(other,plan,{}))
+            clock.return_value=182
+            self.assertFalse(pool.choose(first,plan,{}))
+            self.assertTrue(pool.choose(other,plan,{}))
+            tags={"salt":"2"*32,"tags":[hashlib.sha256(
+                ("altnet-replica-v1:"+"2"*32+":"+self.cid).encode()).hexdigest()]}
+            msg=dict(held=self.cid,ask=False,suggest=None)
+            def confirmed(peer):
+                return pool.observe(peer,msg,None,[],tags,dict(extend=True),lambda:True)
+            self.assertIsNone(confirmed(first))
+            self.assertEqual(confirmed(other),self.cid)
+            slots={p[0]:(self.cid,p[1],400,False) for p in (first,other)}
+            self.assertFalse(pool.choose(other,plan,slots))
+            self.assertIsNone(confirmed(other))
+
+    def test_neighbor_expiry_and_stopped_session(self):
+        pool=mail.Neighbors()
+        seed=dict(cid=self.cid,bytes=120)
+        consent=dict(accept=True,assist=True)
+        msg=dict(ask=True,suggest=seed,held=None)
+        with patch.object(mail.time,"monotonic") as clock:
+            clock.return_value=50
+            pool.observe((0,0),msg,seed,[self.cid],None,consent,lambda:False)
+            self.assertFalse(list(pool.ready()))
+            pool.observe((0,0),msg,seed,[self.cid],None,consent,lambda:True)
+            self.assertTrue(pool.permitted((0,0),self.cid,120))
+            clock.return_value=200
+            self.assertFalse(list(pool.ready()))
+            self.assertFalse(pool.permitted((0,0),self.cid,120))
+
     @unittest.skipUnless(sys.platform=="linux","Linux isolated startup")
     def test_isolated_launch_resolves_sibling_modules(self):
         import subprocess
@@ -312,6 +500,9 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             transport._pin(writer,cert,series=True,duplex=True)
         self.assertEqual(transport._pin(writer,cert,showcase=True),mail.DISTRIBUTION)
+        tls.selected_alpn_protocol.return_value=mail.NEIGHBORS
+        with self.assertRaises(ValueError):transport._pin(writer,cert,series=True,duplex=True)
+        self.assertEqual(transport._pin(writer,cert,showcase=True),mail.NEIGHBORS)
 
     def test_expired_slot_goes_to_another_owner_but_not_to_a_second_device(self):
         planner=mail.Distribution()

@@ -34,10 +34,24 @@ if(process.argv.includes("--limit")){
   });
   const html='<!doctype html><meta charset="utf-8"><title>Орбита</title><h1>Северная обсерватория</h1>'+
     '<video controls muted src="data:video/webm;base64,'+video.toString("base64")+'"></video>'+images.join("");
-  const site=await createSitePackage("Звёздная карта",[{path:"index.html",title:"Орбита",html}]);
+  const pages=[{path:"index.html",title:"Орбита",html}];
+  const album=process.argv.includes("--album");
+  if(album){
+    // Разные смещения вложений дают уникальные блоки для всех восьми страниц.
+    for(let i=1;i<8;i++){
+      const article=html.replace("<video",`<p>Съёмка ${i} · ${"Орбита ".repeat(i)}</p><video`);
+      pages.push({path:"page-"+i+".html",title:"Съёмка "+i,html:article});
+    }
+  }
+  const site=await createSitePackage("Звёздная карта",pages);
   const check=await verifySitePackage(site.car,site.root);
-  assert.equal(check.pages[0].html,html);
-  assert(site.car.length>1024*1024&&site.car.length<3*1024*1024);
+  assert.equal(check.pages.length,pages.length);
+  pages.forEach(({path,html,title})=>{
+    const verified=check.pages.find(p=>p.path===path);
+    assert.ok(verified?.html===html && verified.title===title,path);
+  });
+  assert(album?site.car.length>8*1024*1024&&site.car.length<24*1024*1024:
+    site.car.length>1024*1024&&site.car.length<3*1024*1024);
   process.stdout.write(site.root+"\n");
   process.stdout.write(site.car);
 }

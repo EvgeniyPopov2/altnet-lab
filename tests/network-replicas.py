@@ -58,6 +58,28 @@ class Replicas(unittest.TestCase):
         self.assertTrue(store.accepts(state,self.b[0],len(self.b[1])))
         with self.assertRaises(ValueError):store.configure(state,1,0,state=state,balance=1)
 
+    def test_tor_recommended_copy_respects_consent_and_revocation(self):
+        state=store.tor_state("9"*64)
+        def change(**flags):store.configure(state,store.MIB,0,state=state,automatic=True,**flags)
+        change()
+        with self.assertRaises(ValueError):store.pin(*self.a,state=state,via=True,automatic=True)
+        for k in ("accept","assist","extend"):
+            with self.assertRaises(ValueError):change(**{k:1})
+        change(accept=True,assist=True,distribute=True,extend=True)
+        self.assertTrue(store.tor_status(state)["extend"])
+        change(striped=True)
+        self.assertFalse(store.tor_status(state)["extend"])
+        self.assertTrue(store.accepts(state,self.a[0],len(self.a[1])))
+        change(accept=False)
+        with self.assertRaises(ValueError):store.pin(*self.a,state=state,via=True,automatic=True)
+        change(accept=True)
+        store.pin(*self.a,state=state,via=True,automatic=True)
+        store.configure(state,0,0,state=state)
+        change()
+        self.assertFalse(store.tor_status(state)["accept"] or store.tor_status(state)["assist"])
+        self.assertEqual(store.read(self.a[0],state=state),self.a[1])
+        self.assertEqual(store.tor_status(store.tor_state("7"*64))["items"],[])
+
     def test_fast_profile_inventory_is_separate(self):
         store.configure(self.parent,store.MIB,0)
         store.pin(*self.a)

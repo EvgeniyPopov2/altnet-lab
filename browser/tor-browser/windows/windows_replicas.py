@@ -112,7 +112,9 @@ def settings(state):
     except FileNotFoundError:
         return dict(quota=0, reserve=512*MIB, automatic=False)
     require(isinstance(cfg, dict) and set(cfg) in ({"quota","reserve","automatic"},{"quota","reserve","automatic","repair"},
-            {"quota","reserve","automatic","repair","balance"}) and type(cfg.get("balance",False)) is bool
+            {"quota","reserve","automatic","repair","balance"},
+            {"quota","reserve","automatic","repair","balance","assist","accept"})
+            and all(type(cfg.get(k,False)) is bool for k in ("balance","assist","accept"))
             and type(cfg.get("repair",False)) is bool
             and type(cfg["automatic"]) is bool and all(type(cfg[k]) is int and
             0 <= cfg[k] <= 8388608*MIB for k in ("quota","reserve")))
@@ -193,10 +195,13 @@ def tor_control(command,stream):
             auto = command.get("automatic",False)
             repair = command.get("repair",False)
             balance=command.get("balance",False)
+            assist,accept=command.get("assist",False),command.get("accept",False)
+            require(type(assist) is bool and type(accept) is bool and command.get("extend",False) is False)
             require(type(balance) is bool and type(repair) is bool and type(auto) is bool and command.get("distribute",False) is False
                     and all(type(v) is int and 0 <= v <= 8388608 for v in (quota,reserve)))
             cfg = dict(quota=quota*MIB,reserve=reserve*MIB,automatic=auto and quota>0,
-                       repair=auto and quota>0 and repair,balance=auto and quota>0 and balance)
+                       repair=auto and quota>0 and repair,balance=auto and quota>0 and balance,
+                       assist=auto and quota>0 and assist,accept=auto and quota>0 and accept)
             store(state/"policy.json",json.dumps(cfg).encode("ascii"))
         elif op == "unpin":
             path = existing(state,cid)
@@ -209,6 +214,8 @@ def tor_control(command,stream):
             require(status["quota"] and (op != "mirror" or status["automatic"] and not status["relief"]
                     and not os.path.lexists(exclusion(state,cid))))
             require(not command.get("repair") or status.get("repair") is True)
+            if command.get("via"):
+                require(op=="mirror" and group is None and not command.get("repair") and status.get("accept") is True)
             require(existing(state,cid) in (None,path))
             if os.path.lexists(path):
                 read(cid,state=state,group=group)

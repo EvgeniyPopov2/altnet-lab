@@ -49,8 +49,10 @@ try{
         window.ops.push(op);
         if(op==="configure"){s.quota=value.quota*mib;s.reserve=value.reserve*mib;s.automatic=value.automatic;s.distribute=value.distribute;s.striped=value.striped;s.custodians=value.striped?2:0;s.repair=value.repair;
           s.balance=value.balance;
+          Object.assign(s,{assist:value.assist,accept:value.accept,extend:value.extend});
           s.publication={cid,bytes:1406147};
-          s.health={owners:2,groups:[1,0,1],available:true,full:0,tolerated:0,relief:1,stable:false,stableGroups:1,stableFull:0,validUntil:Date.now()+140000};
+          if(value.extend)s.custodians=1;
+          s.health=value.extend?{owners:1,groups:[0,0,0],full:1,available:true,tolerated:0,stable:true,stableFull:1,stableGroups:0,relief:0,indirect:true,validUntil:Date.now()+140000}:{owners:2,groups:[1,0,1],available:true,full:0,tolerated:0,relief:1,stable:false,stableGroups:1,stableFull:0,validUntil:Date.now()+140000};
         }
         if(op==="status")s.inspected=key?{cid:key,health:s.health}:undefined;
         if(op==="pin"){
@@ -102,7 +104,10 @@ try{
     await control("balance").check();
     await control("distribute").check();
     assert.ok(!await control("striped").isChecked());
+    assert.ok(!await control("extend").isChecked());
+    await control("extend").check();
     await control("striped").check();
+    assert.equal(await control("extend").count(),0);
     await control("reserve").fill("-1");
     await dialog.locator('[data-copy-preset="128"]').click();
     assert.ok(await control("apply").isDisabled());
@@ -171,6 +176,23 @@ try{
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
     await dialog.evaluate(el=>{el.scrollTop=0;});
     if(shots)await p.screenshot({animations:"disabled",path:join(shots,"storage-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
+    await control("striped").uncheck();
+    for(const k of ["extend","assist","accept"]){
+      assert.ok(!await control(k).isChecked());
+      await control(k).check();
+    }
+    await control("apply").click();
+    await dialog.locator('[data-copy-indirect="yes"]').waitFor();
+    await control("close").click();
+    await p.locator("[data-tor-copies]").first().click();
+    for(const k of ["extend","assist","accept"])assert.ok(await control(k).isChecked());
+    await dialog.getByText("Полные копии · 1 из 2 целевых").waitFor();
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await control("indirect").evaluate(el=>el.scrollIntoView({block:"center"}));
+    if(shots)await p.screenshot({animations:"disabled",path:join(shots,"tor-relay-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
+    await control("auto").uncheck();
+    await control("auto").check();
+    for(const k of ["assist","accept"])assert.ok(!await control(k).isChecked());
     await control("close").click();
     await p.evaluate(cid=>{
       window.fastOps=[];

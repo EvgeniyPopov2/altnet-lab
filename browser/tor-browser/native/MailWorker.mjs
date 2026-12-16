@@ -141,23 +141,26 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     }catch{job.abort();}
   }
   // Фоновая передача занимает не более одного из двух слотов. Она
-  // привязана к конкретному подтверждённому автору без поиска у соседей.
+  // привязана к карточке автора или к свежему подтверждению посредника.
   async function mirrorSite(event,child){
     const {index,cid,bytes}=event;
     if(!saveMirror || mirroring || reads.size || !snapshot?.replicaScope ||
        !Number.isSafeInteger(bytes) || bytes<=0 || bytes>72*1024*1024 ||
        typeof cid!=="string" || !/^b[a-z2-7]{58}$/.test(cid))return;
     const route=snapshot.routes.find(r=>r.index===index && r.showcase);
+    const via=event.via===true,permit=offers.get(index)?.permit;
+    if(via && (event.striped || permit?.cid!==cid || permit.bytes!==bytes))return;
     const check=()=>{
       valid();
       if(child!==proc || !route || phase!=="listening" || route.expires<=Date.now()/1000 ||
-         !sources.get(index)?.includes(cid))throw Error();
+         (via?(!sources.has(index) || offers.get(index)?.permit!==permit || offers.get(index).until<=Date.now()):
+              !sources.get(index)?.includes(cid)))throw Error();
     };
     check();
     mirroring=true;
     try{
       const assignment=event.striped===true?{}:undefined;
-      const car=await download(child,route,cid,check,Date.now()+110000,false,bytes,assignment);
+      const car=await download(child,route,cid,check,Date.now()+(via?180000:110000),via,bytes,assignment,undefined,undefined,via);
       check();
       if(car===null){
         standby.set(index,{cid,bytes,issued:Date.now()});
@@ -168,8 +171,13 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       if(!assignment?.packed)await box.verifyMirror(car,cid);
       check();
       const received=car.byteLength; // Передача буфера процессу записи может отсоединить его.
-      await saveMirror(cid,car,check,assignment?.group,assignment?.packed);
-      transfers.placedBytes+=received;
+      if(via){
+        await saveMirror(cid,car,check,undefined,undefined,false,true);
+        transfers.viaBytes=(transfers.viaBytes??0)+received;
+      }else{
+        await saveMirror(cid,car,check,assignment?.group,assignment?.packed);
+        transfers.placedBytes+=received;
+      }
     }finally{mirroring=false;}
   }
   function pruneStandby(){
@@ -300,6 +308,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     const groups=[0,1,2].map(g=>count(live.filter(r=>r.group===g)));
     return {
       owners:count(live),full:count(live.filter(r=>r.full)),groups,
+      ...(publication && live.some(r=>r.full && r.offer.indirect===cid)?{indirect:true}:{}),
       available:losses(live)>0,tolerated:Math.max(0,losses(live)-1),
       stable:losses(stable)>0,stableFull:count(stable.filter(r=>r.full)),
       stableGroups:[0,1,2].filter(g=>stable.some(r=>r.group===g)).length,
@@ -408,7 +417,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     }
     throw Error("У проверенных контактов Tor нет доступной копии");
   }
-  function download(child,{index,expires},cid,scope,deadline,replica,mirror,assignment,parts,repair){
+  function download(child,{index,expires},cid,scope,deadline,replica,mirror,assignment,parts,repair,via=false){
     return new Promise((resolve,reject)=>{
       const lookup=++request;
       let watch;
@@ -430,7 +439,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       }
       reads.set(lookup,job);
       watch=after(checkScope,500);
-      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
+      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,...(via?{via:true}:{}),...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
     });
   }
   const schedule=ms=>{
@@ -519,7 +528,25 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           if(("relief" in offer && offer.relief!==true) || typeof offer?.salt!=="string" || !/^[0-9a-f]{32}$/.test(offer.salt) ||
              !Array.isArray(offer.tags) || !offer.tags.length || offer.tags.length>256 ||
              !offer.tags.every(t=>typeof t==="string"&&/^[0-9a-f]{64}$/.test(t)))throw Error();
-          offers.set(index,{salt:offer.salt,tags:new Set(offer.tags),until:Date.now()+150000,repair:event.repair,relief:offer.relief===true});
+          // Соль меняется при каждом опросе. Сохраняем разрешение на идущую
+          // загрузку только при повторной проверке того же CID и размера.
+          const tags=new Set(offer.tags);
+          let permit;
+          if(event.recommendation){
+            const {cid,bytes}=event.recommendation;
+            if(typeof cid!=="string" || !/^b[a-z2-7]{58}$/.test(cid) ||
+               !Number.isSafeInteger(bytes) || bytes<=0 || bytes>72*1024*1024)throw Error();
+            const tag=await digest("altnet-replica-v1:"+offer.salt+":"+cid);
+            valid();
+            if(child!==proc || !sources.has(index))return;
+            if(tags.has(tag)){
+              const previous=offers.get(index);
+              permit=previous?.until>Date.now() && previous.permit?.cid===cid && previous.permit.bytes===bytes
+                ?previous.permit:{cid,bytes};
+            }
+          }
+          offers.set(index,{salt:offer.salt,tags,permit,until:Date.now()+150000,repair:event.repair,
+                            relief:offer.relief===true,indirect:event.indirect});
           void repair(child).catch(()=>{});
           return;
         }
@@ -540,7 +567,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
             ok=true;
           }catch{sources.delete(route.index);offers.delete(route.index);}
           valid();
-          await child.stdin.write(JSON.stringify({seq:sequence,ok})+"\n");
+          await child.stdin.write(JSON.stringify({seq:sequence,ok,...(ok?{verified:sources.get(route.index)}:{})})+"\n");
           return;
         }
         if(event.type==="deviceProbe"){

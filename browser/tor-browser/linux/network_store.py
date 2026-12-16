@@ -76,10 +76,11 @@ def save_policy(state,cfg,name="policy.json"):
     finally:tmp.unlink(missing_ok=True)
 
 
-def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=None,striped=None,repair=None,balance=None):
+def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=None,striped=None,repair=None,balance=None,
+              extend=None,assist=None,accept=None):
     if any(type(n) is not int or not 0<=n<2**63 for n in (quota,reserve)):
         raise ValueError("Проверьте квоту и резерв")
-    if any(v is not None and type(v) is not bool for v in (automatic,distribute,striped,repair,balance)):
+    if any(v is not None and type(v) is not bool for v in (automatic,distribute,striped,repair,balance,extend,assist,accept)):
         raise ValueError()
     with policy_lock(state):
         cfg=settings(state)
@@ -107,7 +108,11 @@ def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=Non
             if repair is not None:cfg["repair"]=repair
             if not quota:cfg["automatic"]=False
             if balance is not None:cfg["balance"]=balance
+            for name,value in (("extend",extend),("assist",assist),("accept",accept)):
+                if value is not None:cfg[name]=value
+            if not cfg.get("distribute") or cfg.get("striped"):cfg["extend"]=False
             if not cfg.get("automatic"):
+                cfg["assist"]=cfg["accept"]=False
                 cfg["repair"]=False
                 cfg["balance"]=False
         if not state and not quota and (STATE/"contacts.json").exists():
@@ -210,7 +215,11 @@ def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=Fals
     with policy_lock(state):
         cfg=settings(state)
         if not cfg or not cfg["quota"]:raise ValueError("Выделите место для публичных реплик")
-        if via and (not issuer or not consent(issuer)["accept"]):raise ValueError("Приём через знакомых отключён")
+        if via:
+            permitted=consent(issuer)["accept"] if issuer else (
+                state and state!=STATE and cfg.get("accept") is True)
+            if not permitted or not automatic or group is not None or repair:
+                raise ValueError("Приём через знакомых отключён")
         if issuer is not None:
             if state!=STATE or not automatic or group is not None:raise ValueError()
             cfg=fast_policy(issuer,cfg)
@@ -313,7 +322,8 @@ def tor_status(state):
             suggested=0
         return dict(quota=0,reserve=512*MIB,used=0,free=free,additional=0,online=free is not None,items=[],
                     suggestedMiB=suggested,automatic=False,distribute=False)
-    flags=dict(balance=cfg.get("balance") is True,repair=cfg.get("repair") is True,striped=cfg.get("striped") is True,automatic=cfg.get("automatic") is True,distribute=cfg.get("distribute") is True)
+    flags={name:cfg.get(name) is True for name in
+           ("automatic","distribute","balance","repair","striped","extend","assist","accept")}
     try:
         with store(cfg) as fd:
             usage=capacity(fd,cfg)
@@ -362,10 +372,11 @@ def tor_control(command,stream):
         quota,reserve=command["quota"],command["reserve"]
         if not all(type(v) is int and 0<=v<=8388608 for v in (quota,reserve)):raise ValueError()
         configure(state,quota*MIB,reserve*MIB,state=state,automatic=command.get("automatic"),
-                  distribute=command.get("distribute"),striped=command.get("striped"),repair=command.get("repair"),balance=command.get("balance"))
+                  distribute=command.get("distribute"),striped=command.get("striped"),repair=command.get("repair"),balance=command.get("balance"),
+                  extend=command.get("extend"),assist=command.get("assist"),accept=command.get("accept"))
     elif op in ("pin","mirror"):
         pin(command["cid"],stream.read(MAX_CAR+1),state=state,automatic=op=="mirror",group=command.get("group"),
-            packed=command.get("packed"),repair=command.get("repair",False))
+            packed=command.get("packed"),repair=command.get("repair",False),via=command.get("via",False))
     elif op=="unpin":
         cid=site_cid(command["cid"])
         with policy_lock(state):

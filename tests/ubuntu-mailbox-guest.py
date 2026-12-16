@@ -16,7 +16,7 @@ if media:
     meta=json.loads((root/'atlas-meta.json').read_text(encoding="ascii"))
     material,publication_size=meta["cid"],meta["size"]
     import re
-    assert re.fullmatch("b[a-z2-7]{58}",material) and 1024**2<publication_size<3*1024**2
+    assert re.fullmatch("b[a-z2-7]{58}",material) and 1024**2<publication_size<24*1024**2
 managed = False
 browser_pid = None
 linux = Path('/opt/altnet-browser/Browser/altnet-linux')
@@ -325,6 +325,20 @@ def private_pair():
             continue
     return found
 
+def mailbox_output():
+    # Только счётчик вывода процесса нашего одноразового профиля, без данных канала.
+    parents=set()
+    for pid,started in private_pair():
+        fields=(Path('/proc')/pid/'stat').read_text().split()
+        assert fields[21]==started
+        parents.add(Path('/proc')/fields[3])
+    assert len(parents)==1
+    path=parents.pop()
+    fields=(path/'stat').read_text().rsplit(')',1)[1].split()
+    assert fields[1]==str(browser_pid)
+    count=int(dict(row.split(': ') for row in (path/'io').read_text().splitlines())['wchar'])
+    return (path.name,fields[19]),count
+
 def lock():
     global phase
     phase='lock'
@@ -394,12 +408,32 @@ def configure_distribution(author,striped=False,heal=False):
     """,author,striped,heal),phase,15)
     click(browser,'dialog[open] [data-copy-close]')
 
+def neighbor_action(role):
+    global phase
+    phase='neighbor-controls'
+    assert role in ('extend','assist','accept','confirmed')
+    click(browser,'[data-tor-copies]')
+    if role=='confirmed':
+        wait(lambda:visible('[data-copy-coverage="1"] [data-copy-indirect="yes"]'),phase,20)
+    else:
+        selector='[data-copy-'+role+']'
+        wait(lambda:visible(selector),phase,12)
+        assert not browser.panel("return win.document.querySelector(args[0]).checked;",selector)
+        click(browser,selector)
+        wait(lambda:visible('[data-copy-apply]:not(:disabled)'),phase,5)
+        click(browser,'[data-copy-apply]')
+        wait(lambda:browser.panel("""
+          const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+          return s[args[0]]===true && ['extend','assist','accept'].every(k=>k===args[0]||!s[k]);
+        """,role),phase,15)
+    click(browser,'dialog[open] [data-copy-close]')
+
 def has_auto_copy():
     global phase
     phase='verify-distribution'
     assert not (root/'atlas.car').exists()
     value=replica_state()
-    assert value in ([128*1024*1024,0,''],[128*1024*1024,1056,material])
+    assert value in ([128*1024*1024,0,''],[128*1024*1024,publication_size,material])
     assert browser.panel("""
         const rows=await win.altNetRecords.batch('altnet-ipfs-site-cache',Cu.cloneInto(
           ['anon','fast'].map(p=>({op:'read',key:'profile:'+p+':'+args[0]})),content));
@@ -668,6 +702,7 @@ def run():
                 send(status='ready')
                 locked=False
                 initial_pair=None
+                before_copy=None
                 marker=Path(folder)/'.local/share/altnet/bridge-client/enabled'
                 blocked=False
                 while True:
@@ -686,6 +721,21 @@ def run():
                         send(status='site')
                     elif op=='part':
                         send(status='part',group=check_pair())
+                    elif op in ('extend','assist','accept-neighbor','confirmed-neighbor'):
+                        neighbor_action(op.split('-')[0])
+                        send(status='checked')
+                    elif op=='measure-copy':
+                        pair,count=mailbox_output()
+                        if before_copy is None:before_copy=(pair,count)
+                        assert before_copy[0]==pair and count>=before_copy[1]
+                        send(status='measured',delta=count-before_copy[1])
+                    elif op=='neighbor-status':
+                        value=browser.panel("""
+                          const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                          return [s.custodians??0,!!s.health?.indirect,s.transfers?.placedBytes??0,
+                                  s.transfers?.viaBytes??0,!!s.extend,!!s.assist,!!s.accept];
+                        """)
+                        send(status='neighbors',values=value)
                     elif op=='traffic':
                         value=browser.panel("""
                           const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
