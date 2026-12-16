@@ -114,7 +114,7 @@ def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=Non
             # Изменение квоты хранителя не выключает публикацию автора.
             with os.fdopen(os.open(STATE/"contacts.json",os.O_RDONLY|NOFOLLOW),"rb") as f:
                 rights=json.loads(f.read(512))
-            rights["automatic"]=False
+            rights.update(automatic=False,assist=False,accept=False)
             save_policy(STATE,rights,"contacts.json")
         save_policy(state or STATE,cfg)
 
@@ -150,23 +150,26 @@ def consent(issuer):
     # Разрешения быстрого профиля привязаны к владельцу. Рабочие ключи сюда не попадают.
     if not isinstance(issuer,str) or not re.fullmatch("[0-9a-f]{64}",issuer):raise ValueError()
     token=hashlib.sha256(issuer.encode("ascii")).hexdigest()
-    result=dict(automatic=False,distribute=False)
+    result=dict(automatic=False,distribute=False,extend=False,assist=False,accept=False)
     try:
         with os.fdopen(os.open(STATE/"contacts.json",os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK),"rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):raise ValueError()
             value=json.loads(f.read(512))
         if isinstance(value,dict) and value.get("owner")==token:
-            result.update(automatic=value.get("automatic") is True,distribute=value.get("distribute") is True)
+            result.update({key:value.get(key) is True for key in result})
+            if not result["automatic"]:result.update(assist=False,accept=False)
+            if not result["distribute"]:result["extend"]=False
     except FileNotFoundError:pass
     return dict(result,owner=token)
 
 
-def set_consent(issuer,automatic,distribute):
-    if type(automatic) is not bool or type(distribute) is not bool:raise ValueError()
+def set_consent(issuer,automatic,distribute,*,extend=False,assist=False,accept=False):
+    if any(type(x) is not bool for x in (automatic,distribute,extend,assist,accept)):raise ValueError()
+    if (extend and not distribute) or ((assist or accept) and not automatic):raise ValueError()
     with policy_lock():
         opts=consent(issuer)
         if automatic and not (settings() or {}).get("quota"):raise ValueError()
-        opts.update(automatic=automatic,distribute=distribute)
+        opts.update(automatic=automatic,distribute=distribute,extend=extend,assist=assist,accept=accept)
         save_policy(STATE,opts,"contacts.json")
 
 
@@ -201,12 +204,13 @@ def accepts(state,cid,size,*,issuer=None):
                 and not needs_relief(cfg,space["used"],space["free"],len(entries)))
 
 
-def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=False,issuer=None):
+def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=False,issuer=None,via=False):
     data=for_storage(data,cid,group,automatic,packed,repair)
     name=part_name(cid,group)
     with policy_lock(state):
         cfg=settings(state)
         if not cfg or not cfg["quota"]:raise ValueError("Выделите место для публичных реплик")
+        if via and (not issuer or not consent(issuer)["accept"]):raise ValueError("Приём через знакомых отключён")
         if issuer is not None:
             if state!=STATE or not automatic or group is not None:raise ValueError()
             cfg=fast_policy(issuer,cfg)
@@ -410,18 +414,20 @@ elif __name__=="__main__":
     contacts=sub.add_parser("contacts")
     contacts.add_argument("--automatic",action="store_true")
     contacts.add_argument("--distribute",action="store_true")
+    for option in ("extend","assist","accept"):contacts.add_argument("--"+option,action="store_true")
     put=sub.add_parser("pin");put.add_argument("cid")
     remove=sub.add_parser("unpin");remove.add_argument("cid")
     args=ap.parse_args()
     issuer=sys.stdin.buffer.readline(66).decode("ascii").strip() if args.account else None
-    if args.op=="contacts":set_consent(issuer,args.automatic,args.distribute)
+    if args.op=="contacts":
+        set_consent(issuer,args.automatic,args.distribute,extend=args.extend,assist=args.assist,accept=args.accept)
     elif args.op=="configure":configure(args.directory,args.quota_gib*GIB,args.reserve_gib*GIB)
     elif args.op=="pin":pin(args.cid,sys.stdin.buffer.read(MAX_CAR+1))
     elif args.op=="unpin":fast_remove(args.cid)
     result=status()
     if issuer:
         opts=consent(issuer)
-        result["contacts"]={k:opts[k] for k in ("automatic","distribute")}
+        result["contacts"]={k:opts[k] for k in ("automatic","distribute","extend","assist","accept")}
         if opts["automatic"] and result.get("online"):
             result["relief"]=needs_relief(dict(result,automatic=True,balance=True),result["used"],result["free"],result["count"])
     print(json.dumps(result))

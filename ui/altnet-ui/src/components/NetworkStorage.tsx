@@ -6,9 +6,9 @@ import TorCopies from "./TorCopies";
 import {SpaceMeter,type Space} from "./StorageOverview";
 import {fmt} from "./storageFormat";
 
-type Permissions={automatic:boolean;distribute:boolean};
+type Permissions={automatic:boolean;distribute:boolean;extend?:boolean;assist?:boolean;accept?:boolean};
 type Usage = Space & {directory?:string;count?:number;contacts?:Permissions;
-  stats?:{copies:number;relief:number;published:boolean;stored:number;received:number}};
+  stats?:{copies:number;relief:number;published:boolean;stored:number;received:number;indirect?:boolean;viaStored?:number;assisting?:boolean}};
 const gib=2**30;
 
 export default function NetworkStorage({panic}:{panic:boolean}){
@@ -74,7 +74,7 @@ function Storage(){
     }catch{if(run===revision.current)setNote("Не удалось проверить CAR и корневой CID.");}
     finally{setBusy(false);}
   }
-  return <details data-fast-store className="tor-copies tc-fast px-4 py-2 text-sm" onToggle={e=>{setOpen(e.currentTarget.open);setDraft(undefined);}}>
+  return <details data-fast-store className="tor-copies tc-fast px-4 py-2 text-sm" onToggle={e=>{if(e.target===e.currentTarget){setOpen(e.currentTarget.open);setDraft(undefined);}}}>
     <summary>Место для сети</summary>
     {open && <div className="grid gap-2 py-2">
       {usage&&<SpaceMeter usage={usage}/>}
@@ -83,25 +83,50 @@ function Storage(){
         <strong className="tc-kicker">Проверенные контакты</strong>
         <fieldset disabled={busy}>
           <label className="tc-choice"><input type="checkbox" data-fast-publish checked={rights.distribute}
-            onChange={e=>setDraft({...rights,distribute:e.target.checked})}/>
+            onChange={e=>setDraft({...rights,distribute:e.target.checked,extend:e.target.checked&&rights.extend})}/>
             <span><b>Распределять мой сайт</b>Только активный сайт из моей подписанной карточки, опубликованный для Yggdrasil. Цель — два разных хранителя.</span>
           </label>
           <label className="tc-choice"><input type="checkbox" data-fast-auto checked={rights.automatic}
-            disabled={!usage.quota&&!rights.automatic} onChange={e=>setDraft({...rights,automatic:e.target.checked})}/>
+            disabled={!usage.quota&&!rights.automatic} onChange={e=>setDraft({...rights,automatic:e.target.checked,assist:e.target.checked&&rights.assist,accept:e.target.checked&&rights.accept})}/>
             <span><b>Принимать и раздавать копии</b>{usage.quota?
               "Все закреплённые публичные сайты станут доступны проверенным контактам. При заполнении лимита на 90% или нехватке места приём приостановится.":
               "Сначала укажите каталог и выделите место ниже. Публичные файлы хранятся без шифрования."}</span>
           </label>
-          <button type="button" className="tc-primary" data-fast-apply disabled={rights.automatic===usage.contacts.automatic && rights.distribute===usage.contacts.distribute}
+          <details className="tc-neighbors" data-fast-neighbors>
+            <summary>Через общих знакомых</summary>
+            <p>Один посредник. Новые контакты не добавляются. Адреса и карточки участников остаются у знакомого.</p>
+            <label className="tc-choice"><input type="checkbox" data-fast-extend disabled={!rights.distribute}
+              checked={!!rights.extend} onChange={e=>setDraft({...rights,extend:e.target.checked})}/>
+              <span><b>Найти хранителя для моего сайта</b>{rights.distribute?
+                "Если прямых копий мало, знакомый может предложить мой сайт своему контакту.":"Сначала включите распределение своего сайта."}</span>
+            </label>
+            <label className="tc-choice"><input type="checkbox" data-fast-assist disabled={!rights.automatic}
+              checked={!!rights.assist} onChange={e=>setDraft({...rights,assist:e.target.checked})}/>
+              <span><b>Помогать с поиском</b>{rights.automatic?
+                "Передавать по просьбе автора проверенную копию с этого диска одному добровольцу за раз.":"Для помощи включите приём и раздачу копий."}</span>
+            </label>
+            <label className="tc-choice"><input type="checkbox" data-fast-accept disabled={!rights.automatic}
+              checked={!!rights.accept} onChange={e=>setDraft({...rights,accept:e.target.checked})}/>
+              <span><b>Принимать по рекомендации</b>{rights.automatic?
+                "Доверять выбору знакомого, даже если вы не знаете автора. Сайт проверяется по CID и занимает место из общей квоты быстрого профиля.":"Для получения включите приём и раздачу копий."}</span>
+            </label>
+          </details>
+          <button type="button" className="tc-primary" data-fast-apply disabled={!(["automatic","distribute","extend","assist","accept"] as const)
+            .some(k=>!!rights[k]!==!!usage.contacts?.[k])}
             onClick={()=>void perform("contacts")}>Применить разрешения</button>
         </fieldset>
         {usage.contacts.distribute && <div className="tc-report" data-fast-report={usage.stats?.copies??0}>
           {usage.stats?.published?<><b>Копий у контактов · {usage.stats.copies} из 2 целевых</b>
             <p>Допустимо отключений — {Math.max(0,usage.stats.copies-1)}. Просят разгрузки — {usage.stats.relief}.</p>
-            <p>По объявлениям за 150 секунд. Несколько устройств владельца считаются вместе.</p></>:
+            <p>По объявлениям за 150 секунд. Несколько устройств владельца считаются вместе.</p>
+            {usage.contacts.extend&&<p data-fast-indirect={usage.stats.indirect?"yes":"no"}>{usage.stats.indirect?
+              "Знакомый подтвердил копию у своего контакта. В число прямых копий она не входит.":
+              usage.stats.copies-usage.stats.relief>=2?"Прямых копий достаточно.":"Ждём подтверждения от знакомого."}</p>}</>:
             <p>Ожидаем публикацию для Yggdrasil с CID из вашей карточки.</p>}
         </div>}
         {usage.contacts.automatic && <p data-fast-traffic>Принято за сеанс · {usage.stats?.stored??0} · {fmt(usage.stats?.received??0)}</p>}
+        {usage.contacts.assist&&usage.stats?.assisting&&<p data-fast-help>Копия предложена добровольцу.</p>}
+        {usage.contacts.accept&&<p data-fast-received>По рекомендации за сеанс · {usage.stats?.viaStored??0}</p>}
         <p>Обмен идёт при открытом быстром профиле. Во время звонка передача копий приостанавливается.</p>
       </section>:<p>Для обмена с контактами разблокируйте быстрый профиль и дождитесь подключения к Yggdrasil.</p>}
       <button disabled={busy} onClick={()=>{invalidate();setDraft(undefined);setRefresh(n=>n+1);}}>Обновить с диска</button>

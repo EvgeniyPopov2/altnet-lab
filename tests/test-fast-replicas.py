@@ -230,4 +230,159 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         self.sync.fetch_copy.assert_not_awaited()
 
 
+    def stamped(self):
+        salt="d"*32
+        return dict(salt=salt,tags=[fast.tag(salt,self.cid)])
+
+    async def forward(self):
+        store.set_consent(self.id,True,False,assist=True)
+        store.pin(self.cid,self.data)
+        m=self.manager
+        m.observe(self.peers[0],self.plan,{"ask":self.cid})
+        m.observe(self.peers[1],{},dict(accept=True))
+        await m.refresh()
+        m.plan_neighbors()
+        return m
+
+    async def test_only_one_indirect_target_and_no_identity_in_payload(self):
+        m=await self.forward()
+        a,b,c=self.peers[:3]
+        m.observe(c,{},dict(accept=True))
+        m.plan_neighbors()
+        offer=m.neighbor_payload(b,m.announce())
+        self.assertEqual(offer,dict(assist=True,offer=self.cid,size=len(self.data)))
+        self.assertTrue(m.can_forward(b,self.cid))
+        self.assertFalse(m.can_forward(c,self.cid))
+        self.assertEqual(m.neighbor_payload(c,m.announce()),dict(assist=True))
+        m.assigned_until=0
+        m.plan_neighbors()
+        self.assertTrue(m.can_forward(c,self.cid))
+        self.assertFalse(m.can_forward(b,self.cid))
+        m.observe(c,self.stamped(),dict(accept=True))
+        m.plan_neighbors()
+        self.assertIsNone(m.assignment)
+        self.assertEqual(m.neighbor_payload(a,m.announce()),dict(assist=True,found=self.cid))
+        self.assertNotIn("found",m.neighbor_payload(b,m.announce()))
+
+    async def test_relay_requires_current_signed_card_and_fresh_request(self):
+        m=await self.forward()
+        a,b=self.peers[:2]
+        self.assertTrue(m.can_forward(b,self.cid))
+        m.sites[a["id"]]=[]
+        self.assertFalse(m.can_forward(b,self.cid))
+        m.sites[a["id"]]=[self.cid]
+        m.offers[a["dev"]]=(0,self.plan)
+        self.assertFalse(m.can_forward(b,self.cid))
+        m.observe(a,self.plan)
+        m.plan_neighbors()
+        self.assertIsNone(m.assignment)
+        m.observe(a,self.plan,{"ask":self.cid})
+        m.plan_neighbors()
+        store.set_consent(self.id,True,False)
+        self.assertFalse(m.can_forward(b,self.cid))
+        self.assertFalse(m.neighbor_payload(b,m.announce()))
+
+    async def test_relay_never_counts_as_direct_or_grants_another_hop(self):
+        m=self.manager
+        m.publication=(self.cid,len(self.data),None)
+        m.rights=dict(extend=True)
+        a,b=self.peers[:2]
+        m.observe(a,self.stamped(),dict(assist=True))
+        m.plan_neighbors()
+        m.observe(a,self.stamped(),dict(assist=True,found=self.cid))
+        m.plan_neighbors()
+        self.assertTrue(m.report()["indirect"])
+        self.assertEqual(m.report()["copies"],1)
+        self.assertEqual(m.plan[a["dev"]],dict(ask=self.cid))
+        m.observe(b,self.stamped(),dict(assist=True))
+        m.plan_neighbors()
+        self.assertFalse(m.report()["indirect"])
+        self.assertFalse(m.plan)
+        m.observe(b,dict(self.stamped(),relief=True),dict(assist=True))
+        m.plan_neighbors()
+        self.assertEqual(m.plan,{b["dev"]:dict(ask=self.cid)})
+        # После паузы прежнее подтверждение от a не относится к новому запросу у b.
+        self.assertFalse(m.report()["indirect"])
+        m.observe(b,dict(self.stamped(),relief=True),dict(assist=True,found=self.cid))
+        m.plan_neighbors()
+        self.assertTrue(m.report()["indirect"])
+        self.assertEqual(m.report()["copies"],2)
+
+    async def test_unanswered_request_rotates_and_late_receipt_is_not_counted(self):
+        m=self.manager
+        m.publication=(self.cid,len(self.data),None)
+        m.rights=dict(extend=True)
+        a,b=self.peers[:2]
+        for p in (a,b):m.observe(p,dict(self.stamped(),relief=True),dict(assist=True))
+        m.plan_neighbors()
+        self.assertEqual(m.plan,{a["dev"]:dict(ask=self.cid)})
+        m.helper_until=0
+        m.plan_neighbors()
+        self.assertEqual(m.plan,{b["dev"]:dict(ask=self.cid)})
+        m.observe(a,self.stamped(),dict(assist=True,found=self.cid))
+        m.plan_neighbors()
+        self.assertFalse(m.report()["indirect"])
+        m.observe(b,dict(self.stamped(),relief=True),dict(assist=True,found=self.cid))
+        m.helper_until=0
+        m.plan_neighbors()
+        self.assertTrue(m.report()["indirect"])
+        self.assertEqual(m.plan,{b["dev"]:dict(ask=self.cid)})
+        m.rights={}
+        m.plan_neighbors()
+        self.assertIsNone(m.helper)
+        self.assertFalse(m.report()["indirect"])
+
+    async def test_referred_commit_requires_explicit_opt_in(self):
+        m=self.manager
+        store.set_consent(self.id,True,False)
+        p=self.peers[0]
+        m.sites.clear()
+        near=dict(assist=True,offer=self.cid,size=len(self.data))
+        m.observe(p,self.stamped(),near)
+        await m.tick()
+        self.assertIsNone(m.download)
+        store.set_consent(self.id,True,False,accept=True,assist=True)
+        await m.refresh()
+        await m.tick()
+        await m.download["task"]
+        self.sync.fetch_copy.assert_awaited_once_with(p,self.cid,len(self.data),via=True)
+        key=m.report()["pending"]
+        self.assertTrue(key)
+        m.observe(p,self.stamped())
+        with self.assertRaises(ValueError):await m.command(dict(op="commit",id=key,cid=self.cid))
+        m.observe(p,self.stamped(),near)
+        store.set_consent(self.id,True,False)
+        with self.assertRaises(ValueError):await m.command(dict(op="commit",id=key,cid=self.cid))
+        self.assertFalse(store.available(self.cid))
+        store.set_consent(self.id,True,False,accept=True,assist=True)
+        await m.command(dict(op="commit",id=key,cid=self.cid))
+        self.assertEqual(m.report()["viaStored"],1)
+        m.observe(self.peers[1],{},dict(accept=True))
+        await m.tick()
+        self.assertIsNone(m.assignment)
+        self.assertNotIn("offer",m.neighbor_payload(self.peers[1],m.announce()))
+
+    def test_strict_neighbor_policy_and_formats(self):
+        for option in ("extend","assist","accept"):
+            with self.assertRaises(ValueError):store.set_consent(self.id,False,False,**{option:True})
+        store.set_consent(self.id,True,True,extend=True,assist=True,accept=True)
+        store.configure(self.root,0,0)
+        policy=store.consent(self.id)
+        self.assertTrue(policy["extend"])
+        self.assertFalse(policy["assist"] or policy["accept"])
+        for bad in (dict(ask=self.cid),dict(assist=True,offer=self.cid),dict(accept=1),dict(assist=False),
+                    dict(owner=self.id),dict(assist=True,offer=self.cid,size=0),dict(found=self.cid)):
+            with self.assertRaises(ValueError):fast.parse_neighbor(bad,self.stamped())
+        with self.assertRaises(ValueError):fast.parse_neighbor(dict(assist=True,offer=self.cid,size=1),{})
+
+    async def test_withdrawal_while_sending_prevents_bytes(self):
+        m=await self.forward()
+        writer=SimpleNamespace(write=unittest.mock.Mock(),drain=AsyncMock())
+        async def revoke(*args):store.set_consent(self.id,True,False)
+        m.sync.write=revoke
+        with self.assertRaises(ValueError):await m.send(self.peers[1],dict(auto=True,via=True,cid=self.cid),writer)
+        writer.write.assert_not_called()
+        self.assertFalse(m.sending)
+
+
 if __name__=="__main__":unittest.main()

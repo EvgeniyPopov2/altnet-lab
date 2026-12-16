@@ -28,6 +28,10 @@
 .tc-fast section.tc-mode {padding:14px;border:1px solid var(--an-line);border-radius:12px}
 .tc-fast section .tc-kicker {margin-bottom:5px}
 .tc-fast input {min-width:0}
+.tc-neighbors {margin:12px 0;padding:10px 12px;border:1px solid var(--an-line);border-radius:10px;background:var(--an-panel)}
+.tc-neighbors summary {font-weight:700}
+.tc-neighbors .tc-choice:last-child {margin-bottom:2px}
+.tc-fast [data-fast-indirect=yes],.tc-fast [data-fast-help] {color:var(--an-accent)}
 .tc-fast [role=status] {color:var(--an-accent)}
 .tor-copies .tc-choice {display:flex;align-items:flex-start;gap:10px;padding:8px 0;cursor:pointer;font-size:12px;color:var(--an-muted,#bdc3ca)}
 .tor-copies .tc-choice b {display:block;font-size:13px;color:var(--an-ink,#edf1f3)}

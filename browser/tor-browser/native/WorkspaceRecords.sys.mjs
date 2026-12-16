@@ -972,6 +972,10 @@ async function replicaSettings(msg, changes) {
     if(!session || typeof value?.automatic!=="boolean" || typeof value?.distribute!=="boolean")throw Error();
     if(value.automatic)args.push("--automatic");
     if(value.distribute)args.push("--distribute");
+    for(const key of ["extend","assist","accept"]){
+      if(value[key]!==undefined && typeof value[key]!=="boolean")throw Error();
+      if(value[key]===true)args.push("--"+key);
+    }
   }else if(op==="configure"){
     if(typeof value?.directory!=="string" || !value.directory.startsWith("/") || value.directory.length>4096 ||
         ![value.quota,value.reserve].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8388608)) throw new Error();

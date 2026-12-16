@@ -174,11 +174,14 @@ try{
     await control("close").click();
     await p.evaluate(cid=>{
       window.fastOps=[];
-      const s={contacts:{distribute:false,automatic:false},stats:{published:true,copies:2,relief:1,received:1056,stored:1},online:true,directory:"/mnt/alt",quota:2**30,free:2**32,reserve:2**30,used:1056,additional:2**30-1056,items:[{cid,bytes:1056}],count:1};
+      const s={contacts:{distribute:false,automatic:false},stats:{published:true,copies:2,relief:1,received:1056,stored:1,indirect:true,viaStored:1},online:true,directory:"/mnt/alt",quota:2**30,free:2**32,reserve:2**30,used:1056,additional:2**30-1056,items:[{cid,bytes:1056}],count:1};
       window.altNetRecords.batch=async(bucket,[action])=>{
         if(bucket!=="replica-settings")throw Error("profile");
         window.fastOps.push(action.op);
-        if(action.op==="contacts")s.contacts=action.value;
+        if(action.op==="contacts"){
+          if(!action.value.automatic&&(action.value.assist||action.value.accept))throw Error("stale consent");
+          s.contacts=action.value;
+        }
         if(action.op==="unpin"){
           if(action.key!==cid)throw Error("cid");
           s.items=[];s.count=0;s.used=0;s.additional=s.quota;
@@ -189,10 +192,24 @@ try{
     },cid);
     await p.locator("[data-fast-store] > summary").click();
     const storage=p.locator("[data-fast-store]");
+    const neighbors=storage.locator("[data-fast-neighbors]");
+    await neighbors.locator("summary").click();
+    for(const key of ["extend","assist","accept"]){
+      const option=neighbors.locator("[data-fast-"+key+"]");
+      assert.ok(await option.isDisabled());
+      assert.ok(!await option.isChecked());
+    }
     await storage.locator("[data-fast-publish]").check();
     await storage.locator("[data-fast-auto]").check();
+    for(const key of ["extend","assist","accept"])await neighbors.locator("[data-fast-"+key+"]").check();
+    await neighbors.evaluate(el=>el.scrollIntoView({block:"center"}));
+    assert.ok(await storage.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    if(shots)await storage.screenshot({animations:"disabled",path:join(shots,"neighbors-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
+    await neighbors.locator("summary").click();
     await storage.locator("[data-fast-apply]").click();
     await storage.locator('[data-fast-report="2"]').waitFor();
+    await storage.locator('[data-fast-indirect="yes"]').waitFor();
+    assert.match(await storage.locator("[data-fast-received]").innerText(),/за сеанс · 1/);
     assert.match(await storage.locator("[data-fast-traffic]").innerText(),/Принято за сеанс · 1/);
     assert.ok(await storage.evaluate(el=>el.scrollWidth<=el.clientWidth));
     if(shots)await p.screenshot({animations:"disabled",path:join(shots,"mesh-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});

@@ -367,7 +367,16 @@ class Panel:
             self.wait("[data-identity-state=unlocked]")
             self.wait("[data-profile-card=contact]")
             return True
-        if op in ("fast_publish","fast_join","fast_status","fast_pressure","fast_release"):
+        if op=="fast_unknown":
+            self.home()
+            self.fast()
+            self.contacts()
+            return self.b.panel("""
+              const contacts=Array.from(win.document.querySelectorAll('button[data-identity-contact]'));
+              return contacts.some(e=>e.dataset.identityContact===args[0]) &&
+                !contacts.some(e=>e.dataset.identityContact===args[1]);
+            """,data["known"],data["other"])
+        if op in ("fast_publish","fast_join","fast_status","fast_pressure","fast_release","fast_neighbor","fast_remove_fixture","fast_confirmed_ui"):
             assert Path.home()==Path("/tmp/home") and not Path("/etc/altnet-browser/mesh.json").exists()
             if op=="fast_status":
                 return self.b.panel("""
@@ -376,6 +385,8 @@ class Panel:
                     ['fast','anon'].map(p=>({op:'read',key:'profile:'+p+':'+args[0]})),content));
                   return {cached:rows.some(r=>r!==undefined),used:u.used,has:!!u.items?.some(i=>i.cid===args[0]),
                     automatic:u.contacts?.automatic===true,copies:u.stats?.copies??0,relief:u.stats?.relief??0,
+                    indirect:u.stats?.indirect===true,via:u.stats?.viaStored??0,
+                    assist:u.contacts?.assist===true,accept:u.contacts?.accept===true,
                     reserve:u.reserve,stored:u.stats?.stored??0};
                 """,data["cid"])
             self.home()
@@ -396,6 +407,39 @@ class Panel:
             self.wait("[data-fast-store]")
             self.b.panel("win.document.querySelector('[data-fast-store]').open=true;return true;")
             self.wait("[data-fast-contacts]")
+            if op=="fast_confirmed_ui":
+                wait(lambda:self.visible('[data-fast-report="1"] [data-fast-indirect="yes"]'),"подтверждение через контакт",35)
+                self.b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
+                return True
+            if op=="fast_remove_fixture":
+                wait(lambda:self.b.panel("return !!win.document.querySelector('[data-fast-store] .tc-item');"),"запись на диске",25)
+                assert self.b.panel("""
+                  const items=win.document.querySelectorAll('[data-fast-store] .tc-item');
+                  if(items.length!==1 || items[0].querySelector('code').textContent!==args[0])return false;
+                  items[0].closest('details').open=true;return true;
+                """,data["cid"])
+                tap(self.b,"[data-fast-store] .tc-item button")
+                tap(self.b,"[data-fast-store] button","Удалить копию по CID")
+                tap(self.b,"[data-fast-store] [data-copy-confirm]")
+                wait(lambda:self.b.panel("return !win.document.querySelector('[data-fast-store] .tc-item');"),"удаление копии",25)
+                self.b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
+                return True
+            if op=="fast_neighbor":
+                key=data["key"]
+                assert key in ("extend","assist","accept")
+                self.b.panel("win.document.querySelector('[data-fast-neighbors]').open=true;return true;")
+                selector="[data-fast-"+key+"]"
+                wait(lambda:self.b.panel("return !win.document.querySelector(args[0]).matches(':disabled');",selector),
+                     "доступность настройки "+key,25)
+                if self.b.panel("return win.document.querySelector(args[0]).checked;",selector)!=data["enabled"]:
+                    tap(self.b,selector)
+                    tap(self.b,"[data-fast-apply]")
+                wait(lambda:self.b.panel("""
+                    const [u]=await win.altNetRecords.batch('replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                    return u.contacts?.[args[0]]===args[1];
+                """,key,data["enabled"]),"разрешение "+key,25)
+                self.b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
+                return True
             if not publish:
                 fields=(("[data-fast-directory]","/tmp/home"),("[data-fast-quota]","1")) if op=="fast_join" else ()
                 fields+=(("[data-fast-reserve]","1" if op=="fast_pressure" else "0"),)

@@ -665,10 +665,12 @@ class Sync:
 
     def payload(self,p,seen,wanted):
         if p.get("own") is True:return self.own_devices.outgoing(p)
-        offer=None
+        offer=neighbor=None
         if self.copies:
-            with suppress(ValueError,TypeError,KeyError,OSError):offer=self.copies.announce()
-        return {**({"copies1":offer} if offer else {}),
+            with suppress(ValueError,TypeError,KeyError,OSError):
+                offer=self.copies.announce()
+                neighbor=self.copies.neighbor_payload(p,offer)
+        return {**({"copies1":offer} if offer else {}),**({"neighbor1":neighbor} if neighbor else {}),
                 "card":self.own if seen!=self.own_hash else None,"items":self.collect(wanted),
                 **self.network.outgoing(p),**self.reputation.outgoing(p)}
 
@@ -678,7 +680,7 @@ class Sync:
             p["last"]=time.monotonic()
             return
         self.ingest(p,data["items"])
-        if self.copies:self.copies.observe(p,data.get("copies1"))
+        if self.copies:self.copies.observe(p,data.get("copies1"),data.get("neighbor1"))
         self.reputation.receive(p,data)
         with suppress(*self.network.api["ERRORS"]):
             self.network.receive(p,data)
@@ -716,7 +718,7 @@ class Sync:
         # На первом обмене с большой карточкой объявления копий могут подождать.
         if len(data)>LIMIT and isinstance(obj,dict):
             lean=json.loads(data)
-            lean.get("payload",lean).pop("copies1",None)
+            for field in ("copies1","neighbor1"):lean.get("payload",lean).pop(field,None)
             data=encode(lean)
         check(len(data)<=LIMIT)
         w.write(struct.pack(">I",len(data))+data)
@@ -783,7 +785,7 @@ class Sync:
             else:sock.close()
             raise
 
-    async def fetch_copy(self,p,cid,size):
+    async def fetch_copy(self,p,cid,size,*,via=False):
         # Свой запрос в отдельном потоке TLS. Репутация, приглашения и звук не ждут файл.
         check(not p.get("own") and self.copies and self.copies.idle())
         chosen=p["route"]
@@ -798,7 +800,7 @@ class Sync:
             response=await self.read(reader)
             check(hmac.compare_digest(response["proof"],b64(mac(p["key"],"copy-server:"+nonce+challenge+digest))))
             check(self.copies.idle())
-            await self.write(w,{"cid":cid,"auto":size is not None})
+            await self.write(w,{"cid":cid,"auto":size is not None,**({"via":True} if via else {})})
             length=(await self.read(reader))["bytes"]
             check(type(length) is int and 0<length<=72*1024*1024 and (size is None or size==length))
             return await asyncio.wait_for(reader.readexactly(length),75)

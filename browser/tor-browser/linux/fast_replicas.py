@@ -45,6 +45,18 @@ def has_copy(value,cid):
     return "tags" in value and tag(value["salt"],cid) in value["tags"]
 
 
+def parse_neighbor(value,public):
+    if not isinstance(value,dict) or not set(value)<={"assist","accept","ask","found","offer","size"}:raise ValueError()
+    for flag in ("assist","accept"):
+        if flag in value and value[flag] is not True:raise ValueError()
+    if "ask" in value and checked_site(value["ask"])!=public.get("site"):raise ValueError()
+    for key in ("found","offer"):
+        if key in value and (not value.get("assist") or not has_copy(public,checked_site(value[key]))):raise ValueError()
+    if ("offer" in value)!=("size" in value):raise ValueError()
+    if "size" in value and (type(value["size"]) is not int or not 0<value["size"]<=MAX_CAR):raise ValueError()
+    return value
+
+
 def active(issuer,items):
     folder=store.STATE.parent/"published-car"
     if not items or not store.consent(issuer)["distribute"] or (folder/"paused").exists():return None
@@ -69,12 +81,14 @@ def enabled(issuer):
 def local_state(issuer,items):
     publication=active(issuer,items)
     pins=[]
+    online=False
     pressure=False
     if enabled(issuer):
         cfg=store.fast_policy(issuer,store.settings())
         if cfg:
             with store.store(cfg) as fd:
                 space=store.capacity(fd,cfg)
+                online=True
                 entries=sorted(os.listdir(fd))
                 pressure=needs_relief(cfg,space["used"],space["free"],len(entries))
                 for name in entries:
@@ -82,7 +96,7 @@ def local_state(issuer,items):
                     try:pins.append(checked_site(name[:-4]))
                     except ValueError:continue
                     if len(pins)>=store.MAX_PINS:break
-    return publication,pins,pressure
+    return publication,pins,pressure,online,store.consent(issuer)
 
 
 class FastCopies:
@@ -95,6 +109,19 @@ class FastCopies:
         self.pins=[]
         self.pressure=False
         self.offers={}
+        self.neighbors={}
+        self.plan={}
+        self.plan_due=0
+        self.rights={}
+        self.online=False
+        self.assignment=None
+        self.assigned_until=0
+        self.attempts={}
+        self.helper=None
+        self.helper_until=0
+        self.helper_attempts={}
+        self.confirmed=False
+        self.via_stored=0
         self.slots={}
         self.tried={}
         self.sending=False
@@ -115,6 +142,112 @@ class FastCopies:
         now=time.monotonic()
         return [(self.sync.peers[d],offer) for d,(expires,offer) in self.offers.items()
                 if expires>now and d in self.sync.peers]
+
+    def peer_rows(self):
+        return [(p,row,self.neighbors.get(p["dev"],{})) for p,row in self.live() if not p.get("own")]
+
+    def grant_valid(self,origin,cid):
+        p=self.sync.peers.get(origin)
+        expiry,row=self.offers.get(origin,(0,{}))
+        return bool(p and not p.get("own") and expiry>time.monotonic() and row.get("site")==cid
+                    and cid in self.sites.get(p["id"],[]) and self.neighbors.get(origin,{}).get("ask")==cid)
+
+    def plan_neighbors(self):
+        # За пределы первой пары не передаём карточки, адреса и идентификаторы владельцев.
+        rows=self.peer_rows()
+        next_plan={}
+        rights=self.rights
+        flags={}
+        if rights.get("accept") and self.online and not self.pressure:flags["accept"]=True
+        if rights.get("assist") and self.online:flags["assist"]=True
+        if flags:
+            for dev,p in self.sync.peers.items():
+                if not p.get("own"):next_plan[dev]=dict(flags)
+        def add(peer,**fields):
+            next_plan.setdefault(peer["dev"],{}).update(fields)
+        self.confirmed=False
+        now=time.monotonic()
+        selected=None
+        if self.publication and rights.get("extend"):
+            cid=self.publication[0]
+            direct=self.holders()
+            if len(direct)-sum(direct.values())<2:
+                candidates={p["dev"]:(p,near) for p,row,near in rows if near.get("assist") and has_copy(row,cid)}
+                if candidates:
+                    # Если первый помощник не нашёл добровольца, даём шанс другому.
+                    dev=self.helper[1] if self.helper and self.helper[0]==cid else None
+                    if dev in candidates and candidates[dev][1].get("found")==cid:
+                        self.confirmed=True
+                        self.helper_until=now+180
+                    elif dev not in candidates or now>=self.helper_until:
+                        dev=min(candidates,key=lambda key:(self.helper_attempts.get(key,0),key))
+                        self.helper_attempts[dev]=now
+                        self.helper_until=now+180
+                    selected=(cid,dev)
+                    add(candidates[dev][0],ask=cid)
+        self.helper=selected
+        # Не больше одного активного назначения на посредника. Уже готовые копии
+        # подтверждаем по свежим объявлениям, не продлевая запрос на передачу.
+        choices=[]
+        if flags.get("assist"):
+            willing=[(p,r) for p,r,n in rows if n.get("accept") and not r.get("relief")]
+            willing.sort(key=lambda pair:(self.attempts.get(pair[0]["dev"],0),pair[0]["dev"]))
+            for author,row,near in rows:
+                cid=near.get("ask")
+                if not cid or cid not in self.pins or not self.grant_valid(author["dev"],cid):continue
+                eligible=[(p,r) for p,r in willing if p["id"]!=author["id"] and r.get("site")!=cid]
+                if any("tags" in r and has_copy(r,cid) for _,r in eligible):
+                    add(author,found=cid)
+                    continue
+                if eligible:
+                    first=eligible[0][0]["dev"]
+                    if self.assignment and self.assignment[:2]==(author["dev"],cid) and now<self.assigned_until:
+                        prior=self.assignment[2]
+                        if any(p["dev"]==prior for p,_ in eligible):first=prior
+                    choices.append((author["dev"],cid,first))
+        if self.assignment not in choices or now>=self.assigned_until:
+            self.assignment=None
+            if choices:
+                self.assignment=min(choices,key=lambda pair:(self.attempts.get(pair[2],0),pair))
+                self.assigned_until=now+180
+                self.attempts[self.assignment[2]]=now
+        if self.assignment:
+            origin,cid,dst=self.assignment
+            add(self.sync.peers[dst],offer=cid,size=self.offers[origin][1]["bytes"])
+        for dev in self.plan.keys()|next_plan.keys():
+            if self.plan.get(dev)!=next_plan.get(dev):
+                p=self.sync.peers.get(dev)
+                if p and not p.get("failed"):p["next"]=0
+        self.plan=next_plan
+        self.plan_due=now+5
+
+    def neighbor_payload(self,p,public):
+        if p.get("own") or not self.plan.get(p["dev"]):return {}
+        rights=store.consent(self.owner)
+        if (store.STATE.parent/"published-car"/"paused").exists():return {}
+        row=self.plan[p["dev"]].copy()
+        if not rights["assist"]:
+            for key in ("assist","found","offer","size"):row.pop(key,None)
+        if not rights["accept"]:row.pop("accept",None)
+        if not rights["extend"]:row.pop("ask",None)
+        if "offer" in row and not self.can_forward(p,row["offer"]):
+            row.pop("offer")
+            row.pop("size")
+        return parse_neighbor(row,public or {})
+
+    def can_forward(self,p,cid):
+        if not self.assignment or time.monotonic()>=self.assigned_until:return False
+        origin,item,target=self.assignment
+        expires,_=self.offers.get(target,(0,{}))
+        return bool(cid==item and target==p["dev"] and expires>time.monotonic()
+                    and self.neighbors.get(target,{}).get("accept") and cid in self.pins
+                    and self.grant_valid(origin,cid) and store.consent(self.owner)["assist"] and enabled(self.owner))
+
+    def via_source(self,dev,cid):
+        expiry,row=self.offers.get(dev,(0,{}))
+        near=self.neighbors.get(dev,{})
+        return (expiry>time.monotonic() and near.get("offer")==cid and has_copy(row,cid)
+                and store.consent(self.owner)["accept"] and enabled(self.owner))
 
     def holders(self):
         # Один владелец, даже если его сайт доступен с двух устройств.
@@ -145,11 +278,15 @@ class FastCopies:
             if self.pressure:row["relief"]=True
         return row
 
-    def observe(self,p,raw):
+    def observe(self,p,raw,neighbor=None):
         if p.get("own"):return
         try:value=parse_offer(raw)
         except (TypeError,ValueError):value={}
-        if value:self.offers[p["dev"]]=(time.monotonic()+FRESH,value)
+        try:near=parse_neighbor(neighbor,value)
+        except (TypeError,ValueError):near={}
+        self.neighbors[p["dev"]]=near
+        self.plan_due=0
+        if value or near:self.offers[p["dev"]]=(time.monotonic()+FRESH,value)
         else:self.offers.pop(p["dev"],None)
         if self.publication and has_copy(value,self.publication[0]):self.slots.pop(p["id"],None)
 
@@ -157,18 +294,21 @@ class FastCopies:
         owners=self.holders()
         job=self.download
         return dict(copies=len(owners),relief=sum(owners.values()),published=bool(self.publication),
-                    stored=self.stored,received=self.received,
+                    stored=self.stored,received=self.received,indirect=self.confirmed,
+                    viaStored=self.via_stored,assisting=self.assignment is not None,
                     pending=job["id"] if job and job["auto"] and job.get("data") else None)
 
     async def refresh(self):
-        try:current,pins,pressure=await asyncio.to_thread(local_state,self.owner,self.mine)
-        except (OSError,ValueError,TypeError,KeyError):current,pins,pressure=None,[],False
+        try:current,pins,pressure,self.online,self.rights=await asyncio.to_thread(local_state,self.owner,self.mine)
+        except (OSError,ValueError,TypeError,KeyError):
+            current,pins,pressure,self.online,self.rights=None,[],False,False,{}
         if current!=self.publication:self.slots.clear()
         if (current,pins,pressure)!=(self.publication,self.pins,self.pressure):
             for p in self.sync.peers.values():
                 if not p.get("own") and not p.get("failed"):p["next"]=0
         self.publication,self.pins,self.pressure=current,pins,pressure
         self.refresh_at=time.monotonic()+8
+        self.plan_due=0
 
     async def tick(self):
         if self.refresh_at<=time.monotonic():await self.refresh()
@@ -176,6 +316,7 @@ class FastCopies:
         job=self.download
         if job and (job["until"]<=now or not self.idle()):
             self.discard(job)
+        if self.plan_due<=now:self.plan_neighbors()
         if self.download or self.pressure or not self.idle():return
         for p,row in self.live():
             cid=row.get("site")
@@ -186,8 +327,19 @@ class FastCopies:
                 if not self.download and self.idle():self.start(cid,[p],row["bytes"])
                 return
 
-    def start(self,cid,peers,size=None):
-        job=dict(id=secrets.token_hex(16),cid=cid,auto=size is not None,until=time.monotonic()+110)
+        if not self.rights.get("accept"):return
+        for p,row,near in self.peer_rows():
+            cid=near.get("offer")
+            stamp=("via",p["dev"])
+            if not cid or not p.get("route") or cid in self.pins or self.tried.get(stamp,0)>now:continue
+            if not self.via_source(p["dev"],cid):continue
+            self.tried[stamp]=now+25
+            if await asyncio.to_thread(store.accepts,store.STATE,cid,near["size"],issuer=self.owner):
+                if not self.download and self.idle():self.start(cid,[p],near["size"],via=True)
+                return
+
+    def start(self,cid,peers,size=None,via=False):
+        job=dict(id=secrets.token_hex(16),cid=cid,auto=size is not None,via=via,until=time.monotonic()+110)
         self.download=job
         job["task"]=asyncio.create_task(self.pull(job,peers,size))
         return job["id"]
@@ -216,7 +368,9 @@ class FastCopies:
                 if not self.idle() or self.download is not job:return
                 self.last_read[p["dev"]]=time.monotonic()
                 try:
-                    data=await asyncio.wait_for(self.sync.fetch_copy(p,job["cid"],size),85)
+                    if job["via"] and not self.via_source(p["dev"],job["cid"]):return
+                    options={"via":True} if job["via"] else {}
+                    data=await asyncio.wait_for(self.sync.fetch_copy(p,job["cid"],size,**options),85)
                     await asyncio.to_thread(verify,data,job["cid"])
                 except (OSError,KeyError,ValueError,TypeError,asyncio.IncompleteReadError,asyncio.TimeoutError):
                     continue
@@ -247,8 +401,11 @@ class FastCopies:
         if op=="commit" and job["auto"] and arg.get("cid")==cid:
             # Команду выдаёт только нативная проверка всего архива и страниц.
             source=self.offers.get(job["source"])
-            if not source or source[0]<=time.monotonic() or source[1].get("site")!=cid:raise ValueError()
-            await asyncio.to_thread(store.pin,cid,data,state=store.STATE,automatic=True,issuer=self.owner)
+            if job["via"]:
+                if not self.via_source(job["source"],cid) or self.neighbors[job["source"]]["size"]!=len(data):raise ValueError()
+            elif not source or source[0]<=time.monotonic() or source[1].get("site")!=cid:raise ValueError()
+            await asyncio.to_thread(store.pin,cid,data,state=store.STATE,automatic=True,issuer=self.owner,via=job["via"])
+            if job["via"]:self.via_stored+=1
             self.stored+=1
             self.received+=len(data)
             self.refresh_at=0
@@ -274,15 +431,23 @@ class FastCopies:
 
     async def send(self,p,request,writer):
         if self.sending or p.get("own") or not self.idle():raise ValueError()
-        if not isinstance(request,dict) or set(request)!={"cid","auto"} or type(request["auto"]) is not bool:raise ValueError()
+        if not isinstance(request,dict) or set(request) not in ({"cid","auto"},{"cid","auto","via"}):raise ValueError()
+        if type(request["auto"]) is not bool or ("via" in request and request["via"] is not True):raise ValueError()
         cid=checked_site(request["cid"])
-        if request["auto"] and (not self.publication or self.publication[0]!=cid or not self.reserve(p,cid)):raise ValueError()
+        via=request.get("via",False)
+        if via:
+            if not request["auto"] or not self.can_forward(p,cid):raise ValueError()
+        elif request["auto"] and (not self.publication or self.publication[0]!=cid or not self.reserve(p,cid)):raise ValueError()
         self.sending=True
         try:
-            data,plan=await asyncio.to_thread(self.source,cid,request["auto"])
+            if via:
+                data,plan=await asyncio.to_thread(store.read,cid),None
+                if not self.can_forward(p,cid):raise ValueError()
+            else:data,plan=await asyncio.to_thread(self.source,cid,request["auto"])
             await self.sync.write(writer,{"bytes":len(data)})
             for offset in range(0,len(data),CHUNK):
                 if not self.idle() or not await asyncio.to_thread(self.current,cid,plan):raise ValueError()
+                if via and not self.can_forward(p,cid):raise ValueError()
                 writer.write(data[offset:offset+CHUNK])
                 await asyncio.wait_for(writer.drain(),8)
         finally:self.sending=False

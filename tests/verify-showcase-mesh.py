@@ -40,7 +40,7 @@ def main(args):
             cards=list(pool.map(lambda p:p.cmd("export"),nodes))
             def trust(i):
                 for j in range(3):
-                    if i!=j:
+                    if i!=j and not (args.neighbors and {i,j}=={0,2}):
                         assert nodes[i].cmd("trust",token=cards[j],wrong=ids[i],expected=ids[j])
             list(pool.map(trust,range(3)))
             del cards
@@ -49,13 +49,17 @@ def main(args):
                 wait(lambda:ep.cmd("reputation_network_ready",contact=ids[1]),bool,"ready")
             def has(ep):
                 return ep.cmd("has_showcase",id=ids[0],cid=args.cid)
-            assert not has(b) and not has(c)
+            if args.neighbors:
+                assert a.cmd("fast_unknown",known=ids[1],other=ids[2])
+                assert c.cmd("fast_unknown",known=ids[1],other=ids[0])
+                passed("onlyEdges12And23")
+            assert not has(b) and (args.neighbors or not has(c))
             assert a.cmd("edit_showcase",cid=args.cid)==ids[0]
             passed("primaryEditedWithoutChangingIdentity")
             def received(ep):
                 wait(lambda:has(ep),bool,"updated contact through mesh",180)
-            list(pool.map(received,[b,c]))
-            passed("automaticSignedShowcaseBothContacts")
+            list(pool.map(received,[b] if args.neighbors else [b,c]))
+            passed("signedShowcaseOnlyAtHelper" if args.neighbors else "automaticSignedShowcaseBothContacts")
             def summary(mark):
                 expected={k:int(k==mark) for k in ("trusted","caution","blocked")}
                 assert b.cmd("reputation_network_summary",cid=args.cid)==expected
@@ -78,7 +82,56 @@ def main(args):
             assert b.cmd("reputation_network_count")==4
             summary("trusted")
             passed("retainedAfterRestart")
-            if args.fast_copies:
+            if args.neighbors:
+                car=args.fast_copies.read_bytes()
+                assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
+                def status(ep):return ep.cmd("fast_status",cid=args.cid)
+                def grant(ep,key,enabled=True):
+                    assert ep.cmd("fast_neighbor",key=key,enabled=enabled)
+                assert a.cmd("fast_publish",cid=args.cid,car=base64.b64encode(car).decode())
+                assert b.cmd("fast_join") and c.cmd("fast_join")
+                grant(a,"extend")
+                grant(b,"assist")
+                wait(lambda:status(b),lambda x:x["has"] and x["stored"]==1 and x["assist"],"first keeper")
+                wait(lambda:status(a),lambda x:x["copies"]==1 and not x["indirect"],"one direct")
+                empty=status(c)
+                assert not any(empty[k] for k in ("accept","has","cached","via","used"))
+                passed("noIndirectCopyWithoutRecipientConsent")
+                grant(c,"accept")
+                wait(lambda:status(c),lambda x:x["via"]==1 and x["stored"]==1 and x["has"]
+                     and x["used"]==len(car) and not x["cached"],"recommended copy",150)
+                wait(lambda:status(a),lambda x:x["copies"]==1 and x["indirect"],"reported separately",120)
+                assert a.cmd("fast_confirmed_ui")
+                passed("oneDirectAndOneIndirect")
+                assert c.cmd("fast_pressure")
+                wait(lambda:status(a),lambda x:not x["indirect"] and x["copies"]==1,"indirect keeper under pressure")
+                assert status(c)["has"] and status(c)["used"]==len(car)
+                assert c.cmd("fast_release")
+                wait(lambda:status(a),lambda x:x["indirect"] and x["copies"]==1,"indirect keeper recovered")
+                passed("pressureAndReleaseWithoutRemovingCopy")
+                grant(b,"assist",False)
+                wait(lambda:status(a),lambda x:x["copies"]==1 and not x["indirect"],"helper withdrew")
+                assert status(c)["has"]
+                passed("withdrawnHelpPreservesFiles")
+                grant(b,"assist")
+                wait(lambda:status(a),lambda x:x["copies"]==1 and x["indirect"],"reconfirmed without new transfer")
+                assert status(c)["stored"]==1
+                assert a.cmd("offline")
+                c.cmd("restart")
+                assert c.cmd("unlock",password=passwords[2])==ids[2]
+                wait(lambda:c.cmd("reputation_network_ready",contact=ids[1]),bool,"indirect keeper back")
+                assert c.cmd("fast_unknown",known=ids[1],other=ids[0])
+                retained=status(c)
+                assert retained["has"] and retained["accept"] and not retained["cached"]
+                assert b.cmd("fast_remove_fixture",cid=args.cid)
+                empty=status(b)
+                assert not empty["has"] and not empty["cached"] and empty["used"]==0
+                passed("noAuthorNoLocalCopyOnlyIndirectAfterRestart")
+                assert b.cmd("open_showcase",id=ids[0],cid=args.cid)
+                assert status(b)["cached"] and not status(b)["has"]
+                passed("readViaIndirectKeeper")
+                assert b.cmd("return_to_card")
+            elif args.fast_copies:
                 car=args.fast_copies.read_bytes()
                 assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
                 def status(ep):return ep.cmd("fast_status",cid=args.cid)
@@ -141,4 +194,7 @@ if __name__=="__main__":
     method=parser.add_mutually_exclusive_group()
     method.add_argument("--fast-copies",type=Path,help="Архив atlas.car для проверки автоматических копий без статического маршрута")
     method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
-    main(parser.parse_args())
+    parser.add_argument("--neighbors",action="store_true",help="Цепочка node1 → node2 → node3. Проверка отдельного согласия и чтения без автора")
+    args=parser.parse_args()
+    if args.neighbors and not args.fast_copies:parser.error("--neighbors requires --fast-copies")
+    main(args)
