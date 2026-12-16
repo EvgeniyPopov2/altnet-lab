@@ -9,6 +9,7 @@ import {QueueContext,useDownloads} from "./downloadContext";
 import {fmt} from "./storageFormat";
 import "./downloads.css";
 import NetworkCenter from "./NetworkCenter";
+import {resourcePause} from "../core/sites/networkPlan";
 
 export function DownloadScope({children,owner,profile}:{children:ReactNode;owner?:string;profile:PrivacyProfile}){
   const queue=useMemo(()=>owner&&workspaceRecords()?.linuxSites?new DownloadQueue(profile):null,[owner,profile]);
@@ -57,10 +58,10 @@ export function TransferList({compact=false}:{compact?:boolean}){
     {items.map((item,index)=>{
       const {root,paused,damaged}=item,run=active?.root===root?active:undefined;
       const row=run??item,retry=s.retries[root];
-      const status=damaged?"Повреждена запись":paused?"Приостановлено":s.paused?"Пауза очереди":s.call?"Приоритет звонка":s.outside?"По расписанию":run?
+      const status=damaged?"Повреждена запись":paused?"Приостановлено":s.paused?"Пауза очереди":s.call?"Приоритет звонка":s.outside?"По расписанию":resourcePause(s.resources)?"Автопауза":run?
         (run.speed?"Загрузка":"Подключение…"):retry?"Ждём повторной попытки":"В очереди";
       const progress=row.total?Math.min(100,Math.floor(row.done*100/row.total)):0;
-      return <article key={root} data-queue-job={root} data-queue-state={paused||s.paused||s.call||s.outside?"paused":run?"running":retry?"waiting":"queued"}
+      return <article key={root} data-queue-job={root} data-queue-state={paused||s.paused||s.call||s.outside||resourcePause(s.resources)?"paused":run?"running":retry?"waiting":"queued"}
         data-queue-present={row.present} data-queue-count={row.count} data-queue-speed={run?.speed??0}>
         <div className="an-transfer-title">{item.stage?<Globe2 size={17}/>:<FileVideo2 size={17}/>}
           <strong title={root}>{row.title||root}</strong><b>{row.total?progress+"%":"…"}</b></div>

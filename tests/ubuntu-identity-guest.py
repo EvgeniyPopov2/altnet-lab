@@ -901,12 +901,32 @@ class Panel:
             self.click("[data-network-invite]")
             self.wait("[data-network-sent]")
             return self.b.panel("return win.document.querySelector('[data-network-sent]').innerText;")
+        if op=="pressure_cpu":
+            # Только в одноразовом домашнем каталоге стенда, без повышения приоритета.
+            import os as hostos
+            assert Path.home()==Path("/tmp/home") and 1<=len(hostos.sched_getaffinity(0))<=4
+            load="import os,time;os.nice(10);end=time.monotonic()+18\nwhile time.monotonic()<end: pass"
+            tasks=[]
+            try:
+                for _ in hostos.sched_getaffinity(0):
+                    tasks.append(subprocess.Popen([sys.executable,"-IBc",load],stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
+                def pressure():
+                    return self.b.panel("""
+                      const [q]=await win.altNetRecords.batch('media-storage',Cu.cloneInto([{op:'queue',key:''}],content));
+                      return q.resources?.flags.includes('cpu')?q.resources:null;
+                    """)
+                return wait(pressure,"реальная нагрузка CPU",22)
+            finally:
+                for task in tasks:
+                    if task.poll() is None:task.terminate()
+                    task.wait(timeout=4)
         if op=="network_meter":
             return self.b.panel("""
               const read=async q=>(await win.altNetRecords.batch('media-storage',Cu.cloneInto([q],content)))[0];
               const q=await read({op:'queue',key:''});
               const sample=await read({op:'traffic',key:'',value:{ticket:q.ticket}});
-              return {call:sample.call,incoming:sample.incoming,outgoing:sample.outgoing,
+              return {call:sample.call,incoming:sample.incoming,outgoing:sample.outgoing,resources:sample.resources,
                 scheduled:q.schedule?.enabled===true,muted:q.schedule?.sharingPaused===true,
                 volumes:q.items[0]?.present??0,paused:q.paused};
             """)

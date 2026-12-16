@@ -82,6 +82,9 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
 test("счётчики передачи и приоритет звонка не содержат адресов и не меняют контакты",async()=>{
   const {worker,emit,writes}=await connectedWorker(false,undefined,false,"replica");
   try{
+    const data={cpu:86,battery:null,draining:null,free:4100,flags:["cpu"],link:"unknown",limit:1024,hold:false,full:false};
+    await emit({type:"resources",data});
+    assert.deepEqual(worker.transfers().resources,data);
     await emit({type:"traffic",incoming:1234,outgoing:7});
     await emit({type:"traffic",incoming:66,outgoing:99});
     assert.equal(worker.transfers().incomingBytes,1300);

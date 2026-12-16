@@ -20,6 +20,7 @@ class TrafficPriority(unittest.IsolatedAsyncioTestCase):
     async def test_blocks_upload_before_first_byte_and_respects_manual_pause_after_call(self):
         traffic=mail.PublicationTraffic()
         traffic.window=Mock()
+        traffic.window.resources.pace=AsyncMock()
         traffic.window.allows.side_effect=lambda upload: not upload
         sink=Mock(drain=AsyncMock())
         traffic.priority=True
@@ -37,6 +38,7 @@ class TrafficPriority(unittest.IsolatedAsyncioTestCase):
     async def test_aggregates_only_payload_and_stops_before_next_chunk(self):
         traffic=mail.PublicationTraffic()
         traffic.window=Mock()
+        traffic.window.resources.pace=AsyncMock()
         traffic.window.allows.return_value=True
         sink=Mock(drain=AsyncMock())
         with patch.object(mail,"emit") as output:

@@ -307,6 +307,7 @@ class FastCopies:
         return dict(copies=len(owners),target=target,relief=sum(owners.values()),published=bool(self.publication),
                     stored=self.stored,received=self.received,indirect=self.confirmed,
                     incomingBytes=self.incomingBytes,outgoingBytes=self.outgoingBytes,
+                    resources=self.window.resources.report() if self.window.resources.ready else None,
                     viaStored=self.via_stored,dualReads=self.dual_reads,assisting=self.assignment is not None,
                     pending=job["id"] if job and job["auto"] and job.get("data") else None)
 
@@ -325,6 +326,7 @@ class FastCopies:
         self.plan_due=0
 
     async def tick(self):
+        await self.window.probe()
         if self.refresh_at<=time.monotonic():await self.refresh()
         now=time.monotonic()
         job=self.download
@@ -527,6 +529,8 @@ class FastCopies:
                 if via and not self.can_forward(p,cid):raise ValueError()
                 if not self.window.allows(True):raise ValueError()
                 part=data[offset:offset+CHUNK]
+                await self.window.resources.pace(len(part),True)
+                if not self.idle() or not self.window.allows(True):raise ValueError()
                 writer.write(part)
                 await asyncio.wait_for(writer.drain(),8)
                 self.outgoingBytes+=len(part)

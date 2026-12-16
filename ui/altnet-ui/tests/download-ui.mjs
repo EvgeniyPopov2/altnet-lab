@@ -35,6 +35,7 @@ import {CID} from "multiformats/cid";
  }
  window.site=site.root;
  const state={items,ticket:1,profile:window.profile,paused:true,limit:0};
+ window.metrics=value=>{state.resources=value;};
  window.changeSession=()=>{
    state.ticket++;
    state.limit=128;
@@ -119,6 +120,23 @@ for(const engine of [firefox,chromium]){
      assert.ok(await dialog.evaluate(el=>el.clientWidth>=el.scrollWidth&&el.getBoundingClientRect().right<=innerWidth));
      if(process.env.ALTNET_SHOTS)await dialog.screenshot({path:join(process.env.ALTNET_SHOTS,label+"-"+engine.name()+"-"+width+".png")});
    };
+   await page.evaluate(()=>{
+     window.metrics({cpu:91,battery:19,draining:true,free:2432,link:"stable",flags:["cpu","battery"],limit:256,hold:false,full:false});
+   });
+   await page.clock.runFor(1200);
+   await page.waitForSelector("[data-resource-mode=eco]");
+   await click(".nc-resource summary");
+   assert.equal(await page.locator("[data-resource-limit]").getAttribute("data-resource-limit"),"256");
+   await shot("resources");
+   await page.evaluate(()=>window.metrics({cpu:23,battery:null,draining:null,free:40,link:"slow",flags:["disk","link"],limit:256,hold:false,full:true}));
+   await page.clock.runFor(1200);
+   await page.waitForSelector("[data-resource-mode=pause]");
+   await page.getByText("мало места · медленная связь").waitFor();
+   await page.evaluate(()=>window.metrics({cpu:27,battery:null,draining:null,free:17000,link:"stable",flags:[],limit:0,hold:false,full:false}));
+   await page.clock.runFor(1200);
+   await page.waitForSelector("[data-resource-mode=normal]");
+   assert.equal(await page.locator("[data-resource-limit]").getAttribute("data-resource-limit"),"1024");
+   await click(".nc-resource summary");
    await click("[data-net-tab=storage]");
    await page.waitForSelector("[data-network-storage="+profile+"] "+(profile==="fast"?"[data-fast-contacts]":"[data-copy-quota]"));
    await click("[data-net-share]");

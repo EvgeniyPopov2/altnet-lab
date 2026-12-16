@@ -187,3 +187,38 @@ it("продолжает по расписанию, уступает звонк�
   }finally{stop();mock.mockRestore();}
   expect(vi.getTimerCount()).toBe(0);
 });
+
+
+it("в закрытом центре отменяет фоновый запрос при нехватке места и продолжает после восстановления",async()=>{
+  const {root}=await fixture();
+  const api=await import("./offlineQueue");
+  const signals:AbortSignal[]=[];
+  const mock=vi.spyOn(api,"offlineCopy").mockImplementation((_cid,_stage,_profile,signal)=>{
+    signals.push(signal);
+    return new Promise<number>((_,reject)=>signal.addEventListener("abort",()=>reject(signal.reason),{once:true}));
+  });
+  const saved={...state(root),limit:2048,call:false,resources:{cpu:25,battery:19,draining:true,free:2000,
+    link:"unknown",flags:["battery"],limit:512,hold:false,full:false}};
+  batch.mockImplementation(async()=>[structuredClone({...saved,incoming:100,outgoing:20})]);
+  vi.useFakeTimers();
+  const q=new DownloadQueue("anon"),stop=q.start();
+  try{
+    await vi.waitFor(()=>expect(signals).toHaveLength(1));
+    expect(q.snapshot().resources?.limit).toBe(512);
+    expect(q.snapshot().limit).toBe(2048);
+    saved.resources.full=true;
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(signals[0].aborted).toBe(true);
+    expect(q.snapshot().retries).toEqual({});
+    saved.resources.full=false;
+    saved.resources.hold=true;
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(signals).toHaveLength(1);
+    saved.resources.hold=false;
+    await vi.advanceTimersByTimeAsync(5100);
+    await vi.waitFor(()=>expect(signals).toHaveLength(2));
+    expect(q.snapshot().limit).toBe(2048);
+    expect(q.snapshot().activity.points).toHaveLength(0);
+  }finally{stop();mock.mockRestore();}
+  expect(vi.getTimerCount()).toBe(0);
+});

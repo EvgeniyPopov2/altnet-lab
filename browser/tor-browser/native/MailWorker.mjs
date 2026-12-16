@@ -605,6 +605,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     if(payload.length>4*1024*1024)throw Error();
     const child=await spawn("serve");
     proc=child;
+    delete transfers.resources;
     let sequence=0,announced=false,ended=false;
     try{
       valid();
@@ -640,6 +641,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           phase="listening";delay=3000;return;
         }
         if(!announced)throw Error();
+        if(event.type==="resources"){
+          if(!snapshot.replicaScope || !event.data || typeof event.data!=="object")throw Error();
+          transfers.resources=event.data;
+          return;
+        }
         if(event.type==="traffic"){
           for(const key of ["incoming","outgoing"]){
             const n=event[key];

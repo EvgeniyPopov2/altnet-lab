@@ -56,6 +56,14 @@ def main(args):
             passed('initialFingerprintExchange')
             for ep in (a,c):
                 wait(lambda:ep.cmd("reputation_network_ready",contact=ids[1]),bool,"ready")
+            if args.resources:
+                def metrics(ep):return ep.cmd("network_meter")["resources"]
+                samples=[wait(lambda:metrics(ep),lambda r:r and r["cpu"] is not None and r["free"] is not None,"замеры ресурсов",30) for ep in nodes]
+                peak=b.cmd("pressure_cpu")
+                assert peak["cpu"]>=85 and peak["limit"]>0
+                recovered=wait(lambda:metrics(b),lambda r:"cpu" not in r["flags"] and not r["hold"],"восстановление CPU",40)
+                report["cpuProtection"]=dict(baseline=samples,peak=peak,normal=recovered)
+                passed("cpuSlowdownAndRecovery")
             def has(ep):
                 return ep.cmd("has_showcase",id=ids[0],cid=args.cid)
             if args.neighbors:
@@ -132,6 +140,17 @@ def main(args):
                         wait(lambda:meter(c),lambda row:not row["call"] and row["incoming"]>before[1],"автопродолжение после выхода",60)
                         assert not meter(a)["call"] and meter(a)["outgoing"]>before[0]
                         passed("automaticResumeAfterCall")
+                        if args.resources:
+                            assert c.cmd("fast_pressure")
+                            critical=wait(lambda:meter(c),lambda row:row["resources"]["full"],"пауза приёма при нехватке места",22)
+                            time.sleep(2)
+                            stalled=meter(c)
+                            time.sleep(3)
+                            assert meter(c)["incoming"]==stalled["incoming"] and not stalled["paused"]
+                            assert c.cmd("fast_release")
+                            normal=wait(lambda:meter(c),lambda row:not row["resources"]["full"] and row["incoming"]>stalled["incoming"],"продолжение после возврата места",55)
+                            report["diskProtection"]=dict(low=critical["resources"],normal=normal["resources"],bytesAfter=normal["incoming"]-stalled["incoming"])
+                            passed("resumeAfterReserveReleased")
                         share=a.cmd("network_control",action="sharing",paused=True)
                         assert share["outgoing"]>0 and meter(a)["muted"]
                         time.sleep(1.5)
@@ -353,6 +372,7 @@ def main(args):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--resources",action="store_true",help="Проверить нагрузку CPU и резерв диска на одноразовых ВМ")
     parser.add_argument("--network-center",action="store_true",help="Проверить паузы и приоритет звонка во время --movie --mirror --large")
     for arg in ("connections","manifest","out"):parser.add_argument(arg,type=Path)
     parser.add_argument("--cid",default="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq")
@@ -371,6 +391,7 @@ if __name__=="__main__":
     if args.large and (not args.mirror or args.encode):parser.error("--large requires --movie --mirror without --encode")
     if args.encode and not args.mirror:parser.error("--encode requires --mirror")
     if args.mirror and not args.movie:parser.error("--mirror requires --movie")
+    if args.resources and not args.network_center:parser.error("--resources requires --network-center")
     if args.network_center and not (args.large and args.movie and args.mirror):parser.error("--network-center requires --movie --mirror --large")
     if args.stream_video and not args.progressive:parser.error("--stream-video requires --progressive")
     if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")

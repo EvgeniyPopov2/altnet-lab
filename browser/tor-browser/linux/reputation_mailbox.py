@@ -970,7 +970,12 @@ class PublicationTraffic:
         emit(type="traffic",incoming=self.incoming,outgoing=self.outgoing)
         self.incoming=self.outgoing=0
 
+    async def read(self,reader,count,background):
+        if self.window is None:return await asyncio.wait_for(reader.readexactly(count),20)
+        return await asyncio.wait_for(self.window.resources.read(reader,count,background),20)
+
     async def write(self,writer,data):
+        if self.window:await self.window.resources.pace(len(data),True)
         if not self.allowed(True):raise ValueError()
         writer.write(data)
         await asyncio.wait_for(writer.drain(),15)
@@ -1445,7 +1450,7 @@ class Showcase:
                     if total!=size or not allowed():raise ValueError()
                     while offset<size:
                         count=min(size-offset,SITE_CHUNK)
-                        data=await asyncio.wait_for(reader.readexactly(count),20)
+                        data=await traffic.read(reader,count,True)
                         traffic.count(incoming=len(data))
                         if not allowed() or len(data)!=count:raise ValueError()
                         emit(type="site",lookup=lookup,index=self.index,size=size,chunk=b64(data))
@@ -1489,7 +1494,7 @@ class Showcase:
             left = size
             while left:
                 if traffic.priority or (mirror is not None and not traffic.allowed()):raise ValueError()
-                data = await asyncio.wait_for(reader.readexactly(min(left, SITE_CHUNK)), 20)
+                data = await traffic.read(reader,min(left,SITE_CHUNK),mirror is not None)
                 traffic.count(incoming=len(data))
                 if not self.current():
                     raise ValueError()
@@ -1508,7 +1513,7 @@ class Showcase:
             while len(data)<size:
                 if not self.current():raise ValueError()
                 if traffic.priority or (expected is not None and not traffic.allowed()):raise ValueError()
-                part=await asyncio.wait_for(reader.readexactly(min(SITE_CHUNK,size-len(data))),20)
+                part=await traffic.read(reader,min(SITE_CHUNK,size-len(data)),expected is not None)
                 traffic.count(incoming=len(part))
                 data.extend(part)
             return await asyncio.to_thread(unpack_pair,data,cid,group)
@@ -1657,6 +1662,8 @@ async def serve():
                     175 if job.get("via") is True else 105)
             success = catalog.current()
         except (OSError, ValueError, RuntimeError, asyncio.IncompleteReadError, asyncio.TimeoutError) as error:
+            if traffic.window and isinstance(error,(OSError,asyncio.TimeoutError,RouteUnavailable)):
+                traffic.window.resources.observe(0,0,True)
             if retryable_read(error, job) and catalog.current():
                 group = {"retryable": True}
         finally:
@@ -2021,6 +2028,13 @@ async def serve():
                     await start_meeting(route)
             emit(type='listening', transport=transport)
             listening.set()
+            if traffic.window:
+                async def monitor_resources():
+                    while not stop.is_set():
+                        if await traffic.window.probe():
+                            emit(type="resources",data=traffic.window.resources.report())
+                        await asyncio.sleep(5)
+                tasks.append(asyncio.create_task(monitor_resources()))
             while online() and tor.ready():
                 if any(time.time() >= r['expires'] for r in routes):
                     break

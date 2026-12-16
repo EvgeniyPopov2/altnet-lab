@@ -198,11 +198,12 @@ test("просмотр трафика не меняет расписание и 
   const query={op:"queue",key:""};
   const [{ticket}]=(await h.send(query,h.panel,background)).value;
   const usage={op:"traffic",key:"",value:{ticket}};
-  h.run("air.active=true;air.stats={incomingBytes:45,outgoingBytes:12}");
+  h.run("air.active=true;air.stats={incomingBytes:45,outgoingBytes:12,resources:{cpu:86}}");
   const [sample]=(await h.send(usage,h.panel,background)).value;
   assert.equal(sample.call,true);
   assert.equal(sample.incoming,45);
   assert.equal(sample.outgoing,12);
+  assert.equal(sample.resources.cpu,86);
   for(const [request,source] of [[usage,h.viewer],[{...usage,value:{ticket:ticket+1}},h.panel],
     [{...usage,op:"schedule"},h.panel],[{...usage,op:"dequeue",key:h.root},h.panel]]){
     assert.equal((await h.send(request,source,background)).ok,false);

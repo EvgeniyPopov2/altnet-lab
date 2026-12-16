@@ -1,6 +1,6 @@
 import type {PrivacyProfile} from "../policy/types";
 import {workspaceRecords} from "../nativeWorkspaceRecords";
-import {type Activity,type Schedule,anytime,inWindow,noActivity,observe,scheduleFrom} from "./networkPlan";
+import {type Activity,type Resources,type Schedule,effectiveLimit,resourceFrom,resourcePause,anytime,inWindow,noActivity,observe,scheduleFrom} from "./networkPlan";
 import {isRecord} from "../records";
 import {parseSiteRoot} from "./ipfsSitePackage";
 import {storeMovie,type MoviePlan,type MovieTransfer} from "./movieLibrary";
@@ -8,12 +8,12 @@ import {storeMovie,type MoviePlan,type MovieTransfer} from "./movieLibrary";
 export const rates=[0,64,128,256,512,1024,2048,4096,8192];
 export type QueueAction="site"|"run"|"pause"|"first"|"remove"|"pause-all"|"run-all"|"limit";
 export type Download={stage?:string;root:string;title:string;paused:boolean;damaged?:boolean;present:number;count:number;total:number;done:number};
-type Saved={call:boolean;schedule:Schedule;items:Download[];limit:number;paused:boolean;ticket:number};
+type Saved={resources:Resources|null;call:boolean;schedule:Schedule;items:Download[];limit:number;paused:boolean;ticket:number};
 type Active={title:string;count:number;total:number;root:string;done:number;present:number;speed:number;received:number};
 type Receipt=Download & {skipped:number;received:number;speed:number};
 type State=Saved & {activity:Activity;outside:boolean;online:boolean;busy:boolean;error:string;active?:Active;finished:Receipt[];
   retries:Record<string,{attempt:number;at:number}>;traffic:number};
-const initial=():State=>({activity:noActivity(),outside:false,call:false,schedule:{...anytime},items:[],paused:false,limit:0,ticket:0,online:false,busy:false,error:"",
+const initial=():State=>({activity:noActivity(),resources:null,outside:false,call:false,schedule:{...anytime},items:[],paused:false,limit:0,ticket:0,online:false,busy:false,error:"",
   finished:[],retries:{},traffic:0});
 
 function decode(value:unknown,profile:PrivacyProfile):Saved{
@@ -34,7 +34,7 @@ function decode(value:unknown,profile:PrivacyProfile):Saved{
       done<0||done>total||total>2**30||(!stage&&!row.damaged&&(!count||!total)))throw Error();
     return {stage,root,title:row.title,present,count,done,total,paused:row.paused,damaged:row.damaged===true};
   });
-  return {items,limit:value.limit,paused:value.paused,ticket:value.ticket,call:value.call===true,schedule:scheduleFrom(value.schedule)};
+  return {items,resources:resourceFrom(value.resources),limit:value.limit,paused:value.paused,ticket:value.ticket,call:value.call===true,schedule:scheduleFrom(value.schedule)};
 }
 
 function sleep(ms:number,signal:AbortSignal){
@@ -77,6 +77,8 @@ async function request(change:Request){
 export class DownloadQueue{
   private state=initial();
   private listeners=new Set<()=>void>();
+  private monitor?:ReturnType<typeof setInterval>;
+  private sampling=false;
   private timeCheck?:ReturnType<typeof setTimeout>;
   private timer?:ReturnType<typeof setTimeout>;
   private generation=0;
@@ -100,6 +102,8 @@ export class DownloadQueue{
       ++this.generation;
       ++this.revision;
       clearTimeout(this.timer);
+      clearInterval(this.monitor);
+      this.monitor=undefined;
       clearTimeout(this.timeCheck);
       this.controller?.abort();
       this.controller=undefined;
@@ -114,7 +118,14 @@ export class DownloadQueue{
     const outside=!inWindow(data.schedule,new Date());
     const changed=this.state.ticket!==data.ticket;
     this.set({...data,outside,...(changed?{activity:noActivity(),retries:{}}:{})});
-    if(changed||outside||data.call||data.paused)this.controller?.abort();
+    if(changed||outside||data.call||data.paused||resourcePause(data.resources))this.controller?.abort();
+    // Пока есть работа, проверяем защиту и при закрытом окне. Без заданий таймер не нужен.
+    if(!data.paused&&data.items.some(it=>!it.paused&&!it.damaged)){
+      this.monitor??=setInterval(()=>void this.sample(false),5000);
+    }else{
+      clearInterval(this.monitor);
+      this.monitor=undefined;
+    }
     clearTimeout(this.timeCheck);
     if(data.schedule.enabled){
       const tick=()=>{
@@ -130,10 +141,12 @@ export class DownloadQueue{
       this.timeCheck=setTimeout(tick,60030-Date.now()%60000);
     }
   }
-  async sample(){
+  async sample(graph=true){
     const {ticket,online}=this.state;
     const generation=this.generation;
-    if(!this.running||!online)return;
+    if(!this.running||!online||this.sampling)return;
+    this.sampling=true;
+    const seq=this.revision;
     try{
       const data=await request({op:"traffic",key:"",value:{ticket}});
       if(!this.running||generation!==this.generation||ticket!==this.state.ticket||!isRecord(data)||
@@ -141,9 +154,15 @@ export class DownloadQueue{
       const {incoming,outgoing}=data;
       if(typeof incoming!=="number"||typeof outgoing!=="number"||
         ![incoming,outgoing].every(n=>Number.isSafeInteger(n)&&n>=0))return;
-      this.set({activity:observe(this.state.activity,{time:performance.now(),incoming,outgoing})});
-      if(data.call!==this.state.call)void this.reload();
+      if(graph)this.set({activity:observe(this.state.activity,{time:performance.now(),incoming,outgoing})});
+      if(seq!==this.revision||this.state.busy)return;
+      const resources=resourceFrom(data.resources);
+      const wasPaused=resourcePause(this.state.resources);
+      if(resources)this.set({resources});
+      if(resourcePause(resources)||data.call)this.controller?.abort();
+      if(data.call!==this.state.call||(resources&&wasPaused&&!resourcePause(resources)))void this.reload();
     }catch{ /* При закрытии сеанса счётчики не читаются. */ }
+    finally{this.sampling=false;}
   }
   schedule=(schedule:Schedule)=>this.change({op:"schedule",key:"",value:{ticket:this.state.ticket,schedule}});
   reload=async()=>{
@@ -212,7 +231,7 @@ export class DownloadQueue{
   }
   private pump(){
     const s=this.state;
-    if(!this.running||!s.online||s.busy||this.controller||s.paused||s.call||s.outside)return;
+    if(!this.running||!s.online||s.busy||this.controller||s.paused||s.call||s.outside||resourcePause(s.resources))return;
     clearTimeout(this.timer);
     let next=Infinity;
     for(const job of s.items){
@@ -230,10 +249,11 @@ export class DownloadQueue{
     const active:Active={title:job.title,count:job.count,total:job.total,root:job.root,done:job.done,present:job.present,received:0,speed:0};
     this.set({active:{...active}});
     const started=performance.now();
-    const gate=new TrafficGate(()=>this.state.limit);
+    const rate=()=>effectiveLimit(this.state.limit,this.state.resources);
+    const gate=new TrafficGate(rate);
     let verified=job.done;
     const transfer:MovieTransfer={
-      ticket:this.state.ticket,limited:()=>!!this.state.limit,
+      ticket:this.state.ticket,limited:()=>!!rate(),
       before:bytes=>gate.charge(bytes,c.signal),
       received:(bytes,position)=>{
         if(!current()||c.signal.aborted)return;

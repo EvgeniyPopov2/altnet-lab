@@ -1,5 +1,31 @@
 import {isRecord} from "../records";
 
+export type ResourceFlag="cpu"|"battery"|"disk"|"link";
+export type Resources={
+  cpu:number|null;battery:number|null;draining:boolean|null;free:number|null;
+  link:"unknown"|"stable"|"slow";flags:ResourceFlag[];limit:number;hold:boolean;full:boolean;
+};
+
+export function resourceFrom(data:unknown):Resources|null{
+  if(data===null||data===undefined)return null;
+  if(!isRecord(data))throw Error();
+  const {cpu,battery,draining,free,link,flags,limit,hold,full}=data;
+  const metric=(n:unknown,max=100):n is number|null=>n===null||
+    typeof n==="number"&&Number.isSafeInteger(n)&&n>=0&&n<=max;
+  if(!metric(cpu)||!metric(battery)||!metric(free,Number.MAX_SAFE_INTEGER)||
+    (draining!==null&&typeof draining!=="boolean")||
+    (link!=="unknown"&&link!=="stable"&&link!=="slow")||
+    !Array.isArray(flags)||flags.length>4||!flags.every(f=>["cpu","battery","disk","link"].includes(f))||
+    typeof limit!=="number"||![0,256,512,1024].includes(limit)||typeof hold!=="boolean"||typeof full!=="boolean")throw Error();
+  return {cpu,battery,draining,free,link,flags,limit,hold,full};
+}
+
+export const resourcePause=(r:Resources|null)=>!!(r?.hold||r?.full);
+export function effectiveLimit(manual:number,r:Resources|null){
+  const auto=r?.limit??0;
+  return manual&&auto?Math.min(manual,auto):manual||auto;
+}
+
 export type Schedule={enabled:boolean;days:number;start:number;end:number;sharingPaused:boolean};
 export const anytime:Schedule={enabled:false,days:127,start:0,end:420,sharingPaused:false};
 

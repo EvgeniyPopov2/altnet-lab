@@ -1244,12 +1244,14 @@ async function mediaStorage(msg,changes){
   if(!downloadSessions.has(session))downloadSessions.set(session,++downloadSessionId);
   const ticket=downloadSessions.get(session);
   const activated=msg.data.gesture===true && Services.focus.activeWindow===win;
+  const meter=()=>profile==="fast"?session.stats:session.worker?.transfers();
   if(op==="traffic"){
     if(value?.ticket!==ticket)throw Error();
-    const counts=profile==="fast"?session.stats:session.worker?.transfers();
-    return [{ticket,profile,call:voiceBusy(),incoming:counts?.incomingBytes??0,outgoing:counts?.outgoingBytes??0}];
+    const counts=meter();
+    return [{ticket,profile,call:voiceBusy(),incoming:counts?.incomingBytes??0,outgoing:counts?.outgoingBytes??0,
+             resources:counts?.resources??null}];
   }
-  const reply=state=>[{...state,ticket,profile,call:voiceBusy()}];
+  const reply=state=>[{...state,ticket,profile,call:voiceBusy(),resources:meter()?.resources??null}];
   if(op==="queue" || op==="schedule"){
     if(op==="schedule"&&(!activated||value?.ticket!==ticket))throw Error();
     const [state]=await journal(op,"",op==="schedule"?{schedule:value.schedule}:{});

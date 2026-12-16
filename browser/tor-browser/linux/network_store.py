@@ -447,16 +447,164 @@ def in_window(rule,now=None):
     return bool(rule["days"] & (1<<day))
 
 
+def cpu_ticks(path=Path("/proc/stat")):
+    with path.open(encoding="ascii") as source:
+        values=source.readline(512).split()
+    if not values or values[0]!="cpu" or len(values)<5:raise ValueError()
+    # guest и guest_nice уже входят в user и nice. Ожидание ввода не занимает ядро.
+    counters=list(map(int,values[1:9]))
+    return sum(counters),sum(counters[3:5])
+
+
+def battery_state(root=Path("/sys/class/power_supply")):
+    cells=[]
+    for device in root.iterdir():
+        try:
+            if (device/"type").read_text().strip()!="Battery":continue
+            if (device/"scope").is_file() and (device/"scope").read_text().strip()=="Device":continue
+            if (device/"present").is_file() and (device/"present").read_text().strip()=="0":continue
+            level=int((device/"capacity").read_text())
+            state=(device/"status").read_text().strip()
+            if 0<=level<=100:cells.append((level,state))
+        except (OSError,ValueError):continue
+    draining=[level for level,state in cells if state=="Discharging"]
+    if draining:return min(draining),True
+    if not cells:return None,None
+    return min(level for level,_ in cells),False if all(s in ("Charging","Full","Not charging") for _,s in cells) else None
+
+
+def resource_sample(directory):
+    try:ticks=cpu_ticks()
+    except (OSError,ValueError):ticks=None
+    try:battery,draining=battery_state()
+    except OSError:battery,draining=None,None
+    try:
+        # Не обходим каталог с копиями. Учитываем и том клиента, и выбранный диск.
+        fs=os.statvfs(Path.home())
+        free=fs.f_bavail*fs.f_frsize
+        cfg=settings(directory)
+        if cfg and cfg["quota"]:
+            with store(cfg) as fd:
+                fs=os.fstatvfs(fd)
+                free=min(free,fs.f_bavail*fs.f_frsize-cfg["reserve"])
+        headroom=max(0,free//MIB)
+    except (OSError,ValueError,TypeError,KeyError):headroom=None
+    return ticks,battery,draining,headroom
+
+
+class ResourceGuard:
+    """Локальное состояние одного сеанса. В сеть и на диск измерения не попадают."""
+    def __init__(self):
+        self.ticks=self.cpu=self.battery=self.draining=self.free=None
+        self.hot=self.critical=self.low=self.empty=self.tight=self.full=False
+        self.high=self.peak=self.cool=0
+        self.next_sample=0
+        self.ready=False
+        self.link="unknown"
+        self.last_link=None
+        self.slow=self.healthy=0
+        self.next_chunk={}
+
+    async def refresh(self,directory):
+        import asyncio
+        now=time.monotonic()
+        if now<self.next_sample:return False
+        self.next_sample=now+5
+        self.update(*await asyncio.to_thread(resource_sample,directory))
+        return True
+
+    def update(self,ticks,battery,draining,free):
+        prev,self.ticks=self.ticks,ticks
+        self.cpu=None
+        if prev and ticks:
+            total,idle=ticks[0]-prev[0],ticks[1]-prev[1]
+            if total>0 and 0<=idle<=total:self.cpu=round(100*(total-idle)/total)
+        if self.cpu is None:
+            self.high=self.peak=self.cool=0
+            self.critical=self.hot=False
+        else:
+            self.high=self.high+1 if self.cpu>=85 else 0
+            self.peak=self.peak+1 if self.cpu>=96 else 0
+            self.cool=self.cool+1 if self.cpu<=65 else 0
+            if self.high>=2:self.hot=True
+            if self.peak>=2:self.critical=True
+            if self.cpu<85:self.critical=False
+            if self.cool>=2:self.hot=False
+        self.battery,self.draining=battery,draining
+        self.low=bool(draining and battery is not None and battery<=(30 if self.low else 25))
+        self.empty=bool(draining and battery is not None and battery<=(15 if self.empty else 10))
+        self.free=free
+        self.tight=free is not None and free<=(384 if self.tight else 256)
+        self.full=free is not None and free<=(160 if self.full else 96)
+        self.ready=True
+
+    def quality(self,now):
+        if self.last_link is not None and now-self.last_link>45:
+            self.slow=self.healthy=0
+            self.link="unknown"
+        return self.link
+
+    def observe(self,size,elapsed,failed=False):
+        now=time.monotonic()
+        self.quality(now)
+        if not failed and size<32768:return
+        self.last_link=now
+        if failed or elapsed>=3 or elapsed*192*1024>size:
+            self.healthy=0
+            self.slow+=1
+            if failed or elapsed>=3 or self.slow>=2:self.link="slow"
+        elif elapsed*320*1024<=size:
+            self.slow=0
+            self.healthy+=size
+            if self.healthy>=512*1024:self.link="stable"
+
+    def report(self):
+        link=self.quality(time.monotonic())
+        flags=[k for k,v in (("cpu",self.hot),("battery",self.low),("disk",self.tight),("link",link=="slow")) if v]
+        limit=256 if link=="slow" or len(flags)>1 else 512 if self.low or self.tight else 1024 if self.hot else 0
+        return dict(cpu=self.cpu,battery=self.battery,draining=self.draining,free=self.free,
+                    link=link,flags=flags,limit=limit,hold=self.empty or self.critical,full=self.full)
+
+    async def pace(self,size,upload):
+        # Один бюджет на направление в профиле. У крупных CAR есть срок
+        # передачи, поэтому мелкие запросы очереди ограничиваются отдельно.
+        import asyncio
+        limit=self.report()["limit"]
+        if not limit or (upload and self.tight and not (self.low or self.hot or self.link=="slow")):
+            self.next_chunk.pop(upload,None)
+            return
+        now=time.monotonic()
+        start=max(now,self.next_chunk.get(upload,0))
+        self.next_chunk[upload]=start+size/(1536*1024)
+        if start>now:await asyncio.sleep(start-now)
+
+    async def read(self,reader,count,background):
+        if background:await self.pace(count,False)
+        start=time.monotonic()
+        try:data=await reader.readexactly(count)
+        except (OSError,EOFError):
+            self.observe(0,0,True)
+            raise
+        self.observe(len(data),time.monotonic()-start)
+        return data
+
+
 class TransferWindow:
     """Решение на уровне полезной нагрузки. Сигнализация и обмен карточками продолжаются."""
     def __init__(self,token,anonymous=False):
         self.token=token
         self.anonymous=anonymous
+        self.resources=ResourceGuard()
         self.until=0
         self.rule=None
         self.valid=False
 
+    async def probe(self):
+        return await self.resources.refresh(tor_state(self.token) if self.anonymous else STATE)
+
     def allows(self,upload=False):
+        guard=self.resources
+        if guard.empty or guard.critical or (not upload and guard.full):return False
         now=time.monotonic()
         if now>=self.until:
             self.until=now+0.5

@@ -817,11 +817,14 @@ class Sync:
                 data=bytearray()
                 while len(data)<length:
                     check(self.copies.idle() and (size is None or self.copies.window.allows()))
-                    part=await reader.readexactly(min(192*1024,length-len(data)))
+                    part=await self.copies.window.resources.read(reader,min(192*1024,length-len(data)),size is not None)
                     self.copies.incomingBytes+=len(part)
                     data.extend(part)
                 return bytes(data)
             return await asyncio.wait_for(body(),75)
+        except (OSError,asyncio.TimeoutError):
+            self.copies.window.resources.observe(0,0,True)
+            raise
         finally:
             if w:w.close()
 

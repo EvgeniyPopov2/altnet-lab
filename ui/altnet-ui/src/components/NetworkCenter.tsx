@@ -1,6 +1,6 @@
 import {lazy,Suspense,useEffect,useState,type ReactNode} from "react";
-import {ArrowDownLeft,ArrowUpRight,CalendarClock,Check,Clock3,Download,HardDrive,Pause,PhoneCall,Play,Radio} from "lucide-react";
-import {inWindow,type Schedule,type Sample} from "../core/sites/networkPlan";
+import {Activity,Battery,ChevronDown,Cpu,Gauge,ArrowDownLeft,ArrowUpRight,CalendarClock,Check,Clock3,Download,HardDrive,Pause,PhoneCall,Play,Radio} from "lucide-react";
+import {effectiveLimit,resourcePause,inWindow,type Schedule,type Sample} from "../core/sites/networkPlan";
 import {useDownloads} from "./downloadContext";
 import {fmt} from "./storageFormat";
 import "./networkCenter.css";
@@ -27,6 +27,29 @@ function Lines({rows,now}:{rows:Sample[];now:number}){
     </svg>
     <div><span>−60 с</span><span>Пик · {fmt(Math.max(0,...rows.flatMap(r=>[r.incoming,r.outgoing])))}/с</span><span>Сейчас</span></div>
   </div>;
+}
+
+const causes={cpu:"высокая нагрузка",battery:"низкий заряд",disk:"мало места",link:"медленная связь"};
+function Resources(){
+  const {state:s}=useDownloads();
+  if(!s)return null;
+  const r=s.resources;
+  const limit=effectiveLimit(s.limit,r);
+  const paused=resourcePause(r);
+  const title=!s.online?"Профиль недоступен":!r?"Ожидаем данные":s.call?"Приоритет звонка":
+    r.hold?"Пауза передач":r.full?"Пауза приёма":r.limit?"Экономия":"Обычный режим";
+  return <details className="nc-resource" data-resource-mode={!s.online||!r?"pending":s.call?"call":paused?"pause":r.limit?"eco":"normal"}>
+    <summary><Gauge size={16}/><b>Ресурсы</b><span>{title}</span><ChevronDown size={15}/></summary>
+    {r&&s.online&&<div className="nc-effective"><span>Лимит очереди</span><b data-resource-limit={limit}>{paused||s.call||s.paused||s.outside?"Пауза":limit?fmt(limit*1024)+"/с":"Без лимита"}</b></div>}
+    {r&&s.online?<div className="nc-sensors">
+      <div><Cpu size={15}/>Процессор<b>{r.cpu===null?"Подсчёт…":r.cpu+" %"}</b></div>
+      <div><Battery size={15}/>Батарея<b>{r.battery===null?"Нет данных":r.battery+" %"+(r.draining===false?" · от сети":"")}</b></div>
+      <div><HardDrive size={15}/>Запас диска<b>{r.free===null?"Нет данных":fmt(r.free*1024**2)}</b></div>
+      <div><Activity size={15}/>Связь<b>{{unknown:"Нет замера",stable:"Стабильная",slow:"Медленная"}[r.link]}</b></div>
+    </div>:<small>Показания доступны при работающем сетевом профиле.</small>}
+    {r&&s.online&&<small>Запас места учитывает резерв диска. Связь оценивается по получению данных. Измерения остаются на устройстве.</small>}
+    <small>При перегрузке или разряде батареи клиент замедляет фоновые передачи. При нехватке места ограничивает приём. Когда условия улучшаются, возвращает выбранные параметры.</small>
+  </details>;
 }
 
 function Traffic(){
@@ -108,6 +131,11 @@ export default function NetworkCenter({children}:{children:ReactNode}){
       {s.call?<PhoneCall size={15}/>:s.outside?<Clock3 size={15}/>:<Radio size={15}/>}
       <span>{!s.online?"Подключение профиля…":s.call?"Приоритет звонка · Передачи на паузе":s.outside?"Перерыв по расписанию":hours(rule)}</span>
     </div>
+    <Resources/>
+    {s.online&&!s.call&&!!s.resources?.flags.length&&<div className="nc-constraint" role="status">
+      <span>{s.resources.flags.map(key=>causes[key]).join(" · ")}</span>
+      <b>{resourcePause(s.resources)||s.outside||s.paused?"Очередь на паузе":"До "+fmt(effectiveLimit(s.limit,s.resources)*1024)+"/с"}</b>
+    </div>}
     <Traffic/>
     <div className="nc-share"><span>{rule.sharingPaused?"Раздача приостановлена":"Раздача по разрешениям"}</span>
       <button type="button" data-net-share aria-pressed={rule.sharingPaused} disabled={!s.online||s.busy}

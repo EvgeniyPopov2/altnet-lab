@@ -29,6 +29,98 @@ def fixture(payload):
     return cid, bytes([len(h)])+h+prefix+raw+payload
 
 
+class ResourceLimits(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        ctx=patch.object(store,"STATE",self.root/"policy")
+        ctx.start();self.addCleanup(ctx.stop)
+        self.window=store.TransferWindow("a"*64)
+        self.guard=self.window.resources
+
+    def test_cpu_averages_and_reset(self):
+        sample=self.root/"stat"
+        sample.write_text("cpu  10 5 5 70 3 2 3 2 7 3\n")
+        self.assertEqual(store.cpu_ticks(sample),(100,73))
+        guard=self.guard
+        for ticks,cap,hold in [((100,73),0,False),((200,76),0,False),((300,79),1024,True),
+                               ((400,108),1024,False),((500,169),1024,False),((600,225),0,False),
+                               ((1,1),0,False)]:
+            guard.update(ticks,None,None,8000)
+            self.assertEqual(guard.report()["limit"],cap)
+            self.assertEqual(self.window.allows(),not hold)
+            self.assertEqual(self.window.allows(True),not hold)
+
+    def test_battery_removal_multiple_batteries_and_thresholds(self):
+        self.assertEqual(store.battery_state(self.root),(None,None))
+        for name,capacity,scope in [("BAT0",64,"System"),("BAT1",23,"System"),("mouse",1,"Device")]:
+            device=self.root/name
+            device.mkdir()
+            for field,value in dict(type="Battery",status="Discharging",scope=scope,capacity=str(capacity)).items():
+                (device/field).write_text(value)
+        self.assertEqual(store.battery_state(self.root),(23,True))
+        for pct,power,limit,hold in [(25,True,512,False),(29,True,512,False),(10,True,512,True),
+                                    (13,True,512,True),(16,True,512,False),(8,False,0,False),(None,None,0,False)]:
+            self.guard.update(None,pct,power,2000)
+            self.assertEqual(self.guard.report()["limit"],limit)
+            self.assertEqual(self.window.allows(True),not hold)
+        (self.root/"BAT0"/"status").write_text("Full")
+        (self.root/"BAT1"/"status").write_text("Charging")
+        self.assertEqual(store.battery_state(self.root),(23,False))
+
+    def test_low_disk_does_not_stop_uploads(self):
+        for free,limit,full in [(254,512,False),(96,512,True),(149,512,True),(165,512,False),(380,512,False),(410,0,False)]:
+            self.guard.update(None,None,None,free)
+            self.assertEqual(self.guard.report()["limit"],limit)
+            self.assertEqual(self.window.allows(),not full)
+            self.assertTrue(self.window.allows(True))
+
+    async def test_disk_reserve_measured_on_profile_store(self):
+        path=self.root/"copies"
+        path.mkdir()
+        stat=os.statvfs(path)
+        store.configure(str(path),100*store.MIB,stat.f_bavail*stat.f_frsize)
+        self.assertTrue(await self.window.probe())
+        self.assertFalse(await self.window.probe())
+        self.assertTrue(self.guard.report()["full"])
+        self.assertFalse(self.window.allows())
+        self.assertTrue(self.window.allows(True))
+        self.assertFalse(store.TransferWindow("b"*64,anonymous=True).resources.report()["full"])
+
+    def test_link_deterioration_recovery_expiry_and_no_peer_identifiers(self):
+        g=self.guard
+        with patch.object(store.time,"monotonic",return_value=8):
+            g.observe(32768,.3)
+            self.assertEqual(g.report()["link"],"unknown")
+            g.observe(32768,.25)
+            self.assertEqual(g.report()["limit"],256)
+            for _ in range(16):g.observe(32768,.01)
+            self.assertEqual(g.report()["link"],"stable")
+            g.observe(0,0,True)
+            self.assertEqual(g.report()["flags"],["link"])
+        with patch.object(store.time,"monotonic",return_value=54):
+            self.assertEqual(g.report()["limit"],0)
+            self.assertEqual(g.report()["link"],"unknown")
+        self.assertEqual(set(g.report()),{"cpu","battery","draining","free","link","flags","limit","hold","full"})
+
+    async def test_shared_pacing_and_recovery(self):
+        g=self.guard
+        g.update(None,14,True,3000)
+        import asyncio
+        from unittest.mock import AsyncMock
+        delay=AsyncMock()
+        with patch.object(asyncio,"sleep",delay):
+            await g.pace(192*1024,True)
+            await g.pace(192*1024,False)
+            delay.assert_not_called()
+            await g.pace(192*1024,True)
+            self.assertTrue(0<delay.await_args.args[0]<=.125)
+            g.update(None,14,False,3000)
+            await g.pace(192*1024,True)
+            delay.assert_awaited_once()
+
+
 class Replicas(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory()

@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {anytime,inWindow,noActivity,observe,scheduleFrom} from "./networkPlan";
+import {effectiveLimit,resourceFrom,resourcePause,anytime,inWindow,noActivity,observe,scheduleFrom} from "./networkPlan";
 
 it("проверяет все дни недели, полные сутки и полуоткрытые интервалы UTC",()=>{
   const monday={...anytime,days:1,enabled:true,start:120,end:180};
@@ -43,4 +43,19 @@ it("считает оба направления по времени, переж
   const d=observe(c,{time:66000,incoming:10020,outgoing:5000});
   expect(d.points).toHaveLength(0);
   expect(d.total).toEqual({incoming:11420,outgoing:5000});
+});
+
+
+it("не повышает ручной предел, разбирает только допустимые локальные измерения",()=>{
+  const data={cpu:90,battery:null,draining:null,free:400,link:"stable",flags:["cpu"],limit:1024,hold:false,full:false};
+  const r=resourceFrom({...data,secret:"x"});
+  expect(r).toEqual(data);
+  expect(effectiveLimit(128,r)).toBe(128);
+  expect(effectiveLimit(2048,r)).toBe(1024);
+  expect(effectiveLimit(0,r)).toBe(1024);
+  expect(effectiveLimit(0,null)).toBe(0);
+  expect(resourcePause(resourceFrom({...data,full:true}))).toBe(true);
+  for(const patch of [{cpu:-1},{free:NaN},{limit:1337},{link:"address"},{flags:["id"]},{hold:1},{battery:109}]){
+    expect(()=>resourceFrom({...data,...patch})).toThrow();
+  }
 });
