@@ -14,7 +14,7 @@ import time
 import pywintypes
 import win32file
 from windows_mail import private_access
-from replica_car import verify, part_name, stored_item, for_storage, unpack_pair, GROUPS, suggested_mib
+from replica_car import verify, part_name, stored_item, for_storage, unpack_pair, GROUPS, suggested_mib, needs_relief
 from site_onion import MAX_CAR, site_cid
 
 MIB = 1024**2
@@ -111,7 +111,8 @@ def settings(state):
         cfg = json.loads(read_file(state/"policy.json", 2048))
     except FileNotFoundError:
         return dict(quota=0, reserve=512*MIB, automatic=False)
-    require(isinstance(cfg, dict) and set(cfg) in ({"quota","reserve","automatic"},{"quota","reserve","automatic","repair"})
+    require(isinstance(cfg, dict) and set(cfg) in ({"quota","reserve","automatic"},{"quota","reserve","automatic","repair"},
+            {"quota","reserve","automatic","repair","balance"}) and type(cfg.get("balance",False)) is bool
             and type(cfg.get("repair",False)) is bool
             and type(cfg["automatic"]) is bool and all(type(cfg[k]) is int and
             0 <= cfg[k] <= 8388608*MIB for k in ("quota","reserve")))
@@ -134,7 +135,8 @@ def tor_status(state):
     free = shutil.disk_usage(state.parent).free
     if not cfg["quota"]:
         cfg["suggestedMiB"]=suggested_mib(free,cfg["reserve"],used)
-    return dict(**cfg, online=True, distribute=False, items=items, used=used,
+    return dict(**cfg, online=True, distribute=False, items=items, used=used, free=free,
+                relief=needs_relief(cfg,used,free,len(items)),
                 additional=max(0, min(cfg["quota"]-used, free-cfg["reserve"])))
 
 
@@ -155,7 +157,8 @@ def existing(state,cid):
 def accepts(state,cid,size):
     if not settings(state)["automatic"] or os.path.lexists(exclusion(state,cid)):
         return False
-    return not existing(state,cid) and fits(tor_status(state),size)
+    status=tor_status(state)
+    return not status["relief"] and not existing(state,cid) and fits(status,size)
 
 
 def available(cid,*,state,group=None):
@@ -189,10 +192,11 @@ def tor_control(command,stream):
             quota,reserve = command["quota"],command["reserve"]
             auto = command.get("automatic",False)
             repair = command.get("repair",False)
-            require(type(repair) is bool and type(auto) is bool and command.get("distribute",False) is False
+            balance=command.get("balance",False)
+            require(type(balance) is bool and type(repair) is bool and type(auto) is bool and command.get("distribute",False) is False
                     and all(type(v) is int and 0 <= v <= 8388608 for v in (quota,reserve)))
             cfg = dict(quota=quota*MIB,reserve=reserve*MIB,automatic=auto and quota>0,
-                       repair=auto and quota>0 and repair)
+                       repair=auto and quota>0 and repair,balance=auto and quota>0 and balance)
             store(state/"policy.json",json.dumps(cfg).encode("ascii"))
         elif op == "unpin":
             path = existing(state,cid)
@@ -202,7 +206,7 @@ def tor_control(command,stream):
             path.unlink()
         else:
             status = tor_status(state)
-            require(status["quota"] and (op != "mirror" or status["automatic"]
+            require(status["quota"] and (op != "mirror" or status["automatic"] and not status["relief"]
                     and not os.path.lexists(exclusion(state,cid))))
             require(not command.get("repair") or status.get("repair") is True)
             require(existing(state,cid) in (None,path))

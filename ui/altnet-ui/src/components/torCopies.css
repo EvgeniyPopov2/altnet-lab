@@ -32,3 +32,74 @@
 .tor-copies .tc-stripes span {display:flex;flex:1;gap:2px;color:var(--an-line,#39434c)}
 .tor-copies .tc-stripes .tc-present {color:var(--an-accent,#c1eb87)}
 .tor-copies .tc-stripes span::before,.tor-copies .tc-stripes span::after {content:"";flex:1;background:currentColor;height:5px;border-radius:3px}
+
+.tor-copies dialog {width:min(660px,calc(100vw - 24px));padding:0;overscroll-behavior:contain}
+.tor-copies dialog[open] {animation:tc-arrive .18s ease-out}
+.tor-copies .tc-body {padding:16px 21px 20px}
+.tor-copies dialog header {position:sticky;top:0;z-index:2;display:flex;flex-wrap:nowrap;gap:11px;padding:14px 20px;background:var(--an-panel);border-bottom:1px solid var(--an-line)}
+.tor-copies .tc-title {flex:1;min-width:0}
+.tor-copies dialog h2 {margin:0;font:720 20px/1.2 var(--an-display)}
+.tor-copies small,.tc-space {font-variant-numeric:tabular-nums}
+.tor-copies small {color:var(--an-muted);font-size:11.5px}
+.tor-copies .tc-badge {display:grid;place-items:center;flex:none;width:40px;height:40px;background:var(--an-soft);clip-path:polygon(28% 0,72% 0,100% 28%,100% 72%,72% 100%,28% 100%,0 72%,0 28%)}
+.tor-copies header button {width:34px;padding:0;background:transparent}
+.tor-copies header button svg {color:var(--an-ink)}
+.tor-copies .tc-body .tc-space,.tc-space {color:var(--an-ink);padding:16px;margin:0;background:var(--an-bg);border-radius:13px;border:1px solid var(--an-line);min-width:0;font-size:13px}
+.tc-between,.tc-legend,.tc-kicker,.tc-health strong,.tc-legend span,.tc-indicator {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.tc-between {justify-content:space-between}
+.tc-kicker {font-size:11px;line-height:1.3;font-weight:780;letter-spacing:1.1px;text-transform:uppercase;color:var(--an-accent)}
+.tc-sub {border-top:1px solid var(--an-line);padding-top:16px;margin-top:8px}
+.tc-indicator {font-size:11px;color:var(--an-muted);gap:5px}
+.tc-indicator::before {content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.tc-indicator.live {color:var(--an-safe)}
+.tor-copies .tc-warn,.tc-indicator.warn,.tc-space .tc-warn {color:var(--an-warning)}
+.tc-digits {margin-top:11px;color:var(--an-muted)}
+.tc-digits strong {color:var(--an-ink);font:730 26px/1.3 var(--an-display);margin-right:4px}
+.tc-meter {display:flex;background:var(--an-line);height:9px;overflow:hidden;border-radius:3px;margin:8px 0 14px}
+.tc-meter i {flex-shrink:0;background:var(--an-accent);transition:width .25s ease}
+.tc-meter i:nth-child(2) {background:var(--an-safe)}
+.tc-meter i:nth-child(3) {background:repeating-linear-gradient(120deg,var(--an-panel) 0 3px,var(--an-line) 3px 6px)}
+.tc-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.tc-metrics div {font-size:12px;color:var(--an-muted);display:flex;flex-direction:column;justify-content:space-between}
+.tc-metrics b {font-size:15px;color:var(--an-ink);margin-top:3px}
+.tc-legend {gap:10px 20px;margin-top:12px;padding-top:10px;border-top:1px solid var(--an-line);font-size:12px;color:var(--an-muted)}
+.tc-legend span:last-child {margin-left:auto}
+.tc-legend svg {color:var(--an-accent)}
+.tc-legend span:nth-child(2) svg {color:var(--an-safe)}
+.tor-copies fieldset {margin:18px 0 0}
+.tor-copies .tc-mode {margin:2px 0 10px;padding:3px 13px}
+.tor-copies .tc-report {padding:12px 14px;margin:10px 0;background:var(--an-bg);border:1px solid var(--an-line);border-radius:11px}
+.tc-report summary {font-size:12px;cursor:pointer;color:var(--an-muted);margin-bottom:7px}
+.tc-health {display:grid;gap:4px;margin-top:8px;font-size:12px;color:var(--an-muted)}
+.tc-health strong {color:var(--an-safe);font-size:13px}
+.tc-health strong svg {flex:none}
+.tor-copies .tc-stripes {margin:8px 0 10px}
+.tor-copies .tc-stripes span {align-items:center;font-size:10px;color:var(--an-muted);justify-content:center;gap:4px}
+.tor-copies .tc-stripes span::before,.tor-copies .tc-stripes span::after {background:var(--an-line)}
+.tor-copies .tc-stripes .tc-present::before,.tor-copies .tc-stripes .tc-present::after {background:var(--an-accent)}
+.tor-copies .tc-filters {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;margin-top:6px}
+.tor-copies select {background:var(--an-surface);border:1px solid var(--an-line);border-radius:8px;padding:7px 4px;color:inherit;font:inherit;min-width:0}
+.tor-copies .tc-item {padding-bottom:10px}
+.tor-copies [data-copy-confirm] {color:var(--an-danger)}
+.tor-copies :focus-visible {outline:2px solid var(--an-accent);outline-offset:2px}
+.tor-copies :is(button,input,select) {scroll-margin-block:85px 10px}
+@keyframes tc-arrive {from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media(max-width:520px){
+  .tor-copies dialog {width:calc(100vw - 10px);max-height:calc(100dvh - 12px)}
+  .tor-copies dialog header {padding:10px 12px;gap:6px}
+  .tor-copies dialog h2 {font-size:17px}
+  .tor-copies .tc-body {padding:11px}
+  .tor-copies .tc-body .tc-space,.tc-space {padding:12px}
+  .tor-copies .tc-grid {grid-template-columns:repeat(2,minmax(0,1fr));font-size:12px}
+  .tor-copies .tc-grid label {display:flex;flex-direction:column;justify-content:space-between}
+  .tc-metrics {gap:5px}
+  .tc-metrics div,.tc-legend {font-size:11px}
+  .tc-metrics b {font-size:13px}
+  .tc-legend {gap:8px}
+  .tor-copies dialog button {min-height:40px}
+  .tor-copies .tc-actions button {flex-grow:1}
+}
+@media (prefers-reduced-motion:reduce){
+  .tor-copies dialog[open] {animation:none}
+  .tc-meter i {transition:none}
+}

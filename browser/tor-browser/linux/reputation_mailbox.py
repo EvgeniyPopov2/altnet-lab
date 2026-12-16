@@ -27,7 +27,7 @@ from anonymous_tor_session import PrivateTorSession
 import anonymous_tor_session as platform_tor
 from bridge_tor import command
 from site_onion import onion_address, site_cid, MAX_CAR
-from anonymous_reputation_transport import SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING
+from anonymous_reputation_transport import SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE
 from mailbox_bridge import BridgeLease, direct_allowed
 
 
@@ -691,15 +691,23 @@ class Distribution:
         if offer is not None:
             for group in GROUPS:
                 if part_tag(offer["salt"],cid,group) in offer["tags"]:
-                    self.parts[owner]=(cid,device,now+self.TTL,group)
+                    self.parts[owner]=(cid,device,now+self.TTL,group,offer.get("relief") is True)
                     break
             return
         if owner in self.parts:return None
-        used={value[3] for value in self.parts.values()}
+        used={row[3] for row in self.parts.values()}
+        stable={row[3] for row in self.parts.values() if not row[4]}
+        # Сначала недостающая пара, затем одна страховочная. Уже выданное
+        # назначение занимает место до подтверждения либо истечения срока.
         for group in GROUPS:
             if group not in used:
-                self.parts[owner]=(cid,device,now+self.TTL,group)
+                self.parts[owner]=(cid,device,now+self.TTL,group,False)
                 return group
+        if len(self.parts)==len(GROUPS):
+            for group in GROUPS:
+                if group not in stable:
+                    self.parts[owner]=(cid,device,now+self.TTL,group,False)
+                    return group
         return None
 
     def standby(self, owner, device, cid):
@@ -724,9 +732,13 @@ class Distribution:
     def reserve(self, owner, device, cid):
         now = time.monotonic()
         self.prune(cid, now)
-        if owner in self.slots or len(self.slots) >= self.TARGET:
+        # Не исключаем старый источник. Даже при нескольких просьбах
+        # на выпуск выдаётся максимум одно дополнительное назначение.
+        stable = sum(not row[3] for row in self.slots.values())
+        if owner in self.slots or stable >= self.TARGET or len(self.slots) >= self.TARGET+1:
             return False
-        self.slots[owner] = (cid, device, now+self.TTL)
+        self.slots[owner] = (cid, device, now+self.TTL, False)
+        if self.spare and self.spare[0]==owner:self.spare=None
         return True
 
     def observe(self, owner, device, cid, offer):
@@ -735,7 +747,7 @@ class Distribution:
         if matches_copy(offer, cid):
             now = time.monotonic()
             self.prune(cid, now)
-            self.slots[owner] = (cid, device, now+self.TTL)
+            self.slots[owner] = (cid, device, now+self.TTL, offer.get("relief") is True)
 
 
 def replica_store():
@@ -746,7 +758,7 @@ def replica_store():
     return store
 
 
-def replica_tags(local, striped=False):
+def replica_tags(local, striped=False, balance=False):
     # Список содержит только закреплённые сайты. Новая соль для каждого
     # ответа. Зная конкретный CID, получатель может проверить его наличие.
     if sys.platform not in ("linux","win32") or not local.get("scope"):
@@ -763,13 +775,18 @@ def replica_tags(local, striped=False):
             if striped:tags.append(part_tag(salt,entry["cid"],entry["group"]))
         else:
             tags.append(hashlib.sha256(("altnet-replica-v1:"+salt+":"+entry["cid"]).encode("ascii")).hexdigest())
-    return {"salt":salt,"tags":sorted(tags)} if tags else None
+    if not tags:return None
+    offer={"salt":salt,"tags":sorted(tags)}
+    # Только просьба подстраховать. Квота, пути и объём диска остаются локально.
+    if balance and status.get("relief") is True:offer["relief"]=True
+    return offer
 
 
-def check_tags(offer):
+def check_tags(offer, balance=False):
     if offer is None:
         return
-    if not isinstance(offer, dict) or set(offer) != {"salt", "tags"}:
+    if not isinstance(offer, dict) or not (set(offer)=={"salt","tags"} or
+            balance and set(offer)=={"salt","tags","relief"} and offer["relief"] is True):
         raise ValueError()
     tags = offer["tags"]
     if (not isinstance(offer["salt"], str) or not re.fullmatch("[0-9a-f]{32}", offer["salt"]) or
@@ -798,7 +815,7 @@ async def serve_copy(writer, local, cid, current, group=None):
         await asyncio.wait_for(writer.drain(), 15)
 
 
-async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False):
+async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False, balance=False):
     request = await _read(reader)
     if not current() or not isinstance(request, dict):
         raise ValueError()
@@ -819,7 +836,7 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
                     pass
         if copies:
             try:
-                header["copies"] = await asyncio.to_thread(replica_tags, local, True) if signer else await asyncio.to_thread(replica_tags, local)
+                header["copies"] = await asyncio.to_thread(replica_tags, local, True, balance) if signer else await asyncio.to_thread(replica_tags, local)
             except (OSError, ValueError, KeyError, TypeError):
                 header["copies"] = None
         if distribution is not None:
@@ -938,21 +955,21 @@ class Showcase:
                 raise
             try:
                 protocol = _pin(writer, self.peer, showcase=True)
-                if (protocol not in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING) or not self.current() or
-                        (("stripe" in query or "part" in query) and protocol not in (STRIPES, HEALING)) or
+                if (protocol not in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE) or not self.current() or
+                        (("stripe" in query or "part" in query) and protocol not in (STRIPES, HEALING, BALANCE)) or
                         ("replica" in query and protocol == SHOWCASE) or
-                        ("mirror" in query and protocol not in (DISTRIBUTION, STANDBY, STRIPES, HEALING))):
+                        ("mirror" in query and protocol not in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE))):
                     raise ValueError()
                 if "card" in query:
                     self.hint=None
-                    if protocol==HEALING and query["card"] and self.distribution is not None:
+                    if protocol in (HEALING, BALANCE) and query["card"] and self.distribution is not None:
                         status=await asyncio.to_thread(repair_status,r["showcase"])
-                        if status and status["additional"]>HEADER and len(status["items"])<256:
+                        if status and not status.get("relief") and status["additional"]>HEADER and len(status["items"])<256:
                             query=dict(query,volunteer=True)
                 if not self.current():raise ValueError()
                 await _write(writer, query)
                 header = await _read(reader)
-                if (protocol in (STANDBY, STRIPES, HEALING) and "mirror" in query and isinstance(header, dict)
+                if (protocol in (STANDBY, STRIPES, HEALING, BALANCE) and "mirror" in query and isinstance(header, dict)
                         and set(header) == {"size", "standby"} and header["standby"] is True
                         and type(header["size"]) is int and header["size"] == 0):
                     yield reader, 0, None, "standby"
@@ -962,24 +979,24 @@ class Showcase:
                     fields.add("repair")
                 if "card" in query and protocol != SHOWCASE:
                     fields.add("copies")
-                    if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING):
+                    if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE):
                         fields.add("seed")
                 if (not self.current() or not isinstance(header, dict) or set(header) != fields or
                         type(header["size"]) is not int or not 0 <= header["size"] <= limit):
                     raise ValueError()
-                check_tags(header.get("copies"))
+                check_tags(header.get("copies"),protocol==BALANCE)
                 if "volunteer" in query:
                     check_hint(header["repair"])
                     self.hint=header["repair"]
                 seed = header.get("seed")
                 if seed is not None:
-                    striped = protocol in (STRIPES, HEALING) and isinstance(seed,dict) and seed.get("striped") is True
+                    striped = protocol in (STRIPES, HEALING, BALANCE) and isinstance(seed,dict) and seed.get("striped") is True
                     expected = {"cid","bytes","striped"} if striped else {"cid","bytes"}
                     if (not isinstance(seed, dict) or set(seed) != expected or
                             type(seed["bytes"]) is not int or not 0 < seed["bytes"] <= MAX_CAR):
                         raise ValueError()
                     site_cid(seed["cid"])
-                if protocol==HEALING and "stripe" in query:seed="compact"
+                if protocol in (HEALING, BALANCE) and "stripe" in query:seed="compact"
                 yield reader, header["size"], header.get("copies"), seed
             finally:
                 writer.close()
@@ -1527,17 +1544,17 @@ async def serve():
                 stack.callback(channel.close)
                 share = None
                 if r.get('showcase'):
-                    srv.set_alpn_protocols([HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
+                    srv.set_alpn_protocols([BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
                     _, ctx = contexts(local, peer)
-                    ctx.set_alpn_protocols([HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
+                    ctx.set_alpn_protocols([BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
                     catalog = Showcase(tor, auth, r, peer, ctx, current, spares, distribution)
                     catalogs[r['index']] = catalog
                     tasks.append(asyncio.create_task(catalog.poll(confirm, polls)))
                     async def share(reader, writer, protocol):
-                        planner = distribution if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING) and 'group' in r else None
+                        planner = distribution if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE) and 'group' in r else None
                         await asyncio.wait_for(serve_showcase(reader, writer, r['showcase'], current, sends,
-                            protocol != SHOWCASE, planner, (r.get('group'), r['index']), protocol in (STANDBY, STRIPES, HEALING),
-                            local['tls'] if protocol in (STRIPES, HEALING) else None, protocol==HEALING), 110)
+                            protocol != SHOWCASE, planner, (r.get('group'), r['index']), protocol in (STANDBY, STRIPES, HEALING, BALANCE),
+                            local['tls'] if protocol in (STRIPES, HEALING, BALANCE) else None, protocol in (HEALING, BALANCE), protocol==BALANCE), 110)
                 servers.append(await serve_onion_listener(service.listener.dup(), srv, peer, current=current,
                                                            save_verified=save, channel=channel, showcase=share))
                 queue = asyncio.Queue(maxsize=1)

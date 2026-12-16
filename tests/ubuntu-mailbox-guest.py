@@ -240,7 +240,8 @@ def action(op,msg,selector=None):
             phase+=browser.panel("""
               const msg=win.document.querySelector('[data-tor-mailbox] [role=alert]').textContent;
               return msg.startsWith('Не удалось подтвердить')?'-confirm':
-                msg.startsWith('Проверьте выбранный')?'-policy':msg.startsWith('Правка')?'-invalid':'-alert';
+                msg.startsWith('Проверьте выбранный')?'-policy':msg.startsWith('Правка')?'-invalid':
+                msg.startsWith('Проверьте текущий')?'-password':msg.startsWith('Изменения отменены')?'-cancelled':'-alert';
             """)
         if visible('main[role=alert]'):
             phase+='-locked'
@@ -422,6 +423,43 @@ def check_pair():
     """,material,68+2*((publication_size+3)//4))
     return group
 
+
+def change_pressure(enable, striping=False):
+    """Резерв меняется только в тестовом профиле. Диск не заполняем."""
+    global phase
+    original=check_pair() if striping else has_auto_copy()
+    assert original is not None if striping else original
+    used=68+2*((publication_size+3)//4) if striping else publication_size
+    phase="balance-pressure" if enable else "balance-release"
+    click(browser,'[data-tor-copies]')
+    wait(lambda:visible('[data-copy-balance]'),phase,12)
+    if enable:click(browser,'[data-copy-balance]')
+    selector='[data-copy-reserve]'
+    value='8388608' if enable else '512'
+    click(browser,selector)
+    subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a"],check=True,timeout=5)
+    subprocess.run(["xdotool","type","--delay","60",value],check=True,timeout=5)
+    wait(lambda:browser.panel("return win.document.querySelector(args[0]).value===args[1];",selector,value),phase,10)
+    click(browser,'[data-copy-apply]')
+    wait(lambda:visible('[data-copy-relief]')==enable and visible('[data-copy-apply]:disabled'),phase,15)
+    assert browser.panel("""
+      const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+      return !!s.balance && !!s.relief===args[0] && s.online && s.automatic && s.used===args[2] &&
+        s.free>0 && (s.additional===0)===args[0] && s.reserve===Number(args[1])*1048576;
+    """,enable,value,used)
+    click(browser,'dialog[open] [data-copy-close]')
+    assert (check_pair() if striping else has_auto_copy())==original
+
+def measure_coverage():
+    global phase
+    phase='balance-coverage'
+    return browser.panel("""
+      const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+      const h=s.health;
+      if(!h || s.publication.cid!==args[0])throw Error();
+      return s.publication.striped ? [h.owners,h.stableGroups,h.relief,h.tolerated,...h.groups] :
+        [h.full,h.stableFull,h.relief,h.tolerated];
+    """,material)
 
 def verify_coverage(striped=False):
     global phase
@@ -658,6 +696,11 @@ def run():
                     elif op in ('distribution','striped','healing'):
                         configure_distribution(publisher,op=='striped',op=='healing')
                         send(status='configured')
+                    elif op in ('pressure','release-pressure','pair-pressure'):
+                        change_pressure(op!='release-pressure',op=='pair-pressure')
+                        send(status='configured')
+                    elif op=='coverage-stats':
+                        send(status='stats',values=measure_coverage())
                     elif op=='auto-copy':
                         send(status='copy',present=has_auto_copy())
                     elif op=='standby':
@@ -754,6 +797,9 @@ def run():
                         login();locked=False;send(status='ready')
                     elif op in ('auto','offer','accept','send','disable','remove','cards'):
                         if op!='remove':select(msg['peer'])
+                        if op=='cards':
+                            wait(lambda:visible('[data-mail-state=paired][data-mail-phase=listening]') and
+                                 visible('[data-mail-cards=off]:not(:disabled)'), 'ready-for-cards', 25)
                         result=action(op,msg)
                         send(status='done',code=result)
                     else:

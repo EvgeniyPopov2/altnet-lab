@@ -38,6 +38,34 @@ class Replicas(unittest.TestCase):
         ctx.start();self.addCleanup(ctx.stop)
         self.a,self.b=fixture(b"a"),fixture(b"b")
 
+    def test_balancing_needs_consent_and_retains_pins(self):
+        cfg=dict(automatic=True,balance=True,reserve=0,quota=1000)
+        self.assertFalse(codec.needs_relief(cfg,899,1000,1))
+        self.assertTrue(codec.needs_relief(cfg,900,1000,1))
+        self.assertTrue(codec.needs_relief(cfg,1,100,1))
+        self.assertTrue(codec.needs_relief(cfg,1,1000,256))
+        self.assertFalse(codec.needs_relief(dict(cfg,balance=False),999,0,256))
+        state=store.tor_state("9"*64)
+        store.configure(state,store.MIB,0,state=state,automatic=True,balance=True)
+        store.pin(*self.a,state=state,automatic=True)
+        store.configure(state,len(self.a[1])+1,0,state=state)
+        self.assertTrue(store.tor_status(state)["relief"])
+        self.assertFalse(store.accepts(state,self.b[0],1))
+        self.assertEqual(store.read(self.a[0],state=state),self.a[1])
+        store.configure(state,store.MIB,0,state=state,automatic=False)
+        self.assertFalse(store.tor_status(state)["balance"])
+        store.configure(state,store.MIB,0,state=state,automatic=True,balance=True)
+        self.assertTrue(store.accepts(state,self.b[0],len(self.b[1])))
+        with self.assertRaises(ValueError):store.configure(state,1,0,state=state,balance=1)
+
+    def test_fast_profile_inventory_is_separate(self):
+        store.configure(self.parent,store.MIB,0)
+        store.pin(*self.a)
+        fast=store.status()
+        self.assertEqual(fast["count"],1)
+        self.assertEqual(fast["items"],[dict(cid=self.a[0],bytes=len(self.a[1]))])
+        self.assertFalse(store.tor_status(store.tor_state("7"*64))["items"])
+
     def test_quota_suggestion_only_when_there_is_room_and_never_activates(self):
         for free,expected in [(8192,5120),(7168,5120),(7167,1024),(2560,512),(2176,128),(2048,0)]:
             self.assertEqual(codec.suggested_mib(free*store.MIB,0),expected)

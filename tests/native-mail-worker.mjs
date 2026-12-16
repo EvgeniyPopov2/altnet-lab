@@ -281,6 +281,84 @@ test("резерв требует разрешения, отсутствия а�
   assert.equal(worker.standbyCount(),0);
   await worker.close();
 });
+test("расчёт учитывает независимых владельцев и реальное расположение пар",async t=>{
+  const {worker,emit}=await connectedWorker(false,()=>({cids:[]}),false,"reserve");
+  for(let index=0;index<3;index++){
+    await emit({type:"showcase",seq:index+1,index});
+    await emit({type:"replicas",index,offer:stripeOffer(index)});
+  }
+  const check=()=>worker.copyHealth(siteCid,false);
+  const h=await check();
+  assert.equal(h.tolerated,1);
+  assert.deepEqual(h.groups,[1,1,1]);
+  assert.equal(h.full,0);
+  assert.equal(h.stableGroups,3);
+  assert.equal(JSON.stringify(h).includes(siteCid),false);
+  await emit({type:"replicas",index:1,offer:{...stripeOffer(0),relief:true}});
+  const repeated=await check();
+  assert.deepEqual(repeated.groups,[2,0,1]);
+  assert.equal(repeated.tolerated,0);
+  assert.equal(repeated.relief,1);
+  assert.equal(repeated.available,true);
+  await emit({type:"replicas",index:2,offer:null});
+  assert.equal((await check()).available,false);
+  const later=Date.now()+151000;
+  t.mock.method(Date,"now",()=>later);
+  assert.equal((await check()).owners,0);
+  await worker.close();
+});
+test("оценка надёжности совпадает с перебором всех отключений при смешанном хранении",async()=>{
+  // Один маршрут может не иметь сайта, хранить весь архив либо одну из трёх пар.
+  const choices=[null,"full",0,1,2];
+  for(const [kind,owners] of [["reserve",[0,1,2]],["twoDevices",[0,0]]]){
+    const {worker,emit}=await connectedWorker(false,()=>({cids:[]}),false,kind);
+    const count=new Set(owners).size;
+    for(const index of owners.keys())await emit({type:"showcase",seq:index+1,index});
+    for(let n=0;n<choices.length**owners.length;n++){
+      const rows=owners.map((_,i)=>choices[Math.floor(n/choices.length**i)%choices.length]);
+      for(const [index,row] of rows.entries()){
+        const offer=row===null?null:row==="full"?replicaOffer(siteCid):stripeOffer(row);
+        await emit({type:"replicas",index,offer});
+      }
+      let firstFailure=count;
+      for(let mask=0;mask<2**count;mask++){
+        const remaining=new Set(rows.filter((value,i)=>value!==null && !(mask & (1<<owners[i]))));
+        if(remaining.has("full") || remaining.size>=2)continue;
+        const lost=mask.toString(2).split("1").length-1;
+        firstFailure=Math.min(firstFailure,lost);
+      }
+      const h=await worker.copyHealth(siteCid,false);
+      assert.deepEqual([h.available,h.tolerated],[firstFailure>0,Math.max(0,firstFailure-1)],
+        JSON.stringify({owners,rows}));
+    }
+    await worker.close();
+  }
+});
+test("при чтении чередуются свободные хранители, перегруженный остаётся запасным",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes}=await connectedWorker(false,()=>({cids:[]}),false,"reserve");
+  for(let index=0;index<3;index++){
+    await emit({type:"showcase",seq:index+1,index});
+    const offer=replicaOffer(siteCid);
+    if(index===0)offer.relief=true;
+    await emit({type:"replicas",index,offer});
+  }
+  const h=await worker.copyHealth(siteCid,false);
+  assert.deepEqual([h.full,h.stableFull,h.relief,h.tolerated],[3,2,1,2]);
+  let lookup=0;
+  for(const index of [1,2,1,0]){
+    if(lookup===3)for(const peer of [1,2])await emit({type:"replicas",index:peer,offer:null});
+    const result=worker.lookup(siteCid,()=>{});
+    lookup++;
+    await t.waitFor(()=>assert.equal(writes.at(-1).lookup,lookup));
+    assert.equal(writes.at(-1).index,index);
+    await emit({type:"site",lookup,index,size:1,chunk:"AQ"});
+    await emit({type:"site",lookup,index,end:true});
+    await result;
+  }
+  await worker.close();
+});
 test("счётчик автора различает владельцев и учитывает только объявления о нужном CID",async()=>{
   for(const kind of ["twoDevices","twoOwners"]){
     const {worker,emit,writes}=await connectedWorker(false,()=>({changed:false,cids:[]}),false,kind);
@@ -293,6 +371,7 @@ test("счётчик автора различает владельцев и у�
       await emit({type:"replicas",index,offer:replicaOffer(siteCid)});
     }
     assert.equal(await worker.copyReport(siteCid),kind==="twoDevices"?1:2);
+    assert.equal((await worker.copyHealth(siteCid)).tolerated,kind==="twoDevices"?0:1);
     await emit({type:"replicas",index:1,offer:null});
     assert.equal(await worker.copyReport(siteCid),1);
     await emit({type:"replicas",index:0,offer:replicaOffer("b"+"a".repeat(58))});

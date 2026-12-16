@@ -89,6 +89,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   const reserveLifetime=24*60*60*1000;
   function clearCatalog(){
     standby.clear();
+    recentReads.clear();
     sources.clear();
     offers.clear();
     for(const job of reads.values())job.finish(false);
@@ -273,6 +274,41 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       if(offer.tags.has(await digest("altnet-stripe-v1:"+group+":"+offer.salt+":"+cid)))return group;
     }
   }
+  // Владельца учитываем один раз даже при нескольких устройствах. Чтобы
+  // сорвать сборку, достаточно убрать все полные копии и оставить одну
+  // группу полос. Перебираем три варианта, не перебирая подмножества пиров.
+  async function copyHealth(cid,publication=true){
+    valid();
+    const current=snapshot;
+    if(!current?.routes.some(r=>r.showcase && (!publication || r.showcase.items.includes(cid))))return null;
+    const rows=[];
+    for(const {index,expires,showcase} of current.routes){
+      const offer=offers.get(index);
+      if(!showcase || !sources.has(index) || !offer?.tags || offer.until<=Date.now())continue;
+      const full=offer.tags.has(await digest("altnet-replica-v1:"+offer.salt+":"+cid));
+      const group=full?undefined:await stripeGroup(offer,cid);
+      valid();
+      if(current!==snapshot)return null;
+      if(full || group!==undefined)rows.push({index,expires,offer,full,group});
+    }
+    const now=Date.now();
+    const live=rows.filter(r=>sources.has(r.index) && offers.get(r.index)===r.offer &&
+      r.expires*1000>now && r.offer.until>now);
+    const count=entries=>new Set(entries.map(r=>current.peers[r.index].issuer)).size;
+    const losses=entries=>Math.min(...[0,1,2].map(g=>count(entries.filter(r=>r.full || r.group!==g))));
+    const stable=live.filter(r=>!r.offer.relief);
+    const groups=[0,1,2].map(g=>count(live.filter(r=>r.group===g)));
+    return {
+      owners:count(live),full:count(live.filter(r=>r.full)),groups,
+      available:losses(live)>0,tolerated:Math.max(0,losses(live)-1),
+      stable:losses(stable)>0,stableFull:count(stable.filter(r=>r.full)),
+      stableGroups:[0,1,2].filter(g=>stable.some(r=>r.group===g)).length,
+      relief:count(live.filter(r=>r.offer.relief)),
+      validUntil:live.length?Math.min(...live.map(r=>Math.min(r.expires*1000,r.offer.until))):null
+    };
+  }
+  const recentReads=new Map();
+  let turn=0;
   async function lookup(cid,scope){
     valid();scope();
     if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
@@ -287,7 +323,12 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       const child=proc;
       let candidate,replica=false,waiting=!snapshot;
       const pairs=new Map();
-      for(const r of snapshot?.routes??[]){
+      // Равномерная очередь среди доступных источников. Попросившие
+      // подстраховку остаются доступны, если других копий нет.
+      const order=[...(snapshot?.routes??[])];
+      const cost=r=>offers.get(r.index)?.relief?1:0;
+      const last=r=>recentReads.get(r.index)??0;
+      for(const r of order.sort((a,b)=>cost(a)-cost(b)||last(a)-last(b))){
         if(!r.showcase || r.expires<=Date.now()/1000)continue;
         const index=r.index,offer=offers.get(index);
         if(!sources.has(index)){
@@ -327,6 +368,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
             }
           };
           try{
+            for(const {index} of Array.from(pairs.values()).slice(0,2))recentReads.set(index,++turn);
             const car=await download(child,pairs.values().next().value,cid,check,deadline,true,undefined,undefined,parts);
             check();valid();
             await box.verifyMirror(car,cid);
@@ -358,6 +400,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       if(expires<=Date.now()/1000 || !(replica?sources.has(index)&&offers.get(index)?.until>Date.now()&&
           matches.get(offers.get(index)):sources.get(index)?.includes(cid)))continue;
       try{
+        recentReads.set(index,++turn);
         return await download(child,candidate,cid,scope,deadline,replica);
       }catch(error){
         if(error===retryRead && !retried && !pendingRetry)pendingRetry={child,key};
@@ -473,10 +516,10 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           // его может только новый прямой ответ на запрос о размещении.
           standby.delete(index);
           if(offer===null){offers.set(index,null);return;}
-          if(typeof offer?.salt!=="string" || !/^[0-9a-f]{32}$/.test(offer.salt) ||
+          if(("relief" in offer && offer.relief!==true) || typeof offer?.salt!=="string" || !/^[0-9a-f]{32}$/.test(offer.salt) ||
              !Array.isArray(offer.tags) || !offer.tags.length || offer.tags.length>256 ||
              !offer.tags.every(t=>typeof t==="string"&&/^[0-9a-f]{64}$/.test(t)))throw Error();
-          offers.set(index,{salt:offer.salt,tags:new Set(offer.tags),until:Date.now()+150000,repair:event.repair});
+          offers.set(index,{salt:offer.salt,tags:new Set(offer.tags),until:Date.now()+150000,repair:event.repair,relief:offer.relief===true});
           void repair(child).catch(()=>{});
           return;
         }
@@ -636,26 +679,10 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     cancelStandby(){standby.clear();},
     cancelRepair,
     transfers(){valid();return {...transfers};},
-    // В настройках показываем число различных владельцев, объявивших
-    // именно этот CID. Выданное разрешение на загрузку ещё не копия.
+    copyHealth,
     async copyReport(cid,striped=false){
-      valid();
-      const current=snapshot;
-      if(!current?.routes.some(r=>r.showcase?.items.includes(cid)))return null;
-      const owners=new Set();
-      for(const {index,expires,showcase} of current.routes){
-        const offer=offers.get(index);
-        if(!showcase || !sources.has(index) || !offer?.tags || offer.until<=Date.now())continue;
-        const group=striped?await stripeGroup(offer,cid):undefined;
-        const tag=await digest("altnet-replica-v1:"+offer.salt+":"+cid);
-        valid();
-        if(current!==snapshot)return null;
-        if(expires>Date.now()/1000 && offers.get(index)===offer){
-          if(striped && group!==undefined)owners.add(group);
-          if(!striped && offer.tags.has(tag))owners.add(current.peers[index].issuer);
-        }
-      }
-      return owners.size;
+      const health=await copyHealth(cid);
+      return health?(striped?health.groups.filter(Boolean).length:health.full):null;
     },
     // Удерживается только свободный обработчик. Входящий документ во
     // время ввода пароля закрывает его без выдачи квитанции.

@@ -16,7 +16,7 @@ import tempfile
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 from site_onion import MAX_CAR, site_cid
-from replica_car import verify, part_name, stored_item, for_storage, unpack_pair, GROUPS, suggested_mib
+from replica_car import verify, part_name, stored_item, for_storage, unpack_pair, GROUPS, suggested_mib, needs_relief
 
 STATE=Path.home()/".local/share/altnet/replica-policy"
 GIB=2**30
@@ -76,10 +76,10 @@ def save_policy(state,cfg):
     finally:tmp.unlink(missing_ok=True)
 
 
-def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=None,striped=None,repair=None):
+def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=None,striped=None,repair=None,balance=None):
     if any(type(n) is not int or not 0<=n<2**63 for n in (quota,reserve)):
         raise ValueError("Проверьте квоту и резерв")
-    if any(v is not None and type(v) is not bool for v in (automatic,distribute,striped,repair)):
+    if any(v is not None and type(v) is not bool for v in (automatic,distribute,striped,repair,balance)):
         raise ValueError()
     with policy_lock(state):
         cfg=settings(state)
@@ -106,7 +106,10 @@ def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=Non
             if striped is not None:cfg["striped"]=striped
             if repair is not None:cfg["repair"]=repair
             if not quota:cfg["automatic"]=False
-            if not cfg.get("automatic"):cfg["repair"]=False
+            if balance is not None:cfg["balance"]=balance
+            if not cfg.get("automatic"):
+                cfg["repair"]=False
+                cfg["balance"]=False
         save_policy(state or STATE,cfg)
 
 
@@ -142,8 +145,9 @@ def accepts(state,cid,size):
     if type(size) is not int or not 0<size<=MAX_CAR or not allowed(state,cfg,cid):return False
     with store(cfg) as fd:
         entries=os.listdir(fd)
-        return (not existing(entries,cid) and len(entries)<MAX_PINS
-                and size<=capacity(fd,cfg)["additional"])
+        space=capacity(fd,cfg)
+        return (not existing(entries,cid) and len(entries)<MAX_PINS and size<=space["additional"]
+                and not needs_relief(cfg,space["used"],space["free"],len(entries)))
 
 
 def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=False):
@@ -169,7 +173,10 @@ def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=Fals
                     else:unpack_pair(prior_data,cid,group)
                 return
             if state and len(os.listdir(fd))>=MAX_PINS:raise ValueError("Достигнут предел числа копий")
-            if len(data)>capacity(fd,cfg)["additional"]:raise ValueError("Квота исчерпана или достигнут резерв тома")
+            space=capacity(fd,cfg)
+            if automatic and needs_relief(cfg,space["used"],space["free"],len(os.listdir(fd))):
+                raise ValueError("Автоприём приостановлен")
+            if len(data)>space["additional"]:raise ValueError("Квота исчерпана или достигнут резерв тома")
             # Единственный писатель держит локальную блокировку до атомарного появления файла.
             tmp=".pending-"+secrets.token_hex(12)
             try:
@@ -209,7 +216,17 @@ def status():
     cfg=settings()
     if not cfg:return {"quota":0,"used":0,"additional":0}
     try:
-        with store(cfg) as fd:return {**capacity(fd,cfg),"directory":cfg["parent"],"online":True}
+        with store(cfg) as fd:
+            # Статистика быстрого профиля отдельно от добровольных копий Tor.
+            space=capacity(fd,cfg)
+            items=[]
+            for name in os.listdir(fd):
+                if not re.fullmatch(r"b[a-z2-7]{58}\.car",name):continue
+                info=os.stat(name,dir_fd=fd,follow_symlinks=False)
+                if info.st_nlink!=1 or not stat.S_ISREG(info.st_mode):raise ValueError()
+                items.append(stored_item(name,info.st_size))
+            items.sort(key=lambda i:(-i["bytes"],i["cid"]))
+            return dict(**space,directory=cfg["parent"],online=True,count=len(items),items=items[:64])
     except (OSError,ValueError):
         return {"quota":cfg["quota"],"reserve":cfg["reserve"],"directory":cfg["parent"],
                 "used":None,"additional":0,"online":False}
@@ -230,12 +247,14 @@ def tor_status(state):
         folder=next((p for p in (state,*state.parents) if p.exists()),None)
         try:
             fs=os.statvfs(folder)
-            suggested=suggested_mib(fs.f_bavail*fs.f_frsize,512*MIB)
+            free=fs.f_bavail*fs.f_frsize
+            suggested=suggested_mib(free,512*MIB)
         except (OSError,TypeError):
+            free=None
             suggested=0
-        return dict(quota=0,reserve=512*MIB,used=0,additional=0,online=True,items=[],
+        return dict(quota=0,reserve=512*MIB,used=0,free=free,additional=0,online=free is not None,items=[],
                     suggestedMiB=suggested,automatic=False,distribute=False)
-    flags=dict(repair=cfg.get("repair") is True,striped=cfg.get("striped") is True,automatic=cfg.get("automatic") is True,distribute=cfg.get("distribute") is True)
+    flags=dict(balance=cfg.get("balance") is True,repair=cfg.get("repair") is True,striped=cfg.get("striped") is True,automatic=cfg.get("automatic") is True,distribute=cfg.get("distribute") is True)
     try:
         with store(cfg) as fd:
             usage=capacity(fd,cfg)
@@ -249,7 +268,8 @@ def tor_status(state):
                 if len(items)>MAX_PINS:raise ValueError()
             if not cfg["quota"]:
                 usage["suggestedMiB"]=suggested_mib(usage["free"],cfg["reserve"],usage["used"])
-            return dict(**usage,**flags,online=True,items=items)
+            return dict(**usage,**flags,online=True,items=items,
+                        relief=needs_relief(cfg,usage["used"],usage["free"],len(items)))
     except (OSError,ValueError):
         return dict(quota=cfg["quota"],reserve=cfg["reserve"],used=None,additional=0,online=False,items=[],**flags)
 
@@ -283,7 +303,7 @@ def tor_control(command,stream):
         quota,reserve=command["quota"],command["reserve"]
         if not all(type(v) is int and 0<=v<=8388608 for v in (quota,reserve)):raise ValueError()
         configure(state,quota*MIB,reserve*MIB,state=state,automatic=command.get("automatic"),
-                  distribute=command.get("distribute"),striped=command.get("striped"),repair=command.get("repair"))
+                  distribute=command.get("distribute"),striped=command.get("striped"),repair=command.get("repair"),balance=command.get("balance"))
     elif op in ("pin","mirror"):
         pin(command["cid"],stream.read(MAX_CAR+1),state=state,automatic=op=="mirror",group=command.get("group"),
             packed=command.get("packed"),repair=command.get("repair",False))

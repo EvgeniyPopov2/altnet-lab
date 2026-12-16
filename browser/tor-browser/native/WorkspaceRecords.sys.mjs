@@ -823,7 +823,7 @@ async function torReplicaSettings(msg,changes){
     if(![value?.quota,value?.reserve].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8388608))throw Error();
     command.quota=value.quota;
     command.reserve=value.reserve;
-    for(const flag of ["automatic","distribute","striped","repair"]){
+    for(const flag of ["automatic","distribute","striped","repair","balance"]){
       if(value[flag]!==undefined){
         if(typeof value[flag]!=="boolean")throw Error();
         command[flag]=value[flag];
@@ -849,9 +849,16 @@ async function torReplicaSettings(msg,changes){
   status.transfers=owner.worker?.transfers();
   status.standby=status.automatic?owner.worker?.standbyCount()??0:0;
   const publication=status.publication;
-  delete status.publication;
   if(publication){
-    status.custodians=await owner.worker?.copyReport(publication.cid,publication.striped===true)??null;
+    const summary=await owner.worker?.copyHealth(publication.cid);
+    check();
+    status.health=summary??null;
+    status.custodians=summary?(publication.striped?summary.groups.filter(Boolean).length:summary.full):null;
+  }
+  // Разрешено проверить только уже сохранённую локально копию. Запрос
+  // не инициирует трафик и не возвращает идентификаторы контактов.
+  if(op==="status" && key && status.items.some(item=>item.cid===key)){
+    status.inspected={cid:key,health:await owner.worker?.copyHealth(key,false)??null};
     check();
   }
   return [status];

@@ -10,6 +10,13 @@ def suggested_mib(free,reserve,used=0):
     return next((n for n in (5120,1024,512,128) if used<=n*2**20<=available+used),0)
 
 
+def needs_relief(cfg, used, free, count):
+    """Только явное согласие. Предельные значения остаются на устройстве."""
+    return bool(cfg.get("balance") is True and cfg.get("automatic") is True and cfg["quota"] and
+                (count >= 256 or used*10 >= cfg["quota"]*9 or
+                 free-cfg["reserve"] <= min(16*2**20, cfg["quota"]//10)))
+
+
 def varint(buf,pos):
     number=0
     for i in range(5):

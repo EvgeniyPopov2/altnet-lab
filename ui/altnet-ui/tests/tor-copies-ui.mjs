@@ -12,13 +12,16 @@ const bundle=await build({stdin:{contents:`
   import {createRoot} from "react-dom/client";
   import "./src/workspaceAppearance.css";
   import TorCopies from "./src/components/TorCopies";
+  import NetworkStorage from "./src/components/NetworkStorage";
   const root=createRoot(document.querySelector("main"));
+  window.renderFast=()=>root.render(<NetworkStorage panic={false}/>);
   window.render=(enabled,cid)=>{
     window.altNetRecords.linuxSites=enabled;
     root.render(<><TorCopies/><div className="browser-reader"><TorCopies cid={cid}/></div></>);
   };
 `,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",bundle:true,platform:"browser",write:false,
   plugins:[{name:"mock-native",setup(ctx){
+    ctx.onLoad({filter:/settings[\\/]profile\.ts$/},()=>({contents:"export const usePrivacyProfile=()=>['fast'];"}));
     ctx.onLoad({filter:/nativeWorkspaceRecords\.ts$/},()=>({contents:"export const workspaceRecords=()=>window.altNetRecords;"}));
   }}],outdir:"test",define:{"process.env.NODE_ENV":'"production"'}});
 const browser=await (useFirefox?firefox:chromium).launch(useFirefox?{}:{executablePath:process.env.DESIGN_BROWSER});
@@ -37,13 +40,19 @@ try{
     await p.addScriptTag({content:file(".js")});
     await p.evaluate(cid=>{
       const mib=2**20;
-      const s={online:true,suggestedMiB:window.innerWidth===1280?5120:512,used:0,additional:0,quota:0,reserve:512*mib,items:[]};
+      const s={online:true,free:11*2**30,suggestedMiB:window.innerWidth===1280?5120:512,used:0,additional:0,quota:0,reserve:512*mib,items:[]};
       window.ops=[];
+      window.storageFixture=s;
       window.altNetRecords={batch:async(bucket,[action])=>{
         if(bucket!=="tor-replica-settings")throw Error();
         const {op,key,value}=action;
         window.ops.push(op);
-        if(op==="configure"){s.quota=value.quota*mib;s.reserve=value.reserve*mib;s.automatic=value.automatic;s.distribute=value.distribute;s.striped=value.striped;s.custodians=value.striped?2:0;s.repair=value.repair;}
+        if(op==="configure"){s.quota=value.quota*mib;s.reserve=value.reserve*mib;s.automatic=value.automatic;s.distribute=value.distribute;s.striped=value.striped;s.custodians=value.striped?2:0;s.repair=value.repair;
+          s.balance=value.balance;
+          s.publication={cid,bytes:1406147};
+          s.health={owners:2,groups:[1,0,1],available:true,full:0,tolerated:0,relief:1,stable:false,stableGroups:1,stableFull:0,validUntil:Date.now()+140000};
+        }
+        if(op==="status")s.inspected=key?{cid:key,health:s.health}:undefined;
         if(op==="pin"){
           if(key!==cid||value!==undefined||!s.quota)throw Error();
           s.items=[{cid,bytes:1056}];s.used=1056;
@@ -89,6 +98,8 @@ try{
     await control("auto").check();
     assert.equal(await control("quota").inputValue(),"10240");
     await control("repair").check();
+    assert.ok(!await control("balance").isChecked());
+    await control("balance").check();
     await control("distribute").check();
     assert.ok(!await control("striped").isChecked());
     await control("striped").check();
@@ -102,6 +113,10 @@ try{
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
     await dialog.getByText("4 из 6 частей").waitFor();
     assert.equal(await dialog.locator(".tc-present").count(),2);
+    assert.deepEqual(await dialog.locator(".tc-present").allTextContents(),["1 + 2","5 + 6"]);
+    await dialog.locator('[data-copy-health="0"]').waitFor();
+    await dialog.locator('[data-copy-relief-count="1"]').waitFor();
+    assert.ok(await control("balance").isChecked());
     await dialog.evaluate(el=>{el.scrollTop=0;});
     if(shots)await p.screenshot({path:join(shots,"copies-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
     await control("pin").click();
@@ -112,6 +127,23 @@ try{
     assert.equal(await control("quota").inputValue(),"128");
     assert.ok(await control("striped").isChecked());
     assert.ok(await control("repair").isChecked());
+    await control("check").click();
+    await dialog.locator(".tc-item [data-copy-health]").waitFor();
+    await dialog.locator("select").selectOption("parts");
+    await dialog.getByText("По этим условиям нет копий.").waitFor();
+    await dialog.locator("select").selectOption("whole");
+    await dialog.getByRole("searchbox").fill("нет");
+    await dialog.getByText("По этим условиям нет копий.").waitFor();
+    await dialog.getByRole("searchbox").fill(cid.slice(0,12));
+    await control("remove").waitFor();
+    await dialog.getByRole("searchbox").clear();
+    await dialog.locator("select").selectOption("size");
+    await control("reserve").fill("321");
+    await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await p.waitForFunction(()=>window.ops.length===6);
+    assert.equal(await control("reserve").inputValue(),"321");
+    assert.ok(await control("refresh").isDisabled());
+    await control("reserve").fill("256");
     await control("pause").click();
     await dialog.getByText("Раздача копий выключена").waitFor();
     assert.ok(!await control("auto").isChecked()&&await control("distribute").isChecked());
@@ -123,7 +155,47 @@ try{
     await control("confirm").click();
     await dialog.locator('[data-copy-count="0"]').waitFor();
     await control("close").click();
-    assert.deepEqual(await p.evaluate(()=>window.ops),["status","configure","pin","status","configure","unpin"]);
+    assert.deepEqual(await p.evaluate(()=>window.ops),["status","configure","pin","status","status","status","configure","unpin"]);
+    await p.evaluate(cid=>{
+      const s=window.storageFixture,mib=2**20;
+      const item=(n,bytes,group)=>({cid:cid.slice(0,-2)+n,bytes:bytes*mib,group});
+      s.items=[item("aa",32),item("ab",16),item("ac",16,1),item("ad",8,0)];
+      Object.assign(s,{used:72*mib,quota:128*mib,automatic:true,balance:true,repair:true});
+      s.health={owners:3,groups:[1,1,1],available:true,full:0,tolerated:1,relief:0,stable:true,stableGroups:3,validUntil:Date.now()+145000};
+      s.custodians=3;
+    },cid);
+    await p.locator("[data-tor-copies]").first().click();
+    await dialog.locator('[data-copy-health="1"]').waitFor();
+    assert.equal(await dialog.locator(".tc-present").count(),3);
+    assert.equal(await control("available").innerText(),"56 МиБ");
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await dialog.evaluate(el=>{el.scrollTop=0;});
+    if(shots)await p.screenshot({animations:"disabled",path:join(shots,"storage-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
+    await control("close").click();
+    await p.evaluate(cid=>{
+      window.fastOps=[];
+      const s={online:true,directory:"/mnt/alt",quota:2**30,free:2**32,reserve:2**30,used:1056,additional:2**30-1056,items:[{cid,bytes:1056}],count:1};
+      window.altNetRecords.batch=async(bucket,[action])=>{
+        if(bucket!=="replica-settings")throw Error("profile");
+        window.fastOps.push(action.op);
+        if(action.op==="unpin"){
+          if(action.key!==cid)throw Error("cid");
+          s.items=[];s.count=0;s.used=0;s.additional=s.quota;
+        }
+        return [structuredClone(s)];
+      };
+      window.renderFast();
+    },cid);
+    await p.getByText("Место для сети",{exact:true}).click();
+    await p.getByText("Копий на диске",{exact:false}).click();
+    await p.getByRole("button",{name:/Выбрать ·/}).click();
+    await p.getByText("Удалить копию по CID").click();
+    await p.getByText("Отмена").click();
+    assert.ok(!(await p.evaluate(()=>window.fastOps)).includes("unpin"));
+    await p.getByText("Удалить копию по CID").click();
+    await p.getByText("Удалить с диска").click();
+    await p.getByText("Публичная копия удалена.").waitFor();
+    assert.deepEqual((await p.evaluate(()=>window.fastOps)).filter(s=>s!=="status"),["unpin"]);
     assert.deepEqual(errors,[]);
     await p.close();
     console.log("OK",width,theme);

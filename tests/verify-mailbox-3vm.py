@@ -53,13 +53,16 @@ def main(installed=None,nodes=nodes):
         showcase=Path(sys.argv[i+1]).read_bytes()
         del sys.argv[i:i+2]
         assert hashlib.sha256(showcase).hexdigest()=='bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3'
-    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica','--distributed','--survivor-node2','--replace-custodian','--repair-offline','--striped','--heal'}
+    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica','--distributed','--survivor-node2','--replace-custodian','--repair-offline','--balance','--striped','--heal'}
     offline='--offline-replica' in sys.argv[3:]
     distributed='--distributed' in sys.argv[3:]
     repair='--repair-offline' in sys.argv[3:]
-    replace='--replace-custodian' in sys.argv[3:] or repair
+    balance='--balance' in sys.argv[3:]
+    if balance:assert not repair and '--replace-custodian' not in sys.argv[3:]
     striped='--striped' in sys.argv[3:]
+    replace='--replace-custodian' in sys.argv[3:] or repair or (balance and not striped)
     heal='--heal' in sys.argv[3:]
+    if balance:assert not heal
     if heal:assert striped
     if striped:assert distributed and not replace and '--survivor-node2' not in sys.argv[3:]
     if repair:assert '--replace-custodian' not in sys.argv[3:]
@@ -159,7 +162,10 @@ def main(installed=None,nodes=nodes):
                 for n in ('node2','node3'):
                     links[n].append('third')
                     links['third'].append(n)
-            result.update(readerHost='node1',thirdHost='node2',readerOnlyKnowsCustodians=True)
+            if balance:
+                links['node1'].append('reader')
+                links['reader'].append('node1')
+            result.update(readerHost='node1',thirdHost='node2',readerOnlyKnowsCustodians=not balance)
         elif replace:
             # Четвёртый участник сначала знает только автора и не хранит сайты.
             links={'node1':['node2','node3','reader'],'node2':['node1'],'node3':['node1'],'reader':['node1']}
@@ -256,6 +262,15 @@ def main(installed=None,nodes=nodes):
                 until(lambda rows:all(r['phase']=='listening' for r in rows),180)
             wait_cards([[k,k] for k in counts])
             if distributed:
+                def coverage():
+                    order('node1','coverage-stats')
+                    return receive('node1','stats')['values']
+                def wait_coverage(expected,timeout):
+                    end=time.monotonic()+timeout
+                    while time.monotonic()<end:
+                        if coverage()==expected:return expected
+                        time.sleep(4)
+                    raise TimeoutError('No verified coverage '+str(expected))
                 if striped:
                     if heal:opt_in()  # Счётчики относятся к сеансу после настройки всех пар.
                     groups={}
@@ -294,6 +309,28 @@ def main(installed=None,nodes=nodes):
                         receive('reader','empty')
                         assert 'node1' not in links['reader']
                         log('all three volunteers received compact pairs only')
+                    if balance:
+                        assert coverage()==[3,3,0,1,1,1,1]
+                        order('reader','no-copy')
+                        receive('reader','empty')
+                        order('node2','pair-pressure')
+                        receive('node2','configured')
+                        stamp=time.monotonic()
+                        wait_coverage([3,2,1,1,1,1,1],210)
+                        log('one pair needs relief, still three distinct groups')
+                        order('reader','distribution')
+                        receive('reader','configured')
+                        counts=[1,1,1]
+                        counts[groups['node2']]=2
+                        result['pressureCoverage']=wait_coverage([4,3,1,1,*counts],310)
+                        result['pressureSeconds']=round(time.monotonic()-stamp,1)
+                        for n in ('node2','reader'):
+                            order(n,'part')
+                            assert receive(n,'part')['group']==groups['node2']
+                        order('reader','traffic')
+                        assert receive('reader','traffic')['counts']==dict(placedBytes=result['bytesPerHolder'],repairBytes=0,repaired=0)
+                        result.update(retainedOriginal=True,duplicatedGroup=groups['node2'])
+                        log('spare received only the affected pair, original retained')
                     for n in ('node1','third'):
                         order(n,'finish')
                         receive(n,'finished')
@@ -322,6 +359,8 @@ def main(installed=None,nodes=nodes):
                         result['replacementPayload']=traffic['repairBytes']
                         result['repairWithoutAuthor']=True
                         log('verified missing pair restored without publisher or cache')
+                    if heal or balance:
+                        expected_group=groups['third' if heal else 'node2']
                         order('node2','finish')
                         receive('node2','finished')
                         guests['node2'].finish()
@@ -332,7 +371,7 @@ def main(installed=None,nodes=nodes):
                         for n in live:receive(n,'ready')
                         for n in live:
                             order(n,'part')
-                            assert receive(n,'part')['group']==(restored if n=='reader' else groups[n])
+                            assert receive(n,'part')['group']==(expected_group if n=='reader' else groups[n])
                         result['retainedAfterRestart']=True
                         log('only replacement and node3 remain after restart')
                         stamp=time.monotonic()
@@ -407,7 +446,7 @@ def main(installed=None,nodes=nodes):
                     receive('reader','empty')
                     order('reader','distribution')
                     receive('reader','configured')
-                    if repair:
+                    if repair or balance:
                         end=time.monotonic()+210
                         while True:
                             order('reader','standby')
@@ -418,7 +457,24 @@ def main(installed=None,nodes=nodes):
                             time.sleep(3)
                         result['standbyEmpty']=True
                         log('standby authorized but empty with two copies online')
-                        stop_client('node1')
+                        if repair:stop_client('node1')
+                    if balance:
+                        assert coverage()==[2,2,0,1]
+                        order('node2','pressure')
+                        receive('node2','configured')
+                        stamp=time.monotonic()
+                        log('reserve reached on node2, original copy retained')
+                        stats=wait_coverage([3,2,1,2],310)
+                        result.update(pressureSeconds=round(time.monotonic()-stamp,1),pressureCoverage=stats)
+                        log('three verified owners including two without pressure')
+                        for n in ('node2','node3','reader'):
+                            order(n,'auto-copy')
+                            assert receive(n,'copy')['present'] is True
+                        order('node2','release-pressure')
+                        receive('node2','configured')
+                        stats=wait_coverage([3,3,0,2],210)
+                        result.update(releasedCoverage=stats,retainedOriginal=True)
+                        log('intake resumed and extra copy retained')
                     stop_client('node2')
                     stamp=time.monotonic()
                     # Реальные часы. Не перезапускаем автора и не сокращаем
@@ -428,14 +484,18 @@ def main(installed=None,nodes=nodes):
                         if receive('reader','copy')['present'] is True:break
                         if time.monotonic()-stamp>400:raise TimeoutError('No replacement')
                         time.sleep(5)
-                    result['secondsReplacement']=round(time.monotonic()-stamp,1)
-                    log('third volunteer automatically filled the expired slot')
+                    if not balance:
+                        result['secondsReplacement']=round(time.monotonic()-stamp,1)
+                        log('third volunteer automatically filled the expired slot')
                     if repair:
                         assert result['secondsReplacement']>=160
                         order('node3','auto-copy')
                         assert receive('node3','copy')['present'] is True
                         result['repairWithoutAuthor']=True
                         log('two live copies after repair without author')
+                    elif balance:
+                        result['coverageRestored']=True
+                        stop_client('node1')
                     else:
                         order('node1','coverage')
                         receive('node1','confirmed')

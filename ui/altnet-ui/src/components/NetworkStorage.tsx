@@ -3,10 +3,11 @@ import { SITE_MAX_CAR_BYTES } from "../core/sites/ipfsSitePackage";
 import { verifyCar } from "../core/sites/ipfsSiteCache";
 import { usePrivacyProfile } from "../core/settings/profile";
 import TorCopies from "./TorCopies";
+import {SpaceMeter,type Space} from "./StorageOverview";
+import {fmt} from "./storageFormat";
 
-type Usage = {quota:number; reserve?:number; used:number|null; online?:boolean; additional:number; directory?:string};
+type Usage = Space & {directory?:string;count?:number};
 const gib=2**30;
-const size=(bytes:number)=>new Intl.NumberFormat("ru-RU",{maximumFractionDigits:1}).format(bytes/2**20)+" МиБ";
 
 export default function NetworkStorage({panic}:{panic:boolean}){
   const [profile]=usePrivacyProfile();
@@ -21,6 +22,8 @@ function Storage(){
   const [file,setFile]=useState<File>(),[cid,setCid]=useState("");
   const [checked,setChecked]=useState<ArrayBuffer>(),[note,setNote]=useState(""),[busy,setBusy]=useState(false);
   const revision=useRef(0);
+  const [confirm,setConfirm]=useState(false);
+  const [refresh,setRefresh]=useState(0);
   useEffect(()=>{
     if(!open)return;
     let active=true;
@@ -29,10 +32,10 @@ function Storage(){
       const u=result as Usage;setUsage(u);setDirectory(u.directory??"");setQuota(String(u.quota/gib));setReserve(String((u.reserve??10*gib)/gib));
     }).catch(()=>{if(active)setNote("Выбранный том недоступен.");});
     return ()=>{active=false;};
-  },[open]);
-  function invalidate(){revision.current++;setChecked(undefined);setNote("");}
+  },[open,refresh]);
+  function invalidate(){setConfirm(false);revision.current++;setChecked(undefined);setNote("");}
   async function perform(op:"configure"|"pin"|"unpin"){
-    setBusy(true);setNote("");
+    setBusy(true);setNote("");setConfirm(false);
     try{
       const value=op==="configure"?{directory,quota:Number(quota),reserve:Number(reserve)}:op==="pin"?checked:undefined;
       const [result]=await window.altNetRecords!.batch("replica-settings",[{op,key:cid.trim(),value}]);
@@ -52,10 +55,20 @@ function Storage(){
     }catch{if(run===revision.current)setNote("Не удалось проверить CAR и корневой CID.");}
     finally{setBusy(false);}
   }
-  return <details className="px-4 py-2 text-sm" onToggle={e=>setOpen(e.currentTarget.open)}>
+  return <details className="tor-copies tc-fast px-4 py-2 text-sm" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>Место для сети</summary>
     {open && <div className="grid gap-2 py-2">
-      {usage && <p>Занято {usage.used===null?"том недоступен":size(usage.used)} · можно добавить {size(usage.additional)}</p>}
+      {usage&&<SpaceMeter usage={usage}/>}
+      <p>Быстрый профиль · Yggdrasil. Хранилище и выбранный диск используются отдельно от копий Tor.</p>
+      <button disabled={busy} onClick={()=>{invalidate();setRefresh(n=>n+1);}}>Обновить с диска</button>
+      {!!usage?.items?.length&&<details>
+        <summary>Копий на диске · {usage.count}</summary>
+        {(usage.count??0)>64&&<p>Показаны 64 крупнейшие копии.</p>}
+        {usage.items.map(item=><div className="tc-item" key={item.cid}>
+          <code>{item.cid}</code>
+          <button disabled={busy} onClick={()=>{invalidate();setCid(item.cid);}}>Выбрать · {fmt(item.bytes)}</button>
+        </div>)}
+      </details>}
       <label>Каталог диска или подключённого NAS <input value={directory} disabled={busy || !!usage?.directory} placeholder="/mnt/altnet" onChange={e=>setDirectory(e.target.value)}/></label>
       <label>Квота, ГиБ <input type="number" min="0" step="1" value={quota} onChange={e=>setQuota(e.target.value)}/></label>
       <label>Оставлять свободными, ГиБ <input type="number" min="0" step="1" value={reserve} onChange={e=>setReserve(e.target.value)}/></label>
@@ -65,7 +78,9 @@ function Storage(){
       <label>Файл сайта CAR <input type="file" accept=".car" onChange={e=>{invalidate();setFile(e.target.files?.[0]);}}/></label>
       <div><button disabled={busy || !file || !cid.trim() || !usage?.quota} onClick={()=>void checkFile()}>Проверить сайт</button>
       <button disabled={busy || !checked || !usage?.quota} onClick={()=>void perform("pin")}>Закрепить для сети</button>
-      <button disabled={busy || !cid.trim()} onClick={()=>void perform("unpin")}>Удалить копию по CID</button></div>
+      {!confirm?<button disabled={busy || !cid.trim()} onClick={()=>setConfirm(true)}>Удалить копию по CID</button>:
+        <><code>{cid.trim()}</code><button onClick={()=>setConfirm(false)}>Отмена</button>
+        <button data-copy-confirm disabled={busy} onClick={()=>void perform("unpin")}>Удалить с диска</button></>}</div>
       {note && <p role="status">{note}</p>}
     </div>}
   </details>;

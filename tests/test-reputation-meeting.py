@@ -383,6 +383,41 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             plan.return_value=None
             self.assertEqual(await request(0,0),b"")
 
+    def test_explicit_relief_only_in_v7_no_disk_metrics(self):
+        store=Mock()
+        store.tor_status.return_value={"quota":131072,"used":123456,"free":654321,"relief":True,
+                                       "items":[{"cid":self.cid}]}
+        with patch.object(mail,"replica_store",return_value=store):
+            legacy=mail.replica_tags({"scope":"a"*64},True)
+            current=mail.replica_tags({"scope":"a"*64},True,True)
+        self.assertEqual(set(legacy),{"salt","tags"})
+        self.assertTrue(mail.matches_copy(current,self.cid))
+        self.assertEqual(set(current),{"salt","tags","relief"})
+        with self.assertRaises(ValueError):mail.check_tags(current)
+        mail.check_tags(current,True)
+        for value in (0,1,False,"true",None):
+            with self.assertRaises(ValueError):mail.check_tags(dict(current,relief=value),True)
+        with self.assertRaises(ValueError):mail.check_tags(dict(current,free=654321),True)
+
+    def test_relief_schedules_only_one_extra_and_never_uses_same_owner(self):
+        salt="d"*32
+        tag=hashlib.sha256(("altnet-replica-v1:"+salt+":"+self.cid).encode()).hexdigest()
+        hot=dict(salt=salt,tags=[tag],relief=True)
+        p=mail.Distribution()
+        for owner in (1,2):p.observe(owner,0,self.cid,hot)
+        self.assertFalse(p.reserve(1,1,self.cid))
+        self.assertTrue(p.reserve(3,0,self.cid))
+        self.assertFalse(p.reserve(4,0,self.cid))
+        self.assertEqual(set(p.slots),{1,2,3})
+        self.assertEqual([p.assign(i,0,self.cid) for i in range(3)],[0,1,2])
+        hot["tags"]=[mail.part_tag(salt,self.cid,1)]
+        p.assign(1,0,self.cid,hot)
+        self.assertIsNone(p.assign(1,1,self.cid))
+        self.assertEqual(p.assign(3,0,self.cid),1)
+        self.assertIsNone(p.assign(4,0,self.cid))
+        self.assertEqual(len(p.parts),4)
+        self.assertTrue(p.parts[1][-1])
+
     def test_replica_offer_is_bounded_and_rotates_per_response(self):
         state = Mock()
         local = {"scope": "c"*64}
