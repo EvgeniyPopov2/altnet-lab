@@ -4,17 +4,18 @@ import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import "./torCopies.css";
 
 const mib=2**20;
-type Usage={online:boolean;quota:number;reserve:number;used:number|null;additional:number;items:{cid:string;bytes:number;group?:number}[];striped?:boolean;automatic?:boolean;distribute?:boolean;custodians?:number|null;standby?:number};
+type Usage={suggestedMiB?:number;online:boolean;quota:number;reserve:number;used:number|null;additional:number;items:{cid:string;bytes:number;group?:number}[];striped?:boolean;automatic?:boolean;distribute?:boolean;custodians?:number|null;standby?:number;repair?:boolean;transfers?:{repaired:number;placedBytes:number;repairBytes:number}};
 type Action="status"|"configure"|"pin"|"unpin";
-const fmt=(bytes:number)=>new Intl.NumberFormat("ru-RU",{maximumFractionDigits:1}).format(bytes>=mib?bytes/mib:bytes/1024)+(bytes>=mib?" МиБ":" КиБ");
+const fmt=(bytes:number)=>new Intl.NumberFormat("ru-RU",{maximumFractionDigits:1}).format(bytes>=1024*mib?bytes/(1024*mib):bytes>=mib?bytes/mib:bytes/1024)+(bytes>=1024*mib?" ГиБ":bytes>=mib?" МиБ":" КиБ");
 const valid=(text:string)=>/^\d{1,7}$/.test(text)&&Number(text)<=8388608;
 
 export default function TorCopies({cid}:{cid?:string}){
   const dialog=useRef<HTMLDialogElement>(null);
   const [usage,setUsage]=useState<Usage>(),[busy,setBusy]=useState(false);
+  const [suggested,setSuggested]=useState(false);
   const [quota,setQuota]=useState("0"),[reserve,setReserve]=useState("512");
   const [automatic,setAutomatic]=useState(false),[distribute,setDistribute]=useState(false);
-  const [striped,setStriped]=useState(false);
+  const [striped,setStriped]=useState(false),[repair,setRepair]=useState(false);
   const [note,setNote]=useState(""),[error,setError]=useState(""),[remove,setRemove]=useState("");
   useEffect(()=>()=>{dialog.current?.close();},[]);
   const native=workspaceRecords();
@@ -23,7 +24,7 @@ export default function TorCopies({cid}:{cid?:string}){
   if(!native?.linuxSites&&!windows)return null;
   const pinned=usage?.items.find(item=>item.cid===cid);
   const dirty=usage && (Number(quota)*mib!==usage.quota || Number(reserve)*mib!==usage.reserve ||
-    automatic!==!!usage.automatic || distribute!==!!usage.distribute || striped!==!!usage.striped);
+    automatic!==!!usage.automatic || distribute!==!!usage.distribute || striped!==!!usage.striped || repair!==!!usage.repair);
   async function act(op:Action,key="",pause=false){
     if((!native&&!windows)||busy)return;
     setBusy(true);setError("");setNote("");setRemove("");
@@ -31,7 +32,7 @@ export default function TorCopies({cid}:{cid?:string}){
       const value=op==="configure"?{
         quota:pause?0:Number(quota),reserve:pause&&usage?usage.reserve/mib:Number(reserve),
         automatic:!pause&&Number(quota)>0&&automatic,distribute:pause?!!usage?.distribute:distribute,
-        striped:pause?!!usage?.striped:distribute&&striped
+        striped:pause?!!usage?.striped:distribute&&striped,repair:!pause&&automatic&&repair&&Number(quota)>0
       }:undefined;
       const row=windows?await windows({op,key,value,...(op==="pin"?{archive}:{})}):
         (await native!.batch("tor-replica-settings",[{op,key,value}]))[0];
@@ -41,8 +42,8 @@ export default function TorCopies({cid}:{cid?:string}){
         const car=await cachedAnonArchive(cid).catch(()=>undefined);
         if(dialog.current?.open)setArchive(car);
       }else setArchive(undefined);
-      setUsage(next);setQuota(String(next.quota/mib));setReserve(String(next.reserve/mib));
-      setAutomatic(!!next.automatic);setDistribute(!!next.distribute);setStriped(!!next.striped);
+      setUsage(next);setSuggested(false);setQuota(String(next.quota/mib));setReserve(String(next.reserve/mib));
+      setAutomatic(!!next.automatic);setDistribute(!!next.distribute);setStriped(!!next.striped);setRepair(!!next.repair);
       if(op==="configure")setNote(next.quota?"Лимит сохранён.":next.distribute?"Распределение своих публикаций включено. Приём чужих копий выключен.":"Раздача копий остановлена. Закреплённые файлы сохранены.");
       if(op==="pin")setNote("Копия закреплена. Контакты увидят её после обновления через Tor.");
       if(op==="unpin")setNote("Раздача этой копии остановлена. Кэш браузера сохранён.");
@@ -73,7 +74,7 @@ export default function TorCopies({cid}:{cid?:string}){
           {native?.linuxSites && distribute && <div className="tc-mode">
             <label className="tc-choice"><input type="checkbox" data-copy-striped checked={striped} onChange={e=>setStriped(e.target.checked)}/>
               <span><b>Хранить по частям</b>{striped?
-                "Три хранителя получают по две части. Для открытия нужны любые две разные пары. Старые копии сохранятся.":
+                "Три хранителя получают по две части. Для открытия нужны две разные пары. Для замены без автора хранители включают восстановление.":
                 "Сейчас каждый из двух хранителей получает весь сайт. Если один уйдёт, его сможет заменить запасной контакт."}</span>
             </label>
             {striped && usage.striped && typeof usage.custodians==="number" && <div className="tc-stripes" aria-hidden="true">
@@ -86,17 +87,35 @@ export default function TorCopies({cid}:{cid?:string}){
              striped?<><strong>{usage.custodians*2} из 6 частей</strong> · {usage.custodians===3?"Есть запас на отказ одного хранителя.":usage.custodians===2?"Можно собрать сайт. Ждём третью пару для резерва.":"Для сборки пока не хватает частей."} По объявлениям контактов.</>:
              <>Хранителей с копией — <strong>{usage.custodians}</strong>. Желаемое число — 2. Сведения обновляются через Tor примерно раз в минуту.</>}
           </p>}
-          <label className="tc-choice"><input type="checkbox" data-copy-auto checked={automatic} onChange={e=>setAutomatic(e.target.checked)}/>
-            <span><b>Стать хранителем</b>Принимать публичные сайты контактов в пределах лимита. Проверяем весь сайт, храним копию или две части без шифрования.</span>
+          <label className="tc-choice"><input type="checkbox" data-copy-auto checked={automatic} onChange={e=>{
+            setAutomatic(e.target.checked);
+            if(e.target.checked && quota==="0" && !usage.quota && usage.suggestedMiB && Number(reserve)*mib===usage.reserve){
+              setQuota(String(usage.suggestedMiB));setSuggested(true);
+            }
+            if(!e.target.checked){
+              setRepair(false);
+              if(suggested){setQuota("0");setSuggested(false);}
+            }
+          }}/>
+            <span><b>Стать хранителем</b>Хранить публичные сайты контактов без шифрования в пределах лимита. Принимаем копию или две подписанные части.</span>
           </label>
-          {usage.automatic && <p data-copy-standby={usage.standby??0}>В резерве — {usage.standby??0}. По разрешению автора можно получить недостающую копию у другого контакта. Разрешение действует до суток в этом сеансе.</p>}
+          {automatic && <div className="tc-mode">
+            <label className="tc-choice"><input type="checkbox" data-copy-repair checked={repair} onChange={e=>setRepair(e.target.checked)}/>
+              <span><b>Восстанавливать части без автора</b>После трёх минут без хранителя сообщать CID проверенному добровольцу и принимать такие запросы. Для замены загружаются две пары, сохраняется одна.</span>
+            </label>
+          </div>}
+          {usage.transfers && (usage.transfers.placedBytes>0 || usage.transfers.repaired>0) && <p data-copy-traffic>
+            За сеанс от авторов получено {fmt(usage.transfers.placedBytes)}. Восстановлено пар — {usage.transfers.repaired}, загружено {fmt(usage.transfers.repairBytes)}. Учтены данные успешных размещений.
+          </p>}
+          {usage.automatic && <p data-copy-standby={usage.standby??0}>В резерве полных копий — {usage.standby??0}. Разрешение автора действует до суток в этом сеансе.</p>}
+          {suggested && <p data-copy-suggestion>Предлагаем {fmt(Number(quota)*mib)} с учётом места на диске. Файлы занимают место по мере загрузки. Лимит начнёт действовать после нажатия «Применить».</p>}
           {automatic && !Number(quota) && <p role="status">Для автоматического приёма задайте лимит больше нуля.</p>}
           <div className="tc-grid">
-            <label>Лимит, МиБ<input type="number" data-copy-quota min="0" max="8388608" value={quota} onChange={e=>{setQuota(e.target.value);if(e.target.value==="0")setAutomatic(false);}}/></label>
+            <label>Лимит, МиБ<input type="number" data-copy-quota min="0" max="8388608" value={quota} onChange={e=>{setSuggested(false);setQuota(e.target.value);if(e.target.value==="0"){setAutomatic(false);setRepair(false);}}}/></label>
             <label>Оставить свободными, МиБ<input type="number" data-copy-reserve min="0" max="8388608" value={reserve} onChange={e=>setReserve(e.target.value)}/></label>
           </div>
           <div className="tc-actions">
-            {[128,512,1024].map(n=><button type="button" data-copy-preset={n} key={n} onClick={()=>setQuota(String(n))}>{n===1024?"1 ГиБ":n+" МиБ"}</button>)}
+            {[128,512,1024,5120,10240].map(n=><button type="button" data-copy-preset={n} key={n} aria-pressed={Number(quota)===n} onClick={()=>{setSuggested(false);setQuota(String(n));}}>{fmt(n*mib)}</button>)}
             <button type="button" className="tc-primary" data-copy-apply disabled={!dirty||!valid(quota)||!valid(reserve)||(automatic&&!Number(quota))} onClick={()=>void act("configure")}>Применить</button>
           </div>
           <p>Лимит 0 останавливает приём и раздачу копий без удаления файлов. Кэш просмотра учитывается отдельно. Контакт с известным CID может проверить наличие копии.</p>

@@ -53,12 +53,14 @@ def main(installed=None,nodes=nodes):
         showcase=Path(sys.argv[i+1]).read_bytes()
         del sys.argv[i:i+2]
         assert installed is None and hashlib.sha256(showcase).hexdigest()=='bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3'
-    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica','--distributed','--survivor-node2','--replace-custodian','--repair-offline','--striped'}
+    assert set(sys.argv[3:]) <= {'--auto','--remove','--bridges','--offline-replica','--distributed','--survivor-node2','--replace-custodian','--repair-offline','--striped','--heal'}
     offline='--offline-replica' in sys.argv[3:]
     distributed='--distributed' in sys.argv[3:]
     repair='--repair-offline' in sys.argv[3:]
     replace='--replace-custodian' in sys.argv[3:] or repair
     striped='--striped' in sys.argv[3:]
+    heal='--heal' in sys.argv[3:]
+    if heal:assert striped
     if striped:assert distributed and not replace and '--survivor-node2' not in sys.argv[3:]
     if repair:assert '--replace-custodian' not in sys.argv[3:]
     if replace:assert distributed and '--survivor-node2' not in sys.argv[3:]
@@ -150,6 +152,10 @@ def main(installed=None,nodes=nodes):
         if striped:
             links={'node1':['node2','node3','third'],'node2':['node1','reader','node3'],
                    'node3':['node1','reader','node2'],'third':['node1'],'reader':['node2','node3']}
+            if heal:
+                for n in ('node2','node3'):
+                    links[n].append('third')
+                    links['third'].append(n)
             result.update(readerHost='node1',thirdHost='node2',readerOnlyKnowsCustodians=True)
         elif replace:
             # Четвёртый участник сначала знает только автора и не хранит сайты.
@@ -230,9 +236,12 @@ def main(installed=None,nodes=nodes):
                 # Для медиа включаем node3 последним, чтобы после отключения
                 # третьего участника пришлось использовать контрольные полосы.
                 initial=[n for n in nodes if n!='reader' and not (media and n=='node3')]
-                for n in initial:order(n,'striped' if striped and n=='node1' else 'distribution')
-                for n in initial:receive(n,'configured')
-                log('opted in through UI on '+', '.join(initial))
+                def opt_in():
+                    for n in initial:
+                        order(n,'striped' if striped and n=='node1' else 'healing' if heal else 'distribution')
+                    for n in initial:receive(n,'configured')
+                    log('opted in through UI on '+', '.join(initial))
+                if not heal:opt_in()
             order('node1','cards','node2')
             receive('node1','done')
             wait_cards([[1,0]]+[[0,0]]*(len(nodes)-1))
@@ -245,12 +254,13 @@ def main(installed=None,nodes=nodes):
             wait_cards([[k,k] for k in counts])
             if distributed:
                 if striped:
+                    if heal:opt_in()  # Счётчики относятся к сеансу после настройки всех пар.
                     groups={}
                     deadline=time.monotonic()+420
                     delayed=media
                     while len(groups)<3:
                         if delayed and len(groups)==2:
-                            order('node3','distribution')
+                            order('node3','healing' if heal else 'distribution')
                             receive('node3','configured')
                             delayed=False
                             log('third pair requested by node3')
@@ -270,6 +280,17 @@ def main(installed=None,nodes=nodes):
                     receive('node1','confirmed')
                     result['confirmedInAuthorUI']=6
                     log('confirmed all six parts')
+                    if heal:
+                        result['initialPayload']={}
+                        for n in groups:
+                            order(n,'traffic')
+                            traffic=receive(n,'traffic')['counts']
+                            assert traffic==dict(placedBytes=result['bytesPerHolder'],repairBytes=0,repaired=0),traffic
+                            result['initialPayload'][n]=traffic['placedBytes']
+                        order('reader','no-copy')
+                        receive('reader','empty')
+                        assert 'node1' not in links['reader']
+                        log('all three volunteers received compact pairs only')
                     for n in ('node1','third'):
                         order(n,'finish')
                         receive(n,'finished')
@@ -277,6 +298,54 @@ def main(installed=None,nodes=nodes):
                         qa['assert_no_stage_processes'](clients[n],[guests[n].profile,stages[n].directory])
                     result['stopped']=['node1','third']
                     log('author and third volunteer stopped')
+                    if heal:
+                        stamp=time.monotonic()
+                        # До отключения автора у замены нет ни его карточки, ни места для копий.
+                        order('reader','healing')
+                        receive('reader','configured')
+                        log('new volunteer opted in after failure')
+                        while time.monotonic()-stamp<510:
+                            order('reader','part')
+                            restored=receive('reader','part')['group']
+                            if restored is not None:break
+                            time.sleep(4)
+                        else:raise TimeoutError('No automatic repair')
+                        assert restored==groups['third']
+                        result['secondsReplacement']=round(time.monotonic()-stamp,1)
+                        result['replacedGroup']=restored
+                        order('reader','traffic')
+                        traffic=receive('reader','traffic')['counts']
+                        assert traffic==dict(placedBytes=0,repairBytes=2*result['bytesPerHolder'],repaired=1),traffic
+                        result['replacementPayload']=traffic['repairBytes']
+                        result['repairWithoutAuthor']=True
+                        log('verified missing pair restored without publisher or cache')
+                        order('node2','finish')
+                        receive('node2','finished')
+                        guests['node2'].finish()
+                        qa['assert_no_stage_processes'](clients['node2'],[guests['node2'].profile,stages['node2'].directory])
+                        result['stopped'].append('node2')
+                        live=('node3','reader')
+                        for n in live:order(n,'restart')
+                        for n in live:receive(n,'ready')
+                        for n in live:
+                            order(n,'part')
+                            assert receive(n,'part')['group']==(restored if n=='reader' else groups[n])
+                        result['retainedAfterRestart']=True
+                        log('only replacement and node3 remain after restart')
+                        stamp=time.monotonic()
+                        for n in live:
+                            order(n,'address-cid')
+                            receive(n,'site')
+                            log(n+' rendered recovered site')
+                        result['secondsBothReaders']=round(time.monotonic()-stamp,1)
+                        result['renderedLocalAndRemote']=True
+                        if media:result['mediaDecodedOnBoth']=True
+                        for n in live:
+                            order(n,'finish')
+                            receive(n,'finished')
+                            guests[n].finish()
+                        result['locked']=True
+                        return
                     live=('node2','node3','reader')
                     for n in live:order(n,'restart')
                     for n in live:receive(n,'ready')

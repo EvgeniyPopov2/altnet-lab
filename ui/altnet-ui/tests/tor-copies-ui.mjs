@@ -37,13 +37,13 @@ try{
     await p.addScriptTag({content:file(".js")});
     await p.evaluate(cid=>{
       const mib=2**20;
-      const s={online:true,used:0,additional:0,quota:0,reserve:512*mib,items:[]};
+      const s={online:true,suggestedMiB:window.innerWidth===1280?5120:512,used:0,additional:0,quota:0,reserve:512*mib,items:[]};
       window.ops=[];
       window.altNetRecords={batch:async(bucket,[action])=>{
         if(bucket!=="tor-replica-settings")throw Error();
         const {op,key,value}=action;
         window.ops.push(op);
-        if(op==="configure"){s.quota=value.quota*mib;s.reserve=value.reserve*mib;s.automatic=value.automatic;s.distribute=value.distribute;s.striped=value.striped;s.custodians=value.striped?2:0;}
+        if(op==="configure"){s.quota=value.quota*mib;s.reserve=value.reserve*mib;s.automatic=value.automatic;s.distribute=value.distribute;s.striped=value.striped;s.custodians=value.striped?2:0;s.repair=value.repair;}
         if(op==="pin"){
           if(key!==cid||value!==undefined||!s.quota)throw Error();
           s.items=[{cid,bytes:1056}];s.used=1056;
@@ -66,8 +66,29 @@ try{
     assert.equal(await control("quota").inputValue(),"0");
     assert.ok(await control("pin").isDisabled());
     assert.ok(!await control("auto").isChecked()&&!await control("distribute").isChecked());
+    assert.equal(await control("repair").count(),0);
     await control("auto").check();
+    assert.equal(await control("quota").inputValue(),width===1280?"5120":"512");
+    assert.ok(await control("suggestion").isVisible());
+    if(shots){
+      await control("apply").scrollIntoViewIfNeeded();
+      await p.screenshot({path:join(shots,"quota-"+(useFirefox?"firefox":"chromium")+"-"+width+".png")});
+    }
+    assert.ok(await control("apply").isEnabled());
+    await control("auto").uncheck();
+    assert.equal(await control("quota").inputValue(),"0");
     assert.ok(await control("apply").isDisabled());
+    await control("auto").check();
+    assert.ok(!await control("repair").isChecked());
+    await control("repair").check();
+    for(const n of [1024,5120,10240]){
+      await dialog.locator('[data-copy-preset="'+n+'"]').click();
+      assert.equal(await control("quota").inputValue(),String(n));
+    }
+    await control("auto").uncheck();
+    await control("auto").check();
+    assert.equal(await control("quota").inputValue(),"10240");
+    await control("repair").check();
     await control("distribute").check();
     assert.ok(!await control("striped").isChecked());
     await control("striped").check();
@@ -88,11 +109,14 @@ try{
     await control("close").click();
     await p.locator("[data-tor-copies]").first().click();
     assert.ok(await control("auto").isChecked()&&await control("distribute").isChecked());
+    assert.equal(await control("quota").inputValue(),"128");
     assert.ok(await control("striped").isChecked());
+    assert.ok(await control("repair").isChecked());
     await control("pause").click();
     await dialog.getByText("Раздача копий выключена").waitFor();
     assert.ok(!await control("auto").isChecked()&&await control("distribute").isChecked());
     assert.equal(await control("quota").inputValue(),"0");
+    assert.equal(await control("repair").count(),0);
     await control("remove").click();
     await dialog.getByRole("button",{name:"Отмена"}).click();
     await control("remove").click();

@@ -14,7 +14,7 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
     peer.cards=true;
     route.showcase={token:"private-card",items:[]};
     if(cards==="cold")route.knownItems=[siteCid];
-    if(cards==="replica")snapshot.replicaScope="3".repeat(64);
+    if(cards==="replica"||cards==="twoDevices")snapshot.replicaScope="3".repeat(64);
     if(cards===2 || cards==="twoDevices" || cards==="twoOwners"){
       if(typeof cards==="string")route.showcase.items=[siteCid];
       snapshot.peers.push({...peer,issuer:cards==="twoDevices"?peer.issuer:"d".repeat(64),device:"e".repeat(64)});
@@ -156,6 +156,79 @@ test("пары ищутся без контакта издателя и не з�
   await emit({type:"site",index:0,lookup:1,end:true});
   assert.equal((await result).byteLength,2);
   assert.deepEqual(checks,[[2,siteCid]]);
+  await worker.close();
+});
+const stripeOffer=(group,salt="b".repeat(32))=>({salt,tags:[
+  createHash("sha256").update("altnet-stripe-v1:"+group+":"+salt+":"+siteCid).digest("hex")
+]});
+
+test("компактная пара не передаётся как CAR, счётчик переживает передачу буфера",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const saves=[];
+  const {worker,emit}=await connectedWorker(false,()=>({cids:[siteCid]}),false,"replica",{
+    verify:async()=>assert.fail("нельзя открывать часть как сайт"),
+    save:async(cid,car,current,group,packed)=>{
+      current();
+      saves.push([cid,group,packed,car.byteLength]);
+      structuredClone(car,{transfer:[car]});
+    }
+  });
+  await emit({type:"showcase",seq:1,index:0});
+  let lookup=0;
+  for(const packed of [undefined,"?", "b".repeat(64)]){
+    await emit({type:"seed",index:0,cid:siteCid,bytes:1024,striped:true});
+    await emit({type:"site",lookup:++lookup,index:0,size:580,chunk:Buffer.alloc(580).toString("base64url")});
+    await emit({type:"site",lookup,index:0,end:true,group:0,packed});
+  }
+  assert.deepEqual(saves,[[siteCid,0,"b".repeat(64),580]]);
+  assert.equal(worker.transfers().placedBytes,580);
+  await worker.close();
+});
+
+test("замена требует два независимых объявления, полного проверенного сайта и действующего согласия",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const saves=[],verified=[];
+  const {worker,emit,writes}=await connectedWorker(false,()=>({cids:[]}),false,"reserve",{
+    verify:async(car,cid)=>{verified.push([car.byteLength,cid]);},
+    save:async(cid,car,current,group,packed,repair)=>{current();saves.push([cid,group,packed,repair]);}
+  });
+  const hint={cid:siteCid,group:1,bytes:72};
+  const inventory=(index,g,repair)=>emit({type:"replicas",index,offer:g===null?null:stripeOffer(g),repair});
+  for(let i=0;i<3;i++)await emit({type:"showcase",seq:i+1,index:i});
+  await inventory(0,0,hint);
+  await inventory(1,0);
+  await inventory(2,1);
+  await inventory(1,2);
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(writes.filter(w=>w.lookup).length,0);
+  await inventory(2,null);
+  await inventory(0,0,hint);
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+  assert.deepEqual(writes.at(-1).parts,[[0,0],[1,2]]);
+  assert.deepEqual(writes.at(-1).repair,hint);
+  worker.cancelRepair();
+  await emit({type:"site",lookup:1,index:0,size:8,chunk:"AAAAAAAAAAA"});
+  await emit({type:"site",lookup:1,index:0,end:true,repairBytes:144});
+  assert.equal(saves.length,0);
+  await inventory(0,0,hint);
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,2));
+  await emit({type:"site",lookup:2,index:0,size:8,chunk:"AAAAAAAAAAA"});
+  await emit({type:"site",lookup:2,index:0,end:true,repairBytes:144});
+  assert.deepEqual(verified,[[8,siteCid]]);
+  assert.deepEqual(saves,[[siteCid,1,undefined,true]]);
+  assert.deepEqual(worker.transfers(),{placedBytes:0,repairBytes:144,repaired:1});
+  await worker.close();
+});
+
+test("два устройства одного владельца не составляют две независимые пары для замены",async()=>{
+  const {worker,emit,writes}=await connectedWorker(false,()=>({cids:[]}),false,"twoDevices",{save:()=>assert.fail()});
+  for(let i=0;i<2;i++)await emit({type:"showcase",seq:i+1,index:i});
+  await emit({type:"replicas",index:1,offer:stripeOffer(2)});
+  await emit({type:"replicas",index:0,offer:stripeOffer(0),repair:{cid:siteCid,group:1,bytes:72}});
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(writes.filter(w=>w.lookup).length,0);
   await worker.close();
 });
 const replicaOffer=(cid,salt="1".repeat(32))=>({salt,tags:[

@@ -16,6 +16,7 @@
 .tor-copies fieldset {min-width:0;border:0;padding:0}
 .tor-copies .tc-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));gap:10px;font-size:12px}
 .tor-copies input {display:block;width:100%;margin:5px 0 8px;box-sizing:border-box}
+.tor-copies .tc-actions [aria-pressed=true] {outline:1px solid var(--an-accent,#c1eb87);outline-offset:-1px}
 .tor-copies .tc-actions button:last-child {margin-left:auto}
 .tor-copies .tc-primary {color:var(--an-on-accent,#1c2815);background:var(--an-accent,#c1eb87);font-weight:680}
 .tor-copies section {margin-top:15px;padding-top:12px;border-top:1px solid var(--an-line,#39434c)}

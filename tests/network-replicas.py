@@ -38,6 +38,38 @@ class Replicas(unittest.TestCase):
         ctx.start();self.addCleanup(ctx.stop)
         self.a,self.b=fixture(b"a"),fixture(b"b")
 
+    def test_quota_suggestion_only_when_there_is_room_and_never_activates(self):
+        for free,expected in [(8192,5120),(7168,5120),(7167,1024),(2560,512),(2176,128),(2048,0)]:
+            self.assertEqual(codec.suggested_mib(free*store.MIB,0),expected)
+        self.assertEqual(codec.suggested_mib(10*store.GIB,9*store.GIB),1024)
+        self.assertEqual(codec.suggested_mib(3*store.GIB,0,2*store.GIB),0)
+        state=store.tor_state("9"*64)
+        status=store.tor_status(state)
+        self.assertIn("suggestedMiB",status)
+        self.assertFalse(status["automatic"] or status["quota"] or state.exists())
+
+    def test_compact_pair_hash_removal_and_late_repair_consent(self):
+        cid,data=fixture(os.urandom(1200000))
+        pair=codec.encode_pair(data,cid,1)
+        digest=hashlib.sha256(pair).hexdigest()
+        def op(name,body=data,**kw):
+            return store.tor_control(dict(op=name,namespace="7"*64,cid=cid,**kw),io.BytesIO(body))
+        op("configure",quota=1,reserve=0,automatic=True)
+        with self.assertRaises(ValueError):op("mirror",group=1,repair=True)
+        with self.assertRaises(ValueError):op("mirror",pair,group=1,packed="0"*64)
+        with self.assertRaises(ValueError):op("mirror",pair,group=0,packed=digest)
+        with self.assertRaises(ValueError):op("pin",pair,group=1,packed=digest)
+        self.assertEqual(op("mirror",pair,group=1,packed=digest)["used"],len(pair))
+        op("unpin")
+        op("configure",quota=1,reserve=0,automatic=True,repair=True)
+        with self.assertRaises(ValueError):op("mirror",group=1,repair=True)
+        with self.assertRaises(ValueError):op("mirror",pair,group=1,packed=digest)
+        cid,data=fixture(b"replacement")
+        op("configure",quota=1,reserve=8388608,automatic=True,repair=True)
+        with self.assertRaises(ValueError):op("mirror",data,group=2,repair=True)
+        op("configure",quota=1,reserve=0,automatic=True,repair=True)
+        self.assertEqual(op("mirror",data,group=2,repair=True)["used"],codec.pair_size(len(data)))
+
     def test_every_four_of_six_with_padding_and_corruption(self):
         for size in (250,251,252,253):
             cid,data=fixture(bytes(range(size)))

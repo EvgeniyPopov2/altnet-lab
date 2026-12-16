@@ -3,13 +3,13 @@ import {DatabaseSync} from "node:sqlite";
 import {createHash,randomBytes} from "node:crypto";
 import {x25519} from "@noble/curves/ed25519.js";
 import {backgroundMailbox,editMailbox} from "../../../browser/tor-browser/native/PasswordRotation.mjs";
-import {mailAction} from "../../../browser/tor-browser/native/TorMailbox.mjs";
+import {mailAction,decodeMailbox,encodeMailbox} from "../../../browser/tor-browser/native/TorMailbox.mjs";
 import {createAccount,invitation,lockAccount,openAccountData,openReputationData,sealAccountData,
   sealReputationData,unlockAccount} from "../src/core/identity/account.ts";
 import {approveEnrollment,createEnrollment,finishEnrollment,renameAccount,reopenEditedAccount} from "../src/core/identity/account.ts";
 import {readBook} from "../src/core/identity/accountService.ts";
 import {rotateStoredPassword,editStoredAccount,openStoredTorSession} from "../../../browser/tor-browser/native/PasswordRotation.mjs";
-import {createEncryptedTorTable} from "../../../browser/tor-browser/native/EncryptedTorTable.experimental.mjs";
+import {createEncryptedTorTable,sealTorState,openTorReader,MAILBOX_BYTES} from "../../../browser/tor-browser/native/EncryptedTorTable.experimental.mjs";
 import {identifyFullNativeAccount} from "../../../browser/tor-browser/native/AccountFullVerifier.experimental.ts";
 
 const original="test-account-alpha-01",replacement="test-account-beta-02";
@@ -69,6 +69,36 @@ function endpoint(){
       privateKey:key.toString("base64url"),publicKey:Buffer.from(x25519.getPublicKey(key)).toString("base64url")}};
 }
 describe("Почтовый ящик Tor",()=>{
+  it("сохраняет книгу маршрутов свыше 64 КиБ после расширения и смены пароля",async()=>{
+    await fixture(async ({sql,table,rotate,state})=>{
+      const [row,secret,anchor]=state(),identity=await identifyFullNativeAccount(row.vault,original);
+      const old=await openTorReader(row,secret,anchor,identity,original);
+      const peers=Array.from({length:64},(_,i)=>({issuer:i.toString(16).padStart(64,"0"),
+        device:"a".repeat(64),jobs:[],offer:"A".repeat(8200),remote:"B".repeat(8200)}));
+      const data=encodeMailbox({v:2,peers,entries:[]});
+      expect(data.length).toBeGreaterThan(65536);
+      const saved=await old.prepare(row,data);
+      old.close();saved.reader.close();
+      sql.prepare("UPDATE tor_secret_v1 SET opaque=?").run(saved.secret.opaque);
+      sql.prepare("UPDATE tor_anchor_v1 SET counter=?,digest=?").run(saved.anchor.counter,saved.anchor.digest);
+      expect(await rotate()).toBe("changed");
+      expect(await table.unlock(original)).toBeNull();
+      const reopened=await table.read(await table.unlock(replacement),replacement);
+      try{expect(decodeMailbox(reopened).peers).toEqual(peers);}finally{reopened.fill(0);}
+    });
+  },30000);
+  it("ограничивает размер зашифрованной книги и по-прежнему проверяет отдельный код",async()=>{
+    const row={revision:1,vault:"local-test"},id="fixture";
+    const bytes=new Uint8Array(MAILBOX_BYTES);
+    const saved=await sealTorState(row,id,original,bytes);
+    const reader=await openTorReader(row,saved.secret,saved.anchor,id,original);
+    expect((await reader.read()).byteLength).toBe(MAILBOX_BYTES);
+    await expect(reader.prepare(row,new Uint8Array(MAILBOX_BYTES+1))).rejects.toThrow();
+    reader.close();
+    expect(()=>encodeMailbox({v:2,entries:["x".repeat(MAILBOX_BYTES)],peers:[]})).toThrow();
+    expect(()=>mailAction(JSON.stringify({profile:"anon",op:"accept",issuer:"a".repeat(64),
+      device:"b".repeat(64),code:"alt-anon-mailbox-intro-v2."+"x".repeat(65536)}))).toThrow();
+  },30000);
   it("собственная пара требует подтверждения, откатывает ошибку диска и теряет маршрут после отзыва",async()=>{
     await fixture(async({own,sql,reputation,state,db,edit,friend})=>{
       const req=await createEnrollment({password:original,deviceName:"Станция"});

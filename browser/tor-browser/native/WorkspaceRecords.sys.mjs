@@ -477,10 +477,10 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
              policy?.panic||policy?.profile!=="anon"||policy.revision!==revision||!mailOwner(panel))throw Error();
         };
         const runtime={...mailRuntime,guard:valid,
-          saveMirror:["Linux","WINNT"].includes(Services.appinfo.OS)?async(cid,car,current,group)=>{
+          saveMirror:["Linux","WINNT"].includes(Services.appinfo.OS)?async(cid,car,current,group,packed,repair)=>{
             const check=()=>{current();valid();vault.check();};
             check();
-            await torReplicaCommand({op:"mirror",namespace:owner.replicaScope,cid,group},car,check);
+            await torReplicaCommand({op:"mirror",namespace:owner.replicaScope,cid,group,packed,repair},car,check);
           }:undefined,
           failedRollback:()=>{securityFailed=true;notifySecurity();},
           changed:revoked=>{
@@ -823,7 +823,7 @@ async function torReplicaSettings(msg,changes){
     if(![value?.quota,value?.reserve].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8388608))throw Error();
     command.quota=value.quota;
     command.reserve=value.reserve;
-    for(const flag of ["automatic","distribute","striped"]){
+    for(const flag of ["automatic","distribute","striped","repair"]){
       if(value[flag]!==undefined){
         if(typeof value[flag]!=="boolean")throw Error();
         command[flag]=value[flag];
@@ -845,6 +845,8 @@ async function torReplicaSettings(msg,changes){
   }
   const [status]=await torReplicaCommand(command,car,check);
   if(!status.automatic)owner.worker?.cancelStandby();
+  if(!status.repair)owner.worker?.cancelRepair();
+  status.transfers=owner.worker?.transfers();
   status.standby=status.automatic?owner.worker?.standbyCount()??0:0;
   const publication=status.publication;
   delete status.publication;

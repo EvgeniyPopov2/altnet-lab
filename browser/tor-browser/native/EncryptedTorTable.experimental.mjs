@@ -3,6 +3,11 @@
  * return a stable, verified account identity string; page claims are forbidden.
  * db.transaction must be synchronous and roll back on every exception.
  */
+// Предел всей зашифрованной книги. Один ввод через старый API по-прежнему
+// ограничен 64 КиБ. В книге до 64 контактов, у каждого два конверта и очередь.
+export const MAILBOX_BYTES=2*1024*1024;
+const MAX_CIPHERTEXT=MAILBOX_BYTES+16;
+const MAX_BASE64=4*Math.ceil(MAX_CIPHERTEXT/3);
 const enc=new TextEncoder();
 const typedArrayPrototype=Object.getPrototypeOf(Uint8Array.prototype);
 const byteBuffer=Object.getOwnPropertyDescriptor(typedArrayPrototype,'buffer').get;
@@ -10,19 +15,24 @@ const byteLength=Object.getOwnPropertyDescriptor(typedArrayPrototype,'length').g
 const byteKind=Object.getOwnPropertyDescriptor(typedArrayPrototype,Symbol.toStringTag).get;
 const sharedLength=typeof SharedArrayBuffer==='undefined'?null:Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype,'byteLength').get;
 const isShared=buffer=>{if(!sharedLength)return false;try{sharedLength.call(buffer);return true;}catch{return false;}};
-const copyBytes=(bytes)=>{if(byteKind.call(bytes)!=='Uint8Array')throw Error('invalid secret');
+const copyBytes=(bytes,limit=65536)=>{if(byteKind.call(bytes)!=='Uint8Array')throw Error('invalid secret');
   const buffer=byteBuffer.call(bytes),length=byteLength.call(bytes);
-  if(!length||length>65536||isShared(buffer))throw Error('invalid secret');
+  if(!length||length>limit||isShared(buffer))throw Error('invalid secret');
   const copy=new Uint8Array(length);Uint8Array.prototype.set.call(copy,bytes);return copy;};
 let activeKdfs=0;
 async function limited(work){
   if(activeKdfs>=2)throw Error('key derivation busy');activeKdfs++;
   try{return await work();}finally{activeKdfs--;}
 }
-const to64=bytes=>btoa(Array.from(bytes,x=>String.fromCharCode(x)).join(''));
+function to64(bytes){
+  let raw="";
+  for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return btoa(raw);
+}
 function from64(text,length){
-  if(typeof text!=='string'||text.length>262144||!/^[A-Za-z0-9+/]*={0,2}$/.test(text))throw Error('invalid blob');
-  const raw=atob(text),bytes=Uint8Array.from(raw,x=>x.charCodeAt(0));
+  if(typeof text!=='string'||text.length>(length===undefined?MAX_BASE64:4*Math.ceil(length/3))||!/^[A-Za-z0-9+/]*={0,2}$/.test(text))throw Error('invalid blob');
+  const raw=atob(text),bytes=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
   if(to64(bytes)!==text||(length!==undefined&&bytes.length!==length))throw Error('invalid blob');return bytes;
 }
 const same=(a,b)=>a?.revision===b?.revision && a?.vault===b?.vault && a?.book===b?.book && a?.reputation===b?.reputation && a?.opaque===b?.opaque;
@@ -57,18 +67,18 @@ async function keyFor(password,salt){
   });
 }
 async function seal(row,id,password,plain,counter){
-  if(!(plain instanceof Uint8Array)||plain.length<1||plain.length>65536)throw Error('invalid secret');
+  if(byteKind.call(plain)!=='Uint8Array'||!byteLength.call(plain)||byteLength.call(plain)>MAILBOX_BYTES||isShared(byteBuffer.call(plain)))throw Error('invalid secret');
   const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
   const aad=await meta(row,id,counter),key=await keyFor(password,salt);
   const ciphertext=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad,tagLength:128},key,plain));
   return JSON.stringify({v:1,salt:to64(salt),iv:to64(iv),ciphertext:to64(ciphertext)});
 }
 async function prepareCipher(row,id,password,opaque,counter){
-  if(typeof opaque!=='string'||opaque.length>131072)throw Error('invalid blob');
+  if(typeof opaque!=='string'||opaque.length>MAX_BASE64+256)throw Error('invalid blob');
   const obj=JSON.parse(opaque);
   if(!obj||Object.keys(obj).sort().join(',')!=='ciphertext,iv,salt,v'||obj.v!==1)throw Error('invalid blob');
   const salt=from64(obj.salt,16),iv=from64(obj.iv,12),ciphertext=from64(obj.ciphertext);
-  if(ciphertext.length<17||ciphertext.length>65552)throw Error('invalid blob');
+  if(ciphertext.length<17||ciphertext.length>MAX_CIPHERTEXT)throw Error('invalid blob');
   const aad=await meta(row,id,counter),key=await keyFor(password,salt);
   return {iv,aad,key,ciphertext,salt};
 }
@@ -94,7 +104,7 @@ function makeReader(cipher,identity,counter,prior,deviceRows){
       const authorized=deviceRows?.delete(row)===true && row.revision===prior.revision+1;
       if(!cipher || (!authorized && (row.vault!==prior.vault || row.book!==prior.book)) ||
          ![prior.revision,prior.revision+1].includes(row.revision))throw Error('locked');
-      const copy=copyBytes(bytes);
+      const copy=copyBytes(bytes,MAILBOX_BYTES);
       try{
         const n=nextCounter({counter}),{key,salt}=cipher,iv=crypto.getRandomValues(new Uint8Array(12));
         const aad=await meta(row,identity,n);

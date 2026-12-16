@@ -15,7 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from replica_car import part_name, pair_size, unpack_pair, restore, GROUPS
+from replica_car import part_name, pair_size, unpack_pair, restore, GROUPS, verify, encode_pair, HEADER
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
@@ -27,7 +27,7 @@ from anonymous_tor_session import PrivateTorSession
 import anonymous_tor_session as platform_tor
 from bridge_tor import command
 from site_onion import onion_address, site_cid, MAX_CAR
-from anonymous_reputation_transport import SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES
+from anonymous_reputation_transport import SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING
 from mailbox_bridge import BridgeLease, direct_allowed
 
 
@@ -568,11 +568,22 @@ def manifest(cid,group,size,digest):
     return b"AltNet CAR 4+2 v1\0"+cid.encode("ascii")+bytes([group])+size.to_bytes(4,"big")+digest
 
 
-def check_manifest(message,peer,cid,size,digest):
+def compact_manifest(cid,group,size,digest):
+    return b"AltNet compact pair v1\0"+manifest(cid,group,size,digest)
+
+
+def make_compact(stream,cid,group,size):
+    data=stream.read(MAX_CAR+1)
+    if len(data)!=size:raise ValueError()
+    verify(data,cid)
+    return encode_pair(data,cid,group)
+
+
+def check_manifest(message,peer,cid,size,digest,*,compact=False):
     if (not isinstance(message,dict) or set(message)!={"group","signature"}
             or not isinstance(message["signature"],str) or len(message["signature"])!=86):
         raise ValueError()
-    body=manifest(cid,message["group"],size,digest)
+    body=(compact_manifest if compact else manifest)(cid,message["group"],size,digest)
     key=x509.load_der_x509_certificate(peer).public_key()
     if not isinstance(key,ed25519.Ed25519PublicKey):raise ValueError()
     try:
@@ -580,6 +591,86 @@ def check_manifest(message,peer,cid,size,digest):
     except InvalidSignature as exc:
         raise ValueError() from exc
     return message["group"]
+
+
+def repair_status(local):
+    if not local.get("scope") or sys.platform not in ("linux","win32"):return None
+    store=replica_store()
+    state=store.tor_state(local["scope"])
+    cfg=store.settings(state)
+    if not cfg or cfg.get("repair") is not True or not cfg.get("automatic"):return None
+    status=store.tor_status(state)
+    if status.get("repair") and status["online"] and status["quota"] and status["automatic"]:
+        return status
+
+
+def check_hint(value):
+    if value is None:return
+    if (not isinstance(value,dict) or set(value)!={"cid","group","bytes"}
+            or value["group"] is None or type(value["bytes"]) is not int
+            or not HEADER<value["bytes"]<=pair_size(MAX_CAR) or (value["bytes"]-HEADER)%2):
+        raise ValueError()
+    part_name(value["cid"],value["group"])
+
+
+class RepairPool:
+    """Наблюдения только за своими парами. После перезапуска отсчитываем паузу заново."""
+    GRACE=180
+    FRESH=150
+
+    def __init__(self):
+        self.items={}
+        self.contacts={}
+
+    def observe(self,peer,offer,status):
+        if not status:
+            self.items.clear()
+            self.contacts.clear()
+            return
+        now=time.monotonic()
+        self.contacts[peer]=now
+        active={}
+        for row in status["items"]:
+            if "group" not in row:continue
+            cid,group=row["cid"],row["group"]
+            rec=self.items.get(cid)
+            if not rec or rec["group"]!=group:
+                rec=dict(group=group,since=now,seen={},lease=None)
+            active[cid]=rec
+            # Пустой ответ отзывает последнее объявление, но не ускоряет
+            # восстановление после краткого отключения.
+            if offer:
+                for g in GROUPS:
+                    if g!=group and part_tag(offer["salt"],cid,g) in offer["tags"]:
+                        rec["seen"][g]=(now,peer)
+                        break
+        self.items=active
+
+    def suggest(self,peer,status):
+        now=time.monotonic()
+        if not status or now-self.contacts.get(peer,float("-inf"))>=self.FRESH:return
+        for row in status["items"]:
+            cid=row["cid"]
+            rec=self.items.get(cid)
+            if not rec or rec["group"]!=row.get("group"):continue
+            local=rec["group"]
+            live=[g for g,(ts,_) in rec["seen"].items() if now-ts<self.FRESH]
+            # Из двух оставшихся хранителей предлагает замену только младшая пара.
+            if len(live)!=1 or local>=live[0]:
+                if len(live)==2:rec["lease"]=None
+                continue
+            missing=3-local-live[0]
+            last=rec["seen"].get(missing,(rec["since"],None))[0]
+            if now-last<self.GRACE:continue
+            if any(owner[0]==peer[0] and now-ts<self.GRACE for ts,owner in rec["seen"].values()):continue
+            lease=rec["lease"]
+            if lease and lease[0]==missing:
+                _,who,until=lease
+                if now<until and who!=peer:continue
+                if now>=until and who==peer and now<until+self.FRESH:continue
+            if not lease or lease[0]!=missing or now>=lease[2]:
+                rec["lease"]=(missing,peer,now+self.GRACE)
+            return dict(cid=cid,group=missing,bytes=row["bytes"])
 
 
 class Distribution:
@@ -590,6 +681,7 @@ class Distribution:
     def __init__(self):
         self.slots = {}
         self.parts = {}
+        self.pool = RepairPool()
         self.spare = None
 
     def assign(self,owner,device,cid,offer=None):
@@ -706,16 +798,25 @@ async def serve_copy(writer, local, cid, current, group=None):
         await asyncio.wait_for(writer.drain(), 15)
 
 
-async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None):
+async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False):
     request = await _read(reader)
     if not current() or not isinstance(request, dict):
         raise ValueError()
-    if set(request) == {"card"}:
+    wants=healing and set(request)=={"card","volunteer"} and request["volunteer"] is True
+    if set(request) == {"card"} or wants:
         data = local["token"].encode("ascii")
         if not 0 < len(data) <= CARD_LIMIT:
             raise ValueError()
         same = request["card"] == hashlib.sha256(data).hexdigest()
         header = {"size": 0 if same else len(data)}
+        if wants:
+            header["repair"]=None
+            if distribution is not None:
+                try:
+                    status=await asyncio.to_thread(repair_status,local)
+                    header["repair"]=distribution.pool.suggest(peer,status)
+                except (ValueError,OSError,KeyError,TypeError):
+                    pass
         if copies:
             try:
                 header["copies"] = await asyncio.to_thread(replica_tags, local, True) if signer else await asyncio.to_thread(replica_tags, local)
@@ -773,6 +874,19 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
                     grant = standby and distribution.standby(*peer, cid)
                     await _write(writer, {"size": 0, "standby": True} if grant else {"size": 0})
                     return
+            if stripe and healing:
+                pair=await asyncio.to_thread(make_compact,stream,cid,group,info.st_size)
+                if not current() or publication_offer(local)!=plan:raise ValueError()
+                key=ed25519.Ed25519PrivateKey.from_private_bytes(raw(signer))
+                sig=key.sign(compact_manifest(cid,group,info.st_size,hashlib.sha256(pair).digest()))
+                await _write(writer,{"size":len(pair)})
+                for pos in range(0,len(pair),SITE_CHUNK):
+                    if not current() or publication_offer(local)!=plan:raise ValueError()
+                    writer.write(pair[pos:pos+SITE_CHUNK])
+                    await asyncio.wait_for(writer.drain(),15)
+                if not current() or publication_offer(local)!=plan:raise ValueError()
+                await _write(writer,{"group":group,"signature":b64(sig)})
+                return
             remaining = info.st_size
             await _write(writer, {"size": remaining})
             while remaining:
@@ -800,6 +914,7 @@ class Showcase:
         self.peer, self.context, self.current = peer, context, current
         self.index = route["index"]
         self.distribution = distribution
+        self.hint = None
         self.lookup = RecipientLookup()
         self.spares = spares
 
@@ -823,35 +938,48 @@ class Showcase:
                 raise
             try:
                 protocol = _pin(writer, self.peer, showcase=True)
-                if (protocol not in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES) or not self.current() or
-                        (("stripe" in query or "part" in query) and protocol != STRIPES) or
+                if (protocol not in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING) or not self.current() or
+                        (("stripe" in query or "part" in query) and protocol not in (STRIPES, HEALING)) or
                         ("replica" in query and protocol == SHOWCASE) or
-                        ("mirror" in query and protocol not in (DISTRIBUTION, STANDBY, STRIPES))):
+                        ("mirror" in query and protocol not in (DISTRIBUTION, STANDBY, STRIPES, HEALING))):
                     raise ValueError()
+                if "card" in query:
+                    self.hint=None
+                    if protocol==HEALING and query["card"] and self.distribution is not None:
+                        status=await asyncio.to_thread(repair_status,r["showcase"])
+                        if status and status["additional"]>HEADER and len(status["items"])<256:
+                            query=dict(query,volunteer=True)
+                if not self.current():raise ValueError()
                 await _write(writer, query)
                 header = await _read(reader)
-                if (protocol in (STANDBY, STRIPES) and "mirror" in query and isinstance(header, dict)
+                if (protocol in (STANDBY, STRIPES, HEALING) and "mirror" in query and isinstance(header, dict)
                         and set(header) == {"size", "standby"} and header["standby"] is True
                         and type(header["size"]) is int and header["size"] == 0):
                     yield reader, 0, None, "standby"
                     return
                 fields = {"size"}
+                if "volunteer" in query:
+                    fields.add("repair")
                 if "card" in query and protocol != SHOWCASE:
                     fields.add("copies")
-                    if protocol in (DISTRIBUTION, STANDBY, STRIPES):
+                    if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING):
                         fields.add("seed")
                 if (not self.current() or not isinstance(header, dict) or set(header) != fields or
                         type(header["size"]) is not int or not 0 <= header["size"] <= limit):
                     raise ValueError()
                 check_tags(header.get("copies"))
+                if "volunteer" in query:
+                    check_hint(header["repair"])
+                    self.hint=header["repair"]
                 seed = header.get("seed")
                 if seed is not None:
-                    striped = protocol == STRIPES and isinstance(seed,dict) and seed.get("striped") is True
+                    striped = protocol in (STRIPES, HEALING) and isinstance(seed,dict) and seed.get("striped") is True
                     expected = {"cid","bytes","striped"} if striped else {"cid","bytes"}
                     if (not isinstance(seed, dict) or set(seed) != expected or
                             type(seed["bytes"]) is not int or not 0 < seed["bytes"] <= MAX_CAR):
                         raise ValueError()
                     site_cid(seed["cid"])
+                if protocol==HEALING and "stripe" in query:seed="compact"
                 yield reader, header["size"], header.get("copies"), seed
             finally:
                 writer.close()
@@ -861,6 +989,7 @@ class Showcase:
             return None
         local = self.route["showcase"]
         try:
+            self.distribution.pool.observe((self.route["group"],self.index),offer,repair_status(local))
             plan = publication_offer(local)
             if plan:
                 if plan.get("striped"):
@@ -893,7 +1022,7 @@ class Showcase:
                                 raise ValueError()
                             known = ident
                         if self.current():
-                            emit(type="replicas", index=self.index, offer=offer)
+                            emit(type="replicas", index=self.index, offer=offer,repair=self.hint)
                         if self.current() and self.update_distribution(offer, seed):
                             emit(type="seed", index=self.index, **seed)
                 delay = 5
@@ -921,7 +1050,9 @@ class Showcase:
             if _seed == "standby" and not replica and mirror is not None and self.current():
                 emit(type="site", lookup=lookup, index=self.index, standby=True)
                 return
-            if not size or (mirror is not None and size != mirror):
+            compact=striped and _seed=="compact"
+            expected=pair_size(mirror) if compact else mirror
+            if not size or (expected is not None and size != expected):
                 raise ValueError()
             left = size
             while left:
@@ -932,11 +1063,12 @@ class Showcase:
                 if striped:digest.update(data)
                 emit(type="site", lookup=lookup, index=self.index, size=size, chunk=b64(data))
             if striped:
-                return check_manifest(await _read(reader),self.peer,cid,size,digest.digest())
+                group=check_manifest(await _read(reader),self.peer,cid,mirror,digest.digest(),compact=compact)
+                return {"group":group,"packed":digest.hexdigest()} if compact else {"group":group}
 
-    async def fetch_pair(self,cid,group):
+    async def fetch_pair(self,cid,group,expected=None):
         async with self.request({"part":cid,"group":group},pair_size(MAX_CAR)) as (reader,size,_,_seed):
-            if not size:raise ValueError()
+            if not size or (expected is not None and size!=expected):raise ValueError()
             data=bytearray()
             while len(data)<size:
                 if not self.current():raise ValueError()
@@ -944,14 +1076,20 @@ class Showcase:
             return await asyncio.to_thread(unpack_pair,data,cid,group)
 
 
-async def recover(lookup,primary,catalogs,cid,locations):
+async def recover(lookup,primary,catalogs,cid,locations,repair=None):
     """Только контакты, чьи карточки и метки уже сверил разблокированный клиент."""
     if not isinstance(locations,list) or not 1<=len(locations)<=3:raise ValueError()
     local=primary.route["showcase"]
     store=replica_store()
     state=store.tor_state(local["scope"])
+    expected=None
+    if repair is not None:
+        check_hint(repair)
+        expected=repair["bytes"]
+        if (repair["cid"]!=cid or len(locations)!=2 or not repair_status(local)
+                or not store.accepts(state,cid,expected)):raise ValueError()
     found=[]
-    for group in GROUPS:
+    for group in (() if repair else GROUPS):
         try:
             data=await asyncio.to_thread(store.read,cid,state=state,group=group)
             head,parts=await asyncio.to_thread(unpack_pair,data,cid,group)
@@ -966,20 +1104,34 @@ async def recover(lookup,primary,catalogs,cid,locations):
         if (group is None or group in wanted or not route or not route.current()
                 or route.route["showcase"]["scope"]!=local["scope"]):raise ValueError()
         wanted[group]=route
-    if len(set(wanted).union(k//2 for _,parts,_ in found for k in parts))<2:raise ValueError()
+    if repair:
+        if (repair["group"] in wanted or len({r.route["group"] for r in wanted.values()})!=2
+                or primary is not wanted[min(wanted)]):raise ValueError()
+    local_groups={k//2 for _,parts,_ in found for k in parts}
+    if len(set(wanted)|local_groups)<2:raise ValueError()
+    for group in local_groups:wanted.pop(group,None)
     limit=asyncio.Semaphore(2)
 
-    async def take(group,route):
+    received=0
+    retry=asyncio.Event()
+    async def take(group,route,backup):
+        nonlocal received
+        # Не загружаем третью пару, пока две выбранные отвечают вовремя.
+        if backup:
+            try:await asyncio.wait_for(retry.wait(),12)
+            except asyncio.TimeoutError:pass
         async with limit:
-            head,parts=await route.fetch_pair(cid,group)
+            head,parts=await route.fetch_pair(cid,group,expected)
+            received+=HEADER+sum(map(len,parts.values()))
             return head,parts,route.current
 
-    tasks=[asyncio.create_task(take(g,r)) for g,r in wanted.items()]
+    tasks=[asyncio.create_task(take(g,r,i+len(found)>=2)) for i,(g,r) in enumerate(wanted.items())]
     try:
         for answer in asyncio.as_completed(tasks):
             try:
                 head,parts,active=await answer
             except (OSError,ValueError,RuntimeError,asyncio.TimeoutError,asyncio.IncompleteReadError):
+                retry.set()
                 continue
             for other,previous,live in found:
                 if head!=other or not parts.keys().isdisjoint(previous):continue
@@ -988,11 +1140,13 @@ async def recover(lookup,primary,catalogs,cid,locations):
                     car=await asyncio.to_thread(restore,head,{**previous,**parts},cid)
                 except (ValueError,OSError):
                     continue
+                if repair and (not repair_status(local) or not store.accepts(state,cid,expected)):raise ValueError()
                 for pos in range(0,len(car),SITE_CHUNK):
                     if not primary.current() or not active() or not live():raise ValueError()
                     emit(type="site",lookup=lookup,index=primary.index,size=len(car),chunk=b64(car[pos:pos+SITE_CHUNK]))
                     if not pos%(SITE_CHUNK*8):await asyncio.sleep(0)
-                return
+                return {"repairBytes":received} if repair else None
+            if found:retry.set()
             found.append((head,parts,active))
         raise ValueError()
     finally:
@@ -1047,7 +1201,7 @@ async def serve():
         try:
             cid = site_cid(job["cid"])
             if "parts" in job:
-                await asyncio.wait_for(recover(key,catalog,catalogs,cid,job["parts"]),105)
+                group=await asyncio.wait_for(recover(key,catalog,catalogs,cid,job["parts"],job.get("repair")),105)
             else:
                 group = await asyncio.wait_for(catalog.fetch(key,cid,job.get("replica") is True,
                     job.get("mirror"),job.get("striped") is True),105)
@@ -1057,7 +1211,7 @@ async def serve():
         finally:
             downloads.pop(key, None)
             if not stop.is_set():
-                emit(type="site", lookup=key, index=catalog.index, end=success, **({"group":group} if group is not None else {}))
+                emit(type="site", lookup=key, index=catalog.index, end=success, **(group or {}))
 
     async def commands(reader):
         try:
@@ -1364,17 +1518,17 @@ async def serve():
                 stack.callback(channel.close)
                 share = None
                 if r.get('showcase'):
-                    srv.set_alpn_protocols([STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
+                    srv.set_alpn_protocols([HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
                     _, ctx = contexts(local, peer)
-                    ctx.set_alpn_protocols([STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
+                    ctx.set_alpn_protocols([HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
                     catalog = Showcase(tor, auth, r, peer, ctx, current, spares, distribution)
                     catalogs[r['index']] = catalog
                     tasks.append(asyncio.create_task(catalog.poll(confirm, polls)))
                     async def share(reader, writer, protocol):
-                        planner = distribution if protocol in (DISTRIBUTION, STANDBY, STRIPES) and 'group' in r else None
+                        planner = distribution if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING) and 'group' in r else None
                         await asyncio.wait_for(serve_showcase(reader, writer, r['showcase'], current, sends,
-                            protocol != SHOWCASE, planner, (r.get('group'), r['index']), protocol in (STANDBY, STRIPES),
-                            local['tls'] if protocol == STRIPES else None), 110)
+                            protocol != SHOWCASE, planner, (r.get('group'), r['index']), protocol in (STANDBY, STRIPES, HEALING),
+                            local['tls'] if protocol in (STRIPES, HEALING) else None, protocol==HEALING), 110)
                 servers.append(await serve_onion_listener(service.listener.dup(), srv, peer, current=current,
                                                            save_verified=save, channel=channel, showcase=share))
                 queue = asyncio.Queue(maxsize=1)

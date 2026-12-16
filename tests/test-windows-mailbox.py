@@ -77,12 +77,18 @@ class WindowsMail(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,ALTNET_REPLICA_PROFILE=folder):
             scope="b"*64
             state=disk.tor_state(scope)
-            def do(op,**kw):
-                return disk.tor_control(dict(namespace=scope,op=op,cid=cid,**kw),io.BytesIO(car))
+            def do(op,data=car,**kw):
+                return disk.tor_control(dict(namespace=scope,op=op,cid=cid,**kw),io.BytesIO(data))
+            self.assertIn("suggestedMiB",do("status"))
             do("configure",quota=1,reserve=0,automatic=True)
             with self.assertRaises(ValueError):do("pin",group=0)
             with self.assertRaises(ValueError):do("mirror",group=True)
-            items=do("mirror",group=0)["items"]
+            with self.assertRaises(ValueError):do("mirror",group=0,repair=True)
+            pair=codec.encode_pair(car,cid,0)
+            digest=hashlib.sha256(pair).hexdigest()
+            with self.assertRaises(ValueError):do("mirror",pair,group=0,packed="0"*64)
+            with self.assertRaises(ValueError):do("mirror",pair,group=2,packed=digest)
+            items=do("mirror",pair,group=0,packed=digest)["items"]
             self.assertEqual(items,[dict(cid=cid,group=0,bytes=codec.pair_size(len(car)))])
             self.assertEqual(disk.read(cid,state=state,group=0),codec.encode_pair(car,cid,0))
             with self.assertRaises(FileNotFoundError):disk.read(cid,state=state)
@@ -92,6 +98,11 @@ class WindowsMail(unittest.TestCase):
             self.assertEqual(do("unpin")["items"],[])
             do("configure",quota=1,reserve=0,automatic=True)
             with self.assertRaises(ValueError):do("mirror",group=1)
+            do("configure",quota=1,reserve=0,automatic=True,repair=True)
+            with self.assertRaises(ValueError):do("mirror",group=1,repair=True)
+            scope="c"*64
+            do("configure",quota=1,reserve=0,automatic=True,repair=True)
+            self.assertEqual(do("mirror",group=1,repair=True)["used"],len(pair))
 
     def test_exact_owner_of_connected_socket(self):
         with socket.socket() as listener:

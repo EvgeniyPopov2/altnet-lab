@@ -16,7 +16,7 @@ import tempfile
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 from site_onion import MAX_CAR, site_cid
-from replica_car import verify, part_name, stored_item, encode_pair, unpack_pair, GROUPS
+from replica_car import verify, part_name, stored_item, for_storage, unpack_pair, GROUPS, suggested_mib
 
 STATE=Path.home()/".local/share/altnet/replica-policy"
 GIB=2**30
@@ -76,10 +76,10 @@ def save_policy(state,cfg):
     finally:tmp.unlink(missing_ok=True)
 
 
-def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=None,striped=None):
+def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=None,striped=None,repair=None):
     if any(type(n) is not int or not 0<=n<2**63 for n in (quota,reserve)):
         raise ValueError("Проверьте квоту и резерв")
-    if any(v is not None and type(v) is not bool for v in (automatic,distribute,striped)):
+    if any(v is not None and type(v) is not bool for v in (automatic,distribute,striped,repair)):
         raise ValueError()
     with policy_lock(state):
         cfg=settings(state)
@@ -104,7 +104,9 @@ def configure(directory,quota,reserve,*,state=None,automatic=None,distribute=Non
             if automatic is not None:cfg["automatic"]=automatic
             if distribute is not None:cfg["distribute"]=distribute
             if striped is not None:cfg["striped"]=striped
+            if repair is not None:cfg["repair"]=repair
             if not quota:cfg["automatic"]=False
+            if not cfg.get("automatic"):cfg["repair"]=False
         save_policy(state or STATE,cfg)
 
 
@@ -144,16 +146,14 @@ def accepts(state,cid,size):
                 and size<=capacity(fd,cfg)["additional"])
 
 
-def pin(cid,data,*,state=None,automatic=False,group=None):
-    verify(data,cid)
+def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=False):
+    data=for_storage(data,cid,group,automatic,packed,repair)
     name=part_name(cid,group)
-    if group is not None:
-        if not automatic:raise ValueError()
-        data=encode_pair(data,cid,group)
     with policy_lock(state):
         cfg=settings(state)
         if not cfg or not cfg["quota"]:raise ValueError("Выделите место для публичных реплик")
         if automatic and (not state or not allowed(state,cfg,cid)):raise ValueError("Автоприём отключён")
+        if repair and cfg.get("repair") is not True:raise ValueError("Восстановление отключено")
         with store(cfg) as fd:
             if existing(os.listdir(fd),cid) not in (None,name):raise ValueError()
             for entry in os.listdir(fd):
@@ -226,8 +226,16 @@ def tor_state(namespace):
 
 def tor_status(state):
     cfg=settings(state)
-    if not cfg:return dict(quota=0,reserve=512*MIB,used=0,additional=0,online=True,items=[],automatic=False,distribute=False)
-    flags=dict(striped=cfg.get("striped") is True,automatic=cfg.get("automatic") is True,distribute=cfg.get("distribute") is True)
+    if not cfg:
+        folder=next((p for p in (state,*state.parents) if p.exists()),None)
+        try:
+            fs=os.statvfs(folder)
+            suggested=suggested_mib(fs.f_bavail*fs.f_frsize,512*MIB)
+        except (OSError,TypeError):
+            suggested=0
+        return dict(quota=0,reserve=512*MIB,used=0,additional=0,online=True,items=[],
+                    suggestedMiB=suggested,automatic=False,distribute=False)
+    flags=dict(repair=cfg.get("repair") is True,striped=cfg.get("striped") is True,automatic=cfg.get("automatic") is True,distribute=cfg.get("distribute") is True)
     try:
         with store(cfg) as fd:
             usage=capacity(fd,cfg)
@@ -239,6 +247,8 @@ def tor_status(state):
                     raise ValueError()
                 items.append(stored_item(name,s.st_size))
                 if len(items)>MAX_PINS:raise ValueError()
+            if not cfg["quota"]:
+                usage["suggestedMiB"]=suggested_mib(usage["free"],cfg["reserve"],usage["used"])
             return dict(**usage,**flags,online=True,items=items)
     except (OSError,ValueError):
         return dict(quota=cfg["quota"],reserve=cfg["reserve"],used=None,additional=0,online=False,items=[],**flags)
@@ -273,9 +283,10 @@ def tor_control(command,stream):
         quota,reserve=command["quota"],command["reserve"]
         if not all(type(v) is int and 0<=v<=8388608 for v in (quota,reserve)):raise ValueError()
         configure(state,quota*MIB,reserve*MIB,state=state,automatic=command.get("automatic"),
-                  distribute=command.get("distribute"),striped=command.get("striped"))
+                  distribute=command.get("distribute"),striped=command.get("striped"),repair=command.get("repair"))
     elif op in ("pin","mirror"):
-        pin(command["cid"],stream.read(MAX_CAR+1),state=state,automatic=op=="mirror",group=command.get("group"))
+        pin(command["cid"],stream.read(MAX_CAR+1),state=state,automatic=op=="mirror",group=command.get("group"),
+            packed=command.get("packed"),repair=command.get("repair",False))
     elif op=="unpin":
         cid=site_cid(command["cid"])
         with policy_lock(state):

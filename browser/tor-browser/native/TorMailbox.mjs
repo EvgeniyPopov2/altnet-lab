@@ -9,6 +9,8 @@ import {inspectReputationV2HistoricalEvent,evaluateReputationV2} from "../../../
 import {reputationGraphBundle,inspectReputationGraph} from "../../../ui/altnet-ui/src/core/identity/reputationGraph.ts";
 import {prepareAnonymousReputationMerge} from "../../../ui/altnet-ui/src/core/identity/anonymousReputationMerge.experimental.ts";
 
+import {MAILBOX_BYTES} from "./EncryptedTorTable.experimental.mjs";
+
 const hex=v=>typeof v==="string" && /^[a-f0-9]{64}$/.test(v);
 function check(ok){if(!ok)throw Error("Проверка почтового ящика не пройдена");}
 const seconds=()=>Math.floor(Date.now()/1000);
@@ -16,6 +18,7 @@ const match=(a,b)=>a.issuer===b.issuer && a.device===b.device;
 const same=(a,b)=>a.kind===b.kind && a.id===b.id;
 export function decodeMailbox(bytes){
   if(!bytes)return {v:2,entries:[],peers:[]};
+  check(bytes.byteLength<=MAILBOX_BYTES);
   const data=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
   check(Array.isArray(data.entries));
   if(data.v===1 && Object.keys(data).sort().join()==="entries,v")return {v:2,entries:data.entries,peers:[]};
@@ -31,7 +34,7 @@ export function decodeMailbox(bytes){
 }
 export function encodeMailbox(state){
   const bytes=new TextEncoder().encode(JSON.stringify(state));
-  if(bytes.length>65536){bytes.fill(0);throw Error("Недостаточно места в хранилище маршрутов");}
+  if(bytes.length>MAILBOX_BYTES){bytes.fill(0);throw Error("Недостаточно места в хранилище маршрутов");}
   return bytes;
 }
 export function mailAction(action){

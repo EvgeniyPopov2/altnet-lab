@@ -33,6 +33,98 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             subprocess.run([sys.executable,"-IB","-c","import runpy;runpy.run_path('reputation_mailbox.py')"],
                            cwd=temp,check=True,timeout=12)
 
+    def test_repair_uses_grace_one_leader_and_one_lease(self):
+        def status(g):
+            return {"items":[dict(cid=self.cid,group=g,bytes=596)]}
+        def offer(g):
+            salt="a"*32
+            return dict(salt=salt,tags=[mail.part_tag(salt,self.cid,g)])
+        with patch.object(mail.time,"monotonic",return_value=1) as now:
+            for missing in range(3):
+                now.return_value=1
+                lead,other=[g for g in range(3) if g!=missing]
+                pool=mail.RepairPool()
+                pool.observe((9,9),offer(missing),status(lead))
+                pool.observe((8,8),offer(other),status(lead))
+                now.return_value=180
+                pool.observe((8,8),offer(other),status(lead))
+                pool.observe((4,4),None,status(lead))
+                pool.observe((5,5),None,status(lead))
+                self.assertIsNone(pool.suggest((4,4),status(lead)))
+                now.return_value=181
+                self.assertIsNone(pool.suggest((4,4),None))
+                self.assertIsNone(pool.suggest((7,7),status(lead)))
+                self.assertIsNone(pool.suggest((8,1),status(lead)))
+                self.assertEqual(pool.suggest((4,4),status(lead)),dict(cid=self.cid,group=missing,bytes=596))
+                self.assertIsNone(pool.suggest((5,5),status(lead)))
+                pool.observe((4,4),offer(missing),status(lead))
+                self.assertIsNone(pool.suggest((5,5),status(lead)))
+                pool.observe((4,4),None,None)
+                self.assertFalse(pool.items)
+                self.assertFalse(pool.contacts)
+
+    def test_larger_group_does_not_duplicate_proposal_and_stale_peer_is_ignored(self):
+        for own,other in [(2,0),(0,1)]:
+            pool=mail.RepairPool()
+            status={"items":[dict(cid=self.cid,group=own,bytes=596)]}
+            salt="c"*32
+            with patch.object(mail.time,"monotonic",return_value=0) as now:
+                pool.observe((1,1),None,status)
+                now.return_value=181
+                pool.observe((8,8),dict(salt=salt,tags=[mail.part_tag(salt,self.cid,other)]),status)
+                self.assertIsNone(pool.suggest((1,1),status))
+                pool.observe((1,1),None,status)
+                if own==2:self.assertIsNone(pool.suggest((1,1),status))
+                else:self.assertEqual(pool.suggest((1,1),status)["group"],2)
+                now.return_value=335
+                pool.observe((1,1),None,status)
+                self.assertIsNone(pool.suggest((1,1),status))
+
+    def test_bound_compact_signature_never_accepts_v5_or_modified_pair(self):
+        key=mail.ed25519.Ed25519PrivateKey.generate()
+        digest=hashlib.sha256(b"pair").digest()
+        sig=mail.b64(key.sign(mail.compact_manifest(self.cid,2,1056,digest)))
+        with patch.object(mail.x509,"load_der_x509_certificate") as cert:
+            cert.return_value.public_key.return_value=key.public_key()
+            message=dict(signature=sig,group=2)
+            self.assertEqual(mail.check_manifest(message,b"cert",self.cid,1056,digest,compact=True),2)
+            with self.assertRaises(ValueError):mail.check_manifest(message,b"cert",self.cid,1056,digest)
+            for bad in (dict(group=1),dict(group=None),dict(signature="!")):
+                with self.assertRaises(ValueError):
+                    mail.check_manifest({**message,**bad},b"cert",self.cid,1056,digest,compact=True)
+            with self.assertRaises(ValueError):
+                mail.check_manifest(message,b"cert",self.cid,1056,b"x"*32,compact=True)
+        for bad in (True,0,67,69,71,2**30):
+            with self.assertRaises(ValueError):mail.check_hint(dict(cid=self.cid,group=1,bytes=bad))
+
+    async def test_no_repair_download_when_consent_quota_or_contact_check_fails(self):
+        store=Mock()
+        routes={i:Mock(index=i,route={"group":0,"showcase":{"scope":"a"*64}},current=lambda:True) for i in range(2)}
+        for r in routes.values():r.fetch_pair=AsyncMock()
+        hint=dict(cid=self.cid,group=1,bytes=596)
+        with patch.object(mail,"replica_store",return_value=store),patch.object(mail,"repair_status",return_value=None) as consent:
+            async def attempt():
+                with self.assertRaises(ValueError):
+                    await mail.recover(1,routes[0],routes,self.cid,[[0,0],[1,2]],hint)
+            await attempt()
+            consent.return_value={"automatic":True}
+            store.accepts.return_value=False
+            await attempt()
+            store.accepts.return_value=True
+            await attempt()
+            for r in routes.values():r.fetch_pair.assert_not_awaited()
+
+    async def test_enough_pairs_do_not_consume_a_third_transfer(self):
+        store=Mock()
+        store.read.side_effect=FileNotFoundError()
+        routes={i:Mock(index=i,route={"showcase":{"scope":"a"*64}},current=lambda:True) for i in range(3)}
+        for i,r in routes.items():
+            r.fetch_pair=AsyncMock(return_value=(b"h",{2*i:b"x",2*i+1:b"y"}))
+        with patch.object(mail,"replica_store",return_value=store),patch.object(mail,"emit"), \
+                patch.object(mail,"restore",return_value=b"car"):
+            await mail.recover(1,routes[0],routes,self.cid,[[0,0],[1,1],[2,2]])
+            routes[2].fetch_pair.assert_not_awaited()
+
     def test_stripes_hidden_from_old_peers_and_assignments_are_distinct(self):
         store=Mock()
         status={"quota":512,"items":[{"cid":self.cid,"group":1}]}
@@ -84,6 +176,41 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             await mail.recover(1,routes[0],routes,self.cid,[[0,0],[1,1],[2,2]])
             self.assertEqual(set(decode.call_args.args[1]),{2,3,4,5})
             self.assertEqual(emit.call_args.kwargs["chunk"],mail.b64(b"car"))
+
+    async def test_local_pair_skips_its_remote_duplicate_and_delays_backup(self):
+        store=Mock()
+        routes={i:Mock(index=i,route={"showcase":{"scope":"a"*64}},current=lambda:True) for i in range(3)}
+        for i,r in routes.items():
+            r.fetch_pair=AsyncMock(return_value=(b"h",{2*i:b"x",2*i+1:b"y"}))
+        with patch.object(mail,"replica_store",return_value=store),patch.object(mail,"emit"), \
+                patch.object(mail,"unpack_pair",return_value=(b"h",{0:b"x",1:b"y"})), \
+                patch.object(mail,"restore",return_value=b"car"):
+            await mail.recover(1,routes[0],routes,self.cid,[[0,0],[1,1],[2,2]])
+            routes[0].fetch_pair.assert_not_awaited()
+            routes[1].fetch_pair.assert_awaited_once()
+            routes[2].fetch_pair.assert_not_awaited()
+
+    async def test_repair_hint_only_in_volunteer_reply_and_v5_stays_compatible(self):
+        local=dict(items=[],token="signed")
+        writer=Mock(drain=AsyncMock())
+        distribution=Mock()
+        distribution.pool.suggest.return_value=dict(cid=self.cid,group=1,bytes=596)
+        async def send(healing):
+            await mail.serve_showcase(None,writer,local,lambda:True,asyncio.Semaphore(2),
+                                      True,distribution,(0,0),True,"key",healing)
+        with patch.object(mail,"_read",AsyncMock(return_value={"card":None})) as request, \
+                patch.object(mail,"publication_offer",return_value=None), \
+                patch.object(mail,"repair_status",return_value={"repair":True}), \
+                patch.object(mail,"_write",AsyncMock()) as reply:
+            for healing in [False,True]:
+                await send(healing)
+                self.assertEqual(set(reply.await_args.args[1]),{"size","copies","seed"})
+            distribution.pool.suggest.assert_not_called()
+            request.return_value={"card":hashlib.sha256(b"signed").hexdigest(),"volunteer":True}
+            with self.assertRaises(ValueError):await send(False)
+            await send(True)
+            self.assertEqual(reply.await_args.args[1]["repair"],distribution.pool.suggest.return_value)
+            self.assertEqual(reply.await_args.args[1]["size"],0)
 
     async def test_v4_sees_no_stripe_plan_and_cannot_request_an_assignment(self):
         plan=dict(cid=self.cid,bytes=1056,striped=True)

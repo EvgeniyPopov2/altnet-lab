@@ -171,7 +171,7 @@ def select(peer):
       el.scrollIntoView({block:'center',behavior:'instant'});el.focus();
       return [...el.options].findIndex(x=>x.value===args[0]);
     """,peer)
-    assert position in (1,2,3)  # Четвёртый участник может быть запасным хранителем.
+    assert 1<=position<=4  # В проверке замены у хранителя четыре контакта.
     subprocess.run(["xdotool","key","Home",*["Down"]*position],check=True,timeout=4,capture_output=True)
     wait(lambda:browser.panel("return win.document.querySelector('[data-mail-peer]').value===args[0] && !!win.document.querySelector('[data-mail-state]');",peer),phase,10)
 
@@ -368,7 +368,7 @@ def replica_state():
       return [s.quota,s.used,s.items.map(item=>item.cid).join(',')];
     """)
 
-def configure_distribution(author,striped=False):
+def configure_distribution(author,striped=False,heal=False):
     global phase
     phase='prepare-distribution'
     assert replica_state()==[0,0,'']
@@ -376,6 +376,10 @@ def configure_distribution(author,striped=False):
     wait(lambda:visible('[data-copy-quota]'),phase,12)
     if not author:click(browser,'[data-copy-preset="128"]')
     click(browser,'[data-copy-distribute]' if author else '[data-copy-auto]')
+    if heal:
+        assert not author
+        wait(lambda:visible('[data-copy-repair]'),phase,5)
+        click(browser,'[data-copy-repair]')
     if striped:
         assert author
         wait(lambda:visible('[data-copy-striped]'),phase,5)
@@ -385,8 +389,8 @@ def configure_distribution(author,striped=False):
     phase='save-distribution'
     wait(lambda:browser.panel("""
         const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
-        return !!s.striped===args[1] && s.distribute===args[0] && s.automatic===!args[0] && s.quota===(args[0]?0:134217728);
-    """,author,striped),phase,15)
+        return !!s.repair===args[2] && !!s.striped===args[1] && s.distribute===args[0] && s.automatic===!args[0] && s.quota===(args[0]?0:134217728);
+    """,author,striped,heal),phase,15)
     click(browser,'dialog[open] [data-copy-close]')
 
 def has_auto_copy():
@@ -634,8 +638,15 @@ def run():
                         send(status='site')
                     elif op=='part':
                         send(status='part',group=check_pair())
-                    elif op in ('distribution','striped'):
-                        configure_distribution(publisher,op=='striped')
+                    elif op=='traffic':
+                        value=browser.panel("""
+                          const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                          return s.transfers;
+                        """)
+                        assert set(value)=={'placedBytes','repairBytes','repaired'} and all(type(v) is int and v>=0 for v in value.values())
+                        send(status='traffic',counts=value)
+                    elif op in ('distribution','striped','healing'):
+                        configure_distribution(publisher,op=='striped',op=='healing')
                         send(status='configured')
                     elif op=='auto-copy':
                         send(status='copy',present=has_auto_copy())

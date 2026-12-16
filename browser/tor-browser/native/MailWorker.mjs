@@ -76,7 +76,13 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   let closed=false,timer,proc,running,delay=3000,phase="starting",transport=null,peers=[];
   let held=false,processing=false,snapshot,closing,holdTimer,resumeIdle;
   const valid=()=>{if(closed||held)throw Error();guard();};
-  let request=0,mirroring=false;
+  let request=0,mirroring=false,repairEpoch=0;
+  const transfers={placedBytes:0,repairBytes:0,repaired:0};
+  const pairSize=bytes=>68+2*Math.ceil(bytes/4);
+  function cancelRepair(){
+    repairEpoch++;
+    for(const offer of offers.values())if(offer)delete offer.repair;
+  }
   const sources=new Map(),offers=new Map(),reads=new Map();
   // Разрешения храним в памяти одного сеанса, без записи связей между контактами.
   const standby=new Map();
@@ -102,13 +108,22 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       if("end" in event){
         if(job.assignment && event.end===true){
           if(![0,1,2].includes(event.group))throw Error();
+          const packed=event.packed;
+          if(packed!==undefined&&(typeof packed!=="string"||!/^[a-f0-9]{64}$/.test(packed)))throw Error();
+          if(job.offset!==(packed?pairSize(job.mirror):job.mirror))throw Error();
           job.assignment.group=event.group;
+          job.assignment.packed=packed;
         }else if("group" in event)throw Error();
+        if(job.repair && event.end===true){
+          if(event.repairBytes!==2*job.repair.bytes || pairSize(job.offset)!==job.repair.bytes)throw Error();
+          job.repair.received=event.repairBytes;
+        }
         job.finish(event.end===true && !!job.bytes && job.bytes.length===job.offset);
         return;
       }
       if(!Number.isSafeInteger(size) || size<=0 || size>72*1024*1024 ||
-         (job.mirror!==undefined && size!==job.mirror) ||
+         (job.mirror!==undefined && size!==job.mirror && !(job.assignment&&size===pairSize(job.mirror))) ||
+         (job.repair && pairSize(size)!==job.repair.bytes) ||
          typeof chunk!=="string" || chunk.length>43691 || !/^[\w-]+$/.test(chunk))throw Error();
       job.bytes??=new Uint8Array(size);
       if(job.bytes.length!==size)throw Error();
@@ -141,9 +156,13 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         standby.set(index,{cid,bytes,issued:Date.now()});
         return;
       }
-      await box.verifyMirror(car,cid);
+      // При компактной передаче подпись точных байтов проверил транспорт.
+      // Декодер сайта получает исключительно восстановленный, проверенный CAR.
+      if(!assignment?.packed)await box.verifyMirror(car,cid);
       check();
-      await saveMirror(cid,car,check,assignment?.group);
+      const received=car.byteLength; // Передача буфера процессу записи может отсоединить его.
+      await saveMirror(cid,car,check,assignment?.group,assignment?.packed);
+      transfers.placedBytes+=received;
     }finally{mirroring=false;}
   }
   function pruneStandby(){
@@ -153,9 +172,59 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         standby.delete(index);
     }
   }
+  async function repairPair(child){
+    const state=snapshot,epoch=repairEpoch;
+    const fresh=r=>r.showcase && sources.has(r.index) && r.expires>Date.now()/1000 &&
+      offers.get(r.index)?.until>Date.now();
+    for(const lead of state.routes){
+      if(!fresh(lead))continue;
+      const hint=offers.get(lead.index).repair;
+      if(!hint)continue;
+      const {cid,group,bytes}=hint;
+      if(typeof cid!=="string" || !/^b[a-z2-7]{58}$/.test(cid) || ![0,1,2].includes(group) ||
+         !Number.isSafeInteger(bytes)||bytes<=68||bytes>pairSize(72*1024*1024)||bytes%2)continue;
+      const available=[0,1,2].filter(g=>g!==group);
+      const live=new Map();
+      for(const r of state.routes){
+        if(!fresh(r))continue;
+        const offer=offers.get(r.index);
+        const g=await stripeGroup(offer,cid);
+        if(offers.get(r.index)!==offer || state!==snapshot || epoch!==repairEpoch)return;
+        if(g===group){live.clear();break;}
+        if(g!==undefined && (r===lead || !live.has(g)))live.set(g,r);
+      }
+      const other=live.get(available[1]);
+      if(live.get(available[0])!==lead || !other ||
+         state.peers[lead.index].issuer===state.peers[other.index].issuer)continue;
+      const check=()=>{
+        valid();
+        const active=offers.get(lead.index)?.repair;
+        if(proc!==child || state!==snapshot || epoch!==repairEpoch || phase!=="listening" ||
+           !fresh(lead)||!fresh(other)||active?.cid!==cid||active.group!==group||active.bytes!==bytes)throw Error();
+      };
+      if(mirroring || reads.size)return;
+      check();
+      mirroring=true;
+      try{
+        const repair={cid,group,bytes};
+        const parts=[[lead.index,available[0]],[other.index,available[1]]];
+        const car=await download(child,lead,cid,check,Date.now()+110000,true,undefined,undefined,parts,repair);
+        check();
+        await box.verifyMirror(car,cid);
+        check();
+        await saveMirror(cid,car,check,group,undefined,true);
+        transfers.repairBytes+=repair.received;
+        transfers.repaired++;
+        delete offers.get(lead.index)?.repair;
+      }finally{mirroring=false;}
+      return;
+    }
+  }
   async function repair(child){
     pruneStandby();
-    if(!standby.size || mirroring || reads.size || !saveMirror || phase!=="listening")return;
+    if(mirroring || reads.size || !saveMirror || phase!=="listening")return;
+    if(snapshot?.replicaScope && [...offers.values()].some(o=>o?.repair))await repairPair(child);
+    if(!standby.size || mirroring || reads.size || child!==proc)return;
     const state=snapshot;
     for(const [author,permit] of standby){
       const {cid,bytes,issued}=permit;
@@ -272,11 +341,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     }
     throw Error("У проверенных контактов Tor нет доступной копии");
   }
-  function download(child,{index,expires},cid,scope,deadline,replica,mirror,assignment,parts){
+  function download(child,{index,expires},cid,scope,deadline,replica,mirror,assignment,parts,repair){
     return new Promise((resolve,reject)=>{
       const lookup=++request;
       let watch;
-      const job={index,offset:0,mirror,replica,assignment,check(){
+      const job={index,offset:0,mirror,replica,assignment,repair,check(){
         valid();scope();
         if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
            !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
@@ -294,7 +363,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       }
       reads.set(lookup,job);
       watch=after(checkScope,500);
-      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
+      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
     });
   }
   const schedule=ms=>{
@@ -383,7 +452,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           if(typeof offer?.salt!=="string" || !/^[0-9a-f]{32}$/.test(offer.salt) ||
              !Array.isArray(offer.tags) || !offer.tags.length || offer.tags.length>256 ||
              !offer.tags.every(t=>typeof t==="string"&&/^[0-9a-f]{64}$/.test(t)))throw Error();
-          offers.set(index,{salt:offer.salt,tags:new Set(offer.tags),until:Date.now()+150000});
+          offers.set(index,{salt:offer.salt,tags:new Set(offer.tags),until:Date.now()+150000,repair:event.repair});
           void repair(child).catch(()=>{});
           return;
         }
@@ -541,6 +610,8 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     lookup,
     standbyCount(){valid();pruneStandby();return standby.size;},
     cancelStandby(){standby.clear();},
+    cancelRepair,
+    transfers(){valid();return {...transfers};},
     // В настройках показываем число различных владельцев, объявивших
     // именно этот CID. Выданное разрешение на загрузку ещё не копия.
     async copyReport(cid,striped=false){

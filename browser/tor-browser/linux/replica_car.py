@@ -4,6 +4,12 @@ import hashlib
 from site_onion import MAX_CAR, site_cid
 
 
+def suggested_mib(free,reserve,used=0):
+    """Только предложение для выключенной раздачи. Не меняет согласие или квоту."""
+    available=free-max(reserve,2**31)
+    return next((n for n in (5120,1024,512,128) if used<=n*2**20<=available+used),0)
+
+
 def varint(buf,pos):
     number=0
     for i in range(5):
@@ -115,6 +121,21 @@ def unpack_pair(data,cid,group):
             data[36:HEADER]!=_checksum(cid,group,head,payload)):raise ValueError()
     half=len(payload)//2
     return head,{2*group:payload[:half],2*group+1:payload[half:]}
+
+
+def for_storage(data,cid,group,automatic,packed=None,repair=False):
+    """Только служебная запись из транспорта может содержать подписанную пару."""
+    part_name(cid,group)
+    if type(repair) is not bool or (group is not None and not automatic):raise ValueError()
+    if repair and (group is None or packed is not None):raise ValueError()
+    if packed is None:
+        verify(data,cid)
+        return encode_pair(data,cid,group) if group is not None else data
+    # Подпись проверена на парном канале. Привязываем запись к точным байтам
+    # ответа, повторно проверяем заголовок и хеш перед атомарной заменой.
+    if group is None or hashlib.sha256(data).hexdigest()!=packed:raise ValueError()
+    unpack_pair(data,cid,group)
+    return data
 
 
 def restore(head,parts,cid):
