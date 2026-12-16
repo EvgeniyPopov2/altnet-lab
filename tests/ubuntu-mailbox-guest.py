@@ -508,7 +508,7 @@ def verify_coverage(striped=False):
         click(browser,'[data-copy-refresh]')
     raise TimeoutError(phase)
 
-def publish_movie(link=None):
+def publish_movie(link=None,interrupt=False):
     global phase
     phase="movie-quota"
     assert replica_state()==[0,0,'']
@@ -569,12 +569,72 @@ def publish_movie(link=None):
                 """)
                 assert versions==[360,720],("Prepared heights",versions)
             click(browser,selector)
+            if link and interrupt:
+                phase="movie-interrupt"
+                wait(lambda:browser.panel("""return (win.document.querySelector(
+                  '[data-film-library] .tc-actions progress')?.value||0)>=30;"""),phase,145)
+                click(browser,'[data-film-library] .tc-actions progress + button')
+                wait(lambda:visible('[data-film-resume]'),phase,15)
+                assert browser.panel("""
+                  const p=win.document.querySelector('[data-film-pending] progress');
+                  return p.value===1 && p.max===2;
+                """)
+                assert link not in replica_state()[2].split(',')
+                click(browser,'dialog[open] [data-copy-close]')
+                return None
     cid=browser.panel("return win.document.querySelector('[data-film-root]').textContent.slice(7);")
     assert len(replica_state()[2].split(','))==3
     click(browser,'dialog[open] [data-copy-close]')
     return cid
 
-def read_movie(cid,encoded=False):
+def resume_movie(mouse=False):
+    global phase
+    phase="movie-resume"
+    assert not media and not (root/"atlas.car").exists()
+    click(browser,'[data-tor-copies]')
+    # Поле лимита видно ещё до получения статистики. Медиатека появляется позже.
+    wait(lambda:visible('dialog[open] [data-film-library] summary'),phase,30)
+    assert replica_state()[0]==128*1024*1024
+    # После повторного входа только нативное нажатие в окне ВМ даёт
+    # панели право начать чтение сохранённого плана.
+    def enter(selector):
+        assert browser.panel("""
+          const el=win.document.querySelector(args[0]);
+          el.scrollIntoView(Cu.cloneInto({block:'center',behavior:'instant'},content));
+          if(!args[1])el.focus();
+          return (args[1]||el===win.document.activeElement) && !el.disabled;
+        """,selector,mouse)
+        if not mouse:
+            subprocess.run(["xdotool","key","--clearmodifiers","Return"],check=True,timeout=4)
+            return
+        # Не прокручиваем повторно к верхней границе под закреплённый заголовок.
+        def point():
+            return browser.panel("""
+              const el=win.document.querySelector(args[0]),r=el.getBoundingClientRect();
+              const x=r.x+r.width/2,y=r.y+r.height/2;
+              return el.contains(win.document.elementFromPoint(x,y)) ? [x,y] : null;
+            """,selector)
+        wait(point,phase,8)
+        x,y=point()
+        bx,by,scale=browser.script(ws["WINDOW"]+"const r=b.getBoundingClientRect();return [w.mozInnerScreenX+r.x,w.mozInnerScreenY+r.y,w.devicePixelRatio];")
+        x,y=round((x+bx)*scale),round((y+by)*scale)
+        assert 0<x<1440 and 0<y<1000
+        subprocess.run(["xdotool","mousemove",str(x),str(y),"click","1"],check=True,timeout=4,capture_output=True)
+    phase="movie-expand"
+    enter('dialog[open] [data-film-library] summary')
+    phase="movie-pending"
+    wait(lambda:visible('[data-film-resume]'),phase,16)
+    phase="movie-resume"
+    enter('dialog[open] [data-film-resume]')
+    wait(lambda:visible('[data-film-result=saved]') or visible('[data-film-library] [role=alert]'),phase,200)
+    assert visible('[data-film-result=saved]')
+    assert browser.panel("return win.document.querySelector('[data-film-skipped]').dataset.filmSkipped==='1';")
+    cid=browser.panel("return win.document.querySelector('[data-film-root]').textContent.slice(7);")
+    assert len(replica_state()[2].split(','))==3
+    click(browser,'dialog[open] [data-copy-close]')
+    return cid
+
+def read_movie(cid,encoded=False,cold=False):
     global phase
     import re
     assert re.fullmatch("b[a-z2-7]{58}",cid) and not media and not (root/'atlas.car').exists()
@@ -614,12 +674,13 @@ def read_movie(cid,encoded=False):
     finally:
         client.call("Marionette:SetContext",{"value":"chrome"})
     phase="movie-parallel"
-    dual=browser.panel("""
+    dual,refresh=browser.panel("""
       const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
-      return s.transfers?.dualReads||0;
+      return [s.transfers?.dualReads||0,s.transfers?.inventoryRequests||0];
     """)
-    assert dual>0
-    return dict(text=text,low=low,high=high,dualReads=dual,levels=[base,top])
+    if not cold:assert dual>0
+    assert 0<text<=low<high
+    return dict(text=text,low=low,high=high,dualReads=dual,levels=[base,top],inventoryRequests=refresh)
 
 def change_replica(pin):
     global phase
@@ -885,10 +946,18 @@ def run():
                         send(status='state',state=current,bridge=bridge_sample(),mailboxBootstrap=startup)
                     elif op=='movie-publish':
                         send(status='published',cid=publish_movie())
-                    elif op=='movie-mirror':
-                        send(status='published',cid=publish_movie(msg['cid']))
+                    elif op=='movie-interrupt':
+                        assert publish_movie(msg['cid'],True) is None
+                        send(status='interrupted')
+                    elif op in ('movie-resume','movie-mirror'):
+                        cid=resume_movie(msg.get("mouse",False)) if op=='movie-resume' else publish_movie(msg['cid'])
+                        refresh=browser.panel("""
+                          const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                          return s.transfers?.inventoryRequests||0;
+                        """)
+                        send(status='published',cid=cid,refresh=refresh)
                     elif op=='movie-read':
-                        send(status='played',metrics=read_movie(msg['cid'],msg.get('encoded',False)))
+                        send(status='played',metrics=read_movie(msg['cid'],msg.get('encoded',False),msg.get('cold',False)))
                     elif op=='address-timed':
                         start=time.monotonic()
                         samples={}

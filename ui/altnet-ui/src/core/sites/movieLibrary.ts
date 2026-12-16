@@ -1,10 +1,11 @@
 import {checkTracks,filmVolume,MAX_FILM,VOLUME,volumeBlocks,type FilmTrack} from "./film";
 import {createSitePackage,filmIndex,parseSiteRoot} from "./ipfsSitePackage";
 import {workspaceRecords} from "../nativeWorkspaceRecords";
+import {isRecord} from "../records";
 import type {PrivacyProfile} from "../policy/types";
 
 export type MoviePlan={
-  root:string; title:string; tracks:FilmTrack[]; car:Uint8Array;
+  root:string; title:string; tracks:FilmTrack[]; car:Uint8Array; remote?:boolean;
   parts:Map<string,()=>Promise<Uint8Array>>;
 };
 type Progress=(done:number,total:number)=>void;
@@ -79,6 +80,12 @@ export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:A
     signal?.removeEventListener("abort",cancel);
   }
   if(!(raw instanceof ArrayBuffer))throw Error("Индекс недоступен.");
+  return fromIndex(root,profile,raw);
+}
+
+async function fromIndex(root:string,profile:PrivacyProfile,raw:ArrayBuffer):Promise<MoviePlan>{
+  const api=workspaceRecords();
+  if(!api)throw Error("Медиатека недоступна.");
   const car=new Uint8Array(raw);
   const {tracks,title,proof}=await filmIndex(car,root);
   const parts:MoviePlan["parts"]=new Map();
@@ -92,26 +99,77 @@ export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:A
       return bytes;
     });
   }
-  return {root,car,title,tracks,parts};
+  return {root,car,title,tracks,parts,remote:true};
 }
 
-// Передаём только один том за раз. Страница появляется последней.
-export async function storeMovie(plan:MoviePlan,progress:Progress,signal:AbortSignal){
+export type PendingMovie={root:string;remote:boolean;present:number;total:number;damaged?:boolean};
+export async function pendingMovies():Promise<PendingMovie[]>{
+  const [list]=await workspaceRecords()?.batch("media-storage",[{op:"pending",key:""}])??[];
+  if(!Array.isArray(list))throw Error("Не удалось открыть список загрузок.");
+  return list.map(row=>{
+    if(!isRecord(row)||typeof row.root!=="string")throw Error("Повреждён список.");
+    const root=parseSiteRoot(row.root).toString();
+    if(row.damaged===true)return {root,damaged:true,remote:false,total:0,present:0};
+    const {remote,total,present}=row;
+    if(typeof remote!=="boolean"||typeof total!=="number"||typeof present!=="number"||
+      !Number.isInteger(total)||total<1||total>130||!Number.isInteger(present)||present<0||present>total)
+      throw Error("Повреждён список.");
+    return {root,remote,total,present};
+  });
+}
+export async function forgetMovie(root:string){
+  const [ok]=await workspaceRecords()?.batch("media-storage",[{op:"forget",key:root}])??[];
+  if(ok!==true)throw Error("Не удалось убрать запись.");
+}
+
+export class MovieWriteError extends Error {}
+
+// Оглавление публикуется последним. До чтения источника сверяем наличие
+// и содержимое томов в нативном хранилище выбранного владельца.
+export async function storeMovie(input:MoviePlan|string,progress:Progress,signal:AbortSignal,profile:PrivacyProfile){
   const api=workspaceRecords();
   if(!api)throw Error("Нужен открытый профиль AltNet.");
-  const {root,car,parts}=plan;
+  const root=typeof input==="string"?input:input.root;
   signal.throwIfAborted();
-  const [count]=await api.batch("media-storage",[{op:"plan",key:root,value:car.slice().buffer}]);
+  let cancellation:Promise<unknown>|undefined;
+  const cancel=()=>{cancellation??=api.batch("media-storage",[{op:"cancel",key:root}]).catch(()=>{});};
+  signal.addEventListener("abort",cancel,{once:true});
   try{
-    if(count!==parts.size)throw Error("Изменился состав публикации.");
-    let n=0;
-    for(const [key,read] of [...parts,[root,async()=>car] as const]){
+    const [row]=await api.batch("media-storage",[typeof input==="string"?
+      {op:"resume",key:root}:
+      {op:"plan",key:root,value:{index:input.car.slice().buffer,remote:!!input.remote}}]);
+    signal.throwIfAborted();
+    if(!isRecord(row)||!Array.isArray(row.missing))throw Error("Не удалось проверить сохранённые тома.");
+    const plan=typeof input==="string"?
+      (row.index instanceof ArrayBuffer?await fromIndex(root,profile,row.index):null):input;
+    if(!plan)throw Error("Оглавление недоступно.");
+    const {car,parts}=plan;
+    const missing=row.missing;
+    if(new Set(missing).size!==missing.length||missing.some(k=>typeof k!=="string"||!parts.has(k)))
+      throw Error("Изменился состав публикации.");
+    const skipped=parts.size-missing.length;
+    let n=skipped;
+    progress(n,parts.size+1);
+    for(const key of [...missing,root]){
       signal.throwIfAborted();
-      const bytes=await read();
+      const bytes=key===root?car:await parts.get(key)!().catch(()=>{
+        signal.throwIfAborted();
+        throw new MovieWriteError(plan.remote?
+          "Не удалось получить проверенную часть видео. Когда хранитель будет доступен, нажмите «Продолжить».":
+          "Не удалось прочитать часть записи. Выберите тот же файл ещё раз.");
+      });
       signal.throwIfAborted();
-      const [saved]=await api.batch("media-storage",[{op:"store",key,value:bytes.slice().buffer}]);
-      if(saved!==true)throw Error("Том не сохранён.");
+      const [saved]=await api.batch("media-storage",[{op:"store",key,value:bytes.slice().buffer}]).catch(()=>[]);
+      signal.throwIfAborted();
+      if(saved!==true)throw new MovieWriteError(key===root?
+        "Не удалось закрепить оглавление. Проверьте сохранённые части и свободное место.":
+        "Не удалось сохранить часть. Проверьте выделенное место и доступ к хранилищу.");
       progress(++n,parts.size+1);
     }
-  }finally{await api.batch("media-storage",[{op:"cancel",key:root}]).catch(()=>{});}
+    return {plan,skipped};
+  }finally{
+    signal.removeEventListener("abort",cancel);
+    cancel();
+    await cancellation;
+  }
 }

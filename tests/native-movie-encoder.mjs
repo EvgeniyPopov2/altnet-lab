@@ -144,6 +144,106 @@ test("only the requesting panel may wait for a fresh movie link or cancel its pe
   assert.equal(h.run("pendingMovieLinks.has(panel)"),false);
 });
 
+for(const os of ["Linux","WINNT"]){
+  test("обновление списков при первом открытии адреса через Tor · "+os,async()=>{
+    const h=host(), cid="b"+"a".repeat(58), calls=[];
+    h.ctx.Services.appinfo.OS=os;
+    h.ctx.URLSearchParams=URLSearchParams;
+    h.viewer.browsingContext.currentWindowGlobal.documentURI.spec=root+"#altnet-view?profile=anon&address=ipfs://"+cid;
+    h.ctx.lookup=async(id,check,select,wait,refresh)=>{
+      check();
+      calls.push({id,select,wait,refresh});
+      return new ArrayBuffer(4);
+    };
+    h.run("profile='anon'; mailOwner=()=>true; privateSession={panel,worker:{lookup}};");
+    const data={bucket:"site-transport",gesture:false};
+    const request={profile:"anon",cid,select:"start"};
+    assert.equal((await h.send({...request,cid:"b"+"d".repeat(58)},h.viewer,data)).ok,false);
+    assert.deepEqual(calls,[]);
+    assert.equal((await h.send(request,h.viewer,data)).ok,true);
+    assert.equal((await h.send({profile:"anon",cid},h.viewer,data)).ok,true);
+    assert.deepEqual(calls,[
+      {id:cid,select:"start",wait:true,refresh:os==="Linux"},
+      {id:cid,select:undefined,wait:false,refresh:false},
+    ]);
+  });
+}
+
+function resumeHost(){
+  const h=host(), root="b"+"a".repeat(58), part="b"+"d".repeat(58);
+  const bytes=Uint8Array.of(10,20,30).buffer;
+  const calls=[];
+  h.ctx.filmParts=[part];
+  h.ctx.journal=async(command,car,guard)=>{
+    guard();
+    calls.push(command.op);
+    if(command.op==="film-read")return [bytes];
+    assert.equal(command.op,"film-plan");
+    assert.equal(command.remote,true);
+    // Как и Gecko Subprocess, получатель забирает буфер без копирования.
+    const taken=structuredClone(car,{transfer:[car]});
+    assert.equal(car.byteLength,0);
+    assert.deepEqual([...new Uint8Array(taken)],[10,20,30]);
+    return [[part]];
+  };
+  h.run("torReplicaCommand=journal; filmTools=()=>({verifyFilmLink:async()=>{},filmIndex:async()=>({tracks:[{parts:filmParts}]})});");
+  return {...h,root,part,calls,resume:(target=h.panel,data={})=>
+    h.send({op:"resume",key:root},target,{bucket:"media-storage",...data})};
+}
+
+test("возобновление сохраняет буфер оглавления для панели после записи в процесс Gecko",async()=>{
+  const h=resumeHost();
+  const reply=await h.resume();
+  assert.equal(reply.ok,true);
+  assert.deepEqual(h.calls,["film-read","film-plan"]);
+  const [row]=structuredClone(reply.value);
+  assert.deepEqual([...new Uint8Array(row.index)],[10,20,30]);
+  assert.deepEqual(row.missing,[h.part]);
+  assert.deepEqual([...h.run("filmPlans.get(panel).remaining")],[h.part,h.root]);
+});
+
+test("вкладка, фоновое событие и заблокированный профиль не возобновляют загрузку",async()=>{
+  const h=resumeHost();
+  assert.equal((await h.resume(h.viewer)).ok,false);
+  assert.equal((await h.resume(h.panel,{gesture:false})).ok,false);
+  h.ctx.Services.focus.activeWindow=null;
+  assert.equal((await h.resume()).ok,false);
+  h.ctx.Services.focus.activeWindow=h.ctx.win;
+  h.ctx.panic="1";
+  assert.equal((await h.resume()).ok,false);
+  assert.deepEqual(h.calls,[]);
+});
+
+for(const cancel of [true,false]){
+  test(cancel?"остановка снимает ожидание объявления тома":"после входа ждём объявление только для следующего тома",async()=>{
+    const h=resumeHost();
+    assert.equal((await h.resume()).ok,true);
+    const lookups=[];
+    h.ctx.ask=async(_,op,{cid})=>{
+      lookups.push([op,cid]);
+      return lookups.length===1 ? {} : {id:"1".repeat(32)};
+    };
+    h.run("fastReplica=ask; readFastCopy=async()=>new ArrayBuffer(4);");
+    const data={bucket:"site-transport",gesture:false};
+    const request={profile:"fast",cid:h.root,volume:h.part,proof:new ArrayBuffer(4)};
+    assert.equal((await h.send({...request,volume:"b"+"c".repeat(58)},h.panel,data)).ok,false);
+    assert.deepEqual(lookups,[]);
+    const pending=h.send(request,h.panel,data);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(lookups,[["lookup",h.part]]);
+    if(cancel){
+      const reply=await h.send({op:"cancel",key:h.root},h.panel,{bucket:"media-storage",gesture:false});
+      assert.equal(reply.ok,true);
+    }
+    h.watch();
+    const result=await pending;
+    assert.equal(result.ok,!cancel);
+    assert.equal(lookups.length,cancel?1:2);
+    assert.equal(h.run("reads"),0);
+    assert.equal(h.commands.length,0);
+  });
+}
+
 test("oversized input blocks stop before writing to the worker",async()=>{
   const h=host();
   await h.open();

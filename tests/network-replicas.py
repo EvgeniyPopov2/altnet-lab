@@ -38,6 +38,69 @@ class Replicas(unittest.TestCase):
         ctx.start();self.addCleanup(ctx.stop)
         self.a,self.b=fixture(b"a"),fixture(b"b")
 
+    def film(self,op,profile="fast",owner="1",remote=True,root=None,parts=None):
+        root=root or fixture(b"index")
+        return store.movie_job(dict(op="film-"+op,profile=profile,namespace=owner*64,
+              remote=remote,cid=root[0],parts=parts if parts is not None else [self.a[0],self.b[0]]),
+              io.BytesIO(root[1]))
+
+    def test_resume_only_missing_verified_parts_and_keep_index_private(self):
+        store.configure(self.parent,store.MIB,0)
+        self.assertEqual(self.film("plan"),[self.a[0],self.b[0]])
+        store.pin(*self.a)
+        self.assertEqual(self.film("list")[0]["present"],1)
+        self.assertEqual(self.film("plan"),[self.b[0]])
+        self.assertEqual(self.film("read"),fixture(b"index")[1])
+        self.assertEqual([x["cid"] for x in store.status()["items"]],[self.a[0]])
+        store.pin(*self.b)
+        self.assertEqual(self.film("plan"),[])
+        store.pin(*fixture(b"index"),film_parts=[self.a[0],self.b[0]])
+        self.assertTrue(self.film("forget"))
+        self.assertFalse(self.film("list"))
+        self.assertEqual(store.read(self.a[0]),self.a[1])
+
+    def test_resume_owner_profile_and_quota_isolation(self):
+        state=store.tor_state("1"*64)
+        store.configure(state,store.MIB,0,state=state)
+        store.configure(self.parent,store.MIB,0)
+        self.film("plan","anon")
+        self.assertFalse(self.film("list","anon","2"))
+        self.assertFalse(self.film("list","fast"))
+        self.film("plan","fast",remote=False)
+        self.assertFalse(self.film("list","fast","2"))
+        with self.assertRaises(ValueError):self.film("read","fast")
+        self.film("forget","fast")
+        self.assertTrue(self.film("list","anon"))
+        store.configure(state,0,0,state=state)
+        with self.assertRaises(ValueError):self.film("read","anon")
+        self.film("forget","anon")
+
+    def test_no_index_if_volume_removed_or_changed_before_commit(self):
+        store.configure(self.parent,store.MIB,0)
+        self.film("plan")
+        store.pin(*self.a)
+        store.pin(*self.b)
+        index=fixture(b"index")
+        parts=[self.a[0],self.b[0]]
+        store.fast_remove(self.b[0])
+        with self.assertRaises(FileNotFoundError):store.pin(*index,film_parts=parts)
+        self.assertFalse(store.available(index[0]))
+        self.assertEqual(self.film("plan"),[self.b[0]])
+        store.pin(*self.b)
+        (Path(store.settings()["path"])/store.part_name(self.a[0],None)).write_bytes(self.b[1])
+        with self.assertRaises(ValueError):store.pin(*index,film_parts=parts)
+        with self.assertRaises(ValueError):self.film("plan")
+        self.assertFalse(store.available(index[0]))
+
+    def test_pending_job_limit_and_invalid_manifest(self):
+        store.configure(self.parent,store.MIB,0)
+        for parts in [[],[self.a[0]]*2,["../x"],[fixture(b"index")[0]]]:
+            with self.assertRaises(ValueError):self.film("plan",parts=parts)
+        for n in range(8):self.film("plan",root=fixture(bytes([n])))
+        self.assertEqual(len(self.film("list")),8)
+        with self.assertRaises(ValueError):self.film("plan")
+        self.assertEqual(len(self.film("list")),8)
+
     def test_balancing_needs_consent_and_retains_pins(self):
         cfg=dict(automatic=True,balance=True,reserve=0,quota=1000)
         self.assertFalse(codec.needs_relief(cfg,899,1000,1))

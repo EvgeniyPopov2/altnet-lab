@@ -1168,6 +1168,24 @@ class Showcase:
         self.lookup = RecipientLookup()
         self.spares = spares
         self.offer_channel = None
+        self.refresh_requested = asyncio.Event()
+        self.refresh_allowed = 0
+
+    def refresh_offers(self):
+        now=time.monotonic()
+        if self.current() and now>=self.refresh_allowed:
+            self.refresh_allowed=now+30
+            self.refresh_requested.set()
+
+    async def wait_for_refresh(self, interval):
+        try:
+            await asyncio.wait_for(self.refresh_requested.wait(), interval)
+        except asyncio.TimeoutError:
+            pass
+        if not self.refresh_requested.is_set():
+            return False
+        self.refresh_requested.clear()
+        return True
 
     def drop_offer_channel(self):
         if self.offer_channel:
@@ -1360,14 +1378,22 @@ class Showcase:
                             pool.chosen and pool.chosen[1][1]==self.index and not held):
                         pool.quick_polls-=1
                         interval=min(interval,20)
-                await asyncio.sleep(interval)
+                if await self.wait_for_refresh(interval):
+                    # Полная карточка заново проверяется. После неё можно сразу
+                    # запросить оглавление в том же защищённом соединении.
+                    known=None
             except (OSError, ValueError, RuntimeError, asyncio.IncompleteReadError, asyncio.TimeoutError):
                 # Отзыв разрешения закрывает Tor. Освобождение клиентского ключа
                 # может заменить CancelledError ошибкой уже закрытого контроллера.
                 if not self.current():
                     return
-                await asyncio.sleep(delay)
-                delay = min(90, delay * 2)
+                # Первое открытие не должно застревать в паузе после ошибки.
+                # Прерываем только ожидание, не запускаем второй опрос той же пары.
+                if await self.wait_for_refresh(delay):
+                    known=None
+                    delay=5
+                else:
+                    delay = min(90, delay * 2)
 
     async def fetch_recommended(self,lookup,cid,size):
         # Частичный файл остаётся только в памяти нативного сборщика до общей
@@ -1605,6 +1631,15 @@ async def serve():
                 data = json.loads(line)
                 if data == {'stop': True}:
                     return
+                if 'refreshOffers' in data:
+                    indexes=data["refreshOffers"]
+                    if (set(data)!={"refreshOffers"} or not isinstance(indexes,list) or
+                            not 1<=len(indexes)<=2 or any(type(i) is not int for i in indexes)):
+                        return
+                    if listening.is_set():
+                        for index in indexes:
+                            if index in catalogs:catalogs[index].refresh_offers()
+                    continue
                 if 'lookup' in data:
                     key = data['lookup']
                     if type(key) is not int or not listening.is_set():

@@ -923,12 +923,13 @@ async function torReplicaCommand(command,car,check){
   check();
   const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
   const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","network_store.py");
-  const reading=command.op==="local";
-  const mode=reading?"tor-read":"tor";
+  const film=command.op.startsWith("film-");
+  const reading=command.op==="local" || command.op==="film-read";
+  const mode=film?"film":reading?"tor-read":"tor";
   const proc=Services.appinfo.OS==="WINNT"?await windowsMailProcess(mode,Subprocess):
     await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,mode]});
   transports.add(proc);
-  const timer=setTimeout(()=>proc.kill(),24000);
+  const timer=setTimeout(()=>proc.kill(),film?118000:24000);
   try{
     check();
     await proc.stdin.write(JSON.stringify(command)+"\n");
@@ -1205,18 +1206,47 @@ async function mediaStorage(msg,changes){
          !session.owner || session.inner!==msg.data.inner || !voiceReady(msg) || session.active)throw Error();
   }
   check();
-  if(op==="cancel"){filmPlans.delete(panel);return [true];}
-  if(op==="plan"){
-    if(!msg.data.gesture || Services.focus.activeWindow!==win || !(value instanceof ArrayBuffer) ||
-       value.byteLength>1024*1024 || !/^b[a-z2-7]{58}$/.test(key))throw Error();
-    filmPlans.delete(panel);
-    const {tracks}=await filmTools().filmIndex(new Uint8Array(value),key);
-    check();
-    const parts=[...new Set(tracks.flatMap(t=>t.parts.map(c=>c.toString())))];
-    if(parts.length>130 || parts.includes(key))throw Error();
-    filmPlans.set(panel,{profile,session,inner:msg.data.inner,root:key,remaining:[...parts,key],
-      until:Date.now()+3600000,writing:false});
-    return [parts.length];
+  const journal=(op,cid,params={},car=null,guard=check)=>torReplicaCommand({
+    op:"film-"+op,profile,namespace:profile==="anon"?session.replicaScope:session.owner,cid,...params
+  },car,guard);
+  if(op==="pending")return journal("list");
+  if(op==="cancel"){
+    const active=filmPlans.get(panel);
+    if(active?.root===key && active.session===session)filmPlans.delete(panel);
+    return [true];
+  }
+  if(op==="plan" || op==="resume" || op==="forget"){
+    if(!msg.data.gesture || Services.focus.activeWindow!==win ||
+       typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key) || filmPlans.get(panel)?.writing)throw Error();
+    if(op==="forget")return journal("forget",key);
+    const plan={profile,session,inner:msg.data.inner,root:key,until:Date.now()+3600000,writing:true};
+    filmPlans.set(panel,plan);
+    const guard=()=>{
+      check();
+      if(filmPlans.get(panel)!==plan)throw Error();
+    };
+    try{
+      const resume=op==="resume";
+      const index=resume?(await journal("read",key,{},null,guard))[0]:value?.index;
+      const remote=resume || value?.remote;
+      if(typeof remote!=="boolean" || !(index instanceof ArrayBuffer) || !index.byteLength || index.byteLength>1024*1024)throw Error();
+      const {tracks}=await filmTools().filmIndex(new Uint8Array(index),key);
+      guard();
+      const parts=[...new Set(tracks.flatMap(t=>t.parts.map(c=>c.toString())))];
+      if(!parts.length || parts.length>130 || parts.includes(key))throw Error();
+      // Subprocess.stdin.write передаёт владение буфером рабочему потоку Gecko.
+      // При продолжении оригинал ещё нужен для ответа панели.
+      const [missing]=await journal("plan",key,{parts,remote},resume?index.slice(0):index,guard);
+      guard();
+      if(!Array.isArray(missing) || new Set(missing).size!==missing.length || missing.some(k=>!parts.includes(k)))throw Error();
+      plan.parts=parts;
+      plan.remaining=[...missing,key];
+      plan.writing=false;
+      return [{missing,...(resume?{index}:{})}];
+    }catch(error){
+      if(filmPlans.get(panel)===plan)filmPlans.delete(panel);
+      throw error;
+    }
   }
   const plan=filmPlans.get(panel);
   const current=()=>{
@@ -1233,7 +1263,10 @@ async function mediaStorage(msg,changes){
     if(key===plan.root)await filmTools().filmIndex(new Uint8Array(value),key);
     else await filmTools().volumeBlocks(new Uint8Array(value),key);
     current();
-    if(profile==="anon"){
+    if(key===plan.root){
+      await journal("commit",key,{parts:plan.parts},value,current);
+      if(profile==="fast")await fastReplica(session,"refresh").catch(()=>{});
+    }else if(profile==="anon"){
       await torReplicaCommand({op:"pin",namespace:session.replicaScope,cid:key},value,current);
     }else{
       await replicaSettings(msg,[{op:"pin",key,value}],current);
@@ -1285,6 +1318,14 @@ async function fetchSite(msg, role, changes) {
        localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
     cid=volume;
   }
+  // Ожидать объявления после входа может только текущая загрузка из медиатеки.
+  const movie=role==="panel" && volume && !select ? filmPlans.get(msg.target) : null;
+  const checkMovie=()=>{
+    if(movie && (movie!==filmPlans.get(msg.target) || movie.session!==(contacts?privateSession:air) ||
+       movie.inner!==msg.data.inner || movie.profile!==profile || movie.root!==root ||
+       movie.remaining?.[0]!==volume || movie.writing || movie.until<Date.now()))throw Error();
+  };
+  checkMovie();
   if (contacts) {
     const owner=privateSession;
     const key=changes[0].movieLink;
@@ -1292,6 +1333,7 @@ async function fetchSite(msg, role, changes) {
     if(ticket && (role!=="panel" || !msg.data.gesture || volume!==undefined || select!==undefined ||
        typeof key!=="string" || !/^[a-f0-9]{32}$/.test(key) || pendingMovieLinks.has(msg.target)))throw Error();
     const check=()=>{
+      checkMovie();
       if (ticket && pendingMovieLinks.get(msg.target)!==ticket)throw Error("Запрос отменён");
       if (!owner?.worker || privateSession!==owner || scope(msg)!==role || !mailOwner(owner.panel) ||
           (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
@@ -1316,7 +1358,8 @@ async function fetchSite(msg, role, changes) {
         check();
         return [merged];
       }
-      const car=await owner.worker.lookup(cid,check,select,!!ticket);
+      const opening=!!ticket || !!movie || (role==="viewer" && !volume && select==="start");
+      const car=await owner.worker.lookup(cid,check,select,opening,opening && Services.appinfo.OS==="Linux");
       check();
       return [car];
     } finally {
@@ -1333,13 +1376,23 @@ async function fetchSite(msg, role, changes) {
     if(profile==="fast" && session?.profile==="fast" && session.owner && !session.active &&
        session.panel.ownerDocument.defaultView===msg.target.ownerDocument.defaultView){
       const check=()=>{
+        checkMovie();
         if(session!==air || scope(msg)!==role || selectedProfile()!=="fast" ||
            (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
            localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
       };
       check();
-      const request=await fastReplica(session,"lookup",{cid,select}).catch(()=>null);
-      check();
+      // При перезапуске список контактов доступен раньше их предложений.
+      // lookup проверяет локальные объявления, без отправки CID посторонним.
+      const until=Date.now()+16000;
+      let request;
+      for(let delay=250;;delay=Math.min(2000,delay*2)){
+        request=await fastReplica(session,"lookup",{cid,select}).catch(()=>null);
+        check();
+        if(request?.id || !movie || session.active || Date.now()+delay>until)break;
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        check();
+      }
       if(request?.id){
         try{return [await readFastCopy(session,request.id,cid,check,select,volume)];}
         catch{check();}

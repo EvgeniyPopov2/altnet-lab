@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from "react";
 import {Clapperboard,Copy,FileVideo,Radio} from "lucide-react";
-import {fetchMovie,makeMovie,storeMovie,type MoviePlan} from "../core/sites/movieLibrary";
+import {MovieWriteError,fetchMovie,makeMovie,storeMovie,pendingMovies,forgetMovie,type PendingMovie,type MoviePlan} from "../core/sites/movieLibrary";
 import {encodeMovie,type Encoding} from "../core/sites/movieEncoder";
 import {fmt} from "./storageFormat";
 import type {PrivacyProfile} from "../core/policy/types";
@@ -13,24 +13,42 @@ export default function MovieLibrary({profile,available,refresh}:{profile:Privac
   const [note,setNote]=useState(""),[error,setError]=useState(""),[done,setDone]=useState(false);
   const [busy,setBusy]=useState(false),[percent,setPercent]=useState(0);
   const pending=useRef<AbortController|null>(null);
-  useEffect(()=>()=>pending.current?.abort(),[]);
+  const [jobs,setJobs]=useState<PendingMovie[]>([]);
+  const [skipped,setSkipped]=useState(0);
+  const serial=useRef(0);
+  useEffect(()=>()=>{serial.current++;pending.current?.abort();},[]);
+  const updateJobs=()=>{
+    const seq=++serial.current;
+    void pendingMovies().then(list=>{if(serial.current===seq)setJobs(list);})
+      .catch(()=>{if(serial.current===seq)setJobs([]);});
+  };
+  async function forget(root:string){
+    setError("");
+    try{await forgetMovie(root);updateJobs();}
+    catch{setError("Не удалось убрать запись. Проверьте профиль.");}
+  }
   const publishing=mode==="publish";
   const automatic=publishing && files.length===1 && encoding!=="source";
-  const reset=()=>{setNote("");setError("");setDone(false);setPlan(undefined);setPercent(0);};
-  async function run(store:boolean){
+  const reset=()=>{setNote("");setError("");setDone(false);setPlan(undefined);setPercent(0);setSkipped(0);};
+  async function run(store:boolean,resume?:string){
     if(pending.current)return;
     const c=pending.current=new AbortController();
-    setBusy(true);setError("");setPercent(0);
-    setNote(store?"Закрепляем части…":publishing?"Проверяем дорожки и вычисляем CID…":profile==="anon"?"Ищем ролик через Tor. Ждём обновления списка копий…":"Запрашиваем описание ролика…");
-    const progress=(a:number,b:number)=>setPercent(Math.round(a*100/b));
+    setBusy(true);setError("");setPercent(0);setSkipped(0);
+    if(resume){setMode("mirror");setAddress("ipfs://"+resume);setPlan(undefined);setDone(false);}
+    setNote(store?"Проверяем сохранённые части…":publishing?"Проверяем дорожки и вычисляем CID…":profile==="anon"?"Ищем ролик через Tor. Ждём обновления списка копий…":"Запрашиваем описание ролика…");
+    const progress=(a:number,b:number)=>{
+      setPercent(Math.round(a*100/b));
+      if(store)setNote(a<b-1?"Сохранено томов · "+a+" из "+(b-1):"Проверяем ролик и закрепляем оглавление…");
+    };
     try{
-      if(store && plan){
-        await storeMovie(plan,progress,c.signal);
+      const input=resume??plan;
+      if(store && input){
+        const result=await storeMovie(input,progress,c.signal,profile);
         c.signal.throwIfAborted();
-        setDone(true);
+        setPlan(result.plan);setSkipped(result.skipped);setDone(true);
         try {
           const {cacheVerifiedSite}=await import("../core/sites/ipfsSiteCache");
-          await cacheVerifiedSite(plan.car,plan.root,profile,c.signal);
+          await cacheVerifiedSite(result.plan.car,result.plan.root,profile,c.signal);
           setNote("Видео закреплено. Вставьте ссылку в блок «Видео» конструктора или передайте контактам.");
         } catch {
           setNote("Видео закреплено. Для вставки в конструктор откройте ссылку в этом профиле.");
@@ -45,16 +63,34 @@ export default function MovieLibrary({profile,available,refresh}:{profile:Privac
         setPlan(prepared);setNote(automatic?"Версии готовы. Проверьте качество и размер перед раздачей.":"");
       }
     }catch(e){
+      setNote("");
       if(c.signal.aborted)setError(store?"Остановлено. Уже записанные части сохранены.":"Подготовка остановлена. Исходное видео сохранено.");
-      else if(store)setError("Не все части записаны. Проверьте квоту, активный профиль и доступ к файлам. Повтор безопасен.");
+      else if(store)setError(e instanceof MovieWriteError?e.message:resume?
+        "Не удалось проверить сохранённые части. Проверьте доступ к хранилищу и целостность копий.":
+        "Не удалось начать запись. Проверьте место и список загрузок. Одновременно можно сохранять до восьми заданий.");
       else setError(publishing && e instanceof Error ? e.message : "Не удалось проверить описание видео в этом профиле.");
     }finally{
       pending.current=null;setBusy(false);
-      if(store)refresh();
+      if(store){updateJobs();refresh();}
     }
   }
-  return <details className="tc-film" data-film-library>
+  return <details className="tc-film" data-film-library onToggle={e=>{if(e.currentTarget.open)updateJobs();}}>
     <summary><Clapperboard size={16}/> Медиатека <span>WebM · MP4</span></summary>
+    {jobs.length>0 && !busy && <section className="tc-pending" aria-label="Незавершённые загрузки">
+      <strong>Незавершённые загрузки · {jobs.length}</strong>
+      {jobs.map(job=><div key={job.root} data-film-pending={job.root}>
+        <code title={job.root}>{job.root.slice(0,12)}…{job.root.slice(-8)}</code>
+        {job.damaged?<p>Не удалось прочитать запись</p>:<>
+          <progress value={job.present} max={job.total} aria-label="Тома на устройстве"/>
+          <span>{job.present} из {job.total} · {job.remote?"По ссылке":"Мой ролик"}</span>
+          {!job.remote&&<p>Выберите те же файлы и название. Совпадающие части запишутся только один раз.</p>}
+        </>}
+        <div className="tc-actions">
+          {job.remote&&<button type="button" data-film-resume onClick={()=>void run(true,job.root)}>Продолжить</button>}
+          <button type="button" data-film-forget title="Записанные части сохранятся" onClick={()=>void forget(job.root)}>Убрать из списка</button>
+        </div>
+      </div>)}
+    </section>}
     <div className="tc-actions">
       <button type="button" disabled={busy} aria-pressed={publishing} onClick={()=>{reset();setMode("publish");}}>Мой ролик</button>
       <button type="button" disabled={busy} aria-pressed={!publishing} onClick={()=>{reset();setMode("mirror");}}>Хранить по ссылке</button>
@@ -86,6 +122,7 @@ export default function MovieLibrary({profile,available,refresh}:{profile:Privac
       {done && <button type="button" onClick={()=>void navigator.clipboard.writeText("ipfs://"+plan.root).then(()=>setNote("Ссылка скопирована."),()=>setError("Скопируйте адрес из строки выше."))}><Copy size={15}/>Скопировать ссылку</button>}
     </>}
     {busy && <div className="tc-actions"><span>{percent}%</span><progress max={100} value={percent} aria-label="Обработка видео"/><button type="button" onClick={()=>pending.current?.abort()}>Остановить</button></div>}
+    {done && skipped>0 && <p data-film-skipped={skipped}>Уже были на устройстве · {skipped} из {plan?.parts.size}</p>}
     {note && <p role="status" data-film-result={done?"saved":"pending"}>{note}</p>}
     {error && <p role="alert">{error}</p>}
   </details>;

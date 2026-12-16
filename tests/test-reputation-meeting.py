@@ -19,6 +19,38 @@ import anonymous_reputation_transport as transport
 class Showcases(unittest.IsolatedAsyncioTestCase):
     cid = 'bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq'
 
+    async def test_offer_refresh_bounded_and_stopped_on_lock(self):
+        active=True
+        s=mail.Showcase(None,None,{"index":1},None,None,lambda:active)
+        s.refresh_offers()
+        self.assertTrue(s.refresh_requested.is_set())
+        s.refresh_requested.clear()
+        s.refresh_offers()
+        self.assertFalse(s.refresh_requested.is_set())
+        active=False
+        s.refresh_allowed=0
+        s.refresh_offers()
+        self.assertFalse(s.refresh_requested.is_set())
+
+    async def test_offer_refresh_interrupts_failure_delay_once(self):
+        active=True
+        s=mail.Showcase(None,None,{"index":1},None,None,lambda:active)
+        attempts=[]
+        def attempt(query,limit):
+            nonlocal active
+            attempts.append(query)
+            if len(attempts)==2:
+                active=False
+            raise OSError("offline")
+        s.request=attempt
+        task=asyncio.create_task(s.poll(None,asyncio.Semaphore(1)))
+        await asyncio.sleep(0)
+        self.assertEqual(len(attempts),1)
+        s.refresh_offers()
+        await asyncio.wait_for(task,1)
+        self.assertEqual(attempts,[{"card":None},{"card":None}])
+        self.assertFalse(s.refresh_requested.is_set())
+
     def test_progressive_scoped_selection_integrity_and_legacy(self):
         def cid(data,codec):
             return bytes([1,codec,18,32])+hashlib.sha256(data).digest()

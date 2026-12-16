@@ -209,7 +209,7 @@ def accepts(state,cid,size,*,issuer=None):
                 and not needs_relief(cfg,space["used"],space["free"],len(entries)))
 
 
-def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=False,issuer=None,via=False):
+def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=False,issuer=None,via=False,film_parts=None):
     data=for_storage(data,cid,group,automatic,packed,repair)
     name=part_name(cid,group)
     with policy_lock(state):
@@ -226,6 +226,11 @@ def pin(cid,data,*,state=None,automatic=False,group=None,packed=None,repair=Fals
         if automatic and (not state or not allowed(state,cfg,cid)):raise ValueError("Автоприём отключён")
         if repair and cfg.get("repair") is not True:raise ValueError("Восстановление отключено")
         with store(cfg) as fd:
+            # Повторно проверяем тома под той же блокировкой, что и запись оглавления.
+            if film_parts is not None:
+                if automatic or group is not None or not isinstance(film_parts,list) or not 1<=len(film_parts)<=130:
+                    raise ValueError()
+                for part in film_parts:read(part,state=state)
             if existing(os.listdir(fd),cid) not in (None,name):raise ValueError()
             for entry in os.listdir(fd):
                 if re.fullmatch(r"\.pending-[0-9a-f]{24}",entry):os.unlink(entry,dir_fd=fd)
@@ -402,7 +407,93 @@ def tor_control(command,stream):
     return status
 
 
-if __name__=="__main__" and sys.argv[1:]==["tor-read"]:
+# Вне каталога раздачи. Только после явного закрепления в панели.
+# До восьми небольших оглавлений на владельца. Пути исходных файлов не записываются.
+def movie_job(command, stream):
+    op=command['op']
+    token=command['namespace']
+    if not isinstance(token,str) or not re.fullmatch('[a-f0-9]{64}',token):raise ValueError()
+    profile=command["profile"]
+    if profile not in ("anon","fast"):raise ValueError()
+    state=tor_state(token) if profile=="anon" else None
+    directory=state or STATE
+    prefix="movie-"+hashlib.sha256(token.encode('ascii')).hexdigest()+"-"
+    def key(cid):
+        if not isinstance(cid,str) or not re.fullmatch("b[a-z2-7]{58}",cid):raise ValueError()
+        return site_cid(cid)
+    def jobfile(root):
+        return directory/(prefix+key(root)+".json")
+    def load(root):
+        with os.fdopen(os.open(jobfile(root),os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+            s=os.fstat(f.fileno())
+            if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_uid!=os.getuid() or s.st_size>2*MIB:raise ValueError()
+            job=json.loads(f.read(2*MIB))
+        if job["root"]!=root or type(job["remote"]) is not bool:raise ValueError()
+        parts=job["parts"]
+        if not isinstance(parts,list) or not 1<=len(parts)<=130 or len(set(map(key,parts)))!=len(parts) or root in parts:
+            raise ValueError()
+        return job
+    def journal():
+        return sorted(p.name[len(prefix):-5] for p in directory.iterdir()
+                      if re.fullmatch(prefix+r"b[a-z2-7]{58}\.json",p.name))
+    with policy_lock(state):
+        if op=="film-list":
+            rows=[]
+            for root in journal()[:8]:
+                try:
+                    job=load(root)
+                    present=sum(available(cid,state=state) for cid in job["parts"])
+                    rows.append(dict(root=root,remote=job["remote"],present=present,total=len(job["parts"])))
+                except (KeyError,ValueError,TypeError,OSError):
+                    rows.append(dict(root=root,damaged=True))
+            return rows
+        root=key(command["cid"])
+        if op=="film-forget":
+            jobfile(root).unlink(missing_ok=True)
+            return True
+        cfg=settings(state)
+        if not cfg or not cfg["quota"]:raise ValueError()
+        if op=="film-read":
+            job=load(root)
+            if not job["remote"]:raise ValueError()
+            data=base64.b64decode(job['index'],validate=True)
+            verify(data,root)
+            return data
+        if op!="film-plan":raise ValueError()
+        parts=command["parts"]
+        remote=command["remote"]
+        if type(remote) is not bool or not isinstance(parts,list) or not 1<=len(parts)<=130 or len(set(map(key,parts)))!=len(parts) or root in parts:
+            raise ValueError()
+        data=stream.read(MIB+1)
+        if len(data)>MIB:raise ValueError()
+        verify(data,root)
+        jobs=journal()
+        if root not in jobs and len(jobs)>=8:raise ValueError()
+        missing=[]
+        for cid in parts:
+            try:read(cid,state=state)
+            except FileNotFoundError:missing.append(cid)
+        save_policy(directory,dict(root=root,parts=parts,remote=remote,index=base64.b64encode(data).decode('ascii')),
+                    jobfile(root).name)
+        return missing
+
+
+if __name__=="__main__" and sys.argv[1:]==["film"]:
+    try:
+        os.umask(0o077)
+        command=json.loads(sys.stdin.buffer.readline(16384))
+        if command["op"]=="film-commit":
+            state=tor_state(command["namespace"]) if command["profile"]=="anon" else None
+            if command["profile"] not in ("fast","anon"):raise ValueError()
+            pin(command["cid"],sys.stdin.buffer.read(MIB+1),state=state,film_parts=command["parts"])
+            result=movie_job(dict(command,op="film-forget"),sys.stdin.buffer)
+        else:
+            result=movie_job(command,sys.stdin.buffer)
+        if isinstance(result,bytes):sys.stdout.buffer.write(result)
+        else:print(json.dumps(result))
+    except (OSError,ValueError,TypeError,KeyError):
+        sys.exit(1)
+elif __name__=="__main__" and sys.argv[1:]==["tor-read"]:
     try:
         command=json.loads(sys.stdin.buffer.readline(1024))
         sys.stdout.buffer.write(read(command["cid"],state=tor_state(command["namespace"])))

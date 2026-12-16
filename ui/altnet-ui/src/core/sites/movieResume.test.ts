@@ -1,0 +1,112 @@
+import {beforeEach, expect, it, vi} from "vitest";
+import {filmVolume} from "./film";
+import {createSitePackage} from "./ipfsSitePackage";
+import {forgetMovie,pendingMovies,storeMovie,type MoviePlan} from "./movieLibrary";
+
+const batch=vi.hoisted(()=>vi.fn());
+vi.mock("../nativeWorkspaceRecords",()=>({workspaceRecords:()=>({linuxSites:true,batch})}));
+beforeEach(()=>batch.mockReset().mockResolvedValue([true]));
+
+const parts=await Promise.all(["a","bb"].map(s=>filmVolume(new Blob([s]),0)));
+const [first,second]=parts.map(p=>p.cid.toString());
+const rows=parts.map((p,i)=>({height:i?720:360,duration:20,container:"webm" as const,
+  size:i+1,parts:[p.cid],chunks:p.chunks}));
+const site=await createSitePackage("Запись",[{path:"index.html",title:"Запись",html:'<video src="alt-film:0:"></video>'}],
+  new Map([["index.html",rows]]));
+const {root,car}=site;
+const index=car.slice().buffer;
+function actions(){return batch.mock.calls.map(([bucket,[row]])=>[bucket,row.op??"fetch",row.key??row.volume]);}
+function local(){
+  const a=vi.fn(async()=>parts[0].car()), b=vi.fn(async()=>parts[1].car());
+  const movie:MoviePlan={root,car,title:"Запись",tracks:rows,parts:new Map([[first,a],[second,b]])};
+  return {a,b,movie};
+}
+
+it("после перезапуска запрашивает по сети только отсутствующий том и последним записывает оглавление",async()=>{
+  batch.mockResolvedValueOnce([{index,missing:[second]}]).mockResolvedValueOnce([(await parts[1].car()).slice().buffer]);
+  const progress=vi.fn();
+  const result=await storeMovie(root,progress,new AbortController().signal,"anon");
+  expect(result.skipped).toBe(1);
+  expect(result.plan.root).toBe(root);
+  expect(progress.mock.calls).toEqual([[1,3],[2,3],[3,3]]);
+  expect(actions()).toEqual([["media-storage","resume",root],["site-transport","fetch",second],
+    ["media-storage","store",second],["media-storage","store",root],["media-storage","cancel",root]]);
+  expect(batch.mock.calls[1][1][0]).toMatchObject({profile:"anon",cid:root,volume:second});
+});
+
+it("проверяет оглавление до сети и не принимает его под другим CID",async()=>{
+  const damaged=index.slice(0);
+  new Uint8Array(damaged)[damaged.byteLength-1]^=1;
+  batch.mockResolvedValueOnce([{index:damaged,missing:[second]}]);
+  await expect(storeMovie(root,vi.fn(),new AbortController().signal,"fast")).rejects.toThrow();
+  expect(actions().map(a=>a[1])).toEqual(["resume","cancel"]);
+});
+
+it("полностью сохранённые части позволяют закончить без хранителя",async()=>{
+  batch.mockResolvedValueOnce([{index,missing:[]}]);
+  const result=await storeMovie(root,vi.fn(),new AbortController().signal,"fast");
+  expect(result.skipped).toBe(2);
+  expect(actions().map(a=>a[1])).toEqual(["resume","store","cancel"]);
+});
+
+it("после повторного выбора файла не перечитывает закреплённые тома",async()=>{
+  const {a,b,movie}=local();
+  batch.mockResolvedValueOnce([{missing:[second]}]);
+  await storeMovie(movie,vi.fn(),new AbortController().signal,"fast");
+  expect(a).not.toHaveBeenCalled();
+  expect(b).toHaveBeenCalledOnce();
+  expect(batch.mock.calls[0][1][0].value.remote).toBe(false);
+});
+
+it("при остановке не записывает оглавление",async()=>{
+  const ctrl=new AbortController();
+  batch.mockResolvedValueOnce([{missing:[first,second]}]);
+  const {b,movie}=local();
+  await expect(storeMovie(movie,n=>{if(n===1)ctrl.abort();},ctrl.signal,"fast")).rejects.toMatchObject({name:"AbortError"});
+  expect(b).not.toHaveBeenCalled();
+  expect(actions().map(row=>row[2])).toEqual([root,first,root]);
+});
+
+it("отклоняет посторонние и повторяющиеся CID до чтения файлов",async()=>{
+  for(const missing of [[first,first],[root]]){
+    const {movie,a}=local();
+    batch.mockResolvedValueOnce([{missing}]).mockResolvedValueOnce([true]);
+    await expect(storeMovie(movie,vi.fn(),new AbortController().signal,"fast")).rejects.toThrow("состав");
+    expect(a).not.toHaveBeenCalled();
+  }
+});
+
+it("сразу снимает разрешение при остановке ожидания хранителя",async()=>{
+  const ctrl=new AbortController();
+  let deliver!:(data:unknown[])=>void;
+  let notify!:()=>void;
+  const reply=new Promise<unknown[]>(resolve=>{deliver=resolve;});
+  const started=new Promise<void>(resolve=>{notify=resolve;});
+  batch.mockResolvedValueOnce([{index,missing:[second]}]).mockImplementationOnce(()=>{
+    notify();
+    return reply;
+  });
+  const result=storeMovie(root,vi.fn(),ctrl.signal,"fast");
+  await started;
+  ctrl.abort();
+  expect(actions().map(a=>a[1])).toEqual(["resume","fetch","cancel"]);
+  deliver([(await parts[1].car()).slice().buffer]);
+  await expect(result).rejects.toMatchObject({name:"AbortError"});
+  expect(batch).toHaveBeenCalledTimes(3);
+});
+
+it("различает недоступного хранителя и отказ хранилища",async()=>{
+  batch.mockResolvedValueOnce([{index,missing:[second]}]).mockRejectedValueOnce(Error());
+  await expect(storeMovie(root,vi.fn(),new AbortController().signal,"anon")).rejects.toThrow("хранитель");
+  const {movie}=local();
+  batch.mockResolvedValueOnce([{missing:[second]}]).mockRejectedValueOnce(Error());
+  await expect(storeMovie(movie,vi.fn(),new AbortController().signal,"fast")).rejects.toThrow("место");
+});
+
+it("убирает только задание, без удаления опубликованных частей",async()=>{
+  const row={root,present:1,total:2,remote:true};
+  batch.mockResolvedValueOnce([[row]]);
+  expect(await pendingMovies()).toEqual([row]);
+  await forgetMovie(root);
+  expect(actions().map(row=>row[1])).toEqual(["pending","forget"]);
+});

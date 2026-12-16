@@ -80,6 +80,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   const transfers={placedBytes:0,repairBytes:0,repaired:0};
   let demand;
   const waitingForOffers=new Set(),cooldown=new Map();
+  let nextInventoryRefresh=0;
   function wakeLookups(){
     for(const resume of waitingForOffers)resume();
   }
@@ -410,13 +411,13 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     valid();scope();
     return [data];
   }
-  async function lookup(cid,scope,select,waitForPublication=false){
+  async function lookup(cid,scope,select,waitForPublication=false,refreshInventory=false){
     valid();scope();
     if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
     const deadline=Date.now()+118000;
     const publicationDeadline=deadline-43000;
     const tried=new Set(),matches=new WeakMap(),stripes=new WeakMap();
-    let pendingRetry,retried=false;
+    let pendingRetry,retried=false,inventoryRounds=0;
     // Сверяем CID с объявлениями в памяти родителя. Ожидание отключённого
     // автора не мешает использовать готовую копию другого участника.
     while(Date.now()<deadline){
@@ -499,6 +500,20 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         const fresh=waitForPublication && snapshot?.replicaScope && !tried.size &&
           Date.now()<publicationDeadline && order.some(r=>r.showcase && r.expires>Date.now()/1000);
         if((!waiting && !fresh) || Date.now()>deadline-18000)break;
+        // Если объявление так и не пришло, разрешён один повтор через 30 с.
+        // В команду не попадают ни CID, ни название, ни выбор профиля.
+        if(fresh && refreshInventory && inventoryRounds<2 && child && child===proc &&
+           phase==="listening" && Date.now()>=nextInventoryRefresh){
+          const indexes=order.filter(r=>r.showcase && sources.has(r.index) && r.expires>Date.now()/1000)
+            .slice(0,2).map(r=>r.index);
+          if(indexes.length){
+            valid();scope();
+            inventoryRounds++;
+            nextInventoryRefresh=Date.now()+30000;
+            transfers.inventoryRequests=(transfers.inventoryRequests??0)+1;
+            await child.stdin.write(JSON.stringify({refreshOffers:indexes})+"\n");
+          }
+        }
         await waitForOffers();
         continue;
       }

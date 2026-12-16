@@ -11,7 +11,8 @@ wait=runpy.run_path(str(root/'verify-reputation-network.py'))['wait']
 
 def main(args):
     manifest=json.loads(args.manifest.read_text())
-    if args.movie:
+    movies=[]
+    if args.movie and not args.large:
         import subprocess
         movies=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode"] if args.encode else []),cwd=root.parent/"ui/altnet-ui",timeout=60))
     if args.progressive:
@@ -64,9 +65,20 @@ def main(args):
             if args.movie:
                 def publish(ep):
                     assert ep.cmd("fast_join")
-                    return ep.cmd("movie_publish",movies=movies,encode=args.encode)
+                    return ep.cmd("movie_publish",movies=movies,encode=args.encode,large=args.large)
                 if args.mirror:
-                    args.cid=publish(a)
+                    publication=publish(a)
+                    if args.large:
+                        args.cid=publication["cid"]
+                        report["movieBytes"]=publication["size"]
+                        assert report["movieBytes"]>64*1024**2
+                        passed("largeWebM")
+                        print("WebM bytes",report["movieBytes"],flush=True)
+                        a.cmd("restart")
+                        assert a.cmd("unlock",password=passwords[0])==ids[0]
+                        wait(lambda:a.cmd("reputation_network_ready",contact=ids[1]),bool,"издатель снова доступен")
+                        passed("publisherRestarted")
+                    else:args.cid=publication
                     assert c.cmd("fast_join")
                     passed("onePublisher")
                     if args.encode:passed("oneMP4To360p720p1080p")
@@ -83,7 +95,20 @@ def main(args):
             passed("signedShowcaseOnlyAtHelper" if args.neighbors else "automaticSignedShowcaseBothContacts")
             if args.mirror:
                 # Только адрес из подписанной карточки. Файлы переданы лишь node1.
-                assert c.cmd("movie_mirror",cid=args.cid)==args.cid
+                if args.large:
+                    progress=c.cmd("movie_mirror",cid=args.cid,interrupt=True)
+                    assert 0<progress["present"]<progress["total"] and progress["total"]>=9
+                    report["stopped"]=progress
+                    print("Verified volumes",progress,flush=True)
+                    passed("stoppedAfterVerifiedParts")
+                    c.cmd("restart")
+                    assert c.cmd("unlock",password=passwords[2])==ids[2]
+                    wait(lambda:c.cmd("reputation_network_ready",contact=ids[0]),bool,"контакт доступен")
+                    result=c.cmd("movie_resume",cid=args.cid)
+                    assert result["same"] and result["count"]==progress["present"]
+                    report["reusedVolumes"]=result["count"]
+                    passed("resumedAfterProcessRestart")
+                else:assert c.cmd("movie_mirror",cid=args.cid)==args.cid
                 passed("mirrorByLinkWithoutInputFiles")
             def summary(mark):
                 expected={k:int(k==mark) for k in ("trusted","caution","blocked")}
@@ -108,8 +133,8 @@ def main(args):
             summary("trusted")
             passed("retainedAfterRestart")
             if args.movie:
-                assert b.cmd("open_showcase",id=ids[0],cid=args.cid,movie=True,encode=args.encode)
-                passed("playLowThenSeekHigh")
+                assert b.cmd("open_showcase",id=ids[0],cid=args.cid,movie=True,encode=args.encode,large=args.large)
+                passed("largePlaybackThenSeek73" if args.large else "playLowThenSeekHigh")
                 wait(lambda:b.cmd("movie_sources"),lambda n:n>0,"two simultaneous sources",45)
                 report["dualReads"]=b.cmd("movie_sources")
                 passed("differentBlocksFromTwoOwners")
@@ -273,7 +298,9 @@ if __name__=="__main__":
     parser.add_argument("--stream-video",action="store_true",help="Потоковое видео с перемоткой при --progressive")
     parser.add_argument("--mirror",action="store_true",help="Второй хранитель получает ролик по ссылке от первого")
     parser.add_argument("--encode",action="store_true",help="Подготовить три версии из одного исходника 1080p")
+    parser.add_argument("--large",action="store_true",help="Большая запись, остановка, перезапуск, дозагрузка и перемотка")
     args=parser.parse_args()
+    if args.large and (not args.mirror or args.encode):parser.error("--large requires --movie --mirror without --encode")
     if args.encode and not args.mirror:parser.error("--encode requires --mirror")
     if args.mirror and not args.movie:parser.error("--mirror requires --movie")
     if args.stream_video and not args.progressive:parser.error("--stream-video requires --progressive")

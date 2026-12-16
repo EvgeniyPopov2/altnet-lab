@@ -20,6 +20,43 @@ class Panel:
     def __init__(self, browser):
         self.b = browser
 
+    def large_movie(self):
+        # Только в изолированном профиле издателя. Передаём в File частями,
+        # чтобы тестовый канал не хранил весь WebM в виде одной строки.
+        import base64,tempfile
+        assert Path.home()==Path("/tmp/home")
+        with tempfile.TemporaryFile(dir="/dev/shm") as clip:
+            subprocess.run(["ffmpeg","-v","error","-nostdin","-f","lavfi","-i",
+                "testsrc2=size=1280x720:rate=24:duration=78,noise=alls=30:allf=t+u:all_seed=47","-f","lavfi","-i",
+                "sine=frequency=440:sample_rate=48000:duration=78","-c:v","libvpx","-g","48",
+                "-threads","3","-b:v","10000k","-minrate","10000k","-maxrate","10000k","-bufsize","10000k","-deadline","realtime","-cpu-used","5",
+                "-c:a","libopus","-b:a","96k","-f","webm","-y","/proc/self/fd/1"],
+                stdout=clip,check=True,timeout=140)
+            size=clip.seek(0,2)
+            assert 64*1024**2<size<150*1024**2,size
+            clip.seek(0)
+            self.b.panel("win.testParts=new content.Array();return true;")
+            while chunk:=clip.read(1024**2):
+                assert self.b.panel("""
+                  const a=Uint8Array.from(atob(args[0]),x=>x.charCodeAt(0));
+                  win.testParts.push(Cu.cloneInto(a,content));return true;
+                """,base64.b64encode(chunk).decode("ascii"))
+            assert self.b.panel("""
+                const el=win.document.querySelector("[data-film-files]"), dt=new content.DataTransfer();
+                dt.items.add(new content.File(win.testParts,"test.webm",Cu.cloneInto({type:"video/webm"},content)));
+                delete win.testParts;
+                el.files=dt.files;
+                el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+                return el.files[0].size===args[0];
+            """,size)
+            self.wait("[data-film-encoding]")
+            assert self.b.panel("""
+                const select=win.document.querySelector("[data-film-encoding]");
+                select.value="source";select.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+                return select.value==="source";
+            """)
+            return size
+
     def visible(self, selector):
         return self.b.panel("return [...win.document.querySelectorAll(args[0])].some(e=>e.getClientRects().length);", selector)
 
@@ -376,10 +413,12 @@ class Panel:
               return contacts.some(e=>e.dataset.identityContact===args[0]) &&
                 !contacts.some(e=>e.dataset.identityContact===args[1]);
             """,data["known"],data["other"])
-        if op in ("movie_publish","movie_mirror"):
+        if op in ("movie_publish","movie_mirror","movie_resume"):
             assert Path.home()==Path("/tmp/home")
+            large=data.get("large",False)
             if op=="movie_publish":
-                assert len(data["movies"])==(1 if data.get("encode") else 2) and all(0<len(m)<3500000 for m in data["movies"])
+                if large:assert not data.get("movies")
+                else:assert len(data["movies"])==(1 if data.get("encode") else 2) and all(0<len(m)<3500000 for m in data["movies"])
             else:
                 assert "movies" not in data and len(data["cid"])==59
             self.home()
@@ -388,6 +427,21 @@ class Panel:
             self.b.panel("win.document.querySelector('[data-fast-store]').open=true;return true;")
             self.wait("[data-film-library]")
             self.b.panel("win.document.querySelector('[data-film-library]').open=true;return true;")
+            if op=="movie_resume":
+                self.wait("[data-film-resume]")
+                assert self.b.panel("return win.document.querySelector('[data-film-pending]').dataset.filmPending===args[0];",data["cid"])
+                tap(self.b,"[data-film-resume]")
+                wait(lambda:self.visible("[data-film-result=saved]") or self.visible("[data-film-library] [role=alert]"),"возобновление",210)
+                assert self.visible("[data-film-result=saved]"),self.b.panel("""
+                  const d=win.document.querySelector("[data-film-library]");
+                  return {saved:d.querySelector("[data-film-pending] progress")?.value};
+                """)
+                return self.b.panel("""
+                  const count=Number(win.document.querySelector("[data-film-skipped]")?.dataset.filmSkipped);
+                  const same=win.document.querySelector("[data-film-root]").textContent==="ipfs://"+args[0];
+                  win.document.querySelector("[data-fast-store]").open=false;
+                  return {count,same};
+                """,data["cid"])
             if op=="movie_mirror":
                 self.click("[data-film-library] button","Хранить по ссылке")
                 self.wait("[data-film-address]")
@@ -399,7 +453,8 @@ class Panel:
                 tap(self.b,"[data-film-title]")
                 self.b.script('Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(arguments[0]);',"Орбита")
                 subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","ctrl+v"],check=True)
-                assert self.b.panel("""
+                if large:size=self.large_movie()
+                else:assert self.b.panel("""
                     const el=win.document.querySelector("[data-film-files]");
                     const dt=new content.DataTransfer();
                     for(const [i,s] of args[0].entries()){
@@ -427,11 +482,20 @@ class Panel:
                         """)
                         assert versions==[360,720,1080],("Prepared heights",versions)
                     tap(self.b,action)
-            return self.b.panel("""
+                    if data.get("interrupt"):
+                        wait(lambda:self.b.panel("return (win.document.querySelector('[data-film-library] progress[aria-label=\"Обработка видео\"]')?.value||0)>=15;"),"записаны первые тома",100)
+                        tap(self.b,"[data-film-library] button","Остановить")
+                        self.wait("[data-film-resume]")
+                        return self.b.panel("""
+                          const p=win.document.querySelector("[data-film-pending] progress");
+                          return {present:p.value,total:p.max};
+                        """)
+            cid=self.b.panel("""
                 const root=win.document.querySelector("[data-film-root]").textContent.slice(7);
                 win.document.querySelector("[data-fast-store]").open=false;
                 return root;
             """)
+            return dict(size=size,cid=cid) if large and op=="movie_publish" else cid
         if op=="movie_sources":
             return self.b.panel("""
               const [u]=await win.altNetRecords.batch('replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
@@ -585,6 +649,11 @@ class Panel:
                         """+js)
                     wait(lambda:screen("return !!d.querySelector('.alt-media-load') && !v.currentSrc;"),"видео до нажатия",25)
                     assert screen("v.muted=true;d.querySelector('.alt-media-load').click();return true;")
+                    if data.get("large"):
+                        wait(lambda:screen("return v.currentSrc.startsWith('blob:') && !v.error && v.currentTime>0.3 && v.videoHeight===720 && v.duration>77;"),"начало большой записи",75)
+                        assert screen("v.currentTime=73.1;return true;")
+                        wait(lambda:screen("return !v.error && v.currentTime>73.4 && !v.seeking && v.videoHeight===720 && v.buffered.length>=2;"),"конец большой записи",100)
+                        return screen("v.pause();return !v.error;")
                     low,high,level=(360,1080,2) if data.get("encode") else (180,360,1)
                     def playing(height, after, phase, seconds):
                         last={}

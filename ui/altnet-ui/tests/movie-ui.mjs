@@ -22,10 +22,18 @@ import {bindLibraryVideo} from "./src/core/sites/builderFilm";
 import {adaptFromSiteBuilderDoc,exportSingleHtml} from "./src/builder/exporter";
 import {verifyFilmLink,volumeBlocks} from "./src/core/sites/film";
 const store=new Map();
-let info;
+let info,partial;
+window.transferReads=[];
 window.mock={async batch(bucket,[{op,key,value,cid,volume,proof}]){
   if(bucket==="site-transport") {
-    if(volume)await verifyFilmLink(new Uint8Array(proof),cid,volume);
+    if(volume){
+      await verifyFilmLink(new Uint8Array(proof),cid,volume);
+      if(partial && volume===partial.parts[1]){
+        if(!partial.stored)throw Error("saved first part missing");
+        throw Error("simulated network loss after first volume");
+      }
+      window.transferReads.push(volume);
+    }
     return [store.get(volume??cid)];
   }
   if(bucket==="altnet-ipfs-site-cache" && op==="put" && key==="profile:anon:"+[...store.keys()].at(-1)){
@@ -37,11 +45,23 @@ window.mock={async batch(bucket,[{op,key,value,cid,volume,proof}]){
     return [window.cachedIndex];
   }
   if(bucket!=="media-storage")throw Error("unexpected access");
+  if(op==="pending")return [partial?[{root:partial.key,total:partial.parts.length,present:1,remote:true}]:[]];
+  if(op==="resume"){
+    if(!partial?.stored||key!==partial.key)throw Error();
+    const result={index:partial.index,missing:partial.parts.slice(1)};
+    partial=null;
+    return [result];
+  }
   if(op==="plan"){
-    info=await filmIndex(new Uint8Array(value),key);
-    return [new Set(info.tracks.flatMap(t=>t.parts.map(c=>c.toString()))).size];
+    info=await filmIndex(new Uint8Array(value.index),key);
+    const parts=[...new Set(info.tracks.flatMap(t=>t.parts.map(c=>c.toString())))];
+    if(value.remote){
+      partial={key,parts,index:value.index,stored:false};
+    }
+    return [{missing:parts}];
   }
   if(op==="store"){
+    if(partial && key===partial.parts[0])partial.stored=true;
     store.set(key,value);
     return [true];
   }
@@ -124,7 +144,20 @@ for(const engine of [firefox,chromium]){
   await page.locator("[data-film-address]").fill(address);
   await page.locator("[data-film-prepare]").click();
   await page.locator("[data-film-store]").click({timeout:7000});
+  await page.locator("[data-film-resume]").waitFor({timeout:5000});
+  assert.equal(await page.locator("[data-film-pending]").getAttribute("data-film-pending"),address.slice(7));
+  assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+  assert.match(await page.getByRole("alert").innerText(),/хранитель/);
+  const completed=await page.evaluate(()=>window.transferReads);
+  assert.equal(completed.length,1);
+  await shot("pending");
+  await page.locator("[data-film-resume]").click();
   await page.locator("[data-film-result=saved]").waitFor({timeout:8000});
+  assert.equal(await page.locator("[data-film-skipped]").getAttribute("data-film-skipped"),"1");
+  const reads=await page.evaluate(()=>window.transferReads);
+  assert.equal(reads.length,encoded?4:2);
+  assert.equal(new Set(reads).size,reads.length);
+  assert.equal(await page.locator("[data-film-resume]").count(),0);
   await page.evaluate(input=>window.playMovie(input),[address.slice(7),builder]);
   const frame=page.frameLocator("iframe");
   const v=frame.locator("video");

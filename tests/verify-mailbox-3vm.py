@@ -43,6 +43,18 @@ def main(installed=None,nodes=nodes):
     showcase=None
     movie="--movie" in sys.argv[3:]
     mirror="--mirror" in sys.argv[3:]
+    resume_movie="--resume-mirror" in sys.argv[3:]
+    mouse="--resume-mouse" in sys.argv[3:]
+    if mouse:
+        assert resume_movie
+        sys.argv.remove("--resume-mouse")
+    if resume_movie:
+        assert mirror and movie and "--encode" in sys.argv[3:]
+        sys.argv.remove("--resume-mirror")
+    cold="--cold-reader" in sys.argv[3:]
+    if cold:
+        assert mirror and movie and "--encode" in sys.argv[3:]
+        sys.argv.remove("--cold-reader")
     encode="--encode" in sys.argv[3:]
     if encode:
         assert mirror and movie
@@ -331,18 +343,36 @@ def main(installed=None,nodes=nodes):
                     log('only node1 received input files')
                     if not encode:time.sleep(70)
                     mirrorStart=time.monotonic()
-                    guests['node3'].send({'op':'movie-mirror','cid':cid})
-                assert cid==receive('node3','published')['cid']
-                if encode:
+                    if resume_movie:
+                        guests['node3'].send({'op':'movie-interrupt','cid':cid})
+                        receive('node3','interrupted')
+                        log('one volume stored, index not yet shared')
+                        order('node3','restart')
+                        receive('node3','ready')
+                        until(lambda rows:all(r['phase']=='listening' and r['paired']==2 for r in rows))
+                        mirrorStart=time.monotonic()
+                        guests['node3'].send({'op':'movie-resume','mouse':mouse})
+                    else:
+                        guests['node3'].send({'op':'movie-mirror','cid':cid})
+                saved=receive('node3','published')
+                assert cid==saved['cid']
+                result["mirrorInventoryRequests"]=saved.get("refresh",0)
+                if resume_movie:
+                    result['resumedAfterRestartSeconds']=round(time.monotonic()-mirrorStart,2)
+                    result['reusedVolumes']=1
+                    result['resumedWithMouse']=mouse
+                elif encode:
                     result['immediateMirrorSeconds']=round(time.monotonic()-mirrorStart,2)
                 result['mirrorByLink']=mirror
                 log('two holders pinned the same film through the UI')
-                # Дать установленным парам обменяться свежими объявлениями томов.
-                time.sleep(70)
-                guests['node2'].send({'op':'movie-read','cid':cid,'encoded':encode})
+                # Отдельный сценарий открывает адрес немедленно. Для проверки
+                # двух хранителей даём обеим парам обменяться объявлениями томов.
+                result['readerPreWaitSeconds']=0 if cold else 70
+                if not cold:time.sleep(70)
+                guests['node2'].send({'op':'movie-read','cid':cid,'encoded':encode,'cold':cold})
                 result['encodedFromOneFile']=encode
                 result['movie']=receive('node2','played')['metrics']
-                assert result['movie']['dualReads']>0
+                if not cold:assert result['movie']['dualReads']>0
                 log(result['movie'])
                 for n in nodes:order(n,'finish')
                 for n in nodes:receive(n,'finished');guests[n].finish()

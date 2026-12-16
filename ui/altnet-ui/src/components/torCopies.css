@@ -135,3 +135,10 @@
 .tc-film select:focus-visible {outline:2px solid var(--an-accent,#c1eb87);outline-offset:2px}
 .tc-film progress {accent-color:var(--an-accent,#c1eb87);flex:1;min-width:50px}
 .tc-film [role=alert] {color:var(--an-danger,#ff9784)}
+
+.tc-film .tc-pending {margin:8px 0 14px;padding:10px 12px;border:1px solid var(--an-line,#39434c);border-radius:10px;background:var(--an-surface,#20262c)}
+.tc-film .tc-pending>div {display:grid;min-width:0;gap:6px;margin-top:8px;font-size:12px}
+.tc-film .tc-pending>div+div {padding-top:10px;border-top:1px solid var(--an-line,#39434c)}
+.tc-film .tc-pending .tc-actions {margin:2px 0;flex-wrap:wrap}
+.tc-film .tc-pending progress {width:100%;height:6px}
+.tc-film [data-film-resume] {color:var(--an-accent,#c1eb87)}

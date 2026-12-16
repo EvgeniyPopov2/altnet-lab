@@ -514,6 +514,50 @@ for(const empty of [true,false]){
   });
 }
 
+test("явный поиск запрашивает только список копий без CID и объединяет повторы",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({cids:[]}),false,"replica");
+  await emit({type:"showcase",seq:1,index:0});
+  await emit({type:"replicas",index:0,offer:null});
+  const result=worker.lookup(siteCid,()=>{},undefined,true,true);
+  await t.waitFor(()=>assert.ok(writes.at(-1).refreshOffers));
+  assert.deepEqual(writes.at(-1),{refreshOffers:[0]});
+  assert.equal(writes.some(row=>row.lookup),false);
+  scheduled.get(500)();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(writes.filter(row=>row.refreshOffers).length,1);
+  await emit({type:"replicas",index:0,offer:replicaOffer(siteCid)});
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+  assert.equal(writes.at(-1).cid,siteCid);
+  await emit({type:"site",lookup:1,index:0,size:1,chunk:"Ag"});
+  await emit({type:"site",lookup:1,index:0,end:true});
+  assert.equal((await result).byteLength,1);
+  await worker.close();
+});
+
+test("повтор обновления при пропаже объявления ограничен одним запросом за 30 с и двумя раундами",async t=>{
+  const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({cids:[]}),false,"replica");
+  await emit({type:"showcase",seq:1,index:0});
+  await emit({type:"replicas",index:0,offer:null});
+  const now=Date.now();
+  let elapsed=0;
+  t.mock.method(Date,"now",()=>now+elapsed);
+  const result=worker.lookup(siteCid,()=>{},undefined,true,true);
+  await t.waitFor(()=>assert.ok(scheduled.has(500)));
+  for(const [ms,count] of [[29000,1],[31000,2],[65000,2]]){
+    elapsed=ms;
+    scheduled.get(500)();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(writes.filter(row=>row.refreshOffers),Array.from({length:count},()=>({refreshOffers:[0]})));
+    assert.equal(writes.some(row=>row.lookup),false);
+  }
+  elapsed=76000;
+  scheduled.get(500)();
+  await assert.rejects(result);
+  await worker.close();
+});
+
 for(const cancelled of [true,false]){
   test("поиск новой публикации прекращается "+(cancelled?"при отмене":"по истечении времени"),async t=>{
     const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({cids:[]}),false,"replica");
