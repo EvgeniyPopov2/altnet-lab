@@ -181,7 +181,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
         job.finish(complete);
         return;
       }
-      if(!Number.isSafeInteger(size) || size<=0 || size>72*1024*1024 ||
+      if(!Number.isSafeInteger(size) || size<=0 || size>72*1024*1024 || (job.attachment && size>192*1024+16) ||
          (job.partsOnly && size>524544+262208*job.select.length) ||
          (job.mirror!==undefined && size!==job.mirror && !(job.assignment&&size===pairSize(job.mirror))) ||
          (job.repair && pairSize(size)!==job.repair.bytes) ||
@@ -931,10 +931,10 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
     return new Promise((resolve,reject)=>{
       const lookup=++request;
       let watch,lastProgress;
-      const job={index,offset:0,mirror,replica,assignment,repair,select,partsOnly:target?.partsOnly,check(){
+      const job={index,offset:0,mirror,replica,assignment,repair,select,attachment:target?.attachment,partsOnly:target?.partsOnly,check(){
         valid();scope();
         if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
-           !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
+           (!target?.attachment && !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid))))throw Error();
       },finish(ok,reserved=false,error){
         if(!reads.delete(lookup))return;
         if(queuedCopies.size)Promise.resolve().then(nextCopy);
@@ -963,7 +963,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
         };
       }
       watch=after(checkScope,500);
-      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,select,...(target?.partsOnly?{partsOnly:true}:{}),...(via?{via:true}:{}),...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
+      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,select,attachment:target?.attachment,...(target?.partsOnly?{partsOnly:true}:{}),...(via?{via:true}:{}),...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
     });
   }
   const schedule=ms=>{
@@ -1289,6 +1289,20 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
     },
     // Удерживается только свободный обработчик. Входящий документ во
     // время ввода пароля закрывает его без выдачи квитанции.
+    async attachment(issuer,device,query,guard){
+      valid();guard();
+      if(!snapshot||!proc||phase!=="listening"||voicePriority||reads.size>=2)throw Error();
+      const route=snapshot.routes.find(r=>{
+        const p=snapshot.peers[r.index];
+        return r.showcase&&r.host&&p.cards&&p.issuer===issuer&&p.device===device;
+      });
+      if(!route)throw Error();
+      const check=()=>{
+        guard();
+        if(!snapshot?.routes.includes(route)||voicePriority||!snapshot.peers[route.index]?.cards)throw Error();
+      };
+      return download(proc,route,undefined,check,Date.now()+75000,false,undefined,undefined,undefined,undefined,false,undefined,{attachment:query});
+    },
     async channel(issuer,device,token){
       valid();
       if(syncing||processing||!snapshot||!proc||!["listening","retry"].includes(phase)||

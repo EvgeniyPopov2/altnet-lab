@@ -61,6 +61,10 @@ def main(installed=None,nodes=nodes):
         assert installed and set(sys.argv[3:])=={"--auto","--movie","--video-hub"}
         sys.argv.remove("--video-hub")
     showcase=None
+    attachments="--attachments" in sys.argv[3:]
+    if attachments:
+        assert installed and set(sys.argv[3:])=={"--auto","--attachments"}
+        sys.argv.remove("--attachments")
     studio_only="--studio-only" in sys.argv[3:]
     documents="--documents" in sys.argv[3:]
     if documents:
@@ -420,7 +424,7 @@ def main(installed=None,nodes=nodes):
             result['sameTorDuringLink']=[receive(n,'checked')['same'] for n in nodes]
             assert all(result['sameTorDuringLink'])
         log('all listeners ready')
-        if showcase or movie:
+        if showcase or movie or attachments:
             def wait_cards(expected,limit=260):
                 end=time.monotonic()+limit
                 last=None
@@ -502,6 +506,27 @@ def main(installed=None,nodes=nodes):
                 log(dict(directReceipts=receipts))
                 assert receipts==2
             wait_cards([[k,k] for k in counts])
+            if attachments:
+                def transfer(n,other,task):
+                    peer=cards[other]
+                    guests[n].send(dict(op='attachments',task=task,peer=peer['issuer']+'/'+peer['device']))
+                    checked=receive(n,'file-checked')['checked']
+                    log(n+' '+task)
+                    return checked
+                assert transfer('node1','node2','send')
+                assert transfer('node3','node1','outside')
+                count=transfer('node2','node1','pause')
+                order('node2','restart')
+                receive('node2','ready')
+                until(lambda rows:all(r['phase']=='listening' for r in rows),180)
+                wait_cards([[k,k] for k in counts])
+                assert count==transfer('node2','node1','resume')
+                assert transfer('node1','node2','stop')
+                assert transfer('node3','node1','send') and transfer('node1','node3','receive')
+                for n in nodes:order(n,'finish')
+                for n in nodes:receive(n,'finished');guests[n].finish()
+                result.update(locked=True,retainedAfterRestart=True,retainedParts=count,parts=5,bytes=816001,autoResumed=True)
+                return
             if movie:
                 order('node1','movie-publish')
                 if not mirror:order('node3','movie-publish')
@@ -1442,7 +1467,7 @@ def main(installed=None,nodes=nodes):
                   bool(result.get('movie')) if movie else result.get('retainedAfterRestart',False))
         result['accepted']=clean and result.get('locked',False) and scenario
         with output.open('x',encoding='utf-8') as f:json.dump(result,f,indent=2)
-        if studio_only:assert result['accepted']
+        if studio_only or attachments:assert result['accepted']
         if showcase and result.get('locked'):
             assert result['accepted'] and result['renderedLocalAndRemote' if striped else 'localWithAllOthersOffline' if distributed else 'copyRemoved' if offline else 'cardsDisabledLocally']
     assert result['accepted']

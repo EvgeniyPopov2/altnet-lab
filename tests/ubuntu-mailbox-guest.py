@@ -1317,6 +1317,10 @@ def run():
                         current=state()
                         startup=mailbox_sample() if managed and current['phase']=='bridge' else None
                         send(status='state',state=current,bridge=bridge_sample(),mailboxBootstrap=startup)
+                    elif op=='attachments':
+                        phase='file-'+msg['task']
+                        checked=ws['contact_files'](browser,msg['peer'],msg['task'],'anon')
+                        send(status='file-checked',checked=checked)
                     elif op=='documents':
                         check_document_upload()
                         send(status='documents-checked')

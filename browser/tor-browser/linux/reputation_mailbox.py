@@ -1021,10 +1021,24 @@ async def serve_copy(writer, local, cid, current, group=None, *, offset=0, selec
     return time.monotonic()-started
 
 
-async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False, balance=False, neighbors=False, follow=False, progressive=False, streams=False, receipt=None, request_card=False):
+async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False, balance=False, neighbors=False, follow=False, progressive=False, streams=False, receipt=None, request_card=False, attachment_peer=None):
     request = await _read(reader)
     if not current() or not isinstance(request, dict):
         raise ValueError()
+    if set(request)=={"attachment"}:
+        if sys.platform!="linux" or not attachment_peer or sends.locked() or not traffic.allowed(True):
+            raise ValueError()
+        import attachment_store
+        async with sends:
+            if traffic.window:await traffic.window.require_budget()
+            data=await asyncio.to_thread(attachment_store.serve,"anon",local["scope"],attachment_peer,request["attachment"])
+            if not current():raise ValueError()
+            await _write(writer,{"size":len(data)})
+            for offset in range(0,len(data),SITE_CHUNK):
+                if not current() or not traffic.allowed(True):raise ValueError()
+                await traffic.reserve(offset,len(data)-offset,True)
+                await traffic.write(writer,data[offset:offset+SITE_CHUNK])
+        return
     roles=None
     if neighbors and distribution is not None and "card" in request and "roles" in request:
         roles=request.pop("roles")
@@ -1403,6 +1417,19 @@ class Showcase:
         self.offer_channel=None
         timer.cancel()
         return reader,writer
+
+    async def attachment(self,lookup,query):
+        if not self.route.get("attachmentPeer") or not traffic.allowed():raise ValueError()
+        async with self.request({"attachment":query},192*1024+16) as (reader,size,_,_seed):
+            left=size
+            while left:
+                if not traffic.allowed() or not self.current():raise ValueError()
+                await traffic.reserve(size-left,left,False)
+                data=await traffic.read(reader,min(left,SITE_CHUNK),False)
+                if not data or not self.current():raise ValueError()
+                traffic.count(incoming=len(data))
+                left-=len(data)
+                emit(type="site",lookup=lookup,index=self.index,size=size,chunk=b64(data))
 
     def range_allowed(self,cid):
         return (self.current() and self.card_verified and time.monotonic()<self.offer_until and
@@ -1855,6 +1882,10 @@ async def serve():
         success = False
         group = None
         try:
+            if "attachment" in job:
+                await asyncio.wait_for(catalog.attachment(key,job["attachment"]),70)
+                success=catalog.current()
+                return
             cid = site_cid(job["cid"])
             if traffic.priority or (("repair" in job or "mirror" in job) and not traffic.allowed()):raise ValueError()
             if "parts" in job:
@@ -1867,7 +1898,7 @@ async def serve():
         except (OSError, ValueError, RuntimeError, asyncio.IncompleteReadError, asyncio.TimeoutError) as error:
             if traffic.window and isinstance(error,(OSError,asyncio.TimeoutError,RouteUnavailable)):
                 traffic.window.resources.observe(0,0,True)
-            if retryable_read(error, job) and catalog.current():
+            if "attachment" not in job and retryable_read(error, job) and catalog.current():
                 group = {"retryable": True}
         finally:
             downloads.pop(key, None)
@@ -2226,7 +2257,7 @@ async def serve():
                         planner = distribution if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) and 'group' in r else None
                         delivered=await asyncio.wait_for(serve_showcase(reader, writer, r['showcase'], current, sends,
                             protocol != SHOWCASE, planner, (r.get('group'), r['index']), protocol in (STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS),
-                            local['tls'] if protocol in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) else None, protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (NEIGHBORS,FOLLOW,PROGRESSIVE,STREAMS), protocol in (FOLLOW,PROGRESSIVE,STREAMS), protocol in (PROGRESSIVE,STREAMS), protocol==STREAMS,receipt,not catalog.card_verified), 110)
+                            local['tls'] if protocol in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) else None, protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (NEIGHBORS,FOLLOW,PROGRESSIVE,STREAMS), protocol in (FOLLOW,PROGRESSIVE,STREAMS), protocol in (PROGRESSIVE,STREAMS), protocol==STREAMS,receipt,not catalog.card_verified,r.get("attachmentPeer")), 110)
                         if delivered and planner and current():catalog.expect_copy(*delivered)
                 servers.append(await serve_onion_listener(service.listener.dup(), srv, peer, current=current,
                                                            save_verified=save, channel=channel, showcase=share))

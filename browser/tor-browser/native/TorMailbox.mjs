@@ -328,6 +328,7 @@ export async function routesFor(session,row,state,guard,receipts=new Set()){
       }
       routes.push({index,meet,local:p.local,host:remote.route.onion,cert:remote.certificate,
         ...(p.cards===true && card.length<=1048576?{
+          attachmentPeer:await digest("AltNet attachment peer v1:"+p.issuer+":"+p.device),
           showcase:{token:card,items:session.personas.anon.showcase?.items.map(i=>i.cid)??[]},
           knownItems:live.cards.anon.find(x=>x.id===p.issuer)?.showcase?.items.map(i=>i.cid)??[],
         }:{}),

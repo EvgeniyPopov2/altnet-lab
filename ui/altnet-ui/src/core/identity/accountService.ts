@@ -50,6 +50,12 @@ const pin = /^[a-f0-9]{64}$/;
 const empty = (): Book => ({fast:[],anon:[]});
 const closed = "Сначала откройте учётную запись.";
 
+// Изменение доступа к контакту должно закрывать и уже поднятый транспорт.
+function fastPartners(live:Loaded) {
+  const blocked=new Set(live.book.reputation?.fast.filter(m=>m.kind==="person"&&m.mark==="blocked").map(m=>m.id));
+  return live.cards.fast.filter((c,i)=>!live.book.fast[i].removed && !blocked.has(c.id));
+}
+
 function view(persona: Session["personas"][Profile]): ContactPreview {
   return {
     id: persona.id, displayName: persona.name, callsign: persona.callsign, fingerprint: persona.fingerprint, revision: persona.revision,
@@ -165,7 +171,7 @@ export class AccountService {
     for (const p of names) profiles[p] = {...view(live.session.personas[p]), deviceId:live.session.deviceIds[p], primary:cryptoAccount.isPrimaryAccount(live.session),
       contacts:live.cards[p].filter((_, i) => !live.book[p][i].removed).map(view)};
     const reputation = validateReputation(live.book.reputation ?? {anon:[],fast:[]});
-    const airIdentity=JSON.stringify([live.session.deviceIds.fast, cryptoAccount.invitation(live.session,"fast"), live.book.fast]);
+    const airIdentity=JSON.stringify([live.session.deviceIds.fast, cryptoAccount.invitation(live.session,"fast"), live.book.fast, fastPartners(live).map(c=>c.id)]);
     if (airIdentity!==this.airIdentity) { this.airIdentity=airIdentity; this.airRevision++; }
     const inbox=live.book.receivedReputation ?? {anon:[],fast:[]};
     this.publish({status:"unlocked",profiles,reputation,sharedReputation:live.sharedReputation,accountRevision:live.row.revision,airRevision:this.airRevision,
@@ -577,6 +583,26 @@ export class AccountService {
       throw Error("Некорректный ответ о доставке.");
     return result as {device:string;state:"pending"|"accepted"|"rejected"|"unknown"}[];
   }
+  fileContact(profile:Profile,issuer:string,device:string) {
+    checkProfile(profile);
+    const signal=this.begin(),session=this.requireLive().session;
+    const owner=session.personas[profile].id;
+    const current=()=>{
+      this.guard(signal);
+      const live=this.requireLive();
+      const peer=live.cards[profile].find((c,i)=>!live.book[profile][i].removed && c.id===issuer);
+      if(live.session!==session || this.syncProfile()!==profile || !peer || !active(peer,{id:issuer,device}) ||
+         live.book.reputation?.[profile].some(m=>m.kind==="person"&&m.id===issuer&&m.mark==="blocked"))
+        throw Error("Контакт или устройство недоступно.");
+      return peer;
+    };
+    const peer=current();
+    const check=()=>{
+      const latest=current();
+      if(latest.devices.find(d=>d.id===device)?.key!==peer.devices.find(d=>d.id===device)?.key)throw Error(closed);
+    };
+    return {owner,check,signal,box:cryptoAccount.fileExchange(session,profile,peer,device,check)};
+  }
   private roomWrites:Promise<void>=Promise.resolve();
   rooms(profile:Profile,owner:string,command?:RoomCommand) {
     checkProfile(profile);
@@ -958,9 +984,10 @@ export class AccountService {
     const signal=this.begin(), live=this.requireLive();
     const endpoint=await airRequest<AirEndpoint>("airEndpoint",{device:live.session.deviceIds.fast});
     const own=await cryptoAccount.airCard(live.session,endpoint);
-    const contacts=live.cards.fast.filter((c,i)=>c.air && !live.book.fast[i].removed);
+    const allowed=fastPartners(live);
+    const contacts=allowed.filter(c=>c.air);
     const me:AirMember={...endpoint,id:live.session.personas.fast.id,name:live.session.personas.fast.callsign};
-    const sync=await cryptoAccount.fastSyncKeys(live.session,live.cards.fast.filter((_,i)=>!live.book.fast[i].removed));
+    const sync=await cryptoAccount.fastSyncKeys(live.session,allowed);
     const ownPeers:{id:string;device:string;key:string;since:number}[]=[];
     if(includeOwnDevices) for(const device of live.session.personas.fast.devices) {
       if(device.revoked || device.id===live.session.deviceIds.fast)continue;
@@ -974,7 +1001,7 @@ export class AccountService {
     const trustedSince=Object.fromEntries(live.cards.fast.map((c,i)=>[c.id,live.book.fast[i].trustedSince??0]));
     const versions=await Promise.all(contacts.map(async c=>({device:c.air!.device,hash:await digest(c.token)})));
     // Только CID из уже проверенных подписанных карточек быстрого профиля.
-    const sites=Object.fromEntries([live.session.personas.fast,...live.cards.fast.filter((_,i)=>!live.book.fast[i].removed)]
+    const sites=Object.fromEntries([live.session.personas.fast,...allowed]
       .filter(c=>c.showcase?.items.length).map(c=>[c.id,c.showcase!.items.map(item=>item.cid)]));
     return {me,own,sync:{...sync,sites,peers:[...sync.peers.map(p=>({...p,since:trustedSince[p.id]})),...ownPeers]},versions,contacts:contacts.map(c=>({member:{...c.air!,id:c.id,name:c.callsign},card:c.token}))};
   }

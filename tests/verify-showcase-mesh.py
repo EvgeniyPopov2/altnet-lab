@@ -64,6 +64,26 @@ def main(args):
             passed('initialFingerprintExchange')
             for ep in (a,c):
                 wait(lambda:ep.cmd("reputation_network_ready",contact=ids[1]),bool,"ready")
+            if args.attachments:
+                devices=[next(d["id"] for d in ep.cmd("devices") if d["own"] and not d["revoked"]) for ep in nodes]
+                def transfer(endpoint,task,index=0):
+                    result=endpoint.cmd("attachments",task=task,peer=ids[index]+"/"+devices[index])
+                    passed(endpoint.name+"-"+task)
+                    return result
+                assert transfer(a,"send",1)
+                assert transfer(c,"outside")
+                count=transfer(b,"pause")
+                b.cmd("restart")
+                assert b.cmd("unlock",password=passwords[1])==ids[1]
+                wait(lambda:b.cmd("reputation_network_ready",contact=ids[0]),bool,"после перезапуска")
+                assert count==transfer(b,"resume")
+                assert transfer(a,"stop",1)
+                assert transfer(c,"send",0) and transfer(a,"receive",2)
+                assert transfer(c,"block")
+                wait(lambda:c.cmd("reputation_network_ready",contact=ids[1]),bool,"оставшийся контакт")
+                assert transfer(a,"denied",2)
+                report.update(accepted=True,retainedParts=count,parts=5,bytes=816001,autoResumed=True,blocked=True)
+                return
             if args.resources:
                 def metrics(ep):return ep.cmd("network_meter")["resources"]
                 samples=[wait(lambda:metrics(ep),lambda r:r and r["cpu"] is not None and r["free"] is not None,"замеры ресурсов",30) for ep in nodes]
@@ -720,6 +740,7 @@ if __name__=="__main__":
     parser.add_argument("--group",action="store_true",help="Автоматический групповой чат, очередь и отзыв")
     parser.add_argument("--channels",action="store_true",help="Именной доступ и модерация каналов")
     parser.add_argument("--communities",action="store_true",help="Объявление сервера через карточку и вступление")
+    parser.add_argument("--attachments",action="store_true",help="Вложения, пауза, перезапуск, сторонний контакт")
     args=parser.parse_args()
     if args.keepers and not args.group:parser.error("--keepers requires --group")
     if args.group and not args.channels:parser.error("--group requires --channels")

@@ -1219,7 +1219,7 @@ async function movieReply(proc,binary){
 }
 
 // The page never supplies a path, command, MIME result or scanner option.
-const documentTypes=new Set(["pdf","txt","docx","xlsx","pptx","odt","ods","odp","zip"]);
+const documentTypes=new Set(["png","pdf","txt","docx","xlsx","pptx","odt","ods","odp","zip"]);
 let checkingDocument=false, documentEpoch=0;
 async function documentCdr(msg,changes){
   const limit=10*1024*1024;
@@ -1276,6 +1276,94 @@ async function documentCdr(msg,changes){
     return [bytes.buffer];
   }finally{
     checkingDocument=false;
+    if(timer)clearTimeout(timer);
+    if(proc){transports.delete(proc);await proc.kill();}
+  }
+}
+
+// Только доверенная панель. Пространство хранения и маршрут определяет
+// открытый нативный профиль, а не поля полученного файла.
+let transferCount=0;
+async function contactAttachment(msg,changes){
+  if(Services.appinfo.OS!=="Linux"||transferCount>=3||!Array.isArray(changes)||changes.length!==1)throw Error();
+  const {op,key:action,value}=changes[0];
+  const {issuer,device,id,header,part,bytes}=value;
+  const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+  if(op!=="attachment"||!hex(issuer)||!hex(device)||
+     !["send","outbox","inbox","start","pause","resume","forget","read","append","list","pull"].includes(action))throw Error();
+  if(!["inbox","outbox","list"].includes(action)&&!hex(id))throw Error();
+  if(["pull","read","append"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=54))throw Error();
+  if(["send","start"].includes(action)&&(typeof header!=="string"||!/^[A-Za-z0-9._-]{64,4096}$/.test(header)))throw Error();
+  if(["send","append"].includes(action)){
+    if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<=16||
+       bytes.byteLength>(action==="send"?10485760+54*16:196624))throw Error();
+  }else if(bytes!==undefined)throw Error();
+  const panel=msg.target,inner=msg.data.inner,profile=selectedProfile(),epoch=securityEpoch,generation=documentEpoch;
+  const session=profile==="anon"?privateSession:air;
+  const owner=profile==="anon"?session?.replicaScope:session?.owner;
+  function check(){
+    if(!hex(owner)||value.profile!==profile||epoch!==securityEpoch||generation!==documentEpoch||
+       securityBusy||securityFailed||passwordChange||!securityOwner(panel,inner)||!voiceReady(msg,profile))throw Error();
+    if(profile==="anon")checkReplicaOwner(msg,session);
+    else if(profile!=="fast"||session!==air||session.owner!==owner||session.profile!==profile||
+            session.inner!==inner||session.panel!==panel)throw Error();
+  }
+  check();
+  transferCount++;
+  let proc,timer;
+  try{
+    if(action==="pull"||action==="list"){
+      if(voiceBusy())throw Error();
+      const query=action==="list"?{list:true}:{id,part};
+      if(profile==="anon"){
+        const data=await session.worker.attachment(issuer,device,query,check);
+        check();
+        if(!(data instanceof ArrayBuffer)||!data.byteLength||data.byteLength>196624)throw Error();
+        return [data];
+      }
+      const {ticket}=await fastReplica(session,"attachment",{issuer,device,query});
+      if(!/^[a-f0-9]{32}$/.test(ticket))throw Error();
+      const until=Date.now()+52000;
+      while(Date.now()<until){
+        await new Promise(resolve=>setTimeout(resolve,120));
+        check();
+        if(voiceBusy())throw Error();
+        const result=await fastReplica(session,"attachment",{issuer,device,ticket});
+        check();
+        if(result?.waiting)continue;
+        if(!result?.chunk||result.chunk.length>262166)throw Error();
+        const data=ChromeUtils.base64URLDecode(result.chunk,{padding:"reject"});
+        if(!data.byteLength||data.byteLength>196624)throw Error();
+        return [data];
+      }
+      throw Error();
+    }
+    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+    const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","attachment_store.py");
+    proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path]});
+    transports.add(proc);
+    timer=setTimeout(()=>proc.kill(),18000);
+    check();
+    const cmd={action,owner,profile,issuer,device,id,part,header};
+    const line=JSON.stringify(cmd);
+    if(line.length>7000)throw Error();
+    await proc.stdin.write(line+"\n");
+    if(bytes)await proc.stdin.write(bytes);
+    check();
+    await proc.stdin.close();
+    const out=new Uint8Array(196624);
+    let offset=0;
+    for(;;){
+      const data=new Uint8Array(await proc.stdout.read());
+      if(!data.length)break;
+      out.set(data,offset);
+      offset+=data.length;
+    }
+    if(!offset||(await proc.wait()).exitCode!==0)throw Error();
+    check();
+    return [out.slice(0,offset).buffer];
+  }finally{
+    --transferCount;
     if(timer)clearTimeout(timer);
     if(proc){transports.delete(proc);await proc.kill();}
   }
@@ -1768,6 +1856,8 @@ const listenRecords = async msg => {
       reply = {inner,id,ok:true,value:await bridgeSettings(msg,changes)};
     } else if (role === "panel" && bucket === "tor-replica-settings") {
       reply = {inner,id,ok:true,value:await torReplicaSettings(msg,changes)};
+    } else if (role === "panel" && bucket === "contact-attachments") {
+      reply = {inner,id,ok:true,value:await contactAttachment(msg,changes)};
     } else if (role === "panel" && bucket === "document-cdr") {
       reply = {inner,id,ok:true,value:await documentCdr(msg,changes)};
     } else if (role === "panel" && bucket === "movie-encoder") {

@@ -144,6 +144,7 @@ class FastCopies:
         self.outgoingBytes=0
         self.window=store.TransferWindow(self.owner)
         self.priority=False
+        self.file_job=None
         self.last_read={}
         self.closed=False
         self.route_ok=True
@@ -609,6 +610,30 @@ class FastCopies:
 
     async def command(self,arg):
         op=arg["op"]
+        if op=="attachment":
+            # Личный запрос использует уже проверенную пару, не поиск копий по сети.
+            if not self.idle() or not self.window.allows():return {}
+            peer=self.sync.peers.get(arg["device"])
+            if not peer or peer.get("own") or peer["id"]!=arg["issuer"] or not peer.get("route"):return {}
+            job=self.file_job
+            if job and job[2]<time.monotonic():
+                job[1].cancel()
+                job=self.file_job=None
+            if "ticket" in arg:
+                if not job or job[0]!=arg["ticket"] or job[3]!=peer["dev"]:return {}
+                if not job[1].done():return {"waiting":True}
+                self.file_job=None
+                data=job[1].result()
+                return {"chunk":base64.urlsafe_b64encode(data).decode().rstrip("=")} if data else {}
+            if job:return {}
+            async def pull():
+                try:
+                    return await asyncio.wait_for(self.sync.fetch_copy(peer,None,None,attachment=arg["query"]),45)
+                except Exception:
+                    return None
+            ticket=secrets.token_hex(16)
+            self.file_job=(ticket,asyncio.create_task(pull()),time.monotonic()+55,peer["dev"])
+            return {"ticket":ticket}
         if op=="priority":
             if type(arg.get("busy")) is not bool:raise ValueError()
             self.priority=arg["busy"]
@@ -665,6 +690,24 @@ class FastCopies:
     async def send(self,p,request,writer):
         await self.window.require_budget()
         if self.sending or p.get("own") or not self.idle() or not self.window.allows(True):raise ValueError()
+        if isinstance(request,dict) and set(request)=={"attachment"}:
+            import attachment_store
+            self.sending=True
+            try:
+                peer=attachment_store.peer_key(p["id"],p["dev"])
+                data=await asyncio.to_thread(attachment_store.serve,"fast",self.owner,peer,request["attachment"])
+                if not self.idle():raise ValueError()
+                await self.sync.write(writer,{"bytes":len(data)})
+                for offset in range(0,len(data),CHUNK):
+                    part=data[offset:offset+CHUNK]
+                    await self.window.resources.pace(len(part),True)
+                    await self.window.debit(len(part),True)
+                    if not self.idle() or not self.window.allows(True):raise ValueError()
+                    writer.write(part)
+                    await asyncio.wait_for(writer.drain(),8)
+                    self.outgoingBytes+=len(part)
+                return
+            finally:self.sending=False
         if not isinstance(request,dict) or set(request) not in ({"cid","auto"},{"cid","auto","via"},{"cid","auto","select"}):raise ValueError()
         if type(request["auto"]) is not bool or ("via" in request and request["via"] is not True):raise ValueError()
         cid=checked_site(request["cid"])
@@ -707,6 +750,11 @@ class FastCopies:
 
     async def close(self):
         self.closed=True
+        if self.file_job:
+            task=self.file_job[1]
+            self.file_job=None
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
         self.rates.clear()
         if self.download:
             job=self.download

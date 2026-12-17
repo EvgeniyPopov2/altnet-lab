@@ -112,6 +112,19 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(proc.stdout)
         return proc.stdout
 
+    def test_received_png_is_rebuilt(self):
+        from PIL import Image, PngImagePlugin
+        original=Image.new("RGBA",(17,15),(71,63,211,154))
+        buf=BytesIO()
+        meta=PngImagePlugin.PngInfo()
+        meta.add_text("author","secret-owner")
+        original.save(buf,"PNG",pnginfo=meta)
+        result=self.run_job("png",buf.getvalue())
+        self.assertNotIn(b"secret-owner",result)
+        with Image.open(BytesIO(result)) as image:
+            self.assertEqual(image.tobytes(),original.tobytes())
+            self.assertNotIn("author",image.info)
+
     def test_office_and_pdf_in_zip(self):
         # A tiny, known ODT with a non-visible marker. All conversion is inside the real sandbox.
         raw = pack([

@@ -17,6 +17,126 @@ WINDOW = "let w=Services.wm.getMostRecentWindow('navigator:browser'), b=w.gBrows
 NS = "{73a6fe31-595d-460b-a920-fcc0f8843232}"
 
 
+def contact_files(browser,peer,task,profile):
+    """Файл выбирает только отправитель. Проверяем байты из выданной получателю ссылки."""
+    import hashlib
+    assert profile in ("anon","fast")
+    assert task in ("send","pause","resume","outside","receive","stop","block","denied")
+    if task in ("outside","denied"):
+        # Запрашиваем сырую выдачу до открытия панели и её периодического опроса.
+        # Ни отказ соединения, ни фильтрация при расшифровке не доказывают пустой список.
+        def probe():
+            return browser.panel("""
+              const api=win.altNetRecords;
+              const request=Cu.cloneInto([{op:'attachment',key:'list',
+                  value:{profile:args[0],issuer:args[1],device:args[2]}}],content);
+              let rows;
+              try{rows=await api.batch('contact-attachments',request);}
+              catch{return 'unavailable';}
+              return new win.TextDecoder().decode(rows[0])==='[]'?'empty':'unexpected';
+            """,profile,peer.split('/')[0],peer.split('/')[1])
+        if task=="denied":
+            assert probe()=="unavailable"
+            return True
+        import time
+        for attempt in range(3):
+            result=probe()
+            if result=="empty":return True
+            assert result=="unavailable","В ответе постороннему контакту есть данные"
+            if attempt<2:time.sleep(2)
+        raise AssertionError("Нет подтверждённого ответа отправителя")
+    browser.panel("win.location.hash='#section/profile';return true;")
+    wait(lambda:browser.panel("""
+      const doc=win.document;
+      if(doc.querySelector('section[data-identity-contact="'+args[0]+'"] [data-contact-files]'))return true;
+      const row=doc.querySelector('button[data-identity-contact="'+args[0]+'"]');
+      if(row)row.click();else doc.querySelector('button.id-back')?.click();
+      return false;""",peer.split("/")[0]),"проверенный контакт",30)
+    assert browser.panel("""
+      const el=win.document.querySelector('[data-contact-files]');el.open=true;
+      return el.querySelector('summary').textContent.includes(args[0]);
+    ""","Tor" if profile=="anon" else "Yggdrasil")
+    wait(lambda:browser.panel("return !!win.document.querySelector('.cf input[type=file]');"),"файлы")
+    cid="cidv1-sha256-"+hashlib.sha256(b"AltNet-safe-"*68000+b"\n").hexdigest()
+    if task=="send":
+        assert browser.panel(r"""
+          const el=win.document.querySelector('.cf input[type=file]');
+          const text='\ufeff'+'AltNet-safe-'.repeat(68000)+'\r\n';
+          const dt=new content.DataTransfer();
+          dt.items.add(new content.File(Cu.cloneInto([text],content),'private.txt',Cu.cloneInto({type:'text/plain'},content)));
+          el.files=dt.files;
+          el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+          return true;""")
+    if task=="block":
+        browser.panel("""
+          const el=win.document.querySelector('section[data-identity-contact] [data-reputation-control=person] select');
+          el.value='blocked';
+          el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+          return true;""")
+        wait(lambda:browser.panel("return !!win.document.querySelector('[data-files-blocked]') && !win.document.querySelector('[data-contact-files]');"),"запрет передачи",20)
+        return True
+    def state():
+        return browser.panel("""
+          const el=win.document.querySelector('[data-file-row]');
+          const notice=win.document.querySelector('.cf-body>p[role=status]')?.textContent;
+          if(!el&&notice&&!notice.startsWith("Предложение готово")&&!notice.startsWith("Раздача остановлена"))throw Error(notice);
+          return el && [el.dataset.fileRow,Number(el.dataset.fileCount),el.dataset.filePaused==='true',
+            el.querySelector('small').title,!!el.querySelector('a[download]')];""")
+    try:
+        row=wait(state,"предложение",95)
+        assert row[3]==cid
+        if task in ("send","stop"):
+            assert row[:3]==["sent",5,False]
+            if task=="stop":
+                browser.panel("win.document.querySelector('.cf-row button[aria-label]').click();return true;")
+                wait(lambda:not state(),"отзыв")
+            return True
+        assert row[0]=="incoming" and not row[4]
+        if task=="resume":
+            assert row[2] and 0<row[1]<5
+        else:
+            assert not row[2] and row[1]==0
+        assert browser.panel("""
+          const doc=win.document;
+          if(args[0]!=='resume'){
+            const observer=new win.MutationObserver(()=>{
+              const done=Number(doc.querySelector('[data-file-stage=receive]')?.dataset.fileDone);
+              const pause=doc.querySelector('[data-file-pause]');
+              if(pause&&done>=1&&done<5){
+                observer.disconnect();
+                if(args[0]==='pause')pause.click();
+                else doc.querySelector('[data-contact-files]').open=false;
+              }
+            });
+            observer.observe(doc.querySelector('.cf-body'),Cu.cloneInto({subtree:true,attributes:true,childList:true},content));
+          }
+          doc.querySelector('[data-file-receive]').click();return true;""",task)
+        if task=="receive":
+            wait(lambda:browser.panel("return !win.document.querySelector('.cf-body');"),"выход из раздела",90)
+            browser.panel("win.document.querySelector('[data-contact-files]').open=true;return true;")
+            restored=wait(state,"возврат к загрузке")
+            assert 0<restored[1]<5 and not restored[2] and not restored[4]
+            # Вторая загрузка должна продолжиться без повторной команды.
+        if task=="pause":
+            wait(lambda:(state() or [None,None,False])[2],"пауза",90)
+            paused=state()
+            assert 0<paused[1]<5 and not paused[4]
+            return paused[1]
+        wait(lambda:(state() or [False])[-1],"локальная проверка",150)
+        assert browser.panel(r"""
+          const el=win.document.querySelector('.cf-row a[download]');
+          const data=await (await win.fetch(el.href)).text();
+          return /^altnet-[0-9a-f]{8}\.txt$/.test(el.download) && data==='AltNet-safe-'.repeat(68000)+'\n';
+        """)
+        return row[1] if task=="resume" else True
+    except Exception as failure:
+        status=browser.panel("""
+          const el=win.document.querySelector('.cf-body');
+          return [el?.dataset.fileState,el?.querySelector('[role=status]')?.textContent?.slice(0,120),
+            el?.querySelector('[data-file-row]')?.dataset.fileCount];""")
+        raise AssertionError(str(failure)[:110]+" "+str(status)) from failure
+
+
 def community(browser, click, cid, profile, task, approve=None, peer=None):
     """Только временный профиль испытаний. У получателей ищем подписанную публикацию."""
     import re

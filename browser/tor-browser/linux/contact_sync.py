@@ -813,7 +813,7 @@ class Sync:
             else:sock.close()
             raise
 
-    async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None,select=None,permitted=None,progress=None):
+    async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None,select=None,permitted=None,progress=None,attachment=None):
         # Свой запрос в отдельном потоке TLS. Репутация, приглашения и звук не ждут файл.
         check(not p.get("own") and self.copies and self.copies.idle())
         await self.copies.window.require_budget()
@@ -839,8 +839,12 @@ class Sync:
             request={"cid":cid,"auto":size is not None,**({"via":True} if via else {})}
             if select is not None and size is None and not via and response.get("slices") is True:
                 request["select"]=select
+            if attachment is not None:
+                check(not via and size is None and permitted is None and select is None)
+                request={"attachment":attachment}
             await self.write(w,request)
             length=(await self.read(reader))["bytes"]
+            if attachment is not None:check(type(length) is int and length<=192*1024+16)
             check(type(length) is int and 0<length<=72*1024*1024 and (size is None or size==length))
             if permitted is not None:
                 from replica_car import slice_limit
@@ -854,7 +858,7 @@ class Sync:
                 data=bytearray()
                 while len(data)<length:
                     check_route()
-                    check(size is None or self.copies.window.allows())
+                    check((size is None and attachment is None) or self.copies.window.allows())
                     count=min((64 if permitted else 192)*1024,length-len(data))
                     await self.copies.window.debit(count,False)
                     read=self.copies.window.resources.read(reader,count,size is not None)

@@ -94,7 +94,12 @@ describe("Хранилище личности и адресная книга", (
       await service.unlock(password);
       expect((await service.rooms("fast",id)).state.hosted[0].members[0].role).toBe("reader");
       const beforeBlock=await prepare();
+      const revision=service.getSnapshot().airRevision;
+      const access=service.fileContact("fast",peer.id,peer.device);
       await service.setReputation("fast","person",peer.id,"blocked");
+      expect(service.getSnapshot().airRevision).not.toBe(revision);
+      expect(access.check).toThrow();
+      expect(()=>service.fileContact("fast",peer.id,peer.device)).toThrow();
       await expect(beforeBlock.send()).rejects.toThrow();
       await expect(prepare()).rejects.toThrow();
       expect(air).not.toHaveBeenCalled();

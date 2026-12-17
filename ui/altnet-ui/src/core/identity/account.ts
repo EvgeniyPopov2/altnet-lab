@@ -1,3 +1,4 @@
+import { attachmentCrypto } from "./attachmentCrypto";
 import { base64url } from "jose";
 import { binaryString, boundedText, digest, envelope, fields, fingerprint, headerOf, hexFingerprint, keypair, lockOf, open, passwordLock, random, record, recoveryKey, requireValue, seal, sign, unpack, verify } from "./accountCrypto";
 import type { Lock, SecretKey } from "./accountCrypto";
@@ -238,6 +239,12 @@ export async function movieShelfData(session:AccountSession,profile:Profile,mode
   try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}
   finally {key.fill(0);}
 }
+export function fileExchange(session:AccountSession,profile:Profile,peer:Persona,device:string,check:()=>void){
+  return attachmentCrypto(owned(session).local.keys[profile],
+    {person:session.personas[profile],device:session.deviceIds[profile]},
+    {person:peer,device},()=>{check();owned(session);});
+}
+
 export async function roomExchange(session:AccountSession,profile:Profile,peer:Persona,device:string,send:boolean,
   value:import("../communities/rooms").Packet|string){
   const {exchange}=await import("../communities/packet");

@@ -1,0 +1,106 @@
+import { base64url } from "jose";
+import { ed25519, x25519 } from "@noble/curves/ed25519.js";
+import { bytes, fields, open, requireValue, seal, sign, verify, type SecretKey } from "./accountCrypto";
+import type { Persona } from "./accountRoster";
+
+const SIGN = "altnet-attachment-v1+jws";
+const BOX = "altnet-attachment-v1+jwe";
+export const PART = 192 * 1024;
+export const MAX_FILE = 10 * 1024 * 1024;
+export const kinds = {png:"image/png", pdf:"application/pdf", txt:"text/plain", zip:"application/zip"} as const;
+export type FileKind = keyof typeof kinds;
+type Endpoint = { person: Persona; device: string };
+export type Descriptor = { id: string; cid: string; size: number; kind: FileKind; expires: number };
+
+function publicKey(p: Endpoint) {
+  const d = p.person.devices.find(row => !row.revoked && row.id === p.device);
+  requireValue(d, "Устройство отозвано.");
+  return d.key;
+}
+
+function hex(raw: Uint8Array) {
+  return Array.from(raw, b => b.toString(16).padStart(2,"0")).join("");
+}
+
+export async function fileDigest(data: Uint8Array<ArrayBuffer>) {
+  return "cidv1-sha256-"+hex(new Uint8Array(await crypto.subtle.digest("SHA-256",data)));
+}
+
+function valid(meta: Descriptor) {
+  fields(meta, ["id","cid","size","kind","expires"]);
+  const now = Date.now();
+  requireValue(typeof meta.id==="string" && /^[a-f0-9]{64}$/.test(meta.id) &&
+    typeof meta.cid==="string" && /^cidv1-sha256-[a-f0-9]{64}$/.test(meta.cid) &&
+    Number.isSafeInteger(meta.size) && meta.size>0 && meta.size<=MAX_FILE &&
+    typeof meta.kind==="string" && Object.hasOwn(kinds,meta.kind) &&
+    Number.isSafeInteger(meta.expires) && meta.expires>now && meta.expires<=now+8*86400000);
+  return meta;
+}
+
+// Каждая отправка получает новый случайный идентификатор и ключ. Для заголовка
+// и тела используются разные назначения HKDF. Номер части однозначен в пределах ключа.
+export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, guard:()=>void) {
+  const profile=me.person.profile;
+  requireValue(profile===peer.person.profile && me.person.id!==peer.person.id && publicKey(me)===secret.x);
+  const remote=publicKey(peer);
+  function binding(send:boolean) {
+    const [a,b]=send?[me,peer]:[peer,me];
+    return [profile,a.person.id,a.device,b.person.id,b.device].join("|");
+  }
+  async function key(send:boolean,id:string,purpose:"meta"|"body") {
+    guard();
+    requireValue(/^[a-f0-9]{64}$/.test(id));
+    const raw=base64url.decode(secret.d);
+    let scalar:Uint8Array|undefined,shared:Uint8Array|undefined;
+    try {
+      scalar=ed25519.utils.toMontgomerySecret(raw);
+      shared=x25519.getSharedSecret(scalar,ed25519.utils.toMontgomery(base64url.decode(remote)));
+      const material=await crypto.subtle.importKey("raw",Uint8Array.from(shared),"HKDF",false,["deriveKey"]);
+      return await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:bytes(id),
+        info:bytes("AltNet attachment v1|"+purpose+"|"+binding(send))},material,
+        {name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+    } finally {raw.fill(0);scalar?.fill(0);shared?.fill(0);}
+  }
+  function params(meta:Descriptor,index:number) {
+    const iv=new Uint8Array(12);
+    new DataView(iv.buffer).setUint32(8,index);
+    return {name:"AES-GCM",iv,additionalData:bytes([meta.id,meta.cid,meta.size,meta.kind,index].join("|")),tagLength:128};
+  }
+  return {
+    async encode(data:Uint8Array<ArrayBuffer>,kind:FileKind) {
+      guard();
+      const id=hex(crypto.getRandomValues(new Uint8Array(32)));
+      const meta=valid({id,kind,size:data.length,cid:await fileDigest(data),expires:Date.now()+7*86400000});
+      const signature=await sign(SIGN,{context:binding(true),meta},secret);
+      const header=await seal(BOX,signature,await key(true,id,"meta"));
+      const body=await key(true,id,"body");
+      const out=new Uint8Array(data.length+16*Math.ceil(data.length/PART));
+      for(let pos=0,i=0;pos<data.length;pos+=PART,i++){
+        guard();
+        out.set(new Uint8Array(await crypto.subtle.encrypt(params(meta,i),body,data.subarray(pos,pos+PART))),i*(PART+16));
+      }
+      guard();
+      return {id,header,bytes:out.buffer};
+    },
+    async inspect(id:string,header:string,outgoing:boolean) {
+      requireValue(typeof header==="string" && header.length<=4096);
+      const claims=await verify(SIGN,await open(BOX,header,await key(outgoing,id,"meta")),outgoing?secret.x:remote);
+      fields(claims,["context","meta"]);
+      const meta=valid(claims.meta as Descriptor);
+      requireValue(claims.context===binding(outgoing) && meta.id===id);
+      guard();
+      return meta;
+    },
+    async reader(meta:Descriptor) {
+      const body=await key(false,valid(meta).id,"body");
+      return async (i:number,encrypted:ArrayBuffer) => {
+        guard();
+        requireValue(Number.isSafeInteger(i)&&i>=0&&i*PART<meta.size&&meta.expires>Date.now()&&
+          encrypted.byteLength===Math.min(PART,meta.size-i*PART)+16);
+        const data=await crypto.subtle.decrypt(params(meta,i),body,encrypted);
+        guard();
+        return new Uint8Array(data);
+      };
+    }
+  };
+}

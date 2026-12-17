@@ -3,6 +3,7 @@ import { ArrowLeft, Check, ChevronRight, ContactRound, Link2, ShieldCheck, UserR
 import { accountService, type ContactPreview, type ProfileView } from "../../core/identity/accountService";
 import type { PrivacyProfile } from "../../core/policy/types";
 import { airRequest, inviteToAir } from "../../core/rtc/contactAir";
+import ContactFiles from "./ContactFiles";
 import ContactVoice from "../rtc/ContactVoice";
 import InvitationQr, { InvitationQrReader } from "./InvitationQr";
 import { Field, IdentityForm, ImportText, Material } from "./IdentityFields";
@@ -37,6 +38,7 @@ export function VerifiedContact({ profile, contact, back, onOpenSite }: {profile
       <ReputationControl profile={profile} kind="person" id={contact.id} label={contact.displayName}/>
     </ProfileCard>
     <div className="id-devices">{contact.devices.map(device=><div key={device.id}><span>{device.label}</span><small>{device.revoked ? "Отозвано" : "Подписанное устройство"}</small></div>)}</div>
+    <ContactFiles key={profile+contact.id} profile={profile} contact={contact}/>
     {profile==="fast" && window.altNetVoice?.air && <button data-air-invite-contact="" className="id-link" onClick={()=>inviteToAir(contact.id)}><UserRoundPlus size={16}/>Пригласить в Эфир</button>}
     {profile==="fast" && window.altNetVoice?.air && <>
       <button type="button" className="id-link" data-network-invite="" disabled={sending} onClick={()=>void inviteToNetwork()}><Link2 size={16}/>Пригласить в сеть</button>

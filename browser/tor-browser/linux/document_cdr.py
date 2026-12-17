@@ -16,7 +16,7 @@ MIB = 1024**2
 LIMIT = 10*MIB
 OFFICE = {"docx": "word/document.xml", "xlsx": "xl/workbook.xml", "pptx": "ppt/presentation.xml",
           "odt": "text", "ods": "spreadsheet", "odp": "presentation"}
-FORMATS = {"pdf", "zip", "txt", *OFFICE}
+FORMATS = {"pdf", "zip", "txt", "png", *OFFICE}
 IMAGES = {"png": "PNG", "jpeg": "JPEG", "jpg": "JPEG", "webp": "WEBP", "gif": "GIF"}
 SCAN_DIR = Path("/var/lib/clamav")
 
@@ -294,7 +294,7 @@ def sanitize(kind, data, budget, depth=0):
         require(text and not text.startswith(("MZ", "#!", "%PDF-", "PK\x03\x04")) and
                 all(c in "\t\n" or not unicodedata.category(c).startswith("C") for c in text))
         return "txt", text.encode()
-    if kind in IMAGES and depth:
+    if kind in IMAGES and (depth or kind == "png"):
         from PIL import Image, ImageOps
         with Image.open(BytesIO(data), formats=[IMAGES[kind]]) as image:
             require(image.width*image.height <= 16000000 and max(image.size) <= 16384)

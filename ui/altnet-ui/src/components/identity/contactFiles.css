@@ -1,0 +1,17 @@
+.cf{margin-block:14px;border:1px solid var(--an-line);border-radius:12px;background:var(--an-panel);color:var(--an-ink)}
+.cf summary,.cf-actions,.cf-row,.cf-actions :is(a,button){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cf summary{padding:12px;cursor:pointer;font-size:14px;font-weight:650}
+.cf summary span,.cf svg,.cf-progress span{color:var(--an-accent)}
+.cf summary span{margin-left:auto;font-size:12px}
+.cf-body{padding:0 12px 12px;overflow-wrap:anywhere}
+.cf-body>.cf-actions{margin-block:10px}
+.cf-row{justify-content:space-between;padding:10px 0;border-top:1px solid var(--an-line);font-size:13px}
+.cf-row small{font-variant-numeric:tabular-nums}
+.cf-actions :is(a,button){border:1px solid var(--an-line);border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.3;min-height:36px;color:inherit;text-decoration:none}
+.cf-actions :is(a,button):focus-visible,.cf-actions :is(a,button):hover,.cf-actions a[download]{border-color:var(--an-accent)}
+.cf-actions button:disabled{opacity:.55}
+.cf progress{display:block;width:100%;height:6px;accent-color:var(--an-accent);margin:7px 0}
+.cf .cf-progress{font-size:13px;margin:12px 0}
+.cf label{font-size:13px}
+.cf select{max-width:100%;background:var(--an-panel)}
+@media(max-width:600px){.cf-actions :is(a,button){min-height:44px}.cf summary{font-size:13px}}
