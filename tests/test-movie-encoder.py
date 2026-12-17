@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'browser/tor-browser/linux'))
+sys.path.insert(1, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import movie_encoder as enc
 
 
@@ -22,6 +23,30 @@ class Policy(unittest.TestCase):
         self.assertGreaterEqual(enc.index_space(52),26*32)
         self.assertLessEqual(enc.index_space(3600),128*1024)
         self.assertEqual(enc.index_space(86400),0)
+
+    def test_parallel_budget_and_device(self):
+        levels=enc.pick(1920,1080,52,4,6144*enc.MIB,enc.LIMIT,1080)
+        plan=lambda cores=4,limit=enc.LIMIT:enc.parallel_limits(levels,52,cores,limit)
+        with patch.object(enc,"available",return_value=5120*enc.MIB),patch.object(enc,"power_ready",return_value=True):
+            caps=plan()
+            self.assertEqual(len(caps),3)
+            self.assertTrue(all(c>0 for c in caps))
+            self.assertLessEqual(sum(caps),enc.LIMIT)
+            self.assertEqual(plan(limit=sum(caps)-1),[])
+            self.assertEqual(plan(cores=3),[])
+            self.assertEqual(enc.parallel_limits(levels[:1],52,4,enc.LIMIT),[])
+            with patch.object(enc,"available",return_value=3400*enc.MIB):
+                self.assertEqual(plan(),[])
+            with patch.object(enc,"power_ready",return_value=False):
+                self.assertEqual(plan(),[])
+
+    def test_power_and_temperature(self):
+        for battery,temp,ready in [((None,None),None,True),((90,True),42,False),
+                                    ((80,False),80,False),((70,None),45,False),((55,False),79,True)]:
+            with patch("network_store.battery_state",return_value=battery),patch("network_store.temperature",return_value=temp):
+                self.assertEqual(enc.power_ready(),ready)
+        with patch("network_store.battery_state",side_effect=OSError):
+            self.assertFalse(enc.power_ready())
 
     def test_device(self):
         self.assertEqual(heights(), [360, 720, 1080])
@@ -146,11 +171,44 @@ class RealClips(unittest.TestCase):
         self.assertEqual(self.finish(job)['levels'],[360])
         self.assertEqual(enc.inspect(job.files[0],'webm')[:2],(640,360))
 
+    def test_parallel_read_and_retry(self):
+        # Имитируем исчерпание доли большой версии, не меняя общую квоту.
+        for retry in (False,True):
+            job=self.open(self.clip(),ceiling=720)
+            job.cores=4
+            caps=[4*enc.MIB,65536 if retry else 4*enc.MIB]
+            with patch.object(enc,"parallel_limits",return_value=caps),patch.object(enc,"power_ready",return_value=True):
+                status=job.poll()
+                self.assertEqual(status["active"],[360,720])
+                self.assertLessEqual(sum(t["room"] for t in job.running.values()),job.budget)
+                with self.assertRaises(enc.Rejected):
+                    job.read()
+                result=self.finish(job)
+                self.assertEqual(job.serial,retry)
+                self.assertEqual(result["levels"],[360,720])
+                self.assertEqual(result["completed"],2)
+                self.assertEqual([enc.inspect(f,"webm")[1] for f in job.files],[360,720])
+                self.assertLessEqual(sum(result["sizes"]),job.budget)
+                self.assertTrue(job.source.closed)
+                self.assertEqual(job.running,{})
+
+    def test_parallel_cancel(self):
+        job=self.open(self.clip(),ceiling=720)
+        job.cores=4
+        with patch.object(enc,"parallel_limits",return_value=[4*enc.MIB]*2),patch.object(enc,"power_ready",return_value=True):
+            job.poll()
+        children=[task["child"] for task in job.running.values()]
+        self.assertEqual(len(children),2)
+        job.close()
+        self.assertTrue(all(child.poll() is not None and child.stderr.closed for child in children))
+        self.assertTrue(job.source.closed and all(f.closed for f in job.files))
+
     def test_stop(self):
         job=self.open(self.clip())
         job.poll()
+        child=job.running[0]["child"]
         job.close()
-        self.assertIsNotNone(job.child.poll())
+        self.assertIsNotNone(child.poll())
         self.assertTrue(job.source.closed and all(f.closed for f in job.files))
 
 

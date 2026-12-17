@@ -568,7 +568,7 @@ def verify_coverage(striped=False):
         click(browser,'[data-copy-refresh]')
     raise TimeoutError(phase)
 
-def publish_movie(link=None,interrupt=False,hd=False):
+def publish_movie(link=None,interrupt=False,hd=False,preparation=None):
     global phase
     phase="movie-quota"
     assert replica_state()==[0,0,'']
@@ -610,9 +610,26 @@ def publish_movie(link=None,interrupt=False,hd=False):
         """,meta["movie"])
     if link:
         wait(lambda:browser.panel("return win.document.querySelector('[data-film-address]').value===args[0];","ipfs://"+link),phase,8)
+    started=time.monotonic()
     click(browser,'[data-film-prepare]')
+    def ready(selector):
+        if preparation is not None and hd and selector=='[data-film-store]':
+            # В журнал попадают только размеры из индикатора и числовой прогресс.
+            pair,percent=browser.panel(r"""
+              const lib=win.document.querySelector('[data-film-library]');
+              const status=lib?.querySelector('[data-film-result=pending]')?.textContent||'';
+              const sizes=status.match(/^Готовим (360|720)p и (720|1080)p · /);
+              return [sizes?sizes.slice(1).map(Number):[],lib?.querySelector('progress[max="100"]')?.value??null];
+            """)
+            if pair and pair not in preparation['pairs']:
+                preparation['pairs'].append(pair)
+            if percent is not None:
+                assert 0<=percent<=100
+                if percent<preparation['maxProgress']:preparation['regressions']+=1
+                preparation['maxProgress']=max(preparation['maxProgress'],percent)
+        return visible(selector) or visible('[data-film-library] [role=alert]')
     for selector in ('[data-film-store]','[data-film-result=saved]'):
-        wait(lambda:visible(selector) or visible('[data-film-library] [role=alert]'),phase,300 if hd else 180 if link else 45)
+        wait(lambda:ready(selector),phase,300 if hd else 180 if link else 45)
         if not visible(selector):
             if selector=='[data-film-store]' and link:
                 phase=browser.panel("""
@@ -622,6 +639,8 @@ def publish_movie(link=None,interrupt=False,hd=False):
                 """)
             raise RuntimeError(phase)
         if selector=='[data-film-store]':
+            if preparation is not None:
+                preparation['seconds']=round(time.monotonic()-started,2)
             phase="movie-store"
             if not link and len(meta["movie"])==1:
                 versions=browser.panel(r"""
@@ -644,6 +663,30 @@ def publish_movie(link=None,interrupt=False,hd=False):
     assert count>=4 if hd else count==3
     click(browser,'dialog[open] [data-copy-close]')
     return cid
+
+def return_movie_holder():
+    """Пауза только в одноразовом профиле хранителя. Копии остаются на месте."""
+    global phase
+    phase="movie-holder-pause"
+    before=replica_state()
+    assert not media and before[0]==128*1024*1024 and before[1]>0 and len(before[2].split(','))>=4
+    click(browser,'[data-tor-copies]')
+    wait(lambda:visible('[data-copy-pause]'),phase,12)
+    click(browser,'[data-copy-pause]')
+    paused=[0,*before[1:]]
+    wait(lambda:replica_state()==paused,phase,18)
+    start=time.monotonic()
+    # Даём обычному опросу увидеть недоступность второго источника.
+    time.sleep(75)
+    phase="movie-holder-resume"
+    assert replica_state()==paused
+    click(browser,'[data-copy-preset="128"]')
+    wait(lambda:visible('[data-copy-apply]:not(:disabled)'),phase,10)
+    click(browser,'[data-copy-apply]')
+    wait(lambda:replica_state()==before,phase,18)
+    click(browser,'dialog[open] [data-copy-close]')
+    return round(time.monotonic()-start,2)
+
 
 def resume_movie(mouse=False):
     global phase
@@ -851,6 +894,7 @@ def read_movie(cid,encoded=False,cold=False):
       const t=s.transfers||{};
       return [t.dualReads||0,t.inventoryRequests||0,t.incomingBytes||0,t.resources,q.budget,(t.attachmentReused||0)+(t.reused||0),
         {deferred:t.deferredParts||0,reassigned:t.reassignedBlocks||0,parallel:t.parallelBlocks||0,
+         playbackPolls:t.playbackPolls||0,firstPairMs:t.playbackFirstPairMs??null,
          chosenKiBps:t.chosenKiBps||0,alternativeKiBps:t.alternativeKiBps||0}];
     """)
     assert inbytes>0 and resources and resources["free"] is not None
@@ -1159,7 +1203,9 @@ def run():
                         check_preview_cache()
                         send(status='preview-verified')
                     elif op=='movie-publish':
-                        send(status='published',cid=publish_movie())
+                        preparation=dict(pairs=[],maxProgress=0,regressions=0)
+                        cid=publish_movie(preparation=preparation)
+                        send(status='published',cid=cid,preparation=preparation)
                     elif op=='movie-interrupt':
                         assert publish_movie(msg['cid'],True) is None
                         send(status='interrupted')
@@ -1170,6 +1216,8 @@ def run():
                           return s.transfers?.inventoryRequests||0;
                         """)
                         send(status='published',cid=cid,refresh=refresh)
+                    elif op=='movie-holder-return':
+                        send(status='returned',seconds=return_movie_holder())
                     elif op=='movie-read':
                         assert hd_reader==msg.get('hd',False)
                         send(status='played',metrics=read_movie(msg['cid'],msg.get('encoded',False),msg.get('cold',False)))

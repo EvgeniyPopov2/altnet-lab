@@ -1485,7 +1485,9 @@ async function fetchSite(msg, role, changes) {
         const tools=filmTools();
         const replies=await owner.worker.lookupVolume(cid,check,range,
           volume?tools.volumeBlocks:tools.verifySiteSlice,
-          {whole:select===undefined,opening,refresh:opening && Services.appinfo.OS==="Linux"});
+          {whole:select===undefined,opening,refresh:opening && Services.appinfo.OS==="Linux",
+            playback:role==="viewer" && volume && Services.appinfo.OS==="Linux"
+              ? msg.target.browsingContext.currentWindowGlobal : undefined});
         check();
         const merged=volume?await tools.mergeVolumes(replies,cid,range):
           replies.length===1?replies[0]:await tools.mergeSiteSlices(replies,cid,range);

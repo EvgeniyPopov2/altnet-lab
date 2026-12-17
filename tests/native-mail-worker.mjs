@@ -849,6 +849,71 @@ for(const alternate of [true,false])test("переключаем пустой с
   assert.equal((await result).byteLength,1);
   await worker.close();
 });
+for(const first of [["one"],["one","two"]])test("поиск второй копии без передачи CID и остановки видео, блоков "+first.length,async t=>{
+  const s=await keeperPair(t);
+  const playback={};
+  const read=ids=>s.worker.lookupVolume(siteCid,()=>{},ids,async()=>{},{playback});
+  const advertise=index=>s.emit({type:"replicas",index,selective:true,offer:replicaOffer(siteCid)});
+  await advertise(0);
+  await s.update(1,null);
+  const opening=read(first);
+  await t.waitFor(()=>assert.equal(s.sent().length,1));
+  assert.deepEqual(s.polls(),[{refreshOffers:[1]}]);
+  assert.equal(s.sent()[0].index,0);
+  assert.deepEqual(s.sent()[0].select,first);
+  await s.finish(0);
+  assert.equal((await opening).length,1);
+  // До нового совпадения CID запросы получает только первый владелец.
+  s.advance(31000);
+  const next=read(["three","four"]);
+  await t.waitFor(()=>assert.equal(s.sent().length,2));
+  assert.equal(s.sent()[1].index,0);
+  await s.finish(0,2);
+  await next;
+  await advertise(1);
+  const together=read(["five","six"]);
+  await t.waitFor(()=>assert.equal(s.sent().length,4));
+  assert.deepEqual(s.sent().slice(-2).map(w=>[w.index,w.select]),[[0,["five"]],[1,["six"]]]);
+  await s.finish(0,3);
+  await s.finish(1,4);
+  assert.equal((await together).length,2);
+  assert.equal(s.polls().length,1);
+  const stats=s.worker.transfers();
+  assert.equal(stats.playbackPolls,1);
+  assert.equal(stats.playbackFirstPairMs,31000);
+  assert.equal(stats.dualReads,1);
+  assert.ok(!JSON.stringify(stats).includes(siteCid));
+  await s.worker.close();
+});
+for(const mode of ["фон","нет карточки","нет прав","тот же владелец","разгрузка","недавний ответ","устаревший клиент","звонок","отмена","другая вкладка"])
+test("нет лишнего опроса при просмотре через Tor — "+mode,async t=>{
+  const s=await keeperPair(t,mode==="нет прав"?2:mode==="тот же владелец"?"twoDevices":"reserve");
+  await s.emit({type:"replicas",index:0,selective:true,offer:replicaOffer(siteCid)});
+  if(mode==="нет карточки"){
+    // Третий контакт подключён, но его карточка не проверена.
+    await s.emit({type:"replicas",index:1,selective:true,offer:{...replicaOffer("other"),relief:true}});
+  }else if(["разгрузка","недавний ответ","устаревший клиент"].includes(mode)){
+    const offer=replicaOffer("other");
+    if(mode==="разгрузка")offer.relief=true;
+    await s.emit({type:"replicas",index:1,selective:mode!=="устаревший клиент",offer});
+    if(mode!=="недавний ответ")s.advance(4000);
+  }else await s.update(1,null);
+  const read=()=>s.worker.lookupVolume(siteCid,()=>{if(mode==="отмена")throw Error();},
+    ["a","b"],async()=>{},mode==="фон"?{}:{playback:{}});
+  if(mode==="звонок")s.worker.setVoicePriority(true);
+  if(["звонок","отмена"].includes(mode))await assert.rejects(read());
+  else {
+    for(let i=1;i<=(mode==="другая вкладка"?2:1);i++){
+      const part=read();
+      await t.waitFor(()=>assert.equal(s.sent().length,i));
+      await s.finish(0,i);
+      await part;
+    }
+  }
+  assert.equal(s.polls().length,mode==="другая вкладка"?1:0);
+  await s.worker.close();
+});
+
 for (const mode of ["параллельно","при начатой передаче","при молчании второго","при отказе второго","при отзыве копии","при исчезновении тома","при обновлении объявления"])
 test("две части видео от разных владельцев "+mode,async t=>{
   const fallback=mode!=="параллельно" && mode!=="при обновлении объявления" && mode!=="при начатой передаче";

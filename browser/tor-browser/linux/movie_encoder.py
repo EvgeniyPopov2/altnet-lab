@@ -41,8 +41,35 @@ def available():
     return int(mem.split()[0])*1024
 
 
+def estimate(rate, duration):
+    return int((rate+96)*1000*duration/8*1.22) + 128*1024
+
+
+def power_ready():
+    # Только системные показания. Если модуль датчиков недоступен, остаёмся
+    # в обычном режиме. Изолированным процессам датчики не передаются.
+    try:
+        from network_store import battery_state, temperature
+        battery, draining = battery_state()
+        temp = temperature()
+        return (battery is None or draining is False) and (temp is None or temp < 80)
+    except (ImportError, OSError, ValueError):
+        return False
+
+
+def parallel_limits(levels, duration, cores, budget):
+    if cores < 4 or len(levels) < 2:
+        return []
+    # Две независимые области вывода. Даже при превышении битрейта общий
+    # лимит всех версий не больше исходной квоты и свободной временной памяти.
+    caps = [max(MIB, 2*estimate(level["rate"], duration)) for level in levels]
+    if sum(caps) > budget or available() < 3584*MIB + sum(caps) or not power_ready():
+        return []
+    return caps
+
+
 def pick(width, height, duration, cores, total_mem, budget, ceiling):
-    """Фиксированная лестница, без увеличения разрешения и параллельных кодировщиков."""
+    """Фиксированная лестница, без увеличения разрешения исходника."""
     require(2 <= width <= 8192 and 2 <= height <= 8192 and width*height <= 34_000_000)
     require(2 <= duration <= 86400 and math.isfinite(duration))
     cap = 360 if cores < 2 or total_mem < 1400*MIB else 720 if cores < 4 or total_mem < 3000*MIB else 1080
@@ -56,10 +83,10 @@ def pick(width, height, duration, cores, total_mem, budget, ceiling):
         if w > 3840 or (levels and h == levels[-1]["height"]):
             break
         # Запас на отклонение битрейта, контейнер и адресацию томов.
-        estimate = int((rate+96)*1000*duration/8*1.22) + 128*1024
-        if estimate > left:
+        size = estimate(rate,duration)
+        if size > left:
             break
-        left -= estimate
+        left -= size
         levels.append(dict(width=w, height=h, rate=rate))
     require(levels, "space")
     return levels
@@ -89,7 +116,9 @@ def input_args(container):
     return args+["-i", "/proc/self/fd/0"]
 
 
-def limits(max_size):
+def limits(max_size, cpus=None):
+    if cpus:
+        os.sched_setaffinity(0,cpus)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_FSIZE, (max_size, max_size))
     resource.setrlimit(resource.RLIMIT_AS, (1536*MIB, 1536*MIB))
@@ -136,71 +165,111 @@ class Encoder:
         self.files = []
         self.sizes = []
         self.levels = []
-        self.child = None
-        self.percent = 0
+        self.running = {}
+        self.serial = False
+        self.cpus = None
+        self.overall = 0
         self.read_index = 0
-        self.tail = b""
 
     def push(self, data):
         require(not self.levels and 0 < len(data) <= CHUNK and self.source.tell()+len(data) <= self.size)
         require(shutil.disk_usage("/dev/shm").free > len(data)+32*MIB and available() > 384*MIB, "space")
         self.source.write(data)
 
-    def launch(self):
-        level = self.levels[len(self.sizes)]
-        room = min(self.budget-sum(self.sizes), shutil.disk_usage("/dev/shm").free-32*MIB)
+    def launch(self, index):
+        level = self.levels[index]
+        limited = bool(self.caps) and not self.serial
+        reserved = sum(task["room"] for task in self.running.values())
+        room = min(self.budget-sum(self.sizes)-reserved,
+                   shutil.disk_usage("/dev/shm").free-32*MIB-reserved)
+        if limited:
+            room = min(room,self.caps[index])
         require(room > 0 and available() > 384*MIB, "space")
-        self.source.seek(0)
+        # Дочерние процессы получают независимые дескрипторы только для чтения.
+        self.source.flush()
         target = tempfile.TemporaryFile(dir="/dev/shm")
-        self.files.append(target)
+        self.files[index]=target
+        threads = min(self.threads,(len(self.cpus)+1)//2) if limited else self.threads
         filters = "fps={},scale={}:{}:flags=bicubic,setsar=1".format(self.fps,level["width"],level["height"])
         args = sandbox("ffmpeg")+["-nostdin", "-y", "-nostats", "-progress", "pipe:2",
-                                  "-filter_threads", "1", "-threads", str(self.threads)]
+                                  "-filter_threads", "1", "-threads", str(threads)]
         args += input_args(self.container)
         args += ["-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
-                 "-vf", filters, "-pix_fmt", "yuv420p", "-c:v", "libvpx-vp9", "-threads", str(self.threads),
+                 "-vf", filters, "-pix_fmt", "yuv420p", "-c:v", "libvpx-vp9", "-threads", str(threads),
                  "-deadline", "good", "-cpu-used", "4", "-lag-in-frames", "0",
                  "-row-mt", "1", "-tile-columns", "1" if level["height"] >= 720 else "0",
                  "-reserve_index_space", str(index_space(self.duration)),
                  "-b:v", str(level["rate"])+"k", "-g", str(2*self.fps), "-keyint_min", str(2*self.fps),
                  "-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "libopus", "-ac", "2",
                  "-ar", "48000", "-b:a", "96k", "-fflags", "+bitexact", "-f", "webm", "/proc/self/fd/1"]
-        self.child = subprocess.Popen(args,stdin=self.source,stdout=target,stderr=subprocess.PIPE,
-                                      preexec_fn=lambda:limits(room))
-        os.set_blocking(self.child.stderr.fileno(), False)
-        self.percent = 0
-        self.tail = b""
+        with open(f"/proc/self/fd/{self.source.fileno()}","rb") as source:
+            child = subprocess.Popen(args,stdin=source,stdout=target,stderr=subprocess.PIPE,
+                                     preexec_fn=lambda:limits(room,self.cpus))
+        self.running[index]=dict(child=child,room=room,limited=limited,percent=0,tail=b"")
+        os.set_blocking(child.stderr.fileno(),False)
 
     def poll(self):
         if not self.levels:
             require(self.source.tell()==self.size)
             w,h,self.duration,self.fps = inspect(self.source,self.container)
             self.levels = pick(w,h,self.duration,self.cores,self.memory,self.budget,self.ceiling)
-            self.launch()
-        if self.child is not None:
-            code = self.child.poll()
-            raw = self.child.stderr.read(65536) or b""
-            lines = (self.tail+raw).split(b"\n")
-            self.tail = lines.pop()[-256:]
+            self.caps = parallel_limits(self.levels,self.duration,self.cores,self.budget)
+            self.pending = list(range(len(self.levels)))
+            self.files = [None]*len(self.levels)
+            self.sizes = [0]*len(self.levels)
+            if self.caps:
+                # Полная версия самая долгая. Пока она готовится, второй
+                # процесс последовательно обрабатывает малые разрешения.
+                self.pending.insert(0,self.pending.pop())
+                self.cpus = sorted(os.sched_getaffinity(0))[:min(6,self.cores-1)]
+        for index,task in list(self.running.items()):
+            child=task["child"]
+            code=child.poll()
+            raw=child.stderr.read(65536) or b""
+            lines=(task["tail"]+raw).split(b"\n")
+            task["tail"]=lines.pop()[-256:]
             for line in lines:
                 if line.startswith(b"out_time_us=") and line[12:].isdigit():
-                    self.percent = min(99, int(int(line[12:])/10000/self.duration))
-            if code is not None:
-                self.child.stderr.close()
-                self.child = None
-                length = self.files[-1].seek(0,2)
-                require(code==0 and 0<length<=self.budget-sum(self.sizes), "encode")
-                self.files[-1].seek(0)
-                self.sizes.append(length)
-                if len(self.sizes)<len(self.levels):
-                    self.launch()
-                else:
-                    self.source.close()
-        return dict(levels=[v["height"] for v in self.levels], completed=len(self.sizes),
-                    progress=self.percent, sizes=self.sizes if not self.child else [])
+                    task["percent"]=min(99,int(int(line[12:])/10000/self.duration))
+            if code is None:
+                continue
+            child.stderr.close()
+            del self.running[index]
+            f=self.files[index]
+            length=f.seek(0,2)
+            if task["limited"] and length>=task["room"]:
+                # Сложная сцена исчерпала свою долю. После остальных задач
+                # повторяем только эту дорожку с оставшейся общей квотой.
+                f.close()
+                self.files[index]=None
+                self.pending.append(index)
+                self.serial=True
+                continue
+            require(code==0 and 0<length<=self.budget-sum(self.sizes),"encode")
+            f.seek(0)
+            self.sizes[index]=length
+        while self.pending and len(self.running)<(2 if self.caps and not self.serial else 1):
+            if self.running and (available()<2048*MIB or not power_ready() or
+                    shutil.disk_usage("/dev/shm").free < sum(self.caps)+32*MIB):
+                self.serial=True
+                break
+            self.launch(self.pending.pop(0))
+        done=sum(bool(s) for s in self.sizes)
+        if not self.running:
+            require(done==len(self.levels))
+            self.source.close()
+        result=dict(levels=[v["height"] for v in self.levels],completed=done,
+                    progress=next((v["percent"] for v in self.running.values()),99),
+                    sizes=self.sizes if not self.running else [])
+        if self.caps and self.running:
+            result["active"]=[self.levels[i]["height"] for i in sorted(self.running)]
+            total=100*done+sum(task["percent"] for task in self.running.values())
+            self.overall=max(self.overall,total//len(self.levels))
+            result["overall"]=self.overall
+        return result
 
     def read(self):
-        require(self.levels and len(self.sizes)==len(self.levels) and self.read_index<len(self.files))
+        require(self.levels and all(self.sizes) and not self.running and self.read_index<len(self.files))
         f = self.files[self.read_index]
         data = f.read(CHUNK)
         require(data)
@@ -210,14 +279,17 @@ class Encoder:
         return data
 
     def close(self):
-        if self.child is not None:
-            if self.child.poll() is None:
-                self.child.kill()
-            self.child.wait()
-            self.child.stderr.close()
+        for task in self.running.values():
+            child=task["child"]
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+            child.stderr.close()
+        self.running.clear()
         self.source.close()
         for f in self.files:
-            f.close()
+            if f is not None:
+                f.close()
 
 
 def send(value):
@@ -266,4 +338,6 @@ def main():
 
 
 if __name__=="__main__":
+    # В режиме python -I путь к установленным модулям не добавляется автоматически.
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
     main()

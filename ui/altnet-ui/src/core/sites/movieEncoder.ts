@@ -54,7 +54,7 @@ export async function encodeMovie(source: File, mode: Exclude<Encoding,"source">
       if(!isRecord(row) || !Array.isArray(row.levels) || !Array.isArray(row.sizes) ||
          !row.levels.length || row.levels.length>3 || !row.levels.every(n=>Number.isSafeInteger(n)&&n>=2&&n<=1080) ||
          typeof row.completed!=="number" || !Number.isInteger(row.completed) || row.completed<0 || row.completed>row.levels.length ||
-         typeof row.progress!=="number" || row.progress<0 || row.progress>100)throw Error(messages.encode);
+         typeof row.progress!=="number" || !Number.isFinite(row.progress) || row.progress<0 || row.progress>100)throw Error(messages.encode);
       levels=row.levels;
       if(row.sizes.length){
         sizes=row.sizes;
@@ -63,8 +63,19 @@ export async function encodeMovie(source: File, mode: Exclude<Encoding,"source">
            sizes.reduce((n,k)=>n+k,0)>Math.min(available,MAX_FILM))throw Error(messages.encode);
         break;
       }
-      notice("Готовим "+levels[row.completed]+"p · "+(row.completed+1)+" из "+levels.length,
-        10+Math.floor(72*(row.completed+row.progress/100)/levels.length));
+      if(row.completed===levels.length)throw Error(messages.encode);
+      if(row.active!==undefined || row.overall!==undefined){
+        const {active,overall}=row;
+        if(!Array.isArray(active) || !active.length || active.length>2 ||
+           active.length+row.completed>levels.length || active.some(h=>!levels.includes(h)) ||
+           new Set(active).size!==active.length || typeof overall!=="number" ||
+           !Number.isInteger(overall) || overall<0 || overall>=100)throw Error(messages.encode);
+        notice("Готовим "+active.map(h=>h+"p").join(" и ")+" · готово "+row.completed+" из "+levels.length,
+          10+Math.floor(72*overall/100));
+      }else{
+        notice("Готовим "+levels[row.completed]+"p · "+(row.completed+1)+" из "+levels.length,
+          10+Math.floor(72*(row.completed+row.progress/100)/levels.length));
+      }
       await new Promise(resolve=>setTimeout(resolve,300));
     }
     const files:File[]=[];

@@ -488,12 +488,43 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
     }
   }
 
+  // Ключ — документ нативной вкладки. Не храним CID, адрес или список
+  // контактов и не создаём таймеров, продолжающих работу после закрытия.
+  const playing=new WeakMap();
+  function findPlaybackPeer(child,first,now){
+    if(!snapshot?.replicaScope || now<nextInventoryRefresh || phase!=="listening" ||
+       voicePriority || child!==proc || reads.size || offers.get(first.r.index)!==first.offer ||
+       !usable(first.r,first.offer,now))return;
+    // Если один хранитель уже найден, обычный поиск больше не запрашивает
+    // списки. При первом чтении фильма будим опрос ещё одного владельца.
+    // Данные ему можно запросить только после проверки новой метки тома.
+    const other=snapshot.routes.find(r=>{
+      const issuer=snapshot.peers[r.index]?.issuer,offer=offers.get(r.index);
+      return issuer && issuer!==first.owner && r.host && r.showcase && sources.has(r.index) &&
+        r.expires>now/1000 && !(cooldown.get(r.index)>now) && !offer?.relief &&
+        (!offer || (offer.selective && offer.readyUntil<=now));
+    });
+    if(!other)return;
+    nextInventoryRefresh=now+30000;
+    countTransfer("inventoryRequests");
+    countTransfer("playbackPolls");
+    // Успех опроса не является условием выдачи уже доступной части.
+    void child.stdin.write(JSON.stringify({refreshOffers:[other.index]})+"\n").catch(()=>{});
+  }
+
   async function lookupVolume(cid,scope,select,verifyPart,options={}){
     valid();scope();
     if(!Array.isArray(select)||!select.length||select.length>64||new Set(select).size!==select.length||
        !/^b[a-z2-7]{58}$/.test(cid)||voicePriority)throw Error();
     const child=proc;
-    if(child && !reads.size && select.length>=2){
+    const doc=options.playback;
+    let play=doc && playing.get(doc);
+    const opening=doc && !play;
+    if(opening){
+      play={start:Date.now(),paired:false};
+      playing.set(doc,play);
+    }
+    if(child && !reads.size && (select.length>=2 || opening)){
       const picks=[],owners=new Set(),used=new Set();
       const check=()=>{
         valid();scope();
@@ -505,10 +536,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
         picks.push(target);
       }
       check();
+      if(opening && picks.length===1)findPlaybackPeer(child,picks[0],Date.now());
       const a=rate(picks[0]?.r.index),b=rate(picks[1]?.r.index);
-      if(!reads.size && ((picks.length===2 && !(b && a>=2*b && select.length===2)) ||
+      if(!reads.size && select.length>=2 && ((picks.length===2 && !(b && a>=2*b && select.length===2)) ||
          (picks.length===1 && select.length>=8))){
-        return parallelParts(child,picks,owners,used,cid,scope,select,verifyPart);
+        return parallelParts(child,picks,owners,used,cid,scope,select,verifyPart,play);
       }
     }
     const data=await lookup(cid,scope,options.whole?undefined:select,!!options.opening,!!options.refresh,verifyPart);
@@ -516,7 +548,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
     return [data];
   }
 
-  async function parallelParts(child,picks,owners,used,cid,scope,select,verifyPart){
+  async function parallelParts(child,picks,owners,used,cid,scope,select,verifyPart,play){
     const queue=select.slice(),results=[],completed=new Map(),verified=new Set(),failed=new Set();
     const deadline=Date.now()+105000,initial=new Set(picks.map(p=>p.r.index));
     let requested=0,reassigned=0,retained=0,discardedBytes=0,grace;
@@ -599,6 +631,10 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
       if(queue.length || verified.size!==select.length)throw Error("Проверенных блоков недостаточно");
       if(completed.size>1){
         countTransfer("dualReads");
+        if(play && !play.paired){
+          play.paired=true;
+          transfers.playbackFirstPairMs=Math.max(0,Date.now()-play.start);
+        }
         transfers.parallelBlocks=(transfers.parallelBlocks??0)+select.length;
         transfers.lastSplit=[...completed.values()];
       }

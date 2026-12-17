@@ -47,6 +47,10 @@ def main(installed=None,nodes=nodes):
         sys.argv.remove("--studio-only")
     preview_cache="--preview-cache" in sys.argv[3:]
     if preview_cache:sys.argv.remove("--preview-cache")
+    returned="--return-holder" in sys.argv[3:]
+    if returned:
+        assert installed and "--cold-reader" in sys.argv[3:] and "--stream-hd" in sys.argv[3:]
+        sys.argv.remove("--return-holder")
     hd="--stream-hd" in sys.argv[3:]
     if hd:
         assert installed and set(sys.argv[3:])-{"--cold-reader"}=={"--stream-hd","--movie","--auto","--mirror","--encode"}
@@ -465,7 +469,11 @@ def main(installed=None,nodes=nodes):
             if movie:
                 order('node1','movie-publish')
                 if not mirror:order('node3','movie-publish')
-                cid=receive('node1','published')['cid']
+                publication=receive('node1','published')
+                cid=publication['cid']
+                if hd:
+                    result['preparation']=publication['preparation']
+                    log(result['preparation'])
                 if mirror:
                     log('only node1 received input files')
                     if not encode:time.sleep(70)
@@ -498,6 +506,10 @@ def main(installed=None,nodes=nodes):
                 # Отдельный сценарий открывает адрес немедленно. Для проверки
                 # двух хранителей даём обеим парам обменяться объявлениями томов.
                 result['readerPreWaitSeconds']=0 if cold else 70
+                if returned:
+                    order('node3','movie-holder-return')
+                    result['mirrorPauseSeconds']=receive('node3','returned')['seconds']
+                    log({'mirrorPauseSeconds':result['mirrorPauseSeconds']})
                 if not cold:time.sleep(70)
                 guests['node2'].send({'op':'movie-read','cid':cid,'encoded':encode,'cold':cold,'hd':hd})
                 result['encodedFromOneFile']=encode
@@ -510,6 +522,10 @@ def main(installed=None,nodes=nodes):
                     monitor=runpy.run_path(str(root/'tests/ubuntu-workspace.py'))
                     monitor['check_auto_video'](result['movie']['playback'])
                     monitor['check_playback'](result['movie']['playback'])
+                    if returned:
+                        assert result["movie"]["dualReads"]>0
+                        assert metrics["delivery"]["playbackPolls"]==1
+                        assert 0<metrics["delivery"]["firstPairMs"]<metrics["playback"]["wall"]*1000
                 for n in nodes:order(n,'finish')
                 for n in nodes:receive(n,'finished');guests[n].finish()
                 result['locked']=True

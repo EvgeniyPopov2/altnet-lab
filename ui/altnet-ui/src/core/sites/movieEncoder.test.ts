@@ -65,7 +65,25 @@ it.each([["space","квоте"],["tools","изоляция"],["decode","проч
   expect(ops()).toEqual(["start","cancel"]);
 });
 
+it("показывает работающие версии и суммарный прогресс, читает в порядке разрешений",async()=>{
+  const notice=vi.fn();
+  const levels=[360,720,1080];
+  start().mockResolvedValueOnce([{levels,completed:0,progress:15,overall:10,active:[360,1080],sizes:[]}])
+    .mockResolvedValueOnce([{levels,completed:2,progress:80,overall:93,active:[720],sizes:[]}])
+    .mockResolvedValueOnce([{levels,completed:3,progress:99,sizes:[1,2,3]}])
+    .mockResolvedValueOnce(data(1)).mockResolvedValueOnce(data(2)).mockResolvedValueOnce(data(3));
+  const result=await encodeMovie(file(),"auto","anon",50,notice,new AbortController().signal);
+  expect(notice).toHaveBeenCalledWith("Готовим 360p и 1080p · готово 0 из 3",17);
+  expect(notice).toHaveBeenCalledWith("Готовим 720p · готово 2 из 3",76);
+  expect(result.map(f=>f.size)).toEqual([1,2,3]);
+});
+
 it.each([
+  {levels:[360,720],sizes:[],completed:0,active:[360,360],overall:2},
+  {levels:[360,720],sizes:[],completed:0,active:[1080],overall:2},
+  {levels:[360,720],sizes:[],completed:0,active:[720],overall:NaN},
+  {levels:[360,720],sizes:[],completed:1,active:[360,720],overall:50},
+  {levels:[360],sizes:[],completed:1},
   {levels:[],sizes:[3],completed:1},
   {levels:[360],sizes:[0],completed:1},
   {levels:[360,720],sizes:[9,42],completed:2},
