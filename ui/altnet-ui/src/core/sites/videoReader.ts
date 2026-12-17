@@ -49,9 +49,14 @@ export async function videoReader(file: VideoFile): Promise<VideoReader | null> 
     const rotation = await video.getRotation();
     const codec = vc, config = vd;
     const length = duration;
+    let lastEnd = -1;
 
     async function part(time: number): Promise<VideoPart> {
       if (!Number.isFinite(time) || time < 0 || time >= length || input.disposed) throw new Error("Видео закрыто или позиция недоступна.");
+      // Только при последовательном воспроизведении объединяем соседние блоки.
+      // Индекс, старт и переход к другой позиции не ждут опережающего чтения.
+      file.planRead?.(Math.abs(time - lastEnd) < 0.08 ? (file.size / length) * 6 : 0);
+      lastEnd = -1;
       const key = await frames.getKeyPacket(time + 0.0001) ?? await frames.getFirstKeyPacket();
       if (!key || key.timestamp > time + 1) throw new Error("Нет опорного кадра.");
       const start = Math.max(0, key.timestamp);
@@ -105,6 +110,7 @@ export async function videoReader(file: VideoFile): Promise<VideoReader | null> 
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const piece of pieces) { bytes.set(piece, offset); offset += piece.length; }
+      lastEnd = end;
       return { mime, duration: length, start, end, bytes };
     }
     return { height:await video.getDisplayHeight(), duration:length, mime, part, dispose: () => input.dispose() };

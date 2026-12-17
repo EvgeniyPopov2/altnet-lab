@@ -9,7 +9,7 @@ const builder=process.argv.includes("--builder");
 const encoded=process.env.ALTNET_TEST_WEBM_DIR;
 const files=encoded?await Promise.all([360,720,1080].map(async h=>({
   name:h+".webm",mimeType:"video/webm",buffer:await readFile(join(encoded,h+".webm")),
-}))):JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs"],{maxBuffer:6*1024**2})).map((s,i)=>({
+}))):JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--buffer"],{maxBuffer:12*1024**2})).map((s,i)=>({
   name:i+".webm",mimeType:"video/webm",buffer:Buffer.from(s,"base64"),
 }));
 const bundle=await build({stdin:{contents:`
@@ -139,7 +139,8 @@ for(const engine of [firefox,chromium]){
   await shot("library");
   await page.locator("[data-film-store]").click();
   await page.locator("[data-film-result=saved]").waitFor({timeout:8000});
-  assert(await page.evaluate(()=>window.cachedIndex?.byteLength>0));
+  // Подтверждение закрепления и запись проверенного индекса в кэш асинхронны.
+  await page.waitForFunction(()=>window.cachedIndex?.byteLength>0,undefined,{timeout:8000});
   await page.getByText("Хранить по ссылке").click();
   await page.locator("[data-film-address]").fill(address);
   await page.locator("[data-film-prepare]").click();
@@ -166,8 +167,9 @@ for(const engine of [firefox,chromium]){
   await frame.locator("video[src]").waitFor({timeout:8000});
   await v.evaluate(el=>el.play());
   const levels=[];
-  async function see(h){
-    for(let i=0;i<130;i++){
+  async function see(h,buffered=0){
+    // Уже принятые фрагменты должны доиграть в прежнем качестве.
+    for(let i=0;i<130+Math.ceil(buffered*10);i++){
       const ok=await v.evaluate((el,h)=>!el.error && el.videoHeight===h && el.currentTime>0.1 && el.src.startsWith("blob:"),h);
       if(ok){levels.push(h);return;}
       await page.waitForTimeout(100);
@@ -193,11 +195,13 @@ for(const engine of [firefox,chromium]){
   const bounds=await v.evaluate(el=>[el.clientWidth,el.ownerDocument.documentElement.scrollWidth,el.ownerDocument.documentElement.clientWidth]);
   assert(bounds[0]>width*0.55 && bounds[1]<=bounds[2],JSON.stringify(bounds));
   await shot("adaptive");
+  const reserve=await v.evaluate(el=>el.buffered.end(0)-el.currentTime);
+  assert(reserve>1 && reserve<30);
   await page.evaluate(()=>window.slow=true);
-  await see(180);
+  await see(180,reserve);
   assert(await page.evaluate(()=>window.didSlow));
   await see(360);
   assert.deepEqual(errors,[]);
-  console.log(engine.name(),width,"auto",JSON.stringify(levels));
+  console.log(engine.name(),width,"auto",JSON.stringify(levels),"buffered",reserve.toFixed(2));
  }finally{await browser.close();}
 }

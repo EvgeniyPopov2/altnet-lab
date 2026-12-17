@@ -170,6 +170,20 @@ describe("проверяемый IPLD-пакет сайта", () => {
     await expect(file.read(boundary*3,boundary*3+80)).rejects.toThrow(/целостности/);
     corrupt=false;
     expect(await file.read(boundary*3,boundary*3+80)).toEqual(data.slice(boundary*3,boundary*3+80));
+    // Соседние блоки при просмотре, но без новой передачи по попаданию в кэш.
+    file.planRead!(Number.MAX_SAFE_INTEGER);
+    const before=fetch.mock.calls.length;
+    expect(await file.read(0,8)).toEqual(data.slice(0,8));
+    expect(fetch).toHaveBeenCalledTimes(before);
+    const where=boundary*4;
+    expect(await file.read(where,where+20)).toEqual(data.slice(where,where+20));
+    const requested=fetch.mock.calls.at(-1)![0];
+    expect(Array.isArray(requested) && requested.length).toBe(2);
+    expect(await file.read(boundary*5,boundary*5+2)).toEqual(data.slice(boundary*5,boundary*5+2));
+    expect(fetch).toHaveBeenCalledTimes(before+1);
+    file.planRead!(0);
+    expect(await file.read(boundary*2,boundary*2+8)).toEqual(data.slice(boundary*2,boundary*2+8));
+    expect(fetch.mock.calls.at(-1)![0]).toHaveLength(1);
     active=false;
     await expect(file.read(0,8)).rejects.toThrow(/закрыта/);
   });

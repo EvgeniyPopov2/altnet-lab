@@ -132,6 +132,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
     for(const job of reads.values())job.finish(false);
   }
   const retryRead=Symbol("retryRead");
+  const yieldEmpty=Symbol("yieldEmpty");
   function sitePart(event){
     const job=reads.get(event.lookup);
     if(!job)return; // ответ после отмены
@@ -559,11 +560,16 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
           results.push({first:select.indexOf(ids[0]),data});
           for(const id of ids)verified.add(id);
           completed.set(r.index,(completed.get(r.index)??0)+ids.length);
-        }catch{
+        }catch(error){
           session();
           failed.add(target);
           activeVolumes.delete(target);
-          cooldown.set(r.index,Date.now()+90000);
+          // Если клиент сам уступил ещё пустую порцию освободившемуся каналу,
+          // это не отказ хранителя. Пробуем его снова на следующем диапазоне
+          // после короткой паузы и всех обычных проверок объявления и профиля.
+          const yielded=error===yieldEmpty && !target.received;
+          cooldown.set(r.index,Date.now()+(yielded?6000:90000));
+          if(yielded)countTransfer("deferredParts");
           queue.unshift(...ids);
           retained=Math.max(retained,verified.size);
           reassigned+=ids.length;
@@ -579,7 +585,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
       const last=picks[1-i];
       if(last?.empty?.() && grace===undefined){
         const cancelEmpty=last.cancelIfEmpty;
-        grace=after(()=>cancelEmpty?.(),3000);
+        grace=after(()=>cancelEmpty?.(yieldEmpty),3000);
       }
     }
     for(const target of picks)activeVolumes.add(target);

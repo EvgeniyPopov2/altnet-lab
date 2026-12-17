@@ -20,6 +20,7 @@ def main(args):
         fixture=["node","tests/showcase-media.mjs"]
         if args.stream_video:fixture.append("--stream")
         if args.keeper_album:fixture.append("--album")
+        if args.playback_cut:fixture.append("--continuity")
         header,media=subprocess.check_output(fixture,cwd=root.parent/"ui/altnet-ui",timeout=60).split(b"\n",1)
         small,large=(8,24) if args.keeper_album else (1,3)
         assert len(header)==59 and small*1024**2<len(media)<large*1024**2
@@ -277,6 +278,41 @@ def main(args):
                 confirm(c,1)
                 passed("firstReceiptInOpenPanel")
                 assert not status(b)["has"] and not status(b)["cached"]
+                if args.playback_cut:
+                    # Две независимые закреплённые копии исключают случай, когда
+                    # читатель выбирает только автора и хранитель ничего не передаёт.
+                    confirm(b,2)
+                    assert not status(a)["cached"] and not status(a)["has"]
+                    assert b.cmd("edit_showcase",cid=args.cid)==ids[1]
+                    wait(lambda:a.cmd("has_showcase",id=ids[1],cid=args.cid),bool,"карточка второго хранителя",120)
+                    passed("twoKeepersReady")
+                    monitor=runpy.run_path(str(root/'ubuntu-workspace.py'))
+                    a.stdin.write(json.dumps(dict(op="open_demand",id=ids[1],cid=args.cid,
+                                                  progressive=True,playback=True))+"\n")
+                    a.stdin.flush()
+                    def packet(ep):
+                        row=json.loads(ep.stdout.readline())
+                        if "error" in row:raise RuntimeError(row["error"][:160])
+                        return row
+                    assert packet(a)=={"playing":True}
+                    seen=time.monotonic()
+                    passed("videoPlaying")
+                    time.sleep(6)
+                    c.stdin.write(json.dumps(dict(op="fast_cut_range",playback=True))+"\n")
+                    c.stdin.flush()
+                    assert packet(c)=={"armed":True}
+                    delta=packet(c)["ok"]
+                    at=time.monotonic()-seen
+                    passed("keeperDisconnected")
+                    sent=status(b)["sent"]
+                    report["playback"]=monitor["continuity"](packet(a)["ok"],at)
+                    report["transport"]=dict(chargedDelta=delta,afterCut=status(b)["sent"]-sent)
+                    print(report["playback"],report["transport"],flush=True)
+                    assert delta>=96*1024 and report["transport"]["afterCut"]>256*1024
+                    monitor["check_continuity"](report["playback"])
+                    passed("playbackContinued")
+                    report["accepted"]=True
+                    return
                 assert b.cmd("open_showcase",id=ids[0],cid=args.cid,progressive=True,streaming=True,measure=True)
                 played=wait(lambda:status(b),lambda row:row["samples"]>=2,"real media measurements",20)
                 report["playback"]={key:played[key] for key in ("samples","choices","best","other")}
@@ -503,6 +539,10 @@ def main(args):
                 assert b.cmd("open_showcase",id=ids[0],cid=args.cid)
                 passed("signedVoteAndVerifiedSiteFromCard")
         report['accepted']=True
+    except BaseException:
+        # Нештатное закрытие гостя отменяет и досрочный успех проверки плеера.
+        report['accepted']=False
+        raise
     finally:
         with args.out.open('x') as f:json.dump(report,f,indent=2)
 
@@ -519,6 +559,7 @@ if __name__=="__main__":
     method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
     parser.add_argument("--neighbors",action="store_true",help="Цепочка node1 → node2 → node3. Проверка отдельного согласия и чтения без автора")
     parser.add_argument("--demand",action="store_true",help="Проверить спрос по чтению разными владельцами и реакцию на заполнение хранилища")
+    parser.add_argument("--playback-cut",action="store_true",help="Отключить хранителя при воспроизведении ролика со звуком")
     parser.add_argument("--interrupt",action="store_true",help="Оборвать передачу в одноразовом профиле node3 во время выборки")
     parser.add_argument("--adaptive",action="store_true",help="Сравнить SHA-256 диапазона у двух хранителей и после просьбы разгрузить одного")
     parser.add_argument("--keeper-album",action="store_true",help="Восемь страниц вместо одной в проверке --keeper-rate")
@@ -535,6 +576,8 @@ if __name__=="__main__":
     if args.network_center and not (args.large and args.movie and args.mirror):parser.error("--network-center requires --movie --mirror --large")
     if args.stream_video and not args.progressive:parser.error("--stream-video requires --progressive")
     if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")
+    if args.playback_cut and (args.adaptive or args.interrupt or not args.keeper_album):
+        parser.error("--playback-cut requires --keeper-rate --keeper-album without --adaptive or --interrupt")
     if args.interrupt and not (args.adaptive and args.keeper_album):parser.error("--interrupt requires --adaptive --keeper-album")
     if args.adaptive and not args.keeper_rate:parser.error("--adaptive requires --keeper-rate")
     if args.keeper_album and not args.keeper_rate:parser.error("--keeper-album requires --keeper-rate")

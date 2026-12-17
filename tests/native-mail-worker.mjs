@@ -976,6 +976,37 @@ test("при отказе обеих копий Tor без подтверждё�
   assert.equal(s.worker.transfers().lastRecovery,undefined);
   await s.worker.close();
 });
+for(const mode of ["уступил","ошибка","отзыв"])
+test("резерв при следующем чтении видео Tor, "+mode,async t=>{
+  const s=await keeperPair(t,2);
+  for(const index of [0,1])
+    await s.emit({type:"replicas",index,selective:true,offer:replicaOffer(siteCid)});
+  const read=()=>s.worker.lookupVolume(siteCid,()=>{},["a","b"],async()=>{});
+  const first=read();
+  await t.waitFor(()=>assert.equal(s.sent().length,2));
+  await s.finish(0);
+  if(mode==="ошибка")await s.emit({type:"site",lookup:2,index:1,end:false});
+  else {
+    await t.waitFor(()=>assert.ok(s.scheduled.has(3000)));
+    s.scheduled.get(3000)();
+  }
+  await t.waitFor(()=>assert.equal(s.sent().length,3));
+  await s.finish(0,3);
+  await first;
+  assert.equal(s.worker.transfers().deferredParts??0,Number(mode!=="ошибка"));
+  if(mode==="отзыв")await s.update(1,null);
+  for(const delta of [5500,700]){
+    s.advance(delta);
+    const start=s.sent().length;
+    const result=read();
+    await t.waitFor(()=>assert.ok(s.sent()[start]));
+    const all=s.sent().slice(start);
+    assert.deepEqual(all.map(r=>r.index),mode==="уступил" && delta===700?[0,1]:[0]);
+    for(const r of all)await s.finish(r.index,r.lookup);
+    await result;
+  }
+  await s.worker.close();
+});
 for(const mode of ["обрыв","зависание","отзыв","другой CID","разгрузка","одновременный отказ"])
 test("замена во время чтения Tor, "+mode,async t=>{
   const s=await keeperPair(t);

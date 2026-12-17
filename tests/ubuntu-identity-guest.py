@@ -566,7 +566,7 @@ class Panel:
                 print(json.dumps({"armed":True}),flush=True)
                 while time.monotonic()<end:
                     delta=counter()-start
-                    if delta>=1280*1024:
+                    if delta>=(96 if data.get("playback") else 1280)*1024:
                         assert is_worker(path)
                         signal.pidfd_send_signal(handle,signal.SIGTERM)
                         return delta
@@ -792,6 +792,25 @@ class Panel:
                     for i in [1,2]:
                         assert media("imgs["+str(i)+"].scrollIntoView();return true;")
                         wait(lambda:media("return imgs["+str(i)+"].naturalWidth>100;"),"прокрутка",40)
+                    if data.get("playback"):
+                        def start_player():
+                            self.b.script(native["WINDOW"]+"w.focus();b.focus();")
+                            x,y=media("""
+                              if (v.currentSrc || v.hasAttribute('src'))return false;
+                              v.removeAttribute("muted");v.muted=false;v.volume=1;
+                              const button=d.querySelector(".alt-media-load");
+                              f.scrollIntoView({block:"center",behavior:"instant"});
+                              button.scrollIntoView({block:"center",behavior:"instant"});
+                              const rect=f.getBoundingClientRect(),r=button.getBoundingClientRect();
+                              const x=r.x+r.width/2,y=r.y+r.height/2;
+                              if(d.elementFromPoint(x,y)!==button)return false;
+                              return [rect.x+f.clientLeft+x,rect.y+f.clientTop+y];
+                            """)
+                            dx,dy=self.b.script(native["WINDOW"]+"""
+                              const r=b.getBoundingClientRect();return [w.mozInnerScreenX+r.x,w.mozInnerScreenY+r.y];
+                            """)
+                            subprocess.run(["xdotool","mousemove",str(round(dx+x)),str(round(dy+y)),"click","1"],check=True)
+                        return native["watch_video"](media,start_player,lambda:print('{"playing":true}',flush=True))
                     assert media("""if(v.currentSrc || v.hasAttribute('src'))return false;
                       v.muted=true;v.scrollIntoView();d.querySelector('.alt-media-load').click();return true;""")
                     wait(lambda:media("return !v.error && v.videoWidth===640 && v.currentTime>0.4;"),"видео",40)

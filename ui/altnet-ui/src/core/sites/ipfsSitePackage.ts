@@ -36,6 +36,7 @@ export type VideoFile = {
   container: "webm" | "mp4";
   size: number;
   read: (start: number, end: number) => Promise<Uint8Array>;
+  planRead?: (lookaheadBytes: number) => void;
 };
 export type MediaLoader = {
   (ids: number[], active: () => boolean): Promise<string[]>;
@@ -338,11 +339,18 @@ export async function openSitePage(root: string, path: string, fetch: (slice: Si
     if (!Number.isInteger(id) || id < 0 || id >= assets.length) throw new Error("Нет такого вложения.");
     const file = assets[id];
     if (file.chunks.length < 3) return null;
+    let lookahead = 0;
     const piece = async (from: number, to: number) => {
       if (!active()) throw new Error("Вкладка закрыта.");
       const index = Math.floor(from / SITE_CHUNK_BYTES);
       const chunks = file.chunks.slice(index, Math.ceil(to / SITE_CHUNK_BYTES));
-      await ensure([{ size: file.size, chunks }], active);
+      // Расширяем только промах по уже запрошенному диапазону этого видео.
+      // Прочитанный блок из кэша не должен сам запускать дополнительные запросы.
+      if (lookahead && chunks.some(cid => !blocks.has(cid.toString()))) {
+        const end = Math.min(file.size, to + lookahead);
+        const limit = Math.min(index + chunks.length + 2, Math.ceil(end / SITE_CHUNK_BYTES));
+        await ensure([{size:file.size, chunks:file.chunks.slice(index,limit)}], active);
+      } else await ensure([{ size: file.size, chunks }], active);
       return chunks.map((cid, i) => {
         const base = (index + i) * SITE_CHUNK_BYTES;
         return decoder.decode(blocks.get(cid.toString())!.subarray(Math.max(0, from - base), to - base));
@@ -358,6 +366,9 @@ export async function openSitePage(root: string, path: string, fetch: (slice: Si
     const size = (file.size - prefix) / 4 * 3 - (tail.endsWith("==") ? 2 : tail.endsWith("=") ? 1 : 0);
     return {
       container: head[1].toLowerCase() === "webm" ? "webm" : "mp4", size,
+      planRead(bytes) {
+        lookahead = Number.isFinite(bytes) ? Math.min(2 * SITE_CHUNK_BYTES, Math.max(0, Math.floor(bytes / 3) * 4)) : 0;
+      },
       async read(start, end) {
         if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= end || end > size)
           throw new Error("Неверный диапазон видео.");

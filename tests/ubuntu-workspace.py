@@ -1,7 +1,7 @@
 """Проверить настоящую панель, перезапуск профиля или открытие сайта в нативной вкладке."""
 import argparse
 import base64
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -15,6 +15,133 @@ native = runpy.run_path(str(Path(__file__).with_name("tor-native-ui.py")))
 Client, receive, wait = (native[k] for k in ("Client","receive","wait_for"))
 WINDOW = "let w=Services.wm.getMostRecentWindow('navigator:browser'), b=w.gBrowserInit.altNetWorkspace?.client;"
 NS = "{73a6fe31-595d-460b-a920-fcc0f8843232}"
+
+
+def child(stack, args, **kwargs):
+    proc = subprocess.Popen(args, **kwargs)
+    def stop():
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    stack.callback(stop)
+    return proc
+
+
+@contextmanager
+def sound(root):
+    # This private Pulse server has no hardware module and its socket lives in a 0700 directory.
+    with ExitStack() as stack:
+        pulse = root / "pa"
+        pulse.mkdir(mode=0o700)
+        sock = pulse / "socket"
+        conf = pulse / "server.pa"
+        conf.write_text(f"load-module module-native-protocol-unix socket={sock} auth-anonymous=1\n"
+                        "load-module module-null-sink sink_name=mic rate=48000 channels=1\n"
+                        "load-module module-null-sink sink_name=speakers rate=48000 channels=1\n"
+                        "set-default-source mic.monitor\nset-default-sink speakers\n")
+        os.environ.update(PULSE_RUNTIME_PATH=str(pulse), PULSE_SERVER="unix:" + str(sock),
+                          PULSE_SOURCE="mic.monitor", PULSE_SINK="speakers")
+        log = stack.enter_context((root/"pulse.log").open("wb"))
+        child(stack, ["pulseaudio", "-n", "-F", str(conf), "--daemonize=no", "--use-pid-file=no",
+                      "--exit-idle-time=-1", "--log-target=stderr"], stdout=log, stderr=log)
+        wait(lambda: sock.exists() and subprocess.run(["pactl","info"],capture_output=True).returncode == 0, "private Pulse server")
+        yield
+
+
+def watch_video(script, activate, marker):
+    """Только синтетическая публикация и виртуальный выход тестового PulseAudio."""
+    import array, math, time
+    sink = os.environ.get("PULSE_SERVER","")
+    assert sink.startswith("unix:") and sink.endswith("/pa/socket") and os.environ["PULSE_SINK"]=="speakers"
+    assert Path(sink[5:]).is_socket()
+    with tempfile.TemporaryFile(dir=Path(sink[5:]).parent) as output:
+        with ExitStack() as stack:
+            proc=child(stack, ["parec","--device=speakers.monitor","--latency-msec=40","--raw",
+                               "--format=s16le","--channels=1","--rate=16000"],stdout=output,stderr=subprocess.DEVNULL)
+            activate()
+            wait(lambda:script("return !v.error && v.currentSrc.startsWith('blob:') && v.videoWidth===640 && v.currentTime>0.25;"),
+                 "video-start",60)
+            assert script("return v.duration>51 && v.duration<53 && !v.muted && !v.paused && v.playbackRate===1;")
+            marker()
+            t0=time.monotonic()
+            metrics=script("""
+              return new Promise(resolve=>{
+                const clock=()=>Date.now()/1000, since=clock(), win=v.ownerDocument.defaultView;
+                let last=since, gap=0, waits=0, pauses=0, frames=0, presented=0, id, timer;
+                const series=[], waitingAt=[], first=v.currentTime;
+                function frame(now,info) {
+                  const time=clock();
+                  gap=Math.max(gap,time-last); last=time;
+                  frames++; presented=info.presentedFrames;
+                  if (!v.ended) id=v.requestVideoFrameCallback(frame);
+                }
+                id=v.requestVideoFrameCallback(frame);
+                v.addEventListener("waiting",()=>{if (!v.ended) { waits++; waitingAt.push(+v.currentTime.toFixed(3)); }});
+                v.addEventListener("pause",()=>{if (!v.ended) pauses++});
+                function tick(){
+                  let buffered=0;
+                  const t=v.currentTime;
+                  for(let i=0;i<v.buffered.length;i++)
+                    if (v.buffered.start(i)<=t+0.08 && v.buffered.end(i)>t) buffered=v.buffered.end(i)-t;
+                  const wall=clock()-since;
+                  if (!series.length || wall>=series.length*0.25)
+                    series.push([Math.round(t*100),Math.round(buffered*100),frames]);
+                  if(v.ended || v.error || wall>69){
+                    win.clearInterval(timer);v.cancelVideoFrameCallback(id);
+                    resolve({ended:v.ended,error:v.error?.code||0,first,end:t,waits,waitingAt,pauses,frames,presented,
+                      frameGapMs:Math.round(gap*1000),wall:+wall.toFixed(3),series});
+                  }
+                }
+                timer=win.setInterval(tick,100);tick();
+              });
+            """)
+            metrics["observed"]=round(time.monotonic()-t0,3)
+            assert proc.poll() is None
+            time.sleep(.35)
+        output.seek(0)
+        pcm=array.array("h",output.read())
+    # Измеряем на выходе браузера наличие 440 Гц в каждом окне 20 мс.
+    # Начальное и конечное молчание не входят в интервалы внутри ролика.
+    wave=[math.sin(2*math.pi*440*i/16000) for i in range(320)]
+    cosine=[math.cos(2*math.pi*440*i/16000) for i in range(320)]
+    hits=[]
+    for j in range(0,len(pcm)-319,320):
+        block=pcm[j:j+320]
+        energy=sum(x*y for x,y in zip(block,wave))**2 + sum(x*y for x,y in zip(block,cosine))**2
+        if energy>(320*100)**2:hits.append(j//320)
+    metrics.update(toneMs=len(hits)*20,quietMs=20*(hits[-1]-hits[0]+1-len(hits)) if hits else None,
+                   longestQuietMs=max([20*(b-a-1) for a,b in zip(hits,hits[1:])],default=None))
+    return metrics
+
+
+def continuity(metrics, cut):
+    """Сводка с моментом обрыва относительно начала наблюдения за плеером."""
+    points=metrics.pop("series")
+    pos=round(4*cut)
+    assert 0<pos<len(points)-1
+    at,stock,frames=points[pos]
+    # Буфер в момент сигнала не должен содержать окончание файла.
+    after=next((i for i,p in enumerate(points[pos+1:],1) if p[0]+p[1]>at+stock+60),None)
+    metrics.update(cutSeconds=round(cut,3),position=at/100,bufferAtCut=stock/100,
+                   maxBuffer=max(row[1] for row in points)/100,framesAtCut=frames,
+                   nextGrowthSeconds=after/4 if after else None)
+    # Отдельно проверяем продвижение изображения и часов вокруг разрыва.
+    window=points[max(0,pos-8):pos+41]
+    metrics["minFramesPerSecondNearCut"]=min(window[i+4][2]-window[i][2] for i in range(len(window)-4))
+    return metrics
+
+
+def check_continuity(m):
+    assert m["ended"] and not m["error"] and m["end"]>51.8 and m["first"]<2
+    assert 4<m["position"]<39 and 1<m["bufferAtCut"] and m["position"]+m["bufferAtCut"]<49
+    assert m["nextGrowthSeconds"] and m["framesAtCut"]>0 and m["frames"]>m["framesAtCut"]+100
+    assert not m["waits"] and not m["pauses"] and m["frameGapMs"]<500
+    assert m["minFramesPerSecondNearCut"]>0 and m["frames"]>850
+    assert m["toneMs"]>51000 and m["longestQuietMs"]==0 and m["quietMs"]==0
 
 
 class Browser:

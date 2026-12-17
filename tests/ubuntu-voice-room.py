@@ -2,11 +2,10 @@
 import argparse
 import array
 import base64
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 import io
 import json
 import math
-import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -19,39 +18,7 @@ wait = workspace["wait"]
 RATE = 16000
 
 
-def child(stack, args, **kwargs):
-    proc = subprocess.Popen(args, **kwargs)
-    def stop():
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-    stack.callback(stop)
-    return proc
-
-
-@contextmanager
-def sound(root):
-    # This private Pulse server has no hardware module and its socket lives in a 0700 directory.
-    with ExitStack() as stack:
-        pulse = root / "pa"
-        pulse.mkdir(mode=0o700)
-        sock = pulse / "socket"
-        conf = pulse / "server.pa"
-        conf.write_text(f"load-module module-native-protocol-unix socket={sock} auth-anonymous=1\n"
-                        "load-module module-null-sink sink_name=mic rate=48000 channels=1\n"
-                        "load-module module-null-sink sink_name=speakers rate=48000 channels=1\n"
-                        "set-default-source mic.monitor\nset-default-sink speakers\n")
-        os.environ.update(PULSE_RUNTIME_PATH=str(pulse), PULSE_SERVER="unix:" + str(sock),
-                          PULSE_SOURCE="mic.monitor", PULSE_SINK="speakers")
-        log = stack.enter_context((root/"pulse.log").open("wb"))
-        child(stack, ["pulseaudio", "-n", "-F", str(conf), "--daemonize=no", "--use-pid-file=no",
-                      "--exit-idle-time=-1", "--log-target=stderr"], stdout=log, stderr=log)
-        wait(lambda: sock.exists() and subprocess.run(["pactl","info"],capture_output=True).returncode == 0, "private Pulse server")
-        yield
+child, sound = workspace["child"], workspace["sound"]
 
 
 class RecoveryAudio:

@@ -78,6 +78,10 @@ def main(installed=None,nodes=nodes):
     if timing:
         assert rate
         sys.argv.remove('--receipt-time')
+    playback='--playback-cut' in sys.argv[3:]
+    if playback:
+        assert set(sys.argv[3:])=={'--race-keepers','--stream-video','--auto','--distributed','--keeper-album','--playback-cut'}
+        sys.argv.remove('--playback-cut')
     spare='--spare' in sys.argv[3:]
     if spare:
         assert '--interrupt' in sys.argv
@@ -93,7 +97,7 @@ def main(installed=None,nodes=nodes):
         sys.argv.remove('--adaptive')
     album='--keeper-album' in sys.argv[3:]
     if album:
-        assert rate or adaptive or interrupt
+        assert rate or adaptive or interrupt or playback
         sys.argv.remove('--keeper-album')
     if rate:
         assert '--race-keepers' in sys.argv[3:]
@@ -124,7 +128,7 @@ def main(installed=None,nodes=nodes):
         assert '--showcase-car' not in sys.argv[3:] and (neighbors or demand or race or '--striped' in sys.argv[3:])
         if neighbors:assert set(sys.argv[3:])=={'--neighbors-media','--auto','--distributed'}
         if not (demand or race):sys.argv.remove('--neighbors-media' if neighbors else '--striped-media')
-        header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs']+(['--stream','--album'] if album else ['--album'] if failover else ['--stream'] if streaming else []),
+        header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs']+(['--continuity'] if playback else [])+(['--stream','--album'] if album else ['--album'] if failover else ['--stream'] if streaming else []),
                                                 cwd=root/'ui/altnet-ui',
                                                 timeout=50).split(b'\n',1)
         assert len(header)==59 and ((8*1024**2<len(showcase)<24*1024**2) if failover or album else (1024**2<len(showcase)<3*1024**2))
@@ -246,6 +250,8 @@ def main(installed=None,nodes=nodes):
             host={'reader':'node1','third':'node2'}.get(n,n)
             client=clients[n]=ssh({**configs[host],'authTimeout':45,'bannerTimeout':60},via)
             supplied={**files,'atlas.car':showcase} if showcase and n=='node1' else files
+            if playback and n=="reader":
+                supplied={**files,'atlas-meta.json':json.dumps(dict(meta,playbackReader=True)).encode("ascii")}
             if movie and (n=="node1" or (n=="node3" and not mirror)):
                 meta=dict(cid='bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq',size=sum(map(len,clips)),movie=clips)
                 supplied={**files,'atlas-meta.json':json.dumps(meta).encode("ascii")}
@@ -828,9 +834,9 @@ def main(installed=None,nodes=nodes):
                     assert links['reader']==list(holders)
                     stop_client('node1')
                     result['keeperTrials']=[]
-                    modes=('cold','interrupted') if interrupt else ('cold','both','node2-offline')
+                    modes=('playback',) if playback else ('cold','interrupted') if interrupt else ('cold','both','node2-offline')
                     for mode in modes:
-                        if mode=='cold':
+                        if mode in ('cold','playback'):
                             for n in holders:order(n,'restart')
                             for n in holders:receive(n,'ready')
                             for n in holders:
@@ -851,6 +857,33 @@ def main(installed=None,nodes=nodes):
                                 if time.monotonic()>until_ready:raise TimeoutError('No cards after restart')
                                 time.sleep(1)
                             time.sleep(7)
+                            if mode=='playback':
+                                # Автор уже отключён. Читатель не имеет своей копии или карточки автора.
+                                # Не запускаем фоновую выборку, источники обслуживают только плеер.
+                                monitor=runpy.run_path(str(root/'tests/ubuntu-workspace.py'))
+                                order('reader','playback-cut')
+                                receive('reader','playing')
+                                start=time.monotonic()
+                                log('video playing')
+                                time.sleep(6)
+                                order('node2','interrupt-video')
+                                receive('node2','armed')
+                                delta=receive('node2','interrupted')['chargedDelta']
+                                cut=time.monotonic()-start
+                                log(dict(cut=round(cut,3),chargedDelta=delta))
+                                receive('node2','cut-confirmed')
+                                result["senderLocked"]=True
+                                stop_client('node2')
+                                trial=receive('reader','played')
+                                result['playback']=monitor["continuity"](trial["metrics"],cut)
+                                result['transport']=dict(trial["stats"],chargedDelta=delta)
+                                log(dict(playback=result['playback'],transport=result['transport']))
+                                recovery=trial["stats"]["recovery"]
+                                # Зарезервированный объём ещё не доказывает обрыв внутри ответа.
+                                assert delta>=96*1024 and recovery and recovery["discardedBytes"]>0
+                                assert 0<recovery["reassigned"]<=trial["stats"]["reassign"]
+                                monitor["check_continuity"](result["playback"])
+                                continue
                             if mode=='interrupted':
                                 from keeper_sample import sample
                                 ids,size,digest=sample(showcase,header.decode("ascii"))

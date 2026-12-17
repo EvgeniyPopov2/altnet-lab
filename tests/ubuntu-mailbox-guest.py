@@ -339,10 +339,30 @@ def mailbox_output():
     count=int(dict(row.split(': ') for row in (path/'io').read_text().splitlines())['wchar'])
     return (path.name,fields[19]),count
 
-def interrupt_transfer():
+def interrupt_transfer(playback=False):
     """Отключаем сеть только у личного процесса Tor одноразового профиля."""
     assert media and not managed and (Path.home().parent.name.startswith("altnet-gecko-profile."))
     assert Path.home().parent.parent==Path("/dev/shm")
+    if playback:
+        # Временный хранитель включает штатное ограничение отдачи. Без него
+        # весь ответ может попасть в очередь Tor раньше сигнала обрыва.
+        def press(selector):
+            def focus():
+                return browser.panel("""
+                  const el=win.document.querySelector(args[0]);
+                  if (!el || el.disabled) return false;
+                  el.focus();
+                  return win.document.activeElement===el;
+                """,selector)
+            wait(focus,"eco sender",12)
+            subprocess.run(["xdotool","key","--clearmodifiers","space"],check=True,timeout=4)
+        press('[data-download-center]')
+        box='.an-downloads[open] '
+        press(box+'[data-resource-mode] summary')
+        press(box+'[data-eco-mode=eco]')
+        wait(lambda:visible(box+'[data-eco-mode=eco][aria-pressed=true]:enabled'),"eco sender",12)
+        press(box+'[aria-label="Закрыть загрузки"]')
+        wait(lambda:not visible('.an-downloads[open]'),"eco sender",8)
     sys.path.insert(0,str(linux))
     try:
         from bridge_tor import command
@@ -363,8 +383,10 @@ def interrupt_transfer():
             stop=time.monotonic()+50
             while time.monotonic()<stop:
                 delta=counter()-base
-                if delta>=1280*1024:
+                if delta>=(96 if playback else 1280)*1024:
                     assert mailbox_output()[0]==process
+                    # Бюджет резервируется до первой записи группы в Tor.
+                    if playback:time.sleep(.12)
                     # После отключения владелец может закрыть control до GETCONF.
                     # Требуем успешный ответ Tor, затем проверяем завершение
                     # обоих процессов через блокировку одноразового профиля.
@@ -918,7 +940,7 @@ def see_card(peer, publisher, download, pin=False):
     browser.panel("win.location.hash='#section/reputation';return true;")
     wait(lambda:visible('[data-mail-peer]'),phase,20)
 
-def address_cid(probe=None):
+def address_cid(probe=None,playback=False):
     global phase
     phase='address-cold-cache'
     assert not (root/'atlas.car').exists()
@@ -983,6 +1005,17 @@ def address_cid(probe=None):
                   return i.complete && i.naturalWidth>100;
                 """,i),phase,85)
             if probe:probe("gallery")
+            if playback:
+                phase='video-continuity'
+                def script(code):
+                    return browser.script("const v=document.querySelector('video');"+code)
+                def activate():
+                    script("v.removeAttribute('muted');v.muted=false;v.volume=1;v.scrollIntoView();return true;")
+                    button=client.call("WebDriver:FindElement",{"using":"css selector","value":".alt-media-load"})["value"]
+                    client.call("WebDriver:ElementClick",{"id":button[ws["native"]["ELEMENT"]]})
+                metrics=ws['watch_video'](script,activate,lambda:send(status="playing"))
+                client.call("WebDriver:SwitchToFrame",{"id":None})
+                return metrics
             phase='media-start-video'
             assert browser.script("""
               const v=document.querySelector('video');
@@ -1036,6 +1069,8 @@ def run():
         os.environ['HOME']=folder
         os.environ['TMPDIR']=folder
         os.umask(0o077)
+        if media and meta.get("playbackReader"):
+            stack.enter_context(ws["sound"](Path(folder)))
         publisher=(root/'atlas.car').is_file()
         if publisher:
             target=Path(folder)/'.local/share/altnet/published-car'
@@ -1111,9 +1146,20 @@ def run():
                         send(status='published',cid=cid,refresh=refresh)
                     elif op=='movie-read':
                         send(status='played',metrics=read_movie(msg['cid'],msg.get('encoded',False),msg.get('cold',False)))
-                    elif op=='interrupt-range':
+                    elif op=='playback-cut':
+                        assert media and meta.get("playbackReader")
+                        metrics=address_cid(playback=True)
+                        phase="playback-stats"
+                        stats=browser.panel("""
+                          const [row]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                          const s=row.transfers||{};
+                          return {parallel:s.parallelBlocks||0, deferred:s.deferredParts||0,
+                                  reassign:s.reassignedBlocks||0,recovery:s.lastRecovery||null};
+                        """)
+                        send(status="played",metrics=metrics,stats=stats)
+                    elif op in ('interrupt-range','interrupt-video'):
                         phase='interrupt-range'
-                        interrupt_transfer()
+                        interrupt_transfer(op=='interrupt-video')
                         lock()
                         locked=True
                         wait(lambda:not private_pair(),phase,20)
@@ -1374,6 +1420,6 @@ if __name__=='__main__':
     except Exception as error:
         import traceback
         frames=[f.lineno for f in traceback.extract_tb(error.__traceback__) if Path(f.filename).name in
-                ('ubuntu-mailbox-guest.py','ubuntu-workspace.py','mailbox_bridge.py','bridge_runtime.py')]
+                ('ubuntu-mailbox-guest.py','ubuntu-workspace.py','mailbox_bridge.py','bridge_runtime.py','tor-native-ui.py')]
         send(status='failed',phase=phase,lines=frames)
         sys.exit(1)

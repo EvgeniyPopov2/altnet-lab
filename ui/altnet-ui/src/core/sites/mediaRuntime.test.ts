@@ -1,0 +1,133 @@
+import { runInNewContext } from "node:vm";
+import { describe, expect, it, vi } from "vitest";
+import { MEDIA_RUNTIME } from "./mediaRuntime";
+
+// Исполняем ровно тот обработчик, чей хеш разрешён в изолированном документе.
+function player() {
+  let now = 0, end = 0, first = 0;
+  const messages: {at: number}[] = [];
+  const parent = { postMessage: (m: {at:number}) => messages.push(m) };
+  const page = new EventTarget();
+  const button = Object.assign(new EventTarget(), {remove: vi.fn()});
+  class Video extends EventTarget {
+    currentTime = 0;
+    playbackRate = 1;
+    duration = 180;
+    paused = true;
+    seeking = false;
+    localName = "video";
+    setAttribute() {}
+    removeAttribute() {}
+    before() {}
+    getAttribute(key:string) { return key === "data-alt-src" ? "0" : null; }
+    load() { stream.dispatchEvent(new Event("sourceopen")); }
+    async play() { this.paused = false; }
+  }
+  const video = new Video();
+  const buffer = Object.assign(new EventTarget(), {
+    buffered: {length:1,start:()=>first,end:()=>end}, updating:false, abort:vi.fn(),
+    appendBuffer:vi.fn(()=>{buffer.dispatchEvent(new Event("updateend"));}),
+    remove:vi.fn((_from:number,to:number)=>{first=to; buffer.dispatchEvent(new Event("updateend"));}),
+  });
+  const stream=Object.assign(new EventTarget(), {readyState:"open",addSourceBuffer:()=>buffer});
+  class MediaSource {
+    static isTypeSupported(){return true;}
+    constructor(){return stream;}
+  }
+  const revoke = vi.fn();
+  let fire: (()=>void)|undefined;
+  const cancel = vi.fn(()=>{fire=undefined;});
+  runInNewContext(MEDIA_RUNTIME, {
+    setTimeout:(cb:()=>void,ms:number)=>{expect(ms).toBe(4000);fire=cb;return 0;},
+    clearTimeout:cancel,
+    MediaSource, HTMLVideoElement:Video, HTMLAudioElement:class {}, IntersectionObserver:class {},
+    URL:{createObjectURL:()=>"blob:film",revokeObjectURL:revoke}, performance:{now:()=>now},
+    document:{querySelectorAll:()=>[video],createElement:()=>button},
+    addEventListener:page.addEventListener.bind(page), parent,
+  });
+  const emit=(type="timeupdate")=>video.dispatchEvent(new Event(type));
+  const respond=(start:number,until:number,delay=50,source=parent)=>{
+    now+=delay;
+    if(source===parent)end=until;
+    const event=Object.assign(new Event("message"),{source,data:{type:"altnet.media-result",id:0,
+      part:{mime:"video/webm",start,end:until,duration:180,bytes:new Uint8Array(4)}}});
+    page.dispatchEvent(event);
+  };
+  return {page,button,video,buffer,revoke,emit,respond,messages,expire:()=>fire?.(),cancel};
+}
+
+describe("Запас потокового видео",()=>{
+  it("до действия зрителя ничего не загружает, удерживает только один запрос и сверяет окно",()=>{
+    const p=player();
+    expect(p.messages).toHaveLength(0);
+    p.emit("click");
+    p.emit("click");
+    p.respond(0,2,100,{postMessage:()=>0});
+    expect(p.buffer.appendBuffer).not.toHaveBeenCalled();
+    p.respond(0,2);
+    p.emit();p.emit("waiting");p.emit();
+    expect(p.messages.map(m=>m.at)).toEqual([0,2.001]);
+    p.respond(2,4);
+    expect(p.messages).toHaveLength(2);
+  });
+  it("ждёт второй короткий фрагмент, но ограничивает ожидание запуска",()=>{
+    for(const timeout of [false,true]){
+      const p=player();
+      p.emit("click");p.respond(0,2);
+      expect(p.video.paused).toBe(true);
+      if(timeout)p.expire();
+      else p.respond(2,4);
+      expect(p.video.paused).toBe(false);
+      expect(p.cancel).toHaveBeenCalledOnce();
+      expect(p.messages).toHaveLength(2);
+    }
+  });
+  it("отменяет отложенный запуск при перемотке, паузе или уходе со страницы",()=>{
+    for(const action of ["seeking","pause","pagehide"]){
+      const p=player();
+      p.emit("click");p.respond(0,2);
+      if(action==="pagehide")p.page.dispatchEvent(new Event(action));
+      else p.emit(action);
+      p.expire();p.respond(2,4);
+      expect(p.video.paused).toBe(true);
+      expect(p.cancel).toHaveBeenCalledOnce();
+    }
+  });
+  it("запрашивает раньше после медленного чтения и при ускорении",()=>{
+    for(const mode of ["normal","slow","accelerated","stalled"]){
+      const p=player();
+      p.emit("click"); p.respond(0,4);
+      p.video.currentTime=1;
+      p.emit();
+      p.respond(4,16,mode==="slow"?4100:50);
+      p.video.currentTime=5;
+      if(mode==="accelerated")p.video.playbackRate=2;
+      p.emit(mode==="stalled"?"waiting":"ratechange");
+      expect(p.messages.length,mode).toBe(mode==="normal"?2:3);
+    }
+  });
+  it("после паузы не продолжает фоновое чтение и не применяет устаревший ответ при перемотке",()=>{
+    const p=player();
+    p.emit("click"); p.respond(0,2);
+    p.video.paused=false;p.emit("play");
+    p.video.paused=true;p.emit("pause");p.respond(2,4);
+    p.video.currentTime=3.9; p.emit();
+    expect(p.messages).toHaveLength(2);
+    p.video.paused=false;p.emit("play");
+    p.video.currentTime=65;p.video.seeking=true;p.emit("seeking");
+    p.respond(4,6);
+    expect(p.buffer.appendBuffer).toHaveBeenCalledTimes(2);
+    expect(p.messages.at(-1)?.at).toBe(65);
+    p.page.dispatchEvent(new Event("pagehide"));
+    p.respond(64,68);
+    expect(p.buffer.appendBuffer).toHaveBeenCalledTimes(2);
+    expect(p.revoke).toHaveBeenCalledWith("blob:film");
+  });
+  it("сокращает историю только с запасом впереди и оставляет последние 24 секунды",()=>{
+    const p=player();
+    p.emit("click");p.respond(0,60);
+    p.video.currentTime=50;p.emit();
+    expect(p.buffer.remove).toHaveBeenCalledWith(0,26);
+    expect(p.buffer.remove).toHaveBeenCalledTimes(1);
+  });
+});

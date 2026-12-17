@@ -3,12 +3,13 @@ import {mkdtempSync,readFileSync,rmSync,existsSync,rmdirSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 const dir=mkdtempSync(join(tmpdir(),"altnet-film-"));
+const duration=process.argv.includes('--buffer')?44:20;
 function movie(width,height,rate){
   const path=join(dir,height+".webm");
   try{
     execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
-      "-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=size="+width+"x"+height+":rate=24:duration=20",
-      "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=20",
+      "-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=size="+width+"x"+height+":rate=24:duration="+duration,
+      "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration="+duration,
       "-c:v","libvpx","-g","48","-threads","2","-b:v",rate+"k","-deadline","realtime",
       "-c:a","libopus","-b:a","40k",path
     ],{windowsHide:true});

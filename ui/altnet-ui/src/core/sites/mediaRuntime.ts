@@ -26,8 +26,31 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       button.textContent = target instanceof HTMLAudioElement ? "▶ Включить аудио" : "▶ Включить видео";
       const streamable = player && target instanceof HTMLVideoElement && typeof MediaSource !== "undefined";
       let level, stream, buffer, objectUrl, failed = false, started = false, full = false, resume = 0;
+      // Одна заявка за раз. Измеряем ожидание вместе с проверкой CID и сборкой фрагмента.
+      const events = ["seeking","timeupdate","waiting","play","pause","ratechange"];
+      let launchTimer;
+      const cancelLaunch = () => {
+        if (launchTimer !== undefined) clearTimeout(launchTimer);
+        launchTimer = undefined;
+      };
+      const launch = () => {
+        cancelLaunch();
+        if (!disposed && !failed && target.paused && !target.seeking) target.play().catch(()=>{});
+      };
+      let askedAt = 0, latency = 0, jitter = 0, penalty = 0, anchor = 0;
+      let boundary = -1, position = 0, ticket = 0, trimming = false, disposed = false;
+      const ahead = time => {
+        // При первом открытии и перемотке не вытесняем нужный фрагмент длинным чтением.
+        const rate = Math.max(0.25, Math.min(4, target.playbackRate || 1));
+        const warm = Math.max(0, time - anchor) / rate;
+        // Редкое долгое подключение требует запаса и на повторное соединение.
+        const seconds = Math.min(30, 10 + latency * 4 + jitter * 6 + penalty);
+        return Math.min(30, rate * Math.min(seconds, 4 + warm * 3));
+      };
       const ask = at => {
-        if (slot.pending || !slots.has(id)) return;
+        if (slot.pending || disposed || !slots.has(id)) return;
+        askedAt = performance.now();
+        ticket = position;
         slot.pending = true;
         button.disabled = true;
         button.textContent = "Загружаем…";
@@ -39,9 +62,10 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         target.removeAttribute("aria-busy");
       };
       const reset = () => {
+        cancelLaunch();
         if (objectUrl) URL.revokeObjectURL(objectUrl);
         stream = buffer = objectUrl = null;
-        for (const type of ["seeking","timeupdate","waiting","play"]) target.removeEventListener(type, pump);
+        for (const type of events) target.removeEventListener(type, pump);
       };
       const fallback = () => {
         if (full || !slots.has(id)) return;
@@ -52,28 +76,49 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         ask();
       };
       const retry = () => {
+        cancelLaunch();
         done();
         failed = true;
         button.disabled = false;
         button.textContent = "Повторить загрузку";
         if (!button.isConnected) target.before(button);
       };
-      const pump = () => {
-        if (!buffer || buffer.updating || stream.readyState === "closed" || failed || slot.pending || target.ended) return;
+      const pump = event => {
+        if (event && ["seeking","play","pause"].includes(event.type)) cancelLaunch();
+        if (!buffer || disposed || failed || target.ended || stream.readyState === "closed") return;
         const time = target.currentTime;
-        if (time >= target.duration - 0.02) return;
+        if (event?.type === "seeking") { anchor = time; position++; }
+        if (event?.type === "waiting" && time > 0 && !target.seeking && !target.paused)
+          penalty = Math.min(10, penalty + 4);
+        if (buffer.updating || trimming || slot.pending || time >= target.duration - 0.02) return;
         const ranges = buffer.buffered;
         for (let i=0; i<ranges.length; i++) {
           const end = ranges.end(i);
           if (time >= ranges.start(i) - 0.08 && time < end) {
-            if (!target.paused && end - time < 1.1 && end < target.duration - 0.08) ask(end + 0.01);
+            if (target.paused) return;
+            // Не удаляем текущую группу кадров. Ограничиваем историю длинных записей.
+            if (time - ranges.start(0) > 48 && stream.readyState === "open" && end - time > 4) {
+              const finished = () => { trimming = false; pump(); };
+              try {
+                trimming = true;
+                buffer.addEventListener("updateend",finished,{once:true});
+                buffer.remove(0,time - 24);
+                return;
+              } catch {
+                trimming = false;
+                buffer.removeEventListener("updateend",finished);
+              }
+            }
+            // Граница звукового пакета может быть чуть раньше опорного кадра видео.
+            const next = Math.abs(end - boundary) < 0.08 ? boundary : end;
+            if (next - time < ahead(time) && next < target.duration - 0.02) ask(next + 0.001);
             return;
           }
         }
-        ask(time);
+        if (!target.paused || target.seeking) ask(time);
       };
       const append = part => {
-        if (!stream || full) return;
+        if (!stream || full || disposed) return;
         try {
           if (!buffer) {
             buffer = stream.addSourceBuffer(part.mime);
@@ -90,19 +135,27 @@ export const MEDIA_RUNTIME = String.raw`(() => {
           if (started) buffer.abort();
           buffer.timestampOffset = part.start;
           buffer.addEventListener("updateend",() => {
-            if (!stream || full) return;
+            if (!stream || full || disposed) return;
             try {
               if (stream.duration !== part.duration) stream.duration = part.duration;
               if (part.end >= part.duration - 0.001 && stream.readyState === "open") stream.endOfStream();
+              boundary = part.end;
               done();
               button.remove();
               if (!started) {
                 started = true;
                 target.controls = true;
                 target.removeEventListener("click",slot.request);
-                for (const type of ["seeking","timeupdate","waiting","play"]) target.addEventListener(type,pump);
-                target.play().catch(()=>{});
-              }
+                for (const type of events) target.addEventListener(type,pump);
+                // Дожидаемся второй группы кадров при коротком старте. Зритель может
+                // сразу запустить ролик сам, перемотать или отменить воспроизведение.
+                if (target.paused && part.end < 3.9 && part.end < part.duration - 0.02) {
+                  launchTimer = setTimeout(launch,4000);
+                  ask(part.end + 0.001);
+                  return;
+                }
+                launch();
+              } else if (launchTimer !== undefined) launch();
               pump();
             } catch { fallback(); }
           },{once:true});
@@ -114,7 +167,19 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         if (started && !full) { button.remove(); pump(); }
         else ask(streamable && !full ? 0 : undefined);
       }, apply({url,part}) {
+        if (disposed) return;
+        // Ответ из старой позиции не должен прервать новую перемотку или скрыть ошибку.
+        if (started && !full && ticket !== position &&
+            (!part || target.currentTime < part.start || target.currentTime >= part.end)) {
+          done();
+          pump();
+          return;
+        }
         if (part && streamable && !full) {
+          const elapsed = Math.max(0,Math.min(12,(performance.now()-askedAt)/1000));
+          jitter = 0.75 * jitter + 0.25 * Math.abs(elapsed - latency);
+          latency = Math.max(elapsed, 0.8 * latency + 0.2 * elapsed);
+          penalty *= 0.88;
           if (part.levels && part.levels.length>1) {
             if (!level) {
               level=document.createElement("select");
@@ -154,7 +219,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
           target.play().catch(() => {});
         }
       }};
-      if (streamable) addEventListener("pagehide",e=>{ if (!e.persisted) reset(); });
+      if (streamable) addEventListener("pagehide",e=>{ if (!e.persisted) { disposed = true; slots.delete(id); reset(); } });
       slots.set(id,slot);
       button.addEventListener("click",slot.request);
       if (player) {
@@ -167,4 +232,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "xLnvsYbO03RTcU0TxIGd+jhO0ZsrfSt+vinG9pnnjuE=";
+export const MEDIA_HASH = "MMdvtTqZoUIRPH1eJZOxpu2OhaN1YegKIKZ1DiN22EM=";

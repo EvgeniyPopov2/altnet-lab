@@ -28,13 +28,14 @@ if(process.argv.includes("--limit")){
 }else{
   const mp4=process.argv.includes("--mp4");
   const stream=mp4||process.argv.includes("--stream");
+  const duration=process.argv.includes("--continuity")?52:18;
   function movie(){
     const dir=mkdtempSync(join(tmpdir(),"altnet-stream-"));
     const file=join(dir,mp4?"movie.mp4":"movie.webm");
     try{
       execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
-        "-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=size=640x360:rate=24:duration=18",
-        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=18",
+        "-nostdin","-loglevel","error","-f","lavfi","-i",`testsrc2=size=640x360:rate=24:duration=${duration}`,
+        "-f","lavfi","-i",`sine=frequency=440:sample_rate=48000:duration=${duration}`,
         "-c:v",mp4?"libx264":"libvpx","-g","48","-threads","2","-b:v","490k",
         ...(mp4?["-preset","fast","-sc_threshold","0"]:["-deadline","realtime"]),
         "-c:a",mp4?"aac":"libopus","-b:a","40k",file
