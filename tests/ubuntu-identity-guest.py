@@ -532,14 +532,16 @@ class Panel:
               const [u]=await win.altNetRecords.batch('replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
               return u.stats?.dualReads||0;
             """)
-        if op in ("fast_publish","fast_join","fast_status","fast_pressure","fast_release","fast_neighbor","fast_remove_fixture","fast_confirmed_ui","fast_watch","fast_measure"):
+        if op in ("fast_publish","fast_join","fast_status","fast_pressure","fast_release","fast_neighbor","fast_remove_fixture","fast_confirmed_ui","fast_watch","fast_measure","fast_batch"):
             assert Path.home()==Path("/tmp/home") and not Path("/etc/altnet-browser/mesh.json").exists()
-            if op=="fast_measure":
+            if op in ("fast_measure","fast_batch"):
                 return self.b.panel("""
                   const [bytes]=await win.altNetRecords.batch('site-transport',Cu.cloneInto(
                     [{profile:'fast',cid:args[0],select:args[1]}],content));
-                  return bytes.byteLength;
-                """,data["cid"],data["ids"])
+                  if(!args[2])return bytes.byteLength;
+                  const hash=await win.crypto.subtle.digest("SHA-256",bytes);
+                  return [bytes.byteLength,ChromeUtils.base64URLEncode(hash,{pad:false})];
+                """,data["cid"],data["ids"],op=="fast_batch")
             if op=="fast_status":
                 return self.b.panel("""
                   const [u]=await win.altNetRecords.batch('replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
@@ -555,6 +557,7 @@ class Panel:
                     samples:u.stats?.speedSamples??0,choices:u.stats?.speedChoices??0,
                     best:u.stats?.chosenKiBps??0,other:u.stats?.alternativeKiBps??0,
                     dual:u.stats?.dualReads??0,sent:u.stats?.outgoingBytes??0,
+                    parallel:u.stats?.parallelBlocks??0,split:u.stats?.lastSplit??[],reassigned:u.stats?.reassignedBlocks??0,
                     reserve:u.reserve,stored:u.stats?.stored??0};
                 """,data["cid"])
             self.home()

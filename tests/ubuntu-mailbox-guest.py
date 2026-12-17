@@ -1074,6 +1074,26 @@ def run():
                         send(status='published',cid=cid,refresh=refresh)
                     elif op=='movie-read':
                         send(status='played',metrics=read_movie(msg['cid'],msg.get('encoded',False),msg.get('cold',False)))
+                    elif op=='adaptive-range':
+                        phase='adaptive-range'
+                        ids=msg["ids"]
+                        assert 8<=len(ids)<=32 and len(set(ids))==len(ids)
+                        assert all(re.fullmatch(r'bafkrei[a-z2-7]{52}',k) for k in ids)
+                        info=browser.panel("""
+                          const status=async()=>{
+                            const [row]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                            return row.transfers||{};
+                          };
+                          const before=await status();
+                          const [car]=await win.altNetRecords.batch('site-transport',Cu.cloneInto(
+                            [{profile:'anon',cid:args[0],select:args[1]}],content));
+                          const hash=await win.crypto.subtle.digest("SHA-256",car);
+                          const after=await status();
+                          return {bytes:car.byteLength,digest:ChromeUtils.base64URLEncode(hash,{pad:false}),
+                            parallel:(after.parallelBlocks||0)-(before.parallelBlocks||0),split:after.lastSplit||[],
+                            reassigned:(after.reassignedBlocks||0)-(before.reassignedBlocks||0)};
+                        """,material,ids)
+                        send(status='range',info=info)
                     elif op=='address-timed':
                         start=time.monotonic()
                         samples=dict(directoryBeforeStart=directory_present)

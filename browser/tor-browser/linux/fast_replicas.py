@@ -9,7 +9,7 @@ import stat
 import time
 
 import network_store as store
-from replica_car import DirectDemand, SendPressure, MAX_CAR, needs_relief, verify, selection, select_car, combine_selected
+from replica_car import DirectDemand, SendPressure, MAX_CAR, needs_relief, verify, selection, select_car, checked_slice, combine_selected
 from site_onion import site_cid
 
 FRESH=150
@@ -123,6 +123,8 @@ class FastCopies:
         self.confirmed=False
         self.via_stored=0
         self.dual_reads=0
+        self.parallel_blocks=self.reassigned=0
+        self.last_split=(0,0)
         self.slots={}
         self.demand=DirectDemand()
         self.outgoing=SendPressure()
@@ -317,6 +319,7 @@ class FastCopies:
                     incomingBytes=self.incomingBytes,outgoingBytes=self.outgoingBytes,
                     resources=self.window.resources.report() if self.window.resources.ready else None,
                     viaStored=self.via_stored,dualReads=self.dual_reads,assisting=self.assignment is not None,
+                    parallelBlocks=self.parallel_blocks,lastSplit=self.last_split,reassignedBlocks=self.reassigned,
                     pending=job["id"] if job and job["auto"] and job.get("data") else None)
 
     async def refresh(self,source=None):
@@ -442,41 +445,79 @@ class FastCopies:
 
     async def dual_pull(self,job,peers):
         ids=job["select"]
-        if not isinstance(ids,list) or len(ids)!=2 or job["auto"]:return False
+        if not isinstance(ids,list) or len(ids)<2 or job["auto"]:return False
+        selection(ids)
         active=[]
         def ready(peer):
             expiry,row=self.offers.get(peer["dev"],(0,{}))
             return (self.idle() and self.download is job and expiry>time.monotonic() and
                     self.sync.peers.get(peer["dev"]) is peer and peer.get("route") and
-                    not row.get("relief") and has_copy(row,job["cid"]) and
-                    self.slow_until.get(peer["dev"],0)<=time.monotonic())
+                    not peer.get("own") and not peer.get("failed") and not row.get("relief") and
+                    has_copy(row,job["cid"]) and self.slow_until.get(peer["dev"],0)<=time.monotonic())
         for p in peers:
             if ready(p) and (not active or active[0]["id"]!=p["id"]):active.append(p)
             if len(active)==2:break
         if len(active)!=2:return False
         now=time.monotonic()
         speeds=[self.rate(p,now) for p in active]
-        if min(speeds)>0 and max(speeds)>=2*min(speeds):return False
-        async def piece(peer,key):
+        if len(ids)==2 and min(speeds)>0 and max(speeds)>=2*min(speeds):return False
+
+        # В каждый момент блок либо в очереди, либо у одного из двух
+        # проверенных контактов, либо уже проверен и больше не запрашивается.
+        queue=list(ids)
+        pieces={}
+        header=None
+        completed=[0,0]
+        failed=set()
+        reassigned=0
+        async def receive(i):
+            nonlocal header,reassigned
+            peer=active[i]
+            dev=peer["dev"]
             route=peer.get("route")
-            started=self.last_read[peer["dev"]]=time.monotonic()
-            data=await asyncio.wait_for(self.sync.fetch_copy(peer,job["cid"],None,select=[key],setup_timeout=8),35)
-            elapsed=time.monotonic()-started
-            subset=await asyncio.to_thread(select_car,data,job["cid"],[key])
-            if not ready(peer):raise ValueError()
-            return subset,route,elapsed
-        values=await asyncio.gather(*(piece(p,k) for p,k in zip(active,ids)),return_exceptions=True)
-        for i,v in enumerate(values):
-            if isinstance(v,BaseException):
-                if isinstance(values[1-i],BaseException) or not ready(active[1-i]):return False
-                self.slow_until[active[i]["dev"]]=time.monotonic()+90
-                active[i]=active[1-i]
-                values[i]=await piece(active[i],ids[i])
-        data=await asyncio.to_thread(combine_selected,values[0][0],values[1][0],job["cid"],ids)
-        if not all(ready(peer) for peer in active):return False
-        for peer,(subset,route,elapsed) in zip(active,values):self.measured(peer,route,len(subset),elapsed)
-        job.update(data=data,source=active[0]["dev"])
-        if active[0] is not active[1]:self.dual_reads+=1
+            def permitted():return ready(peer) and peer.get("route")==route
+            while queue and permitted():
+                now=time.monotonic()
+                own,other=self.rate(peer,now),self.rate(active[1-i],now)
+                # Первая порция оставляет работу второму. Быстрый участник
+                # забирает следующие порции, не дожидаясь медленного.
+                batch=1 if len(ids)<8 else 2
+                if own and other and own>=1.25*other:batch*=2
+                if completed[i] and len(ids)>=16:batch*=2
+                if failed:batch=8
+                n=min(8,batch,len(queue),len(ids)-1 if len(queue)==len(ids) and not failed else len(ids))
+                part=queue[:n]
+                del queue[:n]
+                self.last_read[dev]=now
+                try:
+                    data=await asyncio.wait_for(self.sync.fetch_copy(peer,job["cid"],None,
+                        select=part,setup_timeout=8,permitted=permitted),35)
+                    elapsed=time.monotonic()-now
+                    prefix,blocks=await asyncio.to_thread(checked_slice,data,job["cid"],part)
+                    if not permitted() or (header is not None and header!=prefix):raise ValueError()
+                except (OSError,ValueError,TypeError,KeyError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                    if permitted():self.slow_until[dev]=time.monotonic()+90
+                    failed.add(i)
+                    queue[:0]=part
+                    reassigned+=len(part)
+                    return
+                header=prefix
+                pieces.update(blocks)
+                completed[i]+=len(part)
+                self.measured(peer,route,sum(map(len,blocks.values())),elapsed)
+        # После выхода последнего работника может вернуться неудачная порция.
+        # Повтор получает только оставшийся участник, исходный запрос уже завершён.
+        await asyncio.gather(receive(0),receive(1))
+        if queue and len(failed)==1:await receive(1-next(iter(failed)))
+        if queue or not self.idle() or self.download is not job:return True
+        data=await asyncio.to_thread(combine_selected,header,pieces,job["cid"],ids)
+        if not self.idle() or self.download is not job:return True
+        job.update(data=data,source=active[0 if completed[0] else 1]["dev"])
+        if all(completed):
+            self.dual_reads+=1
+            self.parallel_blocks+=len(ids)
+            self.last_split=tuple(completed)
+        self.reassigned+=reassigned
         return True
 
     async def pull(self,job,peers,size):
@@ -484,7 +525,7 @@ class FastCopies:
             try:
                 if await self.dual_pull(job,peers):return
             except (OSError,ValueError,TypeError,KeyError,asyncio.IncompleteReadError,asyncio.TimeoutError):
-                pass
+                return
             for i,p in enumerate(peers):
                 if not self.idle() or self.download is not job:return
                 if not job["auto"]:

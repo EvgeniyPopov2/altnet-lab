@@ -4,7 +4,7 @@ import * as cbor from "@ipld/dag-cbor";
 import { CID } from "multiformats/cid";
 import * as raw from "multiformats/codecs/raw";
 import { sha256 } from "multiformats/hashes/sha2";
-import { createSitePackage, openSitePage, parseSiteRoot, SITE_CHUNK_BYTES, verifySitePackage, verifySiteSlice } from "./ipfsSitePackage";
+import { createSitePackage, openSitePage, parseSiteRoot, SITE_CHUNK_BYTES, verifySitePackage, verifySiteSlice, mergeSiteSlices } from "./ipfsSitePackage";
 import { adaptFromSiteBuilderDoc, exportSingleHtml } from "../../builder/exporter";
 
 async function archive(roots: CID[], blocks: { cid: CID; bytes: Uint8Array }[]) {
@@ -64,6 +64,27 @@ describe("проверяемый IPLD-пакет сайта", () => {
     expect(() => parseSiteRoot("cidv1-sha256-not-a-real-cid")).toThrow();
     const cid = CID.createV1(raw.code,await sha256.digest(new TextEncoder().encode("x")));
     expect(() => parseSiteRoot(cid.toString())).toThrow(/формат CID/);
+  });
+  it("собирает диапазон в исходном порядке и отбрасывает подмену, пропуски и дубли",async()=>{
+    const site=await createSitePackage("Материалы",pages);
+    const reader=await CarReader.fromBytes(site.car);
+    const [root]=await reader.getRoots();
+    const rows=[];
+    for await(const row of reader.blocks())rows.push(row);
+    const [head,a,b,c]=rows;
+    const ids=[a,b,c].map(row=>row.cid.toString());
+    const left=await archive([root],[head,a,c]),right=await archive([root],[head,b]);
+    const combined=await mergeSiteSlices([right.slice().buffer,left.slice().buffer],site.root,ids);
+    await verifySiteSlice(new Uint8Array(combined),site.root,ids,true);
+    const ordered=await CarReader.fromBytes(new Uint8Array(combined));
+    const received=[];
+    for await(const row of ordered.blocks())received.push(row.cid.toString());
+    expect(received).toEqual([site.root,...ids]);
+    await expect(verifySiteSlice(left,site.root,[ids[0]],true)).rejects.toThrow();
+    await expect(mergeSiteSlices([left.slice().buffer],site.root,ids)).rejects.toThrow();
+    await expect(mergeSiteSlices([left.slice().buffer,left.slice().buffer],site.root,ids)).rejects.toThrow();
+    const damaged=right.slice();damaged[damaged.length-1]^=1;
+    await expect(mergeSiteSlices([left.slice().buffer,damaged.buffer],site.root,ids)).rejects.toThrow();
   });
   it("проверяет схему манифеста даже при правильном хеше", async () => {
     const bytes = cbor.encode({format:"altnet-site",version:1,title:"x",pages:[],hidden:"лишнее"});

@@ -857,7 +857,7 @@ test("две части видео от разных владельцев "+mode
   const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({changed:true,cids:[]}),false,2);
   for(const index of [0,1]){
     await emit({type:"showcase",seq:index+1,index});
-    await emit({type:"replicas",index,offer:replicaOffer(siteCid)});
+    await emit({type:"replicas",selective:true,index,offer:replicaOffer(siteCid)});
   }
   const ids=["first","second"];
   const result=worker.lookupVolume(siteCid,()=>{},ids,async(data,cid,want)=>{
@@ -879,7 +879,7 @@ test("две части видео от разных владельцев "+mode
       assert.deepEqual(writes.at(-1),{lookup:2,cancel:true});
     }else if(mode==="при отказе второго")await emit({type:"site",lookup:2,index:1,end:false});
     else {
-      await emit({type:"replicas",index:1,offer:mode==="при отзыве копии"?null:replicaOffer("other","2".repeat(32))});
+      await emit({type:"replicas",selective:true,index:1,offer:mode==="при отзыве копии"?null:replicaOffer("other","2".repeat(32))});
       await answer(1,2,"Ag");
     }
     await t.waitFor(()=>assert.equal(requests().length,3));
@@ -888,7 +888,7 @@ test("две части видео от разных владельцев "+mode
     await answer(0,3,"Ag");
   }else{
     if(mode==="при обновлении объявления"){
-      for(const salt of ["2","3"])await emit({type:"replicas",index:1,offer:replicaOffer(siteCid,salt.repeat(32))});
+      for(const salt of ["2","3"])await emit({type:"replicas",selective:true,index:1,offer:replicaOffer(siteCid,salt.repeat(32))});
     }
     if(mode==="при начатой передаче"){
       await t.waitFor(()=>assert.ok(scheduled.has(3000)));
@@ -901,6 +901,95 @@ test("две части видео от разных владельцев "+mode
   }
   assert.deepEqual((await result).map(v=>new Uint8Array(v)[0]),[1,2]);
   assert.equal(worker.transfers().dualReads??0,fallback?0:1);
+  await worker.close();
+});
+for(const mode of ["один владелец","старая версия","разгрузка","другой CID"])
+test("диапазон Tor остаётся у одного источника, если у второго "+mode,async t=>{
+  const s=await keeperPair(t,mode==="один владелец"?"twoDevices":2);
+  for(const index of [0,1]){
+    const offer=replicaOffer(index && mode==="другой CID"?"other":siteCid);
+    if(index && mode==="разгрузка")offer.relief=true;
+    await s.emit({type:"replicas",index,selective:!index || mode!=="старая версия",offer});
+  }
+  const ids=["first","second","third"];
+  const result=s.worker.lookupVolume(siteCid,()=>{},ids,async(_data,cid,want)=>{
+    assert.equal(cid,siteCid);
+    assert.deepEqual(want,ids);
+  });
+  await t.waitFor(()=>assert.ok(s.sent().length));
+  assert.deepEqual(s.sent().map(r=>[r.index,r.select]),[[0,ids]]);
+  await s.finish(0);
+  assert.equal((await result).length,1);
+  assert.equal(s.sent().length,1);
+  assert.equal(s.worker.transfers().parallelBlocks??0,0);
+  await s.worker.close();
+});
+test("некорректный диапазон Tor отклонён до отправки идентификаторов",async t=>{
+  const s=await keeperPair(t,2);
+  for(const ids of [[],["a","a"],Array.from({length:65},(_,i)=>String(i))])
+    await assert.rejects(s.worker.lookupVolume(siteCid,()=>{},ids,async()=>{}));
+  assert.deepEqual(s.sent(),[]);
+  await s.worker.close();
+});
+for(const mode of ["полная","отказ","лишнее","блокировка","звонок"])
+test("адаптивные порции Tor, "+mode,async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes}=await connectedWorker(false,()=>({changed:true,cids:[]}),false,2);
+  for(const index of [0,1]){
+    await emit({type:"showcase",seq:index+1,index});
+    await emit({type:"replicas",index,selective:true,offer:replicaOffer(siteCid)});
+  }
+  const ids=Array.from({length:16},(_,i)=>"block"+i);
+  let locked=false;
+  const accepted=[];
+  const result=worker.lookupVolume(siteCid,()=>{if(locked)throw Error();},ids,async(data,cid,want,exact)=>{
+    assert.equal(cid,siteCid);
+    assert.ok(exact);
+    if(data[0]===9)throw Error();
+    accepted.push(...want);
+  });
+  const requests=()=>writes.filter(r=>r.lookup&&!r.cancel);
+  const answer=async(request,ok=true,invalid=false)=>{
+    const {lookup,index}=request;
+    assert.equal(request.partsOnly,true);
+    if(ok)await emit({type:"site",lookup,index,size:1,chunk:invalid?"CQ":"AA"});
+    await emit({type:"site",lookup,index,end:ok});
+  };
+  await t.waitFor(()=>assert.equal(requests().length,2));
+  if(mode==="звонок" || mode==="блокировка"){
+    const rejected=assert.rejects(result);
+    if(mode==="звонок")worker.setVoicePriority(true);
+    else locked=true;
+    for(const r of requests())await answer(r);
+    await rejected;
+    assert.equal(requests().length,2);
+    assert.deepEqual(accepted,[]);
+  }else{
+    // Второй контакт ещё читает свою порцию. Первый продолжает брать свободные.
+    let at=0;
+    while(accepted.length<14){
+      await t.waitFor(()=>assert.ok(requests()[at]));
+      const request=requests()[at];
+      assert.equal(request.index,0);
+      await answer(request);
+      at=at?at+1:2;
+    }
+    await answer(requests()[1],mode!=="отказ",mode==="лишнее");
+    if(mode!=="полная"){
+      await t.waitFor(()=>assert.ok(requests()[at]));
+      assert.deepEqual(requests()[at].select,requests()[1].select);
+      assert.equal(requests()[at].index,0);
+      await answer(requests()[at]);
+    }
+    await result;
+    assert.deepEqual(accepted.sort(),ids.slice().sort());
+    const report=worker.transfers();
+    if(mode==="полная"){
+      assert.equal(report.parallelBlocks,16);
+      assert.deepEqual(report.lastSplit,[14,2]);
+    }else assert.equal(report.reassignedBlocks,2);
+  }
   await worker.close();
 });
 test("если копия недоступна, пробуем подтверждённую публикацию того же CID",async t=>{

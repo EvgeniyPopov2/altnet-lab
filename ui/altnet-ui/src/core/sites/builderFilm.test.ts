@@ -26,7 +26,10 @@ it("вставляет проверенный ролик в подстраниц
   const result=await openSitePage(site.root,"play.html",async(select,media)=>{
     if (!media) return site.car;
     expect(select).toEqual(part.chunks.map(c=>c.toString()));
-    await verifyFilmLink(new Uint8Array(media.proof),site.root,media.volume);
+    const proof=new Uint8Array(media.proof);
+    expect(await verifyFilmLink(proof,site.root,media.volume)).toEqual(select);
+    const other=await filmVolume(new Blob(["xyz"]),0);
+    await expect(verifyFilmLink(proof,site.root,media.volume,[other.chunks[0].toString()])).rejects.toThrow();
     return part.car();
   });
   const reader=result.loadMedia!.film!.file(0,()=>true);

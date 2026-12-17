@@ -37,13 +37,13 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         store.configure(self.root,store.GIB,0)
         self.plan={"site":self.cid,"bytes":len(self.data)}
 
-    def two_blocks(self):
+    def two_blocks(self,count=2):
         def cid(key):
             return "b"+base64.b32encode(key).decode().lower().rstrip("=")
         def record(value,codec):
             key=bytes((1,codec,18,32))+hashlib.sha256(value).digest()
             return key,bytes([len(key)+len(value)])+key+value
-        raw=[record(v,0x55) for v in (b"alpha",b"omega")]
+        raw=[record(bytes([i+1])*5,0x55) for i in range(count)]
         root,manifest=record(b"\xa1\x67version\x02",0x71)
         head=b"\xa2\x65roots\x81\xd8\x2a\x58\x25\x00"+root+b"\x67version\x01"
         data=bytes([len(head)])+head+manifest+b"".join(v for _,v in raw)
@@ -222,10 +222,101 @@ class Fast(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(hashlib.sha256(result).digest(),hashlib.sha256(data).digest())
                 self.assertEqual(client.copies.incomingBytes,len(data))
 
+    async def test_adaptive_parallel_blocks_without_redundant_reads(self):
+        cid,ids,data=self.two_blocks(16)
+        m=self.manager
+        second=asyncio.Event()
+        requests=[]
+        async def fetch(p,key,_,**options):
+            self.assertTrue(options["permitted"]())
+            self.assertEqual(key,cid)
+            group=options["select"]
+            requests.extend(group)
+            if p is self.peers[1]:
+                await asyncio.wait_for(second.wait(),2)
+            elif len(requests)==16:second.set()
+            return fast.select_car(data,key,group)
+        self.sync.fetch_copy.side_effect=fetch
+        m.lookup(cid,ids)
+        await m.download["task"]
+        self.assertEqual(m.download["data"],data)
+        self.assertCountEqual(requests,ids)
+        self.assertEqual(m.report()["lastSplit"],(14,2))
+        self.assertEqual(m.report()["parallelBlocks"],16)
+
+    async def test_batch_keeps_only_verified_work_and_reassigns_missing(self):
+        cid,ids,data=self.two_blocks(12)
+        m=self.manager
+        calls=[[],[]]
+        async def fetch(p,key,_,**options):
+            i=self.peers.index(p)
+            wanted=options["select"]
+            calls[i]+=wanted
+            if i==1:return data  # Ответ шире запроса, хотя все хеши корректны.
+            return fast.select_car(data,key,wanted)
+        self.sync.fetch_copy.side_effect=fetch
+        m.lookup(cid,ids)
+        await m.download["task"]
+        self.assertEqual(m.download["data"],data)
+        self.assertCountEqual(calls[0],ids)
+        self.assertEqual(calls[1],ids[2:4])
+        self.assertEqual(m.report()["reassignedBlocks"],2)
+        self.assertEqual(m.report()["dualReads"],0)
+
+    async def test_new_route_mid_download_does_not_inherit_grant(self):
+        cid,ids,data=self.two_blocks(8)
+        m=self.manager
+        async def fetch(p,key,_,**options):
+            p["route"]="changed"
+            self.assertFalse(options["permitted"]())
+            return fast.select_car(data,key,options["select"])
+        self.sync.fetch_copy.side_effect=fetch
+        m.lookup(cid,ids)
+        await m.download["task"]
+        self.assertIsNone(m.download)
+        self.assertEqual(self.sync.fetch_copy.await_count,2)
+        self.assertFalse(m.rates)
+
+    async def test_no_cid_sent_to_old_peer_or_after_revocation(self):
+        import contact_sync as cs
+        from unittest.mock import Mock
+        p=self.peers[0]
+        p.update(key=b"q"*32,route=("contact","digest"))
+        for old in (True,False):
+            client=cs.Sync.__new__(cs.Sync)
+            client.copies=self.manager
+            client.self_device=self.id
+            writer=Mock()
+            client.open_peer=AsyncMock(return_value=(None,writer))
+            received=[dict(challenge="a"*64)]
+            async def send(w,message):
+                proof=cs.b64(cs.mac(p["key"],"copy-server:"+message["nonce"]+"a"*64+p["route"][1]))
+                received.append(dict(proof=proof,slices=not old))
+            async def read(_):return received.pop(0)
+            client.write=AsyncMock(side_effect=send)
+            client.read=read
+            with self.assertRaises(ValueError):
+                await client.fetch_copy(p,self.cid,None,select=["block"],permitted=lambda:old or bool(received))
+            self.assertEqual(client.write.await_count,1)
+            self.assertNotIn("cid",client.write.await_args.args[1])
+            writer.close.assert_called_once()
+
+    def test_strict_car_order_and_bounds(self):
+        cid,ids,data=self.two_blocks(6)
+        from replica_car import checked_slice,combine_selected,slice_limit
+        header,blocks=checked_slice(data,cid,ids)
+        for group in [ids+ids[:1],ids[:-1],ids[:-1]+[self.cid],[],ids*11]:
+            with self.assertRaises(ValueError):checked_slice(data,cid,group)
+        with self.assertRaises(ValueError):checked_slice(data[:-1]+b"!",cid,ids)
+        with self.assertRaises(ValueError):checked_slice(bytes(slice_limit(1)+1),cid,ids[:1])
+        with self.assertRaises(ValueError):combine_selected(header,blocks,cid,ids[:-1])
+        self.assertEqual(combine_selected(header,blocks,cid,ids),data)
+
     async def test_split_read_retries_only_the_corrupt_half(self):
         root,ids,data=self.two_blocks()
         m=self.manager
-        self.sync.fetch_copy.side_effect=[data,data[:-1]+b"!",data]
+        first,last=[fast.select_car(data,root,[key]) for key in ids]
+        self.sync.fetch_copy.side_effect=[first,last[:-1]+b"!",last]
         m.start(root,self.peers[:2],select=ids)
         await m.download["task"]
         self.assertEqual(m.download["data"],data)

@@ -148,7 +148,7 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):s.accept_receipt(self.cid,None,dict(offer,cid=self.cid))
             emit.assert_not_called()
             self.assertTrue(s.accept_receipt(self.cid,None,offer))
-            emit.assert_called_once_with(type="replicas",index=1,offer=offer,committed=True)
+            emit.assert_called_once_with(type="replicas",index=1,offer=offer,committed=True,selective=True)
             plan.return_value=None
             self.assertFalse(s.accept_receipt(self.cid,None,offer))
             plan.return_value={"cid":self.cid,"bytes":42,"striped":True}
@@ -342,6 +342,28 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await mail.serve_showcase(None,None,{},lambda:True,None,progressive=True)
             serve.assert_not_called()
+
+    async def test_parallel_query_discloses_no_cid_after_downgrade_or_withdrawal(self):
+        salt="4"*32
+        tag=hashlib.sha256(("altnet-replica-v1:"+salt+":"+self.cid).encode()).hexdigest()
+        offer=dict(salt=salt,tags=[tag])
+        for version,verified,held in [(mail.FOLLOW,True,offer),(mail.STREAMS,False,offer),
+                                      (mail.RECEIPTS,True,None),(mail.RECEIPTS,True,dict(offer,relief=True))]:
+            route=dict(index=1,host="pair",auth=mail.b64(bytes(32)))
+            auth=Mock()
+            auth.lease.return_value=nullcontext()
+            client=mail.Showcase(None,auth,route,b"x"*256,None,lambda:True)
+            client.card_verified=verified
+            client.latest_offer=held
+            writer=Mock()
+            client.take_offer_channel=Mock(return_value=(asyncio.StreamReader(),writer))
+            query={"replica":self.cid,"select":["block"]}
+            with patch.object(mail,"circuit",AsyncMock(return_value=True)), \
+                    patch.object(mail,"_pin",return_value=version),patch.object(mail,"_write",AsyncMock()) as writes:
+                with self.assertRaises(ValueError):
+                    async with client.request(query,100,parts_only=True):self.fail("unexpected disclosure")
+                writes.assert_not_awaited()
+                writer.close.assert_called_once()
 
     async def test_v11_only_follow_verified_replica_volumes(self):
         for streams,role,allowed in [(True,"replica",True),(False,"replica",False),(True,"cid",False)]:

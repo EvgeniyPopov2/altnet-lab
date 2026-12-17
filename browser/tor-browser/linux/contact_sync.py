@@ -792,11 +792,14 @@ class Sync:
             else:sock.close()
             raise
 
-    async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None,select=None):
+    async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None,select=None,permitted=None):
         # Свой запрос в отдельном потоке TLS. Репутация, приглашения и звук не ждут файл.
         check(not p.get("own") and self.copies and self.copies.idle())
         await self.copies.window.require_budget()
         chosen=p["route"]
+        def check_route():
+            check(self.copies.idle() and p.get("route")==chosen and (permitted is None or permitted()))
+        check_route()
         w=None
         async def begin():
             nonlocal w
@@ -809,13 +812,17 @@ class Sync:
                 "proof":b64(mac(p["key"],"copy-login:"+challenge+digest))})
             response=await self.read(reader)
             check(hmac.compare_digest(response["proof"],b64(mac(p["key"],"copy-server:"+nonce+challenge+digest))))
-            check(self.copies.idle())
+            check_route()
+            if permitted is not None:check(response.get("slices") is True)
             request={"cid":cid,"auto":size is not None,**({"via":True} if via else {})}
             if select is not None and size is None and not via and response.get("slices") is True:
                 request["select"]=select
             await self.write(w,request)
             length=(await self.read(reader))["bytes"]
             check(type(length) is int and 0<length<=72*1024*1024 and (size is None or size==length))
+            if permitted is not None:
+                from replica_car import slice_limit
+                check(length<=slice_limit(len(select)))
             return reader,length
         try:
             # При нескольких источниках ограничиваем только ожидание заголовка.
@@ -824,7 +831,8 @@ class Sync:
             async def body():
                 data=bytearray()
                 while len(data)<length:
-                    check(self.copies.idle() and (size is None or self.copies.window.allows()))
+                    check_route()
+                    check(size is None or self.copies.window.allows())
                     count=min(192*1024,length-len(data))
                     await self.copies.window.debit(count,False)
                     part=await self.copies.window.resources.read(reader,count,size is not None)

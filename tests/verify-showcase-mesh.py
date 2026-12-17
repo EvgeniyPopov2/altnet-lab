@@ -286,19 +286,8 @@ def main(args):
                 passed("secondReceiptInOpenPanel")
                 # Прочитать те же проверенные блоки с двух независимых копий.
                 # Автор локально публикует архив, но не имеет закреплённой копии.
-                import sys
-                sys.path[:0]=[str(root.parent/"scripts"),str(root.parent/"browser/tor-browser/linux")]
-                from replica_car import varint,verify
-                verify(media,args.cid)
-                size,pos=varint(media,0)
-                pos+=size
-                blocks=[]
-                while pos<len(media):
-                    size,pos=varint(media,pos)
-                    if size>=65536+36 and media[pos:pos+4]==b"\x01\x55\x12\x20":
-                        blocks.append("b"+base64.b32encode(media[pos:pos+36]).decode().lower().rstrip("="))
-                    pos+=size
-                assert len(blocks)>=2
+                from keeper_sample import sample
+                blocks,size,digest=sample(media,args.cid)
                 before=[status(ep)["sent"] for ep in (b,c)]
                 assert a.cmd("fast_measure",cid=args.cid,ids=blocks[:2])>=2*65536
                 wait(lambda:status(a),lambda row:row["dual"]>0 and row["samples"]>=2,"split from both holders",20)
@@ -311,6 +300,28 @@ def main(args):
                 assert all(n>0 for n in report["served"]) and row["best"]>row["other"]>0
                 assert all(copied(status(ep)) for ep in (b,c))
                 passed("twoKeepersComparedByVerifiedTransfer")
+                if args.adaptive:
+                    count=len(blocks)
+                    prior=row["parallel"]
+                    started=time.monotonic()
+                    answer=a.cmd("fast_batch",cid=args.cid,ids=blocks)
+                    elapsed=round(time.monotonic()-started,3)
+                    assert answer==[size,digest]
+                    updated=wait(lambda:status(a),lambda r:r["parallel"]==prior+count,"split range",15)
+                    split=updated["split"]
+                    assert sum(split)==count and min(split)>0
+                    report["adaptive"]=dict(blocks=count,bytes=size,split=split,seconds=elapsed,
+                        reassigned=updated["reassigned"],digestMatched=True)
+                    passed("verifiedRangeFromTwoKeepers")
+                    # Оставляем второй экземпляр на диске, но просим снять с него нагрузку.
+                    assert c.cmd("fast_pressure")
+                    wait(lambda:status(a),lambda r:r["relief"]==1,"relief",40)
+                    previous=status(c)["sent"]
+                    assert a.cmd("fast_batch",cid=args.cid,ids=blocks)==[size,digest]
+                    assert status(a)["parallel"]==prior+count and status(c)["sent"]==previous
+                    assert c.cmd("fast_release")
+                    wait(lambda:status(a),lambda r:r["relief"]==0,"relief cleared",40)
+                    passed("completeRangeWithOnlyOneAvailableKeeper")
             elif args.neighbors:
                 car=media if args.progressive else args.fast_copies.read_bytes()
                 digest=hashlib.sha256(car).hexdigest()
@@ -484,6 +495,7 @@ if __name__=="__main__":
     method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
     parser.add_argument("--neighbors",action="store_true",help="Цепочка node1 → node2 → node3. Проверка отдельного согласия и чтения без автора")
     parser.add_argument("--demand",action="store_true",help="Проверить спрос по чтению разными владельцами и реакцию на заполнение хранилища")
+    parser.add_argument("--adaptive",action="store_true",help="Сравнить SHA-256 диапазона у двух хранителей и после просьбы разгрузить одного")
     parser.add_argument("--keeper-album",action="store_true",help="Восемь страниц вместо одной в проверке --keeper-rate")
     parser.add_argument("--keeper-rate",action="store_true",help="Измерить подтверждения у автора и выбор по скорости двух хранителей")
     parser.add_argument("--stream-video",action="store_true",help="Потоковое видео с перемоткой при --progressive")
@@ -498,6 +510,7 @@ if __name__=="__main__":
     if args.network_center and not (args.large and args.movie and args.mirror):parser.error("--network-center requires --movie --mirror --large")
     if args.stream_video and not args.progressive:parser.error("--stream-video requires --progressive")
     if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")
+    if args.adaptive and not args.keeper_rate:parser.error("--adaptive requires --keeper-rate")
     if args.keeper_album and not args.keeper_rate:parser.error("--keeper-album requires --keeper-rate")
     if args.keeper_rate and (not args.stream_video or args.neighbors):parser.error("--keeper-rate requires --stream-video and direct contacts")
     if args.progressive and not args.keeper_rate:args.neighbors=True

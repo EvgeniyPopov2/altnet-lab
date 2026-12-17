@@ -244,9 +244,42 @@ function readPage(page: SitePage, blocks: Blocks, expand: boolean) {
 }
 
 /** Предварительная проверка транспорта. Полноту запрошенного набора проверяет вкладка. */
-export async function verifySiteSlice(car: Uint8Array, root: string, requested?: readonly string[]): Promise<void> {
+export async function verifySiteSlice(car: Uint8Array, root: string, requested?: readonly string[], exact=false): Promise<void> {
   const { blocks } = await checkedBlocks(car, root);
-  if (requested?.some(id => !blocks.has(id))) throw new Error("Не получено вложение.");
+  if (requested && (requested.some(id => !blocks.has(id)) || (exact && blocks.size!==requested.length)))
+    throw new Error("Не получено вложение или набор блоков не совпал.");
+}
+
+/** Собирается только заказанный диапазон одного проверенного описания. */
+export async function mergeSiteSlices(replies:ArrayBuffer[],root:string,ids:string[]){
+  const wanted=new Set(ids);
+  if(!ids.length || ids.length>64 || wanted.size!==ids.length || !replies.length || replies.length>ids.length)
+    throw Error("Некорректный диапазон.");
+  const parts=new Map<string,Uint8Array>();
+  let header:Uint8Array|undefined;
+  for(const reply of replies){
+    const {blocks,proof}=await checkedBlocks(new Uint8Array(reply),root);
+    header??=new Uint8Array(proof);
+    for(const [id,bytes] of blocks){
+      if(!wanted.delete(id))throw Error("Лишний или повторный блок.");
+      parts.set(id,bytes);
+    }
+  }
+  if(!header || wanted.size)throw Error("Неполный ответ хранителей.");
+  const cid=parseSiteRoot(root);
+  const {writer,out}=CarWriter.create([cid]);
+  const reading=(async()=>{
+    const items:Uint8Array[]=[];
+    let size=0;
+    for await(const piece of out){items.push(piece);size+=piece.length;}
+    return join(items,size);
+  })();
+  await writer.put({cid,bytes:header});
+  for(const id of ids)await writer.put({cid:CID.parse(id),bytes:parts.get(id)!});
+  await writer.close();
+  const data=await reading;
+  await verifySiteSlice(data,root,ids,true);
+  return data.buffer;
 }
 
 export async function filmIndex(car:Uint8Array, root:string) {

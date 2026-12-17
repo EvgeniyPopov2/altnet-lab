@@ -86,7 +86,7 @@ export async function verifyTrackVolumes(tracks: FilmTrack[]) {
   }
 }
 
-export async function verifyFilmLink(proof: Uint8Array, root: string, volume: string) {
+export async function verifyFilmLink(proof: Uint8Array, root: string, volume: string, requested?: readonly string[]) {
   if (!proof.length || proof.length > 512*1024 || !parseSiteRoot(root).equals(CID.createV1(cbor.code,await sha256.digest(proof)))) invalid();
   const m = cbor.decode(proof);
   if (!isRecord(m) || m.format !== "altnet-site" || m.version !== 2 || !Array.isArray(m.pages) || m.pages.length > 500) invalid();
@@ -97,16 +97,19 @@ export async function verifyFilmLink(proof: Uint8Array, root: string, volume: st
     for (const t of page.film) {
       const n = t.parts.findIndex(link=>link.equals(key));
       if (n < 0) continue;
-      const h = await volumeHeader(Math.min(VOLUME,t.size-n*VOLUME), t.chunks.slice(n*COUNT,(n+1)*COUNT));
+      const chunks=t.chunks.slice(n*COUNT,(n+1)*COUNT);
+      const h = await volumeHeader(Math.min(VOLUME,t.size-n*VOLUME),chunks);
       if (!key.equals(h.cid)) invalid();
-      return;
+      const ids=new Set(chunks.map(c=>c.toString()));
+      if(requested?.some(id=>!ids.has(id)))invalid();
+      return [...ids];
     }
   }
   invalid();
 }
 
 // Проверяем корень тома, состав, длину и CID до попадания байтов в плеер.
-export async function volumeBlocks(bytes: Uint8Array, root: string, wanted?: string[]) {
+export async function volumeBlocks(bytes: Uint8Array, root: string, wanted?: string[], exact=false) {
   if (bytes.length > VOLUME+8192 || !bytes.length) invalid();
   const cid = parseSiteRoot(root);
   const items = await CarBlockIterator.fromBytes(bytes,{maxAllowedHeaderSize:1024,maxAllowedSectionSize:BLOCK+64});
@@ -138,7 +141,7 @@ export async function volumeBlocks(bytes: Uint8Array, root: string, wanted?: str
     sizes.set(k,size);
   }
   for (const [k,b] of blocks) if (sizes.get(k)!==b.bytes.length) invalid();
-  if (wanted ? !wanted.every(k=>blocks.has(k)) : blocks.size!==sizes.size) invalid();
+  if (wanted ? !wanted.every(k=>blocks.has(k)) || (exact && blocks.size!==wanted.length) : blocks.size!==sizes.size) invalid();
   return {header,blocks};
 }
 

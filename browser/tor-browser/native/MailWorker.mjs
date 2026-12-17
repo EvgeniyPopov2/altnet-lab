@@ -178,6 +178,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
         return;
       }
       if(!Number.isSafeInteger(size) || size<=0 || size>72*1024*1024 ||
+         (job.partsOnly && size>524544+262208*job.select.length) ||
          (job.mirror!==undefined && size!==job.mirror && !(job.assignment&&size===pairSize(job.mirror))) ||
          (job.repair && pairSize(size)!==job.repair.bytes) ||
          typeof chunk!=="string" || chunk.length>43691 || !/^[\w-]+$/.test(chunk))throw Error();
@@ -466,77 +467,105 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
   let turn=0;
   // Только разные подтверждённые владельцы, которые уже объявили этот CID.
   // В канал не попадают адреса других хранителей или идентификатор зрителя.
-  async function lookupVolume(cid,scope,select,verifyPart){
+  async function lookupVolume(cid,scope,select,verifyPart,options={}){
     valid();scope();
+    if(!Array.isArray(select)||!select.length||select.length>64||new Set(select).size!==select.length||
+       !/^b[a-z2-7]{58}$/.test(cid)||voicePriority)throw Error();
     const child=proc;
     if(child && !reads.size && select.length>=2){
       const picks=[],owners=new Set();
       const routes=[...(snapshot?.routes??[])].sort((a,b)=>rate(b.index)-rate(a.index));
       for(const r of routes){
         const offer=offers.get(r.index),owner=snapshot.peers[r.index]?.issuer;
-        if(!r.showcase || !owner || owners.has(owner) || !sources.has(r.index) ||
-           !offer?.tags || offer.relief || cooldown.get(r.index)>Date.now() ||
-           r.expires<=Date.now()/1000 || offer.until<=Date.now())continue;
+        if(!owner || owners.has(owner) || !offer?.selective || !usable(r,offer,Date.now()))continue;
         if(!offer.tags.has(await digest("altnet-replica-v1:"+offer.salt+":"+cid)))continue;
-        picks.push({r,offer,cid});owners.add(owner);
+        picks.push({r,offer,cid,partsOnly:true});owners.add(owner);
         if(picks.length===2)break;
       }
       valid();scope();
       const a=rate(picks[0]?.r.index),b=rate(picks[1]?.r.index);
-      // Два блока через один быстрый канал выгоднее ожидания очень
-      // медленного второго. Для длинного диапазона делим пропорционально.
       if(picks.length===2 && !reads.size && child===proc && !(b && a>=2*b && select.length===2)){
-        const half=b && a>b*1.25
-          ? Math.min(select.length-1,Math.round(select.length*a/(a+b)))
-          : Math.ceil(select.length/2);
-        const parts=[select.slice(0,half),select.slice(half)];
-        const read=async(target,ids)=>{
-          const {r}=target;
-          const check=()=>{
-            const {offer}=target;
-            scope();valid();
-            if(proc!==child || offers.get(r.index)!==offer || !sources.has(r.index) ||
-               offer.until<=Date.now() || r.expires<=Date.now()/1000)throw Error();
-          };
+        return parallelParts(child,picks,cid,scope,select,verifyPart);
+      }
+    }
+    const data=await lookup(cid,scope,options.whole?undefined:select,!!options.opening,!!options.refresh,verifyPart);
+    valid();scope();
+    return [data];
+  }
+
+  async function parallelParts(child,picks,cid,scope,select,verifyPart){
+    const queue=select.slice(),results=[],completed=[0,0],failed=new Set();
+    const deadline=Date.now()+105000;
+    let reassigned=0,grace;
+    const session=()=>{
+      scope();valid();
+      if(child!==proc || phase!=="listening" || voicePriority || Date.now()>=deadline)throw Error();
+    };
+    async function receive(i){
+      const target=picks[i],{r}=target;
+      const check=()=>{
+        session();
+        if(!target.offer.selective || offers.get(r.index)!==target.offer ||
+           !usable(r,target.offer,Date.now()))throw Error();
+      };
+      while(queue.length){
+        session();
+        const own=rate(r.index),other=rate(picks[1-i].r.index);
+        let count=select.length>=8?2:1;
+        if(own && other && own>=other*1.25)count*=2;
+        if(completed[i] && select.length>=16)count*=2;
+        if(failed.size)count=8;
+        if(queue.length===select.length && !failed.size)count=Math.min(count,select.length-1);
+        // Выдача порции синхронна. Пока запрос выполняется, его блоков в очереди нет.
+        const ids=queue.splice(0,Math.min(8,count));
+        try{
           check();
           recentReads.set(r.index,++turn);
           const started=Date.now();
-          const data=await download(child,r,cid,check,Date.now()+45000,true,undefined,undefined,undefined,undefined,false,ids,target);
+          const data=await download(child,r,cid,check,Math.min(deadline,started+45000),true,undefined,
+            undefined,undefined,undefined,false,ids,target);
           check();
           const elapsed=Date.now()-started;
-          await verifyPart(new Uint8Array(data),cid,ids);
+          await verifyPart(new Uint8Array(data),cid,ids,true);
           check();
           measured(r.index,data.byteLength,elapsed);
-          return data;
-        };
-        for(const target of picks)activeVolumes.add(target);
-        try{
-          // Only after a verified half is ready can its sender replace a silent peer.
-          // Never discard an in-progress transfer or race duplicate bytes.
-          let grace;
-          const results=await Promise.allSettled(picks.map(async(p,i)=>{
-            const data=await read(p,parts[i]);
-            grace??=after(()=>picks[1-i].cancelIfEmpty?.(),3000);
-            return data;
-          }));
-          if(grace!==undefined)cancel(grace);
-          valid();scope();
-          const ok=results.findIndex(v=>v.status==="fulfilled");
-          if(ok>=0){
-            if(results[1-ok].status==="fulfilled"){
-              transfers.dualReads=(transfers.dualReads??0)+1;
-              return results.map(v=>v.value);
-            }
-            return [results[ok].value,await read(picks[ok],parts[1-ok])];
-          }
-        }finally{
-          for(const target of picks)activeVolumes.delete(target);
+          results.push({first:select.indexOf(ids[0]),data});
+          completed[i]+=ids.length;
+        }catch{
+          session();
+          failed.add(i);
+          cooldown.set(r.index,Date.now()+90000);
+          queue.unshift(...ids);
+          reassigned+=ids.length;
+          return;
         }
       }
+      // Переназначаем только молчащий запрос, когда второй канал уже свободен.
+      const last=picks[1-i];
+      if(completed[i] && last.empty?.() && grace===undefined){
+        const cancelEmpty=last.cancelIfEmpty;
+        grace=after(()=>cancelEmpty?.(),3000);
+      }
     }
-    const data=await lookup(cid,scope,select,false,false,verifyPart);
-    valid();scope();
-    return [data];
+    for(const target of picks)activeVolumes.add(target);
+    try{
+      const settled=await Promise.allSettled([receive(0),receive(1)]);
+      session();
+      if(settled.some(row=>row.status==="rejected"))throw Error();
+      if(queue.length && failed.size===1)await receive(failed.has(0)?1:0);
+      session();
+      if(queue.length || completed[0]+completed[1]!==select.length)throw Error("Проверенных блоков недостаточно");
+      if(completed.every(Boolean)){
+        countTransfer("dualReads");
+        transfers.parallelBlocks=(transfers.parallelBlocks??0)+select.length;
+        transfers.lastSplit=completed.slice();
+      }
+      if(reassigned)transfers.reassignedBlocks=(transfers.reassignedBlocks??0)+reassigned;
+      return results.sort((a,b)=>a.first-b.first).map(row=>row.data);
+    }finally{
+      if(grace!==undefined)cancel(grace);
+      for(const target of picks)activeVolumes.delete(target);
+    }
   }
   // Запрашиваем только списки. Открывать две передачи сайта одновременно
   // нельзя даже для маленькой страницы: у старого клиента ответом будет весь CAR.
@@ -817,7 +846,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
     return new Promise((resolve,reject)=>{
       const lookup=++request;
       let watch;
-      const job={index,offset:0,mirror,replica,assignment,repair,select,check(){
+      const job={index,offset:0,mirror,replica,assignment,repair,select,partsOnly:target?.partsOnly,check(){
         valid();scope();
         if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
            !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
@@ -840,7 +869,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
         target.cancelIfEmpty=reason=>{if(target.empty())job.abort(reason);};
       }
       watch=after(checkScope,500);
-      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,select,...(via?{via:true}:{}),...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
+      void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,select,...(target?.partsOnly?{partsOnly:true}:{}),...(via?{via:true}:{}),...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
     });
   }
   const schedule=ms=>{
@@ -974,7 +1003,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
             }
           }
           const previous=offers.get(index);
-          const next={salt:offer.salt,tags,permit,until:Date.now()+150000,repair:event.repair,
+          const next={salt:offer.salt,tags,permit,selective:event.selective===true,until:Date.now()+150000,repair:event.repair,
                       sequence:++offerSequence,readyUntil:Date.now()+3000,
                       relief:offer.relief===true,indirect:event.indirect};
           // Опрос меняет соль даже у неизменившейся копии. Продлеваем только

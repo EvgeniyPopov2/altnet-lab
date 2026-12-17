@@ -125,21 +125,40 @@ def selection(value):
     return keys
 
 
-def combine_selected(first, second, root, ids):
-    """Два независимых ответа с одним общим проверенным заголовком."""
-    if len(ids)!=2:raise ValueError()
-    sections=[]
-    for data,key in zip((first,second),ids):
-        part=select_car(data,root,[key])
-        length,pos=varint(part,0)
-        length,pos=varint(part,pos+length)
-        boundary=pos+length
-        if not part[:boundary].endswith(b"\x67version\x02") or len(part)-boundary>262208:raise ValueError()
-        size,start=varint(part,boundary)
-        if start+size!=len(part) or part[start:start+36] not in selection([key]):raise ValueError()
-        sections.append((part[:boundary],part[boundary:]))
-    if sections[0][0]!=sections[1][0]:raise ValueError()
-    merged=sections[0][0]+sections[0][1]+sections[1][1]
+def slice_limit(count):
+    """Манифест до 512 КиБ и не более count блоков по 256 КиБ с обрамлением CAR."""
+    if type(count) is not int or not 1<=count<=64:raise ValueError()
+    return 524544+count*262208
+
+
+def checked_slice(data,root,ids):
+    """От каждого хранителя принимаем ровно заказанный набор, без дублей и лишних блоков."""
+    if len(data)>slice_limit(len(ids)):raise ValueError()
+    wanted=selection(ids)
+    if not isinstance(wanted,set):raise ValueError()
+    verify(data,root)
+    length,pos=varint(data,0)
+    length,pos=varint(data,pos+length)
+    end=pos+length
+    header=data[:end]
+    if (length>524288+36 or data[pos:pos+36]!=base64.b32decode(root[1:].upper()+"======")
+            or not header.endswith(b"\x67version\x02")):raise ValueError()
+    pieces={}
+    while end<len(data):
+        start=end
+        size,pos=varint(data,start)
+        end=pos+size
+        key=data[pos:pos+36]
+        if not 36<size<=262144+36 or key not in wanted:raise ValueError()
+        pieces["b"+base64.b32encode(key).decode("ascii").lower().rstrip("=")]=data[start:end]
+    if len(pieces)!=len(wanted):raise ValueError()
+    return header,pieces
+
+
+def combine_selected(header,pieces,root,ids):
+    if not header or set(pieces)!=set(ids) or len(pieces)!=len(ids):raise ValueError()
+    merged=b"".join([header,*(pieces[key] for key in ids)])
+    if len(merged)>slice_limit(len(ids)):raise ValueError()
     verify(merged,root)
     return merged
 

@@ -15,7 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from replica_car import select_car, selection, DirectDemand, SendPressure, part_name, pair_size, unpack_pair, restore, GROUPS, verify, encode_pair, HEADER
+from replica_car import select_car, selection, slice_limit, DirectDemand, SendPressure, part_name, pair_size, unpack_pair, restore, GROUPS, verify, encode_pair, HEADER
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric import ed25519, x25519
@@ -1256,6 +1256,7 @@ class Showcase:
         self.post_commit = None
         self.receipt_version = 0
         self.card_verified = False
+        self.selective = False
         self.full_refresh = False
 
     def drop_commit(self):
@@ -1316,7 +1317,7 @@ class Showcase:
         self.latest_offer=offer
         self.update_distribution(offer,None)
         self.cancel_receipt()
-        emit(type="replicas",index=self.index,offer=offer,committed=True)
+        emit(type="replicas",index=self.index,offer=offer,committed=True,selective=True)
         return True
 
     def cancel_receipt(self):
@@ -1402,7 +1403,7 @@ class Showcase:
         return reader,writer
 
     @asynccontextmanager
-    async def request(self, query, limit):
+    async def request(self, query, limit, *, parts_only=False):
         if "card" not in query and traffic.window:await traffic.window.require_budget()
         r = self.route
         if not self.current() or not await circuit(self.tor, self.current):
@@ -1450,6 +1451,13 @@ class Showcase:
                             query=dict(query,volunteer=True)
                             self.new_volunteer=not status["items"]
                 if not self.current():raise ValueError()
+                if parts_only:
+                    # Проверка после установки TLS и до отправки CID. Полный архив
+                    # от старого клиента не должен загружаться на каждый фрагмент.
+                    if (protocol not in (PROGRESSIVE,STREAMS) or not self.card_verified or
+                            set(query)!={"replica","select"} or not isinstance(query["select"],list) or
+                            not matches_copy(self.latest_offer,query["replica"]) or
+                            self.latest_offer.get("relief") or traffic.priority):raise ValueError()
                 if "select" in query and protocol not in (PROGRESSIVE,STREAMS):
                     query={k:v for k,v in query.items() if k!="select"}
                 await _write(writer, query)
@@ -1493,6 +1501,7 @@ class Showcase:
                     check_recommendation(header["neighbor"],query["roles"],seed,header["copies"])
                     self.neighbor=header["neighbor"]
                 if protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) and "stripe" in query:seed="compact"
+                if "card" in query:self.selective=protocol in (PROGRESSIVE,STREAMS)
                 yield reader, header["size"], header.get("copies"), "reused" if cached else seed
                 # До выхода из yield получатель проверил подпись карточки.
                 # Не сохраняем канал при ошибке, отзыве или пустом предложении.
@@ -1567,7 +1576,7 @@ class Showcase:
                                 self.neighbor,seed,self.signed,offer,rights,self.current)
                             if self.neighbor and rights.get("accept"):
                                 suggested=self.neighbor["suggest"]
-                        emit(type="replicas", index=self.index, offer=offer,repair=self.hint,
+                        emit(type="replicas", index=self.index, offer=offer,repair=self.hint,selective=self.selective,
                              indirect=held,recommendation=suggested)
                         if direct:
                             emit(type="seed", index=self.index, **direct)
@@ -1645,7 +1654,8 @@ class Showcase:
                     raise
                 await asyncio.sleep(1+attempt)
 
-    async def fetch(self, lookup, cid, replica=False, mirror=None, striped=False, via=False, select=None):
+    async def fetch(self, lookup, cid, replica=False, mirror=None, striped=False, via=False, select=None, parts_only=False):
+        if parts_only and (not replica or not isinstance(select,list)):raise ValueError()
         if select is not None:
             if mirror is not None or via or striped:raise ValueError()
             selection(select)
@@ -1665,7 +1675,9 @@ class Showcase:
         op = "stripe" if striped else "replica" if replica else "mirror" if mirror is not None else "cid"
         query={op:site_cid(cid)}
         if select is not None:query["select"]=select
-        async with self.request(query, MAX_CAR) as (reader, size, _, _seed):
+        limit=slice_limit(len(select)) if parts_only else MAX_CAR
+        channel=self.request(query,limit,parts_only=True) if parts_only else self.request(query,limit)
+        async with channel as (reader, size, _, _seed):
             if _seed == "standby" and not replica and mirror is not None and self.current():
                 emit(type="site", lookup=lookup, index=self.index, standby=True)
                 return
@@ -1676,6 +1688,7 @@ class Showcase:
             left = size
             while left:
                 if traffic.priority or (mirror is not None and not traffic.allowed()):raise ValueError()
+                if parts_only and not matches_copy(self.latest_offer,cid):raise ValueError()
                 await traffic.reserve(size-left,left,False)
                 data = await traffic.read(reader,min(left,SITE_CHUNK),mirror is not None)
                 traffic.count(incoming=len(data))
@@ -1842,7 +1855,7 @@ async def serve():
                 group=await asyncio.wait_for(recover(key,catalog,catalogs,cid,job["parts"],job.get("repair")),105)
             else:
                 group = await asyncio.wait_for(catalog.fetch(key,cid,job.get("replica") is True,
-                    job.get("mirror"),job.get("striped") is True,job.get("via") is True,job.get("select")),
+                    job.get("mirror"),job.get("striped") is True,job.get("via") is True,job.get("select"),job.get("partsOnly") is True),
                     175 if job.get("via") is True else 105)
             success = catalog.current()
         except (OSError, ValueError, RuntimeError, asyncio.IncompleteReadError, asyncio.TimeoutError) as error:

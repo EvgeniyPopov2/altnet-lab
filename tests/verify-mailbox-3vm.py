@@ -78,9 +78,13 @@ def main(installed=None,nodes=nodes):
     if timing:
         assert rate
         sys.argv.remove('--receipt-time')
+    adaptive='--adaptive' in sys.argv[3:]
+    if adaptive:
+        assert '--race-keepers' in sys.argv[3:]
+        sys.argv.remove('--adaptive')
     album='--keeper-album' in sys.argv[3:]
     if album:
-        assert rate
+        assert rate or adaptive
         sys.argv.remove('--keeper-album')
     if rate:
         assert '--race-keepers' in sys.argv[3:]
@@ -816,6 +820,21 @@ def main(installed=None,nodes=nodes):
                         samples=report['samples']
                         log(dict(mode=mode,samples=samples))
                         result['keeperTrials'].append(dict(mode=mode,samples=samples))
+                        if adaptive and mode in ('both','node2-offline'):
+                            # После первого открытия известны подписанная карточка и манифест.
+                            # Через SSH передаём только список CID тестового диапазона.
+                            from keeper_sample import sample
+                            ids,size,digest=sample(showcase,header.decode("ascii"))
+                            begin=time.monotonic()
+                            guests['reader'].send({'op':'adaptive-range','ids':ids})
+                            info=receive('reader','range')['info']
+                            assert info.pop("digest")==digest and info["bytes"]==size
+                            info.update(seconds=round(time.monotonic()-begin,3),blocks=len(ids),digestMatched=True)
+                            log(dict(mode=mode,adaptive=info))
+                            result.setdefault('adaptive',{})[mode]=info
+                            if mode=='both':
+                                assert info["parallel"]==len(ids)==sum(info["split"]) and min(info["split"])>0
+                            else:assert info["parallel"]==0
                         assert samples['keeperPageRequests']==1
                         if mode!='cold':
                             assert samples['keeperSearches']==1 and samples['keeperMatches']==1

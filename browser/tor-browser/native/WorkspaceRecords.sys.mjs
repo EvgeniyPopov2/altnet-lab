@@ -738,7 +738,7 @@ async function readFastCopy(current,id,requested,check,select,volume){
     check();
     const {verifySitePackage,verifySiteSlice}=ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
     if(volume)await filmTools().volumeBlocks(bytes,cid,select);
-    else if(requested && select)await verifySiteSlice(bytes,cid);
+    else if(requested && select)await verifySiteSlice(bytes,cid,Array.isArray(select)?select:undefined);
     else await verifySitePackage(bytes,cid);
     check();
     if(!requested && !(await fastReplica(current,"commit",{id,cid}))?.stored)throw Error();
@@ -1410,7 +1410,7 @@ async function fetchSite(msg, role, changes) {
   }
   if(reads>=2)throw new Error("Маршрут недоступен");
   const { profile, cid:root, onion = "", select, volume, proof } = changes[0];
-  let cid=root;
+  let cid=root,volumeIds;
   if(select!==undefined){
     if(onion!=="" || (select!=="start" && (!Array.isArray(select) ||
        !select.length || select.length>64 || new Set(select).size!==select.length ||
@@ -1431,7 +1431,7 @@ async function fetchSite(msg, role, changes) {
   if(volume!==undefined || proof!==undefined){
     if(onion || typeof volume!=="string" || !(proof instanceof ArrayBuffer) || !proof.byteLength ||
        proof.byteLength>512*1024 || (select!==undefined && (!Array.isArray(select)||select.length>2)))throw Error();
-    await filmTools().verifyFilmLink(new Uint8Array(proof),root,volume);
+    volumeIds=await filmTools().verifyFilmLink(new Uint8Array(proof),root,volume,select);
     if(scope(msg)!==role || selectedProfile()!==profile || reads>=2 ||
        (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
        localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
@@ -1453,6 +1453,8 @@ async function fetchSite(msg, role, changes) {
        movie.remaining?.[0]!==volume || movie.writing || movie.until<Date.now()))throw Error();
   };
   checkMovie();
+  // Для полного тома список блоков берём из проверенного индекса, а не из запроса вкладки.
+  const range=select??(movie?volumeIds:undefined);
   if (contacts) {
     const owner=privateSession;
     const key=changes[0].movieLink;
@@ -1478,14 +1480,18 @@ async function fetchSite(msg, role, changes) {
           return await torReplicaCommand({op:"local",namespace:owner.replicaScope,cid},null,check);
         }catch{check();}
       }
-      if(volume && select && !movie){
-        const {volumeBlocks,mergeVolumes}=filmTools();
-        const replies=await owner.worker.lookupVolume(cid,check,select,volumeBlocks);
-        const merged=await mergeVolumes(replies,cid,select);
+      const opening=!!ticket || !!movie || offline!==undefined || (role==="viewer" && !volume && select==="start");
+      if(Array.isArray(range) && (volume || range.length>=3)){
+        const tools=filmTools();
+        const replies=await owner.worker.lookupVolume(cid,check,range,
+          volume?tools.volumeBlocks:tools.verifySiteSlice,
+          {whole:select===undefined,opening,refresh:opening && Services.appinfo.OS==="Linux"});
+        check();
+        const merged=volume?await tools.mergeVolumes(replies,cid,range):
+          replies.length===1?replies[0]:await tools.mergeSiteSlices(replies,cid,range);
         check();
         return [merged];
       }
-      const opening=!!ticket || !!movie || offline!==undefined || (role==="viewer" && !volume && select==="start");
       const car=await owner.worker.lookup(cid,check,select,opening,opening && Services.appinfo.OS==="Linux",
         volume && select ? filmTools().volumeBlocks : undefined);
       check();
@@ -1515,15 +1521,19 @@ async function fetchSite(msg, role, changes) {
       const until=Date.now()+16000;
       let request;
       for(let delay=250;;delay=Math.min(2000,delay*2)){
-        request=await fastReplica(session,"lookup",{cid,select}).catch(()=>null);
+        request=await fastReplica(session,"lookup",{cid,select:range}).catch(()=>null);
         check();
         if(request?.id || (!movie && offline===undefined) || session.active || Date.now()+delay>until)break;
         await new Promise(resolve=>setTimeout(resolve,delay));
         check();
       }
       if(request?.id){
-        try{return [await readFastCopy(session,request.id,cid,check,select,volume)];}
-        catch{check();}
+        try{return [await readFastCopy(session,request.id,cid,check,range,volume)];}
+        catch(error){
+          check();
+          // Сбой выборочной загрузки не разрешает отправить CID другому шлюзу.
+          if(Array.isArray(range))throw error;
+        }
       }
     }
     proc = await Subprocess.call({command:"/usr/bin/python3", arguments:["-I","-B",script,"get",profile,cid,onion]});
