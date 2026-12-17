@@ -361,8 +361,8 @@ ${extraCss}
 
 
 // Иконка для single-file (data:)
-const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#5865F2"/><path d="M64 36c-12 0-22 9-22 20 0 9 7 16 16 19v9l14-9c8-3 14-10 14-19 0-11-10-20-22-20z" fill="#fff"/></svg>`;
-const FAVICON_DATA = `data:image/svg+xml;utf8,${encodeURIComponent(FAVICON_SVG)}`;
+import {cleanPublicationMarkup,FAVICON_DATA,FAVICON_SVG} from "../core/security/publication";
+import {tryReencodeToPng,sha256Hex} from "./cdr";
 
 function blobToDataUrl(b: Blob): Promise<string> {
   return new Promise((res, rej) => {
@@ -762,7 +762,7 @@ function ensureRelOnLinks(html: string): string {
   });
 }
 
-async function buildIndexHtml(model: SiteModel, ogImage?: string, restrictExternalMedia = false, deterministic = false): Promise<string> {
+async function buildIndexHtml(model: SiteModel, ogImage?: string, restrictExternalMedia = false): Promise<string> {
   const title = esc(model.title || "AltNet Site");
   const desc = esc(model.description || "") || "Статический экспорт сайта, созданного в AltNet Конструкторе.";
   const blocks = flattenBlockTree(model.blocks || []);
@@ -834,7 +834,7 @@ ${ogImage ? `<meta name="twitter:image" content="${esc(ogImage)}"/>` : ""}
     ${body}
   </main>
   ${popups}
-  ${pageFooter !== undefined ? `<footer class="container" data-site-template="footer">${pageFooter}</footer>` : `<footer>Сгенерировано в AltNet${deterministic ? "" : " · " + new Date().toISOString()}</footer>`}
+  ${pageFooter !== undefined ? `<footer class="container" data-site-template="footer">${pageFooter}</footer>` : `<footer>Сгенерировано в AltNet</footer>`}
   ${runtimeNeeded ? `<script>${SITE_RUNTIME}</script>` : ""}
   ${animationRuntime ? `<script data-altnet-lottie>${animationRuntime}</script>` : ""}
 </body>
@@ -846,7 +846,7 @@ function buildManifest(model: SiteModel, assets: string[]): string {
     name: model.title || "AltNet Site",
     short_name: model.title || "AltNet",
     description: model.description || "Статический экспорт сайта, созданного в AltNet Конструкторе.",
-    generatedAt: new Date().toISOString(),
+
     version: "1.0.0",
     assets,
   };
@@ -886,10 +886,11 @@ async function bundleImages(
   for (const { set, url } of totalCandidates) {
     try {
       if (!imageLoader) throw new Error("Защищённый маршрут загрузки не подключён");
-      const { name, blob, hash } = await imageLoader(url);
+      const blob = await tryReencodeToPng((await imageLoader(url)).blob);
+      const hash = await sha256Hex(await blob.arrayBuffer());
       let filename = byHash.get(hash);
       if (!filename) {
-        filename = name;                  // уже "img-<hash8>.<ext>"
+        filename = `img-${hash}.png`;
         byHash.set(hash, filename);
         zip.file(`assets/${filename}`, blob);
         assets.push(`assets/${filename}`);
@@ -986,13 +987,14 @@ export async function exportSiteZip(modelIn: SiteModel, options?: ExportOptions)
 
   // 3) Файлы ZIP
   zip.file("favicon.svg", FAVICON_SVG);
-  zip.file("index.html", await buildIndexHtml(model, ogImage, opts.restrictExternalMedia, opts.deterministic));
-  zip.file("styles.css", buildStylesCss(model.theme, styleRules));
+  zip.file("index.html", await cleanPublicationMarkup(await buildIndexHtml(model, ogImage, opts.restrictExternalMedia)));
+  zip.file("styles.css", await cleanPublicationMarkup(buildStylesCss(model.theme, styleRules)));
   zip.file("manifest.json", buildManifest(model, assets));
   const sitemap = buildSitemap(model.seo?.index === false ? [] : [model.seo?.canonical || ""]);
   if (sitemap) zip.file("sitemap.xml", sitemap);
   zip.folder("assets"); // если ассетов нет — просто пустая папка
 
+  zip.forEach((_,entry)=>{entry.date=new Date(Date.UTC(1980,0,1));});
   return await zip.generateAsync({ type: "blob" });
 }
 
@@ -1063,13 +1065,13 @@ export async function exportSingleHtml(modelIn: SiteModel, options?: ExportOptio
 
   // Готовый index.html → single-file: inline CSS, data:-favicon, CSP без script
   const styleRules = prepareStyleRules(model);
-  let html = await buildIndexHtml(model, model.ogImage || undefined, opts.restrictExternalMedia, opts.deterministic);
+  let html = await buildIndexHtml(model, model.ogImage || undefined, opts.restrictExternalMedia);
   html = html
     .replace(`<link rel="stylesheet" href="./styles.css"/>`, `<style>${buildStylesCss(model.theme, styleRules)}</style>`)
     .replace(`style-src 'self'`, `style-src 'unsafe-inline'`)
     .replace(`href="./favicon.svg"`, `href="${FAVICON_DATA}"`);
 
-  return new Blob([html], { type: "text/html" });
+  return new Blob([await cleanPublicationMarkup(html)], { type: "text/html" });
 }
 
 export function downloadBlob(blob: Blob, filename: string = "altnet-site.zip") {

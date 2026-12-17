@@ -79,9 +79,9 @@ export default function TorCopies({cid,embedded=false}:{cid?:string;embedded?:bo
         striped:pause?!!usage?.striped:distribute&&striped,repair:!pause&&automatic&&repair&&Number(quota)>0
       }:undefined;
       const row=windows?await windows({op,key,value,...(op==="pin"?{archive}:{})}):
-        (await native!.batch("tor-replica-settings",[{op,key,value}]))[0];
+        (await native!.batch("tor-replica-settings",[{op,key,value,...(op==="pin"?{archive}:{})}]))[0];
       const next=row as Usage;
-      if(windows && cid && op!=="pin" && !next.items.some(item=>item.cid===cid)){
+      if(cid && op!=="pin" && !next.items.some(item=>item.cid===cid)){
         const {cachedAnonArchive}=await import("../core/sites/ipfsSiteCache");
         const car=await cachedAnonArchive(cid).catch(()=>undefined);
         if(dialog.current?.open)setArchive(car);
@@ -196,7 +196,8 @@ export default function TorCopies({cid,embedded=false}:{cid?:string;embedded?:bo
           {cid && !pinned && <section>
             <strong>Этот сайт</strong><code>{cid}</code>
             <p>Контакт, знающий CID, сможет узнать, что у вас есть копия. Она останется доступна и после снятия публикации автором.</p>
-            <button type="button" className="tc-primary" data-copy-pin disabled={!!windows&&!archive||!usage.additional||dirty||usage.items.length>=256}
+            {!busy&&!archive&&<p role="status">Не удалось подтвердить очистку по этому CID. Для новой публикации откройте исходный проект.</p>}
+            <button type="button" className="tc-primary" data-copy-pin disabled={!archive||!usage.additional||dirty||usage.items.length>=256}
               onClick={()=>void act("pin",cid)}><ShieldCheck size={16}/>Закрепить и раздавать</button>
           </section>}
           {!!usage.items.length && <section><strong>Закреплённые копии</strong>

@@ -48,7 +48,7 @@ export async function prepareMediaAsset(file: File): Promise<MediaAsset> {
       reader.readAsDataURL(image);
     }),
   ]);
-  return { id, name: file.name, dataUrl, alt: "", caption: "" };
+  return { id, name: `image-${id.slice(-10)}.png`, dataUrl, alt: "", caption: "" };
 }
 
 export function addMediaAsset(doc: Doc, asset: MediaAsset): Doc {

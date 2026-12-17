@@ -2,6 +2,8 @@
 // CID (MVP мок): делаем вид "CIDv1", но по факту это sha256-хэш.
 // В дальнейшем заменим на multiformats + реальный CIDv1.
 
+import {requireCleanImage} from "../security/cdr";
+
 export type CID = string;
 
 function bufToHex(buf: ArrayBuffer): string {
@@ -12,6 +14,7 @@ function bufToHex(buf: ArrayBuffer): string {
 }
 
 export async function fileToCid(file: Blob): Promise<CID> {
+  requireCleanImage(file);
   const c = globalThis.crypto;
   if (!c?.subtle) {
     // Без WebCrypto нельзя надёжно идентифицировать содержимое.

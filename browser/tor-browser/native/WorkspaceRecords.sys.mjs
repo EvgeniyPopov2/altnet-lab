@@ -953,8 +953,16 @@ async function torReplicaSettings(msg,changes){
     if(typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key) || value!==undefined)throw Error();
     command.cid=key;
     if(op==="pin"){
-      if(Services.appinfo.OS==="WINNT")car=changes[0].archive;
-      else [car]=await workspaceRecordBatch(win,"altnet-ipfs-site-cache",[{op:"read",key:"profile:anon:"+key}]);
+      // Панель заново собирает проверенный CAR, не подменяем его исходным
+      // кэшем. На Linux сохраняем требование наличия этого CID в профиле.
+      car=changes[0].archive;
+      if(Services.appinfo.OS!=="WINNT"){
+        const [saved]=await workspaceRecordBatch(win,"altnet-ipfs-site-cache",[{op:"read",key:"profile:anon:"+key}]);
+        const size=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,"byteLength").get;
+        if(!saved||!size.call(saved)||size.call(saved)>72*1024*1024||size.call(car)!==size.call(saved))throw Error();
+        const original=new Uint8Array(saved),approved=new Uint8Array(car);
+        for(let i=0;i<original.length;i++)if(original[i]!==approved[i])throw Error();
+      }
       check();
       // IndexedDB возвращает буфер из окна браузера. Проверяем его тип
       // встроенным геттером без привязки к конструктору текущего модуля.

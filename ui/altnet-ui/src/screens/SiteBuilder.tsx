@@ -1230,8 +1230,8 @@ export default function SiteBuilder({
     const expected = currentDocRef.current;
 
     try {
-      const text = await f.text();
-      const data = JSON.parse(text);
+      const {readProjectFile}=await import("./SiteBuilder/cleanImport");
+      const data=await readProjectFile(f);
 
       let importedDoc: Doc;
       if (data?.format === "altnet.sitebuilder.document") {
@@ -1269,7 +1269,8 @@ export default function SiteBuilder({
     if (!file) return;
     const expected = currentDocRef.current;
     try {
-      const project = parseProject(JSON.parse(await file.text()));
+      const {readProjectFile}=await import("./SiteBuilder/cleanImport");
+      const project = parseProject(await readProjectFile(file));
       if (currentDocRef.current !== expected) { setImportConflict(true); return; }
       const updated = importProject(expected, project);
       setImportConflict(false);

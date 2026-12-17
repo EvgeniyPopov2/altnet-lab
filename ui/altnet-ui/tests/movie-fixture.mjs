@@ -10,8 +10,9 @@ function movie(width,height,rate){
     execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
       "-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=size="+width+"x"+height+":rate=24:duration="+duration,
       "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration="+duration,
-      "-c:v","libvpx","-g","48","-threads","2","-b:v",rate+"k","-deadline","realtime",
-      "-c:a","libopus","-b:a","40k",path
+      "-c:v",process.argv.includes("--vp9")?"libvpx-vp9":"libvpx","-g","48","-threads","2","-b:v",rate+"k","-deadline","realtime",
+      "-c:a","libopus","-b:a","40k","-metadata","title=source-only-metadata",
+      "-metadata","comment=private-comment","-metadata:s:v:0","title=private-video","-metadata:s:a:0","title=private-sound",path
     ],{windowsHide:true});
     return readFileSync(path).toString("base64");
   }finally{if(existsSync(path))rmSync(path);}

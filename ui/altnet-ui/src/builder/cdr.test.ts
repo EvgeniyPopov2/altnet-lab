@@ -29,12 +29,13 @@ describe("ссылки в конструкторе сайтов", () => {
   });
 });
 
+const png=()=>new Blob([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),x=>x.charCodeAt(0))],{type:"image/png"});
 describe("очистка изображения для экспорта", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("отклоняет ошибку декодирования и не возвращает исходный файл", async () => {
     vi.stubGlobal("createImageBitmap", vi.fn().mockRejectedValue(new Error("decode")));
-    await expect(tryReencodeToPng(new Blob(["original"], { type: "image/png" }))).rejects.toThrow();
+    await expect(tryReencodeToPng(png())).rejects.toThrow();
   });
 
   it.each(["context", "encoding"])("отклоняет ошибку %s и освобождает изображение", async (failure) => {
@@ -44,19 +45,21 @@ describe("очистка изображения для экспорта", () => 
       getContext: () => failure === "context" ? null : { drawImage: vi.fn() },
       toBlob: (callback: (value: null) => void) => callback(null),
     }) });
-    await expect(tryReencodeToPng(new Blob(["original"], { type: "image/jpeg" }))).rejects.toThrow();
+    await expect(tryReencodeToPng(png())).rejects.toThrow();
     expect(close).toHaveBeenCalledOnce();
   });
 
   it("возвращает перекодированный PNG и освобождает изображение", async () => {
     const close = vi.fn();
-    const cleaned = new Blob(["cleaned"], { type: "image/png" });
+    const cleaned = png();
     vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ width: 2, height: 2, close }));
     vi.stubGlobal("document", { createElement: () => ({
       getContext: () => ({ drawImage: vi.fn() }),
       toBlob: (callback: (value: Blob) => void) => callback(cleaned),
     }) });
-    await expect(tryReencodeToPng(new Blob(["original"], { type: "image/jpeg" }))).resolves.toBe(cleaned);
+    const result=await tryReencodeToPng(png());
+    expect(result.name).toBe("image.png");
+    expect(await result.arrayBuffer()).toEqual(await cleaned.arrayBuffer());
     expect(close).toHaveBeenCalledOnce();
   });
 
@@ -68,7 +71,7 @@ describe("очистка изображения для экспорта", () => 
   it("отклоняет чрезмерное разрешение и освобождает изображение", async () => {
     const close = vi.fn();
     vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ width: 5000, height: 5000, close }));
-    await expect(tryReencodeToPng(new Blob(["image"], { type: "image/png" }))).rejects.toThrow();
+    await expect(tryReencodeToPng(png())).rejects.toThrow();
     expect(close).toHaveBeenCalledOnce();
   });
 

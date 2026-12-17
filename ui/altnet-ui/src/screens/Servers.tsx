@@ -406,11 +406,11 @@ export default function Servers({
       if (!response.ok) return;
       const image = await response.blob();
       if (image.type !== "image/png") return;
-      const file = new File([image], "Знак AltNet.png", { type: image.type });
+      const {file} = await cdrSanitizeUpload(image);
       const cid = await fileToCid(file);
       if (abort.signal.aborted) return;
       if (!getBlob(cid)) putFile(cid, file);
-      setSampleArtwork({ cid, name: file.name, mime: file.type, size: file.size });
+      setSampleArtwork({ cid, name: "Знак AltNet.png", mime: file.type, size: file.size });
     })().catch(() => { /* Текст примера доступен и без локальной иллюстрации. */ });
     return () => abort.abort();
   }, [showSample, sampleArtwork]);
@@ -660,7 +660,7 @@ export default function Servers({
             severity: "warning",
             code: "CDR_BLOCKED",
             title: "Вложение заблокировано",
-            message: `${file.name}: ${reason}`,
+            message: reason,
             details: [
               "MVP: разрешаем только изображения (PNG/JPEG/WEBP/GIF) и пересохраняем их (CDR).",
               "Остальные типы блокируются (fail-closed).",
@@ -748,7 +748,7 @@ export default function Servers({
             severity: "warning",
             code: "CDR_BLOCKED",
             title: "Файл заблокирован",
-            message: `${file.name}: ${reason}`,
+            message: reason,
             details: [
               "MVP: разрешаем только изображения (PNG/JPEG/WEBP/GIF) и пересохраняем их (CDR).",
               "Остальные типы блокируются (fail-closed).",

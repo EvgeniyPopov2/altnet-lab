@@ -14,7 +14,10 @@ def main(args):
     movies=[]
     if args.movie and not args.large:
         import subprocess
-        movies=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode"] if args.encode else [])+(["--stream-hd"] if args.stream_hd else []),cwd=root.parent/"ui/altnet-ui",timeout=60))
+        movies=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode"] if args.encode else ["--vp9"] if args.video_hub else [])+(["--stream-hd"] if args.stream_hd else []),cwd=root.parent/"ui/altnet-ui",timeout=60))
+        if not args.encode:
+            clean_root=subprocess.check_output(["node","tests/movie-clean-root.mjs"],input=json.dumps(movies).encode(),
+                cwd=root.parent/"ui/altnet-ui",timeout=60).decode()
     if args.progressive:
         import subprocess
         fixture=["node","tests/showcase-media.mjs"]
@@ -104,6 +107,9 @@ def main(args):
                     args.cid,copy=list(pool.map(publish,[a,c]))
                     assert args.cid==copy and len(copy)==59
                     passed("twoPublishersSameIndex")
+                if not args.large and not args.encode:
+                    assert args.cid==clean_root
+                    passed("matchedTagFreeVolumes")
             assert not has(b) and (args.neighbors or not has(c))
             assert a.cmd("edit_showcase",cid=args.cid,hub=args.video_hub)==ids[0]
             passed("primaryEditedWithoutChangingIdentity")

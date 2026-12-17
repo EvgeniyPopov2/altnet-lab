@@ -4,6 +4,12 @@ import * as cbor from "@ipld/dag-cbor";
 import { CID } from "multiformats/cid";
 import * as raw from "multiformats/codecs/raw";
 import { sha256 } from "multiformats/hashes/sha2";
+// Здесь проверяем чтение старых архивов с искусственными блоками A/B/C.
+// Проверка настоящих файлов и отказ до хеширования — в publication.test.ts
+// и upload-privacy.mjs.
+vi.mock("../security/publication",async original=>({
+  ...await original<typeof import("../security/publication")>(), cleanPublicationMarkup:async(text:string)=>text
+}));
 import { createSitePackage, openSitePage, parseSiteRoot, SITE_CHUNK_BYTES, verifySitePackage, verifySiteSlice, mergeSiteSlices } from "./ipfsSitePackage";
 import { adaptFromSiteBuilderDoc, exportSingleHtml } from "../../builder/exporter";
 

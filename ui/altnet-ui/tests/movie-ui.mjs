@@ -144,9 +144,10 @@ for(const engine of [firefox,chromium]){
     await encoding.selectOption(mode);
     assert.equal(await encoding.inputValue(),mode);
   }
-  assert(await page.getByText(/исходными дорожками и метаданными/).isVisible());
+  assert(await page.getByText(/Удалим теги, главы и дополнительные дорожки/).isVisible());
   await page.locator("[data-film-files]").setInputFiles(files);
   assert.equal(await encoding.count(),0);
+  assert(await page.getByText(/Очистим каждую версию/).isVisible());
   await page.locator("[data-film-prepare]").click();
   const address=await page.locator("[data-film-root]").innerText({timeout:8000});
   assert.equal(address.length,66);

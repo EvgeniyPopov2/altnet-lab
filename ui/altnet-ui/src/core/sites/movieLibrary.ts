@@ -12,14 +12,23 @@ type Progress=(done:number,total:number)=>void;
 
 export async function makeMovie(title:string, files:File[], progress:Progress, signal:AbortSignal):Promise<MoviePlan>{
   title=title.trim();
-  const total=files.reduce((n,f)=>n+f.size,0);
+  let total=files.reduce((n,f)=>n+f.size,0);
   if (!title || title.length>120 || !files.length || files.length>3 || !total || total>MAX_FILM)
     throw Error("Укажите название и до трёх файлов общим размером до 1 ГиБ.");
+  const {cleanMedia,movieType}=await import("../security/mediaCdr");
+  const cleaned:File[]=[];
+  let bytes=0;
+  // До первого CID готовим весь набор, включая варианты ручного качества.
+  for(const file of files){
+    const clean=await cleanMedia(file,movieType(file),signal,MAX_FILM-bytes);
+    cleaned.push(clean);bytes+=clean.size;
+  }
   const parts:MoviePlan["parts"]=new Map();
   const tracks:FilmTrack[]=[];
   let done=0,mime="",hint="";
   const {videoReader}=await import("./videoReader");
-  for (const f of [...files].sort((a,b)=>a.size-b.size)){
+  total=bytes;
+  for (const f of cleaned.sort((a,b)=>a.size-b.size)){
     signal.throwIfAborted();
     if(!f.size || !/\.(webm|mp4)$/i.test(f.name))throw Error("Выберите WebM или MP4.");
     const container=/\.webm$/i.test(f.name)?"webm":"mp4";

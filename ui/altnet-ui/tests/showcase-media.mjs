@@ -8,7 +8,12 @@ import {fileURLToPath} from "node:url";
 import {build} from "esbuild";
 
 const input=fileURLToPath(new URL("../src/core/sites/ipfsSitePackage.ts",import.meta.url));
-const bundle=await build({entryPoints:[input],bundle:true,format:"esm",platform:"node",write:false});
+// Воспроизводим старый входящий архив с точными размерами JPEG и
+// комментариями-заполнителями. Клиент для новых публикаций использует CDR.
+const legacy={name:"legacy-car",setup(build){
+  build.onLoad({filter:/[\\/]security[\\/]publication\.ts$/},()=>({contents:"export const cleanPublicationMarkup=async text=>text;"}));
+}};
+const bundle=await build({entryPoints:[input],plugins:process.argv.includes("--limit")?[]:[legacy],bundle:true,format:"esm",platform:"node",write:false});
 const {createSitePackage,verifySitePackage,SITE_MAX_PAGE_BYTES,SITE_MAX_TOTAL_BYTES,SITE_CHUNK_BYTES}=await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 if(process.argv.includes("--limit")){
   // Уникальные блоки без дедупликации. Тот же упаковщик и те же ограничения,

@@ -194,7 +194,7 @@ class Encoder:
         args = sandbox("ffmpeg")+["-nostdin", "-y", "-nostats", "-progress", "pipe:2",
                                   "-filter_threads", "1", "-threads", str(threads)]
         args += input_args(self.container)
-        args += ["-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
+        args += ["-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1",
                  "-vf", filters, "-pix_fmt", "yuv420p", "-c:v", "libvpx-vp9", "-threads", str(threads),
                  "-deadline", "good", "-cpu-used", "4", "-lag-in-frames", "0",
                  "-row-mt", "1", "-tile-columns", "1" if level["height"] >= 720 else "0",

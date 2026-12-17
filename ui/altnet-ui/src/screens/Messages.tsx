@@ -479,7 +479,7 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
             size: cleaned.file.size,
           });
         } catch (e) {
-          notifyAttachmentBlocked(raw.name || "(без имени)", e);
+          notifyAttachmentBlocked("Вложение", e);
         }
       }
 

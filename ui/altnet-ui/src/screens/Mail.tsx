@@ -427,7 +427,7 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
             size: cleaned.file.size,
           });
         } catch (e) {
-          notifyAttachmentBlocked(raw.name || "(без имени)", e);
+          notifyAttachmentBlocked("Вложение", e);
         }
       }
 

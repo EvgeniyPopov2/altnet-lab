@@ -24,5 +24,6 @@ export async function exportPagesZip(doc: Doc, onProgress?: (done: number, total
   zip.file("manifest.json", JSON.stringify({ format: "altnet.sitebuilder.pages", version: 1, pages: manifest }, null, 2));
   const sitemap = buildSitemap(indexableUrls);
   if (sitemap) zip.file("sitemap.xml", sitemap);
+  zip.forEach((_,entry)=>{entry.date=new Date(Date.UTC(1980,0,1));});
   return zip.generateAsync({ type: "blob" });
 }

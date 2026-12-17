@@ -7,6 +7,7 @@ import { equals as digestEquals } from "multiformats/hashes/digest";
 import { checkTracks, verifyTrackVolumes, filmFile, type FilmTrack, type PartRequest } from "./film";
 import { isRecord } from "../records";
 import type { PublishedPage } from "./publishedDb";
+import { cleanPublicationMarkup } from "../security/publication";
 import { parseSiteRoot } from "./siteCid";
 export type { PartRequest } from "./film";
 export { parseSiteRoot } from "./siteCid";
@@ -69,11 +70,22 @@ function join(parts: Uint8Array[], length: number): Uint8Array {
   return result;
 }
 
+// Допуск на отправку действует только для байтов, полученных после очистки.
+const prepared=new WeakMap<Uint8Array,{root:string;hash:Uint8Array}>();
+export async function publicationBytes(cid:string,car:Uint8Array){
+  const entry=prepared.get(car);
+  if(!entry||entry.root!==cid)throw Error("Соберите сайт заново перед публикацией.");
+  const snapshot=new Uint8Array(car);
+  const digest=await sha256.digest(snapshot);
+  if(!entry.hash.every((b,i)=>b===digest.digest[i]))throw Error("Архив изменился после очистки.");
+  return snapshot.buffer;
+}
+
 /** Создаёт настоящий CAR с IPLD-ссылками, но не устанавливает сетевое соединение. */
 export async function createSitePackage(title: string, pages: PublishedPage[], films?: Map<string,FilmTrack[]>): Promise<SitePackage> {
   if (!validTitle(title) || !Array.isArray(pages) || pages.length < 1 || pages.length > MAX_PAGES) throw new Error("Некорректный состав сайта.");
   if (pages.some(page => !page || typeof page.path !== "string")) throw new Error("Некорректная страница сайта.");
-  const ordered = [...pages].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  const ordered = pages.map(({title,path,html})=>({title,path,html})).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   const seen = new Set<string>();
   const chunks = new Map<string, Block>();
   const records: SiteManifest["pages"] = [];
@@ -82,9 +94,13 @@ export async function createSitePackage(title: string, pages: PublishedPage[], f
     if (!page || typeof page.path !== "string" || !validPath(page.path) || seen.has(page.path) || !validTitle(page.title) || typeof page.html !== "string" || !page.html) throw new Error("Некорректная страница сайта.");
     seen.add(page.path);
     if (page.html.length > SITE_MAX_PAGE_BYTES) throw new Error("Сайт превышает допустимый размер.");
+    page.html=await cleanPublicationMarkup(page.html);
     const bytes = encoder.encode(page.html);
     total += bytes.length;
     if (bytes.length > SITE_MAX_PAGE_BYTES || total > SITE_MAX_TOTAL_BYTES) throw new Error("Сайт превышает допустимый размер.");
+  }
+  for(const page of ordered){
+    const bytes=encoder.encode(page.html);
     const assets: FileRef[] = [];
     const urls: string[] = [];
     // Только адреса встроенных файлов. Зарезервированная строка в тексте
@@ -135,7 +151,9 @@ export async function createSitePackage(title: string, pages: PublishedPage[], f
   if (first) await writer.put(chunks.get(first)!);
   for (const [key, block] of chunks) if (key !== first) await writer.put(block);
   await writer.close();
-  return { root: root.cid.toString(), car: await reading };
+  const result={root:root.cid.toString(),car:await reading};
+  prepared.set(result.car,{root:result.root,hash:(await sha256.digest(result.car)).digest});
+  return result;
 }
 
 /** Проверяет CAR, корневой CID и каждый блок до передачи HTML в песочницу. */

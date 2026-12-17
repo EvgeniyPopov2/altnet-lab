@@ -2,6 +2,7 @@ import { asRecord, isRecord, oneOf } from "../../core/records";
 
 export const triggers = ["viewport", "click", "hover", "scroll", "none"] as const;
 export const MAX_LOTTIE_BYTES = 2 * 1024 * 1024;
+const metadata=/^(?:meta|metadata|author|artist|creator|generator|copyright|created|modified|description|comment|markers|nm|mn|ln|cl|xmp|exif|gps)$/i;
 const unsafeKeys = new Set(["__proto__", "prototype", "constructor", "segments", "timeCompleted"]);
 export function readAnimation(text: string): Record<string, unknown> {
   if (text.length > MAX_LOTTIE_BYTES) throw new Error("Файл анимации больше 2 МиБ.");
@@ -25,6 +26,10 @@ export function readAnimation(text: string): Record<string, unknown> {
     !root.layers.length
   )
     throw new Error("Укажите Lottie JSON с размером композиции, частотой кадров и слоями.");
+  const fields=new Set(["v","fr","ip","op","w","h","ddd","assets","layers","fonts","chars","slots","comps","markers"]);
+  for(const key of Object.keys(root)){
+    if(!fields.has(key)&&!unsafeKeys.has(key)&&key!=="x")delete root[key];
+  }
   const pending = [{ value: root as unknown, depth: 0 }];
   let count = 0;
   while (pending.length) {
@@ -33,6 +38,10 @@ export function readAnimation(text: string): Record<string, unknown> {
     if (typeof value === "number" && !Number.isFinite(value)) throw new Error("В анимации недопустимое число.");
     if (!value || typeof value !== "object") continue;
     for (const [key, child] of Object.entries(value)) {
+      if(metadata.test(key)){
+        delete (value as Record<string,unknown>)[key];
+        continue;
+      }
       if (
         unsafeKeys.has(key) ||
         (key === "x" && typeof child === "string") ||

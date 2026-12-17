@@ -40,6 +40,8 @@ export async function encodeMovie(source: File, mode: Exclude<Encoding,"source">
     const start=await ask("start",{size:source.size,container:/\.webm$/i.test(source.name)?"webm":"mp4",
       budget:Math.min(MAX_FILM,Math.floor(available)),ceiling:mode==="auto"?1080:Number(mode),profile});
     if(!isRecord(start) || start.ready!==true)throw Error(messages.encode);
+    const {checkHeader,movieType}=await import("../security/mediaCdr");
+    await checkHeader(source,movieType(source));
     for(let i=0;i<source.size;i+=BLOCK){
       signal.throwIfAborted();
       const chunk=await source.slice(i,i+BLOCK).arrayBuffer();

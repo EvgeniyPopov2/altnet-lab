@@ -1,6 +1,6 @@
-import { lottieOptions } from "../screens/SiteBuilder/lottie";
+import { readAnimation, lottieOptions } from "../screens/SiteBuilder/lottie";
 
-export const LOTTIE_HASH = "eB9g4455UOKcq97NgBAbWpt85Ae20xCWZ71PwH294JI=";
+export {LOTTIE_HASH} from "../core/security/scriptHashes";
 let renderer: Promise<string> | undefined;
 export function loadLottieRenderer(): Promise<string> {
   renderer ??= import("./lottiePlayerSource")
@@ -23,7 +23,7 @@ export function animationMarkup(json: string, caption: string, settings: unknown
     esc(caption || "Анимация") +
     '"></div>' +
     "<template data-animation-json>" +
-    esc(json) +
+    esc(JSON.stringify(readAnimation(json))) +
     "</template>" +
     '<button data-animation-command type="button" aria-pressed="false">Воспроизвести</button>' +
     (caption ? "<figcaption>" + esc(caption) + "</figcaption>" : "") +

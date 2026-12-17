@@ -99,7 +99,14 @@ def main(installed=None,nodes=nodes):
     if movie:
         assert installed and set(sys.argv[3:])=={"--movie","--auto"}
         sys.argv.remove("--movie")
-        clips=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode","--stream-hd" if hd else "--hd"] if encode else []),cwd=root/"ui/altnet-ui",timeout=60))
+        clips=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode","--stream-hd" if hd else "--hd"] if encode else ["--vp9"] if video_hub else []),cwd=root/"ui/altnet-ui",timeout=60))
+        if not encode:
+            import base64
+            clean_root=subprocess.check_output(["node","tests/movie-clean-root.mjs"],input=json.dumps(clips).encode(),
+                cwd=root/"ui/altnet-ui",timeout=60).decode()
+            # Другое значение тега той же длины не меняет ни кадры, ни звук.
+            alternates=[base64.b64encode(base64.b64decode(s).replace(b"source-only-metadata",b"second-only-metadata")).decode() for s in clips]
+            assert all(a!=b for a,b in zip(clips,alternates))
         assert len(clips)==(1 if encode else 2) and all(0<len(c)<3500000 for c in clips)
     rate='--keeper-rate' in sys.argv[3:]
     timing='--receipt-time' in sys.argv[3:]
@@ -281,7 +288,7 @@ def main(installed=None,nodes=nodes):
             if playback and n=="reader":
                 supplied={**files,'atlas-meta.json':json.dumps(dict(meta,playbackReader=True)).encode("ascii")}
             if movie and (n=="node1" or (n=="node3" and not mirror)):
-                meta=dict(cid='bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq',size=sum(map(len,clips)),movie=clips,streamHD=hd)
+                meta=dict(cid='bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq',size=sum(map(len,clips)),movie=alternates if n=="node3" and not encode else clips,streamHD=hd)
                 supplied={**files,'atlas-meta.json':json.dumps(meta).encode("ascii")}
             if hd and n=="node2":
                 # Только маркер отдельного виртуального выхода. Без видео и адреса фильма.
@@ -361,7 +368,7 @@ def main(installed=None,nodes=nodes):
                 for n in nodes:
                     receive(n,{'restart':'ready','finish':'finished'}.get(op,'studio-checked'))
                     if op=='finish':guests[n].finish()
-            result.update(locked=True,studioRestored=list(nodes))
+            result.update(locked=True,studioRestored=list(nodes),cleanImageAfterRestart=list(nodes))
             log('grid and theme restored on all clients')
             return
         if preview_cache:
@@ -512,6 +519,10 @@ def main(installed=None,nodes=nodes):
                         guests['node3'].send({'op':'movie-mirror','cid':cid,'hd':hd})
                 saved=receive('node3','published')
                 assert cid==saved['cid']
+                if not encode:
+                    assert cid==clean_root
+                    result["matchedTagFreeVolumes"]=True
+                    result["sameCidWithDifferentTags"]=not mirror
                 result["mirrorInventoryRequests"]=saved.get("refresh",0)
                 if resume_movie:
                     result['resumedAfterRestartSeconds']=round(time.monotonic()-mirrorStart,2)

@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import JSZip from "jszip";
+
+// Синтетические ссылки из тестов вёрстки. Все остальные значения
+// проходят обычную проверку, в т.ч. запрещённые SVG.
+vi.mock("../core/security/publication",async original=>{
+  const real=await original<typeof import("../core/security/publication")>();
+  return {...real,cleanPublicationMarkup:async(text:string)=>{
+    const files=["data:image/png;base64,UElD","data:video/mp4;base64,AAAA"];
+    const safe=await real.cleanPublicationMarkup(files.reduce((s,url,i)=>s.replaceAll(url,"mock-file-"+i),text));
+    return files.reduce((s,url,i)=>s.replaceAll("mock-file-"+i,url),safe);
+  }};
+});
 import { adaptFromSiteBuilderDoc, exportSingleHtml, exportSiteZip, unsupportedBlockTypes } from "./exporter";
 
 it("экспортирует адаптивное оформление изображения и блока в HTML и ZIP", async () => {

@@ -35,9 +35,11 @@ export default function LottieEditor({ block, onPatch }: { block: LottieBlock; o
             try {
               if (file.size > MAX_LOTTIE_BYTES) throw new Error("Файл анимации больше 2 МиБ.");
               const text = await file.text();
-              readAnimation(text);
+              const {cleanPublicationMarkup}=await import("../../../../core/security/publication");
+              const clean=await cleanPublicationMarkup(JSON.stringify(readAnimation(text)));
+              readAnimation(clean);
               if (mounted.current) {
-                onPatch({ animationJson: text, src: "" });
+                onPatch({ animationJson: clean, src: "" });
                 setError("");
               }
             } catch (cause) {

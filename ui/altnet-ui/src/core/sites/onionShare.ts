@@ -1,4 +1,4 @@
-import { parseSiteRoot, SITE_MAX_CAR_BYTES } from "./ipfsSitePackage";
+import { publicationBytes, parseSiteRoot, SITE_MAX_CAR_BYTES } from "./ipfsSitePackage";
 
 import { workspaceRecords } from "../nativeWorkspaceRecords";
 
@@ -39,12 +39,13 @@ export function shareStatus(): Promise<OnionShareStatus> {
 }
 
 /** Вызывается только после проверки CAR и явного действия пользователя. */
-export function startOnionShare(cid: string, car: Uint8Array, mesh = false): Promise<OnionShareStatus> {
+export async function startOnionShare(cid: string, car: Uint8Array, mesh = false): Promise<OnionShareStatus> {
   parseSiteRoot(cid);
   if (!car.length || car.length > SITE_MAX_CAR_BYTES) throw new Error("Некорректный размер пакета.");
-  if (workspaceRecords()?.linuxSites) return linuxShare("start", cid, {mode:mesh ? "both" : "tor", car:new Uint8Array(car).buffer});
+  const bytes=await publicationBytes(cid,car);
+  if (workspaceRecords()?.linuxSites) return linuxShare("start", cid, {mode:mesh ? "both" : "tor", car:bytes});
   if (mesh) throw new Error("Раздача через Yggdrasil недоступна.");
-  return request("/api/sites/share", { method: "POST", headers: { "Content-Type": "application/vnd.ipld.car", "X-AltNet-Site-CID": cid }, body: new Uint8Array(car).buffer });
+  return request("/api/sites/share", { method: "POST", headers: { "Content-Type": "application/vnd.ipld.car", "X-AltNet-Site-CID": cid }, body: bytes });
 }
 
 export function stopOnionShare(): Promise<OnionShareStatus> {

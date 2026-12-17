@@ -50,7 +50,7 @@ export default function MovieLibrary({profile,available,refresh,onPublished}:{pr
     const c=pending.current=new AbortController();
     setBusy(true);setError("");setPercent(0);setSkipped(0);
     if(resume){setMode("mirror");setAddress("ipfs://"+resume);setPlan(undefined);setDone(false);}
-    setNote(store?"Проверяем сохранённые части…":publishing?"Проверяем дорожки и вычисляем CID…":profile==="anon"?"Ищем ролик через Tor. Ждём обновления списка копий…":"Запрашиваем описание ролика…");
+    setNote(store?"Проверяем сохранённые части…":publishing?"Удаляем метаданные и проверяем дорожки…":profile==="anon"?"Ищем ролик через Tor. Ждём обновления списка копий…":"Запрашиваем описание ролика…");
     const progress=(a:number,b:number)=>{
       setPercent(Math.round(a*100/b));
       if(store)setNote(a<b-1?"Сохранено томов · "+a+" из "+(b-1):"Проверяем ролик и закрепляем оглавление…");
@@ -71,7 +71,7 @@ export default function MovieLibrary({profile,available,refresh,onPublished}:{pr
       }else{
         const versions=automatic?await encodeMovie(files[0],encoding,profile,available,
           (label,value)=>{setNote(label);setPercent(value);},c.signal):files;
-        if(automatic)setNote("Вычисляем CID…");
+        if(automatic)setNote("Очищаем все версии перед вычислением CID…");
         const prepared=publishing?await makeMovie(title,versions,automatic?
           (a,b)=>setPercent(90+Math.round(10*a/b)):progress,c.signal):await fetchMovie(address,profile,c.signal);
         c.signal.throwIfAborted();
@@ -119,12 +119,12 @@ export default function MovieLibrary({profile,available,refresh,onPublished}:{pr
           <option value="auto">Авто · до 1080p</option>
           <option value="720">До 720p</option>
           <option value="360">Экономно · до 360p</option>
-          <option value="source">Исходник без обработки</option>
+          <option value="source">Исходное качество · удалить метаданные</option>
         </select>
       </label>}
       {!plan && <p>{automatic?"Подготовим компактные версии VP9 на этом устройстве. Это может занять несколько минут. Исходный файл останется без изменений.":
-        files.length===1?"Публикуется выбранный файл с его исходными дорожками и метаданными.":
-        files.length?"Для ручного набора нужны одинаковые монтаж, кодеки и опорные кадры. До трёх версий, вместе до 1 ГиБ.":
+        files.length===1?"Сохраним основное видео и звук без повторного сжатия. Удалим теги, главы и дополнительные дорожки.":
+        files.length?"Очистим каждую версию. Нужны одинаковые монтаж, кодеки и опорные кадры. До трёх версий, вместе до 1 ГиБ.":
         "Выберите один ролик для автоматической подготовки или до трёх готовых версий. Общий размер до 1 ГиБ."}</p>}
     </> : <label>Ссылка на видео или CID<input data-film-address disabled={busy} value={address} placeholder="ipfs://…" onChange={e=>{reset();setAddress(e.target.value);}}/></label>}
     {!plan && <button type="button" data-film-prepare disabled={busy || (publishing ? !files.length || !title.trim() : !address.trim())}

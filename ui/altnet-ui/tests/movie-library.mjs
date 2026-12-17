@@ -13,6 +13,16 @@ const generated=JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.m
 const all=generated.map((data,i)=>new File([Buffer.from(data,"base64")],i+".webm"));
 const files=[all[0],all[2]];
 const movie=await makeMovie("Орбита",files,()=>{},new AbortController().signal);
+const tags=["source-only-metadata","private-video","private-sound","private-comment"];
+const twins=await Promise.all(files.map(async f=>{
+  const b=Buffer.from(await f.arrayBuffer());
+  for(const tag of tags){
+    assert(b.includes(tag),tag);
+    while(b.includes(tag))b.fill(78,b.indexOf(tag),b.indexOf(tag)+tag.length);
+  }
+  return new File([b],"renamed.webm");
+}));
+assert.equal((await makeMovie("Орбита",twins,()=>{},new AbortController().signal)).root,movie.root);
 const {proof,tracks}=await filmIndex(movie.car,movie.root);
 assert.equal(tracks.length,2);
 assert.equal(movie.parts.size,2);
@@ -20,6 +30,7 @@ assert(movie.car.length<4096);
 for(const [part,read] of movie.parts){
   await verifyFilmLink(new Uint8Array(proof),movie.root,part);
   const bytes=await read();
+  for(const tag of tags)assert(!Buffer.from(bytes).includes(tag),tag);
   await volumeBlocks(bytes,part);
   bytes[bytes.length-1]^=1;
   await assert.rejects(volumeBlocks(bytes,part));

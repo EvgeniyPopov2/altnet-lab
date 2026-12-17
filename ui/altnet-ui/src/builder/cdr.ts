@@ -73,27 +73,9 @@ export function makeNameFromHash(hashHex: string, prefix: string, ext: string) {
 }
 
 /** Перекодировать Blob в PNG перед включением в экспорт. */
-export async function tryReencodeToPng(blob: Blob): Promise<Blob> {
-  if (blob.size > 10 * 1024 * 1024) throw new Error("Изображение превышает лимит 10 МиБ.");
-  const allowedTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-  if (!allowedTypes.has(blob.type.toLowerCase())) throw new Error("Формат изображения не поддерживается.");
-  const bmp = await createImageBitmap(blob);
-  try {
-    if (!bmp.width || !bmp.height || bmp.width * bmp.height > 16_000_000) {
-      throw new Error("Изображение превышает допустимые размеры.");
-    }
-    const canvas = document.createElement("canvas");
-    canvas.width = bmp.width;
-    canvas.height = bmp.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Не удалось подготовить изображение.");
-    ctx.drawImage(bmp, 0, 0);
-    const out = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (!out || out.type !== "image/png" || out.size === 0) throw new Error("Не удалось перекодировать изображение.");
-    return out;
-  } finally {
-    bmp.close();
-  }
+export async function tryReencodeToPng(blob: Blob): Promise<File> {
+  const {cdrSanitizeUpload}=await import("../core/security/cdr");
+  return (await cdrSanitizeUpload(blob)).file;
 }
 
 type FetchOpts = { timeoutMs?: number; toPng?: boolean; preferredExt?: string };

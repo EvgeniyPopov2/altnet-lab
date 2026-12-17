@@ -1,4 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Здесь проверяется вёрстка с одним тестовым пикселем. Декодер работает
+// в браузерном тесте upload-privacy.mjs, в среде Node холста нет.
+vi.mock("../core/security/cdr",async original=>({
+  ...await original<typeof import("../core/security/cdr")>(),
+  cdrSanitizeUpload:async(file:Blob)=>{
+    if("data:image/png;base64,"+Buffer.from(await file.arrayBuffer()).toString("base64")!==png)throw Error();
+    return {file};
+  }
+}));
 import { createHash } from "node:crypto";
 import JSZip from "jszip";
 import { adaptFromSiteBuilderDoc, exportSingleHtml, exportSiteZip, unsupportedBlockTypes } from "./exporter";

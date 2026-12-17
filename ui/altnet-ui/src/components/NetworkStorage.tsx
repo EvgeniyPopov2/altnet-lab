@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { SITE_MAX_CAR_BYTES } from "../core/sites/ipfsSitePackage";
-import { verifyCar } from "../core/sites/ipfsSiteCache";
+import { prepareCarUpload } from "../core/sites/ipfsSiteCache";
 import { usePrivacyProfile } from "../core/settings/profile";
 import TorCopies from "./TorCopies";
 import {CopyGoal,SpaceMeter,type Space} from "./StorageOverview";
@@ -68,10 +68,14 @@ export function Storage({embedded=false}:{embedded?:boolean}){
     const run=++revision.current;setBusy(true);setChecked(undefined);setNote("");
     try{
       if(file.size>SITE_MAX_CAR_BYTES)throw Error();
-      const bytes=await file.arrayBuffer();
-      await verifyCar(new Uint8Array(bytes),cid.trim());
-      if(run===revision.current){setChecked(bytes);setNote("Содержимое сайта и CID проверены.");}
-    }catch{if(run===revision.current)setNote("Не удалось проверить CAR и корневой CID.");}
+      const fresh=await prepareCarUpload(await file.arrayBuffer(),cid.trim());
+      if(run===revision.current){
+        setChecked(new Uint8Array(fresh.car).buffer);
+        setCid(fresh.root);
+        setNote(fresh.root===cid.trim()?"Сайт очищен. CID подтверждён.":
+          "После очистки CID изменился. Проверьте новый адрес перед раздачей.");
+      }
+    }catch{if(run===revision.current)setNote("Не удалось проверить CID и очистить сайт. Выберите CAR из конструктора AltNet со встроенными файлами.");}
     finally{setBusy(false);}
   }
   const controls=open&&<div className="grid gap-2 py-2">

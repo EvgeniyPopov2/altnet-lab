@@ -106,7 +106,8 @@ class RealClips(unittest.TestCase):
             if audio:
                 source+=['-f','lavfi','-i','sine=frequency=440:duration=4','-c:a','aac']
             subprocess.run(source+['-threads','2','-c:v','libx264' if audio else 'libvpx',
-                                   '-metadata','title=source-only-metadata','-f','mp4' if audio else 'webm',
+                                   '-metadata','title=source-only-metadata','-metadata:s:v:0','handler_name=private-video',
+                                   '-metadata:s:a:0','handler_name=private-sound','-metadata','comment=private-comment','-f','mp4' if audio else 'webm',
                                    '-y','/proc/self/fd/1'], stdout=out, check=True, timeout=30)
             out.seek(0)
             return out.read()
@@ -138,7 +139,8 @@ class RealClips(unittest.TestCase):
             self.assertAlmostEqual(duration,4,delta=.1)
             f.seek(0)
             encoded=f.read()
-            self.assertNotIn(b'source-only-metadata', encoded)
+            for tag in (b'source-only-metadata', b'private-video', b'private-sound', b'private-comment'):
+                self.assertNotIn(tag, encoded)
             self.assertIn(b'V_VP9',encoded[:4096])
             # Точка входа Cues в SeekHead и сам индекс должны предшествовать первому кластеру.
             first_cluster=encoded.index(bytes.fromhex('1f43b675'))

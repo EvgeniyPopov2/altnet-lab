@@ -752,6 +752,63 @@ def resume_movie(mouse=False):
     click(browser,'.an-downloads[open] [aria-label="Закрыть загрузки"]')
     return cid
 
+def check_upload(restored):
+    # Две версии пикселя различаются только скрытыми полями и именами.
+    # Читаем фактические байты из карточки, включая повторное открытие профиля.
+    import base64, hashlib, zlib
+    global phase
+    phase="studio-media"
+    # При прокрутке к медиатеке верхняя панель остаётся закреплённой.
+    # Выбор вкладки через DOM не зависит от высоты системной рамки.
+    assert browser.panel("""
+      const d=win.document;
+      d.querySelector('.builder-collapse[aria-expanded=false]')?.click();
+      d.querySelector('.studio-tools nav button:last-child').click();
+      return true;
+    """)
+    wait(lambda:visible('.sb-media-open'),phase,12)
+    click(browser,'.sb-media-open')
+    wait(lambda:visible('.sb-media-dialog[open] .sb-media-upload'),phase,12)
+    if not restored:
+        def chunk(name,data):
+            return struct.pack(">I",len(data))+name+data+struct.pack(">I",zlib.crc32(name+data))
+        def png(tag):
+            raw=(bytes.fromhex("89504e470d0a1a0a")+chunk(b'IHDR',struct.pack(">IIBBBBB",1,1,8,2,0,0,0))+
+                chunk(b'tEXt',b'Comment\0private-'+tag)+chunk(b'iTXt',b'XML:com.adobe.xmp'+bytes(5)+b'private-'+tag)+
+                chunk(b'IDAT',zlib.compress(bytes([0,31,43,59])))+chunk(b'IEND',b''))
+            return base64.b64encode(raw).decode()
+        phase="studio-upload"
+        assert browser.panel("""
+          const el=win.document.querySelector('.sb-media-dialog[open] input[type=file]');
+          const dt=new content.DataTransfer();
+          for(const [i,s] of args[0].entries()){
+            const a=Uint8Array.from(atob(s),x=>x.charCodeAt(0));
+            dt.items.add(new content.File(Cu.cloneInto([a],content),'private-'+i+'.png',Cu.cloneInto({type:'image/png'},content)));
+          }
+          el.files=dt.files;
+          const count=el.files.length;
+          el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+          return count===2;
+        """,[png(b"first"),png(b"second")])
+    phase="studio-clean-image"
+    wait(lambda:visible('.sb-media-dialog[open] .sb-media-tiles img'),phase,20)
+    wait(lambda:visible('.sb-media-dialog[open] .sb-media-upload') and browser.panel("""
+      const el=win.document.querySelector('.sb-media-dialog[open]');
+      return !el.querySelector('input[type=file]').disabled && !el.querySelector('[role=alert]');
+    """),phase,15)
+    name,url=browser.panel("""
+      const tiles=win.document.querySelectorAll('.sb-media-dialog[open] .sb-media-tiles button');
+      if(tiles.length!==1)return [];
+      return [tiles[0].querySelector('span').textContent,tiles[0].querySelector('img').src];
+    """)
+    assert url.startswith("data:image/png;base64,")
+    data=base64.b64decode(url.split(',',1)[1],validate=True)
+    assert name=="image-"+hashlib.sha256(data).hexdigest()[-10:]+".png"
+    assert not any(tag in data for tag in [b"private-",b"tEXt",b"iTXt",b"eXIf"])
+    assert data.startswith(bytes.fromhex("89504e470d0a1a0a")) and b"IDAT" in data
+    click(browser,'.sb-media-dialog[open] header button')
+    assert browser.panel("win.document.querySelector('.studio-tools nav button:first-child').click();return true;")
+
 def check_studio(restored):
     global phase
     phase="studio-open"
@@ -783,6 +840,7 @@ def check_studio(restored):
       return doc.querySelectorAll('[data-layout-cell]').length===3 &&
         toolbar.scrollWidth<=toolbar.clientWidth+1;
     """)
+    check_upload(restored)
     if not restored:time.sleep(2)
 
 def check_preview_cache():

@@ -1,6 +1,6 @@
 import { PREVIEW, PREVIEW_AGE, previewBatch, previewRange } from "./previewStore";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
-import { SITE_MAX_CAR_BYTES, filmIndex, verifySitePackage, type VerifiedSite } from "./ipfsSitePackage";
+import { createSitePackage, SITE_MAX_CAR_BYTES, filmIndex, verifySitePackage, type VerifiedSite } from "./ipfsSitePackage";
 import { parseBrowserRoot } from "./siteCid";
 import type { PrivacyProfile } from "../policy/types";
 
@@ -102,12 +102,53 @@ async function readCar(key: string): Promise<unknown> {
   },PREVIEW);
 }
 
-/** Только для ручного закрепления в панели Windows. Обычный кэш остаётся на месте. */
+// Импорт по адресу для чтения не меняет чужую публикацию. Для ручной
+// раздачи всегда заново собираем страницы из проверенного содержимого.
+export async function prepareCarUpload(bytes:ArrayBuffer,root:string){
+  const site=await verifyCar(new Uint8Array(bytes),root);
+  if(site.film||site.resources||parseBrowserRoot(root).code!==0x71)
+    throw Error("Для публикации нужен проект AltNet со встроенными файлами.");
+  for(const {html} of site.pages){
+    // Разрешаем только поставляемые вместе с клиентом сценарии конструктора.
+    // Данные стороннего сценария нельзя безопасно переписать регулярным выражением.
+    const scripts=html.match(/<script\b/gi)?.length??0;
+    if(scripts){
+      if(scripts>2)throw Error();
+      const {SITE_RUNTIME_HASH,LOTTIE_HASH}=await import("../security/scriptHashes");
+      let known=0;
+      for(const [,body] of html.matchAll(/<script(?: data-altnet-lottie)?>([\s\S]*?)<\/script>/g)){
+        const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(body));
+        if(![SITE_RUNTIME_HASH,LOTTIE_HASH].includes(btoa(String.fromCharCode(...new Uint8Array(hash)))))throw Error();
+        known++;
+      }
+      if(known!==scripts)throw Error();
+    }
+    if(/<template\b[^>]*data-animation-json/i.test(html)){
+      // Внешний архив с произвольной структурой анимации требует повторного
+      // импорта JSON в конструктор, где проверяются все слои.
+      const {readAnimation}=await import("../../screens/SiteBuilder/lottie");
+      const nodes=html.match(/<template\b[^>]*data-animation-json/gi)?.length;
+      let clean=0;
+      for(const [,data] of html.matchAll(/<template data-animation-json>([^<]*)<\/template>/g)){
+        const text=data.replaceAll("&quot;",'"').replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&amp;","&");
+        if(JSON.stringify(readAnimation(text))!==text)throw Error();
+        clean++;
+      }
+      if(clean!==nodes)throw Error();
+    }
+  }
+  return createSitePackage(site.title,site.pages);
+}
+
+/** Кнопка раздачи в просмотрщике не имеет права менять адрес сайта. */
 export async function cachedAnonArchive(root:string):Promise<ArrayBuffer>{
   const bytes=await readCar(ipfsCacheKey(root,"anon"));
   if(!(bytes instanceof ArrayBuffer) || !bytes.byteLength || bytes.byteLength>SITE_MAX_CAR_BYTES)throw Error();
-  await verifyCar(new Uint8Array(bytes),root);
-  return bytes;
+  const fresh=await prepareCarUpload(bytes,root);
+  const source=new Uint8Array(bytes);
+  if(fresh.root!==root||source.length!==fresh.car.length||source.some((v,i)=>v!==fresh.car[i]))
+    throw Error("После очистки изменится архив.");
+  return new Uint8Array(fresh.car).buffer;
 }
 
 // Экспорт конструктора не должен отправлять в сеть адрес из чужого шаблона.

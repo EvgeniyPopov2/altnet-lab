@@ -7,7 +7,9 @@ import {build} from "esbuild";
 import {chromium,firefox} from "playwright";
 
 const useFirefox=process.argv.includes("--firefox");
-const cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+const pack=await build({entryPoints:["src/core/sites/ipfsSitePackage.ts"],bundle:true,format:"esm",platform:"node",write:false});
+const {createSitePackage}=await import("data:text/javascript;base64,"+Buffer.from(pack.outputFiles[0].contents).toString("base64"));
+const {root:cid,car}=await createSitePackage("Test",[{path:"index.html",title:"Test",html:"<p>Test</p>"}]);
 const bundle=await build({stdin:{contents:`
   import {createRoot} from "react-dom/client";
   import "./src/workspaceAppearance.css";
@@ -33,17 +35,20 @@ try{
     p.setDefaultTimeout(5000);
     const errors=[];
     p.on("pageerror",err=>errors.push(err.message));
-    await p.route("**/*",route=>route.abort());
+    await p.route("**/*",route=>route.request().url()==="https://altnet.test/"?
+      route.fulfill({contentType:"text/html",body:"<!doctype html>"}):route.abort());
+    await p.goto("https://altnet.test/");
     await p.setContent('<!doctype html><html data-appearance="'+theme+'"><body style="background:var(--an-bg);margin:0"><main></main></body></html>');
     const file=ext=>bundle.outputFiles.find(f=>f.path.endsWith(ext)).text;
     await p.addStyleTag({content:file(".css")});
     await p.addScriptTag({content:file(".js")});
-    await p.evaluate(cid=>{
+    await p.evaluate(([cid,bytes])=>{
       const mib=2**20;
       const s={online:true,free:11*2**30,suggestedMiB:window.innerWidth===1280?5120:512,used:0,additional:0,quota:0,reserve:512*mib,items:[]};
       window.ops=[];
       window.storageFixture=s;
       window.altNetRecords={batch:async(bucket,[action])=>{
+        if(bucket==="altnet-ipfs-site-cache"&&action.op==="read")return [new Uint8Array(bytes).buffer];
         if(bucket!=="tor-replica-settings")throw Error();
         const {op,key,value}=action;
         window.ops.push(op);
@@ -56,7 +61,7 @@ try{
         }
         if(op==="status")s.inspected=key?{cid:key,health:s.health}:undefined;
         if(op==="pin"){
-          if(key!==cid||value!==undefined||!s.quota)throw Error();
+          if(key!==cid||value!==undefined||!s.quota||!(action.archive instanceof ArrayBuffer)||action.archive.byteLength!==bytes.length)throw Error();
           s.items=[{cid,bytes:1056}];s.used=1056;
         }
         if(op==="unpin"){
@@ -67,7 +72,7 @@ try{
         return [structuredClone(s)];
       }};
       window.render(false,cid);
-    },cid);
+    },[cid,[...car]]);
     await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))));
     assert.equal(await p.locator("[data-tor-copies]").count(),0);
     await p.evaluate(cid=>window.render(true,cid),cid);

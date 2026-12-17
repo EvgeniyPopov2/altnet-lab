@@ -7,12 +7,16 @@ vi.mock("../nativeWorkspaceRecords",()=>({workspaceRecords:()=>({linuxSites:true
 beforeEach(()=>batch.mockReset().mockResolvedValue([]));
 
 const block=2*1024*1024;
-const file=(size=3,name="confidential.mp4")=>new File([new Uint8Array(size)],name);
+const file=(size=16,name="confidential.mp4")=>{
+  const data=new Uint8Array(size);
+  if(size>=16) data.set(/webm$/i.test(name)?[26,69,223,163]:[0,0,0,16,102,116,121,112]);
+  return new File([data],name);
+};
 const data=(size:number)=>[new ArrayBuffer(size)];
 const ops=()=>batch.mock.calls.map(([,rows])=>rows[0].op);
 const prepare=(ctrl=new AbortController())=>encodeMovie(file(),"auto","anon",50,vi.fn(),ctrl.signal);
 function start() {
-  return batch.mockResolvedValueOnce([{ready:true}]).mockResolvedValueOnce([{received:3}]);
+  return batch.mockResolvedValueOnce([{ready:true}]).mockResolvedValueOnce([{received:16}]);
 }
 
 it("starts during the gesture, transfers bounded chunks and never publishes or sends the file name",async()=>{
@@ -38,8 +42,8 @@ it("starts during the gesture, transfers bounded chunks and never publishes or s
 it("respects a manual ceiling and drops a lower resolution that costs more bytes",async()=>{
   start().mockResolvedValueOnce([{levels:[360,720],completed:2,progress:99,sizes:[4,3]}])
     .mockResolvedValueOnce(data(4)).mockResolvedValueOnce(data(3));
-  const versions=await encodeMovie(file(3,"clip.WEBM"),"720","anon",10,vi.fn(),new AbortController().signal);
-  expect(batch.mock.calls[0][1][0].value).toEqual({size:3,container:"webm",profile:"anon",ceiling:720,budget:10});
+  const versions=await encodeMovie(file(16,"clip.WEBM"),"720","anon",10,vi.fn(),new AbortController().signal);
+  expect(batch.mock.calls[0][1][0].value).toEqual({size:16,container:"webm",profile:"anon",ceiling:720,budget:10});
   expect(versions.map(f=>f.name)).toEqual(["altnet-720.webm"]);
 });
 
@@ -51,6 +55,12 @@ it("cancels the worker once when stopped during upload",async()=>{
   });
   await expect(prepare(controller)).rejects.toMatchObject({name:"AbortError"});
   expect(ops()).toEqual(["start","put","cancel"]);
+});
+
+it("does not pass mismatched content to the local encoder",async()=>{
+  batch.mockResolvedValueOnce([{ready:true}]);
+  await expect(encodeMovie(new File(["not a video!"],"clip.webm"),"360","fast",50,vi.fn(),new AbortController().signal)).rejects.toThrow();
+  expect(ops()).toEqual(["start","cancel"]);
 });
 
 it("rejects empty or unsupported inputs before opening a worker",async()=>{

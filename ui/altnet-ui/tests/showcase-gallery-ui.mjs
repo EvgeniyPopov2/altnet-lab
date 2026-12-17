@@ -227,7 +227,7 @@ try {
     await visitor.close();
   }
   await projects.getByRole("button", { name: "Исходный проект", exact: true }).click();
-  await page.getByText("Мой сохранённый текст", { exact: true }).first().waitFor();
+  await page.locator(".studio-stage").getByText("Мой сохранённый текст", { exact: true }).first().waitFor();
   assert.deepEqual(unexpected, []);
   assert.deepEqual(pageErrors, []);
   if (blockedEnvironment.size) console.log("Blocked known test-environment requests:", [...blockedEnvironment].join(", "));
