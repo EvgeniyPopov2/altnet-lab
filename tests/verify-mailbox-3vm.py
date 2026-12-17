@@ -62,6 +62,10 @@ def main(installed=None,nodes=nodes):
         sys.argv.remove("--video-hub")
     showcase=None
     studio_only="--studio-only" in sys.argv[3:]
+    documents="--documents" in sys.argv[3:]
+    if documents:
+        assert studio_only
+        sys.argv.remove("--documents")
     if studio_only:
         assert installed and set(sys.argv[3:])=={"--auto","--studio-only"}
         sys.argv.remove("--studio-only")
@@ -363,6 +367,11 @@ def main(installed=None,nodes=nodes):
         for n in nodes:receive(n,'ready')
         log('signed in')
         if studio_only:
+            if documents:
+                for n in nodes:order(n,'documents')
+                for n in nodes:receive(n,'documents-checked')
+                result.update(cleanDocumentCID=list(nodes),unsafeArchiveBlocked=list(nodes))
+                log("document quarantine, canonical ZIP CID and unsafe path rejection verified")
             for op in ('studio','restart','studio-restored','finish'):
                 for n in nodes:order(n,op)
                 for n in nodes:

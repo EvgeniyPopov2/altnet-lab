@@ -1,6 +1,9 @@
+import { accountService } from "../identity/accountService";
+import { workspaceRecords } from "../nativeWorkspaceRecords";
+
 // Единственная точка подготовки загружаемых изображений. Исходный File
 // никогда не становится вложением, в том числе при ошибке декодирования.
-export type CdrErrorCode = "TOO_LARGE" | "UNSUPPORTED_TYPE" | "DECODE_FAILED" | "ENCODE_FAILED";
+export type CdrErrorCode = "TOO_LARGE" | "UNSUPPORTED_TYPE" | "DECODE_FAILED" | "ENCODE_FAILED" | "SCAN_UNAVAILABLE" | "BLOCKED";
 
 export class CdrError extends Error {
   readonly code: CdrErrorCode;
@@ -30,8 +33,9 @@ const ALLOWED_IMAGE_MIME = new Set<string>([
 ]);
 
 const ready=new WeakSet<Blob>();
-export function requireCleanImage(file:Blob){
-  if(!ready.has(file))throw new CdrError("ENCODE_FAILED","Сначала очистите изображение.");
+const documentSessions=new WeakMap<Blob,AbortSignal>();
+export function requireCleanAttachment(file:Blob){
+  if(!ready.has(file) || documentSessions.get(file)?.aborted)throw new CdrError("ENCODE_FAILED","Сначала очистите и проверьте вложение.");
 }
 
 function dimensions(w:number,h:number){
@@ -116,4 +120,65 @@ export async function cdrSanitizeUpload(file:Blob,maxBytes=DEFAULT_MAX_UPLOAD_BY
     if(error instanceof CdrError)throw error;
     return invalid();
   }finally{bmp?.close();}
+}
+
+const documentTypes = new Map([
+  ["pdf", "application/pdf"], ["txt", "text/plain"], ["zip", "application/zip"],
+  ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  ["odt", "application/vnd.oasis.opendocument.text"],
+  ["ods", "application/vnd.oasis.opendocument.spreadsheet"],
+  ["odp", "application/vnd.oasis.opendocument.presentation"],
+]);
+
+const imageAccept = [...ALLOWED_IMAGE_MIME].join(",");
+export function attachmentAccept() {
+  return workspaceRecords()?.linuxSites
+    ? imageAccept + "," + [...documentTypes.keys()].map(kind => "." + kind).join(",")
+    : imageAccept;
+}
+export function attachmentHint() {
+  return workspaceRecords()?.linuxSites
+    ? "До 10 МиБ. Изображения, TXT, PDF, DOCX, XLSX, PPTX, ODT, ODS, ODP и ZIP. Документы и архивы проверяет ClamAV. Страницы становятся статическими, имена файлов заменяются."
+    : "Изображения до 10 МиБ. Документы и ZIP требуют локальной проверки в клиенте Ubuntu.";
+}
+
+export async function prepareAttachment(file: File): Promise<CdrResult> {
+  const mime = file.type.toLowerCase();
+  if (ALLOWED_IMAGE_MIME.has(mime)) return cdrSanitizeUpload(file);
+  const kind = /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase() ?? "";
+  if (!file.size || file.size > DEFAULT_MAX_UPLOAD_BYTES)
+    throw new CdrError("TOO_LARGE", "Выберите непустой файл до 10 МиБ.");
+  if (!documentTypes.has(kind) || (mime !== documentTypes.get(kind) &&
+      !(kind === "zip" && mime === "application/x-zip-compressed")))
+    throw new CdrError("UNSUPPORTED_TYPE", "Неизвестный формат или тип файла не соответствует расширению.");
+  const bridge = workspaceRecords();
+  if (!bridge?.linuxSites)
+    throw new CdrError("SCAN_UNAVAILABLE", "Для этого файла нужен клиент Ubuntu с локальной проверкой ClamAV.");
+  // Only an extension from the allowlist and bytes cross the boundary. No local paths or names.
+  let output: unknown, session: AbortSignal;
+  try {
+    session = accountService.uploadSignal();
+    const value = await file.arrayBuffer();
+    session.throwIfAborted();
+    [output] = await bridge.batch("document-cdr", [{op: "sanitize", key: kind, value}]);
+    session.throwIfAborted();
+  } catch {
+    throw new CdrError("SCAN_UNAVAILABLE", "Локальная проверка прервана. Откройте профиль и повторите попытку.");
+  }
+  if (output === "blocked")
+    throw new CdrError("BLOCKED", "Проверка отклонила файл. Возможна угроза, защита паролем, повреждение или превышение лимита.");
+  if (!(output instanceof ArrayBuffer) || !output.byteLength || output.byteLength > DEFAULT_MAX_UPLOAD_BYTES)
+    throw new CdrError("SCAN_UNAVAILABLE", "Проверка не завершена. Проверьте установку ClamAV и обновление баз сигнатур.");
+  const ext = kind === "zip" || kind === "txt" ? kind : "pdf";
+  const bytes = new Uint8Array(output);
+  if ((ext === "pdf" && !new TextDecoder().decode(bytes.subarray(0, 8)).startsWith("%PDF-1.4")) ||
+      (ext === "zip" && (bytes.length < 22 || new DataView(output).getUint32(0) !== 0x504b0304)))
+    throw new CdrError("ENCODE_FAILED", "Не удалось подтвердить формат очищенного файла.");
+  const clean = new File([output], (ext === "zip" ? "archive." : "document.") + ext,
+    {type: documentTypes.get(ext), lastModified: 0});
+  documentSessions.set(clean, session);
+  ready.add(clean);
+  return {file: clean, removedMetadata: true, notes: ["Файл пересобран и дважды проверен локально."]};
 }

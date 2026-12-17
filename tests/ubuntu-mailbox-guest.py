@@ -809,6 +809,70 @@ def check_upload(restored):
     click(browser,'.sb-media-dialog[open] header button')
     assert browser.panel("win.document.querySelector('.studio-tools nav button:first-child').click();return true;")
 
+def check_document_upload():
+    import base64, hashlib, io, stat, zipfile
+    global phase
+    phase="document-compose"
+    browser.panel("win.location.hash='#section/mail';return true;")
+    wait(lambda:visible('.an-mail-head .an-mail-primary'),phase,20)
+    click(browser,'.an-mail-head .an-mail-primary')
+    wait(lambda:visible('.an-mail-compose'),phase,15)
+
+    def upload(path):
+        global phase
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,"w",compression=zipfile.ZIP_DEFLATED) as z:
+            z.comment=b"secret-archive-comment"
+            z.writestr(path,b"\xef\xbb\xbfHello\r\n")
+        assert browser.panel("""
+          const el=win.document.querySelector('.an-mail-compose input[type=file]');
+          if(!el.accept.includes('.zip'))return false;
+          const dt=new content.DataTransfer();
+          const a=Uint8Array.from(atob(args[0]),x=>x.charCodeAt(0));
+          dt.items.add(new content.File(Cu.cloneInto([a],content),'private.zip',Cu.cloneInto({type:'application/zip'},content)));
+          el.files=dt.files;
+          el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+          return true;
+        """,base64.b64encode(buf.getvalue()).decode())
+        try:
+            wait(lambda:visible('.an-mail-compose .an-mail-primary:disabled'),phase,6)
+        except Exception:
+            reason=browser.panel("""
+              const body=win.document.body.textContent;
+              for(const [code,marker] of [["aborted","проверка прервана"],["format","Неизвестный формат"],
+                 ["rejected","Проверка отклонила"],["scan","Проверка не завершена"],
+                 ["bad-output","подтвердить формат"],["unknown","обработать файл для безопасного вложения"]]){
+                if(body.includes(marker))return code;
+              }
+              return win.document.querySelector('.an-mail-attachment')?"too-fast":"other";
+            """)
+            phase="document-"+reason
+            raise
+        wait(lambda:visible('.an-mail-compose .an-mail-primary:not(:disabled)'),phase,245)
+
+    phase="document-accept"
+    upload("private/private.txt")
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,"w") as z:
+        info=zipfile.ZipInfo("file-01.txt")
+        info.create_system=3
+        info.external_attr=(stat.S_IFREG | 0o600)<<16
+        z.writestr(info,b"Hello\n")
+    cid="cidv1-sha256-"+hashlib.sha256(buf.getvalue()).hexdigest()
+    phase="document-clean-cid"
+    assert browser.panel("""
+      const el=win.document.querySelector('.an-mail-compose .an-mail-attachment');
+      return el?.querySelector('strong')?.textContent==='archive.zip' &&
+        el.querySelector('small')?.title===args[0] && !el.textContent.includes('private');
+    """,cid)
+    click(browser,'.an-mail-compose .an-mail-attachment button')
+    wait(lambda:not visible('.an-mail-attachment'),phase,5)
+    phase="document-deny"
+    upload("../blocked.txt")
+    assert not visible('.an-mail-attachment')
+    click(browser,'.an-mail-reader-bar button')
+
+
 def check_studio(restored):
     global phase
     phase="studio-open"
@@ -1253,6 +1317,9 @@ def run():
                         current=state()
                         startup=mailbox_sample() if managed and current['phase']=='bridge' else None
                         send(status='state',state=current,bridge=bridge_sample(),mailboxBootstrap=startup)
+                    elif op=='documents':
+                        check_document_upload()
+                        send(status='documents-checked')
                     elif op in ('studio','studio-restored'):
                         check_studio(op=='studio-restored')
                         send(status='studio-checked')

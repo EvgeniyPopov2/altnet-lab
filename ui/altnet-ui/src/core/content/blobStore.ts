@@ -2,7 +2,7 @@
 // In-memory blob store для предпросмотра вложений в UI.
 // В проде blob будет подтягиваться через контент-слой (IPFS/IPLD) по CID.
 
-import {requireCleanImage} from "../security/cdr";
+import {requireCleanAttachment} from "../security/cdr";
 import type { CID } from "./cid";
 
 export type BlobEntry = {
@@ -17,7 +17,7 @@ export type BlobEntry = {
 const store = new Map<CID, BlobEntry>();
 
 export function putFile(cid: CID, file: File): BlobEntry {
-  requireCleanImage(file);
+  requireCleanAttachment(file);
   const prev = store.get(cid);
   if (prev) {
     try {

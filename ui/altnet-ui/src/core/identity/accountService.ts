@@ -133,6 +133,10 @@ export class AccountService {
     this.syncProfile = syncProfile;
   }
   getSnapshot = () => this.snapshot;
+  uploadSignal() {
+    this.requireLive();
+    return this.begin();
+  }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(snapshot: AccountSnapshot) {
     this.snapshot = Object.freeze(snapshot);

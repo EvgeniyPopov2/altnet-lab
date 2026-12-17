@@ -20,7 +20,7 @@ function host(){
       messageManager:{sendAsyncMessage:(_,reply)=>replies.push(reply)}};
   }
   const panel=surface(root+"#section/profile"), viewer=surface(root+"#altnet-view?test");
-  const proc={stdout:{read:async()=>chunks.shift()??new Uint8Array()},stdin:{write:async data=>sent.push(data)},
+  const proc={stdout:{read:async()=>chunks.shift()??new Uint8Array()},stdin:{write:async data=>sent.push(data),close:async()=>{}},wait:async()=>({exitCode:0}),
     kill:async()=>{killed++;}};
   const ctx=vm.createContext({createVoiceSession:()=>({}),setTimeout:fn=>{tick=fn;return 1;},
     clearTimeout:()=>{tick=null;},panel,win,profile:"fast",panic:"0",ArrayBuffer,TextDecoder,
@@ -50,6 +50,54 @@ function host(){
   }
   return {ctx,viewer,panel,commands,sent,chunks,send,reply,run,open,watch:()=>tick(),kills:()=>killed};
 }
+
+
+test("documents require an unlocked owner and a fixed input type, with no arbitrary paths",async()=>{
+  const h=host(),bucket="document-cdr",change={op:"sanitize",key:"docx",value:new ArrayBuffer(4)};
+  const call=(item=change,target=h.panel)=>h.send(item,target,{bucket});
+  assert.equal((await call()).ok,false);
+  h.run("securityPanels.add(panel);hasAccountRecord=()=>true;readPolicy=()=>({panic:false})");
+  assert.equal((await call(change,h.viewer)).ok,false);
+  assert.equal((await call({...change,key:"../docx"})).ok,false);
+  assert.equal((await call({...change,value:new ArrayBuffer(10*1024*1024+1)})).ok,false);
+  h.ctx.panic="1";
+  assert.equal((await call()).ok,false);
+  h.ctx.panic="0";
+  h.run("hasAccountRecord=()=>false");
+  assert.equal((await call()).ok,false);
+  h.run("hasAccountRecord=()=>true;air=null");
+  assert.equal(h.commands.length,0);
+  h.chunks.push(new Uint8Array([37,80,68,70]));
+  const approved=await call();
+  assert.equal(approved.ok,true);
+  assert.deepEqual([...new Uint8Array(approved.value[0])],[37,80,68,70]);
+  assert.deepEqual([...h.commands[0].arguments],["-IB","/app/altnet-linux/document_cdr.py","docx"]);
+  assert.equal(h.sent[0],change.value);
+});
+
+test("a protected anonymous vault must be unlocked even when the ordinary panel is open",async()=>{
+  const h=host(),change={op:"sanitize",key:"txt",value:new ArrayBuffer(2)};
+  const send=()=>h.send(change,h.panel,{bucket:"document-cdr"});
+  h.ctx.profile="anon";
+  h.run("securityPanels.add(panel);hasAccountRecord=()=>true;readPolicy=()=>({panic:false});localDatabase=()=>({});protectedRows=()=>true");
+  assert.equal((await send()).ok,false);
+  assert.equal(h.commands.length,0);
+  h.run("protectedRows=()=>false");
+  h.chunks.push(new Uint8Array([79,75]));
+  assert.equal((await send()).ok,true);
+  assert.equal(h.commands.length,1);
+});
+
+test("profile lock while scanning discards even a completed output",async()=>{
+  const h=host(),change={op:"sanitize",key:"zip",value:new ArrayBuffer(2)};
+  h.run("securityPanels.add(panel);hasAccountRecord=()=>true;readPolicy=()=>({panic:false})");
+  h.chunks.push(new Uint8Array([80,75,3,4]));
+  const send=()=>h.send(change,h.panel,{bucket:"document-cdr"});
+  const pending=send();
+  h.run("++documentEpoch");
+  assert.equal((await pending).ok,false);
+  assert.ok(h.kills());
+});
 
 test("only an activated, focused panel can start a local encode",async()=>{
   const h=host();

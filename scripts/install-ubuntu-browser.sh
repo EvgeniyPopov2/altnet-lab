@@ -65,6 +65,8 @@ fi
 install_missing nftables
 /bin/sh "$release/network/install-fast-ingress.sh"
 install_missing tor yggdrasil desktop-file-utils python3-cryptography openssl iproute2 \
+    clamav clamav-freshclam poppler-utils icc-profiles-free python3-defusedxml \
+    libreoffice-writer libreoffice-impress libreoffice-calc fonts-liberation \
     ffmpeg bubblewrap zenity x11-utils python3-av python3-pil libopus0 pulseaudio-utils libgtk-3-0 libdbus-glib-1-2 libx11-xcb1
 if [ -f "$release/network/altnet-bridges.service" ]; then
     install_missing gpgv obfs4proxy

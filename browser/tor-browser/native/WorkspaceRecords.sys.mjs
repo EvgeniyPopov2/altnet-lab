@@ -636,6 +636,7 @@ function bindSecurity(panel) {
         }else reply={id,inner,ok:true,value:null};
       }
       else if(op==="lock"){
+        documentEpoch++;
         await Promise.all([cancelPasswordChange(),revokePrivateSession()]);
         if(securityFailed)throw Error("Блокировка не подтверждена");
         notifySecurity();reply={id,inner,ok:true,value:true};
@@ -1217,6 +1218,69 @@ async function movieReply(proc,binary){
   }
 }
 
+// The page never supplies a path, command, MIME result or scanner option.
+const documentTypes=new Set(["pdf","txt","docx","xlsx","pptx","odt","ods","odp","zip"]);
+let checkingDocument=false, documentEpoch=0;
+async function documentCdr(msg,changes){
+  const limit=10*1024*1024;
+  if(Services.appinfo.OS!=="Linux" || checkingDocument || !Array.isArray(changes) || changes.length!==1)throw Error();
+  const {op,key,value}=changes[0];
+  if(op!=="sanitize" || !documentTypes.has(key) || !(value instanceof ArrayBuffer) ||
+     !value.byteLength || value.byteLength>limit)throw Error();
+  const panel=msg.target,inner=msg.data.inner,profile=selectedProfile(),epoch=securityEpoch;
+  // A local account need not have provisioned Tor keys or started the voice transport.
+  // Never downgrade an existing protected account to the ordinary local path.
+  const owner=profile==="anon"?privateSession:null, generation=documentEpoch;
+  const expires=Date.now()+230000;
+  function check(){
+    if(documentEpoch!==generation || securityEpoch!==epoch || securityFailed || securityBusy || passwordChange ||
+       !securityOwner(panel,inner) || !voiceReady(msg,profile) || Date.now()>expires ||
+       !hasAccountRecord() || readPolicy()?.panic)throw Error();
+    if(profile==="anon"){
+      if(owner)checkReplicaOwner(msg,owner);
+      else if(privateSession || protectedRows(localDatabase()))throw Error();
+    }else if(profile!=="fast")throw Error();
+  }
+  check();
+  checkingDocument=true;
+  let proc,timer;
+  try{
+    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+    const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","document_cdr.py");
+    proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path,key]});
+    transports.add(proc);
+    check();
+    const watch=()=>{
+      try{check();timer=setTimeout(watch,500);}
+      catch{void proc.kill();}
+    };
+    watch();
+    await proc.stdin.write(value);
+    await proc.stdin.close();
+    const parts=[];
+    let size=0;
+    while(true){
+      const part=await proc.stdout.read();
+      if(!part.byteLength)break;
+      size+=part.byteLength;
+      if(size>limit)throw Error();
+      parts.push(new Uint8Array(part));
+    }
+    const {exitCode}=await proc.wait();
+    check();
+    if(exitCode===10)return ["blocked"];
+    if(exitCode!==0 || !size)return ["unavailable"];
+    const bytes=new Uint8Array(size);
+    let offset=0;
+    for(const part of parts){bytes.set(part,offset);offset+=part.length;}
+    return [bytes.buffer];
+  }finally{
+    checkingDocument=false;
+    if(timer)clearTimeout(timer);
+    if(proc){transports.delete(proc);await proc.kill();}
+  }
+}
+
 async function movieEncode(msg,changes){
   if(Services.appinfo.OS!=="Linux" || !Array.isArray(changes) || changes.length!==1)throw Error();
   const {op,key,value}=changes[0];
@@ -1704,6 +1768,8 @@ const listenRecords = async msg => {
       reply = {inner,id,ok:true,value:await bridgeSettings(msg,changes)};
     } else if (role === "panel" && bucket === "tor-replica-settings") {
       reply = {inner,id,ok:true,value:await torReplicaSettings(msg,changes)};
+    } else if (role === "panel" && bucket === "document-cdr") {
+      reply = {inner,id,ok:true,value:await documentCdr(msg,changes)};
     } else if (role === "panel" && bucket === "movie-encoder") {
       reply = {inner,id,ok:true,value:await movieEncode(msg,changes)};
     } else if (role === "panel" && bucket === "media-storage") {

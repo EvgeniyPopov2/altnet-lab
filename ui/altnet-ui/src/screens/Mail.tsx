@@ -9,7 +9,7 @@ import { usePanicMode } from "../core/security/usePanicMode";
 import { fileToCid, shortCid } from "../core/content/cid";
 import { getBlob, putFile } from "../core/content/blobStore";
 import { pushSecurityEvent } from "../core/security/bus";
-import { cdrSanitizeUpload, CdrError } from "../core/security/cdr";
+import { attachmentAccept, attachmentHint, prepareAttachment, CdrError } from "../core/security/cdr";
 import type { MailAttachment, MailFolder, MailMessage, MailStoreV1 } from "../core/mail/types";
 import { gcMailStoreByTTL, loadMailStore, saveMailStore, seedMailStore } from "../core/mail/storage";
 
@@ -356,8 +356,7 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
       const details = [
         `Файл: ${fileName}`,
         err.details ? `Детали: ${err.details}` : undefined,
-        "MVP: CDR поддерживает только изображения (PNG/JPEG/WEBP/GIF) и перекодирует их в PNG.",
-        "По доктрине безопасности неподдерживаемые форматы должны блокироваться (fail-closed).",
+        attachmentHint(),
       ].filter(Boolean) as string[];
 
       pushSecurityEvent({
@@ -409,7 +408,7 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
 
         try {
           // 1) CDR/очистка
-          const cleaned = await cdrSanitizeUpload(raw);
+          const cleaned = await prepareAttachment(raw);
 
           // 2) CID считаем от очищенного результата
           const cid = await fileToCid(cleaned.file);
@@ -549,7 +548,7 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
       {isImageMime(att.mime) && url
         ? <a href={url} target="_blank" rel="noopener noreferrer" aria-label={"Открыть " + att.name}><img src={url} alt="" /></a>
         : <Paperclip size={20} aria-hidden="true"/>}
-      <div><strong>{att.name}</strong><small>{shortCid(att.cid)} · {fmtBytes(att.size)}{!url && " · превью недоступно"}</small></div>
+      <div><strong>{att.name}</strong><small title={att.cid}>{shortCid(att.cid)} · {fmtBytes(att.size)}{!url && " · превью недоступно"}</small></div>
       {composing
         ? <button type="button" className="an-mail-icon" aria-label={"Убрать вложение " + att.name} onClick={() => setPendingAttachments(items => items.filter(a => a.cid !== att.cid))}><X size={16}/></button>
         : <>
@@ -614,9 +613,9 @@ export default function Mail({ profile }: { profile: PrivacyProfile }) {
           <label>Кому<input ref={composeTo} value={draftTo} onChange={e => setDraftTo(e.target.value)} placeholder="alice@local, bob@local" autoCapitalize="off" spellCheck={false}/></label>
           <label>Тема<input value={draftSubject} onChange={e => setDraftSubject(e.target.value)} placeholder="О чём письмо"/></label>
           <label>Текст<textarea value={draftBody} onChange={e => setDraftBody(e.target.value)} placeholder="Напишите сообщение…"/></label>
-          <input ref={fileInputRef} type="file" hidden multiple accept="image/png,image/jpeg,image/webp,image/gif" onChange={e => addAttachments(e.target.files)}/>
+          <input ref={fileInputRef} type="file" hidden multiple accept={attachmentAccept()} onChange={e => addAttachments(e.target.files)}/>
           {pendingAttachments.length > 0 && <ul className="an-mail-attachments">{pendingAttachments.map(att => attachmentRow(att, true))}</ul>}
-          <button type="button" className="an-mail-action" disabled={attachBusy} onClick={() => fileInputRef.current?.click()} title="Изображения обрабатываются и сохраняются в PNG"><Paperclip size={16}/>{attachBusy ? "Обработка…" : "Прикрепить изображение"}</button>
+          <button type="button" className="an-mail-action" disabled={attachBusy} onClick={() => fileInputRef.current?.click()} title={attachmentHint()}><Paperclip size={16}/>{attachBusy ? "Проверка на устройстве…" : "Прикрепить файл"}</button>
           <p className="an-mail-note">Защищённая сессия и маршрут ещё не подключены. Доступно сохранение черновика на устройстве.</p>
           <div className="an-mail-actions"><button type="button" className="an-mail-primary" disabled={attachBusy} onClick={saveDraft}><Check size={16}/>Сохранить черновик</button>
             <button type="button" className="an-mail-action" disabled={attachBusy} onClick={sendNow}><Send size={15}/>Отправить</button></div>

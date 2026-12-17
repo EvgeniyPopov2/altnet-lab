@@ -18,7 +18,7 @@ import VoiceAirRoom from "../components/rtc/VoiceAirRoom";
 import { nativeVoiceRoom } from "../core/rtc/nativeVoice";
 import { fileToCid, shortCid } from "../core/content/cid";
 import { getBlob, putFile } from "../core/content/blobStore";
-import { cdrSanitizeUpload, CdrError } from "../core/security/cdr";
+import { attachmentAccept, attachmentHint, prepareAttachment, cdrSanitizeUpload, CdrError } from "../core/security/cdr";
 import { pushSecurityEvent } from "../core/security/bus";
 
 
@@ -642,7 +642,7 @@ export default function Servers({
         if (existing + next.length >= MAX_ATTACHMENTS_PER_MESSAGE) break;
 
         try {
-          const res = await cdrSanitizeUpload(file);
+          const res = await prepareAttachment(file);
           const cleaned = res.file;
           const cid = await fileToCid(cleaned);
           putFile(cid, cleaned);
@@ -662,8 +662,7 @@ export default function Servers({
             title: "Вложение заблокировано",
             message: reason,
             details: [
-              "MVP: разрешаем только изображения (PNG/JPEG/WEBP/GIF) и пересохраняем их (CDR).",
-              "Остальные типы блокируются (fail-closed).",
+              attachmentHint(),
             ],
             ttlMs: 12000,
           });
@@ -1059,10 +1058,10 @@ export default function Servers({
                 {pendingAttachments.map(file => <AttachmentCard key={file.cid} attachment={file} onCopy={() => void copyText(file.cid)}
                   onRemove={() => updateDraft(value => ({ ...value, files: value.files.filter(item => item.cid !== file.cid) }))}/>)}
                 <div className="cc-write-row">
-                  <input key={draftKey} ref={attachInputRef} type="file" multiple accept={ACCEPT_IMAGES} hidden
+                  <input key={draftKey} ref={attachInputRef} type="file" multiple accept={attachmentAccept()} hidden
                     onChange={event => { void addMessageAttachments(event.target.files); event.target.value = ""; }}/>
                   <button className="cc-attach" type="button" disabled={attachBusy} onClick={() => attachInputRef.current?.click()}
-                    title="Прикрепить изображение (CDR, метаданные удаляются)" aria-label="Прикрепить изображение"><Paperclip size={18}/></button>
+                    title={attachBusy ? "Проверка на устройстве…" : attachmentHint()} aria-label={attachBusy ? "Проверка на устройстве" : "Прикрепить файл"}>{attachBusy ? "…" : <Paperclip size={18}/>} </button>
                   <textarea ref={inputRef} value={draft} aria-label="Текст сообщения в канале" placeholder="Написать сообщение…" rows={1}
                     onChange={event => { const text = event.target.value; updateDraft(value => ({ ...value, text })); }}/>
                   <button type="button" className="cc-send" title="Отправить" aria-label="Отправить" onClick={onSend}

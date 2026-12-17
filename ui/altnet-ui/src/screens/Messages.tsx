@@ -21,7 +21,7 @@ import { clearDmJournal, loadDmJournal, saveDmJournal } from "../core/dm/storage
 import { getOrCreateDeviceId, nextDeviceSeq } from "../core/identity/device";
 import { fileToCid } from "../core/content/cid";
 import { putFile } from "../core/content/blobStore";
-import { cdrSanitizeUpload, CdrError } from "../core/security/cdr";
+import { attachmentAccept, attachmentHint, prepareAttachment, CdrError } from "../core/security/cdr";
 import { pushSecurityEvent } from "../core/security/bus";
 
 export type DmContact = {
@@ -408,8 +408,7 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
       const details = [
         `Файл: ${fileName}`,
         err.details ? `Детали: ${err.details}` : undefined,
-        "MVP: CDR поддерживает только изображения (PNG/JPEG/WEBP/GIF) и перекодирует их в PNG.",
-        "По доктрине безопасности неподдерживаемые форматы должны блокироваться (fail-closed).",
+        attachmentHint(),
       ].filter(Boolean) as string[];
 
       pushSecurityEvent({
@@ -461,7 +460,7 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
 
         try {
           // 1) CDR/очистка
-          const cleaned = await cdrSanitizeUpload(raw);
+          const cleaned = await prepareAttachment(raw);
 
           // 2) CID считаем от очищенного результата
           const cid = await fileToCid(cleaned.file);
@@ -793,6 +792,7 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
           <ReplyExcerpt author={replyPreview.author === "me" ? "Вы" : dm.title} text={replyText(replyPreview)} onJump={() => jumpToMessage(replyPreview.id)}/>
           <button type="button" className="dm-tool" aria-label="Убрать ответ" onClick={() => { setReplyToId(null); composerRef.current?.focus(); }}><X size={16}/></button>
         </div>}
+        {attachBusy && <small role="status">Проверка на устройстве…</small>}
         {pendingAttachments.length > 0 && <div className="dm-files dm-pending-files">{pendingAttachments.map(att =>
           <AttachmentCard key={att.cid} attachment={att} onRemove={() => setPendingAttachments(prev => prev.filter(x => x.cid !== att.cid))}/>
         )}</div>}
@@ -802,7 +802,7 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
             type="file"
             className="hidden"
             multiple
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept={attachmentAccept()}
             onChange={(e) => addAttachments(e.target.files)}
           />
 
@@ -811,7 +811,8 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
             onClick={() => fileInputRef.current?.click()}
             className="h-[42px] w-[42px] shrink-0 rounded-xl border border-white/10 bg-white/5 text-white/80 hover:bg-white/10 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center"
             disabled={attachBusy}
-            title={attachBusy ? "Обработка…" : "Прикрепить файл (MVP: только изображения, CDR → PNG)"}
+            aria-label="Прикрепить файл"
+            title={attachBusy ? "Проверка на устройстве…" : attachmentHint()}
           >
             {attachBusy ? "…" : <Paperclip size={18} aria-hidden="true"/>}
           </button>
