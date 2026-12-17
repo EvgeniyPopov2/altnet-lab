@@ -1,6 +1,7 @@
 // Только родительский процесс. В очередь попадает хеш явно выбранной версии.
 // Новая личная отметка не даёт разрешения на отправку другой версии.
-import {invitation,isPrimaryAccount,contactMeetingKeys,ownTorMeeting,openContactMailbox,sealContactMailbox,sealReputationData,signReputationV2,updateInvitation,sealAccountData}
+import {hasRoom} from "../../../ui/altnet-ui/src/core/communities/rooms.ts";
+import {roomExchange,invitation,isPrimaryAccount,contactMeetingKeys,ownTorMeeting,openContactMailbox,sealContactMailbox,sealReputationData,signReputationV2,updateInvitation,sealAccountData}
   from "../../../ui/altnet-ui/src/core/identity/account.ts";
 import {readBook} from "../../../ui/altnet-ui/src/core/identity/accountService.ts";
 import {digest} from "../../../ui/altnet-ui/src/core/identity/accountCrypto.ts";
@@ -57,7 +58,12 @@ export function mailAction(action){
     check(typeof d.code==="string" && d.code.length<=65536 && /^alt-anon-mailbox-intro-v2\.[\w.-]+$/.test(d.code));
     detail="Включить фоновый обмен с этим устройством при входе? Отдельный Tor следует настройкам мостов AltNet. Если мосты включены, обмен ждёт проверенного моста.";
   }else if(d.op==="disable")detail="Отключить этот маршрут и отменить ожидающие отправки?";
-  else if(d.op==="queue"){
+  else if(d.op==="queue"&&d.kind==="community"){
+    names.push("id","kind","packet");
+    check(typeof d.id==="string"&&/^c[a-f0-9]{15}$/.test(d.id)&&typeof d.packet==="string"&&
+      d.packet.length<=60000&&/^alt:\/\/community\/v1\/[\w-]+$/.test(d.packet));
+    detail="Отправить выбранную версию каналов или предложение через Tor? Копия может остаться на устройстве получателя.\n#"+d.id;
+  }else if(d.op==="queue"){
     names.push("id","kind","mark");
     check(["person","content"].includes(d.kind)&&typeof d.id==="string"&&reputationId(d.kind,d.id)===d.id);
     const marks={trusted:"Доверяю",caution:"Осторожно",blocked:"Заблокировано"};
@@ -89,7 +95,7 @@ async function getRemote(session,live,p,now){
   return remote;
 }
 function disconnect(p){
-  p.jobs=[];delete p.local;delete p.remote;delete p.offer;delete p.signatureHash;delete p.meeting;delete p.cards;
+  p.jobs=[];delete p.letters;delete p.local;delete p.remote;delete p.offer;delete p.signatureHash;delete p.meeting;delete p.cards;
 }
 async function acceptIntro(session,card,p,code,now){
   check(p.local && p.local.expires>now && p.local.generation===p.generation);
@@ -158,7 +164,11 @@ export async function planMailAction(session,row,state,d,generate,guard){
     await acceptIntro(session,card,p,d.code,now);
     return {row};
   }
-  if(d.op==="cardsOff"){delete p.cards;return {row};}
+  if(d.op==="cardsOff"){
+    delete p.cards;delete p.letters;
+    p.jobs=p.jobs.filter(j=>j.kind!=="community");
+    return {row};
+  }
   if(d.op==="cardsOn"){
     await getRemote(session,live,p,now);
     guard();
@@ -167,6 +177,18 @@ export async function planMailAction(session,row,state,d,generate,guard){
   }
   check(d.op==="queue");
   await getRemote(session,live,p,now);
+  if(d.kind==="community"){
+    check(p.cards===true);
+    const other=live.cards.anon.find(x=>x.id===p.issuer);
+    const body=await roomExchange(session,"anon",other,p.device,true,d.packet);
+    check(body.tag===d.id&&hasRoom(body.kind==="board"?session.personas.anon:other,body.tag));
+    const hash=await digest(d.packet);
+    guard();
+    p.jobs=p.jobs.filter(j=>!same(j,d));
+    check(p.jobs.length<128);
+    p.jobs.push({kind:"community",id:d.id,hash,token:d.packet,saved:false});
+    return {row};
+  }
   const {events,state:history,card:own}=await graph(session,live.book,d);
   check(["empty","active","revoked"].includes(history.state));
   const mark=live.book.reputation?.anon.find(item=>same(item,d));
@@ -247,6 +269,15 @@ export async function routesFor(session,row,state,guard,receipts=new Set()){
       const jobs=[];
       for(const j of p.jobs){
         guard();
+        if(j.kind==="community"){
+          if(!p.cards||await digest(j.token)!==j.hash)continue;
+          const other=live.cards.anon.find(x=>x.id===p.issuer);
+          const body=await roomExchange(session,"anon",other,p.device,true,j.token);
+          if(body.tag!==j.id||!hasRoom(body.kind==="board"?session.personas.anon:other,body.tag))continue;
+          if(j.saved)receipts.add(j);
+          else jobs.push({hash:j.hash,token:j.token});
+          continue;
+        }
         const key=j.kind+"/"+j.id,events=grouped.get(key);
         if(!events)continue;
         if(!versions.has(key)){
@@ -332,6 +363,18 @@ export async function applyMailEvent(session,row,state,event,signal){
     return row;
   }
   check(event.type==="incoming");
+  if(event.token?.startsWith("alt://community/v1/")){
+    check(p.cards===true&&await digest(event.token)===event.hash);
+    const other=live.cards.anon.find(x=>x.id===p.issuer);
+    const {tag,kind,seq}=await roomExchange(session,"anon",other,p.device,false,event.token);
+    signal.throwIfAborted();
+    const letters=p.letters??[],old=letters.find(x=>x.tag===tag&&x.kind===kind);
+    if(old&&old.seq>=seq)return row;
+    check(old||letters.length<12);
+    p.letters=[...letters.filter(x=>x!==old),{tag,kind,seq,token:event.token}];
+    check(state.peers.reduce((sum,peer)=>sum+(peer.letters??[]).reduce((n,l)=>n+l.token.length,0),0)<=786432);
+    return row;
+  }
   const {next,wireId}=await prepareAnonymousReputationMerge(session,row,
     {sender:p.issuer,device:p.device,id:event.hash,token:event.token},signal);
   check(event.hash===wireId);

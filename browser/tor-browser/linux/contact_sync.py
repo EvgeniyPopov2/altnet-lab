@@ -136,10 +136,14 @@ class ReputationDelivery:
         self.cursors[slot] = cursor + min(32, len(rows))
         return (rows + rows)[cursor:cursor + min(32, len(rows))]
 
-    def queue(self, contact, token):
-        check(valid_id(contact) and isinstance(token, str) and token.startswith(("alt://reputation/v1/", "alt://reputation-graph/v2/")))
+    def queue(self, contact, token, device=None):
+        check(valid_id(contact) and isinstance(token, str))
+        if token.startswith("alt://community/v1/"):
+            check(valid_id(device))
+        else:
+            check(device is None and token.startswith(("alt://reputation/v1/", "alt://reputation-graph/v2/")))
         check(len(token.encode("utf-8")) <= REPUTATION_LIMIT)
-        peers = [p for p in self.sync.peers.values() if p["id"] == contact]
+        peers = [p for p in self.sync.peers.values() if p["id"] == contact and (device is None or device == p["dev"])]
         check(bool(peers))
         ident = hashlib.sha256(token.encode("utf-8")).hexdigest()
         until = int(time.time()) + TTL
@@ -173,7 +177,7 @@ class ReputationDelivery:
         if item is not None:
             check(isinstance(item, dict) and set(item) == {"id", "token"})
             token, ident = item["token"], item["id"]
-            check(valid_id(ident) and isinstance(token, str) and token.startswith(("alt://reputation/v1/", "alt://reputation-graph/v2/")))
+            check(valid_id(ident) and isinstance(token, str) and token.startswith(("alt://reputation/v1/", "alt://reputation-graph/v2/", "alt://community/v1/")))
             check(len(token.encode("utf-8")) <= REPUTATION_LIMIT)
             check(hashlib.sha256(token.encode("utf-8")).hexdigest() == ident)
         now = int(time.time())

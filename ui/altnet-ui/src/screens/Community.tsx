@@ -8,6 +8,8 @@ import type {Communities} from "../core/communities/useCommunities";
 import {ProfileMark,type OpenSite} from "../components/identity/ProfileCard";
 import ReputationControl from "../components/identity/ReputationControl";
 import {signPalettes} from "../design/callSigns";
+import RoomChannels from "./RoomChannels";
+import {roles,type Packet} from "../core/communities/rooms";
 import "./community.css";
 
 // Никаких внешних обложек. Палитра и рисунок берутся из карточки создателя.
@@ -44,7 +46,7 @@ function Proof({row}:{row:Community}){
 }
 
 type Access={hub:Communities;open:(id:string)=>void};
-export function CommunityCard({row,hub,open}:Access&{row:Community}){
+export function CommunityCard({row,hub,open,invitation}:Access&{row:Community;invitation?:Packet}){
   const [busy,wait]=useState(false),[error,fail]=useState(false);
   async function join(){
     wait(true);fail(false);
@@ -59,6 +61,9 @@ export function CommunityCard({row,hub,open}:Access&{row:Community}){
       <h2 dir="auto">{row.name}</h2>
       <p>{row.person.callsign} · {row.person.id.slice(0,10)}</p>
       <Notice row={row}/>
+      {invitation?.kind==="board"&&invitation.role!=="removed"&&<strong className="cm-trust" data-room-invite>
+        {row.joined?"Каналы":"Приглашение"} · {roles[invitation.role]} · {invitation.channels.length}
+      </strong>}
       <details>
         <summary>Предпросмотр <ChevronDown size={14}/></summary>
         <Proof row={row}/>
@@ -171,6 +176,7 @@ export function CommunityRoom({row,hub,explore,video,contact,site}:{
     </article>
     {editing&&row.mine&&hub.owner.primary&&<CommunityEditor key={hub.owner.revision} profile={hub.profile} owner={hub.owner} edit={row}
       cancel={()=>edit(false)} done={id=>{edit(false);if(!id)explore();}}/>}
+    <RoomChannels key={hub.scope+row.id} hub={hub} row={row} owner={hub.owner}/>
     <article className="an-card">
       <header><BookOpen size={18}/><h2>Публикация владельца</h2></header>
       <Proof row={row}/>

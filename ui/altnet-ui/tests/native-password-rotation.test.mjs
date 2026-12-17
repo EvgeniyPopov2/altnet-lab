@@ -4,7 +4,7 @@ import {createHash,randomBytes} from "node:crypto";
 import {x25519} from "@noble/curves/ed25519.js";
 import {backgroundMailbox,editMailbox} from "../../../browser/tor-browser/native/PasswordRotation.mjs";
 import {mailAction,decodeMailbox,encodeMailbox} from "../../../browser/tor-browser/native/TorMailbox.mjs";
-import {createAccount,invitation,lockAccount,openAccountData,openReputationData,sealAccountData,
+import {createAccount,roomExchange,invitation,lockAccount,openAccountData,openReputationData,sealAccountData,
   sealReputationData,unlockAccount} from "../src/core/identity/account.ts";
 import {approveEnrollment,createEnrollment,finishEnrollment,renameAccount,reopenEditedAccount} from "../src/core/identity/account.ts";
 import {readBook} from "../src/core/identity/accountService.ts";
@@ -201,6 +201,47 @@ describe("Почтовый ящик Tor",()=>{
         self.receive=(event,guard=()=>{})=>backgroundMailbox(self.vault).apply(event,guard,()=>{throw Error();});
       }
   }
+  it("разрешает именную доставку только по согласованному маршруту и сохраняет отзыв при повторе",async()=>{
+    await fixture(async a=>fixture(async b=>{
+      const tag="c123456789012345",cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+      const changed=await renameAccount(a.own.session,{name:"Карта",callsign:"Комета",profile:"anon",
+        showcase:{glyph:"comet",palette:"frost",bio:"Атлас",items:[{cid,title:"#"+tag+" ◈1a Свет"}]}});
+      a.sql.prepare("UPDATE account_v1 SET vault=?").run(changed.vault);
+      lockAccount(a.own.session);
+      a.own.session=changed.session;
+      await prepareContactPair(a,b);
+      const codeA=await a.action("offer"),codeB=await b.action("offer");
+      await a.action("accept",{code:codeB});
+      await b.action("accept",{code:codeA});
+      const packet=seq=>roomExchange(changed.session,"anon",b.own.session.personas.anon,a.peer.device,true,{
+        kind:"board",seq,epoch:seq,role:seq===1?"reader":"removed",tag,posts:[],
+        channels:seq===1?[{name:"Общий",id:1,min:"reader"}]:[],
+      });
+      const first=await packet(1),last=await packet(2);
+      const send=token=>a.action("queue",{kind:"community",id:tag,packet:token});
+      const event=token=>({type:"incoming",index:0,token,hash:createHash("sha256").update(token).digest("hex")});
+      expect(await send(first)).toBe("invalid");
+      expect(await a.action("cardsOn")).toBe("unchanged");
+      expect(await send(first)).toBe("unchanged");
+      expect((await a.routes()).routes[0].jobs).toEqual([{hash:event(first).hash,token:first}]);
+      await expect(b.receive(event(first))).rejects.toThrow();
+      expect(await b.action("cardsOn")).toBe("unchanged");
+      await expect(b.receive(event(first+"x"))).rejects.toThrow();
+      const before=b.state()[0];
+      expect(await b.receive(event(first))).toEqual({letters:[first]});
+      expect(await send(last)).toBe("unchanged");
+      expect((await a.routes()).routes[0].jobs).toEqual([{hash:event(last).hash,token:last}]);
+      expect(await b.receive(event(last))).toEqual({letters:[last]});
+      expect(await b.receive(event(first))).toEqual({letters:[last]});
+      expect(b.state()[0]).toEqual(before);
+      expect(JSON.stringify(b.state())).not.toContain(last);
+      await a.receive({type:"saved",index:0,hash:event(last).hash});
+      expect((await a.routes()).routes[0].jobs).toEqual([]);
+      expect(await b.action("cardsOff")).toBe("unchanged");
+      expect((await b.routes()).peers[0].letters).toBeUndefined();
+      await a.vault.close();await b.vault.close();
+    },false),false);
+  },60000);
   it("автообновление карточки сохраняет владельца и отметки, исключает откат, подмену и повторную запись",async()=>{
     await fixture(async a=>fixture(async b=>{
       await prepareContactPair(a,b);

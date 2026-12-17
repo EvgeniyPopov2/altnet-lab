@@ -66,7 +66,7 @@ def _token(token):
     # каждую подпись и карточку и сохранить всю историю до подтверждения.
     # Отдельное событие v2 не содержит необходимых родителей и запрещено.
     _check(isinstance(token, str) and re.fullmatch(
-        r'alt://(?:reputation/v1|reputation-graph/v2)/[A-Za-z0-9_-]+', token) is not None)
+        r'alt://(?:reputation/v1|reputation-graph/v2|community/v1)/[A-Za-z0-9_-]+', token) is not None)
     encoded = token.encode('utf-8')
     _check(0 < len(encoded) <= MAX_TOKEN)
     return hashlib.sha256(encoded).hexdigest()

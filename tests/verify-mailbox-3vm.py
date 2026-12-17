@@ -41,6 +41,10 @@ def devices(files):
 
 def main(installed=None,nodes=nodes):
     communities="--communities" in sys.argv[3:]
+    channels="--channels" in sys.argv[3:]
+    if channels:
+        assert communities
+        sys.argv.remove("--channels")
     if communities:
         assert "--video-hub" in sys.argv[3:]
         sys.argv.remove("--communities")
@@ -527,17 +531,29 @@ def main(installed=None,nodes=nodes):
                     assert abs(first["pausedSeconds"]-again["fromSeconds"])<.35
                     if communities:
                         def community(n,task):
-                            guests[n].send(dict(op='community',task=task,cid=cid))
+                            guests[n].send(dict(op='community',task=task,cid=cid,issuer=cards['node2']['issuer'] if task in ('grant','revoke') else None))
                             assert receive(n,'community-checked')['checked']
                             log({'community':task,'node':n})
                         community('node1','announce')
                         community('node3','leave')
                         community('node2','join')
+                        if channels:
+                            community('node1','grant')
+                            community('node2','received')
+                            community('node3','outside')
                     order('node2','restart')
                     receive('node2','ready')
                     hub('node2','after-lock')
                     if communities:
                         community('node2','reopen')
+                        if channels:
+                            community('node2','restored')
+                            community('node2','reply')
+                            community('node1','review')
+                            community('node1','revoke')
+                            community('node2','revoked')
+                            result['channels']=dict(invited=True,filtered=True,thirdExcluded=True,
+                                                    restored=True,approved=True,revoked=True)
                         community('node1','withdraw')
                         community('node2','removed')
                         result['community']=dict(announced=True,joinedBoth=True,leave=True,reopened=True,withdrawn=True)

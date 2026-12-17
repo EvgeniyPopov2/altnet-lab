@@ -42,6 +42,8 @@ function displayPeers(snapshot){
     issuer:p.issuer,device:p.device,expires:routes.find(r=>snapshot.peers[r.index]===p)?.expires??p.local?.expires??0,
     ...(p.own?{own:true,review:0,lastSeen:0}:{}),
     ...(p.cards?{cards:true}:{}),
+    ...(p.cards&&p.letters?.length&&routes.some(r=>snapshot.peers[r.index]===p&&r.host)?
+      {letters:p.letters.map(l=>l.token)}:{}),
     state:p.own?(routes.some(r=>snapshot.peers[r.index]===p)?"connecting":"invalid"):routes.some(r=>snapshot.peers[r.index]===p&&r.host)?"paired":
       routes.some(r=>snapshot.peers[r.index]===p&&r.meet)?"linking":
       !p.remote&&!p.meeting&&p.local.expires>Math.floor(Date.now()/1000)?"offer":"invalid",
@@ -1214,6 +1216,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
             const route=routes.find(r=>r.index===event.index);
             if(route.meet?.listen===true)delete route.meet;
           }
+          if(update?.letters){
+            const p=snapshot.peers[event.index];
+            const item=peers.find(x=>x.issuer===p.issuer&&x.device===p.device&&x.cards);
+            if(item)item.letters=update.letters;
+          }
           if(update===true)changed();
           linked=update==="linked";
           if(event.type==="saved"){
@@ -1330,7 +1337,9 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
     },
     status:()=>({phase,transport,peers:peers.map(p=>({...p,
       ...(p.cards?{cardReady:!!snapshot?.routes.some(r=>sources.has(r.index)&&snapshot.peers[r.index].device===p.device&&snapshot.peers[r.index].issuer===p.issuer)}:{}),
-      jobs:p.jobs.map(({kind,id,saved,outdated,reason,reused,recovery,timing})=>({
+      ...(p.jobs.some(j=>j.kind==="community")?{roomJobs:p.jobs.filter(j=>j.kind==="community")
+        .map(({id,hash,saved,outdated})=>({tag:id,hash,saved,outdated}))}:{}),
+      jobs:p.jobs.filter(j=>j.kind!=="community").map(({kind,id,saved,outdated,reason,reused,recovery,timing})=>({
       kind,id,saved,outdated,reason,...(reused?{reused:true}:{}),...(recovery?{recovery:{...recovery}}:{}),
       ...(timing?{timing:{...timing}}:{})
     }))}))}),

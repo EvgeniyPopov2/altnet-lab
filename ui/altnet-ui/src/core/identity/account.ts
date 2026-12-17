@@ -238,9 +238,17 @@ export async function movieShelfData(session:AccountSession,profile:Profile,mode
   try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}
   finally {key.fill(0);}
 }
-export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string) {
+export async function roomExchange(session:AccountSession,profile:Profile,peer:Persona,device:string,send:boolean,
+  value:import("../communities/rooms").Packet|string){
+  const {exchange}=await import("../communities/packet");
+  const result=await exchange(owned(session).local.keys[profile],{person:session.personas[profile],device:session.deviceIds[profile]},
+    {person:peer,device},send,value);
+  owned(session);
+  return result;
+}
+export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"="communities") {
   const key=base64url.decode(owned(session).local.storageKey);
-  const type="altnet-communities-"+profile+"-v1+jwe";
+  const type="altnet-"+kind+"-"+profile+"-v1+jwe";
   try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}
   finally {key.fill(0);}
 }

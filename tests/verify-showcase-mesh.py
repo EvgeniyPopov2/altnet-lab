@@ -240,6 +240,12 @@ def main(args):
                     passed("previewJoinedAndLeft")
                     assert b.cmd("community",cid=args.cid,task="join")
                     passed("joinedAndLocatedOwnersMovie")
+                    if args.channels:
+                        assert a.cmd("community",cid=args.cid,task="grant",peer=ids[1])
+                        passed("invitedOneDevice")
+                        assert b.cmd("community",cid=args.cid,task="received")
+                        assert c.cmd("community",cid=args.cid,task="outside")
+                        passed("writerFilteredAndThirdExcluded")
                 b.cmd("restart")
                 assert b.cmd("unlock",password=passwords[1])==ids[1]
                 report["resumed"]=b.cmd("video_hub",cid=args.cid,task="resume")
@@ -248,6 +254,16 @@ def main(args):
                 if args.communities:
                     assert b.cmd("community",cid=args.cid,task="reopen")
                     passed("communityAfterRestart")
+                    if args.channels:
+                        assert b.cmd("community",cid=args.cid,task="restored")
+                        passed("channelsAfterRestart")
+                        wait(lambda:b.cmd("reputation_network_ready",contact=ids[0]),bool,"ready")
+                        assert b.cmd("community",cid=args.cid,task="reply")
+                        assert a.cmd("community",cid=args.cid,task="review")
+                        passed("approvedWriterMessage")
+                        assert a.cmd("community",cid=args.cid,task="revoke",peer=ids[1])
+                        assert b.cmd("community",cid=args.cid,task="revoked")
+                        passed("accessRevoked")
                     assert a.cmd("community",cid=args.cid,task="withdraw")
                     assert b.cmd("community",cid=args.cid,task="removed")
                     passed("withdrawnByOwner")
@@ -655,8 +671,10 @@ if __name__=="__main__":
     parser.add_argument("--encode",action="store_true",help="Подготовить три версии из одного исходника 1080p")
     parser.add_argument("--large",action="store_true",help="Большая запись, остановка, перезапуск, дозагрузка и перемотка")
     parser.add_argument("--video-hub",action="store_true",help="Подписка и продолжение просмотра после перезапуска")
+    parser.add_argument("--channels",action="store_true",help="Именной доступ и модерация каналов")
     parser.add_argument("--communities",action="store_true",help="Объявление сервера через карточку и вступление")
     args=parser.parse_args()
+    if args.channels and not args.communities:parser.error("--channels requires --communities")
     if args.communities and not args.video_hub:parser.error("--communities requires --video-hub")
     if args.video_hub and not (args.movie and args.mirror and not args.encode and not args.large):
         parser.error("--video-hub requires --movie --mirror without encoding or large fixture")

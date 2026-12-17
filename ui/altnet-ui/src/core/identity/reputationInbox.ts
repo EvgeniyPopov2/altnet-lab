@@ -45,12 +45,12 @@ export async function validateReputationInbox(value: unknown): Promise<Reputatio
   return result;
 }
 
-export function validReputationDelivery(value: unknown): value is ReputationDelivery {
+export function validReputationDelivery(value: unknown,allowCommunity=false): value is ReputationDelivery {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       Object.keys(value).sort().join(",") !== "device,id,sender,token") return false;
   const row = value as Record<string, unknown>;
   return typeof row.id === "string" && pin.test(row.id) &&
     typeof row.sender === "string" && pin.test(row.sender) &&
     typeof row.device === "string" && pin.test(row.device) &&
-    typeof row.token === "string" && (row.token.startsWith(prefix) || row.token.startsWith(graphPrefix)) && row.token.length <= MAX_TOKEN;
+    typeof row.token === "string" && (row.token.startsWith(prefix) || row.token.startsWith(graphPrefix)||allowCommunity&&row.token.startsWith("alt://community/v1/")) && row.token.length <= MAX_TOKEN;
 }

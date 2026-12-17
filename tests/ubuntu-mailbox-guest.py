@@ -1222,7 +1222,7 @@ def run():
                         task=msg['task']
                         phase="community-"+task
                         checked=ws['community'](browser,click,msg['cid'],'anon',task,
-                            lambda selector:action('rename',{},selector))
+                            lambda selector:action('rename',{},selector),peer=msg.get('issuer'))
                         send(status='community-checked',checked=checked)
                     elif op=='video-hub':
                         task=msg['task']

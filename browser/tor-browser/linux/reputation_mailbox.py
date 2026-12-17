@@ -518,7 +518,7 @@ def enqueue_rating(command, lanes):
     lane = lanes.get(command['index'])
     job = command['enqueue']
     if (lane is None or not isinstance(job, dict) or set(job) != {'token', 'hash'}
-            or not isinstance(job['token'], str) or not job['token'].startswith('alt://reputation-graph/v2/')
+            or not isinstance(job['token'], str) or not job['token'].startswith(('alt://reputation-graph/v2/', 'alt://community/v1/'))
             or _token(job['token']) != job['hash']):
         raise ValueError()
     queue, current = lane

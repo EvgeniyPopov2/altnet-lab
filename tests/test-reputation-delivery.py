@@ -24,6 +24,26 @@ class ReputationTransport(unittest.TestCase):
         self.sync = SimpleNamespace(mail=self.mail, peers={self.p["dev"]: self.p})
         self.transport = Delivery(self.sync)
 
+    def test_channel_delivery_targets_only_the_invited_device(self):
+        second = dict(self.p, dev="2"*64, auth="r"*43)
+        self.sync.peers[second["dev"]] = second
+        token = "alt://community/v1/encrypted"
+        for device in (None, "0"*64):
+            with self.assertRaises(ValueError):
+                self.transport.queue(self.b, token, device)
+        with self.assertRaises(ValueError):
+            self.transport.queue(self.b, "alt://reputation/v1/test", self.p["dev"])
+        ident = self.transport.queue(self.b, token, self.p["dev"])
+        self.assertNotIn("rep1", self.transport.outgoing(second))
+        self.transport.receive(second, {"repAcks1":[ident]})
+        packet = self.transport.outgoing(self.p)
+        self.assertEqual(packet["rep1"]["token"], token)
+        self.transport.receive(self.p, packet)
+        self.assertEqual(self.transport.next()["device"], self.p["dev"])
+        self.transport.acknowledge(self.b, self.p["dev"], ident)
+        self.assertIn(ident, self.transport.outgoing(self.p)["repAcks1"])
+        self.assertNotIn(ident, self.transport.outgoing(second)["repAcks1"])
+
     def test_persistent_queue_ack_and_authenticated_binding(self):
         token = "alt://reputation/v1/example"
         ident = self.transport.queue(self.b, token)

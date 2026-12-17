@@ -1,3 +1,5 @@
+import {active,applyEdit,checkedStore,emptyRooms,hasRoom,hosted,mergeLetter,samePeer,snapshotFor,
+  type Edit,type Packet,type Peer,type Store} from "../communities/rooms";
 import {directory,readMemberships,type Membership} from "../communities/directory";
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
@@ -17,6 +19,13 @@ import {validateReputationEvents,reputationGraphBundle,inspectReputationGraph,GR
 import {evaluateReputationV2,inspectReputationV2Event,inspectReputationV2HistoricalEvent} from "./reputationV2";
 import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJournal";
 
+type RoomCommand=
+  | {op:"edit";tag:string;edit:Edit}
+  | {op:"incoming";id:string;device:string;token:string}
+  | {op:"prepare";tag:string;peer:Peer;reply?:{channel:number;text:string;remove:number}};
+export type RoomDispatch={peer:Peer;hash:string;send:()=>Promise<void>};
+type RoomResult={state:Store;prepared?:RoomDispatch};
+class RoomRejected extends Error {constructor(){super("Нет подтверждения контакта или подписи сообщения.");}}
 export type Profile = "anon" | "fast";
 type Session = cryptoAccount.AccountSession;
 type Invite = Awaited<ReturnType<typeof cryptoAccount.inspectInvitation>>;
@@ -558,6 +567,88 @@ export class AccountService {
       throw Error("Некорректный ответ о доставке.");
     return result as {device:string;state:"pending"|"accepted"|"rejected"|"unknown"}[];
   }
+  private roomWrites:Promise<void>=Promise.resolve();
+  rooms(profile:Profile,owner:string,command?:RoomCommand) {
+    checkProfile(profile);
+    const signal=this.begin(),live=this.requireLive();
+    const guard=()=>{
+      this.guard(signal);
+      const person=this.snapshot.profiles?.[profile];
+      if(this.live!==live||person?.id!==owner||this.syncProfile()!==profile)throw Error(closed);
+      return person;
+    };
+    const contact=(peer:Peer)=>{
+      const person=live.cards[profile].find((c,i)=>!live.book[profile][i].removed&&c.id===peer.id);
+      if(!person||!active(person,peer)||live.book.reputation?.[profile].some(m=>m.id===peer.id&&m.mark==="blocked"))
+        throw new RoomRejected();
+      return person;
+    };
+    const run=async():Promise<RoomResult>=>{
+      const person=guard(),session=live.session;
+      const key="altnet.channels.v1."+await digest(profile+"|"+owner+"|"+person.deviceId);
+      guard();
+      const raw=window.localStorage.getItem(key);
+      const old=raw===null?emptyRooms():checkedStore(JSON.parse(await cryptoAccount.communityData(session,profile,"read",raw,"channels")));
+      guard();
+      let state=old;
+      let envelope:{token:string;peer:Peer;tag:string}|undefined;
+      if(command?.op==="edit"){
+        if(command.edit.op==="grant"||command.edit.op==="review")contact(command.edit.peer);
+        state=applyEdit(old,person,command.tag,command.edit);
+      }else if(command?.op==="incoming"){
+        const {id,device,token}=command;
+        const peer={id,device},other=contact(peer);
+        const packet=await cryptoAccount.roomExchange(session,profile,other,device,false,token).catch(()=>{throw new RoomRejected();});
+        if(typeof packet==="string")throw new RoomRejected();
+        guard();
+        state=mergeLetter(old,{...peer,packet});
+      }else if(command?.op==="prepare"){
+        const {tag,peer,reply}=command,other=contact(peer);
+        let packet:Packet;
+        if(!reply){
+          if(!person.primary||!hasRoom(person,tag))throw Error("Объявление недоступно.");
+          packet=snapshotFor(hosted(old,tag),peer);
+        }else{
+          const board=old.inbox.find(l=>samePeer(l,peer)&&l.packet.tag===tag&&l.packet.kind==="board")?.packet;
+          if(!hasRoom(other,tag)||board?.kind!=="board"||!["writer","moderator"].includes(board.role)||
+            !board.channels.some(c=>c.id===reply.channel)||reply.remove&&
+            (board.role!=="moderator"||!board.posts.some(p=>p.id===reply.remove&&p.channel===reply.channel)))throw Error("Нет доступа к каналу.");
+          state={...old,sent:Math.max(old.sent+1,Date.now())};
+          packet={kind:"proposal",tag,seq:state.sent,epoch:board.epoch,channel:reply.channel,text:reply.text.trim(),remove:reply.remove};
+        }
+        const token=await cryptoAccount.roomExchange(session,profile,other,peer.device,true,packet);
+        if(typeof token!=="string")throw Error();
+        envelope={token,peer:{id:peer.id,device:peer.device},tag};
+      }
+      const updated=state===old?raw:await cryptoAccount.communityData(session,profile,"write",JSON.stringify(state),"channels");
+      guard();
+      if(window.localStorage.getItem(key)!==raw)throw Error("Лента изменилась в другом окне.");
+      if(updated!==null&&state!==old){
+        window.localStorage.setItem(key,updated);
+        window.dispatchEvent(new Event("altnet:rooms"));
+      }
+      const visible={...state,inbox:state.inbox.filter(l=>{
+        try{contact(l);return true;}catch{return false;}
+      })};
+      if(!envelope)return {state:visible};
+      const {token,peer,tag}=envelope;
+      const hash=await digest(token);
+      guard();
+      return {state:visible,prepared:{hash,peer,send:async()=>{
+        guard();
+        if(window.localStorage.getItem(key)!==updated)throw Error("Доступ изменился. Подготовьте версию заново.");
+        // Вызов из обработчика нажатия до первого await. Нативная панель
+        // проверяет жест, а в анонимном профиле дополнительно запрашивает пароль.
+        if(profile==="fast"){
+          const result=await airRequest<{id:string}>("airReputationSend",{contact:peer.id,device:peer.device,token});
+          if(result?.id!==hash)throw Error("Доставка недоступна.");
+        }else await this.mailbox({op:"queue",issuer:peer.id,device:peer.device,kind:"community",id:tag,packet:token});
+      }}};
+    };
+    const work=this.roomWrites.then(run);
+    this.roomWrites=work.then(()=>{},()=>{});
+    return work;
+  }
   private membershipWrites:Promise<void>=Promise.resolve();
   memberships(profile:Profile,owner:string,change?:Membership) {
     checkProfile(profile);
@@ -666,6 +757,18 @@ export class AccountService {
       this.guard(signal);
       if(this.live!==live || getPrivacyProfile()!=="fast") return;
       if(item===null) { this.reputationError(); return; }
+      if(validReputationDelivery(item,true)&&item.token.startsWith("alt://community/v1/")){
+        const receipt={id:item.id,sender:item.sender,device:item.device};
+        let rejected=false;
+        try{
+          if(await digest(item.token)!==item.id)throw new RoomRejected();
+          await this.rooms("fast",live.session.personas.fast.id,{op:"incoming",id:item.sender,device:item.device,token:item.token});
+        }catch(e){if(!(e instanceof RoomRejected))throw e;rejected=true;}
+        await this.fresh(live,signal);
+        if(getPrivacyProfile()!=="fast")return;
+        await airRequest(rejected?"airReputationDiscard":"airReputationAck",receipt);
+        return rejected?"rejected" as const:"accepted" as const;
+      }
       if(!validReputationDelivery(item)) throw Error("Некорректная запись сетевой репутации.");
       const receipt={id:item.id,sender:item.sender,device:item.device};
       let docs:string[]=[];

@@ -47,6 +47,33 @@
 .an-server-patch svg.bm-mark {width:58px;height:58px}
 .an-server-patch:has(.bm-mark) {display:grid;place-items:center;background:repeating-linear-gradient(130deg,var(--an-panel) 0 24px,var(--an-surface) 24px 25px)}
 .an-tile-label {overflow-wrap:anywhere}
+.cr-panel,.cr-note {margin:16px 0;padding:clamp(14px,2.1vw,22px);border:1px solid var(--an-line);border-radius:16px;background:var(--an-panel)}
+.cr-panel header,.cr-note,.cr-panel form {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cr-panel header>svg,.cr-note svg,.cr-log article strong,.cr-panel summary {color:var(--an-accent)}
+.cr-panel header span {margin-left:auto;background:var(--an-soft);color:var(--an-accent);padding:4px 10px;border-radius:20px;font-size:13px}
+.cr-panel h2,.cr-panel h3 {font:700 18px/1.3 var(--an-display);margin:0}
+.cr-panel h3 {font-size:16px}
+.cr-panel p,.cr-panel form,.cr-panel header {margin:10px 0}
+.cr-panel summary {cursor:pointer;font-weight:600;padding-block:12px}
+.cr-panel select,.cr-panel input {min-width:0;max-width:100%;padding:10px;border:1px solid var(--an-line);border-radius:9px;color:var(--an-ink);background:var(--an-surface);font:inherit;font-size:14px;min-height:42px}
+.cr-panel input,.cr-panel select:first-child {flex:1 1 200px}
+.cr-grid {display:grid;grid-template-columns:minmax(125px,25%) minmax(0,1fr);margin:18px 0 0;background:var(--an-surface);border:1px solid var(--an-line);border-radius:12px}
+.cr-grid nav {padding:8px;display:flex;flex-direction:column;gap:5px;border-right:1px solid var(--an-line)}
+.cr-grid nav button {justify-content:flex-start;background:none;text-align:left;border-color:transparent;padding:8px}
+.cr-grid nav .cm-btn[aria-pressed=true] {border-color:transparent}
+.cr-log {min-width:0;padding:16px}
+.cr-log article,.cr-review article {margin:12px 0;border-top:1px solid var(--an-line);padding-top:12px}
+.cr-log article p {color:var(--an-ink);white-space:pre-wrap;margin:4px 0}
+.cr-log small,.cr-note {font-size:14px;color:var(--an-muted)}
+.cr-panel [role=alert] {color:var(--an-warning)}
+.cr-panel [role=status] {color:var(--an-accent)}
+@media (max-width:660px){
+  .cr-grid {grid-template-columns:100%}
+  .cr-grid nav {flex-direction:row;flex-wrap:wrap;border:0;border-bottom:1px solid var(--an-line)}
+  .cr-grid nav .cm-btn {max-width:100%}
+  .cr-panel form>* {width:100%;font-size:16px}
+  .cr-panel .cm-actions>.cm-btn {height:auto;white-space:normal}
+}
 @media (max-width:540px){
   .cm-filter {margin-top:16px;gap:8px}
   .cm-btn {min-height:44px}

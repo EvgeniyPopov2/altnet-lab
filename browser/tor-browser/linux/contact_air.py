@@ -487,8 +487,8 @@ class Lobby:
         elif op=="airSkipUpdate":
             self.sync.skip(arg["device"],arg["hash"],arg.get("defer") is True and bool(self.room))
         elif op=="airReputationSend":
-            require(self.sync and set(arg)=={"contact","token"} and arg["contact"] in self.known)
-            return {"id":self.sync.reputation.queue(arg["contact"],arg["token"])}
+            require(self.sync and set(arg) in ({"contact","token"},{"contact","token","device"}) and arg["contact"] in self.known)
+            return {"id":self.sync.reputation.queue(arg["contact"],arg["token"],arg.get("device"))}
         elif op=="airReputationNext":
             require(self.sync and arg=={})
             return self.sync.reputation.next()

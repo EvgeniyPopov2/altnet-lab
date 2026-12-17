@@ -87,6 +87,64 @@ try{
     const {accountService:a}=await import("/src/core/identity/accountService.ts");
     for(const entry of list)await a.trustContact("anon",entry.token,entry.id);
   },[bc,cc]);
+  await b.evaluate(async entry=>{
+    const {accountService:a}=await import("/src/core/identity/accountService.ts");
+    await a.trustContact("anon",entry.token,entry.id);
+  },await card(p));
+  await b.locator("[data-room-create]").click();
+  await b.locator("[data-room-name]").fill("Редакция");
+  await b.locator("[data-room-min]").selectOption("moderator");
+  await b.locator("[data-room-create-add]").click();
+  await b.locator('[data-room-channel][aria-pressed=true]',{hasText:"Редакция"}).waitFor();
+  await b.locator("[data-room-text]").fill("Только для модераторов");
+  await b.locator("[data-room-post-add]").click();
+  await b.locator("[data-room-post]").waitFor();
+  await b.locator('[data-room-channel="1"]').click();
+  await b.locator("[data-room-text]").fill("Увидимся в субботу на съёмке.");
+  await b.locator("[data-room-post-add]").click();
+  await b.locator("[data-room-post]",{hasText:"субботу"}).waitFor();
+  await b.locator("[data-room-role]").selectOption("writer");
+  await b.locator("[data-room-grant]").click();
+  await b.locator('[data-room-granted="writer"]').waitFor();
+  await b.locator("[data-room-prepare]").click();
+  await b.locator("[data-room-send]").waitFor();
+  assert.ok(await b.evaluate(()=>Object.keys(localStorage).some(k=>k.startsWith("altnet.channels."))&&
+    !JSON.stringify(localStorage).includes("Только для модераторов")));
+  for(const [width,height,theme] of [[1380,900,"pulse"],[390,844,"folio"],[320,700,"pulse"]]){
+    await b.locator(".cr-panel").evaluate(el=>el.scrollIntoView({block:"start"}));
+    await view(b,"room",width,height,theme);
+    if(shots){
+      await b.locator(".cr-panel").evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));
+      await b.screenshot({path:join(shots,"channels-"+width+".png"),animations:"disabled"});
+      await b.locator("[data-room-send]").evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+      await b.screenshot({path:join(shots,"send-"+width+".png"),animations:"disabled"});
+    }
+  }
+  await b.setViewportSize({width:1380,height:900});
+  // В изолированных профилях Playwright переносим только настоящий
+  // зашифрованный конверт. Доставку через сеть проверяют сценарии трёх ВМ.
+  const relay=async(from,to)=>{
+    const envelope=await from.evaluate(async()=>{
+      const {accountService:a}=await import("/src/core/identity/accountService.ts");
+      const own=a.getSnapshot().profiles.anon;
+      const mailbox=a.mailbox;
+      try{
+        const packet=new Promise(resolve=>{
+          a.mailbox=async action=>{resolve(action.packet);return "unchanged";};
+        });
+        document.querySelector("[data-room-send]").click();
+        const token=await Promise.race([packet,new Promise((_,reject)=>setTimeout(()=>reject(Error("Нет конверта")),3000))]);
+        return {id:own.id,device:own.deviceId,token};
+      }finally{a.mailbox=mailbox;}
+    });
+    assert.match(envelope.token,/^alt:\/\/community\/v1\//);
+    await to.evaluate(async delivery=>{
+      const {accountService:a}=await import("/src/core/identity/accountService.ts");
+      await a.rooms("anon",a.getSnapshot().profiles.anon.id,{op:"incoming",...delivery});
+    },envelope);
+  };
+  await relay(b,p);
+  await p.locator("[data-room-invite]").waitFor();
   const cards=p.locator("[data-community]");
   assert.equal(await cards.count(),3);
   await button(p,"Музыка").click();
@@ -105,6 +163,10 @@ try{
   assert.equal(await p.locator("iframe").count(),0);
   await first.locator("[data-community-join]").click();
   await p.locator("[data-community-room]").waitFor();
+  await p.locator('[data-room-access="writer"]').waitFor();
+  assert.equal(await p.locator("[data-room-channel]").count(),1);
+  assert.ok(!(await p.locator(".cr-panel").textContent()).includes("Редакция"));
+  assert.equal(await p.locator("[data-room-grant]").count(),0);
   await view(p,"room",1380,900,"pulse");
   await p.locator("[data-server-discover]").click();
   await first.locator("[data-community-open]").waitFor();
@@ -116,7 +178,20 @@ try{
   await quick.press("Enter");
   await quick.waitFor({state:"detached"});
   await p.locator("[data-community-room]").waitFor();
+  await p.locator('[data-room-access="writer"]').waitFor();
   await view(p,"room",390,844,"folio");
+  await p.locator("[data-room-text]").fill("Собираемся у полярной станции?");
+  await p.locator("[data-room-post-add]").click();
+  await p.locator("[data-room-send]").waitFor();
+  if(shots){
+    await p.locator(".cr-panel").evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));
+    await p.screenshot({path:join(shots,"writer-390.png"),animations:"disabled"});
+  }
+  await relay(p,b);
+  await b.locator("[data-room-review]").waitFor();
+  await b.locator("[data-room-allow=false]").click();
+  await b.locator("[data-room-review]").waitFor({state:"detached"});
+  assert.equal(await b.locator("[data-room-post]").count(),1);
   await p.locator("[data-server-video]").click();
   await p.locator('[data-video-open="'+roots[0]+'"]').waitFor();
   await button(p,"Вернуться на сервер").click();

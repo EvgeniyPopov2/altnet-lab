@@ -1,4 +1,5 @@
 import { useState } from "react";
+import {receivedBoard,useChannels} from "../core/communities/useChannels";
 import {CommunityCard,CommunityEditor} from "./Community";
 import {topics,matchesCommunity} from "../core/communities/directory";
 import type {Communities} from "../core/communities/useCommunities";
@@ -46,6 +47,7 @@ export default function ExploreDiscover({hub,demo,onOpenServer,openProfile}:Disc
   const [query,search]=useState(""),[category,choose]=useState(""),[mine,onlyMine]=useState(false);
   const [creating,create]=useState(false),[error,fail]=useState(false);
   const {owner,rows}=hub;
+  const {state}=useChannels(hub);
   if(!owner)return <>
     <div className="an-explore cm-head"><Compass size={32}/><div><h1>Путешествия</h1>
       <p>Откройте профиль, чтобы найти сообщества проверенных контактов.</p></div>
@@ -70,7 +72,7 @@ export default function ExploreDiscover({hub,demo,onOpenServer,openProfile}:Disc
       {Object.entries({"":"Все",...topics}).map(([code,label])=><button type="button" key={code} aria-pressed={code===category} onClick={()=>choose(code)}>{label}</button>)}
     </div>
     {filtered.length?<div className="an-directory cm-grid">
-      {filtered.map(row=><CommunityCard key={row.id+":"+row.person.revision} row={row} open={onOpenServer} hub={hub}/>)}
+      {filtered.map(row=><CommunityCard key={row.id+":"+row.person.revision} row={row} invitation={receivedBoard(state,row)?.packet} open={onOpenServer} hub={hub}/>)}
     </div>:<div className="an-card cm-empty" role="status">
       <Compass size={26}/>
       {rows.length?<><h2>По этим условиям ничего нет</h2><button className="an-text-action" onClick={()=>{choose("");search("");onlyMine(false);}}>Сбросить фильтры</button></>:

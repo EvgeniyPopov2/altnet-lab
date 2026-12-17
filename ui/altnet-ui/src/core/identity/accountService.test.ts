@@ -68,6 +68,45 @@ describe("Хранилище личности и адресная книга", (
     }finally{vi.unstubAllGlobals();}
   },20000);
 
+  it("останавливает подготовленное приглашение при смене прав, блокировке и закрытии сеанса",async()=>{
+    const service=new AccountService(memory()),b=new AccountService(memory());
+    await Promise.all([service.register(opts),b.register(opts)]);
+    const {id}=service.getSnapshot().profiles!.fast,guest=b.getSnapshot().profiles!.fast;
+    const peer={id:guest.id,device:guest.deviceId};
+    const tag="c123456789012345",item={cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq",title:"#"+tag+" ◈1m Радио"};
+    await service.rename("fast",{name:opts.fastName,callsign:opts.fastCallsign,showcase:{bio:"",glyph:"wave",palette:"lime",items:[item]}});
+    await service.trustContact("fast",await b.exportCard("fast"),peer.id);
+    const values=new Map<string,string>(),air=vi.fn();
+    const localStorage={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,s:string)=>values.set(key,s)};
+    vi.stubGlobal("window",Object.assign(new EventTarget(),{localStorage,altNetVoice:{air}}));
+    vi.stubGlobal("BroadcastChannel",undefined);
+    try{
+      const grant=(role:"writer"|"reader")=>service.rooms("fast",id,{op:"edit",tag,edit:{op:"grant",peer,role}});
+      const prepare=async()=>(await service.rooms("fast",id,{op:"prepare",tag,peer})).prepared!;
+      await expect(prepare()).rejects.toThrow();
+      await grant("writer");
+      const old=await prepare();
+      await grant("reader");
+      await expect(old.send()).rejects.toThrow();
+      const beforeLock=await prepare();
+      service.lock();
+      await expect(beforeLock.send()).rejects.toThrow();
+      await service.unlock(password);
+      expect((await service.rooms("fast",id)).state.hosted[0].members[0].role).toBe("reader");
+      const beforeBlock=await prepare();
+      await service.setReputation("fast","person",peer.id,"blocked");
+      await expect(beforeBlock.send()).rejects.toThrow();
+      await expect(prepare()).rejects.toThrow();
+      expect(air).not.toHaveBeenCalled();
+      const key=[...values.keys()].find(k=>k.startsWith("altnet.channels."))!;
+      expect(values.get(key)).not.toContain(tag);
+      expect(values.get(key)).not.toContain(peer.id);
+      values.set(key,"damaged");
+      await expect(service.rooms("fast",id)).rejects.toThrow();
+      expect(values.get(key)).toBe("damaged");
+    }finally{vi.unstubAllGlobals();}
+  },20000);
+
   it("разделяет профили видео, шифрует подписки и не пишет анонимные просмотры на диск",async()=>{
     let active:"fast"|"anon"="anon";
     const service=new AccountService(memory(),undefined,()=>active);

@@ -309,7 +309,8 @@ function makeSession(db,initial,session,reader,deviceRows,replicaScope) {
         // Повтор уже записанного документа может подтвердить маршрут после
         // потери introAck. Сохраняем снятие флага даже без новой оценки.
         const confirmedByDelivery=waitingForAck && !state.peers[event.index].meeting;
-        if(next===null || (next===previous&&event.type==="incoming"&&!confirmedByDelivery))return false;
+        const community=event.type==="incoming"&&event.token?.startsWith("alt://community/v1/");
+        if(next===null || (next===previous&&event.type==="incoming"&&!confirmedByDelivery&&!community))return false;
         const bytes=encodeMailbox(state);
         try{
           const sealed=await reader.prepare(next,bytes);
@@ -319,6 +320,7 @@ function makeSession(db,initial,session,reader,deviceRows,replicaScope) {
           reader.close();reader=sealed.reader;
           check();
           if(event.type==="intro"||event.type==="introAck")return "linked";
+          if(community)return {letters:state.peers[event.index].letters.map(l=>l.token)};
           if(card)return {changed:true,cids:card.cids,restart:card.restart,revoked:card.revoked};
           return next!==previous;
         }finally{bytes.fill(0);}

@@ -17,11 +17,11 @@ WINDOW = "let w=Services.wm.getMostRecentWindow('navigator:browser'), b=w.gBrows
 NS = "{73a6fe31-595d-460b-a920-fcc0f8843232}"
 
 
-def community(browser, click, cid, profile, task, approve=None):
+def community(browser, click, cid, profile, task, approve=None, peer=None):
     """Только временный профиль испытаний. У получателей ищем подписанную публикацию."""
     import re
     assert re.fullmatch("b[a-z2-7]{58}",cid) and profile in ("anon","fast")
-    assert task in ("announce","join","leave","reopen","withdraw","removed")
+    assert task in ("announce","join","leave","reopen","withdraw","removed","grant","revoke","received","reply","review","revoked","outside","restored")
     def visible(selector,timeout=25):
         return wait(lambda:browser.panel("return !!win.document.querySelector(args[0])?.getClientRects().length;",selector),
                     "сообщество "+selector.split('=')[0],timeout)
@@ -72,13 +72,81 @@ def community(browser, click, cid, profile, task, approve=None):
         visible(".cm-missing",195)
         return browser.panel("return !win.document.querySelector(args[0]);",card)
     visible(card,195)
-    if task in ("join","leave"):
+    if task in ("join","leave","outside"):
         press(card+" summary")
         visible(card+" .cm-proof")
         assert browser.panel("return !win.document.querySelector('[data-community-open],iframe');")
         press(card+" [data-community-join]")
     else:press(card+" [data-community-open]")
     visible(room)
+    if task in ("grant","revoke","received","reply","review","revoked","outside","restored"):
+        def fill(sel,value):
+            visible(sel)
+            assert browser.panel("""
+              const el=win.document.querySelector(args[0]);
+              const select=el.localName==='select';
+              if(select)el.value=args[1];
+              else Object.getOwnPropertyDescriptor(content.HTMLInputElement.prototype,'value').set.call(el,args[1]);
+              el.dispatchEvent(new content.Event(select?'change':'input',{bubbles:true}));
+              return el.value===args[1];
+            """,sel,value)
+        def send():
+            sel='[data-room-send]'
+            visible(sel)
+            if approve:approve(sel)
+            else:press(sel)
+            visible('[data-room-sent]',45)
+        if task=="outside":
+            visible('[data-room-access=waiting]')
+            return browser.panel("return !win.document.querySelector('[data-room-post],[data-room-channel],[data-room-send]');")
+        if task=="revoked":
+            visible('[data-room-access=removed]',195)
+            return browser.panel("return !win.document.querySelector('[data-room-post],[data-room-channel],[data-room-text]');")
+        if task in ("received","restored","reply"):
+            visible('[data-room-access=writer]',195)
+            assert browser.panel("""
+                const doc=win.document;
+                return doc.querySelectorAll('[data-room-channel]').length===1 &&
+                  doc.querySelector('[data-room-post]')?.textContent.includes('Open bulletin') &&
+                  !doc.querySelector('.cr-panel').textContent.includes('Staff') &&
+                  !doc.querySelector('[data-room-grant],[data-room-create]');
+            """)
+            if task=="reply":
+                fill('[data-room-text]','Station two reporting')
+                press('[data-room-post-add]')
+                send()
+            return True
+        visible('[data-room-access=owner]')
+        if task=="review":
+            visible('[data-room-review]',195)
+            assert browser.panel("return win.document.querySelector('[data-room-review]').textContent.includes('Station two reporting');")
+            press('[data-room-allow=true]')
+            return wait(lambda:browser.panel("return [...win.document.querySelectorAll('[data-room-post]')].some(p=>p.textContent.includes('Station two reporting'));"),"решение владельца",20)
+        assert re.fullmatch(r"[a-f0-9]{64}",peer)
+        if task=="grant":
+            press('[data-room-create]')
+            fill('[data-room-name]','Staff')
+            fill('[data-room-min]','moderator')
+            press('[data-room-create-add]')
+            wait(lambda:browser.panel("return win.document.querySelector('[data-room-channel][aria-pressed=true]')?.textContent.includes('Staff');"),"закрытый канал",20)
+            fill('[data-room-text]','Staff only')
+            press('[data-room-post-add]')
+            visible('[data-room-post]')
+            press('[data-room-channel="1"]')
+            fill('[data-room-text]','Open bulletin')
+            press('[data-room-post-add]')
+            visible('[data-room-post]')
+        visible('[data-room-peer]')
+        key=browser.panel("return [...win.document.querySelector('[data-room-peer]').options].find(o=>o.value.startsWith(args[0]+':'))?.value;",peer)
+        assert key
+        fill('[data-room-peer]',key)
+        role="writer" if task=="grant" else "removed"
+        fill('[data-room-role]',role)
+        press('[data-room-grant]')
+        visible('[data-room-granted='+role+']')
+        press('[data-room-prepare]')
+        send()
+        return True
     if task=="withdraw":
         press('[data-community-edit]')
         press('[data-community-withdraw]')

@@ -690,7 +690,7 @@ class Panel:
         if op=="community":
             self.home()
             self.fast()
-            return native["community"](self.b,tap,data["cid"],"fast",data["task"])
+            return native["community"](self.b,tap,data["cid"],"fast",data["task"],peer=data.get("peer"))
         if op=="video_hub":
             self.home()
             self.fast()
