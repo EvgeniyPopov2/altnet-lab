@@ -2,14 +2,14 @@
 import React from "react";
 import type { InsertChoice } from "../../../builder/SortableCanvas";
 import IconSvg from "./IconSvg";
-import { groupsWithItems } from "./blocksMeta";
+import { groupsWithItems, widgetTitle } from "./blocksMeta";
 import { WIDGET_DRAG_TYPE } from "./drag";
 
 type Props = { onInsert: (type: InsertChoice) => void; query?: string };
 
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-xl border border-[#1f2751] bg-[#0b1022] p-2">
+    <div className="studio-group">
       <div className="px-1 pb-2 text-xs uppercase tracking-wide text-[#9aa3b2]">{title}</div>
       <div className="flex flex-wrap gap-2">{children}</div>
     </div>
@@ -62,7 +62,7 @@ export default function Palette({ onInsert, query = "" }: Props) {
             m.type === "unsupported" ? (
               <Item
                 key={`${m.id}-${index}`}
-                label={m.title}
+                label={widgetTitle(m)}
                 icon={m.icon}
                 disabled
                 hint="Скоро"
@@ -70,7 +70,7 @@ export default function Palette({ onInsert, query = "" }: Props) {
             ) : (
               <Item
                 key={`${m.id}-${index}`}
-                label={m.title}
+                label={widgetTitle(m)}
                 icon={m.icon}
                 onClick={() => onInsert(m.type)}
                 dragType={m.type}

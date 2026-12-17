@@ -160,6 +160,25 @@ function Hours({saved}:{saved:Schedule}){
   </section>;
 }
 
+function PreviewUsage({profile}:{profile:"anon"|"fast"}){
+  const [usage,setUsage]=useState<string>();
+  useEffect(()=>{
+    let live=true;
+    async function refresh(){
+      const {sweepPreviews}=await import("../core/sites/ipfsSiteCache");
+      const info=await sweepPreviews(profile);
+      const bytes=(info as {bytes?:number})?.bytes;
+      if(live && typeof bytes==="number")setUsage(fmt(bytes));
+    }
+    void refresh().catch(()=>{if(live)setUsage("Нет данных");});
+    return ()=>{live=false;};
+  },[profile]);
+  return <details className="nc-resource">
+    <summary><HardDrive size={16}/>Кэш просмотра <b>{usage}</b><ChevronDown size={16}/></summary>
+    <p>До 96 МиБ и 32 сайтов в этом профиле. Удаляем временные копии через 7 дней или раньше, если место закончилось. Сохранённые файлы, загрузки и раздачи остаются.</p>
+  </details>;
+}
+
 export default function NetworkCenter({children}:{children:ReactNode}){
   const {queue,state:s}=useDownloads();
   const [tab,setTab]=useState<"downloads"|"storage"|"hours">("downloads");
@@ -192,6 +211,7 @@ export default function NetworkCenter({children}:{children:ReactNode}){
     <div className="nc-page" hidden={tab!=="downloads"}>{children}</div>
     <div className="nc-page" hidden={tab!=="hours"}><Hours saved={rule}/></div>
     <div className="nc-page" hidden={tab!=="storage"}>
+      {tab==="storage"&&<PreviewUsage key={queue.profile} profile={queue.profile}/>}
       {storageLoaded&&<Suspense fallback={<small>Читаем параметры диска…</small>}>
         {queue.profile==="anon"?<TorStorage embedded/>:<FastStorage embedded/>}
       </Suspense>}

@@ -1,0 +1,325 @@
+.altnet-builder[data-editor-theme] {
+  --builder-bg:var(--an-bg);
+  --builder-panel:var(--an-panel);
+  --builder-field:var(--an-surface);
+  --builder-border:var(--an-line);
+  --builder-text:var(--an-ink);
+  --builder-muted:var(--an-muted);
+  --builder-accent:var(--an-accent);
+  gap:0;
+  background:var(--an-bg);
+  isolation:isolate;
+}
+.altnet-builder .builder-collapse {translate:none}
+.studio-chooser>.relative {
+  padding:20px;
+  color:var(--an-ink);
+  background:var(--an-panel);
+  border:1px solid var(--an-line);
+  border-radius:14px;
+  text-align:center;
+}
+.studio-chooser>.relative [class*="text-[#"] {color:var(--an-ink)}
+.studio-chooser>.relative [class*="text-[#6b7"] {color:var(--an-muted)}
+.studio-chooser>.relative .flex>button {min-width:36px;min-height:36px}
+.studio-chooser>.relative :is(button.bg-white,button:has(.sb-column-preview),.sb-custom-layout,.sb-preset-rows select) {
+  color:var(--an-ink);
+  background:var(--an-bg);
+  border-color:var(--an-line);
+}
+.studio-chooser :is(.sb-preset-caption,.sb-preset-rows) {color:var(--an-muted)}
+.studio-chooser .sb-column-preview {gap:3px;border:0;background:transparent}
+.studio-chooser .sb-column-preview>span {border-radius:3px;background:color-mix(in srgb,var(--an-accent) 70%,var(--an-bg))}
+.studio-chooser>.relative button:has(.sb-column-preview):is(:hover,:focus-visible) {
+  border-color:var(--an-accent);
+  background:var(--an-soft);
+}
+.studio-chooser .sb-custom-layout {text-align:left;padding:9px}
+.studio-chooser .sb-custom-layout button {background:var(--an-accent);color:var(--an-on-accent)}
+.studio-chooser .sb-custom-layout :is(select,input) {background:var(--an-panel);color:var(--an-ink)}
+@media(max-width:767px){
+  .studio-chooser>.relative {padding:12px 8px}
+  .studio-chooser>.relative .absolute {top:2px;right:2px}
+  .studio-chooser>.relative .mb-2 {padding:0 24px}
+  .studio-chooser .sb-preset-rows select {min-height:36px}
+  .studio-chooser .sb-custom-layout summary {padding-block:5px}
+  .studio-chooser>.relative .mb-4 {margin-bottom:6px}
+  .studio-chooser {padding-block:6px}
+}
+.altnet-builder[data-editor-theme=light] :is(.builder-sidebar,.builder-topbar) { color-scheme:light }
+.altnet-builder[data-editor-theme=dark] :is(.builder-sidebar,.builder-topbar) { color-scheme:dark }
+.altnet-builder :is(.builder-topbar,.builder-sidebar,.builder-collapse,.studio-outline) {
+  font:13px/1.45 "AltNet Manrope",system-ui,sans-serif;
+  color:var(--an-ink);
+  background:var(--an-panel) !important;
+  border-color:var(--an-line) !important;
+  accent-color:var(--an-accent);
+}
+.altnet-builder :is(.builder-topbar,.builder-sidebar,.studio-outline) :where(button,summary) {
+  cursor:pointer;
+  transition:background .16s ease,color .16s ease,border-color .16s ease;
+}
+.altnet-builder :is(.builder-topbar,.builder-sidebar,.studio-outline) :focus-visible {
+  outline:2px solid var(--an-accent);
+  outline-offset:1px;
+}
+.altnet-builder .builder-sidebar {
+  padding:0 12px 32px;
+  max-height:100dvh;
+  border-width:0 1px 0 0;
+  border-radius:0;
+  gap:10px;
+  scrollbar-width:thin;
+  scroll-padding-top:68px;
+  overscroll-behavior:contain;
+}
+.altnet-builder .builder-sidebar.hidden,.studio-pane[hidden] {display:none}
+.studio-pane:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.studio-tools {
+  display:flex;
+  position:sticky;
+  z-index:12;
+  top:0;
+  gap:4px;
+  margin:0 -4px;
+  padding:10px 0;
+  background:var(--an-panel);
+  border-bottom:1px solid var(--an-line);
+}
+.studio-tools nav {display:flex;flex:1;gap:2px}
+.studio-tools nav button,.studio-tools>button {
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  flex:1;
+  gap:4px;
+  font-size:12px;
+  font-weight:600;
+  min-height:36px;
+  color:var(--an-muted);
+  border-radius:9px;
+}
+.studio-tools>button {display:none;flex:0 0 40px}
+.studio-tools nav button[aria-pressed=true],.studio-tools button:hover {background:var(--an-soft);color:var(--an-accent)}
+.altnet-builder .studio-pane :is([class*="bg-[#0"],[class*="bg-[#1"],[class*="bg-[#2"]):not(dialog *) {
+  background:var(--an-surface) !important;
+  color:var(--an-ink) !important;
+}
+.altnet-builder .studio-pane [class*="border-[#"]:not(dialog *),.studio-outline [class*="border-[#"] {border-color:var(--an-line) !important}
+.altnet-builder .studio-pane [class*="text-[#"]:not(dialog *),.studio-outline [class*="text-[#"] {color:var(--an-ink) !important}
+.altnet-builder .studio-pane input:not([type=checkbox],[type=range],[type=color],[type=radio]),.altnet-builder .studio-pane :is(textarea,select) {
+  background:var(--an-bg) !important;
+  color:var(--an-ink) !important;
+  border:1px solid var(--an-line) !important;
+  min-height:32px;
+  max-width:100%;
+}
+.altnet-builder .studio-pane input::placeholder {color:var(--an-muted);opacity:.9}
+.altnet-builder .studio-widgets>button:first-child {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  background:var(--an-soft) !important;
+  color:var(--an-accent) !important;
+  font-weight:600;
+  border:0;
+}
+.studio-widgets>button:first-child:after {content:"↗";font-size:17px}
+.altnet-builder .studio-group>div:first-child {margin:8px 0 2px;font-size:11px;letter-spacing:.08em;color:var(--an-muted) !important}
+.studio-group>div:last-child {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.altnet-builder .studio-group button {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex-direction:column;
+  min-height:68px;
+  font-size:12px;
+  line-height:1.28;
+  padding:8px 4px;
+  overflow-wrap:anywhere;
+  border-radius:10px;
+  cursor:grab;
+}
+.altnet-builder .studio-group button img {width:21px;height:21px}
+.altnet-builder[data-editor-theme=light] .studio-group button img {filter:none !important}
+.altnet-builder .studio-pane button:hover:not(:disabled,dialog *),
+.altnet-builder[data-editor-theme] .studio-pane [role=tab][aria-selected=true],
+.altnet-builder[data-editor-theme] .studio-pane .builder-inspector button[aria-pressed=true]:not(:disabled) {
+  background:var(--an-soft) !important;
+  border-color:var(--an-accent) !important;
+  color:var(--an-accent) !important;
+}
+.altnet-builder .builder-collapse {width:24px;height:54px;border-radius:0 12px 12px 0;transform:translate(0,-50%);border:1px solid var(--an-line)}
+.altnet-builder .builder-collapse span {display:none}
+.altnet-builder[data-sidebar-collapsed=true] .builder-collapse {left:0}
+@container (max-width:130px) {
+  /* Allow for drag handles and cell outlines around narrow touch previews. */
+  .altnet-builder .studio-sheet .layout-editor-cell .sb-btn {
+    padding-inline:min(var(--sb-normal-padding-inline,18px),clamp(2px,calc(50cqw - 48px),18px)) !important;
+  }
+}
+.studio-stage {
+  min-width:0;
+  background:radial-gradient(circle at center,var(--an-line) .7px,transparent 1px) 0 0/18px 18px;
+  scrollbar-width:thin;
+  scrollbar-color:var(--an-line) transparent;
+}
+.studio-stage > div.mx-auto {padding:24px 28px}
+.studio-sheet {
+  --studio-edge:color-mix(in srgb,var(--an-accent) 65%,#243140);
+  color:#202933;
+}
+.studio-block {border:1px solid #dce1e6}
+.studio-block:hover,.studio-sheet [data-layout-block][class*="border-[#6E59F2]"] {border-color:var(--studio-edge)}
+.studio-block.studio-active {border-color:var(--studio-edge);box-shadow:0 0 0 1px var(--studio-edge)}
+.studio-sheet .layout-editor-cell {
+  background:color-mix(in srgb,var(--studio-edge) 5%,white);
+  border-color:color-mix(in srgb,var(--studio-edge) 60%,white);
+}
+.studio-sheet .layout-editor-cell[class*="ring-2"] {
+  background:color-mix(in srgb,var(--studio-edge) 17%,white);
+  box-shadow:0 0 0 2px var(--studio-edge);
+}
+.studio-sheet .layout-editor-cell>div:last-child {min-height:40px}
+.studio-sheet .layout-editor-cell>div:last-child>button:hover {background:var(--an-soft);color:var(--an-accent)}
+.studio-section-actions {
+  z-index:2;
+  background:var(--an-panel);
+  border-color:var(--an-line);
+  color:var(--an-ink);
+}
+.studio-section-actions button:hover {background:var(--an-soft);color:var(--an-accent)}
+.studio-section-actions button[title="Удалить секцию"]:hover {background:#ffe5e5;color:#8f2424}
+.studio-sheet .sb-sort-handle,.studio-sheet [data-canvas-block]>button {background:var(--an-panel);color:var(--an-ink);border-color:var(--an-line)}
+@media(max-width:767px){
+  .studio-section-actions button {width:32px;height:32px}
+  .studio-sheet .layout-editor-cell,.studio-sheet [data-layout-block] {padding:2px}
+  .studio-sheet :has(>[data-layout-kind]).p-3 {padding-inline:3px}
+  .studio-sheet [data-layout-block]>div:first-child:has(>[draggable]) {gap:6px;min-height:26px}
+  .studio-sheet [data-layout-block]>div:first-child:has(>[draggable]) button {min-width:28px}
+  .studio-sheet [data-insert-slot]:not(:has(.studio-chooser))>div {padding:3px}
+  .studio-sheet .layout-editor-cell>div:last-child>button {min-height:34px}
+}
+.studio-sheet {border-radius:12px;box-shadow:0 0 0 1px var(--an-line),0 10px 28px #0001;min-width:0}
+.studio-sheet>div>div,.studio-sheet>div>div>div {border-radius:inherit}
+.altnet-builder .builder-topbar {padding:8px 14px;min-height:58px;gap:8px}
+.studio-title {display:flex;gap:9px;min-width:0;align-items:center}
+.studio-title>span {
+  display:grid;
+  place-items:center;
+  flex:none;
+  width:35px;
+  height:35px;
+  background:var(--an-soft);
+  color:var(--an-accent);
+  clip-path:polygon(25% 0,75% 0,100% 25%,100% 75%,75% 100%,25% 100%,0 75%,0 25%);
+}
+.studio-title>div {min-width:0}
+.studio-title strong {font:600 14px/1.4 var(--an-display);max-width:210px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.studio-title small {color:var(--an-muted);font-size:11px}
+.altnet-builder .builder-topbar .studio-devices {display:flex;gap:1px;padding:3px;border-radius:11px;background:var(--an-bg)}
+.studio-devices>div>div {display:none}
+.altnet-builder .builder-topbar>div:last-child {overflow:visible;min-width:max-content}
+.studio-actions {display:flex;align-items:center;gap:5px}
+.altnet-builder[data-editor-theme] .builder-topbar :is(button,summary) {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-width:34px;
+  min-height:34px;
+  padding:5px;
+  border:0;
+  border-radius:8px;
+  color:var(--an-muted) !important;
+  background:transparent !important;
+  list-style:none;
+}
+.studio-actions button:disabled {opacity:.4;cursor:default}
+.altnet-builder[data-editor-theme] .builder-topbar :is(button,summary):hover:not(:disabled),
+.altnet-builder[data-editor-theme] .builder-topbar button[aria-pressed=true] {
+  background:var(--an-soft) !important;
+  color:var(--an-accent) !important;
+}
+.altnet-builder[data-editor-theme] .builder-topbar button.studio-publish {
+  padding:5px 15px;
+  flex-direction:column;
+  font-size:12px;
+  font-weight:700;
+  line-height:1.25;
+  background:var(--an-accent) !important;
+  color:var(--an-on-accent) !important;
+}
+.studio-publish small {font-size:10px;font-weight:400}
+.studio-actions button[title="Закрыть конструктор"] {order:10}
+.studio-more {position:relative}
+.studio-more summary::-webkit-details-marker {display:none}
+.studio-more>div {
+  position:absolute;
+  right:0;
+  top:calc(100% + 10px);
+  display:grid;
+  min-width:222px;
+  padding:6px;
+  background:var(--an-panel);
+  border:1px solid var(--an-line);
+  border-radius:14px;
+  box-shadow:0 16px 38px #0003;
+  max-height:70dvh;
+  overflow:auto;
+}
+.altnet-builder[data-editor-theme] .studio-more>div button {justify-content:flex-start;padding:10px 12px;color:var(--an-ink) !important}
+.altnet-builder .studio-more label {padding:10px 4px;color:var(--an-muted) !important}
+@media (min-width:768px) and (max-width:1020px) {
+  .altnet-builder[data-sidebar-collapsed=false] .builder-topbar {flex-wrap:wrap}
+  .altnet-builder[data-sidebar-collapsed=false] .builder-topbar>div:last-child {width:100%;justify-content:flex-end}
+}
+@media (max-width:767px) {
+  .altnet-builder .builder-sidebar:not(.hidden) {
+    position:fixed;
+    inset:auto 0 0;
+    width:100%;
+    max-height:min(62dvh,620px);
+    padding:0 14px calc(22px + env(safe-area-inset-bottom));
+    border:1px solid var(--an-line);
+    border-radius:22px 22px 0 0;
+    box-shadow:0 -14px 52px #0003;
+    animation:studio-arrive .2s ease-out;
+  }
+  .studio-tools>button {display:flex}
+  .studio-pane button[role=tab],.studio-pane .builder-inspector button[aria-pressed] {min-height:38px}
+  .studio-pane .builder-inspector button[aria-pressed] {padding-inline:9px}
+  .studio-tools button,.studio-tools nav button {min-height:42px}
+  .studio-group>div:last-child {grid-template-columns:repeat(auto-fill,minmax(100px,1fr))}
+  .altnet-builder .studio-group button {cursor:pointer}
+  .altnet-builder .studio-stage>div.mx-auto {padding:12px 8px 92px}
+  .studio-sheet>div>div>div {padding:12px;min-height:calc(100dvh - 180px)}
+  .altnet-builder .builder-topbar {padding:6px 9px;gap:4px}
+  .altnet-builder .builder-topbar>div:last-child {justify-content:center;min-width:0}
+  .altnet-builder .builder-topbar .studio-actions {width:100%;gap:2px;justify-content:space-between}
+  .altnet-builder .builder-topbar .studio-actions button[title="Структура"] {display:none}
+  .altnet-builder[data-editor-theme] .builder-topbar :is(button,summary) {min-height:40px;min-width:40px}
+  .altnet-builder[data-editor-theme] .builder-topbar button.studio-publish {padding:4px 7px}
+  .altnet-builder .builder-collapse {display:none}
+  .altnet-builder[data-sidebar-collapsed=true] .builder-collapse {
+    display:flex;
+    position:fixed;
+    top:auto;
+    bottom:calc(16px + env(safe-area-inset-bottom));
+    left:50%;
+    transform:translateX(-50%);
+    width:auto;
+    height:46px;
+    padding:0 18px;
+    gap:6px;
+    border-radius:24px;
+    background:var(--an-accent) !important;
+    color:var(--an-on-accent) !important;
+    box-shadow:0 6px 24px #0003;
+  }
+  .altnet-builder .builder-collapse span {display:inline}
+  .altnet-builder .studio-outline {display:none}
+}
+@keyframes studio-arrive {from{opacity:0;transform:translateY(16px)}}
+@media (prefers-reduced-motion:reduce) {
+  .altnet-builder .builder-sidebar:not(.hidden),.altnet-builder :is(button,summary) {animation:none;transition:none}
+}

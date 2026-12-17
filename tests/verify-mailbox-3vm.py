@@ -41,6 +41,12 @@ def devices(files):
 
 def main(installed=None,nodes=nodes):
     showcase=None
+    studio_only="--studio-only" in sys.argv[3:]
+    if studio_only:
+        assert installed and set(sys.argv[3:])=={"--auto","--studio-only"}
+        sys.argv.remove("--studio-only")
+    preview_cache="--preview-cache" in sys.argv[3:]
+    if preview_cache:sys.argv.remove("--preview-cache")
     movie="--movie" in sys.argv[3:]
     mirror="--mirror" in sys.argv[3:]
     resume_movie="--resume-mirror" in sys.argv[3:]
@@ -266,6 +272,20 @@ def main(installed=None,nodes=nodes):
             result['readerOnlyKnowsCustodian']=True
         for n in nodes:receive(n,'ready')
         log('signed in')
+        if studio_only:
+            for op in ('studio','restart','studio-restored','finish'):
+                for n in nodes:order(n,op)
+                for n in nodes:
+                    receive(n,{'restart':'ready','finish':'finished'}.get(op,'studio-checked'))
+                    if op=='finish':guests[n].finish()
+            result.update(locked=True,studioRestored=list(nodes))
+            log('grid and theme restored on all clients')
+            return
+        if preview_cache:
+            for n in nodes:order(n,'preview-cache')
+            for n in nodes:receive(n,'preview-verified')
+            result['previewEvictionAndIsolation']=list(nodes)
+            log('automatic preview eviction and saved records verified')
         rounds=[[(n,nodes[(i+step)%len(nodes)]) for i,n in enumerate(nodes)] for step in range(1,len(nodes))]
         rounds=[[(n,m) for n,m in pairs if m in links[n]] for pairs in rounds]
         if auto:
@@ -1002,8 +1022,11 @@ def main(installed=None,nodes=nodes):
                 clean=False
         for client in reversed(list(clients.values())):client.close()
         result['cleanup']=clean
-        result['accepted']=clean and result.get('locked',False) and (bool(result.get('movie')) if movie else result.get('retainedAfterRestart',False))
+        scenario=(result.get('studioRestored')==list(nodes) if studio_only else
+                  bool(result.get('movie')) if movie else result.get('retainedAfterRestart',False))
+        result['accepted']=clean and result.get('locked',False) and scenario
         with output.open('x',encoding='utf-8') as f:json.dump(result,f,indent=2)
+        if studio_only:assert result['accepted']
         if showcase and result.get('locked'):
             assert result['accepted'] and result['renderedLocalAndRemote' if striped else 'localWithAllOthersOffline' if distributed else 'copyRemoved' if offline else 'cardsDisabledLocally']
     assert result['accepted']

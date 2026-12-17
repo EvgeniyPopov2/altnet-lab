@@ -115,6 +115,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   function clearCatalog(){
     standby.clear();
     recentReads.clear();
+    warm=undefined;
     demand=undefined;
     cooldown.clear();
     wakeLookups();
@@ -359,6 +360,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     };
   }
   const recentReads=new Map();
+  let warm;
   let turn=0;
   // Только разные подтверждённые владельцы, которые уже объявили этот CID.
   // В канал не попадают адреса других хранителей или идентификатор зрителя.
@@ -390,7 +392,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           };
           check();
           recentReads.set(r.index,++turn);
-          const data=await download(child,r,cid,check,Date.now()+45000,true,undefined,undefined,undefined,undefined,false,ids);
+          const data=await download(child,r,cid,check,Date.now()+45000,true,undefined,undefined,undefined,undefined,false,ids,target);
           check();
           await verifyPart(new Uint8Array(data),cid,ids);
           check();
@@ -398,7 +400,15 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         };
         for(const target of picks)activeVolumes.add(target);
         try{
-          const results=await Promise.allSettled(picks.map((p,i)=>read(p,parts[i])));
+          // Only after a verified half is ready can its sender replace a silent peer.
+          // Never discard an in-progress transfer or race duplicate bytes.
+          let grace;
+          const results=await Promise.allSettled(picks.map(async(p,i)=>{
+            const data=await read(p,parts[i]);
+            grace??=after(()=>picks[1-i].cancelIfEmpty?.(),3000);
+            return data;
+          }));
+          if(grace!==undefined)cancel(grace);
           valid();scope();
           const ok=results.findIndex(v=>v.status==="fulfilled");
           if(ok>=0){
@@ -439,7 +449,8 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       const now=Date.now();
       const cost=r=>cooldown.get(r.index)>now?2:offers.get(r.index)?.relief?1:0;
       const last=r=>recentReads.get(r.index)??0;
-      for(const r of order.sort((a,b)=>cost(a)-cost(b)||last(a)-last(b))){
+      const ready=r=>select && warm?.cid===cid && warm.until>now && warm.index===r.index ? 1 : 0;
+      for(const r of order.sort((a,b)=>cost(a)-cost(b)||ready(b)-ready(a)||last(a)-last(b))){
         if(!r.showcase || r.expires<=Date.now()/1000)continue;
         const index=r.index,offer=offers.get(index);
         if(!sources.has(index)){
@@ -532,8 +543,32 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           matches.get(offers.get(index)):sources.get(index)?.includes(cid)))continue;
       try{
         recentReads.set(index,++turn);
-        const car=await download(child,candidate,cid,scope,deadline,replica,undefined,undefined,undefined,undefined,false,select);
+        // A silent source must not consume the entire opening deadline. Only
+        // switch if another authenticated peer really advertises this CID.
+        const first=select==="start" && tried.size===1 && order.length>1 ? {} : null;
+        let timer;
+        if(first)timer=after(async()=>{
+          try{
+            for(const r of order){
+              scope();valid();
+              if(child!==proc || !first.empty?.())return;
+              const i=r.index,offer=offers.get(i);
+              if(i===index || !r.showcase || !sources.has(i) || cost(r) || r.expires<=Date.now()/1000)continue;
+              const matching=offer?.tags && offer.until>Date.now() &&
+                offer.tags.has(await digest("altnet-replica-v1:"+offer.salt+":"+cid));
+              scope();valid();
+              if(child!==proc || !sources.has(i) || r.expires<=Date.now()/1000)continue;
+              if(sources.get(i)?.includes(cid) || (matching && offers.get(i)===offer && offer.until>Date.now())){
+                first.cancelIfEmpty?.(retryRead);
+                return;
+              }
+            }
+          }catch{ /* the normal lease and timeout checks stay in force */ }
+        },6000);
+        const car=await download(child,candidate,cid,scope,deadline,replica,undefined,undefined,undefined,undefined,false,select,first)
+          .finally(()=>{if(timer!==undefined)cancel(timer);});
         cooldown.delete(index);
+        if(select)warm={index,cid,until:Date.now()+10000};
         return car;
       }catch(error){
         if(error===retryRead){
@@ -544,7 +579,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     }
     throw Error("У проверенных контактов Tor нет доступной копии");
   }
-  function download(child,{index,expires},cid,scope,deadline,replica,mirror,assignment,parts,repair,via=false,select){
+  function download(child,{index,expires},cid,scope,deadline,replica,mirror,assignment,parts,repair,via=false,select,target){
     return new Promise((resolve,reject)=>{
       const lookup=++request;
       let watch;
@@ -557,14 +592,18 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         cancel(watch);
         if(ok)resolve(reserved?null:job.bytes.buffer);
         else {job.bytes?.fill(0);reject(error??Error());}
-      },abort(){
-        job.finish(false);
+      },abort(reason){
+        job.finish(false,false,reason);
         void child.stdin.write(JSON.stringify({lookup,cancel:true})+"\n").catch(()=>{});
       }};
       function checkScope(){
         try{job.check();watch=after(checkScope,500);}catch{job.abort();}
       }
       reads.set(lookup,job);
+      if(target){
+        target.empty=()=>reads.get(lookup)===job && job.offset===0;
+        target.cancelIfEmpty=reason=>{if(target.empty())job.abort(reason);};
+      }
       watch=after(checkScope,500);
       void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,select,...(via?{via:true}:{}),...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));
     });

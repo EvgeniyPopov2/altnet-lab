@@ -1,4 +1,5 @@
 import React from "react";
+import {PanelsTopLeft} from "lucide-react";
 
 type Props = {
   /** Текущий брейкпоинт (если используешь отдельно) */
@@ -28,6 +29,7 @@ function DeviceBtn(props: {
       <button
         type="button"
         title={props.title}
+        aria-pressed={props.active}
         onClick={props.onClick}
         className={[
           // размер и форма
@@ -97,17 +99,16 @@ export default function Topbar({
   return (
     <div onClick={event => event.stopPropagation()} className="builder-topbar sticky top-0 z-20 min-h-12 bg-[#0b0f17] border-b border-[#1f2751] flex items-center justify-between gap-3 px-3 select-none">
       {/* Лево: логотип+название (минимально) */}
-      <div className="flex items-center gap-2">
-        <div className="h-8 w-8 grid place-items-center rounded-md border border-[#2a2f45] text-[#cfd5e6]">
-          <img src="/altnet-logo.png" alt="" className="h-6 w-6 object-contain" />
-        </div>
-        <div className="max-w-40 truncate text-sm text-[#e6e9f4] font-medium" title={title || "Страница"}>
-          {title || "Страница"} <span className="ml-2 text-[#9aa3b2]">(Черновик)</span>
+      <div className="studio-title">
+        <span aria-hidden="true"><PanelsTopLeft size={19}/></span>
+        <div title={title || "Страница"}>
+          <strong>{title || "Страница"}</strong>
+          <small>Черновик</small>
         </div>
       </div>
 
       {/* Центр: только три иконки устройств */}
-      <div className="flex items-end gap-6 pb-1">
+      <div className="studio-devices" role="group" aria-label="Размер макета">
         <DeviceBtn title="Рабочий стол" active={current === "desktop"} onClick={() => set("desktop")}>
           {Ic.desktop}
         </DeviceBtn>

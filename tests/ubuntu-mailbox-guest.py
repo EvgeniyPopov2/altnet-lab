@@ -647,6 +647,87 @@ def resume_movie(mouse=False):
     click(browser,'.an-downloads[open] [aria-label="Закрыть загрузки"]')
     return cid
 
+def check_studio(restored):
+    global phase
+    phase="studio-open"
+    browser.panel("win.location.hash='#section/builder';return true;")
+    wait(lambda:visible('.studio-devices'),phase,25)
+    if not restored:
+        phase="studio-insert"
+        add='[title="Добавить секцию"]'
+        wait(lambda:visible(add),phase,20)
+        click(browser,add)
+        grid='.studio-chooser button.group:last-child'
+        wait(lambda:visible(grid),phase,15)
+        click(browser,grid)
+        layout='button:has(>[data-layout-preview="2-1-1"])'
+        wait(lambda:visible(layout),phase,15)
+        assert browser.panel("""
+          const cells=win.document.querySelectorAll('[data-layout-preview="2-1-1"]>span');
+          return cells.length===3 && cells[0].clientWidth>cells[1].clientWidth &&
+            cells[1].clientWidth>0 && win.getComputedStyle(cells[0]).backgroundColor!==
+              win.getComputedStyle(cells[0].parentElement).backgroundColor;
+        """)
+        click(browser,layout)
+        phase="studio-theme"
+        if visible('.altnet-builder[data-editor-theme=dark]'):click(browser,'.builder-theme-toggle')
+    phase="studio-restored" if restored else "studio-grid"
+    wait(lambda:visible('.altnet-builder[data-editor-theme=light] [data-layout-cell]'),phase,24)
+    assert browser.panel("""
+      const doc=win.document, toolbar=doc.querySelector('.builder-topbar');
+      return doc.querySelectorAll('[data-layout-cell]').length===3 &&
+        toolbar.scrollWidth<=toolbar.clientWidth+1;
+    """)
+    if not restored:time.sleep(2)
+
+def check_preview_cache():
+    # Только в одноразовых профилях. Проверяем настоящий IPC и транзакции Gecko.
+    global phase
+    stage=browser.panel("""
+      let point="open";
+      try{
+      const db="altnet-ipfs-site-cache";
+      const call=async(op,key,value)=>win.altNetRecords.batch(db,Cu.cloneInto([{op,key,value}],content));
+      const cid=i=>"b"+"a".repeat(56)+"abcdefghijklmnopqrstuvwxyz234567"[i>>5]+"abcdefghijklmnopqrstuvwxyz234567"[i%32];
+      const key=i=>"profile:anon:"+cid(i);
+      const put=(op,k,n)=>call(op,k,new Uint8Array([n]).buffer);
+      const read=async k=>{
+        const value=(await call("read",k))[0];
+        if(value===undefined)return undefined;
+        return new win.Uint8Array(value)[0];
+      };
+      const other="profile:fast:"+cid(0);
+      if((await call("sweep","anon"))[0].count!==0)return false;
+      point="saved";
+      await put("put",cid(0),11);
+      await put("put",key(50),12);
+      point="temporary";
+      await put("preview",other,13);
+      await put("preview",key(0),14);
+      point="read";
+      if(await read(cid(0))!==11)return "legacy-value";
+      if(await read(key(50))!==12)return "saved-value";
+      if((await call("sweep","anon"))[0].count!==1)return "count";
+      const item=await read(key(0));
+      if(item!==14)return item===undefined?"missing":"wrong-byte";
+      point="timer";
+      await new Promise(resolve=>content.setTimeout(()=>resolve(),300));
+      point="sweep";
+      for(let i=1;i<=32;i++)await put("preview",key(i),i);
+      const totals=(await call("sweep","anon"))[0];
+      if(totals.count!==32 || totals.bytes!==32 || await read(key(0))!==undefined ||
+         await read(key(32))!==32 || await read(cid(0))!==11 ||
+         await read(key(50))!==12 || await read(other)!==13)return false;
+      await put("put",key(32),80);
+      if((await call("sweep","anon"))[0].count!==31 || await read(key(32))!==80)return false;
+      for(const k of [cid(0),key(50),other,...Array.from({length:33},(_,i)=>key(i))])await call("delete",k);
+      return (await call("sweep","anon"))[0].count===0 && (await call("sweep","fast"))[0].count===0;
+      }catch(e){return point;}
+    """)
+    if stage is not True:
+        phase="preview-"+(stage or "mismatch")
+        raise AssertionError()
+
 def read_movie(cid,encoded=False,cold=False):
     global phase
     import re
@@ -687,17 +768,17 @@ def read_movie(cid,encoded=False,cold=False):
     finally:
         client.call("Marionette:SetContext",{"value":"chrome"})
     phase="movie-parallel"
-    dual,refresh,inbytes,resources,budget=browser.panel("""
+    dual,refresh,inbytes,resources,budget,reused=browser.panel("""
       const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
       const [q]=await win.altNetRecords.batch('media-storage',Cu.cloneInto([{op:'queue',key:''}],content));
-      return [s.transfers?.dualReads||0,s.transfers?.inventoryRequests||0,s.transfers?.incomingBytes||0,s.transfers?.resources,q.budget];
+      return [s.transfers?.dualReads||0,s.transfers?.inventoryRequests||0,s.transfers?.incomingBytes||0,s.transfers?.resources,q.budget,(s.transfers?.attachmentReused||0)+(s.transfers?.reused||0)];
     """)
     assert inbytes>0 and resources and resources["free"] is not None
     assert budget["received"]>=inbytes and budget["mode"]=="auto"
     assert resources["link"] in ("unknown","stable","slow")
     if not cold:assert dual>0
     assert 0<text<=low<high
-    return dict(text=text,low=low,high=high,dualReads=dual,levels=[base,top],inventoryRequests=refresh,networkIncomingBytes=inbytes,resources=resources,monthly=budget)
+    return dict(text=text,low=low,high=high,dualReads=dual,reused=reused,levels=[base,top],inventoryRequests=refresh,networkIncomingBytes=inbytes,resources=resources,monthly=budget)
 
 def change_replica(pin):
     global phase
@@ -961,6 +1042,13 @@ def run():
                         current=state()
                         startup=mailbox_sample() if managed and current['phase']=='bridge' else None
                         send(status='state',state=current,bridge=bridge_sample(),mailboxBootstrap=startup)
+                    elif op in ('studio','studio-restored'):
+                        check_studio(op=='studio-restored')
+                        send(status='studio-checked')
+                    elif op=='preview-cache':
+                        phase='preview-cache'
+                        check_preview_cache()
+                        send(status='preview-verified')
                     elif op=='movie-publish':
                         send(status='published',cid=publish_movie())
                     elif op=='movie-interrupt':

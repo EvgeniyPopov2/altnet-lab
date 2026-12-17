@@ -543,7 +543,7 @@ export default function BrowserAlt({
       const bytes = await fetchOnionCar(address.onion, address.root, privacyProfile, controller.signal);
       if (controller.signal.aborted) return;
       const { cacheVerifiedSite } = await import("../core/sites/ipfsSiteCache");
-      await cacheVerifiedSite(bytes, address.root, privacyProfile);
+      await cacheVerifiedSite(bytes, address.root, privacyProfile, controller.signal, "preview");
       const nextUrl = `ipfs://${address.root}`;
       setTabs(previous => previous.map(tab => {
         // A completed download must not redirect a tab that the user has since navigated.

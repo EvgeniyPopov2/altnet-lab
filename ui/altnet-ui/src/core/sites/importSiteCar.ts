@@ -22,5 +22,5 @@ export async function importSiteCar(input:Source,cid:string,profile:PrivacyProfi
   }
   const {cacheVerifiedSite}=await import("./ipfsSiteCache");
   signal.throwIfAborted();
-  return cacheVerifiedSite(bytes,root,profile,signal);
+  return cacheVerifiedSite(bytes,root,profile,signal,input.source==="file"?"saved":"preview");
 }

@@ -44,6 +44,8 @@ import SpacerView from "./SiteBuilder/blocks/spacer/view";
 import ImgView from "./SiteBuilder/blocks/img/view";
 import BtnView from "./SiteBuilder/blocks/btn/view";
 import "./SiteBuilder/builderChrome.css";
+import "./SiteBuilder/studio.css";
+import {Blocks, ChevronLeft, Ellipsis, FolderOpen, Layers3, Moon, Plus, Redo2, Sun, Undo2, X} from "lucide-react";
 import RevisionPanel from "./SiteBuilder/RevisionPanel";
 import PagePanel from "./SiteBuilder/PagePanel";
 import ProjectPanel from "./SiteBuilder/ProjectPanel";
@@ -283,7 +285,8 @@ export default function SiteBuilder({
   const [canvasGapY] = useState<number>(16);
 
   // Responsive режим
-  const [bp, setBp] = useState<Breakpoint>("desktop");
+  const [bp, setBp] = useState<Breakpoint>(()=>window.matchMedia?.("(max-width: 767px)").matches
+    ? "mobile" : window.matchMedia?.("(max-width: 1024px)").matches ? "tablet" : "desktop");
   const [iframeMode, setIframeMode] = useState<"fit" | Breakpoint>("fit");
   const canvasTargetWidth =
     iframeMode === "fit" || iframeMode === "desktop"
@@ -519,15 +522,47 @@ export default function SiteBuilder({
 
   // Сворачивание левой панели (как в Elementor)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 767px)").matches));
-  const [editorTheme, setEditorTheme] = useState<"dark" | "light">(() => {
-    try { return localStorage.getItem("altnet.builder.theme") === "light" ? "light" : "dark"; }
-    catch { return "dark"; }
+  const [studioPanel,setStudioPanel]=useState<"widgets"|"layers"|"project">("widgets");
+  const [themeChoice,setThemeChoice]=useState<"dark"|"light"|"app">(()=>{
+    try {
+      const choice=localStorage.getItem("altnet.builder.theme");
+      if(choice==="dark" || choice==="light")return choice;
+    } catch { /* private window */ }
+    return "app";
   });
-  const toggleEditorTheme = () => {
-    const next = editorTheme === "dark" ? "light" : "dark";
-    setEditorTheme(next);
-    try { localStorage.setItem("altnet.builder.theme", next); } catch { /* тема остаётся доступной в текущем сеансе */ }
+  const appTheme=document.documentElement.dataset.appearance==="folio"?"light":"dark";
+  const editorTheme=themeChoice==="app"?appTheme:themeChoice;
+  const chooseTheme=(next:typeof themeChoice)=>{
+    setThemeChoice(next);
+    try { localStorage.setItem("altnet.builder.theme", next); } catch { /* session only */ }
   };
+  const toggleEditorTheme=()=>chooseTheme(editorTheme==="dark"?"light":"dark");
+  const sidebarRef=useRef<HTMLDivElement>(null);
+  const moreRef=useRef<HTMLDetailsElement>(null);
+  useEffect(()=>{
+    const outside=(e:PointerEvent)=>{
+      if(moreRef.current && !moreRef.current.contains(e.target as Node))moreRef.current.open=false;
+    };
+    const close=(e:KeyboardEvent)=>{
+      if(e.key!=="Escape" || document.querySelector("dialog[open]"))return;
+      if(moreRef.current?.open){
+        moreRef.current.open=false;
+        moreRef.current.querySelector("summary")?.focus();
+      }else if(window.matchMedia("(max-width: 767px)").matches)setSidebarCollapsed(true);
+    };
+    document.addEventListener("pointerdown",outside);
+    document.addEventListener("keydown",close);
+    return ()=>{
+      document.removeEventListener("pointerdown",outside);
+      document.removeEventListener("keydown",close);
+    };
+  },[]);
+  useEffect(()=>{
+    if(selId || targetCell)setStudioPanel("widgets");
+  },[selId,targetCell]);
+  useEffect(()=>{
+    if(sidebarRef.current)sidebarRef.current.scrollTop=0;
+  },[selId,targetCell,studioPanel]);
 
   // Табы редактора
   const [editorTab, setEditorTab] = useState<"content" | "style" | "advanced">("content");
@@ -1542,17 +1577,28 @@ export default function SiteBuilder({
           setSidebarCollapsed((v: boolean) => !v);
         }}
       >
-        {sidebarCollapsed ? "›" : "‹"}
+        {sidebarCollapsed ? <><Plus size={18}/><span>Инструменты</span></> : <ChevronLeft size={17}/>}
       </button>
       {/* Левая колонка */}
       <div
-        id="builder-sidebar"
+        id="builder-sidebar" ref={sidebarRef}
         className={
           "builder-sidebar grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3 max-h-[calc(100dvh-140px)] overflow-x-hidden overflow-y-auto pr-1 " +
           "rounded-2xl bg-[#050816]/90 border border-[#1f2751] px-3 py-3" +
           (sidebarCollapsed ? " hidden" : "")
         }
       >
+        <div className="studio-tools">
+          <nav aria-label="Панель конструктора">
+            {([["widgets",selBlock?"Блок":"Виджеты",Blocks],["layers","Слои",Layers3],["project","Проект",FolderOpen]] as const).map(([id,label,Icon])=>
+              <button type="button" key={id} aria-pressed={studioPanel===id}
+                onClick={()=>{setStudioPanel(id);if(id!=="widgets"){setSelId(null);setTargetCell(null);}}}>
+                <Icon size={16}/>{label}
+              </button>)}
+          </nav>
+          <button type="button" aria-label="Свернуть инструменты" onClick={()=>setSidebarCollapsed(true)}><X size={18}/></button>
+        </div>
+        <section className="studio-pane studio-widgets" hidden={studioPanel!=="widgets"}>
         {!selBlock && <React.Suspense fallback={null}><ShowcaseGallery doc={doc} setDoc={setDoc} theme={editorTheme} onChangeProject={() => { setSelId(null); setTargetCell(null); }} /></React.Suspense>}
         <div>
           {!selBlock && <Field label="Поиск виджета">
@@ -1606,6 +1652,9 @@ export default function SiteBuilder({
           )}
         </div>
 
+        </section>
+        <section className="studio-pane studio-layers" hidden={studioPanel!=="layers"}>
+          <Outline blocks={doc.blocks} selId={selId} onSelect={id=>setSelId(id)}/>
         {/* Навигатор */}
         {!selBlock && (
           <div>
@@ -1614,6 +1663,8 @@ export default function SiteBuilder({
           </div>
         )}
 
+        </section>
+        <section className="studio-pane" hidden={studioPanel!=="project"}>
         {!selBlock && <RevisionPanel doc={doc} canSave={!draftBlocked} canRestore={!draftBlocked && saveStatus !== "saving" && !saveFailed}
           onRestore={(version, expected) => {
             if (currentDocRef.current !== expected) { setRevisionConflict(true); return false; }
@@ -1686,11 +1737,12 @@ export default function SiteBuilder({
             Live-предпросмотр
           </button>
         </div>
+        </section>
       </div>
 
       {/* Центральная колонка — Канвас + Палитра (вставка после выбранного) */}
       <div
-        className={(sidebarCollapsed ? "col-span-2 " : "col-[2] ") + "h-[100dvh] overflow-y-auto relative"}
+        className={(sidebarCollapsed ? "col-span-2 " : "col-[2] ") + "studio-stage h-[100dvh] overflow-y-auto relative"}
         onClick={() => setSelId(null)}
       >
         <Topbar
@@ -1700,16 +1752,16 @@ export default function SiteBuilder({
           mode={iframeMode}
           onChangeMode={setIframeMode}
           right={
-            <div className="flex items-center gap-3">
+            <div className="studio-actions">
               <button type="button" className="builder-theme-toggle" onClick={toggleEditorTheme}
                 aria-label={editorTheme === "dark" ? "Включить светлую тему конструктора" : "Включить тёмную тему конструктора"}
                 title={editorTheme === "dark" ? "Светлая тема" : "Тёмная тема"}>
-                <span aria-hidden="true">{editorTheme === "dark" ? "☀" : "☾"}</span>
+                {editorTheme === "dark" ? <Sun size={17}/> : <Moon size={17}/>}
               </button>
               <button type="button" title="Отменить (Ctrl+Z)" aria-label="Отменить изменение" disabled={!history.past.length}
-                onClick={() => dispatchHistory({ type: "undo" })} className="px-3 py-1.5 rounded-md border border-[#2a2f45] text-[#e6e9f4] disabled:opacity-40">↶</button>
+                onClick={() => dispatchHistory({ type: "undo" })} className="px-3 py-1.5 rounded-md border border-[#2a2f45] text-[#e6e9f4] disabled:opacity-40"><Undo2 size={17}/></button>
               <button type="button" title="Вернуть (Ctrl+Shift+Z)" aria-label="Вернуть изменение" disabled={!history.future.length}
-                onClick={() => dispatchHistory({ type: "redo" })} className="px-3 py-1.5 rounded-md border border-[#2a2f45] text-[#e6e9f4] disabled:opacity-40">↷</button>
+                onClick={() => dispatchHistory({ type: "redo" })} className="px-3 py-1.5 rounded-md border border-[#2a2f45] text-[#e6e9f4] disabled:opacity-40"><Redo2 size={17}/></button>
               {onClose && (
                 <button
                   type="button"
@@ -1720,7 +1772,7 @@ export default function SiteBuilder({
                   }}
                   title="Закрыть конструктор"
                 >
-                  Закрыть
+                  <X size={18}/>
                 </button>
               )}
 
@@ -1740,44 +1792,13 @@ export default function SiteBuilder({
                   }}
                   title="Структура"
                 >
-                  {/* Иконка «слои» как в Elementor (три слоя) */}
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="16"
-                    height="16"
-                    aria-hidden="true"
-                  >
-                    {/* верхний ромб */}
-                    <path
-                      d="M12 4L4 8l8 4 8-4-8-4Z"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={1.5}
-                      strokeLinejoin="round"
-                    />
-                    {/* средний слой */}
-                    <path
-                      d="M4 12l8 4 8-4"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={1.5}
-                      strokeLinejoin="round"
-                    />
-                    {/* нижний слой */}
-                    <path
-                      d="M4 16l8 4 8-4"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={1.5}
-                      strokeLinejoin="round"
-                    />
-                  </svg>
+                  <Layers3 size={17}/>
                 </button>
               )}
 
               <button
                 className={
-                  "px-3 py-1.5 rounded-md border " +
+                  "studio-publish px-3 py-1.5 rounded-md border " +
                   (isExporting
                     ? "border-[#2a2f45] bg-[#0a0e1a] text-[#76809a] cursor-not-allowed"
                     : "border-[#2a2f45] bg-[#0f1420] text-[#e6e9f4] hover:border-[#22c55e]")
@@ -1786,10 +1807,14 @@ export default function SiteBuilder({
                 title="Сохранить на этом устройстве и открыть в .alt-браузере"
                 disabled={isExporting || publishing}
               >
-                {publishing ? "Сохраняем…" : "Публиковать"}
+                <span>{publishing ? "Сохраняем…" : "Публиковать"}</span>
+                <small>На устройстве</small>
               </button>
-              <span className="text-xs text-[#aab3c8]" title="Сетевая публикация через IPFS ещё не подключена">Только на этом устройстве</span>
-
+              <details className="studio-more" ref={moreRef} open={isExporting || undefined}>
+                <summary title="Экспорт и настройки" aria-label="Экспорт и настройки"><Ellipsis size={19}/></summary>
+                <div onClick={e=>{if((e.target as Element).closest("button") && moreRef.current)moreRef.current.open=false;}}>
+              <button type="button" onClick={onOpenLivePreview}>Открыть предпросмотр</button>
+              <button type="button" aria-pressed={themeChoice==="app"} onClick={()=>chooseTheme("app")}>Тема приложения{themeChoice==="app"?" ✓":""}</button>
               {isExporting ? (
                 <div className="px-3 py-1.5 rounded-md border border-[#6E59F2] bg-[#15192c] text-[#e6e9f4] text-xs">
                   Экспорт {exportFormatLabel} · {exportPhaseLabel}
@@ -1825,6 +1850,8 @@ export default function SiteBuilder({
                 />
                 Автообновление
               </label>
+                </div>
+              </details>
             </div>
           }
         />
@@ -1855,7 +1882,7 @@ export default function SiteBuilder({
           </div>
 
           {/* Внутренняя сетка: канвас + панель «Структура» справа */}
-          <div className={`grid gap-4 items-start ${bp === "desktop" ? "xl:grid-cols-[minmax(0,1fr)_260px]" : ""}`}>
+          <div className="studio-sheet">
             {/* Канвас + структура под ним на узких экранах */}
             <div>
               {/* Фон канваса (лист сайта), отделённый от темы приложения */}
@@ -1876,6 +1903,7 @@ export default function SiteBuilder({
                 >
                   {templateOnCanvas("header")}
                   <Canvas
+                    key={JSON.stringify([mediaProject,doc.sitePages?.activeId])}
                     cols={canvasCols}
                     gapX={canvasGapX}
                     gapY={canvasGapY}
@@ -1892,34 +1920,17 @@ export default function SiteBuilder({
                         : // Обычный виджет внутри секции
                         "cursor-pointer transition-colors rounded-xl bg-white p-3";
 
-                      // Состояния рамки
-                      const stateClasses = (() => {
-                        if (isSectionish) {
-                          // Активная секция — плотная фиолетовая рамка и лёгкий розовый фон,
-                          // максимально похоже на Elementor
-                          if (isActive) {
-                            return "border border-[#e879f9] bg-[#fdf2ff] shadow-[0_0_0_1px_rgba(232,121,249,0.55)]";
-                          }
-                          // Неактивная секция — тонкая рамка, проявляется при ховере
-                          return "border border-[#f9a8ff]/60 hover:border-[#e879f9] hover:bg-[#fdf2ff]/40";
-                        }
-
-                        // Обычные виджеты внутри секции
-                        if (isActive) {
-                          return "border border-[#6E59F2] shadow-[0_0_0_1px_rgba(110,89,242,0.6)]";
-                        }
-                        return "border border-[#e5e7eb] hover:border-[#6E59F2]/50";
-                      })();
+                      const stateClasses = isActive ? "studio-block studio-active" : "studio-block";
 
                       return (
                         <div className="relative">
                           {/* Верхний таб секции à la Elementor */}
                           {isSectionish && (
-                            <div className="pointer-events-auto absolute -top-5 left-1/2 -translate-x-1/2 flex items-center gap-2 rounded-full border border-[#f9a8ff] bg-[#fdf2ff] px-3 py-0.5 shadow-sm text-[11px] text-[#6b21a8]">
+                            <div className="studio-section-actions absolute -top-5 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-full border px-1 py-0.5 shadow-sm">
                               {/* Добавить секцию непосредственно после текущей */}
                               <button
                                 type="button"
-                                className="h-6 w-6 rounded-full border border-[#f9a8ff] bg-white flex items-center justify-center text-base leading-none hover:bg-[#fdf2ff] hover:text-[#4c1d95] transition"
+                                className="h-6 w-6 rounded-full flex items-center justify-center text-base leading-none"
                                 title="Добавить секцию ниже"
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -1940,7 +1951,7 @@ export default function SiteBuilder({
                               {/* крестик — удаление секции/hero */}
                               <button
                                 type="button"
-                                className="h-6 w-6 rounded-full flex items-center justify-center hover:bg-[#fee2e2] transition"
+                                className="h-6 w-6 rounded-full flex items-center justify-center"
                                 title="Удалить секцию"
                                 disabled={"locked" in b && Boolean(b.locked)}
                                 onClick={(e) => {
@@ -1990,40 +2001,15 @@ export default function SiteBuilder({
 
 
                   {templateOnCanvas("footer")}
-                  {/* Структура под канвасом на мобильных/узких экранах (tablet/mobile) */}
-                  {bp !== "desktop" && (
-                    <div className="mt-4 rounded-2xl border border-[#1f2751] bg-[#050816]/90">
-                      <div className="px-3 py-2 border-b border-[#1f2751] text-xs font-medium uppercase tracking-wide text-[#9aa3b2]">
-                        Структура
-                      </div>
-                      <div className="p-3">
-                        <Outline blocks={doc.blocks} selId={selId} onSelect={(id) => setSelId(id)} />
-                      </div>
-                    </div>
-                  )}
                 </div>
-
-
-                {/* Структура справа (десктоп ≥ xl, только когда bp === "desktop") */}
-                {bp === "desktop" && (
-                  <div className="hidden xl:flex flex-col rounded-2xl border border-[#1f2751] bg-[#050816]/90 max-h-[calc(100dvh-160px)]">
-                    <div className="px-3 py-2 border-b border-[#1f2751] text-xs font-medium uppercase tracking-wide text-[#9aa3b2]">
-                      Структура
-                    </div>
-                    <div className="flex-1 overflow-y-auto p-3">
-                      <Outline blocks={doc.blocks} selId={selId} onSelect={(id) => setSelId(id)} />
-                    </div>
-                  </div>
-                )}
               </div>
             </div>
-
           </div>
         </div>
         {/* Плавающая панель «Структура» (Navigator как в Elementor) */}
         {bp === "desktop" && isOutlineOpen && (
           <div
-            className="fixed z-40 group rounded-2xl border border-[#1f2751] bg-[#050816]/95 shadow-2xl backdrop-blur-sm"
+            className="studio-outline fixed z-40 group rounded-2xl border border-[#1f2751] bg-[#050816]/95 shadow-2xl backdrop-blur-sm"
             style={{
               left: outlinePos.x,
               top: outlinePos.y,

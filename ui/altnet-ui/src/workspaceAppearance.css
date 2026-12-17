@@ -1,23 +1,23 @@
-html[data-appearance] {
+html[data-appearance], .altnet-builder[data-editor-theme] {
   --an-bg:#171b21; --an-panel:#1d2228; --an-surface:#292f36; --an-ink:#f1f1ea;
   --an-muted:#b3b9bc; --an-line:#3b4248; --an-accent:#c1eb87; --an-soft:#303b31;
   --an-on-accent:#1c2815; --an-warning:#f1c785; --an-danger:#ffb2ad; --an-safe:#a9d8b6;
   --an-display:"AltNet Manrope","Segoe UI",sans-serif;
 }
-html[data-appearance="folio"] {
+html[data-appearance="folio"], .altnet-builder[data-editor-theme="light"] {
   --an-bg:#f8f5ee; --an-panel:#f2efe7; --an-surface:#e8e4dc; --an-ink:#292637;
   --an-muted:#5e5a66; --an-line:#ccc7bd; --an-accent:#5143ac; --an-soft:#e9e5f5;
   --an-on-accent:#fff; --an-warning:#78511c; --an-danger:#982f35; --an-safe:#296544;
   --an-display:Georgia,Cambria,"Times New Roman",serif;
 }
-html[data-appearance="pulse"][data-accent="mint"] { --an-accent:#a8eac7; --an-soft:#273d36; --an-on-accent:#102d20; }
-html[data-appearance="pulse"][data-accent="violet"] { --an-accent:#d1bcff; --an-soft:#3c324d; --an-on-accent:#24133c; }
-html[data-appearance="pulse"][data-accent="blue"] { --an-accent:#a8dafa; --an-soft:#263a49; --an-on-accent:#102c40; }
-html[data-appearance="pulse"][data-accent="amber"] { --an-accent:#f6d29a; --an-soft:#493b2b; --an-on-accent:#3b2509; }
-html[data-appearance="folio"][data-accent="mint"] { --an-accent:#17674c; --an-soft:#d9ece2; --an-on-accent:#fff; }
-html[data-appearance="folio"][data-accent="violet"] { --an-accent:#5c3e9c; --an-soft:#eae3f5; --an-on-accent:#fff; }
-html[data-appearance="folio"][data-accent="blue"] { --an-accent:#1b5b87; --an-soft:#dcebf4; --an-on-accent:#fff; }
-html[data-appearance="folio"][data-accent="amber"] { --an-accent:#805000; --an-soft:#f5e8ce; --an-on-accent:#fff; }
+html[data-appearance="pulse"][data-accent="mint"], html[data-accent="mint"] .altnet-builder[data-editor-theme="dark"] { --an-accent:#a8eac7; --an-soft:#273d36; --an-on-accent:#102d20; }
+html[data-appearance="pulse"][data-accent="violet"], html[data-accent="violet"] .altnet-builder[data-editor-theme="dark"] { --an-accent:#d1bcff; --an-soft:#3c324d; --an-on-accent:#24133c; }
+html[data-appearance="pulse"][data-accent="blue"], html[data-accent="blue"] .altnet-builder[data-editor-theme="dark"] { --an-accent:#a8dafa; --an-soft:#263a49; --an-on-accent:#102c40; }
+html[data-appearance="pulse"][data-accent="amber"], html[data-accent="amber"] .altnet-builder[data-editor-theme="dark"] { --an-accent:#f6d29a; --an-soft:#493b2b; --an-on-accent:#3b2509; }
+html[data-appearance="folio"][data-accent="mint"], html[data-accent="mint"] .altnet-builder[data-editor-theme="light"] { --an-accent:#17674c; --an-soft:#d9ece2; --an-on-accent:#fff; }
+html[data-appearance="folio"][data-accent="violet"], html[data-accent="violet"] .altnet-builder[data-editor-theme="light"] { --an-accent:#5c3e9c; --an-soft:#eae3f5; --an-on-accent:#fff; }
+html[data-appearance="folio"][data-accent="blue"], html[data-accent="blue"] .altnet-builder[data-editor-theme="light"] { --an-accent:#1b5b87; --an-soft:#dcebf4; --an-on-accent:#fff; }
+html[data-appearance="folio"][data-accent="amber"], html[data-accent="amber"] .altnet-builder[data-editor-theme="light"] { --an-accent:#805000; --an-soft:#f5e8ce; --an-on-accent:#fff; }
 .altnet-client-layout { background:var(--an-bg); color:var(--an-ink); font-family:"AltNet Manrope","Segoe UI",sans-serif; color-scheme:dark; }
 .altnet-client-layout[data-appearance="folio"] { color-scheme:light; }
 .altnet-client-layout[data-appearance="folio"], [data-appearance="folio"] .an-quick-sheet {

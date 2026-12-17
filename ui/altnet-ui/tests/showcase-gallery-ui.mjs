@@ -44,7 +44,7 @@ try {
   await page.evaluate(() => localStorage.setItem("altnet.sitebuilder.v1", JSON.stringify({ title: "Исходный проект", blocks: [{ id: "original", type: "p", text: "Мой сохранённый текст" }] })));
   await page.getByRole("button", { name: "Браузер .alt", exact: true }).click();
   await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
-  await page.getByRole("button", { name: "Готовые сайты · 24" }).click();
+  await page.getByRole("button", { name: /^Готовые сайты · 24(?:\s*↗)?$/ }).click();
   const dialog = page.getByRole("dialog", { name: "Галерея готовых сайтов" });
   await dialog.getByRole("button", { name: "Авторская витрина", exact: true }).click();
   assert.equal(await dialog.getByRole("button", { name: /^Форма и смысл/ }).count(), 1);
@@ -166,7 +166,7 @@ try {
   trace("Проверка проектов");
   await dialog.getByRole("button", { name: "Закрыть", exact: true }).click();
   await page.getByRole("button", { name: "Включить светлую тему конструктора" }).click();
-  await page.getByRole("button", { name: "Готовые сайты · 24" }).click();
+  await page.getByRole("button", { name: /^Готовые сайты · 24(?:\s*↗)?$/ }).click();
   assert.equal(await dialog.getAttribute("data-theme"), "light");
   await dialog.getByRole("button", { name: new RegExp("^" + creationName) }).click();
   await dialog.locator(`iframe[title="Предпросмотр: ${creationName}"]`).waitFor();
@@ -177,9 +177,11 @@ try {
   await dialog.getByRole("button", { name: "Создать проект из шаблона" }).click();
   await dialog.waitFor({ state: "hidden" });
   if (values.screenshots) await page.screenshot({ path: `${values.screenshots}/editor-template.png` });
+  await page.getByRole("button",{name:"Проект",exact:true}).click();
   const projects = page.getByRole("region", { name: "Проекты сайтов" });
   await projects.getByRole("button", { name: creationName, exact: true }).waitFor();
   if (values["full-export"]) {
+    await page.locator(".studio-more summary").click();
     const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "IPFS-пакет CAR", exact: true }).click()]);
     const status = page.getByRole("status").filter({ hasText: "Пакет CAR сохранён" });
     await status.waitFor();
@@ -239,7 +241,7 @@ try {
   await phone.getByRole("button", { name: "Браузер .alt", exact: true }).click();
   await phone.getByRole("button", { name: "Создать сайт", exact: true }).click();
   await phone.getByRole("button", { name: "Открыть панель виджетов" }).click();
-  await phone.getByRole("button", { name: "Готовые сайты · 24" }).click();
+  await phone.getByRole("button", { name: /^Готовые сайты · 24(?:\s*↗)?$/ }).click();
   const phoneDialog = phone.getByRole("dialog", { name: "Галерея готовых сайтов" });
   await phoneDialog.getByRole("button", { name: /^Тихий север/ }).click();
   await phoneDialog.locator('iframe[title="Предпросмотр: Тихий север"]').waitFor();

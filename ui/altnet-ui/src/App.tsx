@@ -132,6 +132,17 @@ const ListItem = ({
 );
 
 export default function App() {
+  useEffect(()=>{
+    // Opportunistic maintenance. No user content is loaded or passed to the UI.
+    const sweep=async()=>{
+      const {sweepPreviews}=await import("./core/sites/ipfsSiteCache");
+      for(const profile of ["anon","fast"] as const)await sweepPreviews(profile);
+    };
+    const run=()=>void sweep().catch(()=>{}); // retried on insert and next launch
+    run();
+    const id=setInterval(run,6*3600000);
+    return ()=>clearInterval(id);
+  },[]);
   const [appearance, selectAppearance, accent, selectAccent] = useAppearance();
   const themeDialog = useRef<HTMLDialogElement>(null);
   const reducedMotion = useReducedMotion();

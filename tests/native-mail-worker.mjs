@@ -679,12 +679,32 @@ test("автор недоступен, CID уходит только подтв�
   assert.equal(writes.filter(w=>w.lookup).length,1);
   await worker.close();
 });
-for (const mode of ["параллельно","при отказе второго","при отзыве копии","при исчезновении тома","при обновлении объявления"])
-test("две части видео от разных владельцев "+mode,async t=>{
-  const fallback=mode!=="параллельно" && mode!=="при обновлении объявления";
+for(const alternate of [true,false])test("переключаем пустой старт только при подтверждённом запасном CID "+alternate,async t=>{
   globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
   t.after(()=>delete globalThis.ChromeUtils);
-  const {worker,emit,writes}=await connectedWorker(false,()=>({changed:true,cids:[]}),false,2);
+  const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({changed:true,cids:[]}),false,2);
+  for(const index of [0,1]){
+    await emit({type:"showcase",seq:index+1,index});
+    await emit({type:"replicas",index,offer:replicaOffer(index && !alternate?"another":siteCid)});
+  }
+  const result=worker.lookup(siteCid,()=>{},"start");
+  await t.waitFor(()=>assert.ok(scheduled.has(6000)));
+  await scheduled.get(6000)();
+  const index=Number(alternate),lookup=index+1;
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,lookup));
+  assert.equal(writes.at(-1).index,index);
+  assert.equal(writes.filter(w=>w.cancel).length,index);
+  await emit({type:"site",lookup,index,size:1,chunk:"AQ"});
+  await emit({type:"site",lookup,index,end:true});
+  assert.equal((await result).byteLength,1);
+  await worker.close();
+});
+for (const mode of ["параллельно","при начатой передаче","при молчании второго","при отказе второго","при отзыве копии","при исчезновении тома","при обновлении объявления"])
+test("две части видео от разных владельцев "+mode,async t=>{
+  const fallback=mode!=="параллельно" && mode!=="при обновлении объявления" && mode!=="при начатой передаче";
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes,scheduled}=await connectedWorker(false,()=>({changed:true,cids:[]}),false,2);
   for(const index of [0,1]){
     await emit({type:"showcase",seq:index+1,index});
     await emit({type:"replicas",index,offer:replicaOffer(siteCid)});
@@ -703,7 +723,11 @@ test("две части видео от разных владельцев "+mode
   }
   await answer(0,1,"AQ");
   if(fallback){
-    if(mode==="при отказе второго")await emit({type:"site",lookup:2,index:1,end:false});
+    if(mode==="при молчании второго"){
+      await t.waitFor(()=>assert.ok(scheduled.has(3000)));
+      scheduled.get(3000)();
+      assert.deepEqual(writes.at(-1),{lookup:2,cancel:true});
+    }else if(mode==="при отказе второго")await emit({type:"site",lookup:2,index:1,end:false});
     else {
       await emit({type:"replicas",index:1,offer:mode==="при отзыве копии"?null:replicaOffer("other","2".repeat(32))});
       await answer(1,2,"Ag");
@@ -716,7 +740,13 @@ test("две части видео от разных владельцев "+mode
     if(mode==="при обновлении объявления"){
       for(const salt of ["2","3"])await emit({type:"replicas",index:1,offer:replicaOffer(siteCid,salt.repeat(32))});
     }
-    await answer(1,2,"Ag");
+    if(mode==="при начатой передаче"){
+      await t.waitFor(()=>assert.ok(scheduled.has(3000)));
+      await emit({type:"site",lookup:2,index:1,size:1,chunk:"Ag"});
+      scheduled.get(3000)();
+      assert.equal(writes.filter(w=>w.cancel).length,0);
+      await emit({type:"site",lookup:2,index:1,end:true});
+    }else await answer(1,2,"Ag");
     assert.equal(requests().length,2);
   }
   assert.deepEqual((await result).map(v=>new Uint8Array(v)[0]),[1,2]);

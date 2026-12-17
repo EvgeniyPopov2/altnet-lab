@@ -109,12 +109,70 @@ export const paletteGroupOrder: BlockGroup[] = [
   "Базовые", "Контент/Медиа", "Планировка", "Встраивания", "Утилиты", "Брендинг", "Навигация", "Пресеты",
 ];
 
+const labels:Record<string,string>={
+  "SoundCloud": "SoundCloud",
+  "Text Path": "Текст по дуге",
+  "Read More": "Читать дальше",
+  "Loop Grid": "Лента записей",
+  "Heading": "Заголовок",
+  "Text": "Текст",
+  "Button": "Кнопка",
+  "Image": "Изображение",
+  "Divider": "Разделитель",
+  "Spacer": "Интервал",
+  "Code": "Код",
+  "Icon list": "Список с иконками",
+  "Icon": "Значок",
+  "Tabs": "Вкладки",
+  "Accordion": "Аккордеон",
+  "Blockquote": "Цитата",
+  "CTA": "Призыв к действию",
+  "Counter": "Счётчик",
+  "Progress": "Прогресс",
+  "Icon box": "Блок с иконкой",
+  "Image box": "Карточка с фото",
+  "Price list": "Прайс-лист",
+  "Price table": "Тарифы",
+  "Testimonials": "Отзывы",
+  "ToC": "Оглавление",
+  "Video": "Видео",
+  "Gallery": "Галерея",
+  "Carousel": "Карусель",
+  "Lottie": "Lottie",
+  "Media carousel": "Медиакарусель",
+  "Slides": "Слайды",
+  "Video playlist": "Плейлист",
+  "Hotspot": "Метки на фото",
+  "Pagination": "Номера страниц",
+  "HTML (Safe)": "Безопасный HTML",
+  "Grid": "Сетка",
+  "Section": "Секция",
+  "Alert": "Уведомление",
+  "Rating": "Рейтинг",
+  "Social": "Соцсети",
+  "Share": "Поделиться",
+  "Progress tracker": "Ход чтения",
+  "Countdown": "Обратный отсчёт",
+  "Map": "Карта",
+  "Logo": "Логотип",
+  "Breadcrumbs": "Путь к странице",
+  "Anchor": "Якорь",
+  "Menu": "Меню",
+  "Search": "Поиск",
+  "Content nav": "Навигация",
+  "Container": "Контейнер",
+  "Sidebar": "Боковая панель",
+  "Offcanvas": "Выдвижная панель",
+  "Bio card": "Визитка"
+};
+export const widgetTitle=(item:PaletteMeta)=>labels[item.title]??item.title;
+
 export function groupsWithItems(query = "") {
   const words = query.trim().toLocaleLowerCase("ru-RU").split(/\s+/).filter(Boolean);
   const byGroup = new Map<BlockGroup, PaletteMeta[]>();
   for (const g of paletteGroupOrder) byGroup.set(g, []);
   for (const m of paletteMeta) {
-    const searchable = [m.title, m.description, m.group, m.type].filter(Boolean).join(" ").toLocaleLowerCase("ru-RU");
+    const searchable = [m.title, widgetTitle(m), m.description, m.group, m.type].filter(Boolean).join(" ").toLocaleLowerCase("ru-RU");
     if (!words.every(word => searchable.includes(word))) continue;
     const arr = byGroup.get(m.group) ?? [];
     arr.push(m);

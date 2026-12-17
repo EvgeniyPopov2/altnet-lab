@@ -9,7 +9,7 @@ const onion="a".repeat(56)+".onion";
 const site=await createSitePackage("Атлас",[{path:"index.html",title:"Станция",html:"<p>Карта</p>"}]);
 const data=()=>Uint8Array.from(site.car).buffer;
 const root=site.root;
-beforeEach(()=>{batch.mockReset();});
+beforeEach(()=>{batch.mockReset().mockResolvedValue([{bytes:site.car.byteLength,count:1,removed:0}]);});
 
 describe("Импорт по адресу из карточки",()=>{
   it.each(["anon","fast"] as const)("сохраняет только в выбранный профиль %s",async profile=>{
@@ -32,7 +32,7 @@ describe("Импорт по адресу из карточки",()=>{
     const source=profile==="anon"?{source:"onion" as const,onion}:{source:"mesh" as const};
     await importSiteCar(source,root,profile,new AbortController().signal);
     expect(batch.mock.calls[0]).toEqual(["site-transport",[{cid:root,profile,...(profile==="anon"?{onion}:{})}]]);
-    expect(batch.mock.calls[1][0]).toBe("altnet-ipfs-site-cache");
+    expect(batch.mock.calls[1]).toEqual(["altnet-ipfs-site-cache",[{op:"preview",key:"profile:"+profile+":"+root,value:data()}]]);
     batch.mockReset().mockResolvedValueOnce([new Uint8Array([0,2,7]).buffer]);
     await expect(importSiteCar(source,root,profile,new AbortController().signal)).rejects.toThrow();
     expect(batch).toHaveBeenCalledTimes(1);

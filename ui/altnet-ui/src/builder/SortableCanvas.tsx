@@ -131,7 +131,7 @@ function InsertSlot({ id, onInsert, onMoveExisting, variant }: InsertSlotProps) 
             // ─────────────────────────────────────
             // Мастер Flex/Grid для пустого канваса
             // ─────────────────────────────────────
-            <div className="flex w-full flex-col items-center gap-4 py-6">
+            <div className="studio-chooser flex w-full flex-col items-center gap-4 py-6">
               {/* ROOT: основной плейсхолдер с плюсиком и папкой */}
               {stage === "root" && (
                 <>
@@ -245,12 +245,12 @@ function InsertSlot({ id, onInsert, onMoveExisting, variant }: InsertSlotProps) 
                     <div className="flex flex-col items-center gap-1">
                       <div className="text-sm font-medium text-[#111827]">
                         {stage === "flex"
-                          ? "Flexbox — выберите структуру колонок"
-                          : "CSS Grid — выберите структуру сетки"}
+                          ? "Колонки Flexbox"
+                          : "Сетка CSS Grid"}
                       </div>
                       <div className="text-[11px] text-[#6b7280]">
                         {stage === "flex"
-                          ? "Колонки в одну строку, поведение задаётся flex-контейнером"
+                          ? "Выберите ширину колонок в строке"
                           : "Выберите число строк и пропорции колонок"}
                       </div>
                     </div>
@@ -387,8 +387,8 @@ export default function SortableCanvas<T extends SortableLike>({
             alignItems: "start",
           }}
         >
-          {/* Начальный слот: всегда мастер Flex/Grid, даже когда уже есть секции */}
           <InsertSlot
+            key={blocks[0]?.id ?? "empty"}
             id="slot-0"
             variant={blocks.length === 0 ? "section" : "default"}
             onInsert={(t, preset) => onInsertAt?.(0, t, preset)}

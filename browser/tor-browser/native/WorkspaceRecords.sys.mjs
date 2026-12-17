@@ -30,10 +30,16 @@ function keyFor(bucket, key) {
   return [bucket, key];
 }
 
+const CAR_BUCKET="altnet-ipfs-site-cache";
+function previewTools(){
+  return ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
+}
+
 // Только для доверенного владельца. Не экспортировать функцию сайту или через общий обработчик IPC.
 export async function workspaceRecordBatch(window, bucket, changes) {
   if (!Array.isArray(changes) || !changes.length || changes.length > 10000) throw new Error("Некорректная операция");
   for (const item of changes) {
+    if(bucket===CAR_BUCKET && changes.length===1 && ["preview","sweep"].includes(item?.op))continue;
     if (!item || !["read", "add", "put", "delete", "metadata"].includes(item.op)) throw new Error("Некорректная запись");
     keyFor(bucket, item.key);
     if (item.op === "metadata" && (bucket !== "altnet-published-sites" || item.key !== "meta:")) throw new Error("Недоступно");
@@ -47,10 +53,24 @@ export async function workspaceRecordBatch(window, bucket, changes) {
     tx.onabort = () => reject(new Error("Изменения хранилища отменены"));
     try {
       for (const [index, item] of changes.entries()) {
+        if(item.op==="preview" || item.op==="sweep"){
+          previewTools().previewBatch(window.IDBKeyRange,store,item,results);
+          continue;
+        }
         const key = keyFor(bucket, item.key);
+        const part=bucket===CAR_BUCKET && /^profile:(anon|fast):(b[a-z2-7]{58})$/.exec(item.key);
+        const range=part && previewTools().previewRange(window.IDBKeyRange,part[1],part[2]);
+        if(range && item.op!=="read")store.delete(range);
         if (item.op === "read") {
           const req = store.get(key);
-          req.onsuccess = () => { results[index] = req.result; };
+          req.onsuccess = () => {
+            results[index] = req.result;
+            if(req.result!==undefined || !range)return;
+            const cached=store.openCursor(range,"prev");
+            cached.onsuccess=()=>{
+              if(cached.result && Date.now()-cached.result.key[3]<previewTools().PREVIEW_AGE)results[index]=cached.result.value;
+            };
+          };
         } else if (item.op === "metadata") {
           const range = window.IDBKeyRange.bound([bucket,"meta:"],[bucket,"meta:\uffff"]);
           const req = store.openCursor(range);

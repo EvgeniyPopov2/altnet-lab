@@ -10,6 +10,7 @@ import {describeEdit,performEdit} from "./AccountEdit.mjs";
 import {createEncryptedTorTable,openTorReader,sealTorState} from "./EncryptedTorTable.experimental.mjs";
 import {decodeMailbox,encodeMailbox,mailAction,planMailAction,routesFor,applyMailEvent,forgetMailbox,activeOwnPair,receiveShowcase} from "./TorMailbox.mjs";
 export {verifySitePackage,verifySiteSlice};
+export {previewBatch,previewRange,PREVIEW_AGE} from "../../../ui/altnet-ui/src/core/sites/previewStore.ts";
 export {filmIndex} from "../../../ui/altnet-ui/src/core/sites/ipfsSitePackage.ts";
 export {verifyFilmLink,volumeBlocks,mergeVolumes} from "../../../ui/altnet-ui/src/core/sites/film.ts";
 export {makeEndpoint,runMailbox} from "./MailWorker.mjs";

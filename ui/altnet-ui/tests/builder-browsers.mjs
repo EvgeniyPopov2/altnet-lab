@@ -60,11 +60,11 @@ async function verifyDownloadedPage(browser, url) {
     await page.getByLabel('Рамка блока — справа').fill('2');
     await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-styled-block="body"]')).borderTopLeftRadius === '28px');
     assert.equal(await page.locator('[data-styled-block="body"]').evaluate(e => getComputedStyle(e).borderTopRightRadius), '8px');
-    await page.getByRole('button', {name:'Mobile', exact:true}).click();
+    await page.getByRole('button', {name:'Телефон', exact:true}).click();
     await page.locator('label').filter({hasText:'Скругление, px'}).locator('input[type=number]').fill('12');
     await page.locator('label').filter({hasText:'Ширина рамки, px'}).locator('input[type=number]').fill('3');
     await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-styled-block="body"]')).borderTopLeftRadius === '12px');
-    await page.getByRole('button', {name:'Desktop', exact:true}).click();
+    await page.getByRole('button', {name:'ПК', exact:true}).click();
     await page.locator('#inspector-tab-advanced').click();
     await page.locator('summary').filter({hasText:'Расположение и переполнение'}).click();
     await page.getByLabel('Позиция блока').selectOption('relative');
@@ -79,7 +79,7 @@ async function verifyDownloadedPage(browser, url) {
     await page.getByLabel('Длительность появления, мс').fill('100');
     await page.locator('summary').filter({hasText:'Форма обрезки'}).click();
     await page.getByLabel('Форма обрезки блока').selectOption('hexagon');
-    await page.getByRole('button', {name:'Mobile', exact:true}).click();
+    await page.getByRole('button', {name:'Телефон', exact:true}).click();
     await page.getByLabel('Анимация появления').selectOption('none');
     await page.getByLabel('Форма обрезки блока').selectOption('none');
     await page.getByLabel('Позиция блока').selectOption('normal');
@@ -87,6 +87,7 @@ async function verifyDownloadedPage(browser, url) {
     await page.getByLabel('Фильтры блока').selectOption('none');
     await page.getByRole('group',{name:'Состояние эффектов'}).getByRole('button',{name:'При наведении'}).click();
     await page.getByLabel('Фильтры блока').selectOption('none');
+    await page.locator(".studio-more summary").click();
     const [file] = await Promise.all([
       page.waitForEvent("download"),
       page.getByRole("button", { name: "Экспорт HTML", exact: true }).click(),
@@ -185,7 +186,7 @@ for (const name of values.engines.split(",")) {
         const tray = page.getByRole("button", { name: "Открыть панель виджетов", exact: true });
         if (width < 768 && (await tray.isVisible())) {
           await tray.tap();
-          await page.getByRole("button", { name: "Закрыть панель виджетов", exact: true }).tap();
+          await page.getByRole("button", { name: "Свернуть инструменты", exact: true }).tap();
         }
         await page.getByTitle("Добавить секцию", { exact: true }).click();
         await page.getByRole("button", { name: /^CSS Grid/ }).click();

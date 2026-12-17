@@ -27,7 +27,7 @@ from anonymous_tor_session import PrivateTorSession
 import anonymous_tor_session as platform_tor
 from bridge_tor import command
 from site_onion import onion_address, site_cid, MAX_CAR
-from anonymous_reputation_transport import SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE
+from anonymous_reputation_transport import SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS
 from mailbox_bridge import BridgeLease, direct_allowed
 
 
@@ -1017,7 +1017,7 @@ async def serve_copy(writer, local, cid, current, group=None, *, offset=0, selec
     return time.monotonic()-started
 
 
-async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False, balance=False, neighbors=False, follow=False, progressive=False):
+async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False, balance=False, neighbors=False, follow=False, progressive=False, streams=False):
     request = await _read(reader)
     if not current() or not isinstance(request, dict):
         raise ValueError()
@@ -1073,7 +1073,8 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
             return
         if not current() or not isinstance(request,dict) or set(request)-({"select"} if progressive else set()) not in ({"cid"},{"replica"}):
             raise ValueError()
-    # Повторные запросы только к тому же CID и в той же роли.
+    # В v11 у хранителя можно сменить том. Роль неизменна, каждый запрос
+    # проходит все проверки доступа, наличия и квоты в serve_payload.
     # Ожидание прокрутки не занимает слот отправки.
     for turn in range(32):
         select=None
@@ -1085,11 +1086,11 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
         await serve_payload(request,writer,local,current,sends,copies,distribution,peer,standby,signer,healing,balance,neighbors,select)
         if select is None or turn==31 or not current():return
         try:
-            more=await asyncio.wait_for(_read(reader),9)
+            more=await asyncio.wait_for(_read(reader),18 if streams else 9)
         except (asyncio.IncompleteReadError,asyncio.TimeoutError):
             return
         if (not isinstance(more,dict) or set(more)!=set(request)|{"select"} or
-                any(more[k]!=v for k,v in request.items())):raise ValueError()
+                (not (streams and 'replica' in request) and any(more[k]!=v for k,v in request.items()))):raise ValueError()
         request=more
 
 
@@ -1212,6 +1213,9 @@ class Showcase:
         self.signed = ()
         self.new_volunteer = False
         self.lookup = RecipientLookup()
+        self.lookup.STALL_SECONDS = 4
+        self.lookup.EVENT_SECONDS = 3
+        self.latest_offer = None
         self.spares = spares
         self.offer_channel = None
         self.refresh_requested = asyncio.Event()
@@ -1240,10 +1244,10 @@ class Showcase:
             timer.cancel()
             writer.close()
 
-    def retain_offer_channel(self,reader,writer,offer):
+    def retain_offer_channel(self,reader,writer,offer,seconds=3):
         self.drop_offer_channel()
-        timer=asyncio.get_running_loop().call_later(3,self.drop_offer_channel)
-        self.offer_channel=(reader,writer,offer,time.monotonic()+3,timer)
+        timer=asyncio.get_running_loop().call_later(seconds,self.drop_offer_channel)
+        self.offer_channel=(reader,writer,offer,time.monotonic()+seconds,timer)
 
     def take_offer_channel(self,query):
         if not self.offer_channel or set(query)-{"select"} not in ({"cid"},{"replica"}):return None
@@ -1252,7 +1256,10 @@ class Showcase:
             self.drop_offer_channel()
             return None
         if isinstance(offer,tuple):
-            if "select" not in query or query.get(offer[0])!=offer[1]:return None
+            if "select" not in query or offer[0] not in query:return None
+            if query[offer[0]]!=offer[1]:
+                if (offer[0]!="replica" or len(offer)<3 or not offer[2]
+                        or not matches_copy(self.latest_offer,query["replica"])):return None
         elif "cid" in query:
             if query["cid"] not in self.signed:return None
         elif not matches_copy(offer,query["replica"]):return None
@@ -1286,31 +1293,31 @@ class Showcase:
             retained=False
             try:
                 protocol = _pin(writer, self.peer, showcase=True)
-                if cached and protocol not in (FOLLOW,PROGRESSIVE):raise ValueError()
-                if (protocol not in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE) or not self.current() or
-                        (("stripe" in query or "part" in query) and protocol not in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE)) or
-                        ("via" in query and protocol not in (NEIGHBORS,FOLLOW,PROGRESSIVE)) or
+                if cached and protocol not in (FOLLOW,PROGRESSIVE,STREAMS):raise ValueError()
+                if (protocol not in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) or not self.current() or
+                        (("stripe" in query or "part" in query) and protocol not in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS)) or
+                        ("via" in query and protocol not in (NEIGHBORS,FOLLOW,PROGRESSIVE,STREAMS)) or
                         ("replica" in query and protocol == SHOWCASE) or
-                        ("mirror" in query and protocol not in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE))):
+                        ("mirror" in query and protocol not in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS))):
                     raise ValueError()
                 if "card" in query:
                     self.hint=None
                     self.neighbor=None
-                    if protocol in (NEIGHBORS,FOLLOW,PROGRESSIVE) and self.distribution and "group" in r:
+                    if protocol in (NEIGHBORS,FOLLOW,PROGRESSIVE,STREAMS) and self.distribution and "group" in r:
                         rights=neighbor_policy(r["showcase"])
                         query=dict(query,roles={k:bool(rights.get(k)) for k in ("assist","accept")})
                     self.new_volunteer=False
-                    if protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE) and query["card"] and self.distribution is not None:
+                    if protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) and query["card"] and self.distribution is not None:
                         status=await asyncio.to_thread(repair_status,r["showcase"])
                         if status and not status.get("relief") and status["additional"]>HEADER and len(status["items"])<256:
                             query=dict(query,volunteer=True)
                             self.new_volunteer=not status["items"]
                 if not self.current():raise ValueError()
-                if "select" in query and protocol!=PROGRESSIVE:
+                if "select" in query and protocol not in (PROGRESSIVE,STREAMS):
                     query={k:v for k,v in query.items() if k!="select"}
                 await _write(writer, query)
                 header = await _read(reader)
-                if (protocol in (STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE) and "mirror" in query and isinstance(header, dict)
+                if (protocol in (STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) and "mirror" in query and isinstance(header, dict)
                         and set(header) == {"size", "standby"} and header["standby"] is True
                         and type(header["size"]) is int and header["size"] == 0):
                     yield reader, 0, None, "standby"
@@ -1325,18 +1332,18 @@ class Showcase:
                     fields.add("repair")
                 if "card" in query and protocol != SHOWCASE:
                     fields.add("copies")
-                    if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE):
+                    if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS):
                         fields.add("seed")
                 if (not self.current() or not isinstance(header, dict) or set(header) != fields or
                         type(header["size"]) is not int or not 0 <= header["size"] <= limit):
                     raise ValueError()
-                check_tags(header.get("copies"),protocol in (BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE))
+                check_tags(header.get("copies"),protocol in (BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS))
                 if "volunteer" in query:
                     check_hint(header["repair"])
                     self.hint=header["repair"]
                 seed = header.get("seed")
                 if seed is not None:
-                    striped = protocol in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE) and isinstance(seed,dict) and seed.get("striped") is True
+                    striped = protocol in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) and isinstance(seed,dict) and seed.get("striped") is True
                     expected = {"cid","bytes","striped"} if striped else {"cid","bytes"}
                     if (not isinstance(seed, dict) or set(seed) != expected or
                             type(seed["bytes"]) is not int or not 0 < seed["bytes"] <= MAX_CAR):
@@ -1345,17 +1352,17 @@ class Showcase:
                 if "roles" in query:
                     check_recommendation(header["neighbor"],query["roles"],seed,header["copies"])
                     self.neighbor=header["neighbor"]
-                if protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE) and "stripe" in query:seed="compact"
+                if protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) and "stripe" in query:seed="compact"
                 yield reader, header["size"], header.get("copies"), "reused" if cached else seed
                 # До выхода из yield получатель проверил подпись карточки.
                 # Не сохраняем канал при ошибке, отзыве или пустом предложении.
-                if (protocol in (FOLLOW,PROGRESSIVE) and "card" in query and query["card"] is None
+                if (protocol in (FOLLOW,PROGRESSIVE,STREAMS) and "card" in query and query["card"] is None
                         and (self.signed or header.get("copies")) and self.current()):
-                    self.retain_offer_channel(reader,writer,header.get("copies"))
+                    self.retain_offer_channel(reader,writer,header.get("copies"),5 if protocol==STREAMS else 3)
                     retained=True
                 elif "select" in query and self.current():
                     role="cid" if "cid" in query else "replica"
-                    self.retain_offer_channel(reader,writer,(role,query[role]))
+                    self.retain_offer_channel(reader,writer,(role,query[role],protocol==STREAMS),12 if protocol==STREAMS else 3)
                     retained=True
             finally:
                 if not retained:writer.close()
@@ -1398,6 +1405,7 @@ class Showcase:
                                 raise ValueError()
                             known = ident
                         if not self.current():return
+                        self.latest_offer=offer
                         direct=self.update_distribution(offer,seed)
                         held=None
                         suggested=None
@@ -2015,18 +2023,18 @@ async def serve():
                 stack.callback(channel.close)
                 share = None
                 if r.get('showcase'):
-                    srv.set_alpn_protocols([PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
+                    srv.set_alpn_protocols([STREAMS, PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
                     _, ctx = contexts(local, peer)
-                    ctx.set_alpn_protocols([PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
+                    ctx.set_alpn_protocols([STREAMS, PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
                     catalog = Showcase(tor, auth, r, peer, ctx, current, spares, distribution)
                     stack.callback(catalog.drop_offer_channel)
                     catalogs[r['index']] = catalog
                     tasks.append(asyncio.create_task(catalog.poll(confirm, polls)))
                     async def share(reader, writer, protocol):
-                        planner = distribution if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE) and 'group' in r else None
+                        planner = distribution if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) and 'group' in r else None
                         await asyncio.wait_for(serve_showcase(reader, writer, r['showcase'], current, sends,
-                            protocol != SHOWCASE, planner, (r.get('group'), r['index']), protocol in (STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE),
-                            local['tls'] if protocol in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE) else None, protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE), protocol in (BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE), protocol in (NEIGHBORS,FOLLOW,PROGRESSIVE), protocol in (FOLLOW,PROGRESSIVE), protocol==PROGRESSIVE), 110)
+                            protocol != SHOWCASE, planner, (r.get('group'), r['index']), protocol in (STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS),
+                            local['tls'] if protocol in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) else None, protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (NEIGHBORS,FOLLOW,PROGRESSIVE,STREAMS), protocol in (FOLLOW,PROGRESSIVE,STREAMS), protocol in (PROGRESSIVE,STREAMS), protocol==STREAMS), 110)
                 servers.append(await serve_onion_listener(service.listener.dup(), srv, peer, current=current,
                                                            save_verified=save, channel=channel, showcase=share))
                 queue = asyncio.Queue(maxsize=1)

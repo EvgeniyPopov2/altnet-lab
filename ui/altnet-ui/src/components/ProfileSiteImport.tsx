@@ -45,7 +45,7 @@ export default function ProfileSiteImport({profile,root,path,mesh,onReady}:Props
         request.signal.throwIfAborted();
         if(initial && page.complete){
           const {cacheVerifiedSite}=await import("../core/sites/ipfsSiteCache");
-          const site=await cacheVerifiedSite(initial,root,profile,request.signal);
+          const site=await cacheVerifiedSite(initial,root,profile,request.signal,"preview");
           if(!request.signal.aborted)onReady(site.film?page:site);
         }else{
           initial=undefined;
@@ -70,7 +70,7 @@ export default function ProfileSiteImport({profile,root,path,mesh,onReady}:Props
   return <section className="browser-profile-import" aria-label="Получить сайт по CID">
     <h2>Локальная копия IPFS не найдена</h2>
     <code dir="ltr">{root}</code>
-    <p>{progressive?"Сначала откроется текст. Фотографии загрузятся при прокрутке, видео — по нажатию. Старые публикации и файлы CAR загружаются целиком.":"AltNet сверит содержимое с этим CID."} Копии сохраняются только в {profile==="anon"?"анонимном":"быстром"} профиле.</p>
+    <p>{progressive?"Сначала откроется текст. Фотографии загрузятся при прокрутке, видео — по нажатию. Старые публикации и файлы CAR загружаются целиком.":"AltNet сверит содержимое с этим CID."} Сетевой кэш очищается автоматически. Файлы CAR сохраняются в {profile==="anon"?"анонимном":"быстром"} профиле.</p>
     <fieldset disabled={busy}>
       {contacts && <button type="button" onClick={()=>void load("contacts")}>Повторить поиск у контактов через Tor</button>}
       <label>Файл CAR<input type="file" accept=".car,application/vnd.ipld.car" onChange={e=>{setFile(e.target.files?.[0]??null);setError("");}}/></label>

@@ -1,5 +1,6 @@
 import type { Block } from "../types";
 import { useMemo } from "react";
+import {paletteMeta,widgetTitle} from "../palette/blocksMeta";
 import StyleClassPanel from "./tabs/StyleClassPanel";
 import DynamicFields from "./tabs/DynamicFields";
 import ContentTab from "./tabs/ContentTab";
@@ -25,19 +26,20 @@ export default function Inspector({ block, onPatch, device, onDeviceChange, tab 
   const header = useMemo(() => {
     if (!block) return "Нет выбранного блока";
     const t = (block.type || "").toString();
-    return `Блок: ${t} — ${block.id || ""}`;
+    const item=paletteMeta.find(entry=>entry.type===t);
+    return item?widgetTitle(item):t;
   }, [block]);
 
   return (
     <aside className="builder-inspector w-full min-w-0 shrink-0 border border-[#1f2751] bg-[#0b1022] text-[#e6e9f4]">
       <div className="p-3 border-b border-[#1f2751]">
-        <div className="text-sm font-semibold">{header}</div>
+        <div className="text-sm font-semibold" title={block?.id}>{header}</div>
         <div className="mt-2">
           <Segmented
             items={[
-              { id: "desktop", label: "Desktop" },
-              { id: "tablet", label: "Tablet" },
-              { id: "mobile", label: "Mobile" },
+              { id: "desktop", label: "ПК" },
+              { id: "tablet", label: "Планшет" },
+              { id: "mobile", label: "Телефон" },
             ]}
             value={device}
             onChange={(v) => onDeviceChange(v as Device)}

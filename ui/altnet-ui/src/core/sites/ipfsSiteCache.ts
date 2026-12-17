@@ -1,3 +1,4 @@
+import { PREVIEW, PREVIEW_AGE, previewBatch, previewRange } from "./previewStore";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
 import { SITE_MAX_CAR_BYTES, filmIndex, verifySitePackage, type VerifiedSite } from "./ipfsSitePackage";
 import { parseBrowserRoot } from "./siteCid";
@@ -22,10 +23,10 @@ export function ipfsCacheKey(root: string, profile?: PrivacyProfile): string {
   return `profile:${profile}:${canonical}`;
 }
 
-async function openDb(): Promise<IDBDatabase> {
+async function openDb(name:string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     let settled = false;
-    const request = indexedDB.open(DATABASE, 1);
+    const request = indexedDB.open(name, 1);
     const timer = setTimeout(() => fail(new Error("Хранилище IPFS не ответило.")), 10000);
     function fail(error: unknown) { if (!settled) { settled = true; clearTimeout(timer); reject(error); } }
     request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE); };
@@ -38,8 +39,8 @@ async function openDb(): Promise<IDBDatabase> {
   });
 }
 
-async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore, result: (value: T) => void) => void): Promise<T> {
-  const db = await openDb();
+async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore, result: (value: T) => void) => void, name=DATABASE): Promise<T> {
+  const db = await openDb(name);
   try {
     return await new Promise<T>((resolve, reject) => {
       const tx = db.transaction(STORE, mode);
@@ -54,14 +55,31 @@ async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectSt
   } finally { db.close(); }
 }
 
-export async function cacheVerifiedSite(car: Uint8Array, root: string, profile?: PrivacyProfile, signal?: AbortSignal): Promise<VerifiedSite> {
+// A separate web database keeps temporary keys out of profile migrations.
+async function updatePreview(item:{op:"sweep"|"preview";key:string;value?:ArrayBuffer}, signal?:AbortSignal) {
+  const native=workspaceRecords();
+  if(native)return (await native.batch(DATABASE,[item]))[0];
+  const results:unknown[]=[];
+  await transact<void>("readwrite", store=>{
+    signal?.throwIfAborted();
+    previewBatch(IDBKeyRange,store,item,results);
+  },PREVIEW);
+  return results[0];
+}
+
+export async function sweepPreviews(profile:PrivacyProfile) {
+  return updatePreview({op:"sweep",key:profile});
+}
+
+export async function cacheVerifiedSite(car: Uint8Array, root: string, profile?: PrivacyProfile, signal?: AbortSignal, retention:"saved"|"preview"="saved"): Promise<VerifiedSite> {
   signal?.throwIfAborted();
   if (!(car instanceof Uint8Array) || !car.length || car.length > SITE_MAX_CAR_BYTES) throw new Error("Некорректный размер архива сайта.");
   const snapshot = car.slice();
   const site = await verifyCar(snapshot, root);
   signal?.throwIfAborted();
   const key = ipfsCacheKey(site.root, profile), native = workspaceRecords();
-  if (native) await native.batch(DATABASE,[{op:"put",key,value:snapshot.buffer}]);
+  if(retention==="preview" && profile)await updatePreview({op:"preview",key,value:snapshot.buffer},signal);
+  else if (native) await native.batch(DATABASE,[{op:"put",key,value:snapshot.buffer}]);
   else await transact<void>("readwrite", store => { signal?.throwIfAborted(); store.put(snapshot.buffer, key); });
   return site;
 }
@@ -69,10 +87,19 @@ export async function cacheVerifiedSite(car: Uint8Array, root: string, profile?:
 async function readCar(key: string): Promise<unknown> {
   const native = workspaceRecords();
   if (native) return (await native.batch(DATABASE,[{op:"read",key}]))[0];
-  return transact<unknown>("readonly", (store, result) => {
+  const saved=await transact<unknown>("readonly", (store, result) => {
     const request = store.get(key);
     request.onsuccess = () => result(request.result);
   });
+  const part=/^profile:(anon|fast):(b[a-z2-7]{58})$/.exec(key);
+  if(saved!==undefined || !part)return saved;
+  return transact<unknown>("readonly",(store,result)=>{
+    const req=store.openCursor(previewRange(IDBKeyRange,part[1],part[2]),"prev");
+    req.onsuccess=()=>{
+      const key=req.result?.key;
+      if(Array.isArray(key) && Date.now()-Number(key[3])<PREVIEW_AGE)result(req.result?.value);
+    };
+  },PREVIEW);
 }
 
 /** Только для ручного закрепления в панели Windows. Обычный кэш остаётся на месте. */
@@ -112,7 +139,10 @@ export async function deleteCachedSite(root: string, profile?: PrivacyProfile): 
   const canonical = parseBrowserRoot(root).toString();
   const key = ipfsCacheKey(canonical, profile), native = workspaceRecords();
   if (native) await native.batch(DATABASE, [{ op: "delete", key }]);
-  else await transact<void>("readwrite", store => { store.delete(key); });
+  else {
+    if(profile)await transact<void>("readwrite",store=>{store.delete(previewRange(IDBKeyRange,profile,canonical));},PREVIEW);
+    await transact<void>("readwrite", store => { store.delete(key); });
+  }
 }
 
 /** Копирует старую запись только по запросу, с повторной проверкой и без замены новой. */

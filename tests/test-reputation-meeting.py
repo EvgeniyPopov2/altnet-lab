@@ -134,6 +134,31 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
                 await mail.serve_showcase(None,None,{},lambda:True,None,progressive=True)
             serve.assert_not_called()
 
+    async def test_v11_only_follow_verified_replica_volumes(self):
+        for streams,role,allowed in [(True,"replica",True),(False,"replica",False),(True,"cid",False)]:
+            first={"replica":"previous","select":"start"}
+            other={role:self.cid,"select":"start"}
+            with patch.object(mail,"_read",AsyncMock(side_effect=[first,other,asyncio.TimeoutError()])), \
+                 patch.object(mail,"serve_payload",AsyncMock()) as serve:
+                run=mail.serve_showcase(None,None,{},lambda:True,None,progressive=True,streams=streams)
+                if allowed:
+                    await run
+                    self.assertEqual(serve.await_count,2)
+                else:
+                    with self.assertRaises(ValueError):await run
+                    self.assertEqual(serve.await_count,1)
+        client=mail.Showcase(None,None,dict(index=1),None,None,lambda:True)
+        reader=asyncio.StreamReader()
+        writer=Mock(is_closing=Mock(return_value=False))
+        client.retain_offer_channel(reader,writer,("replica","previous",True))
+        query=dict(replica=self.cid,select="start")
+        self.assertIsNone(client.take_offer_channel(query))
+        salt="4"*32
+        tag=hashlib.sha256(("altnet-replica-v1:"+salt+":"+self.cid).encode()).hexdigest()
+        client.latest_offer=dict(salt=salt,tags=[tag])
+        self.assertIsNone(client.take_offer_channel(dict(cid=self.cid,select="start")))
+        self.assertEqual(client.take_offer_channel(query),(reader,writer))
+
     def test_hot_target_owner_expiry_and_only_one_relief(self):
         plan=mail.Distribution()
         cid=self.cid
