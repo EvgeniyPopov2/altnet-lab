@@ -6,10 +6,12 @@ import {readFile} from "node:fs/promises";
 import {chromium,firefox} from "playwright";
 import assert from "node:assert/strict";
 const builder=process.argv.includes("--builder");
+const autoHD=process.argv.includes("--auto-hd");
 const encoded=process.env.ALTNET_TEST_WEBM_DIR;
+assert(!(autoHD&&encoded));
 const files=encoded?await Promise.all([360,720,1080].map(async h=>({
   name:h+".webm",mimeType:"video/webm",buffer:await readFile(join(encoded,h+".webm")),
-}))):JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--buffer"],{maxBuffer:12*1024**2})).map((s,i)=>({
+}))):JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--buffer",...(autoHD?["--auto-hd"]:[])],{maxBuffer:(autoHD?84:12)*1024**2})).map((s,i)=>({
   name:i+".webm",mimeType:"video/webm",buffer:Buffer.from(s,"base64"),
 }));
 const bundle=await build({stdin:{contents:`
@@ -82,13 +84,15 @@ window.playMovie=async ([cid,builder])=>{
   }
   const site=await openSitePage(cid,"index.html",async(ids,ctx)=>{
     if(!ctx)return new Uint8Array(car);
+    if(!Array.isArray(ids)||ids.length>2)throw Error("Превышен размер запроса нативного клиента");
     await verifyFilmLink(new Uint8Array(ctx.proof),cid,ctx.volume);
     const bytes=new Uint8Array(store.get(ctx.volume));
     await volumeBlocks(bytes,ctx.volume,ids);
-    if(window.slow && info.tracks[1].parts[0].toString()===ctx.volume){
-      window.slow=false;
-      window.didSlow=true;
-      await new Promise(r=>setTimeout(r,1950));
+    if(window.slow && info.tracks.at(-1).parts.some(p=>p.toString()===ctx.volume)){
+      const delay=window.slow,started=performance.now();
+      window.slow=0;
+      await new Promise(r=>setTimeout(r,delay));
+      window.didSlow=performance.now()-started>=delay-10;
     }
     return bytes;
   });
@@ -156,7 +160,7 @@ for(const engine of [firefox,chromium]){
   await page.locator("[data-film-result=saved]").waitFor({timeout:8000});
   assert.equal(await page.locator("[data-film-skipped]").getAttribute("data-film-skipped"),"1");
   const reads=await page.evaluate(()=>window.transferReads);
-  assert.equal(reads.length,encoded?4:2);
+  assert.equal(reads.length,autoHD?files.reduce((n,f)=>n+Math.ceil(f.buffer.length/8388608),0):encoded?4:2);
   assert.equal(new Set(reads).size,reads.length);
   assert.equal(await page.locator("[data-film-resume]").count(),0);
   await page.evaluate(input=>window.playMovie(input),[address.slice(7),builder]);
@@ -175,6 +179,30 @@ for(const engine of [firefox,chromium]){
       await page.waitForTimeout(100);
     }
     throw Error(JSON.stringify({wanted:h,state:await v.evaluate(el=>[el.currentTime,el.videoHeight,el.error?.message]),errors}));
+  }
+  if(autoHD){
+    const select=frame.locator("select");
+    await see(360);
+    await see(720);
+    await see(1080);
+    assert.equal(await select.inputValue(),"-1");
+    // Событие resize доставляется после обновления videoHeight.
+    await frame.locator("select option").first().evaluate(async option=>{
+      for(let i=0;i<20&&option.textContent!=="Авто · 1080p";i++)await new Promise(r=>setTimeout(r,25));
+    });
+    assert.equal(await select.locator("option").first().innerText(),"Авто · 1080p");
+    const reserve=await v.evaluate(el=>el.buffered.end(0)-el.currentTime);
+    assert(reserve>4&&reserve<=32.1);
+    await shot("full-hd");
+    await page.evaluate(()=>window.slow=3800);
+    await see(720,reserve);
+    assert(await page.evaluate(()=>window.didSlow));
+    await see(1080,12);
+    assert.equal(await select.inputValue(),"-1");
+    assert.deepEqual(errors,[]);
+    assert(await v.evaluate(el=>!el.paused && !el.error && el.ownerDocument.documentElement.scrollWidth<=el.ownerDocument.documentElement.clientWidth));
+    console.log(engine.name(),width,"auto HD",JSON.stringify(levels),"buffered",reserve.toFixed(2));
+    continue;
   }
   if(encoded){
     await see(360);
@@ -197,7 +225,7 @@ for(const engine of [firefox,chromium]){
   await shot("adaptive");
   const reserve=await v.evaluate(el=>el.buffered.end(0)-el.currentTime);
   assert(reserve>1 && reserve<30);
-  await page.evaluate(()=>window.slow=true);
+  await page.evaluate(()=>window.slow=1950);
   await see(180,reserve);
   assert(await page.evaluate(()=>window.didSlow));
   await see(360);

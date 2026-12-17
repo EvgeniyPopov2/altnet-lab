@@ -47,6 +47,10 @@ def main(installed=None,nodes=nodes):
         sys.argv.remove("--studio-only")
     preview_cache="--preview-cache" in sys.argv[3:]
     if preview_cache:sys.argv.remove("--preview-cache")
+    hd="--stream-hd" in sys.argv[3:]
+    if hd:
+        assert installed and set(sys.argv[3:])=={"--stream-hd","--movie","--auto","--mirror","--encode"}
+        sys.argv.remove("--stream-hd")
     movie="--movie" in sys.argv[3:]
     mirror="--mirror" in sys.argv[3:]
     resume_movie="--resume-mirror" in sys.argv[3:]
@@ -71,7 +75,7 @@ def main(installed=None,nodes=nodes):
     if movie:
         assert installed and set(sys.argv[3:])=={"--movie","--auto"}
         sys.argv.remove("--movie")
-        clips=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode","--hd"] if encode else []),cwd=root/"ui/altnet-ui",timeout=60))
+        clips=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode","--stream-hd" if hd else "--hd"] if encode else []),cwd=root/"ui/altnet-ui",timeout=60))
         assert len(clips)==(1 if encode else 2) and all(0<len(c)<3500000 for c in clips)
     rate='--keeper-rate' in sys.argv[3:]
     timing='--receipt-time' in sys.argv[3:]
@@ -253,8 +257,11 @@ def main(installed=None,nodes=nodes):
             if playback and n=="reader":
                 supplied={**files,'atlas-meta.json':json.dumps(dict(meta,playbackReader=True)).encode("ascii")}
             if movie and (n=="node1" or (n=="node3" and not mirror)):
-                meta=dict(cid='bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq',size=sum(map(len,clips)),movie=clips)
+                meta=dict(cid='bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq',size=sum(map(len,clips)),movie=clips,streamHD=hd)
                 supplied={**files,'atlas-meta.json':json.dumps(meta).encode("ascii")}
+            if hd and n=="node2":
+                # Только маркер отдельного виртуального выхода. Без видео и адреса фильма.
+                supplied={**files,'atlas-meta.json':b'{"hdReader":true}'}
             stages[n]=qa['Stage'](n,client,supplied)
             publication={k:hashlib.sha256(v).hexdigest() for k,v in supplied.items()
                          if k in ('atlas.car','atlas-meta.json')}
@@ -474,7 +481,7 @@ def main(installed=None,nodes=nodes):
                         mirrorStart=time.monotonic()
                         guests['node3'].send({'op':'movie-resume','mouse':mouse})
                     else:
-                        guests['node3'].send({'op':'movie-mirror','cid':cid})
+                        guests['node3'].send({'op':'movie-mirror','cid':cid,'hd':hd})
                 saved=receive('node3','published')
                 assert cid==saved['cid']
                 result["mirrorInventoryRequests"]=saved.get("refresh",0)
@@ -492,11 +499,15 @@ def main(installed=None,nodes=nodes):
                 # двух хранителей даём обеим парам обменяться объявлениями томов.
                 result['readerPreWaitSeconds']=0 if cold else 70
                 if not cold:time.sleep(70)
-                guests['node2'].send({'op':'movie-read','cid':cid,'encoded':encode,'cold':cold})
+                guests['node2'].send({'op':'movie-read','cid':cid,'encoded':encode,'cold':cold,'hd':hd})
                 result['encodedFromOneFile']=encode
                 result['movie']=receive('node2','played')['metrics']
                 if not cold:assert result['movie']['dualReads']>0
                 log(result['movie'])
+                if hd:
+                    monitor=runpy.run_path(str(root/'tests/ubuntu-workspace.py'))
+                    monitor['check_auto_video'](result['movie']['playback'])
+                    monitor['check_playback'](result['movie']['playback'])
                 for n in nodes:order(n,'finish')
                 for n in nodes:receive(n,'finished');guests[n].finish()
                 result['locked']=True

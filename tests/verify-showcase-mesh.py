@@ -14,7 +14,7 @@ def main(args):
     movies=[]
     if args.movie and not args.large:
         import subprocess
-        movies=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode"] if args.encode else []),cwd=root.parent/"ui/altnet-ui",timeout=60))
+        movies=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode"] if args.encode else [])+(["--stream-hd"] if args.stream_hd else []),cwd=root.parent/"ui/altnet-ui",timeout=60))
     if args.progressive:
         import subprocess
         fixture=["node","tests/showcase-media.mjs"]
@@ -242,6 +242,65 @@ def main(args):
             assert b.cmd("reputation_network_count")==4
             summary("trusted")
             passed("retainedAfterRestart")
+            if args.stream_hd:
+                monitor=runpy.run_path(str(root/'ubuntu-workspace.py'))
+                b.stdin.write(json.dumps(dict(op="open_showcase",id=ids[0],cid=args.cid,
+                                              movie=True,encode=True,playback=True,fixedHD=args.fixed_hd))+"\n")
+                b.stdin.flush()
+                def receive(ep):
+                    row=json.loads(ep.stdout.readline())
+                    if "error" in row:raise RuntimeError(row["error"][:160])
+                    return row
+                assert receive(b)=={"playing":True}
+                start_play=time.monotonic()
+                if args.fixed_hd:
+                    passed("manualFullHDRequested")
+                    m=receive(b)["ok"]
+                    m.pop("series")
+                    report["playback"]=m
+                    report["dualReads"]=b.cmd("movie_sources")
+                    print(m,flush=True)
+                    assert m["manual"] and m["options"]==4 and report["dualReads"]>0
+                    assert m["counts"].get("1080",0)>850 and m["heights"][-1][1]==1080
+                    monitor["check_playback"](m)
+                    passed("manualFullHDWithAudio")
+                    report["accepted"]=True
+                    return
+                passed("autoVideoPlaying")
+                # Не предполагаем, что зеркало продолжает выдачу после первых
+                # запросов. Выбираем участника с наибольшим объёмом за окно.
+                def sent(ep):return ep.cmd("fast_status",cid=args.cid)["sent"]
+                base=[sent(ep) for ep in (a,c)]
+                time.sleep(6)
+                sizes=[sent(ep)-old for ep,old in zip((a,c),base)]
+                target,other=(a,c) if sizes[0]>=sizes[1] else (c,a)
+                report["cutSelection"]=dict(bytes=sizes,selected=target.name)
+                print(report["cutSelection"],flush=True)
+                target.stdin.write(json.dumps(dict(op="fast_cut_range",playback=True))+"\n")
+                target.stdin.flush()
+                assert receive(target)=={"armed":True}
+                verdict=json.loads(target.stdout.readline())
+                if "ok" not in verdict:
+                    trial=receive(b)["ok"]
+                    trial.pop("series")
+                    report["uncutPlayback"]=trial
+                    raise RuntimeError("Выбранный хранитель не передавал данные в момент проверки")
+                delta=verdict["ok"]
+                cut=time.monotonic()-start_play
+                passed("keeperDisconnected")
+                before=sent(other)
+                m=monitor["continuity"](receive(b)["ok"],cut)
+                report["playback"]=m
+                report["dualReads"]=b.cmd("movie_sources")
+                report["transport"]=dict(chargedDelta=delta,afterCut=sent(other)-before)
+                print(m,report["transport"],flush=True)
+                assert delta>=96*1024 and report["transport"]["afterCut"]>256*1024 and report["dualReads"]>0
+                monitor["check_auto_video"](m)
+                monitor["check_continuity"](m)
+                assert m["counts"].get("1080",0)>24
+                passed("autoFullHDWithAudio")
+                report["accepted"]=True
+                return
             if args.movie:
                 assert b.cmd("open_showcase",id=ids[0],cid=args.cid,movie=True,encode=args.encode,large=args.large)
                 passed("largePlaybackThenSeek73" if args.large else "playLowThenSeekHigh")
@@ -559,6 +618,8 @@ if __name__=="__main__":
     method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
     parser.add_argument("--neighbors",action="store_true",help="Цепочка node1 → node2 → node3. Проверка отдельного согласия и чтения без автора")
     parser.add_argument("--demand",action="store_true",help="Проверить спрос по чтению разными владельцами и реакцию на заполнение хранилища")
+    parser.add_argument("--fixed-hd",action="store_true",help="Вручную выбрать 1080p, оставив обоих хранителей доступными")
+    parser.add_argument("--stream-hd",action="store_true",help="Автовыбор из трёх дорожек после отключения одного хранителя")
     parser.add_argument("--playback-cut",action="store_true",help="Отключить хранителя при воспроизведении ролика со звуком")
     parser.add_argument("--interrupt",action="store_true",help="Оборвать передачу в одноразовом профиле node3 во время выборки")
     parser.add_argument("--adaptive",action="store_true",help="Сравнить SHA-256 диапазона у двух хранителей и после просьбы разгрузить одного")
@@ -569,6 +630,9 @@ if __name__=="__main__":
     parser.add_argument("--encode",action="store_true",help="Подготовить три версии из одного исходника 1080p")
     parser.add_argument("--large",action="store_true",help="Большая запись, остановка, перезапуск, дозагрузка и перемотка")
     args=parser.parse_args()
+    if args.fixed_hd and not args.stream_hd:parser.error("--fixed-hd requires --stream-hd")
+    if args.stream_hd and not (args.encode and args.mirror and args.movie and not args.large):
+        parser.error("--stream-hd requires --movie --mirror --encode")
     if args.large and (not args.mirror or args.encode):parser.error("--large requires --movie --mirror without --encode")
     if args.encode and not args.mirror:parser.error("--encode requires --mirror")
     if args.mirror and not args.movie:parser.error("--mirror requires --movie")

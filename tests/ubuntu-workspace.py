@@ -72,11 +72,19 @@ def watch_video(script, activate, marker):
               return new Promise(resolve=>{
                 const clock=()=>Date.now()/1000, since=clock(), win=v.ownerDocument.defaultView;
                 let last=since, gap=0, waits=0, pauses=0, frames=0, presented=0, id, timer;
-                const series=[], waitingAt=[], first=v.currentTime;
+                const series=[], waitingAt=[], first=v.currentTime, heights=[], counts={};
+                const selector=v.ownerDocument.querySelector("select[aria-label='Качество видео']");
+                let manual=false;
                 function frame(now,info) {
                   const time=clock();
                   gap=Math.max(gap,time-last); last=time;
                   frames++; presented=info.presentedFrames;
+                  if(selector) {
+                    const h=info.height;
+                    if(selector.value!=="-1")manual=true;
+                    counts[h]=(counts[h]||0)+1;
+                    if (heights.at(-1)?.[1]!==h && heights.length<60) heights.push([+info.mediaTime.toFixed(2),h]);
+                  }
                   if (!v.ended) id=v.requestVideoFrameCallback(frame);
                 }
                 id=v.requestVideoFrameCallback(frame);
@@ -93,6 +101,7 @@ def watch_video(script, activate, marker):
                   if(v.ended || v.error || wall>69){
                     win.clearInterval(timer);v.cancelVideoFrameCallback(id);
                     resolve({ended:v.ended,error:v.error?.code||0,first,end:t,waits,waitingAt,pauses,frames,presented,
+                      ...(selector?{heights,counts,manual,options:selector.options.length}:{}),
                       frameGapMs:Math.round(gap*1000),wall:+wall.toFixed(3),series});
                   }
                 }
@@ -135,13 +144,25 @@ def continuity(metrics, cut):
     return metrics
 
 
-def check_continuity(m):
+def check_auto_video(m):
+    assert m["options"]==4 and not m["manual"]
+    counts={int(k):v for k,v in m["counts"].items()}
+    assert set(counts)<={360,720,1080} and counts[360]>0 and counts.get(720,0)+counts.get(1080,0)>24
+    assert sum(counts.values())==m["frames"] and m["heights"][0][1]==360
+
+
+def check_playback(m):
     assert m["ended"] and not m["error"] and m["end"]>51.8 and m["first"]<2
+    assert not m["waits"] and not m["pauses"] and m["frameGapMs"]<500
+    assert m["frames"]>850
+    assert m["toneMs"]>51000 and m["longestQuietMs"]==0 and m["quietMs"]==0
+
+
+def check_continuity(m):
+    check_playback(m)
     assert 4<m["position"]<39 and 1<m["bufferAtCut"] and m["position"]+m["bufferAtCut"]<49
     assert m["nextGrowthSeconds"] and m["framesAtCut"]>0 and m["frames"]>m["framesAtCut"]+100
-    assert not m["waits"] and not m["pauses"] and m["frameGapMs"]<500
-    assert m["minFramesPerSecondNearCut"]>0 and m["frames"]>850
-    assert m["toneMs"]>51000 and m["longestQuietMs"]==0 and m["quietMs"]==0
+    assert m["minFramesPerSecondNearCut"]>0
 
 
 class Browser:

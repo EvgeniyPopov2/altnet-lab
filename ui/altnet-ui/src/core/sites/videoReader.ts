@@ -2,6 +2,7 @@ import {
   CustomSource, EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource,
   Input, MP4, Mp4OutputFormat, NullTarget, Output, WEBM, WebMOutputFormat,
 } from "mediabunny";
+import { StreamQuality, type Playback } from "./streamQuality";
 import type { VideoFile } from "./ipfsSitePackage";
 
 export type VideoPart = {
@@ -17,7 +18,7 @@ export type VideoReader = {
   height: number;
   duration: number;
   mime: string;
-  part: (time: number, quality?: number) => Promise<VideoPart>;
+  part: (time: number, quality?: number, playback?: Playback) => Promise<VideoPart>;
   dispose: () => void;
 };
 
@@ -51,11 +52,12 @@ export async function videoReader(file: VideoFile): Promise<VideoReader | null> 
     const length = duration;
     let lastEnd = -1;
 
-    async function part(time: number): Promise<VideoPart> {
+    async function part(time: number, _quality?:number, playback?:Playback): Promise<VideoPart> {
       if (!Number.isFinite(time) || time < 0 || time >= length || input.disposed) throw new Error("Видео закрыто или позиция недоступна.");
       // Только при последовательном воспроизведении объединяем соседние блоки.
       // Индекс, старт и переход к другой позиции не ждут опережающего чтения.
-      file.planRead?.(Math.abs(time - lastEnd) < 0.08 ? (file.size / length) * 6 : 0);
+      const ahead=playback ? Math.min(4,playback.reserve/2) : 6;
+      file.planRead?.(Math.abs(time - lastEnd) < 0.08 ? (file.size / length) * ahead : 0);
       lastEnd = -1;
       const key = await frames.getKeyPacket(time + 0.0001) ?? await frames.getFirstKeyPacket();
       if (!key || key.timestamp > time + 1) throw new Error("Нет опорного кадра.");
@@ -120,18 +122,12 @@ export async function videoReader(file: VideoFile): Promise<VideoReader | null> 
   }
 }
 
-export function chooseLevel(rates:number[], speed:number, current:number, late:boolean) {
-  if (late) return Math.max(0,current-1);
-  if (!(speed>0)) return current;
-  if (speed<rates[current]*1.12) return Math.max(0,current-1);
-  return current+1<rates.length && speed>rates[current+1]*1.5 ? current+1 : current;
-}
-
 export async function adaptiveReader(film:NonNullable<import("./ipfsSitePackage").MediaLoader["film"]>, active:()=>boolean):Promise<VideoReader> {
   const sources=new Map<number,VideoReader>();
   const rates=film.tracks.map(t=>t.size/t.duration);
   const levels=film.tracks.map(t=>t.height);
-  let speed=0, current=0, next=0, closed=false, stable=0, previousEnd=-1;
+  const selector=new StreamQuality(rates);
+  let current=0, closed=false, previousEnd=-1;
   const alive=()=>!closed && active();
   const dispose=()=>{closed=true; for(const r of sources.values()) r.dispose(); sources.clear();};
   async function get(i:number) {
@@ -139,9 +135,7 @@ export async function adaptiveReader(film:NonNullable<import("./ipfsSitePackage"
     if(cached)return cached;
     // Считаем проверенные байты сети, а не размер маленького чтения из кэша декодера.
     const file=film.file(i,alive,(bytes,seconds)=>{
-      if(bytes<16384)return;
-      const measured=Math.min(rates.at(-1)!*4,bytes/seconds);
-      speed=speed ? speed*0.55+measured*0.45 : measured;
+      selector.sample(bytes,seconds);
     });
     const r=await videoReader(file);
     const spec=film.tracks[i];
@@ -155,11 +149,14 @@ export async function adaptiveReader(film:NonNullable<import("./ipfsSitePackage"
   }
   let first: VideoReader;
   try {first=await get(0);} catch(e){dispose();throw e;}
-  return {...first,dispose,async part(time, quality=-1){
+  return {...first,dispose,async part(time, quality=-1, playback={rate:1,reserve:0,stalled:false}){
     const start=performance.now();
-    const requested=Number.isInteger(quality)&&quality>=0&&quality<levels.length ? quality : next;
+    const continuous=previousEnd<0 || Math.abs(time-previousEnd)<0.05;
+    const auto=selector.select(playback,continuous);
+    const requested=Number.isInteger(quality)&&quality>=0&&quality<levels.length ? quality : auto;
+    selector.begin(requested);
     let use=requested;
-    const read=async(i:number)=>(await get(i)).part(Math.min(time,film.tracks[i].duration-0.001));
+    const read=async(i:number)=>(await get(i)).part(Math.min(time,film.tracks[i].duration-0.001),i,playback);
     let part:VideoPart;
     try{part=await read(use);}
     catch(e){
@@ -174,14 +171,9 @@ export async function adaptiveReader(film:NonNullable<import("./ipfsSitePackage"
     }
     if(!alive())throw new Error("Просмотр завершён.");
     const elapsed=(performance.now()-start)/1000;
-    const span=part.end-part.start;
-    const slow=elapsed>span*0.8;
-    stable=slow?0:stable+1;
+    selector.finish(use,part.end-part.start,elapsed,playback.rate,use!==requested,playback.reserve);
     current=use;
     previousEnd=part.end;
-    const target=chooseLevel(rates,speed || (elapsed<span*0.25?Infinity:0),current,slow);
-    next=target>current && stable<2 ? current : target;
-    if(next!==current)stable=0;
     return {...part,levels,quality:current};
   }};
 }

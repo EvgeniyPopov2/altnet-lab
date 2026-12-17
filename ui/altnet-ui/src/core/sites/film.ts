@@ -156,7 +156,14 @@ export function filmFile(track: FilmTrack, proof: ArrayBuffer, fetch: ReadVolume
   const cache = new Map<string,Uint8Array>();
   const {container,size,chunks,parts}=track;
   const check=()=>{ if (!active()) throw new Error("Вкладка закрыта."); };
-  return {container,size, async read(a,b) {
+  let planned=2;
+  return {container,size,
+    planRead(bytes) {
+      // Для последовательного HD-чтения собираем до 2 МиБ в границах одного
+      // тома. Диспетчер транспорта распределяет разные CID по хранителям.
+      planned=Number.isFinite(bytes)?Math.max(2,Math.min(8,Math.ceil(bytes/BLOCK))):2;
+    },
+    async read(a,b) {
     check();
     if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a<0 || b<=a || b>size || b-a>VOLUME) invalid();
     const result = new Uint8Array(b-a);
@@ -168,32 +175,37 @@ export function filmFile(track: FilmTrack, proof: ArrayBuffer, fetch: ReadVolume
         // В WebM таблица перемотки обычно лежит в хвосте. Если это тот же
         // том, два хранителя могут вернуть начало и индекс за один проход.
         const initial=container==="webm" && i===0 && parts.length===1 && !cache.size && chunks.length>2;
-        const batch=initial?[chunks[0],chunks.at(-1)!]:chunks.slice(i,Math.min((n+1)*COUNT,i+2));
-        const ids=[...new Set(batch.map(c=>c.toString()).filter(k=>!cache.has(k)))];
+        const batch=initial?[chunks[0],chunks.at(-1)!]:chunks.slice(i,Math.min((n+1)*COUNT,i+planned));
+        const plannedIds=[...new Set(batch.map(c=>c.toString()).filter(k=>!cache.has(k)))];
         const volume=parts[n].toString();
-        check();
-        const start=performance.now();
-        // При кратком обрыве повторяем запрос только текущего диапазона.
-        // Остаток трафика проверяет транспорт перед каждым сетевым чтением.
-        // Не повторяем получение при ошибке проверки содержимого.
-        let car:Uint8Array;
-        for(let attempt=0;;attempt++){
+        // Нативный клиент проверяет доказательство и разрешает не более двух
+        // CID за запрос. Каждая пара имеет собственные повторы и проверку.
+        for(let pos=0;pos<plannedIds.length;pos+=2) {
+          const ids=plannedIds.slice(pos,pos+2);
           check();
-          try{car=await fetch(ids,{volume,proof});break;}
-          catch(error){
-            if(attempt>=2)throw error;
+          const start=performance.now();
+          // При кратком обрыве повторяем запрос только текущего диапазона.
+          // Остаток трафика проверяет транспорт перед каждым сетевым чтением.
+          // Не повторяем получение при ошибке проверки содержимого.
+          let car:Uint8Array;
+          for(let attempt=0;;attempt++){
             check();
-            await new Promise(resolve=>setTimeout(resolve,300*2**attempt));
+            try{car=await fetch(ids,{volume,proof});break;}
+            catch(error){
+              if(attempt>=2)throw error;
+              check();
+              await new Promise(resolve=>setTimeout(resolve,300*2**attempt));
+            }
           }
-        }
-        check();
-        const {blocks}=await volumeBlocks(car,volume,ids);
-        check();
-        const useful=ids.reduce((sum,k)=>sum+blocks.get(k)!.bytes.length,0);
-        sample?.(useful,Math.max(0.001,(performance.now()-start)/1000));
-        for (const id of ids) {
-          if (cache.size>=24) cache.delete(cache.keys().next().value!);
-          cache.set(id,blocks.get(id)!.bytes.slice());
+          check();
+          const {blocks}=await volumeBlocks(car,volume,ids);
+          check();
+          const useful=ids.reduce((sum,k)=>sum+blocks.get(k)!.bytes.length,0);
+          sample?.(useful,Math.max(0.001,(performance.now()-start)/1000));
+          for (const id of ids) {
+            if (cache.size>=24) cache.delete(cache.keys().next().value!);
+            cache.set(id,blocks.get(id)!.bytes.slice());
+          }
         }
       }
       const bytes=cache.get(key)!;

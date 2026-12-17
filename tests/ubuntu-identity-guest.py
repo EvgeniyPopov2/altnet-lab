@@ -738,6 +738,24 @@ class Panel:
                 self.click(".browser-profile-import button","Получить через Yggdrasil")
                 wait(lambda:self.visible('iframe[title="Орбита"]') or self.visible('.browser-profile-import [role=alert]'),"публикация из карточки",45)
                 assert self.visible('iframe[title="Орбита"]')
+                if data.get("playback"):
+                    def start_player(read):
+                        self.b.script(native["WINDOW"]+"w.focus();b.focus();")
+                        x,y=read("""
+                          if (v.currentSrc || v.hasAttribute('src'))return false;
+                          v.removeAttribute("muted");v.muted=false;v.volume=1;
+                          const button=d.querySelector(".alt-media-load");
+                          f.scrollIntoView({block:"center",behavior:"instant"});
+                          button.scrollIntoView({block:"center",behavior:"instant"});
+                          const rect=f.getBoundingClientRect(),r=button.getBoundingClientRect();
+                          const x=r.x+r.width/2,y=r.y+r.height/2;
+                          if(d.elementFromPoint(x,y)!==button)return false;
+                          return [rect.x+f.clientLeft+x,rect.y+f.clientTop+y];
+                        """)
+                        dx,dy=self.b.script(native["WINDOW"]+"""
+                          const r=b.getBoundingClientRect();return [w.mozInnerScreenX+r.x,w.mozInnerScreenY+r.y];
+                        """)
+                        subprocess.run(["xdotool","mousemove",str(round(dx+x)),str(round(dy+y)),"click","1"],check=True)
                 if data.get("movie"):
                     def screen(js):
                         return self.b.panel("""
@@ -746,6 +764,19 @@ class Panel:
                           if(!v || f.sandbox.value!=="allow-scripts")return false;
                         """+js)
                     wait(lambda:screen("return !!d.querySelector('.alt-media-load') && !v.currentSrc;"),"видео до нажатия",25)
+                    if data.get("playback"):
+                        assert data.get("encode")
+                        def ready():
+                            if data.get("fixedHD"):
+                                assert screen("""
+                                  const option=d.querySelector("select[aria-label='Качество видео']");
+                                  if(option?.options[3]?.textContent!=='1080p')return false;
+                                  option.value='2';
+                                  option.dispatchEvent(new d.defaultView.Event('change',{bubbles:true}));
+                                  return option.value==='2';
+                                """)
+                            print('{"playing":true}',flush=True)
+                        return native["watch_video"](screen,lambda:start_player(screen),ready)
                     assert screen("v.muted=true;d.querySelector('.alt-media-load').click();return true;")
                     if data.get("large"):
                         wait(lambda:screen("return v.currentSrc.startsWith('blob:') && !v.error && v.currentTime>0.3 && v.videoHeight===720 && v.duration>77;"),"начало большой записи",75)
@@ -793,24 +824,7 @@ class Panel:
                         assert media("imgs["+str(i)+"].scrollIntoView();return true;")
                         wait(lambda:media("return imgs["+str(i)+"].naturalWidth>100;"),"прокрутка",40)
                     if data.get("playback"):
-                        def start_player():
-                            self.b.script(native["WINDOW"]+"w.focus();b.focus();")
-                            x,y=media("""
-                              if (v.currentSrc || v.hasAttribute('src'))return false;
-                              v.removeAttribute("muted");v.muted=false;v.volume=1;
-                              const button=d.querySelector(".alt-media-load");
-                              f.scrollIntoView({block:"center",behavior:"instant"});
-                              button.scrollIntoView({block:"center",behavior:"instant"});
-                              const rect=f.getBoundingClientRect(),r=button.getBoundingClientRect();
-                              const x=r.x+r.width/2,y=r.y+r.height/2;
-                              if(d.elementFromPoint(x,y)!==button)return false;
-                              return [rect.x+f.clientLeft+x,rect.y+f.clientTop+y];
-                            """)
-                            dx,dy=self.b.script(native["WINDOW"]+"""
-                              const r=b.getBoundingClientRect();return [w.mozInnerScreenX+r.x,w.mozInnerScreenY+r.y];
-                            """)
-                            subprocess.run(["xdotool","mousemove",str(round(dx+x)),str(round(dy+y)),"click","1"],check=True)
-                        return native["watch_video"](media,start_player,lambda:print('{"playing":true}',flush=True))
+                        return native["watch_video"](media,lambda:start_player(media),lambda:print('{"playing":true}',flush=True))
                     assert media("""if(v.currentSrc || v.hasAttribute('src'))return false;
                       v.muted=true;v.scrollIntoView();d.querySelector('.alt-media-load').click();return true;""")
                     wait(lambda:media("return !v.error && v.videoWidth===640 && v.currentTime>0.4;"),"видео",40)

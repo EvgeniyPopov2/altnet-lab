@@ -18,15 +18,19 @@ function movie(width,height,rate){
 }
 try{
   const encode=process.argv.includes("--encode");
-  const variants=encode?[]:[movie(320,180,210),movie(640,360,600)];
+  const variants=encode?[]:process.argv.includes("--auto-hd")?
+    [movie(640,360,650),movie(1280,720,2000),movie(1920,1080,4200)]:
+    [movie(320,180,210),movie(640,360,600)];
   if(encode){
     const path=join(dir,"input.mp4");
+    const streaming=process.argv.includes("--stream-hd");
+    const seconds=streaming?52:16;
     const resolution=process.argv.includes("--hd")?"1280x720":"1920x1080";
     try{
       execFileSync(process.env.ALTNET_TEST_FFMPEG||"ffmpeg",[
-        "-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=size="+resolution+":rate=24:duration=16",
-        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=16",
-        "-c:v","libx264","-g","48","-threads","2","-b:v","1030k","-preset","veryfast",
+        "-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=size="+resolution+":rate=24:duration="+seconds,
+        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration="+seconds,
+        "-c:v","libx264","-g","48","-threads","2","-b:v",streaming?"275k":"1030k","-preset","veryfast",
         "-c:a","aac","-b:a","80k","-metadata","title=source-only-metadata",path
       ],{windowsHide:true});
       variants.push(readFileSync(path).toString("base64"));

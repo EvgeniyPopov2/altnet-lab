@@ -28,7 +28,10 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       let level, stream, buffer, objectUrl, failed = false, started = false, full = false, resume = 0;
       // Одна заявка за раз. Измеряем ожидание вместе с проверкой CID и сборкой фрагмента.
       const events = ["seeking","timeupdate","waiting","play","pause","ratechange"];
-      let launchTimer;
+      let launchTimer, stalled = false;
+      const showQuality = () => {
+        if (level && target.videoHeight) level.options[0].textContent="Авто · "+target.videoHeight+"p";
+      };
       const cancelLaunch = () => {
         if (launchTimer !== undefined) clearTimeout(launchTimer);
         launchTimer = undefined;
@@ -47,7 +50,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         const seconds = Math.min(30, 10 + latency * 4 + jitter * 6 + penalty);
         return Math.min(30, rate * Math.min(seconds, 4 + warm * 3));
       };
-      const ask = at => {
+      const ask = (at,reserve=0) => {
         if (slot.pending || disposed || !slots.has(id)) return;
         askedAt = performance.now();
         ticket = position;
@@ -55,7 +58,9 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         button.disabled = true;
         button.textContent = "Загружаем…";
         target.setAttribute("aria-busy","true");
-        parent.postMessage({type:"altnet.media",id,at,quality:level?Number(level.value):-1},"*");
+        parent.postMessage({type:"altnet.media",id,at,quality:level?Number(level.value):-1,
+          reserve,rate:target.playbackRate,stalled},"*");
+        stalled=false;
       };
       const done = () => {
         slot.pending = false;
@@ -63,6 +68,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       };
       const reset = () => {
         cancelLaunch();
+        target.removeEventListener("resize",showQuality);
         if (objectUrl) URL.revokeObjectURL(objectUrl);
         stream = buffer = objectUrl = null;
         for (const type of events) target.removeEventListener(type, pump);
@@ -87,9 +93,11 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         if (event && ["seeking","play","pause"].includes(event.type)) cancelLaunch();
         if (!buffer || disposed || failed || target.ended || stream.readyState === "closed") return;
         const time = target.currentTime;
-        if (event?.type === "seeking") { anchor = time; position++; }
-        if (event?.type === "waiting" && time > 0 && !target.seeking && !target.paused)
+        if (event?.type === "seeking") { anchor = time; position++; stalled=false; }
+        if (event?.type === "waiting" && time > 0 && !target.seeking && !target.paused) {
+          stalled=true;
           penalty = Math.min(10, penalty + 4);
+        }
         if (buffer.updating || trimming || slot.pending || time >= target.duration - 0.02) return;
         const ranges = buffer.buffered;
         for (let i=0; i<ranges.length; i++) {
@@ -111,7 +119,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
             }
             // Граница звукового пакета может быть чуть раньше опорного кадра видео.
             const next = Math.abs(end - boundary) < 0.08 ? boundary : end;
-            if (next - time < ahead(time) && next < target.duration - 0.02) ask(next + 0.001);
+            if (next - time < ahead(time) && next < target.duration - 0.02) ask(next + 0.001, end - time);
             return;
           }
         }
@@ -151,7 +159,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
                 // сразу запустить ролик сам, перемотать или отменить воспроизведение.
                 if (target.paused && part.end < 3.9 && part.end < part.duration - 0.02) {
                   launchTimer = setTimeout(launch,4000);
-                  ask(part.end + 0.001);
+                  ask(part.end + 0.001, part.end);
                   return;
                 }
                 launch();
@@ -189,8 +197,9 @@ export const MEDIA_RUNTIME = String.raw`(() => {
               level.add(new Option("Авто","-1"));
               part.levels.forEach((v,i)=>level.add(new Option(v+"p",String(i))));
               target.after(level);
+              target.addEventListener("resize",showQuality);
             }
-            level.options[0].textContent="Авто · "+part.levels[part.quality]+"p";
+            showQuality();
           }
           if (!MediaSource.isTypeSupported(part.mime)) { fallback(); return; }
           if (stream) { append(part); return; }
@@ -232,4 +241,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "MMdvtTqZoUIRPH1eJZOxpu2OhaN1YegKIKZ1DiN22EM=";
+export const MEDIA_HASH = "fE6Vn7O35GCQPX96Tv2RHmZQKnkU74Yjvct4YVsTDFQ=";

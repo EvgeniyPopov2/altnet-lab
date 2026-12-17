@@ -1,6 +1,7 @@
 import { useEffect, useState, type RefObject } from "react";
 import { prepareLocalSite } from "../core/sites/localPreview";
 
+import { playbackState, type Playback } from "../core/sites/streamQuality";
 import type { VideoReader } from "../core/sites/videoReader";
 import type { MediaLoader } from "../core/sites/ipfsSitePackage";
 
@@ -25,9 +26,9 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
     let live = true;
     const queued = new Set<number>();
     const pending = new Set<number>();
-    const times = new Map<number, {at:number; quality:number}>();
+    const times = new Map<number, {at:number; quality:number; playback:Playback}>();
     const readers = new Map<number, VideoReader>();
-    async function segment(id: number, at: number, quality:number, active: () => boolean) {
+    async function segment(id: number, at: number, quality:number, playback:Playback, active: () => boolean) {
       let reader = readers.get(id);
       if (!reader) {
         const film=loadMedia?.film;
@@ -46,7 +47,7 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
         readers.set(id, opened);
         reader = opened;
       }
-      return reader.part(at,quality);
+      return reader.part(at,quality,playback);
     }
     let busy = false;
     async function flush() {
@@ -59,10 +60,10 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
         const source = frameRef.current?.contentWindow;
         const active = () => live && !!source && frameRef.current?.contentWindow === source;
         if (video !== undefined) {
-          const {at,quality} = times.get(video)!;
+          const {at,quality,playback} = times.get(video)!;
           times.delete(video);
           try {
-            const part = await segment(video, at, quality, active);
+            const part = await segment(video, at, quality, playback, active);
             if (part && active()) {
               pending.delete(video);
               source!.postMessage({ type: "altnet.media-result", id: video, part }, "*", [part.bytes.buffer]);
@@ -94,7 +95,7 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
       if (at !== undefined) {
         if (!Number.isFinite(at) || at < 0 || at > 86400) return;
         const quality=event.data.quality;
-        times.set(id,{at,quality:Number.isInteger(quality) && quality>=0 && quality<3 ? quality : -1});
+        times.set(id,{at,playback:playbackState(event.data),quality:Number.isInteger(quality) && quality>=0 && quality<3 ? quality : -1});
       } else {
         readers.get(id)?.dispose();
         readers.delete(id);
