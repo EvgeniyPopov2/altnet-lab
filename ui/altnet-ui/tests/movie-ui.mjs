@@ -8,7 +8,9 @@ import assert from "node:assert/strict";
 const builder=process.argv.includes("--builder");
 const autoHD=process.argv.includes("--auto-hd");
 const encoded=process.env.ALTNET_TEST_WEBM_DIR;
-assert(!(autoHD&&encoded));
+const cold=process.argv.includes("--start-guard");
+if(cold)assert(autoHD&&encoded);
+
 const files=encoded?await Promise.all([360,720,1080].map(async h=>({
   name:h+".webm",mimeType:"video/webm",buffer:await readFile(join(encoded,h+".webm")),
 }))):JSON.parse(execFileSync(process.execPath,["tests/movie-fixture.mjs","--buffer",...(autoHD?["--auto-hd"]:[])],{maxBuffer:(autoHD?84:12)*1024**2})).map((s,i)=>({
@@ -86,8 +88,18 @@ window.playMovie=async ([cid,builder])=>{
     if(!ctx)return new Uint8Array(car);
     if(!Array.isArray(ids)||ids.length>2)throw Error("Превышен размер запроса нативного клиента");
     await verifyFilmLink(new Uint8Array(ctx.proof),cid,ctx.volume);
+    (window.videoReads??=[]).push(ids.map(id=>info.tracks[0].chunks.findIndex(c=>String(c)===id)));
     const bytes=new Uint8Array(store.get(ctx.volume));
     await volumeBlocks(bytes,ctx.volume,ids);
+    if(window.guard){
+      // При 256 КиБ/с первая пара занимает две секунды. Первый переход
+      // на HD требует отдельного открытия и чтения на позиции просмотра.
+      if(window.videoReads.length===1)await new Promise(r=>setTimeout(r,2000));
+      if(!window.upgrade && info.tracks[1].parts.some(p=>p.toString()===ctx.volume)){
+        window.upgrade=window.reserve;
+        await new Promise(r=>setTimeout(r,4500));
+      }
+    }
     if(window.slow && info.tracks.at(-1).parts.some(p=>p.toString()===ctx.volume)){
       const delay=window.slow,started=performance.now();
       window.slow=0;
@@ -160,13 +172,26 @@ for(const engine of [firefox,chromium]){
   await page.locator("[data-film-result=saved]").waitFor({timeout:8000});
   assert.equal(await page.locator("[data-film-skipped]").getAttribute("data-film-skipped"),"1");
   const reads=await page.evaluate(()=>window.transferReads);
-  assert.equal(reads.length,autoHD?files.reduce((n,f)=>n+Math.ceil(f.buffer.length/8388608),0):encoded?4:2);
+  assert.equal(reads.length,files.reduce((n,f)=>n+Math.ceil(f.buffer.length/8388608),0));
   assert.equal(new Set(reads).size,reads.length);
   assert.equal(await page.locator("[data-film-resume]").count(),0);
   await page.evaluate(input=>window.playMovie(input),[address.slice(7),builder]);
   const frame=page.frameLocator("iframe");
   const v=frame.locator("video");
   await v.evaluate(el=>{el.muted=true;});
+  if(cold){
+    await v.evaluate(el=>{
+      el.dataset.waits="0";
+      el.addEventListener("waiting",()=>{if(el.currentTime>0&&!el.seeking)el.dataset.waits=String(+el.dataset.waits+1);});
+    });
+    await page.evaluate(()=>{
+      window.guard=true;
+      window.addEventListener("message",e=>{
+        if(e.source===document.querySelector("iframe").contentWindow && e.data?.type==="altnet.media")
+          window.reserve=e.data.reserve;
+      });
+    });
+  }
   await frame.getByText("Включить видео").click();
   await frame.locator("video[src]").waitFor({timeout:8000});
   await v.evaluate(el=>el.play());
@@ -183,7 +208,16 @@ for(const engine of [firefox,chromium]){
   if(autoHD){
     const select=frame.locator("select");
     await see(360);
-    await see(720);
+    if(encoded && process.env.ALTNET_EXPECT_FRONT)assert.deepEqual(await page.evaluate(()=>window.videoReads[0]),[0,1]);
+    await see(720,cold?10:0);
+    if(cold){
+      const seconds=await page.evaluate(()=>window.upgrade);
+      assert(seconds>=6,JSON.stringify({seconds,levels}));
+      assert.equal(await v.getAttribute("data-waits"),"0");
+      assert.deepEqual(errors,[]);
+      console.log(engine.name(),width,"cold HD",JSON.stringify(levels),"reserve",seconds.toFixed(2));
+      continue;
+    }
     await see(1080);
     assert.equal(await select.inputValue(),"-1");
     // Событие resize доставляется после обновления videoHeight.

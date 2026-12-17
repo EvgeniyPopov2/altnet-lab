@@ -17,14 +17,16 @@ export async function makeMovie(title:string, files:File[], progress:Progress, s
     throw Error("Укажите название и до трёх файлов общим размером до 1 ГиБ.");
   const parts:MoviePlan["parts"]=new Map();
   const tracks:FilmTrack[]=[];
-  let done=0,mime="";
+  let done=0,mime="",hint="";
   const {videoReader}=await import("./videoReader");
   for (const f of [...files].sort((a,b)=>a.size-b.size)){
     signal.throwIfAborted();
     if(!f.size || !/\.(webm|mp4)$/i.test(f.name))throw Error("Выберите WebM или MP4.");
     const container=/\.webm$/i.test(f.name)?"webm":"mp4";
+    let lastByte=0;
     const reader=await videoReader({size:f.size,container,read:async(a,b)=>{
       signal.throwIfAborted();
+      lastByte=Math.max(lastByte,b);
       return new Uint8Array(await f.slice(a,b).arrayBuffer());
     }}).catch(()=>null);
     if(!reader) throw Error("Не удалось прочитать видео. Проверьте дорожки и длительность.");
@@ -33,7 +35,13 @@ export async function makeMovie(title:string, files:File[], progress:Progress, s
       if(mime && mime!==reader.mime)throw Error("Для переключения нужны одинаковые контейнер и кодеки видео и звука.");
       if(typeof MediaSource!=="undefined" && !MediaSource.isTypeSupported(reader.mime))throw Error("Этот формат не поддерживается плеером.");
       mime=reader.mime;
-      await reader.part(0);
+      // Повторяем старт встроенного плеера на локальной младшей дорожке.
+      // Если индекс в конце, оставляем прежнее чтение начала вместе с хвостом.
+      const first=await reader.part(0);
+      if(!tracks.length && container==="webm" && lastByte<=2*BLOCK) {
+        if(first.end<3.9 && first.end<first.duration-0.02)await reader.part(first.end+0.001);
+        if(lastByte<=2*BLOCK)hint=' data-alt-head="'+(lastByte<=BLOCK?1:2)+'"';
+      }
     }finally{reader.dispose();}
     for(let i=0;i<Math.ceil(f.size/VOLUME);i++){
       signal.throwIfAborted();
@@ -54,7 +62,7 @@ export async function makeMovie(title:string, files:File[], progress:Progress, s
   const safe=title.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
   const html='<!doctype html><meta charset="utf-8"><title>'+safe+
     '</title><style>body{color-scheme:light dark;margin:0;background:#14191f;color:#f2f7fb;font:16px system-ui}main{max-width:1120px;margin:auto;padding:clamp(12px,4vw,48px)}h1{font-size:clamp(20px,4vw,32px);overflow-wrap:anywhere}video{display:block;width:100%;max-height:75vh;background:#080b0f;border-radius:12px}small{color:#abe2f7;letter-spacing:.14em}button{padding:10px 18px;margin:12px 0;background:#bceb7f;border:0;border-radius:9px;color:#18201f;font:inherit}@media(prefers-color-scheme:light){body{background:#f4f6f7;color:#18222c}small{color:#135f73}}</style>'+
-    '<main><small>ALTNET / ВИДЕО</small><h1>'+safe+'</h1><video controls playsinline preload="none" src="alt-film:0:"></video></main>';
+    '<main><small>ALTNET / ВИДЕО</small><h1>'+safe+'</h1><video controls playsinline preload="none" src="alt-film:0:"'+hint+'></video></main>';
   const index=await createSitePackage(title,[{path:"index.html",title,html}],new Map([["index.html",tracks]]));
   return {...index,title,tracks,parts};
 }

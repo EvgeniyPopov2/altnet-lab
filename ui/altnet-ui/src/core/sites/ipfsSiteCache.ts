@@ -111,10 +111,10 @@ export async function cachedAnonArchive(root:string):Promise<ArrayBuffer>{
 }
 
 // Экспорт конструктора не должен отправлять в сеть адрес из чужого шаблона.
-export async function cachedFilmTracks(root:string, profile:PrivacyProfile) {
+export async function cachedFilmIndex(root:string, profile:PrivacyProfile) {
   const bytes=await readCar(ipfsCacheKey(root,profile));
   if (!(bytes instanceof ArrayBuffer)) throw Error("Сначала откройте ссылку на ролик в этом профиле AltNet.");
-  return (await filmIndex(new Uint8Array(bytes),root)).tracks;
+  return filmIndex(new Uint8Array(bytes),root);
 }
 
 export async function readCachedSite(root: string, profile?: PrivacyProfile, path="index.html"): Promise<VerifiedSite | null> {

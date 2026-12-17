@@ -283,14 +283,21 @@ export async function mergeSiteSlices(replies:ArrayBuffer[],root:string,ids:stri
   return data.buffer;
 }
 
+// Любое другое значение означает обычное чтение. Подсказка из проверенной
+// страницы не меняет манифест, порядок CID или правила проверки томов.
+function startBlocks(html:string):0|1|2 {
+  const hint=/src="alt-media:\d+:" data-alt-head="([12])"/.exec(html)?.[1];
+  return hint==="1" ? 1 : hint==="2" ? 2 : 0;
+}
+
 export async function filmIndex(car:Uint8Array, root:string) {
   if(car.length>1024*1024) throw Error("Слишком большой индекс.");
   const {manifest,proof,blocks,sizes}=await checkedBlocks(car,root);
   const page=manifest.pages[0];
   if(manifest.pages.length!==1 || !page.film || page.assets || blocks.size!==sizes.size) throw Error("Это не страница ролика.");
-  readPage(page,blocks,true);
+  const {html}=readPage(page,blocks,true);
   await verifyTrackVolumes(page.film);
-  return {tracks:page.film,title:manifest.title,proof};
+  return {tracks:page.film,title:manifest.title,proof,startBlocks:startBlocks(html)};
 }
 
 /** Полный импорт и закрепление всегда требуют ВСЕ блоки. */
@@ -384,7 +391,8 @@ export async function openSitePage(root: string, path: string, fetch: (slice: Si
     };
   };
   if (tracks && loadMedia && assets) {
-    loadMedia.film={id:assets.length,tracks,file:(i,active,sample)=>filmFile(tracks[i],proof,fetch,active,sample)};
+    const head=startBlocks(pages.find(p=>p.path===path)?.html??"");
+    loadMedia.film={id:assets.length,tracks,file:(i,active,sample)=>filmFile(tracks[i],proof,fetch,active,sample,i===0?head:0)};
   }
   return { root, title: manifest.title, pages, loadMedia, assetCount: tracks ? (assets?.length??0)+1 : assets?.length, complete,
     ...(tracks ? {film:true} : {}) };

@@ -1,3 +1,5 @@
+import { BLOCK } from "./film";
+
 // Подсказка от встроенного плеера влияет только на выбор из проверенных
 // дорожек. В ней нет адресов, идентификаторов и данных других вкладок.
 export type Playback = { reserve: number; rate: number; stalled: boolean };
@@ -22,6 +24,7 @@ export class StreamQuality {
   private late=false;
   private current=0;
   private measured=0;
+  private opened=new Set<number>();
   private readonly rates:readonly number[];
   constructor(rates:readonly number[]) { this.rates=rates; }
 
@@ -51,8 +54,18 @@ export class StreamQuality {
       while(lower>0&&speed>0&&speed<this.rates[lower]*1.12)lower--;
       return lower;
     }
-    if(!this.cooldown&&this.fresh&&this.stable>=2&&current+1<this.rates.length&&reserve/rate>=2 &&
-       speed>this.rates[current+1]*1.4)return current+1;
+    const next=current+1;
+    if(!this.cooldown && this.fresh && this.stable>=2 && next<this.rates.length &&
+       speed>this.rates[next]*1.4) {
+      // Для новой дорожки нужно прочитать заголовок, найти точку входа
+      // и разобрать до двух групп кадров. Считаем полные пары блоков
+      // с учётом возможного смещения внутри первого блока. Время загрузки
+      // сравниваем с реальным запасом, уже поправленным на темп просмотра.
+      const pair=2*BLOCK;
+      const reads=Math.ceil((this.rates[next]*4+BLOCK)/pair);
+      const bytes=(reads+(this.opened.has(next)?0:1))*pair;
+      if(reserve/rate>=Math.max(2,1.5+bytes/this.speed))return next;
+    }
     return current;
   }
 
@@ -82,6 +95,7 @@ export class StreamQuality {
       this.cooldown=Math.max(0,this.cooldown-1);
       if(this.stable>=5)this.attempts=0;
     }
+    this.opened.add(level);
     this.current=level;
     this.stable=this.late?0:this.stable+1;
     if(this.late)this.fresh=false;

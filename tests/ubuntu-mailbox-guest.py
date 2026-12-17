@@ -809,14 +809,16 @@ def read_movie(cid,encoded=False,cold=False):
             phase="movie-auto-hd"
             def script(code):
                 return browser.script("const v=document.querySelector('video');"+code)
+            clicked=[]
             def activate():
                 assert script("if(v.currentSrc)return false;v.removeAttribute('muted');v.muted=false;v.volume=1;v.scrollIntoView();return true;")
                 button=client.call("WebDriver:FindElement",{"using":"css selector","value":".alt-media-load"})["value"]
+                clicked.append(time.monotonic()-start)
                 client.call("WebDriver:ElementClick",{"id":button[ws["native"]["ELEMENT"]]})
             stamps=[]
             metrics=ws["watch_video"](script,activate,lambda:stamps.append(round(time.monotonic()-start,2)))
             metrics.pop("series")
-            assert len(stamps)==1
+            assert len(stamps)==len(clicked)==1
         else:
             assert browser.script("""
               const v=document.querySelector("video");
@@ -857,7 +859,8 @@ def read_movie(cid,encoded=False,cold=False):
     if hd_reader:
         # Координатор проверяет dualReads после сохранения метрик. При отсутствии
         # второй выдачи сохраняем и качество, и суммарные счётчики без адресов.
-        return dict(text=text,started=stamps[0],playback=metrics,dualReads=dual,inventoryRequests=refresh,networkIncomingBytes=inbytes,delivery=delivery)
+        return dict(text=text,clicked=round(clicked[0],2),started=stamps[0],fromClick=round(stamps[0]-clicked[0],2),
+                    playback=metrics,dualReads=dual,inventoryRequests=refresh,networkIncomingBytes=inbytes,delivery=delivery)
     if not cold:assert dual>0
     assert 0<text<=low<high
     return dict(text=text,low=low,high=high,dualReads=dual,reused=reused,levels=[base,top],inventoryRequests=refresh,networkIncomingBytes=inbytes,resources=resources,monthly=budget)

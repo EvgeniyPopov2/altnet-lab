@@ -1,5 +1,6 @@
 import {it,expect,vi} from "vitest";
 import {BLOCK,VOLUME,filmFile,filmVolume,mergeVolumes} from "./film";
+import {createSitePackage,filmIndex,openSitePage} from "./ipfsSitePackage";
 
 it("ограничивает опережение HD восемью блоками и не переходит границу тома",async()=>{
   const data=new Blob(Array.from({length:34},(_,i)=>new Uint8Array(BLOCK).fill(i)));
@@ -62,4 +63,33 @@ it.each(["повреждение", "закрытие"])("останавлива�
   expect(fetchPair).toHaveBeenCalledTimes(3);
   expect(fetchPair.mock.calls[2][0]).toEqual(ids.slice(2,4));
   expect(sample).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["1",[0]], ["2",[0,1]], ["9",[0,3]], ["02",[0,3]], ["https://invalid",[0,3]]
+] as const)("ограничивает стартовую подсказку %s и сверяет данные по CID", async(hint,expected)=>{
+  const data=new Blob(Array.from({length:4},(_,i)=>new Uint8Array(BLOCK).fill(i+1)));
+  const v=await filmVolume(data,0);
+  const bytes=await v.car();
+  const ids=v.chunks.map(c=>c.toString());
+  const track={container:"webm" as const,duration:20,height:360,size:data.size,parts:[v.cid],chunks:v.chunks};
+  const html='<video src="alt-film:0:" data-alt-head="'+hint+'"></video>';
+  const movie=await createSitePackage("Старт",[{title:"Старт",path:"index.html",html}],new Map([["index.html",[track]]]));
+  const index=await filmIndex(movie.car,movie.root);
+  expect(index.startBlocks).toBe(hint==="1"?1:hint==="2"?2:0);
+  const calls:string[][]=[];
+  const page=await openSitePage(movie.root,"index.html",async(select,ctx)=>{
+    if(!ctx)return movie.car;
+    if(!Array.isArray(select))throw Error();
+    expect(ctx.volume).toBe(v.cid.toString());
+    calls.push(select);
+    return bytes;
+  });
+  const reader=page.loadMedia!.film!.file(0,()=>true);
+  expect(await reader.read(0,1)).toEqual(new Uint8Array([1]));
+  expect(calls).toEqual([expected.map(i=>ids[i])]);
+  // Ложная подсказка о расположении индекса не препятствует запросу хвоста.
+  expect(await reader.read(data.size-1,data.size)).toEqual(new Uint8Array([4]));
+  bytes[bytes.length-1]^=1;
+  await expect(page.loadMedia!.film!.file(0,()=>true).read(0,1)).rejects.toThrow("Повреждено");
 });

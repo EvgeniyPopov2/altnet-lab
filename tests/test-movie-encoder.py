@@ -18,6 +18,11 @@ def heights(w=1920, h=1080, seconds=4, cores=4, ram=4096, room=enc.LIMIT, ceilin
 
 
 class Policy(unittest.TestCase):
+    def test_front_index_budget(self):
+        self.assertGreaterEqual(enc.index_space(52),26*32)
+        self.assertLessEqual(enc.index_space(3600),128*1024)
+        self.assertEqual(enc.index_space(86400),0)
+
     def test_device(self):
         self.assertEqual(heights(), [360, 720, 1080])
         for cores, ram, levels in [(3, 4096, [360, 720]), (4, 2999, [360, 720]),
@@ -107,7 +112,12 @@ class RealClips(unittest.TestCase):
             self.assertEqual((w,h,fps),(height*16//9,height,24))
             self.assertAlmostEqual(duration,4,delta=.1)
             f.seek(0)
-            self.assertNotIn(b'source-only-metadata', f.read())
+            encoded=f.read()
+            self.assertNotIn(b'source-only-metadata', encoded)
+            self.assertIn(b'V_VP9',encoded[:4096])
+            # Точка входа Cues в SeekHead и сам индекс должны предшествовать первому кластеру.
+            first_cluster=encoded.index(bytes.fromhex('1f43b675'))
+            self.assertGreaterEqual(encoded[:first_cluster].count(bytes.fromhex('1c53bb6b')),2)
             f.seek(0)
             info=json.loads(subprocess.check_output(['/usr/bin/ffprobe','-v','error','-select_streams','v:0',
                                                      '-show_entries','packet=pts_time,flags','-of','json',

@@ -152,7 +152,7 @@ export async function mergeVolumes(replies: ArrayBuffer[], cid: string, wanted: 
   return merged.buffer;
 }
 
-export function filmFile(track: FilmTrack, proof: ArrayBuffer, fetch: ReadVolume, active: ()=>boolean, sample?:(bytes:number,seconds:number)=>void): VideoFile {
+export function filmFile(track: FilmTrack, proof: ArrayBuffer, fetch: ReadVolume, active: ()=>boolean, sample?:(bytes:number,seconds:number)=>void, startBlocks:0|1|2=0): VideoFile {
   const cache = new Map<string,Uint8Array>();
   const {container,size,chunks,parts}=track;
   const check=()=>{ if (!active()) throw new Error("Вкладка закрыта."); };
@@ -172,10 +172,12 @@ export function filmFile(track: FilmTrack, proof: ArrayBuffer, fetch: ReadVolume
       const key=chunks[i].toString();
       const n=Math.floor(i/COUNT);
       if (!cache.has(key)) {
-        // В WebM таблица перемотки обычно лежит в хвосте. Если это тот же
-        // том, два хранителя могут вернуть начало и индекс за один проход.
-        const initial=container==="webm" && i===0 && parts.length===1 && !cache.size && chunks.length>2;
-        const batch=initial?[chunks[0],chunks.at(-1)!]:chunks.slice(i,Math.min((n+1)*COUNT,i+planned));
+        // Подсказка меняет только опережение. Произвольный адрес или номер блока
+        // из разметки сюда не попадает. Старые WebM могут хранить индекс в конце.
+        const first=container==="webm" && i===0 && !cache.size;
+        const tail=first && !startBlocks && parts.length===1 && chunks.length>2;
+        const count=first && startBlocks ? startBlocks : planned;
+        const batch=tail?[chunks[0],chunks.at(-1)!]:chunks.slice(i,Math.min((n+1)*COUNT,i+count));
         const plannedIds=[...new Set(batch.map(c=>c.toString()).filter(k=>!cache.has(k)))];
         const volume=parts[n].toString();
         // Нативный клиент проверяет доказательство и разрешает не более двух

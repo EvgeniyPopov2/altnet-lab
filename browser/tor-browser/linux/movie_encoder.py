@@ -16,7 +16,15 @@ from fractions import Fraction
 MIB = 1024**2
 LIMIT = 1024*MIB
 CHUNK = 2*MIB
-RATES = {360: 650, 720: 2000, 1080: 4200}
+# Публикация кодируется один раз. Сохраняем полосу звука при любом разрешении.
+RATES = {360: 465, 720: 1440, 1080: 3150}
+
+
+def index_space(duration):
+    # Резерв перед первым кластером WebM под точки перемотки раз в две секунды.
+    # Очень длинные ролики оставляем со штатным индексом, без большого префикса.
+    size = 512 + 64 * math.ceil(duration / 2)
+    return size if size <= 128*1024 else 0
 
 
 class Rejected(Exception):
@@ -150,8 +158,10 @@ class Encoder:
                                   "-filter_threads", "1", "-threads", str(self.threads)]
         args += input_args(self.container)
         args += ["-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
-                 "-vf", filters, "-pix_fmt", "yuv420p", "-c:v", "libvpx", "-threads", str(self.threads),
-                 "-deadline", "realtime", "-cpu-used", "5", "-lag-in-frames", "0",
+                 "-vf", filters, "-pix_fmt", "yuv420p", "-c:v", "libvpx-vp9", "-threads", str(self.threads),
+                 "-deadline", "good", "-cpu-used", "4", "-lag-in-frames", "0",
+                 "-row-mt", "1", "-tile-columns", "1" if level["height"] >= 720 else "0",
+                 "-reserve_index_space", str(index_space(self.duration)),
                  "-b:v", str(level["rate"])+"k", "-g", str(2*self.fps), "-keyint_min", str(2*self.fps),
                  "-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "libopus", "-ac", "2",
                  "-ar", "48000", "-b:a", "96k", "-fflags", "+bitexact", "-f", "webm", "/proc/self/fd/1"]

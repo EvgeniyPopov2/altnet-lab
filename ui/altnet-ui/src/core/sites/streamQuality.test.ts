@@ -39,6 +39,20 @@ describe("Качество по реальной доставке блоков",
     load(2);
     expect(selector.select({...state,stalled:true},true)).toBe(1);
   });
+  it("оставляет запас под заголовок и полные пары блоков первого HD-перехода",()=>{
+    const selector=new StreamQuality([57400,144000,290000]);
+    // Первая пара приходит при открытии файла, до сборки фрагментов.
+    selector.sample(524288,2);
+    for(let i=0;i<3;i++){
+      selector.begin(0);
+      selector.finish(0,2,0.02,1,false,6);
+    }
+    // Для самой дорожки скорости достаточно. При 256 КиБ/с на три
+    // чтения с открытием потребуется около 6 с без запаса на колебания.
+    expect(selector.select({...state,reserve:6},true)).toBe(0);
+    expect(selector.select({...state,reserve:8},true)).toBe(1);
+    expect(selector.select({...state,reserve:8,rate:1.2},true)).toBe(0);
+  });
   it("учитывает скорость воспроизведения и сбрасывает повышение при перемотке",()=>{
     const {selector,load}=reader();
     load(0,500000,1);load(0,0);

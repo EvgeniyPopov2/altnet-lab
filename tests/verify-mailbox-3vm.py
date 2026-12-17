@@ -49,7 +49,7 @@ def main(installed=None,nodes=nodes):
     if preview_cache:sys.argv.remove("--preview-cache")
     hd="--stream-hd" in sys.argv[3:]
     if hd:
-        assert installed and set(sys.argv[3:])=={"--stream-hd","--movie","--auto","--mirror","--encode"}
+        assert installed and set(sys.argv[3:])-{"--cold-reader"}=={"--stream-hd","--movie","--auto","--mirror","--encode"}
         sys.argv.remove("--stream-hd")
     movie="--movie" in sys.argv[3:]
     mirror="--mirror" in sys.argv[3:]
@@ -505,6 +505,8 @@ def main(installed=None,nodes=nodes):
                 if not cold:assert result['movie']['dualReads']>0
                 log(result['movie'])
                 if hd:
+                    metrics=result['movie']
+                    assert 0<metrics['text']<=metrics['clicked']<metrics['started'] and metrics['fromClick']>0
                     monitor=runpy.run_path(str(root/'tests/ubuntu-workspace.py'))
                     monitor['check_auto_video'](result['movie']['playback'])
                     monitor['check_playback'](result['movie']['playback'])

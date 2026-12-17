@@ -483,7 +483,8 @@ class Panel:
                 tap(self.b,"[data-film-prepare]")
             else:self.click("[data-film-prepare]")
             for action in ("[data-film-store]","[data-film-result=saved]"):
-                wait(lambda:self.visible(action) or self.visible("[data-film-library] [role=alert]"),action,160)
+                wait(lambda:self.visible(action) or self.visible("[data-film-library] [role=alert]"),action,
+                     260 if op=="movie_publish" and data.get("encode") and action=="[data-film-store]" else 160)
                 assert self.visible(action),self.b.panel("return win.document.querySelector('[data-film-library] [role=alert]')?.textContent?.slice(0,125);")
                 if action=="[data-film-store]":
                     if data.get("encode"):

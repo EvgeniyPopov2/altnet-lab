@@ -44,6 +44,9 @@ export async function videoReader(file: VideoFile): Promise<VideoReader | null> 
     if (!vc || !vd || (audio && (!ac || !ad))) return unsupported();
     const codecs = [await video.getCodecParameterString(), ...(audio ? [await audio.getCodecParameterString()] : [])];
     if (codecs.some(c => !c || !/^[a-z0-9.-]{1,80}$/i.test(c))) return unsupported();
+    // Размер кадра меняет уровень vp09. Для WebM с профилем 0 и 8 битами
+    // MSE принимает общий идентификатор vp9. Конфигурацию потока сохраняем.
+    if(webm && vc==="vp9" && /^vp09\.00\.\d{2}\.08(?:\.01\.02\.02\.02\.00)?$/.test(codecs[0]!))codecs[0]="vp9";
     const mime = 'video/' + file.container + '; codecs="' + codecs.join(",") + '"';
     const frames = new EncodedPacketSink(video);
     const sound = audio && new EncodedPacketSink(audio);
