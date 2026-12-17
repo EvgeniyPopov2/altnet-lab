@@ -1,11 +1,13 @@
 import { ArrowRight, ArrowUpRight, MessageCircle, ShieldAlert, SlidersHorizontal } from "lucide-react";
+import type {ServerItem} from "./Servers";
+import {ProfileMark} from "../components/identity/ProfileCard";
 import { MotifArtwork, RoomMark } from "../design/MotifArt";
 import NetStatus from "../components/NetStatus";
 import type { PrivacyProfile } from "../core/policy/types";
 
 type Entry = { id: string; title: string; callsign?: string; subtitle?: string };
 type Props = {
-  contacts: Entry[]; servers: Entry[]; profile: PrivacyProfile; panic: boolean;
+  contacts: Entry[]; servers: ServerItem[]; profile: PrivacyProfile; panic: boolean;
   openDm: (id: string) => void; openServer: (id: string) => void;
   explore: () => void; openProfile: () => void; security: () => void; changeProfile: (p: PrivacyProfile) => void;
 };
@@ -13,11 +15,12 @@ type Props = {
 export default function WorkspaceHome({ contacts, servers, profile, panic, openDm, openServer, explore, openProfile, security, changeProfile }: Props) {
   return <div className="an-overview">
     <section className="an-community-board" aria-labelledby="an-home-servers">
-      <header><h1 id="an-home-servers">Ваши сообщества</h1>
+      <header><h1 id="an-home-servers">Ваши сообщества</h1>{servers[0]&&!servers[0].community&&<small>Примеры</small>}
         <button className="an-text-action" type="button" onClick={explore}>Найти сообщество <ArrowUpRight size={16}/></button></header>
+      {!servers.length&&<button type="button" className="cm-btn" onClick={explore}>Перейти в Путешествия <ArrowRight size={16}/></button>}
       <div className="an-server-tiles">{servers.map(server => <button className="an-server-tile" type="button" key={server.id}
         onClick={() => openServer(server.id)} aria-label={'Открыть сервер ' + server.title} data-plate={server.callsign}>
-        <span className="an-server-patch"><MotifArtwork motif="callsign" roomId={server.callsign ?? "air"}/></span>
+        <span className="an-server-patch">{server.community?<ProfileMark person={server.community.person}/>:<MotifArtwork motif="callsign" roomId={server.callsign ?? "air"}/>}</span>
         <span className="an-tile-label">{server.title}<ArrowUpRight size={15} aria-hidden="true"/></span>
       </button>)}</div>
     </section>

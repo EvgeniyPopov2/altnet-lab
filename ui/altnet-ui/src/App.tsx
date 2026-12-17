@@ -10,6 +10,8 @@ import "./workspaceAppearance.css";
 
 const BrowserAlt = lazy(() => import("./screens/BrowserAlt"));
 const SiteBuilder = lazy(() => import("./screens/SiteBuilder"));
+import {useCommunities} from "./core/communities/useCommunities";
+import {CommunityRoom} from "./screens/Community";
 import ExploreDiscover from "./screens/ExploreDiscover";
 import type { DmContact } from "./screens/Messages";
 const Messages = lazy(() => import("./screens/Messages"));
@@ -318,28 +320,30 @@ export default function App() {
     []
   );
 
-  const serverList: ServerItem[] = useMemo(
+  const examples: ServerItem[] = useMemo(
     () => [
-      { id: "wt", callsign: "studio-main", title: "War Thunder", subtitle: "текст/голос • 1.2k онлайн" },
-      { id: "cheb", callsign: "studio-library", title: "Cheburashka Lab", subtitle: "вики/файлы • 302 онлайн" },
-      { id: "altdev", callsign: "studio-notes", title: "AltNet Dev", subtitle: "вики/чат • 53 онлайн" },
-      { id: "mid", callsign: "me", title: "Midjourney", subtitle: "image-gen • 12k онлайн" },
+      { id: "wt", callsign: "studio-main", title: "War Thunder", subtitle: "Пример · текст/голос" },
+      { id: "cheb", callsign: "studio-library", title: "Cheburashka Lab", subtitle: "Пример · вики/файлы" },
+      { id: "altdev", callsign: "studio-notes", title: "AltNet Dev", subtitle: "Пример · вики/чат" },
+      { id: "mid", callsign: "me", title: "Midjourney", subtitle: "Пример · image-gen" },
     ],
     []
   );
 
+  const communities=useCommunities(account,profile,panic);
+  const serverList:ServerItem[]=communities.owner?communities.rows.filter(row=>row.joined).map(row=>({
+    id:row.id,title:row.name,subtitle:row.mine?"Мой сервер":row.person.callsign,community:row,
+  })):examples;
   const [selectedDmId, setSelectedDmId] = useState<string>(dmList[0]?.id ?? "henk");
-  const [selectedServerId, setSelectedServerId] = useState<string>(() => readChannelLink()?.serverId ?? serverList[0]?.id ?? "wt");
+  const [selectedServerId, setSelectedServerId] = useState<string>(() => readChannelLink()?.serverId ?? "");
 
   const selectedDm = useMemo(
     () => dmList.find((d) => d.id === selectedDmId) ?? dmList[0],
     [dmList, selectedDmId]
   );
 
-  const selectedServer = useMemo(
-    () => serverList.find((s) => s.id === selectedServerId) ?? serverList[0],
-    [serverList, selectedServerId]
-  );
+  const selectedServer=serverList.find(s=>s.id===selectedServerId) ??
+    examples.find(s=>s.id===selectedServerId) ?? (selectedServerId.includes(":")?undefined:serverList[0]);
 
   // Заголовок шапки
   const headerTitle = useMemo(() => {
@@ -395,6 +399,7 @@ export default function App() {
   const openServers = () => {
     setSiteSurface(null);
     setSection("servers");
+    setServerSearch("");
     setRail("servers");
     setMobilePanelOpen(true);
   };
@@ -649,7 +654,8 @@ export default function App() {
 
         {rail === "servers" && (
           <div className="flex flex-col h-full px-3">
-            <div className="text-xs text-white/60 px-2 mb-2">Серверы</div>
+            <div className="text-xs text-white/60 px-2 mb-2">{communities.owner?"Мои серверы":"Примеры серверов"}</div>
+            <button type="button" className="cm-btn cm-find" data-server-discover onClick={openExplore}><Compass size={17}/> Путешествия</button>
             <div className="rounded-xl bg-white/5 border border-white/10 p-2 mb-2">
               <input
                 placeholder="Поиск серверов"
@@ -665,8 +671,9 @@ export default function App() {
                   key={s.id}
                   title={s.title}
                   callsign={s.callsign}
+                  person={s.community?.person}
                   subtitle={s.subtitle}
-                  active={selectedServerId === s.id}
+                  active={selectedServer?.id === s.id}
                   onClick={() => {
                     setSelectedServerId(s.id);
                     setSection("servers");
@@ -783,7 +790,15 @@ export default function App() {
                 </Suspense>
               )}
 
-              {section === "servers" && selectedServer && (
+              {section==="servers"&&!selectedServer&&<div className="an-explore cm-empty"><Compass size={32}/>
+                <h1>{serverList.length?"Выберите сервер":"Мои серверы"}</h1>
+                <p>Откройте «Путешествия», чтобы найти сообщество или создать своё.</p>
+                <button className="cm-btn cm-primary" onClick={openExplore}>Найти сообщество</button></div>}
+              {section==="servers"&&selectedServer?.community&&<CommunityRoom key={communities.scope+selectedServer.id}
+                row={selectedServer.community} hub={communities} explore={openExplore} video={()=>openVideo(selectedServer.id)}
+                contact={()=>{setTrustedDmId(selectedServer.community!.person.id);openMessages();setMobilePanelOpen(false);}}
+                site={openSharedSite}/>}
+              {section === "servers" && selectedServer && !selectedServer.community && (
                 <Suspense fallback={<div role="status" className="p-4 text-sm">Открываем раздел…</div>}>
                 <Servers
                   profile={profile}
@@ -801,9 +816,9 @@ export default function App() {
               {section === "video" && !siteSurface && <Suspense fallback={<p role="status">Открываем видео…</p>}>
                 {panic?<p>Просмотр остановлен в режиме «Паника».</p>:
                   <VideoHub key={profile+videoTag+account.profiles?.[profile].id} profile={profile} initialTag={videoTag}
-                    servers={serverList} back={showServer} openProfile={openProfile}/>}
+                    servers={communities.owner?[...serverList,...examples]:examples} back={showServer} openProfile={openProfile}/>}
               </Suspense>}
-              {section === "explore" && <ExploreDiscover onOpenServer={showServer} servers={serverList} />}
+              {section === "explore" && <ExploreDiscover key={communities.scope} hub={communities} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>}
 
               {section === "mail" && <Mail profile={profile} />}
 
@@ -866,8 +881,8 @@ export default function App() {
               <BrowserAlt key={profile} privacyProfile={profile} onOpenBuilder={() => setSiteSurface("builder")}
                 onOpenContact={card=>{setInvitation(prev=>({value:card,sequence:prev.sequence+1}));openProfile();}}
                 returnTo={{
-                  label: section === "messages" ? trustedDm?.displayName ?? selectedDm.title : section === "servers" ? selectedServer.title : headerTitle,
-                  callsign: section === "messages" ? (trustedDm ? undefined : selectedDm.callsign) : section === "servers" ? selectedServer.callsign : undefined,
+                  label: section === "messages" ? trustedDm?.displayName ?? selectedDm.title : section === "servers" ? selectedServer?.title??headerTitle : headerTitle,
+                  callsign: section === "messages" ? (trustedDm ? undefined : selectedDm.callsign) : section === "servers" ? selectedServer?.callsign : undefined,
                   action: () => setSiteSurface(null),
                 }}
                 securityActions={{ panic, togglePanic: () => setPanic(!panic), openProfile }}

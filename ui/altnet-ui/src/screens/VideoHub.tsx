@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState,useSyncExternalStore} from "react";
 import {ArrowLeft,Bookmark,Check,ChevronRight,Clapperboard,Copy,History,Link2,Play,Plus,Search,ShieldCheck,Trash2,X} from "lucide-react";
 import {accountService,type ContactPreview,type Profile,type ProfileView} from "../core/identity/accountService";
+import {readAnnouncement} from "../core/communities/directory";
 import {defaultSign} from "../core/identity/profileShowcase";
 import {channelClips,movieTitle,recommendations,resumeAt,videoSelection,type Change,type Clip,type Listing,type Shelf} from "../core/sites/movieShelf";
 import {watchMovie} from "../core/sites/movieLibrary";
@@ -71,9 +72,10 @@ function Share({owner,profile,clip,servers,initialTag}:{owner:ProfileView;profil
   return <details className="vh-share">
     <summary>Мой канал · {style.items.length}/3</summary>
     {!owner.primary?<p>Менять карточку можно на основном устройстве.</p>:
+      current && readAnnouncement(current)?<p>Это объявление сообщества. Измените его в разделе «Серверы».</p>:
       !current && style.items.length>=3?<p>Все три места заняты. Уберите один материал в профиле.</p>:<>
       <label>Метка сообщества <select value={tag} onChange={e=>choose(e.target.value)}>
-        <option value="">Без метки</option>{servers.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}
+        <option value="">Без метки</option>{servers.map(s=><option key={s.id} value={s.community?.tag??s.id}>{s.community?s.title:"Пример · "+s.title}</option>)}
       </select></label>
       <p>Получатели полной карточки увидят знак, описание и подборку, включая название, метку и CID ролика. У них могут остаться копии.</p>
       <b dir="auto">{item.title}</b>
@@ -117,6 +119,8 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
   const marks=account.reputation?.[profile]??[];
   const network=profile==="anon"?"Tor":"Yggdrasil";
   const server=servers.find(s=>s.id===tag);
+  const movieTag=server?.community?.tag??tag;
+  const unavailable=tag.includes(":")&&!server;
   const channels=[owner,...owner.contacts];
   const person=channels.find(c=>c.id===channel);
   useEffect(()=>{
@@ -158,6 +162,7 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
   }
   const alert=error&&<p role="alert">{error}</p>;
   if(!shelf)return <div className="vh-page">{alert||<p role="status">Открываем подборки…</p>}</div>;
+  if(unavailable)return <div className="vh-page">Объявление недоступно. <button className="an-text-action" onClick={()=>show("Для вас")}>К видео</button></div>;
   const data=shelf;
   const follow=(c:ContactPreview)=>{
     const on=data.following.includes(c.id);
@@ -172,7 +177,7 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
   const q=query.toLocaleLowerCase("ru").trim();
   const matches=(s:string)=>s.toLocaleLowerCase("ru").includes(q);
   const rows:Listing[]=person?channelClips(person):channel?[]:tab==="Сохранённые"?data.saved:tab==="История"?data.history:
-    recommendations(owner,data,marks,{tag,following:tab==="Подписки"});
+    recommendations(owner,data,marks,{tag:movieTag,host:server?.community?.person.id,following:tab==="Подписки"});
   const found=rows.filter(c=>matches([c.title,c.tag,c.channel?.displayName,c.channel?.callsign,c.cid].join(" ")));
   const directory=tab==="Каналы"&&!channel;
   const cards=channels.filter(c=>matches(c.displayName+" "+c.callsign) && (directory||data.following.includes(c.id)));
@@ -206,7 +211,7 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
           <button className="vh-action" onClick={()=>void navigator.clipboard.writeText("ipfs://"+playing.cid).then(()=>copy(true),()=>fail("Скопируйте CID из строки ниже."))}><Copy size={16}/>{copied?"Скопировано":"Скопировать ссылку"}</button>
           <ReputationControl profile={profile} kind="content" id={playing.cid} label={playing.title}/></div>
         <code>{playing.cid}</code>
-        <Share key={playing.cid} profile={profile} clip={playing} owner={owner} servers={servers} initialTag={tag}/>
+        <Share key={playing.cid} profile={profile} clip={playing} owner={owner} servers={servers} initialTag={movieTag}/>
       </article>:<>
     <nav className="vh-row" aria-label="Видео">
       <div className="vh-tabs">{tabs.map(t=><button key={t} aria-label={t} title={t} aria-current={tab===t&&!channel&&!tag?"page":undefined} data-video-tab={t} onClick={()=>show(t)}>
@@ -215,7 +220,7 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
       <label><Search size={16}/><input aria-label="Поиск видео и каналов" placeholder="Найти в подборке" type="search" value={query} onChange={e=>{search(e.target.value);more(24);}}/></label>
     </nav>
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
-    {tag && <><h1>{server?.title??"#"+tag}</h1><p>Видео с меткой #{tag} из вашей карточки и карточек контактов. Метку выбирает владелец канала. Она не подтверждает членство на сервере.</p></>}
+    {tag && <><h1>{server?.title??"#"+tag}</h1><p>Видео с меткой #{movieTag} из вашей карточки и карточек контактов. Метку выбирает владелец канала. Она не подтверждает членство на сервере.</p></>}
     {person && <div className="vh-row vh-author"><ProfileMark person={person}/><div><h1>{person.displayName}</h1><p>{person.callsign} · {person.id.slice(0,10)}</p><p>{person.showcase?.bio}</p></div>{follow(person)}</div>}
     {tab==="История" && <div className="vh-row"><p>{profile==="anon"?"Просмотры доступны до блокировки профиля.":"Последние 80 просмотров хранятся на этом устройстве в зашифрованном виде."}</p>
       {!!data.history.length&&<button className="vh-action" onClick={()=>change({op:"forget"})}><Trash2 size={15}/>Очистить историю</button>}</div>}

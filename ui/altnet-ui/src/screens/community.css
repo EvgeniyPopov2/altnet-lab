@@ -1,0 +1,63 @@
+.cm-page,.cm-room,.cm-head,.cm-form,.cm-tile {overflow-wrap:anywhere;min-width:0}
+.cm-page,.cm-room {padding-top:clamp(8px,2vw,24px)}
+.cm-head,.cm-actions,.cm-form header,.cm-form footer {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.cm-head,.cm-form header {justify-content:space-between}
+.cm-head p,.cm-page p,.cm-room p,.cm-missing {font-size:14px;color:var(--an-muted);line-height:1.55}
+.cm-head h1+p,.cm-room h1+p {margin-top:7px}
+.cm-btn {display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 14px;min-height:40px;font:600 14px/1.35 "AltNet Manrope",sans-serif;border:1px solid var(--an-line);border-radius:9px;color:var(--an-ink);background:var(--an-panel)}
+.cm-btn:hover,.cm-btn[aria-pressed=true] {border-color:var(--an-accent);color:var(--an-accent);background:var(--an-soft)}
+.cm-btn:disabled {opacity:.55;cursor:default}
+.cm-btn svg,.cm-head>svg {flex:none}
+.cm-btn.cm-primary {background:var(--an-accent);color:var(--an-on-accent);border-color:transparent}
+.cm-btn.cm-primary:hover {filter:brightness(.93)}
+.cm-find {margin:0 0 12px;width:100%;justify-content:flex-start;color:var(--an-accent)}
+.cm-filter {margin-top:24px}
+.cm-filter .an-explore-search {flex:1 1 270px;max-width:none}
+.cm-page .an-filters {margin:12px 0 24px}
+.cm-page .an-filters button {border-radius:24px;padding:4px 13px}
+.cm-grid.an-directory {grid-template-columns:repeat(auto-fill,minmax(min(100%,282px),1fr));align-items:start;gap:16px}
+.cm-tile {background:var(--an-panel);border:1px solid var(--an-line);border-radius:14px;overflow:hidden}
+.cm-tile:focus-within,.cm-tile:hover {border-color:var(--an-accent)}
+.cm-horizon {height:95px;position:relative}
+.cm-horizon>svg:first-child {height:100%;width:100%;display:block}
+.cm-horizon>.bm-mark,.an-directory .cm-horizon>.bm-mark {width:54px;height:54px;position:absolute;left:15px;bottom:-16px;filter:drop-shadow(0 3px 4px #0005)}
+.cm-copy {padding:24px 18px 16px}
+.cm-copy small,.cm-proof span {font-size:13px;color:var(--an-muted)}
+.cm-copy h2,.cm-copy h1 {margin:4px 0 6px;font:700 22px/1.18 var(--an-display);letter-spacing:-.03em}
+.cm-copy .an-text-action,.cm-copy details .cm-btn {margin-top:12px}
+.cm-copy details summary {padding:10px 0 0;list-style:none;display:flex;align-items:center;justify-content:space-between}
+.cm-copy details[open] summary {padding-bottom:10px}
+.cm-caution,.cm-trust {font-size:13px;display:block;margin-top:8px;color:var(--an-warning)}
+.cm-trust {color:var(--an-safe)}
+.cm-proof {display:grid;gap:6px;min-width:0;margin:6px 0 12px}
+.cm-proof code,.cm-form code {display:block;white-space:normal;font-size:12px;background:var(--an-surface);padding:8px;border-radius:6px;color:var(--an-ink);overflow-wrap:anywhere}
+.cm-room {max-width:840px}
+.cm-room .cm-tile,.cm-room .an-card,.cm-missing,.cm-room>.an-text-action {margin:12px 0}
+.cm-room .cm-horizon {height:clamp(96px,15vw,184px)}
+.cm-room .cm-copy {padding:26px 20px 20px}
+.cm-room .cm-horizon>.bm-mark {width:74px;height:74px}
+.cm-actions {margin-top:18px;gap:8px}
+.cm-form,.cm-empty {display:grid;gap:14px;padding:clamp(12px,2vw,24px);max-width:640px;border:1px solid var(--an-line);border-radius:14px;margin:18px auto;background:var(--an-panel)}
+.cm-empty {justify-items:start}
+.cm-form h2 {font:700 22px/1.2 var(--an-display)}
+.cm-form label {min-width:0;display:grid;gap:6px;font-size:14px}
+.cm-form input,.cm-form select {height:42px;width:100%;min-width:0;padding:0 10px;border:1px solid var(--an-line);border-radius:7px;background:var(--an-bg);color:var(--an-ink);font-size:16px}
+.cm-room [role=alert],.cm-page [role=alert] {color:var(--an-danger)}
+.cm-missing .cm-btn {margin:10px 6px 0 0}
+.an-server-patch svg.bm-mark {width:58px;height:58px}
+.an-server-patch:has(.bm-mark) {display:grid;place-items:center;background:repeating-linear-gradient(130deg,var(--an-panel) 0 24px,var(--an-surface) 24px 25px)}
+.an-tile-label {overflow-wrap:anywhere}
+@media (max-width:540px){
+  .cm-filter {margin-top:16px;gap:8px}
+  .cm-btn {min-height:44px}
+  .cm-page .an-filters {margin-bottom:16px;gap:6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;padding-bottom:5px}
+  .cm-page .an-filters button {flex:none}
+  .cm-page .an-filters button {padding:5px 10px;min-height:36px}
+  .cm-page .cm-head>.cm-btn,.cm-actions .cm-btn {width:100%}
+  .cm-room .cm-copy {padding-inline:14px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .cm-tile,.cm-btn {transition:border-color .18s,background-color .18s}
+  .cm-tile:is(:hover,:focus-within) .cm-trail {animation:cm-flight 2s linear infinite}
+  @keyframes cm-flight {to {stroke-dashoffset:-32}}
+}

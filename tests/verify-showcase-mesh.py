@@ -233,11 +233,24 @@ def main(args):
                 passed("signedChannelOnKeeper")
                 report["view"]=b.cmd("video_hub",cid=args.cid,task="start")
                 passed("subscribedSavedAndPlayed")
+                if args.communities:
+                    assert a.cmd("community",cid=args.cid,task="announce")
+                    passed("ownerAnnounced")
+                    assert c.cmd("community",cid=args.cid,task="leave")
+                    passed("previewJoinedAndLeft")
+                    assert b.cmd("community",cid=args.cid,task="join")
+                    passed("joinedAndLocatedOwnersMovie")
                 b.cmd("restart")
                 assert b.cmd("unlock",password=passwords[1])==ids[1]
                 report["resumed"]=b.cmd("video_hub",cid=args.cid,task="resume")
                 assert abs(report["resumed"]["fromSeconds"]-report["view"]["pausedSeconds"])<.35
                 passed("subscriptionAndProgressAfterRestart")
+                if args.communities:
+                    assert b.cmd("community",cid=args.cid,task="reopen")
+                    passed("communityAfterRestart")
+                    assert a.cmd("community",cid=args.cid,task="withdraw")
+                    assert b.cmd("community",cid=args.cid,task="removed")
+                    passed("withdrawnByOwner")
                 report["accepted"]=True
                 return
             send(a,"Полевой атлас","trusted",1)
@@ -642,7 +655,9 @@ if __name__=="__main__":
     parser.add_argument("--encode",action="store_true",help="Подготовить три версии из одного исходника 1080p")
     parser.add_argument("--large",action="store_true",help="Большая запись, остановка, перезапуск, дозагрузка и перемотка")
     parser.add_argument("--video-hub",action="store_true",help="Подписка и продолжение просмотра после перезапуска")
+    parser.add_argument("--communities",action="store_true",help="Объявление сервера через карточку и вступление")
     args=parser.parse_args()
+    if args.communities and not args.video_hub:parser.error("--communities requires --video-hub")
     if args.video_hub and not (args.movie and args.mirror and not args.encode and not args.large):
         parser.error("--video-hub requires --movie --mirror without encoding or large fixture")
     if args.fixed_hd and not args.stream_hd:parser.error("--fixed-hd requires --stream-hd")

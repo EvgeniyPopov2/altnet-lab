@@ -1,3 +1,4 @@
+import {directory,readMemberships,type Membership} from "../communities/directory";
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
 import * as cryptoAccount from "./account";
@@ -556,6 +557,40 @@ export class AccountService {
       !pin.test(row.device) || !["pending","accepted","rejected","unknown"].includes(row.state)))
       throw Error("Некорректный ответ о доставке.");
     return result as {device:string;state:"pending"|"accepted"|"rejected"|"unknown"}[];
+  }
+  private membershipWrites:Promise<void>=Promise.resolve();
+  memberships(profile:Profile,owner:string,change?:Membership) {
+    checkProfile(profile);
+    const signal=this.begin();
+    const update=async()=>{
+      const current=()=>{
+        this.guard(signal);
+        const live=this.requireLive();
+        if(live.session.personas[profile].id!==owner || this.syncProfile()!==profile)throw Error(closed);
+        if(change?.join){
+          const snapshot=this.getSnapshot(),person=snapshot.profiles?.[profile];
+          if(!person || !directory(person,[],snapshot.reputation?.[profile]??[]).some(c=>!c.mine&&c.id===change.id))
+            throw Error("Объявление недоступно.");
+        }
+        return live.session;
+      };
+      const device=current().deviceIds[profile];
+      const key="altnet.communities.v1."+await digest(profile+"|"+owner+"|"+device);
+      const session=current(),raw=window.localStorage.getItem(key);
+      const saved=raw===null?[]:readMemberships(JSON.parse(await cryptoAccount.communityData(session,profile,"read",raw)));
+      current();
+      if(!change)return saved;
+      const next=saved.filter(id=>id!==change.id);
+      if(change.join)next.push(change.id);
+      const data=await cryptoAccount.communityData(current(),profile,"write",JSON.stringify(readMemberships(next)));
+      current();
+      if(window.localStorage.getItem(key)!==raw)throw Error("Список уже изменён.");
+      window.localStorage.setItem(key,data);
+      return next;
+    };
+    const work=this.membershipWrites.then(update);
+    this.membershipWrites=work.then(()=>{},()=>{});
+    return work;
   }
   private anonymousViews:Shelf["history"]=[];
   private shelfWrites:Promise<void>=Promise.resolve();

@@ -40,6 +40,10 @@ def devices(files):
     files['device-fixture.js']=fixture('device-tor')
 
 def main(installed=None,nodes=nodes):
+    communities="--communities" in sys.argv[3:]
+    if communities:
+        assert "--video-hub" in sys.argv[3:]
+        sys.argv.remove("--communities")
     video_hub="--video-hub" in sys.argv[3:]
     if video_hub:
         assert installed and set(sys.argv[3:])=={"--auto","--movie","--video-hub"}
@@ -521,9 +525,22 @@ def main(installed=None,nodes=nodes):
                     first=hub('node2','start')
                     again=hub('node2','resume')
                     assert abs(first["pausedSeconds"]-again["fromSeconds"])<.35
+                    if communities:
+                        def community(n,task):
+                            guests[n].send(dict(op='community',task=task,cid=cid))
+                            assert receive(n,'community-checked')['checked']
+                            log({'community':task,'node':n})
+                        community('node1','announce')
+                        community('node3','leave')
+                        community('node2','join')
                     order('node2','restart')
                     receive('node2','ready')
                     hub('node2','after-lock')
+                    if communities:
+                        community('node2','reopen')
+                        community('node1','withdraw')
+                        community('node2','removed')
+                        result['community']=dict(announced=True,joinedBoth=True,leave=True,reopened=True,withdrawn=True)
                     result['movie']=dict(signedChannel=True,view=first,resumed=again,privateHistoryCleared=True)
                     for n in nodes:order(n,'finish')
                     for n in nodes:receive(n,'finished');guests[n].finish()

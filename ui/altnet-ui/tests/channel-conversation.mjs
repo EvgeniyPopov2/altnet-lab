@@ -74,7 +74,11 @@ try {
       assert.equal(await draft.inputValue(),value);
       const count = await history.locator("article").count();
       await btn("Отправить").click();
-      await page.getByText("Отправка заблокирована",{exact:true}).waitFor();
+      const warning=page.getByText("Отправка заблокирована",{exact:true});
+      await warning.waitFor({state:"attached"});
+      const collapsed=page.locator('.security-coach-toggle[aria-expanded="false"]');
+      if(await collapsed.isVisible())await collapsed.click();
+      await warning.waitFor();
       assert.equal(await history.locator("article").count(),count);
       assert.equal(await draft.inputValue(),value);
       if (width === 1440) {

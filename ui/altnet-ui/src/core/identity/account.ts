@@ -238,6 +238,12 @@ export async function movieShelfData(session:AccountSession,profile:Profile,mode
   try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}
   finally {key.fill(0);}
 }
+export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string) {
+  const key=base64url.decode(owned(session).local.storageKey);
+  const type="altnet-communities-"+profile+"-v1+jwe";
+  try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}
+  finally {key.fill(0);}
+}
 export async function sealReputationData(session:AccountSession,value:string) {
   const key=base64url.decode(owned(session).local.storageKey);
   try { return await seal(REPUTATION_DATA,value,key); } finally { key.fill(0); }

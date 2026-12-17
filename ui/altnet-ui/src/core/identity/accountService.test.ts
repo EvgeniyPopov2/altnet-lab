@@ -28,6 +28,46 @@ async function endpoint(sha256:string) {
 }
 
 describe("Хранилище личности и адресная книга", () => {
+  it("запоминает только доступные серверы зашифрованно, с привязкой к профилю",async()=>{
+    let active:"fast"|"anon"="anon";
+    const service=new AccountService(memory(),undefined,()=>active);
+    await service.register(opts);
+    const {anon,fast}=service.getSnapshot().profiles!;
+    const b=new AccountService(memory());
+    await b.register(opts);
+    const peer=b.getSnapshot().profiles!.anon;
+    const tag="c123456789012345",id=peer.id+":"+tag;
+    const item={cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq",title:"#"+tag+" ◈1m Радио"};
+    await b.rename("anon",{name:opts.name,callsign:opts.callsign,showcase:{bio:"",glyph:"wave",palette:"lime",items:[item]}});
+    const values=new Map<string,string>();
+    const localStorage={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,s:string)=>values.set(key,s)};
+    vi.stubGlobal("window",Object.assign(new EventTarget(),{localStorage}));
+    vi.stubGlobal("BroadcastChannel",undefined);
+    try{
+      const join=()=>service.memberships("anon",anon.id,{id,join:true});
+      await expect(join()).rejects.toThrow();
+      await service.trustContact("anon",await b.exportCard("anon"),peer.id);
+      expect(await join()).toEqual([id]);
+      expect([...values.entries()].flat().join("")).not.toContain(tag);
+      active="fast";
+      await expect(join()).rejects.toThrow();
+      expect(await service.memberships("fast",fast.id)).toEqual([]);
+      active="anon";
+      const pending=service.memberships("anon",anon.id,{id,join:false});
+      service.lock();
+      await expect(pending).rejects.toThrow();
+      await service.unlock(password);
+      expect(await service.memberships("anon",anon.id)).toEqual([id]);
+      await service.setReputation("anon","person",peer.id,"blocked");
+      await expect(join()).rejects.toThrow();
+      expect(await service.memberships("anon",anon.id,{id,join:false})).toEqual([]);
+      const key=[...values.keys()][0];
+      values.set(key,"damaged");
+      await expect(service.memberships("anon",anon.id)).rejects.toThrow();
+      expect(values.get(key)).toBe("damaged");
+    }finally{vi.unstubAllGlobals();}
+  },20000);
+
   it("разделяет профили видео, шифрует подписки и не пишет анонимные просмотры на диск",async()=>{
     let active:"fast"|"anon"="anon";
     const service=new AccountService(memory(),undefined,()=>active);

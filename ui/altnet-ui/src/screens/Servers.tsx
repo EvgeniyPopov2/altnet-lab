@@ -27,6 +27,7 @@ export type ServerItem = {
   title: string;
   callsign?: string;
   subtitle?: string;
+  community?: import("../core/communities/directory").Community;
 };
 
 type ChannelKind = "text" | "wiki" | "files" | "voice";

@@ -17,6 +17,85 @@ WINDOW = "let w=Services.wm.getMostRecentWindow('navigator:browser'), b=w.gBrows
 NS = "{73a6fe31-595d-460b-a920-fcc0f8843232}"
 
 
+def community(browser, click, cid, profile, task, approve=None):
+    """Только временный профиль испытаний. У получателей ищем подписанную публикацию."""
+    import re
+    assert re.fullmatch("b[a-z2-7]{58}",cid) and profile in ("anon","fast")
+    assert task in ("announce","join","leave","reopen","withdraw","removed")
+    def visible(selector,timeout=25):
+        return wait(lambda:browser.panel("return !!win.document.querySelector(args[0])?.getClientRects().length;",selector),
+                    "сообщество "+selector.split('=')[0],timeout)
+    def press(selector):
+        visible(selector)
+        # После разблокировки переход ещё движется, а панель подсказок может
+        # оказаться поверх кнопки. Дожидаемся доступности для реальной мыши.
+        def ready():
+            return browser.panel("""
+              const doc=win.document,el=doc.querySelector(args[0]);
+              if(!el||el.disabled)return false;
+              el.scrollIntoView({block:'center',behavior:'instant'});
+              const r=el.getBoundingClientRect(),under=doc.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+              if(under?.closest('.security-coach')){
+                doc.querySelector('.security-coach button[title="Закрыть все"]')?.click();
+                return false;
+              }
+              return !!r.width&&!!r.height&&el.contains(under);
+            """,selector)
+        wait(ready,"доступность кнопки",15)
+        click(browser,selector)
+    # Переход через профиль работает и при повторном входе с того же адреса.
+    browser.panel("win.location.hash='#section/profile';return true;")
+    visible('[data-identity-state=unlocked]')
+    browser.panel("win.location.hash='#section/explore';return true;")
+    visible('[data-communities='+profile+']')
+    card='[data-community="'+cid+'"]'
+    room='[data-community-room="'+cid+'"]'
+    def publish():
+        target='[data-community-publish]'
+        visible(target)
+        if approve:approve(target)
+        else:press(target)
+    if task=="announce":
+        press('[data-community-create]')
+        visible('[data-community-source]')
+        assert browser.panel("""
+          const el=win.document.querySelector('[data-community-source]');
+          el.value=args[0];el.dispatchEvent(new content.Event('change',{bubbles:true}));
+          return el.value===args[0];
+        """,cid)
+        wait(lambda:browser.panel("return !!win.document.querySelector('[data-community-name]')?.value;"),"материал",12)
+        publish()
+        visible(room,45)
+        visible('[data-community-edit]')
+        return True
+    if task=="removed":
+        visible(".cm-missing",195)
+        return browser.panel("return !win.document.querySelector(args[0]);",card)
+    visible(card,195)
+    if task in ("join","leave"):
+        press(card+" summary")
+        visible(card+" .cm-proof")
+        assert browser.panel("return !win.document.querySelector('[data-community-open],iframe');")
+        press(card+" [data-community-join]")
+    else:press(card+" [data-community-open]")
+    visible(room)
+    if task=="withdraw":
+        press('[data-community-edit]')
+        press('[data-community-withdraw]')
+        publish()
+        visible("[data-communities]",45)
+        return browser.panel("return !win.document.querySelector(args[0]);",card)
+    assert browser.panel("return !win.document.querySelector('[data-community-edit]');")
+    if task=="leave":
+        press('[data-community-leave]')
+        press('[data-community-confirm]')
+        visible(card)
+        return browser.panel("return !win.document.querySelector('[data-community-open]');")
+    press('[data-server-video]')
+    visible('[data-video-open="'+cid+'"]')
+    return browser.panel("return !!win.document.querySelector('.vh-grid')?.textContent.includes('От владельца');")
+
+
 def video_hub(browser, click, cid, profile, task):
     """Только одноразовое окно испытаний. Выбираем ролик по CID из полученной карточки."""
     import re,time

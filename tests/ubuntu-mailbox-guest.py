@@ -1218,6 +1218,12 @@ def run():
                         send(status='published',cid=cid,refresh=refresh)
                     elif op=='movie-holder-return':
                         send(status='returned',seconds=return_movie_holder())
+                    elif op=='community':
+                        task=msg['task']
+                        phase="community-"+task
+                        checked=ws['community'](browser,click,msg['cid'],'anon',task,
+                            lambda selector:action('rename',{},selector))
+                        send(status='community-checked',checked=checked)
                     elif op=='video-hub':
                         task=msg['task']
                         phase="video-hub-"+task
@@ -1504,6 +1510,6 @@ if __name__=='__main__':
     except Exception as error:
         import traceback
         frames=[f.lineno for f in traceback.extract_tb(error.__traceback__) if Path(f.filename).name in
-                ('ubuntu-mailbox-guest.py','ubuntu-workspace.py','mailbox_bridge.py','bridge_runtime.py','tor-native-ui.py')]
+                ('ubuntu-mailbox-guest.py','ubuntu-workspace.py','ubuntu-password-driver.py','mailbox_bridge.py','bridge_runtime.py','tor-native-ui.py')]
         send(status='failed',phase=phase,lines=frames)
         sys.exit(1)

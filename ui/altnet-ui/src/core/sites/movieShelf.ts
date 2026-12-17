@@ -1,3 +1,4 @@
+import {readAnnouncement} from "../communities/directory";
 import type {ContactPreview, ProfileView} from "../identity/accountService";
 import type {Selection} from "../identity/profileShowcase";
 import type {ReputationEntry} from "../identity/reputation";
@@ -63,17 +64,19 @@ export function videoSelection(clip:Clip,tag=""):Selection {
   if(tag && !/^[a-z0-9-]{1,16}$/.test(tag))throw Error();
   const prefix="▶ "+(tag?"#"+tag+" ":"");
   const title=movieTitle(clip.title).replace(/^#[a-z0-9-]{1,16}\s+/,"");
-  return {cid:clean(clip).cid,title:(prefix+(title||"Видео")).slice(0,60).replace(/[\uD800-\uDBFF]$/,"").trim()};
+  // Название из файла не должно превращать обычную рекомендацию в объявление.
+  const label=tag&&/^◈1[a-z] /.test(title)?"Видео · "+title:title;
+  return {cid:clean(clip).cid,title:(prefix+(label||"Видео")).slice(0,60).replace(/[\uD800-\uDBFF]$/,"").trim()};
 }
 export function channelClips(person:ContactPreview):Listing[] {
   return (person.showcase?.items??[]).flatMap(item=>{
     const match=/^▶ (?:#([a-z0-9-]{1,16}) )?(.+)$/.exec(item.title);
     if(!match)return [];
-    try{return [{...clean({cid:item.cid,title:match[2]}),channel:person,tag:match[1]}];}
+    try{return [{...clean({cid:item.cid,title:readAnnouncement(item)?.name??match[2]}),channel:person,tag:match[1]}];}
     catch{return [];}
   });
 }
-export function recommendations(owner:ProfileView,shelf:Shelf,marks:ReputationEntry[],filter:{following?:boolean;tag?:string}={}):Listing[]{
+export function recommendations(owner:ProfileView,shelf:Shelf,marks:ReputationEntry[],filter:{following?:boolean;tag?:string;host?:string}={}):Listing[]{
   const ratings=new Map(marks.map(m=>[m.id,m.mark]));
   const clips=[owner,...owner.contacts].flatMap(channelClips);
   const ranked=clips.flatMap(clip=>{
@@ -84,8 +87,9 @@ export function recommendations(owner:ProfileView,shelf:Shelf,marks:ReputationEn
     if(source==="blocked"||content==="blocked")return [];
     const cautious=source==="caution"||content==="caution";
     const own=owner.id===channel.id;
-    const score=cautious?-1:(content==="trusted"?4:0)+(subscribed?2:0)+(source==="trusted"?1:0);
-    const reason=cautious?"Осторожно":content==="trusted"?"Вы доверяете ролику":subscribed?"Из подписок":
+    const official=!!filter.tag&&channel.id===filter.host;
+    const score=official?8:cautious?-1:(content==="trusted"?4:0)+(subscribed?2:0)+(source==="trusted"?1:0);
+    const reason=cautious?"Осторожно":official?"От владельца":content==="trusted"?"Вы доверяете ролику":subscribed?"Из подписок":
       source==="trusted"?"Вы доверяете каналу":own?"Мой канал":"Из карточки контакта";
     return [{clip:{...clip,reason},score}];
   });
