@@ -339,6 +339,43 @@ def mailbox_output():
     count=int(dict(row.split(': ') for row in (path/'io').read_text().splitlines())['wchar'])
     return (path.name,fields[19]),count
 
+def interrupt_transfer():
+    """Отключаем сеть только у личного процесса Tor одноразового профиля."""
+    assert media and not managed and (Path.home().parent.name.startswith("altnet-gecko-profile."))
+    assert Path.home().parent.parent==Path("/dev/shm")
+    sys.path.insert(0,str(linux))
+    try:
+        from bridge_tor import command
+        with ExitStack() as controls:
+            # Offline-процесс для локальных ключей не участвует в передаче.
+            active=[controls.enter_context(private_control(*pair,timeout=4)) for pair in private_pair()]
+            stream,=[item for item in active if item is not None]
+            process,_=mailbox_output()
+            policy=Path.home()/'.local/share/altnet/tor-replicas'
+            meter,=policy.glob('*/monthly-*.json')
+            def counter():
+                assert meter.resolve(strict=True)==meter and meter.stat().st_size<=1024
+                return json.loads(meter.read_bytes())['sent']
+            base=counter()
+            # Достаточно дождаться второго запроса. Реальный обрыв внутри
+            # ответа проверяется независимо по полученным байтам у читателя.
+            send(status='armed')
+            stop=time.monotonic()+50
+            while time.monotonic()<stop:
+                delta=counter()-base
+                if delta>=1280*1024:
+                    assert mailbox_output()[0]==process
+                    # После отключения владелец может закрыть control до GETCONF.
+                    # Требуем успешный ответ Tor, затем проверяем завершение
+                    # обоих процессов через блокировку одноразового профиля.
+                    command(stream,b'SETCONF DisableNetwork=1')
+                    send(status='interrupted',chargedDelta=delta)
+                    return
+                time.sleep(.005)
+            raise TimeoutError()
+    finally:sys.path.pop(0)
+
+
 def lock():
     global phase
     phase='lock'
@@ -1074,6 +1111,13 @@ def run():
                         send(status='published',cid=cid,refresh=refresh)
                     elif op=='movie-read':
                         send(status='played',metrics=read_movie(msg['cid'],msg.get('encoded',False),msg.get('cold',False)))
+                    elif op=='interrupt-range':
+                        phase='interrupt-range'
+                        interrupt_transfer()
+                        lock()
+                        locked=True
+                        wait(lambda:not private_pair(),phase,20)
+                        send(status='cut-confirmed')
                     elif op=='adaptive-range':
                         phase='adaptive-range'
                         ids=msg["ids"]
@@ -1091,7 +1135,9 @@ def run():
                           const after=await status();
                           return {bytes:car.byteLength,digest:ChromeUtils.base64URLEncode(hash,{pad:false}),
                             parallel:(after.parallelBlocks||0)-(before.parallelBlocks||0),split:after.lastSplit||[],
-                            reassigned:(after.reassignedBlocks||0)-(before.reassignedBlocks||0)};
+                            reassigned:(after.reassignedBlocks||0)-(before.reassignedBlocks||0),
+                            attachmentBytes:after.attachmentBytes||0,attachmentReused:after.attachmentReused||0,
+                            recovery:after.lastRecovery||null};
                         """,material,ids)
                         send(status='range',info=info)
                     elif op=='address-timed':

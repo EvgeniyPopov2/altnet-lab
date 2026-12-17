@@ -1247,6 +1247,7 @@ class Showcase:
         self.lookup.STALL_SECONDS = 4
         self.lookup.EVENT_SECONDS = 3
         self.latest_offer = None
+        self.offer_until = 0
         self.spares = spares
         self.offer_channel = None
         self.refresh_requested = asyncio.Event()
@@ -1315,6 +1316,7 @@ class Showcase:
         elif part_tag(offer["salt"],cid,group) not in offer["tags"]:return False
         self.receipt_version+=1
         self.latest_offer=offer
+        self.offer_until=time.monotonic()+150
         self.update_distribution(offer,None)
         self.cancel_receipt()
         emit(type="replicas",index=self.index,offer=offer,committed=True,selective=True)
@@ -1402,6 +1404,10 @@ class Showcase:
         timer.cancel()
         return reader,writer
 
+    def range_allowed(self,cid):
+        return (self.current() and self.card_verified and time.monotonic()<self.offer_until and
+                matches_copy(self.latest_offer,cid) and not self.latest_offer.get("relief") and not traffic.priority)
+
     @asynccontextmanager
     async def request(self, query, limit, *, parts_only=False):
         if "card" not in query and traffic.window:await traffic.window.require_budget()
@@ -1454,10 +1460,9 @@ class Showcase:
                 if parts_only:
                     # Проверка после установки TLS и до отправки CID. Полный архив
                     # от старого клиента не должен загружаться на каждый фрагмент.
-                    if (protocol not in (PROGRESSIVE,STREAMS) or not self.card_verified or
+                    if (protocol not in (PROGRESSIVE,STREAMS) or
                             set(query)!={"replica","select"} or not isinstance(query["select"],list) or
-                            not matches_copy(self.latest_offer,query["replica"]) or
-                            self.latest_offer.get("relief") or traffic.priority):raise ValueError()
+                            not self.range_allowed(query["replica"])):raise ValueError()
                 if "select" in query and protocol not in (PROGRESSIVE,STREAMS):
                     query={k:v for k,v in query.items() if k!="select"}
                 await _write(writer, query)
@@ -1566,6 +1571,7 @@ class Showcase:
                         # Опрос мог начаться до получения подтверждения в другом потоке.
                         if version!=self.receipt_version:continue
                         self.latest_offer=offer
+                        self.offer_until=time.monotonic()+150 if offer else 0
                         direct=self.update_distribution(offer,seed)
                         held=None
                         suggested=None
@@ -1688,7 +1694,7 @@ class Showcase:
             left = size
             while left:
                 if traffic.priority or (mirror is not None and not traffic.allowed()):raise ValueError()
-                if parts_only and not matches_copy(self.latest_offer,cid):raise ValueError()
+                if parts_only and not self.range_allowed(cid):raise ValueError()
                 await traffic.reserve(size-left,left,False)
                 data = await traffic.read(reader,min(left,SITE_CHUNK),mirror is not None)
                 traffic.count(incoming=len(data))

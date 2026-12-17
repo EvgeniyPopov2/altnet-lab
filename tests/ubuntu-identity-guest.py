@@ -527,6 +527,52 @@ class Panel:
                 return root;
             """)
             return dict(size=size,cid=cid) if large and op=="movie_publish" else cid
+        if op=="fast_cut_range":
+            # Закрываем только транспорт одноразового клиента. pidfd исключает
+            # повторное использование номера процесса между проверкой и сигналом.
+            import os,signal
+            assert Path.home()==Path("/tmp/home") and not Path("/etc/altnet-browser/mesh.json").exists()
+            pid=self.b.script("return Services.appinfo.processID;")
+            assert type(pid) is int and pid>1
+            children=set()
+            for group in (Path("/proc")/str(pid)/"task").iterdir():
+                try:children.update((group/"children").read_text().split())
+                except FileNotFoundError:pass
+            expected=b"/opt/altnet-browser/Browser/altnet-linux/voice_transport.py"
+            def is_worker(path):
+                return (path.stat().st_uid==os.getuid() and
+                        (path/"stat").read_text().rsplit(")",1)[1].split()[1]==str(pid) and
+                        (path/"cmdline").read_bytes().split(bytes([0]))[-3:]==[expected,b"--contact-air",b""] and
+                        b"HOME=/tmp/home" in (path/"environ").read_bytes().split(bytes([0])))
+            matches=[]
+            for child in children:
+                path=Path("/proc")/child
+                try:
+                    if is_worker(path):matches.append(path)
+                except (FileNotFoundError,ProcessLookupError,PermissionError):pass
+            path,=matches
+            handle=os.pidfd_open(int(path.name))
+            try:
+                assert is_worker(path)
+                # Индикатор начала отправки берём из локального бюджета профиля.
+                # Получатель независимо доказывает, что успел принять часть ответа.
+                policy=Path.home()/".local/share/altnet/replica-policy"
+                meter,=policy.glob("monthly-*.json")
+                def counter():
+                    assert meter.resolve(strict=True)==meter and meter.stat().st_size<=1024
+                    return json.loads(meter.read_bytes())["sent"]
+                start=counter()
+                end=time.monotonic()+35
+                print(json.dumps({"armed":True}),flush=True)
+                while time.monotonic()<end:
+                    delta=counter()-start
+                    if delta>=1280*1024:
+                        assert is_worker(path)
+                        signal.pidfd_send_signal(handle,signal.SIGTERM)
+                        return delta
+                    time.sleep(.005)
+                raise TimeoutError("Нет ожидаемой выдачи блоков, учтено "+str(delta))
+            finally:os.close(handle)
         if op=="movie_sources":
             return self.b.panel("""
               const [u]=await win.altNetRecords.batch('replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
@@ -558,6 +604,7 @@ class Panel:
                     best:u.stats?.chosenKiBps??0,other:u.stats?.alternativeKiBps??0,
                     dual:u.stats?.dualReads??0,sent:u.stats?.outgoingBytes??0,
                     parallel:u.stats?.parallelBlocks??0,split:u.stats?.lastSplit??[],reassigned:u.stats?.reassignedBlocks??0,
+                    recovery:u.stats?.lastRecovery??null,
                     reserve:u.reserve,stored:u.stats?.stored??0};
                 """,data["cid"])
             self.home()

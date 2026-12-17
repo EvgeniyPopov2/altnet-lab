@@ -792,7 +792,7 @@ class Sync:
             else:sock.close()
             raise
 
-    async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None,select=None,permitted=None):
+    async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None,select=None,permitted=None,progress=None):
         # Свой запрос в отдельном потоке TLS. Репутация, приглашения и звук не ждут файл.
         check(not p.get("own") and self.copies and self.copies.idle())
         await self.copies.window.require_budget()
@@ -813,6 +813,7 @@ class Sync:
             response=await self.read(reader)
             check(hmac.compare_digest(response["proof"],b64(mac(p["key"],"copy-server:"+nonce+challenge+digest))))
             check_route()
+            p["slice_route"]=chosen if response.get("slices") is True else None
             if permitted is not None:check(response.get("slices") is True)
             request={"cid":cid,"auto":size is not None,**({"via":True} if via else {})}
             if select is not None and size is None and not via and response.get("slices") is True:
@@ -833,9 +834,14 @@ class Sync:
                 while len(data)<length:
                     check_route()
                     check(size is None or self.copies.window.allows())
-                    count=min(192*1024,length-len(data))
+                    count=min((64 if permitted else 192)*1024,length-len(data))
                     await self.copies.window.debit(count,False)
-                    part=await self.copies.window.resources.read(reader,count,size is not None)
+                    read=self.copies.window.resources.read(reader,count,size is not None)
+                    if permitted is not None:
+                        # Молчание после начала ответа отличается от медленного чтения.
+                        part=await asyncio.wait_for(read,10)
+                        if progress:progress(len(part))
+                    else:part=await read
                     self.copies.incomingBytes+=len(part)
                     data.extend(part)
                 return bytes(data)

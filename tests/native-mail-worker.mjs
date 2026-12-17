@@ -931,6 +931,112 @@ test("некорректный диапазон Tor отклонён до отп
   assert.deepEqual(s.sent(),[]);
   await s.worker.close();
 });
+test("большой диапазон с одного источника продолжается у появившегося хранителя",async t=>{
+  const s=await keeperPair(t);
+  await s.update(1,null);
+  await s.emit({type:"replicas",index:0,selective:true,offer:replicaOffer(siteCid)});
+  const ids=Array.from({length:18},(_,i)=>"key"+i);
+  const seen=[];
+  const result=s.worker.lookupVolume(siteCid,()=>{},ids,async(_,cid,group,exact)=>{
+    assert.equal(cid,siteCid);
+    assert.ok(exact);
+    seen.push(...group);
+  });
+  const reply=async({lookup,index})=>{
+    await s.emit({type:"site",index,lookup,size:1,chunk:"Ag"});
+    await s.emit({type:"site",index,lookup,end:true});
+  };
+  await t.waitFor(()=>assert.ok(s.sent()[0]));
+  assert.equal(s.sent()[0].select.length,8);
+  await reply(s.sent()[0]);
+  await t.waitFor(()=>assert.ok(s.sent()[1]));
+  await s.emit({type:"replicas",index:1,selective:true,offer:replicaOffer(siteCid)});
+  await s.emit({type:"site",index:0,lookup:s.sent()[1].lookup,size:2,chunk:"AQ"});
+  await s.emit({type:"site",index:0,lookup:s.sent()[1].lookup,end:false});
+  for(let at=2;seen.length<ids.length;at++){
+    await t.waitFor(()=>assert.ok(s.sent()[at]));
+    assert.equal(s.sent()[at].index,1);
+    await reply(s.sent()[at]);
+  }
+  await result;
+  assert.deepEqual(seen,ids);
+  assert.deepEqual(s.worker.transfers().lastRecovery,
+    {blocks:18,requested:26,reassigned:8,retained:8,discardedBytes:1,replacements:1});
+  await s.worker.close();
+});
+test("при отказе обеих копий Tor без подтверждённой замены диапазон закрывается",async t=>{
+  const s=await keeperPair(t);
+  for(const index of [0,1])await s.emit({type:"replicas",index,selective:true,offer:replicaOffer(siteCid)});
+  const result=s.worker.lookupVolume(siteCid,()=>{},["a","b","c","d"],async()=>{});
+  const rejected=assert.rejects(result);
+  await t.waitFor(()=>assert.equal(s.sent().length,2));
+  for(const {lookup,index} of s.sent())await s.emit({type:"site",lookup,index,end:false});
+  await rejected;
+  assert.equal(s.sent().length,2);
+  assert.equal(s.worker.transfers().lastRecovery,undefined);
+  await s.worker.close();
+});
+for(const mode of ["обрыв","зависание","отзыв","другой CID","разгрузка","одновременный отказ"])
+test("замена во время чтения Tor, "+mode,async t=>{
+  const s=await keeperPair(t);
+  for(const index of [0,1]){
+    await s.emit({type:"replicas",index,selective:true,offer:replicaOffer(siteCid)});
+  }
+  const ids=Array.from({length:16},(_,i)=>"item"+i),done=new Set();
+  const result=s.worker.lookupVolume(siteCid,()=>{},ids,async(_,cid,group,exact)=>{
+    assert.equal(cid,siteCid);
+    assert.ok(exact);
+    for(const id of group){
+      assert.ok(!done.has(id));
+      done.add(id);
+    }
+  });
+  const reply=async({lookup,index})=>{
+    await s.emit({type:"site",index,lookup,size:1,chunk:"Ag"});
+    await s.emit({type:"site",index,lookup,end:true});
+  };
+  await t.waitFor(()=>assert.equal(s.sent().length,2));
+  await reply(s.sent()[0]);
+  await t.waitFor(()=>assert.equal(s.sent().length,3));
+  const pending=s.sent()[1],next=s.sent()[2];
+  await s.emit({type:"site",index:pending.index,lookup:pending.lookup,size:2,chunk:"AQ"});
+  // Третий контакт появился уже во время чтения, до этого его не было в списке.
+  await s.emit({type:"showcase",seq:3,index:2});
+  const offer=replicaOffer(mode==="другой CID"?"other":siteCid);
+  if(mode==="разгрузка")offer.relief=true;
+  await s.emit({type:"replicas",index:2,selective:true,offer});
+  if(mode==="отзыв")await s.emit({type:"replicas",index:2,offer:null});
+  const spare=!["другой CID","разгрузка","отзыв"].includes(mode);
+  if(mode==="зависание"){
+    // В планировщике один таймер на задержку. Передаём первые байты последней порции.
+    await s.emit({type:"site",index:next.index,lookup:next.lookup,size:2,chunk:"AQ"});
+    s.advance(16000);
+    s.scheduled.get(500)();
+    await t.waitFor(()=>assert.ok(s.writes.some(w=>w.lookup===next.lookup && w.cancel)));
+    await s.emit({type:"site",index:pending.index,lookup:pending.lookup,size:2,chunk:"Ag"});
+    await s.emit({type:"site",index:pending.index,lookup:pending.lookup,end:true});
+  }else{
+    await s.emit({type:"site",index:pending.index,lookup:pending.lookup,end:false});
+    if(spare)await t.waitFor(()=>assert.ok(s.sent()[3]));
+    if(mode==="одновременный отказ")await s.emit({type:"site",index:next.index,lookup:next.lookup,end:false});
+    else await reply(next);
+  }
+  for(let at=3;done.size<ids.length;at++){
+    await t.waitFor(()=>assert.ok(s.sent()[at]));
+    const req=s.sent()[at];
+    assert.ok(req.select.every(k=>!done.has(k)));
+    if(!spare)assert.equal(req.index,0);
+    await reply(req);
+  }
+  await result;
+  assert.equal(s.sent().some(r=>r.index===2),spare);
+  const rec=s.worker.transfers().lastRecovery;
+  assert.ok(rec.retained>=2 && rec.discardedBytes>0);
+  assert.equal(rec.requested,rec.blocks+rec.reassigned);
+  assert.equal(rec.replacements,Number(spare));
+  assert.deepEqual([...done].sort(),ids.slice().sort());
+  await s.worker.close();
+});
 for(const mode of ["полная","отказ","лишнее","блокировка","звонок"])
 test("адаптивные порции Tor, "+mode,async t=>{
   globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};

@@ -188,6 +188,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
       if(!part.length||part.length>32768)throw Error();
       job.bytes.set(part,job.offset);
       job.offset+=part.length;
+      job.progress?.(job.offset);
     }catch{job.abort();}
   }
   // Одна заявка на контакт. Очередь не хранит данные сайта и очищается
@@ -467,25 +468,46 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
   let turn=0;
   // Только разные подтверждённые владельцы, которые уже объявили этот CID.
   // В канал не попадают адреса других хранителей или идентификатор зрителя.
+  async function nextHolder(cid,owners,used,check){
+    const routes=[...(snapshot?.routes??[])].sort((a,b)=>rate(b.index)-rate(a.index));
+    for(const r of routes){
+      check();
+      const offer=offers.get(r.index),owner=snapshot.peers[r.index]?.issuer;
+      const eligible=()=>owner && owners.size<4 && !owners.has(owner) && !used.has(r.index) &&
+        snapshot.peers[r.index]?.issuer===owner && offer?.selective && offers.get(r.index)===offer &&
+        usable(r,offer,Date.now());
+      if(!eligible())continue;
+      const tag=await digest("altnet-replica-v1:"+offer.salt+":"+cid);
+      check();
+      // Два освободившихся канала могут одновременно искать замену.
+      if(!eligible() || !offer.tags.has(tag))continue;
+      owners.add(owner);
+      used.add(r.index);
+      return {r,owner,offer,cid,partsOnly:true};
+    }
+  }
+
   async function lookupVolume(cid,scope,select,verifyPart,options={}){
     valid();scope();
     if(!Array.isArray(select)||!select.length||select.length>64||new Set(select).size!==select.length||
        !/^b[a-z2-7]{58}$/.test(cid)||voicePriority)throw Error();
     const child=proc;
     if(child && !reads.size && select.length>=2){
-      const picks=[],owners=new Set();
-      const routes=[...(snapshot?.routes??[])].sort((a,b)=>rate(b.index)-rate(a.index));
-      for(const r of routes){
-        const offer=offers.get(r.index),owner=snapshot.peers[r.index]?.issuer;
-        if(!owner || owners.has(owner) || !offer?.selective || !usable(r,offer,Date.now()))continue;
-        if(!offer.tags.has(await digest("altnet-replica-v1:"+offer.salt+":"+cid)))continue;
-        picks.push({r,offer,cid,partsOnly:true});owners.add(owner);
-        if(picks.length===2)break;
+      const picks=[],owners=new Set(),used=new Set();
+      const check=()=>{
+        valid();scope();
+        if(child!==proc || voicePriority)throw Error();
+      };
+      while(picks.length<2){
+        const target=await nextHolder(cid,owners,used,check);
+        if(!target)break;
+        picks.push(target);
       }
-      valid();scope();
+      check();
       const a=rate(picks[0]?.r.index),b=rate(picks[1]?.r.index);
-      if(picks.length===2 && !reads.size && child===proc && !(b && a>=2*b && select.length===2)){
-        return parallelParts(child,picks,cid,scope,select,verifyPart);
+      if(!reads.size && ((picks.length===2 && !(b && a>=2*b && select.length===2)) ||
+         (picks.length===1 && select.length>=8))){
+        return parallelParts(child,picks,owners,used,cid,scope,select,verifyPart);
       }
     }
     const data=await lookup(cid,scope,options.whole?undefined:select,!!options.opening,!!options.refresh,verifyPart);
@@ -493,35 +515,40 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
     return [data];
   }
 
-  async function parallelParts(child,picks,cid,scope,select,verifyPart){
-    const queue=select.slice(),results=[],completed=[0,0],failed=new Set();
-    const deadline=Date.now()+105000;
-    let reassigned=0,grace;
+  async function parallelParts(child,picks,owners,used,cid,scope,select,verifyPart){
+    const queue=select.slice(),results=[],completed=new Map(),verified=new Set(),failed=new Set();
+    const deadline=Date.now()+105000,initial=new Set(picks.map(p=>p.r.index));
+    let requested=0,reassigned=0,retained=0,discardedBytes=0,grace;
     const session=()=>{
       scope();valid();
       if(child!==proc || phase!=="listening" || voicePriority || Date.now()>=deadline)throw Error();
     };
     async function receive(i){
-      const target=picks[i],{r}=target;
-      const check=()=>{
-        session();
-        if(!target.offer.selective || offers.get(r.index)!==target.offer ||
-           !usable(r,target.offer,Date.now()))throw Error();
-      };
       while(queue.length){
         session();
-        const own=rate(r.index),other=rate(picks[1-i].r.index);
+        const target=picks[i],{r}=target;
+        const check=()=>{
+          session();
+          if(snapshot.peers[r.index]?.issuer!==target.owner || !target.offer.selective ||
+             offers.get(r.index)!==target.offer || !usable(r,target.offer,Date.now()))throw Error();
+        };
+        const other=picks[1-i];
+        const ownRate=rate(r.index),otherRate=rate(other?.r.index);
         let count=select.length>=8?2:1;
-        if(own && other && own>=other*1.25)count*=2;
-        if(completed[i] && select.length>=16)count*=2;
-        if(failed.size)count=8;
-        if(queue.length===select.length && !failed.size)count=Math.min(count,select.length-1);
-        // Выдача порции синхронна. Пока запрос выполняется, его блоков в очереди нет.
+        if(ownRate && otherRate && ownRate>=otherRate*1.25)count*=2;
+        if(completed.has(r.index) && select.length>=16)count*=2;
+        if(!other || failed.has(other))count=8;
+        if(!requested && other)count=Math.min(count,select.length-1);
+        // Порция находится либо в очереди, либо у одного из хранителей.
         const ids=queue.splice(0,Math.min(8,count));
+        if(ids.some(id=>verified.has(id)))throw Error();
+        target.received=0;
         try{
           check();
+          if(reads.size>=2)throw Error();
           recentReads.set(r.index,++turn);
           const started=Date.now();
+          requested+=ids.length;
           const data=await download(child,r,cid,check,Math.min(deadline,started+45000),true,undefined,
             undefined,undefined,undefined,false,ids,target);
           check();
@@ -530,37 +557,50 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
           check();
           measured(r.index,data.byteLength,elapsed);
           results.push({first:select.indexOf(ids[0]),data});
-          completed[i]+=ids.length;
+          for(const id of ids)verified.add(id);
+          completed.set(r.index,(completed.get(r.index)??0)+ids.length);
         }catch{
           session();
-          failed.add(i);
+          failed.add(target);
+          activeVolumes.delete(target);
           cooldown.set(r.index,Date.now()+90000);
           queue.unshift(...ids);
+          retained=Math.max(retained,verified.size);
           reassigned+=ids.length;
-          return;
+          discardedBytes+=target.received;
+          const spare=await nextHolder(cid,owners,used,session);
+          session();
+          if(!spare || !queue.length)return;
+          picks[i]=spare;
+          activeVolumes.add(spare);
         }
       }
       // Переназначаем только молчащий запрос, когда второй канал уже свободен.
       const last=picks[1-i];
-      if(completed[i] && last.empty?.() && grace===undefined){
+      if(last?.empty?.() && grace===undefined){
         const cancelEmpty=last.cancelIfEmpty;
         grace=after(()=>cancelEmpty?.(),3000);
       }
     }
     for(const target of picks)activeVolumes.add(target);
     try{
-      const settled=await Promise.allSettled([receive(0),receive(1)]);
+      const settled=await Promise.allSettled(picks.map((_,i)=>receive(i)));
       session();
       if(settled.some(row=>row.status==="rejected"))throw Error();
-      if(queue.length && failed.size===1)await receive(failed.has(0)?1:0);
+      // Ошибка может вернуть порцию уже после завершения второго работника.
+      for(let i=0;queue.length && i<picks.length;i++)if(!failed.has(picks[i]))await receive(i);
       session();
-      if(queue.length || completed[0]+completed[1]!==select.length)throw Error("Проверенных блоков недостаточно");
-      if(completed.every(Boolean)){
+      if(queue.length || verified.size!==select.length)throw Error("Проверенных блоков недостаточно");
+      if(completed.size>1){
         countTransfer("dualReads");
         transfers.parallelBlocks=(transfers.parallelBlocks??0)+select.length;
-        transfers.lastSplit=completed.slice();
+        transfers.lastSplit=[...completed.values()];
       }
-      if(reassigned)transfers.reassignedBlocks=(transfers.reassignedBlocks??0)+reassigned;
+      if(reassigned){
+        transfers.reassignedBlocks=(transfers.reassignedBlocks??0)+reassigned;
+        transfers.lastRecovery={blocks:verified.size,requested,reassigned,retained,discardedBytes,
+          replacements:[...completed.keys()].filter(index=>!initial.has(index)).length};
+      }
       return results.sort((a,b)=>a.first-b.first).map(row=>row.data);
     }finally{
       if(grace!==undefined)cancel(grace);
@@ -845,7 +885,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
   function download(child,{index,expires},cid,scope,deadline,replica,mirror,assignment,parts,repair,via=false,select,target){
     return new Promise((resolve,reject)=>{
       const lookup=++request;
-      let watch;
+      let watch,lastProgress;
       const job={index,offset:0,mirror,replica,assignment,repair,select,partsOnly:target?.partsOnly,check(){
         valid();scope();
         if(proc!==child || Date.now()>=deadline || expires<=Date.now()/1000 ||
@@ -861,12 +901,21 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
         void child.stdin.write(JSON.stringify({lookup,cancel:true})+"\n").catch(()=>{});
       }};
       function checkScope(){
-        try{job.check();watch=after(checkScope,500);}catch{job.abort();}
+        try{
+          job.check();
+          if(lastProgress!==undefined && Date.now()-lastProgress>=10000)throw Error();
+          watch=after(checkScope,500);
+        }catch{job.abort();}
       }
       reads.set(lookup,job);
       if(target){
-        target.empty=()=>reads.get(lookup)===job && job.offset===0;
-        target.cancelIfEmpty=reason=>{if(target.empty())job.abort(reason);};
+        const empty=()=>reads.get(lookup)===job && job.offset===0;
+        target.empty=empty;
+        target.cancelIfEmpty=reason=>{if(empty())job.abort(reason);};
+        if(job.partsOnly)job.progress=size=>{
+          target.received=size;
+          lastProgress=Date.now();
+        };
       }
       watch=after(checkScope,500);
       void child.stdin.write(JSON.stringify({lookup,index,cid,mirror,parts,repair,select,...(target?.partsOnly?{partsOnly:true}:{}),...(via?{via:true}:{}),...(assignment?{striped:true}:{}),...(replica?{replica:true}:{})})+"\n").catch(()=>job.finish(false));

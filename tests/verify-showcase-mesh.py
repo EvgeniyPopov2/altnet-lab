@@ -322,6 +322,30 @@ def main(args):
                     assert c.cmd("fast_release")
                     wait(lambda:status(a),lambda r:r["relief"]==0,"relief cleared",40)
                     passed("completeRangeWithOnlyOneAvailableKeeper")
+                    if args.interrupt:
+                        # Перекрываем передачу на node3 во время следующей выборки.
+                        # Данные и хеш получаем из одной операции клиента на node1.
+                        old=status(a)["reassigned"]
+                        c.stdin.write(json.dumps({"op":"fast_cut_range"})+"\n")
+                        c.stdin.flush()
+                        assert json.loads(c.stdout.readline())=={"armed":True}
+                        started=time.monotonic()
+                        pending=pool.submit(a.cmd,"fast_batch",cid=args.cid,ids=blocks)
+                        reply=json.loads(c.stdout.readline())
+                        if "ok" not in reply:raise RuntimeError(str(reply.get("error","нет ответа"))[:160])
+                        cut=reply["ok"]
+                        at=time.monotonic()
+                        assert pending.result(timeout=115)==[size,digest]
+                        finished=time.monotonic()
+                        updated=wait(lambda:status(a),lambda row:row["reassigned"]>old,"возврат порции",12)
+                        rec=updated["recovery"]
+                        report["interrupted"]=dict(rec,seconds=round(finished-started,3),afterCut=round(finished-at,3),
+                            bytes=size,digestMatched=True,chargedDelta=cut)
+                        print("Range after interruption",report["interrupted"],flush=True)
+                        assert cut>=1280*1024 and rec["discardedBytes"]>0 and rec["retained"]>0
+                        assert rec["blocks"]==count and rec["requested"]==count+rec["reassigned"]
+                        assert updated["reassigned"]-old==rec["reassigned"] and 0<rec["reassigned"]<count
+                        passed("recoveredDuringReadWithoutRestart")
             elif args.neighbors:
                 car=media if args.progressive else args.fast_copies.read_bytes()
                 digest=hashlib.sha256(car).hexdigest()
@@ -495,6 +519,7 @@ if __name__=="__main__":
     method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
     parser.add_argument("--neighbors",action="store_true",help="Цепочка node1 → node2 → node3. Проверка отдельного согласия и чтения без автора")
     parser.add_argument("--demand",action="store_true",help="Проверить спрос по чтению разными владельцами и реакцию на заполнение хранилища")
+    parser.add_argument("--interrupt",action="store_true",help="Оборвать передачу в одноразовом профиле node3 во время выборки")
     parser.add_argument("--adaptive",action="store_true",help="Сравнить SHA-256 диапазона у двух хранителей и после просьбы разгрузить одного")
     parser.add_argument("--keeper-album",action="store_true",help="Восемь страниц вместо одной в проверке --keeper-rate")
     parser.add_argument("--keeper-rate",action="store_true",help="Измерить подтверждения у автора и выбор по скорости двух хранителей")
@@ -510,6 +535,7 @@ if __name__=="__main__":
     if args.network_center and not (args.large and args.movie and args.mirror):parser.error("--network-center requires --movie --mirror --large")
     if args.stream_video and not args.progressive:parser.error("--stream-video requires --progressive")
     if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")
+    if args.interrupt and not (args.adaptive and args.keeper_album):parser.error("--interrupt requires --adaptive --keeper-album")
     if args.adaptive and not args.keeper_rate:parser.error("--adaptive requires --keeper-rate")
     if args.keeper_album and not args.keeper_rate:parser.error("--keeper-album requires --keeper-rate")
     if args.keeper_rate and (not args.stream_video or args.neighbors):parser.error("--keeper-rate requires --stream-video and direct contacts")

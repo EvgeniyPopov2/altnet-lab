@@ -125,6 +125,7 @@ class FastCopies:
         self.dual_reads=0
         self.parallel_blocks=self.reassigned=0
         self.last_split=(0,0)
+        self.last_recovery=None
         self.slots={}
         self.demand=DirectDemand()
         self.outgoing=SendPressure()
@@ -320,6 +321,7 @@ class FastCopies:
                     resources=self.window.resources.report() if self.window.resources.ready else None,
                     viaStored=self.via_stored,dualReads=self.dual_reads,assisting=self.assignment is not None,
                     parallelBlocks=self.parallel_blocks,lastSplit=self.last_split,reassignedBlocks=self.reassigned,
+                    lastRecovery=self.last_recovery,
                     pending=job["id"] if job and job["auto"] and job.get("data") else None)
 
     async def refresh(self,source=None):
@@ -457,67 +459,110 @@ class FastCopies:
         for p in peers:
             if ready(p) and (not active or active[0]["id"]!=p["id"]):active.append(p)
             if len(active)==2:break
-        if len(active)!=2:return False
+        if not active:return False
+        # Для одного старого клиента сохраняем обычную передачу. Поддержку
+        # выборки запоминаем только для ранее проверенного TLS-маршрута.
+        if len(active)==1 and (len(ids)<8 or active[0].get("slice_route")!=active[0]["route"]):return False
         now=time.monotonic()
         speeds=[self.rate(p,now) for p in active]
         if len(ids)==2 and min(speeds)>0 and max(speeds)>=2*min(speeds):return False
 
-        # В каждый момент блок либо в очереди, либо у одного из двух
-        # проверенных контактов, либо уже проверен и больше не запрашивается.
         queue=list(ids)
         pieces={}
         header=None
-        completed=[0,0]
+        completed={}
+        owners={p["id"] for p in active}
+        devices={p["dev"] for p in active}
         failed=set()
-        reassigned=0
+        requested=reassigned=discarded=retained=0
+        routes={p["dev"]:p["route"] for p in active}
+        initial=len(active)
+        def running():
+            return self.idle() and self.download is job and time.monotonic()<job["until"]
+        def replace(i):
+            # Заново читаем локальные объявления. Никаких запросов с CID
+            # для поиска. Одно устройство и один владелец участвуют лишь раз.
+            if not queue or not running() or len(owners)>=4:return False
+            now=time.monotonic()
+            candidates=[p for p,_ in self.live() if p["id"] not in owners
+                        and p["dev"] not in devices and ready(p)]
+            if not candidates:return False
+            p=max(candidates,key=lambda peer:self.rate(peer,now))
+            owners.add(p["id"])
+            devices.add(p["dev"])
+            routes[p["dev"]]=p["route"]
+            active[i]=p
+            return True
+
         async def receive(i):
-            nonlocal header,reassigned
-            peer=active[i]
-            dev=peer["dev"]
-            route=peer.get("route")
-            def permitted():return ready(peer) and peer.get("route")==route
-            while queue and permitted():
+            nonlocal header,reassigned,requested,discarded,retained
+            while queue and running():
+                peer=active[i]
+                dev=peer["dev"]
+                route=routes[dev]
+                def permitted():
+                    return running() and ready(peer) and peer.get("route")==route
+                if dev in failed or not permitted():
+                    failed.add(dev)
+                    if replace(i):continue
+                    return
                 now=time.monotonic()
-                own,other=self.rate(peer,now),self.rate(active[1-i],now)
-                # Первая порция оставляет работу второму. Быстрый участник
-                # забирает следующие порции, не дожидаясь медленного.
+                own=self.rate(peer,now)
+                other=self.rate(active[1-i],now) if len(active)==2 else 0
                 batch=1 if len(ids)<8 else 2
                 if own and other and own>=1.25*other:batch*=2
-                if completed[i] and len(ids)>=16:batch*=2
-                if failed:batch=8
-                n=min(8,batch,len(queue),len(ids)-1 if len(queue)==len(ids) and not failed else len(ids))
+                if completed.get(dev) and len(ids)>=16:batch*=2
+                if len(active)==1 or active[1-i]["dev"] in failed:batch=8
+                n=min(8,batch,len(queue))
+                if not requested and len(active)==2:n=min(n,len(ids)-1)
                 part=queue[:n]
                 del queue[:n]
+                if not pieces.keys().isdisjoint(part):raise ValueError()
+                requested+=n
+                received=0
+                def progress(size):
+                    nonlocal received
+                    received+=size
                 self.last_read[dev]=now
                 try:
                     data=await asyncio.wait_for(self.sync.fetch_copy(peer,job["cid"],None,
-                        select=part,setup_timeout=8,permitted=permitted),35)
+                        select=part,setup_timeout=8,permitted=permitted,progress=progress),35)
                     elapsed=time.monotonic()-now
                     prefix,blocks=await asyncio.to_thread(checked_slice,data,job["cid"],part)
                     if not permitted() or (header is not None and header!=prefix):raise ValueError()
                 except (OSError,ValueError,TypeError,KeyError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                    if not running():return
                     if permitted():self.slow_until[dev]=time.monotonic()+90
-                    failed.add(i)
+                    failed.add(dev)
                     queue[:0]=part
+                    retained=max(retained,len(pieces))
                     reassigned+=len(part)
+                    discarded+=received
+                    if replace(i):continue
                     return
                 header=prefix
                 pieces.update(blocks)
-                completed[i]+=len(part)
+                completed[dev]=completed.get(dev,0)+len(part)
                 self.measured(peer,route,sum(map(len,blocks.values())),elapsed)
-        # После выхода последнего работника может вернуться неудачная порция.
-        # Повтор получает только оставшийся участник, исходный запрос уже завершён.
-        await asyncio.gather(receive(0),receive(1))
-        if queue and len(failed)==1:await receive(1-next(iter(failed)))
-        if queue or not self.idle() or self.download is not job:return True
+        # Источник может оборваться после того, как второй разобрал очередь.
+        # Повторно назначаем только порции, для которых запрос уже завершён.
+        await asyncio.gather(*(receive(i) for i in range(len(active))))
+        if queue and running():
+            for i,p in enumerate(active):
+                if p["dev"] not in failed:await receive(i)
+                if not queue:break
+        if queue or not running():return True
         data=await asyncio.to_thread(combine_selected,header,pieces,job["cid"],ids)
-        if not self.idle() or self.download is not job:return True
-        job.update(data=data,source=active[0 if completed[0] else 1]["dev"])
-        if all(completed):
+        if not running():return True
+        job.update(data=data,source=next(iter(completed)))
+        if len(completed)>1:
             self.dual_reads+=1
             self.parallel_blocks+=len(ids)
-            self.last_split=tuple(completed)
+            self.last_split=tuple(completed.values())
         self.reassigned+=reassigned
+        if reassigned:
+            self.last_recovery=dict(blocks=len(ids),requested=requested,reassigned=reassigned,
+                retained=retained,discardedBytes=discarded,replacements=len(owners)-initial)
         return True
 
     async def pull(self,job,peers,size):

@@ -263,6 +263,77 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(m.report()["reassignedBlocks"],2)
         self.assertEqual(m.report()["dualReads"],0)
 
+    async def test_range_reselects_current_advertisements_after_disconnect(self):
+        for mode in ("new","gone","relief","same","expired","route","both","single"):
+            with self.subTest(mode=mode):
+                m=self.manager
+                m.offers.clear()
+                m.slow_until.clear()
+                m.last_read.clear()
+                m.rates.clear()
+                m.last_recovery=None
+                cid,ids,data=self.two_blocks(32)
+                a,b,c,d=self.peers
+                c["id"]=b["id"] if mode=="same" else "3"*64
+                if mode=="single":
+                    m.offers.pop(b["dev"])
+                    a["slice_route"]=a["route"]
+                calls=[]
+                seen=set()
+                first=asyncio.Event()
+                async def fetch(p,key,_,**options):
+                    group=options["select"]
+                    calls.append(p)
+                    self.assertTrue(options["permitted"]())
+                    if p is a and not first.is_set():
+                        first.set()
+                    elif (p is a and mode in ("both","single")) or p is b:
+                        await first.wait()
+                        if p is b or mode=="single":
+                            await asyncio.sleep(.01)
+                            salt="7"*32
+                            offer=dict(salt=salt,tags=[fast.tag(salt,cid)])
+                            if mode=="relief":offer["relief"]=True
+                            m.observe(c,offer)
+                            if mode=="gone":m.observe(c,None)
+                            if mode=="expired":m.offers[c["dev"]]=(0,offer)
+                            if mode=="route":c["failed"]=True
+                        options["progress"](8192)
+                        raise ConnectionResetError()
+                    if p is a and len(calls)>2:await asyncio.sleep(.03)
+                    self.assertTrue(seen.isdisjoint(group))
+                    seen.update(group)
+                    return fast.select_car(data,key,group)
+                self.sync.fetch_copy.side_effect=fetch
+                m.lookup(cid,ids)
+                await m.download["task"]
+                self.assertEqual(m.download["data"],data)
+                self.assertEqual(seen,set(ids))
+                rec=m.report()["lastRecovery"]
+                self.assertGreaterEqual(rec["retained"],2)
+                self.assertEqual(rec["requested"],32+rec["reassigned"])
+                self.assertGreaterEqual(rec["discardedBytes"],8192)
+                use=mode in ("new","both","single")
+                self.assertEqual(c in calls,use)
+                self.assertEqual(rec["replacements"],int(use))
+                m.discard(m.download)
+                c.pop("failed",None)
+
+    async def test_no_retry_after_lock_during_range(self):
+        cid,ids,data=self.two_blocks(16)
+        m=self.manager
+        for p in self.peers[2:]:
+            m.observe(p,dict(salt="a"*32,tags=[fast.tag("a"*32,cid)]))
+        async def fetch(p,key,_,**options):
+            m.closed=True
+            raise ConnectionResetError()
+        self.sync.fetch_copy.side_effect=fetch
+        m.lookup(cid,ids)
+        await m.download["task"]
+        self.assertIsNone(m.download)
+        self.assertLessEqual(self.sync.fetch_copy.await_count,2)
+        self.assertFalse(m.report()["lastRecovery"])
+
     async def test_new_route_mid_download_does_not_inherit_grant(self):
         cid,ids,data=self.two_blocks(8)
         m=self.manager

@@ -78,13 +78,22 @@ def main(installed=None,nodes=nodes):
     if timing:
         assert rate
         sys.argv.remove('--receipt-time')
+    spare='--spare' in sys.argv[3:]
+    if spare:
+        assert '--interrupt' in sys.argv
+        sys.argv.remove('--spare')
+    interrupt='--interrupt' in sys.argv[3:]
+    if interrupt:
+        assert not rate and '--adaptive' not in sys.argv
+        assert '--keeper-album' in sys.argv[3:] and '--race-keepers' in sys.argv[3:]
+        sys.argv.remove('--interrupt')
     adaptive='--adaptive' in sys.argv[3:]
     if adaptive:
         assert '--race-keepers' in sys.argv[3:]
         sys.argv.remove('--adaptive')
     album='--keeper-album' in sys.argv[3:]
     if album:
-        assert rate or adaptive
+        assert rate or adaptive or interrupt
         sys.argv.remove('--keeper-album')
     if rate:
         assert '--race-keepers' in sys.argv[3:]
@@ -142,7 +151,7 @@ def main(installed=None,nodes=nodes):
     survivor='node2' if '--survivor-node2' in sys.argv[3:] else 'node3'
     if distributed:
         assert showcase and not offline and '--auto' in sys.argv[3:]
-        nodes+=('reader','third') if striped or failover or demand else ('reader',)
+        nodes+=('reader','third') if striped or failover or demand or spare else ('reader',)
     if offline:assert showcase and '--auto' in sys.argv[3:]
     auto='--auto' in sys.argv[3:]
     bridges='--bridges' in sys.argv[3:]
@@ -249,7 +258,7 @@ def main(installed=None,nodes=nodes):
             cards[n]=receive(n,'card')['card']
             assert set(cards[n])=={'token','issuer','device'}
         assert len({c['issuer'] for c in cards.values()})==len(nodes)
-        log('five independent identities' if striped or failover or demand else 'four independent identities' if distributed else 'three independent identities')
+        log('five independent identities' if striped or failover or demand or spare else 'four independent identities' if distributed else 'three independent identities')
         # Для копий проверяем цепочку. Читатель не получает даже исходную
         # карточку автора, единственным общим контактом остаётся хранитель.
         links={n:[m for m in nodes if n!=m and (not offline or 'node2' in (n,m))] for n in nodes}
@@ -292,6 +301,11 @@ def main(installed=None,nodes=nodes):
         elif race:
             links={'node1':['node2','node3'],'node2':['node1','reader'],
                    'node3':['node1','reader'],'reader':['node2','node3']}
+            if spare:
+                links['third']=['node1','reader']
+                links['node1'].append('third')
+                links['reader'].append('third')
+                result.update(thirdHost='node2')
             result.update(readerOnlyKnowsCustodians=True,readerHost='node1')
         elif distributed:
             links={'node1':['node2','node3'],'node2':['node1'],'node3':['node1'],'reader':[survivor]}
@@ -377,7 +391,7 @@ def main(installed=None,nodes=nodes):
                 # не открывает сайт и не закрепляет конкретный CID вручную.
                 # Для медиа включаем node3 последним, чтобы после отключения
                 # третьего участника пришлось использовать контрольные полосы.
-                initial=[n for n in nodes if n!='reader' and not ((failover or demand) and n=='third')
+                initial=[n for n in nodes if n!='reader' and not ((failover or demand or spare) and n=='third')
                          and not (striped and media and n=='node3')]
                 def opt_in():
                     for n in initial:
@@ -788,10 +802,34 @@ def main(installed=None,nodes=nodes):
                     result['stopped'].append(n)
                     log(n+' stopped')
                 if race:
+                    if spare:
+                        # Третья копия появляется после просьбы о разгрузке.
+                        # Координатор не выдаёт профильному клиенту исходный файл.
+                        order('third','distribution')
+                        receive('third','configured')
+                        order('node3','pressure')
+                        receive('node3','configured')
+                        limit=time.monotonic()+300
+                        while True:
+                            order('third','auto-copy')
+                            if receive('third','copy')['present']:break
+                            order('third','keeper-progress')
+                            point=receive('third','progress')['counts']
+                            if progress.get('third')!=point:
+                                log(dict(holder='third',counts=point))
+                                progress['third']=point
+                            if time.monotonic()>limit:raise TimeoutError("No third copy")
+                            time.sleep(3)
+                        order('node3','release-pressure')
+                        receive('node3','configured')
+                        holders=(*holders,'third')
+                        result['automaticCopies']=list(holders)
+                        log('third custodian independently stored the publication')
                     assert links['reader']==list(holders)
                     stop_client('node1')
                     result['keeperTrials']=[]
-                    for mode in ('cold','both','node2-offline'):
+                    modes=('cold','interrupted') if interrupt else ('cold','both','node2-offline')
+                    for mode in modes:
                         if mode=='cold':
                             for n in holders:order(n,'restart')
                             for n in holders:receive(n,'ready')
@@ -809,10 +847,46 @@ def main(installed=None,nodes=nodes):
                             until_ready=time.monotonic()+180
                             while True:
                                 order('reader','card-status')
-                                if receive('reader','cards')['counts']==[2,2]:break
+                                if receive('reader','cards')['counts']==[len(holders)]*2:break
                                 if time.monotonic()>until_ready:raise TimeoutError('No cards after restart')
                                 time.sleep(1)
                             time.sleep(7)
+                            if mode=='interrupted':
+                                from keeper_sample import sample
+                                ids,size,digest=sample(showcase,header.decode("ascii"))
+                                order('node2','interrupt-range')
+                                receive('node2','armed')
+                                start=time.monotonic()
+                                guests['reader'].send({'op':'adaptive-range','ids':ids})
+                                written=receive('node2','interrupted')['chargedDelta']
+                                cut=time.monotonic()
+                                info=receive('reader','range')['info']
+                                assert info.pop("digest")==digest and info["bytes"]==size
+                                info.update(seconds=round(time.monotonic()-start,3),afterCut=round(time.monotonic()-cut,3),
+                                            chargedDelta=written,digestMatched=True)
+                                result['interrupted']=info
+                                log(dict(mode=mode,interrupted=info))
+                                rec=info["recovery"]
+                                assert written>=1280*1024 and rec["retained"]>0 and rec["discardedBytes"]>0
+                                assert rec["blocks"]==len(ids)==info["parallel"]==sum(info["split"])
+                                assert rec["requested"]==len(ids)+rec["reassigned"]
+                                assert 0<rec["reassigned"]==info["reassigned"]<len(ids)
+                                if spare:assert rec["replacements"]==1 and len(info["split"])==3
+                                receive('node2','cut-confirmed')
+                                result["senderLocked"]=True
+                                stop_client('node2')
+                                order('reader','address-timed')
+                                trial=receive('reader','site')
+                                # В этой сессии счётчики уже включают отдельную выборку блоков.
+                                # Проверяем трафик страницы с теми же пределами, что при первом открытии.
+                                assert info["attachmentBytes"]>=size
+                                for field in ("attachmentBytes","attachmentReused"):
+                                    trial["samples"][field]-=info[field]
+                                    assert trial["samples"][field]>=0
+                                check_progress(trial)
+                                result['keeperTrials'].append(dict(mode=mode,samples=trial['samples']))
+                                log(dict(mode=mode,samples=trial['samples']))
+                                continue
                             if mode=='node2-offline':stop_client('node2')
                         order('reader','address-timed')
                         report=receive('reader','site')
@@ -844,6 +918,7 @@ def main(installed=None,nodes=nodes):
                         assert not trials[-1]['speedChoices']
                         assert any(row['speedChoices'] and row['chosenKiBps']>row['alternativeKiBps'] for row in trials[:2])
                     stop_client('reader')
+                    if spare:stop_client('third')
                     order('node3','address-cid')
                     receive('node3','site')
                     result['localWithAllOthersOffline']=True

@@ -355,6 +355,7 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             client=mail.Showcase(None,auth,route,b"x"*256,None,lambda:True)
             client.card_verified=verified
             client.latest_offer=held
+            client.offer_until=mail.time.monotonic()+150
             writer=Mock()
             client.take_offer_channel=Mock(return_value=(asyncio.StreamReader(),writer))
             query={"replica":self.cid,"select":["block"]}
@@ -364,6 +365,17 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
                     async with client.request(query,100,parts_only=True):self.fail("unexpected disclosure")
                 writes.assert_not_awaited()
                 writer.close.assert_called_once()
+
+    def test_expired_range_grant_is_not_reused(self):
+        client=mail.Showcase(None,Mock(),{"index":1},b"x"*256,None,lambda:True)
+        salt="4"*32
+        tag=hashlib.sha256(("altnet-replica-v1:"+salt+":"+self.cid).encode()).hexdigest()
+        client.latest_offer=dict(salt=salt,tags=[tag])
+        client.card_verified=True
+        client.offer_until=mail.time.monotonic()+10
+        self.assertTrue(client.range_allowed(self.cid))
+        client.offer_until=mail.time.monotonic()-1
+        self.assertFalse(client.range_allowed(self.cid))
 
     async def test_v11_only_follow_verified_replica_volumes(self):
         for streams,role,allowed in [(True,"replica",True),(False,"replica",False),(True,"cid",False)]:
