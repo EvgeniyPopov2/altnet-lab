@@ -115,8 +115,12 @@ async def circuit(tor, current):
         try:
             with tor.controller() as (_, stream):
                 reply = command(stream, b'GETINFO status/circuit-established')
-                if b'status/circuit-established=1' in reply.splitlines():
-                    return True
+                established = b'status/circuit-established=1' in reply.splitlines()
+            if established:
+                writer = getattr(tor, 'take_directory_writer', lambda: None)()
+                if writer:
+                    await asyncio.to_thread(writer)
+                return current()
         except (ValueError, RuntimeError, OSError):
             pass
         await asyncio.sleep(.5)
@@ -1220,11 +1224,19 @@ class Showcase:
         self.offer_channel = None
         self.refresh_requested = asyncio.Event()
         self.refresh_allowed = 0
+        self.first_inventory = True
 
     def refresh_offers(self):
         now=time.monotonic()
         if self.current() and now>=self.refresh_allowed:
             self.refresh_allowed=now+30
+            if self.first_inventory and not self.lookup.started:
+                # При явном открытии второй запрос описания должен поместиться
+                # в первые 38 с SOCKS, даже если хранитель публикует адрес заново.
+                # Затем действуют штатные 180 с. Запасной слот один на все пары.
+                self.lookup.EARLY_RETRY_SECONDS = 12
+                self.lookup.STALL_SECONDS = 2
+                self.lookup.EVENT_SECONDS = 1.5
             self.refresh_requested.set()
 
     async def wait_for_refresh(self, interval):
@@ -1280,7 +1292,8 @@ class Showcase:
             else:
                 # На холодном старте описание адреса может ещё не быть опубликовано.
                 # Обновляем его через тот же Tor, с общим лимитом запасных запросов.
-                async with self.lookup.pending(self.tor, r["host"], self.current, self.spares) as spare:
+                urgent = self.first_inventory and self.refresh_requested.is_set() and "card" in query
+                async with self.lookup.pending(self.tor, r["host"], self.current, self.spares, repeat=urgent) as spare:
                     sock = await asyncio.wait_for(recipient_socket(self.tor, r["host"], self.current, spare), 38)
                 try:
                     if not self.current():
@@ -1424,6 +1437,14 @@ class Showcase:
                             store=replica_store()
                             if store.accepts(store.tor_state(local["scope"]),suggested["cid"],suggested["bytes"]):
                                 emit(type="seed",index=self.index,via=True,**suggested)
+                if self.first_inventory:
+                    # Запрос, пришедший во время подключения, уже обслужен.
+                    # Не открываем вторую цепочку сразу после успешного ответа.
+                    self.first_inventory=False
+                    self.refresh_requested.clear()
+                    self.lookup.EARLY_RETRY_SECONDS=RecipientLookup.EARLY_RETRY_SECONDS
+                    self.lookup.STALL_SECONDS=4
+                    self.lookup.EVENT_SECONDS=3
                 delay = 5
                 interval=self.distribution.next_poll(self.index,self.new_volunteer,offer,self.hint) if self.distribution else 60
                 if self.distribution and self.neighbor:

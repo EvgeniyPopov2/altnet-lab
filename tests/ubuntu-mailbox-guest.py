@@ -1011,6 +1011,7 @@ def run():
             if managed and step==1:start_manager(stack)
             phase='open'
             expected=bridge_runtime.RUNTIME/'socks' if managed and step else None
+            directory_present=(Path(folder)/'altnet-mail-directory-v1.bin').is_file()
             with ws['session'](Path(folder),executable=sys.argv[2],headless=step==0,
                                require_tor_status=False,expected_socket=expected) as browser:
                 browser.client.sock.settimeout(100)
@@ -1065,7 +1066,7 @@ def run():
                         send(status='played',metrics=read_movie(msg['cid'],msg.get('encoded',False),msg.get('cold',False)))
                     elif op=='address-timed':
                         start=time.monotonic()
-                        samples={}
+                        samples=dict(directoryBeforeStart=directory_present)
                         origin=None
                         def probe(stage=None):
                             # Оцениваем интервал до блока и до полного объёма по счётчику
@@ -1095,6 +1096,7 @@ def run():
                           return [t.reused||0,t.pageBytes||0,t.attachmentBytes||0,t.attachmentReused||0];
                         """)
                         samples.update(pageBytes=metrics[1],attachmentBytes=metrics[2],attachmentReused=metrics[3])
+                        samples["directoryAfterRead"]=(Path(folder)/'altnet-mail-directory-v1.bin').is_file()
                         send(status='site',elapsed=elapsed,reused=metrics[0],samples=samples)
                     elif op=='demand':
                         click(browser,'[data-tor-copies]')

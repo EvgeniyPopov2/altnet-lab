@@ -49,6 +49,7 @@ class PrivateTorSession:
         self._policy_current = policy_current
         self._mode = mode
         self._bridge = bridge
+        self._public_directory = None
         self._proc = None
         self._watcher = None
         self._ownership = None
@@ -71,6 +72,17 @@ class PrivateTorSession:
             if bridge:
                 lines.extend(bridge.config())
                 bridge.seed_directory(data)
+            elif mode == 'direct':
+                # Никогда не загружаем этот снимок в offline или в Tor с мостом.
+                try:
+                    from mailbox_bridge import DirectDirectory
+                except ImportError:
+                    pass  # Минимальная автономная поставка без кэша.
+                else:
+                    self._public_directory = DirectDirectory(self._active)
+                    self._public_directory.restore(data)
+                if not self._active():
+                    raise ValueError('Политика Tor изменилась')
             fd = os.open(config, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'w', encoding='ascii') as out:
                 out.write('\n'.join(lines) + '\n')
@@ -85,6 +97,13 @@ class PrivateTorSession:
         except BaseException:
             self.terminate()
             raise RuntimeError('Не удалось создать отдельную сессию Tor') from None
+
+    def take_directory_writer(self):
+        # Один писатель на весь сеанс, независимо от количества адресатов.
+        with self._guard:
+            copy, self._public_directory = self._public_directory, None
+        if copy and not copy.restored:
+            return lambda: copy.publish(self._root/'data')
 
     def _active(self):
         try:

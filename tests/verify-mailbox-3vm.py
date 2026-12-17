@@ -77,6 +77,10 @@ def main(installed=None,nodes=nodes):
     if streaming:
         assert '--neighbors-media' in sys.argv[3:] and '--neighbors-failover' not in sys.argv[3:]
         sys.argv.remove('--stream-video')
+    repeat_cold='--repeat-cold' in sys.argv[3:]
+    if repeat_cold:
+        assert streaming and installed
+        sys.argv.remove('--repeat-cold')
     demand='--demand-media' in sys.argv[3:]
     if demand:
         assert set(sys.argv[3:])=={'--demand-media','--auto','--distributed'} and installed
@@ -648,20 +652,24 @@ def main(installed=None,nodes=nodes):
                         for n in ('node1','node2'):stop_neighbor(n)
                     cold='third' if failover else 'reader'
                     assert links[cold]==['node3']
-                    for n in ('node3',cold):order(n,'restart')
-                    for n in ('node3',cold):receive(n,'ready')
-                    assert check_copy('node3') and stats('node3')[4:]==[False,False,True]
-                    result['retainedAfterRestart']=True
-                    order(cold,'no-copy')
-                    receive(cold,'empty')
-                    stamp=time.monotonic()
-                    order(cold,'address-timed')
-                    report=receive(cold,'site')
-                    result['offlineReadSeconds']=round(time.monotonic()-stamp,1)
-                    result['offlineRenderSeconds']=report['elapsed']
-                    result['offlineReused']=report['reused']
-                    result['offlineSamples']=report['samples']
-                    check_progress(report)
+                    for trial in range(3 if repeat_cold else 1):
+                        for n in ('node3',cold):order(n,'restart')
+                        for n in ('node3',cold):receive(n,'ready')
+                        assert check_copy('node3') and stats('node3')[4:]==[False,False,True]
+                        result['retainedAfterRestart']=True
+                        order(cold,'no-copy')
+                        receive(cold,'empty')
+                        stamp=time.monotonic()
+                        order(cold,'address-timed')
+                        report=receive(cold,'site')
+                        result['offlineReadSeconds']=round(time.monotonic()-stamp,1)
+                        result['offlineRenderSeconds']=report['elapsed']
+                        result['offlineReused']=report['reused']
+                        result['offlineSamples']=report['samples']
+                        check_progress(report)
+                        if repeat_cold:
+                            result.setdefault('coldTrials',[]).append(report)
+                            log(dict(trial=trial+1,samples=report['samples']))
                     result['remoteAfterMediatorOffline']=True
                     log('cold reader rendered photos and played video with author and helpers offline')
                     stop_neighbor(cold)

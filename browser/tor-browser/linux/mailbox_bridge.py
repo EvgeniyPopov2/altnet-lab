@@ -1,5 +1,6 @@
 """Локальное разрешение на мост для отдельного Tor анонимной репутации."""
 import asyncio
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import socket
 import stat
 import struct
+import tempfile
 import threading
 import time
 
@@ -107,6 +109,130 @@ def _read_private(path, limit):
 def _directory(path):
     meta = path.lstat()
     _check(stat.S_ISDIR(meta.st_mode) and meta.st_uid == os.getuid() and not meta.st_mode & 0o077)
+
+
+# В копию попадают только данные публичного каталога. Не переносить state,
+# сведения о входных узлах, ключи, настройки, cookie или описания onion-служб.
+_PUBLIC_FILES = (('cached-certs',1), ('cached-microdesc-consensus',8),
+                 ('cached-microdescs',16), ('cached-microdescs.new',8))
+_MIB = 1024**2
+_HEAD = struct.Struct('!4sQ4I32s')
+_UNAVAILABLE = (OSError, ValueError, OverflowError, RuntimeError, struct.error)
+
+
+def _valid_directory(parts, now):
+    _check(parts[0] and parts[1] and (parts[2] or parts[3]))
+    for data, (_, limit) in zip(parts, _PUBLIC_FILES):
+        _check(len(data) <= limit*_MIB)
+    def stamp(field):
+        hit = re.search(rb'(?m)^'+field+rb' ([0-9-]{10} [0-9:]{8})$', parts[1][:4096])
+        _check(hit)
+        return datetime.strptime(hit[1].decode('ascii'), '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc).timestamp()
+    _check(stamp(b'valid-after') <= now < stamp(b'valid-until'))
+
+
+class DirectDirectory:
+    """Один снимок в tmpfs для Tor без моста. Ошибка не меняет сетевую политику."""
+    def __init__(self, allowed):
+        self.allowed = allowed
+        self.restored = False
+        self.attempted = False
+
+    def _path(self):
+        _check(self.allowed() and direct_allowed())
+        home = Path.home().resolve(strict=True)
+        runtime = Path('/run/user')/str(os.getuid())
+        if home.is_relative_to('/dev/shm'):
+            runtime = home
+        _check(runtime.resolve(strict=True) == runtime)
+        _directory(runtime)
+        # Не создавать постоянный кэш при нестандартной разметке /run.
+        mount = str(runtime)
+        while not os.path.ismount(mount):
+            mount = os.path.dirname(mount)
+        with open('/proc/self/mountinfo', 'rb') as f:
+            _check(any(line.split()[4] == os.fsencode(mount) and b' - tmpfs ' in line for line in f))
+        return runtime/'altnet-mail-directory-v1.bin'
+
+    def restore(self, target):
+        created = []
+        try:
+            path = self._path()
+            _directory(target)
+            blob = _read_private(path, _HEAD.size+33*_MIB)
+            magic, saved, *sizes, digest = _HEAD.unpack_from(blob)
+            now = int(time.time())
+            _check(magic == b'AMD1' and 0 <= now-saved < 10800 and _HEAD.size+sum(sizes) == len(blob))
+            data = memoryview(blob)[_HEAD.size:]
+            _check(hashlib.sha256(data).digest() == digest)
+            parts = []
+            offset = 0
+            for size, (_, limit) in zip(sizes, _PUBLIC_FILES):
+                _check(size <= limit*_MIB)
+                parts.append(bytes(data[offset:offset+size]))
+                offset += size
+            _valid_directory(parts, now)
+            # Сам Tor проверяет подписи и применимость данных перед подключением.
+            for part, (name, _) in zip(parts, _PUBLIC_FILES):
+                if part:
+                    _check(self.allowed() and direct_allowed())
+                    dest = target/name
+                    fd = os.open(dest, os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_CLOEXEC, 0o600)
+                    created.append(dest)
+                    with os.fdopen(fd, 'wb') as f:
+                        f.write(part)
+            self.restored = True
+        except _UNAVAILABLE:
+            for dest in created:
+                dest.unlink(missing_ok=True)
+        return self.restored
+
+    def publish(self, source):
+        # Только после подтверждения цепочки. Не продлеваем срок старой копии.
+        if self.attempted or self.restored:
+            return False
+        self.attempted = True
+        tmp = None
+        try:
+            path = self._path()
+            _directory(source)
+            parts = []
+            digest = hashlib.sha256()
+            for name, limit in _PUBLIC_FILES:
+                try:
+                    part = _read_private(source/name, limit*_MIB)
+                except FileNotFoundError:
+                    part = b''
+                parts.append(part)
+                digest.update(part)
+            now = int(time.time())
+            _valid_directory(parts, now)
+            header = _HEAD.pack(b'AMD1', now, *(len(p) for p in parts), digest.digest())
+            # Не вытеснять рабочую сессию из tmpfs при нехватке памяти.
+            space = os.statvfs(path.parent)
+            _check(space.f_bavail*space.f_frsize >= 32*_MIB+sum(map(len, parts)))
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.altnet-public-', delete=False) as f:
+                tmp = Path(f.name)
+                f.write(header)
+                for part in parts:
+                    f.write(part)
+            try:
+                meta = path.lstat()
+                _check(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and
+                       meta.st_uid == os.getuid() and not meta.st_mode & 0o077)
+                with path.open('rb') as old:
+                    _check(old.read(4) == b'AMD1')
+            except FileNotFoundError:
+                pass
+            _check(self._path() == path)
+            os.replace(tmp, path)
+            tmp = None
+            return True
+        except _UNAVAILABLE:
+            return False
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
 
 
 def _identity(path):
@@ -233,8 +359,7 @@ class BridgeLease:
         # Не копируем state, адреса служб, ключи, настройки и данные транспортов.
         # Tor сам проверяет актуальность каталога. При отсутствии файлов
         # остаётся штатная загрузка через тот же мост.
-        for name,limit in (('cached-certs',1),('cached-microdesc-consensus',8),
-                           ('cached-microdescs',16),('cached-microdescs.new',8)):
+        for name,limit in _PUBLIC_FILES:
             try:
                 data = _read_private(source/name,limit*1024*1024)
             except (OSError,ValueError):

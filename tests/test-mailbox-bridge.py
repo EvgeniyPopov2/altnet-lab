@@ -1,5 +1,6 @@
 """Проверки разрешения службы мостов. Только локальные сокеты и вымышленные строки."""
 import asyncio
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -276,6 +277,85 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         for arg in (None,lease,SimpleNamespace(current=lambda:True)):
             with self.assertRaises(ValueError):
                 PrivateTorSession(mode='bridge',bridge=arg,current=lambda:True,policy_current=lambda mode:True)
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'Нужны временные каталоги Linux')
+class DirectoryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir='/dev/shm')
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        env = patch.dict(os.environ, HOME=str(home))
+        env.start()
+        self.addCleanup(env.stop)
+        self.allowed = True
+        self.direct = patch.object(bridge, 'direct_allowed', return_value=True)
+        self.policy = self.direct.start()
+        self.addCleanup(self.direct.stop)
+        self.source, self.target = home/'source', home/'target'
+        for folder in (self.source, self.target):
+            folder.mkdir(mode=0o700)
+        now = bridge.datetime.now(bridge.timezone.utc)
+        self.consensus = ('valid-after '+(now-timedelta(minutes=2)).strftime('%Y-%m-%d %H:%M:%S')+
+                          '\nvalid-until '+(now+timedelta(minutes=30)).strftime('%Y-%m-%d %H:%M:%S')+'\n').encode()
+        self.files = {'cached-certs':b'cert', 'cached-microdesc-consensus':self.consensus,
+                      'cached-microdescs.new':b'relays'}
+        for name, value in {**self.files, 'state':b'private', 'keys':b'private', 'cookie':b'private'}.items():
+            (self.source/name).write_bytes(value)
+            (self.source/name).chmod(0o600)
+        self.cache = bridge.DirectDirectory(lambda:self.allowed)
+        self.path = self.cache._path()
+
+    def test_only_public_files_and_no_extension_on_reuse(self):
+        self.assertTrue(self.cache.publish(self.source))
+        self.assertNotIn(b'private', self.path.read_bytes())
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        fresh = bridge.DirectDirectory(lambda:True)
+        self.assertTrue(fresh.restore(self.target))
+        self.assertEqual({p.name:p.read_bytes() for p in self.target.iterdir()}, self.files)
+        self.assertTrue(all(p.stat().st_mode & 0o777 == 0o600 for p in self.target.iterdir()))
+        self.assertFalse(fresh.publish(self.target))
+
+    def test_clock_expiration_corruption_and_private_policy(self):
+        self.assertTrue(self.cache.publish(self.source))
+        now = bridge.time.time()
+        for delta in (-5, 1801, 10801):
+            with patch.object(bridge.time, 'time', return_value=now+delta):
+                self.assertFalse(self.cache.restore(self.target))
+        self.allowed = False
+        self.assertFalse(self.cache.restore(self.target))
+        self.allowed = True
+        self.policy.return_value = False
+        self.assertFalse(self.cache.restore(self.target))
+        self.policy.return_value = True
+        blob = self.path.read_bytes()
+        for bad in (b'', blob[:-1], blob+b'x', blob[:-2]+b'XX'):
+            self.path.write_bytes(bad)
+            self.assertFalse(self.cache.restore(self.target))
+        self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_unsafe_source_or_destination_and_partial_restore(self):
+        src = self.source/'cached-certs'
+        src.chmod(0o644)
+        self.assertFalse(self.cache.publish(self.source))
+        src.chmod(0o600)
+        self.path.symlink_to(src)
+        self.assertFalse(bridge.DirectDirectory(lambda:True).publish(self.source))
+        self.assertFalse(self.cache.restore(self.target))
+        self.assertEqual(src.read_bytes(), b'cert')
+        self.path.unlink()
+        self.assertTrue(bridge.DirectDirectory(lambda:True).publish(self.source))
+        existing = self.target/'cached-microdesc-consensus'
+        existing.write_bytes(b'existing')
+        self.assertFalse(self.cache.restore(self.target))
+        self.assertEqual(list(self.target.iterdir()), [existing])
+        self.assertEqual(existing.read_bytes(), b'existing')
+
+    def test_revocation_during_restore_discards_partial_files(self):
+        self.assertTrue(self.cache.publish(self.source))
+        changing = bridge.DirectDirectory(lambda:not (self.target/'cached-certs').exists())
+        self.assertFalse(changing.restore(self.target))
+        self.assertEqual(list(self.target.iterdir()), [])
 
 
 if __name__ == '__main__':

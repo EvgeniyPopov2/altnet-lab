@@ -75,6 +75,33 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
         s.refresh_offers()
         self.assertFalse(s.refresh_requested.is_set())
 
+    async def test_first_offer_serves_pending_refresh_without_another_request(self):
+        active=True
+        s=mail.Showcase(None,None,{"index":1},None,None,lambda:active)
+        attempts=[]
+        @mail.asynccontextmanager
+        async def request(query,limit):
+            attempts.append(query)
+            reader=asyncio.StreamReader()
+            reader.feed_data(b'card')
+            yield reader,4,None,None
+        async def confirmed(*args,**kwargs):
+            s.refresh_offers()
+            self.assertEqual((s.lookup.STALL_SECONDS,s.lookup.EVENT_SECONDS,s.lookup.EARLY_RETRY_SECONDS),(2,1.5,12))
+            return True
+        async def wait(interval):
+            nonlocal active
+            active=False
+            self.assertFalse(s.refresh_requested.is_set())
+            self.assertFalse(s.first_inventory)
+            self.assertEqual((s.lookup.STALL_SECONDS,s.lookup.EVENT_SECONDS),(4,3))
+            return False
+        s.request=request
+        s.wait_for_refresh=wait
+        with patch.object(mail,'emit'):
+            await s.poll(confirmed,asyncio.Semaphore(1))
+        self.assertEqual(attempts,[{"card":None}])
+
     async def test_offer_refresh_interrupts_failure_delay_once(self):
         active=True
         s=mail.Showcase(None,None,{"index":1},None,None,lambda:active)
@@ -209,7 +236,13 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             auth.lease.return_value=nullcontext()
             cert=b"x"*256
             client=mail.Showcase(None,auth,route,cert,None,lambda:True)
-            client.lookup=Mock(pending=Mock(side_effect=lambda *a:nullcontext(False)))
+            attempts=[]
+            def pending(*args,repeat):
+                attempts.append(repeat)
+                return nullcontext(False)
+            if version==mail.FOLLOW:
+                client.refresh_offers()
+            client.lookup.pending=pending
             def channel():
                 reader=asyncio.StreamReader()
                 writer=Mock(is_closing=Mock(return_value=False))
@@ -233,6 +266,7 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
                     client.signed=(self.cid,)
                 result=await client.fetch(2,self.cid)
             self.assertEqual(connect.await_count,want)
+            self.assertEqual(attempts,[True] if version==mail.FOLLOW else [False,False])
             self.assertEqual(len(pairs),want)
             self.assertEqual([x.args[1] for x in writes.await_args_list],[dict(card=None),dict(cid=self.cid)])
             self.assertEqual(result,{"reused":True} if want==1 else None)

@@ -522,7 +522,10 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         // В команду не попадают ни CID, ни название, ни выбор профиля.
         if(fresh && refreshInventory && inventoryRounds<2 && child && child===proc &&
            phase==="listening" && Date.now()>=nextInventoryRefresh){
-          const indexes=order.filter(r=>r.showcase && sources.has(r.index) && r.expires>Date.now()/1000)
+          // До первой карточки можно разбудить уже разрешённый опрос пары.
+          // Подтверждённая карточка по-прежнему обязательна для передачи CID.
+          const indexes=order.filter(r=>r.showcase && r.host && r.expires>Date.now()/1000)
+            .sort((a,b)=>Number(sources.has(b.index))-Number(sources.has(a.index)))
             .slice(0,2).map(r=>r.index);
           if(indexes.length){
             valid();scope();

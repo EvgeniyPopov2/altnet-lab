@@ -60,8 +60,9 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
     const previous=release;
     previous(JSON.stringify(event)+"\n");
     await tick();
-    // Новый readString появляется после асинхронной проверки метки.
-    if(event.recommendation){
+    // Смена соли при чтении тома тоже требует асинхронной проверки метки.
+    // Дождаться следующего readString, иначе тест теряет сообщение с блоком.
+    if(event.type==="replicas" && event.offer){
       for(let i=0;i<100 && release===previous;i++)await new Promise(r=>setTimeout(r,5));
       assert.notEqual(release,previous);
     }
@@ -530,6 +531,26 @@ for(const empty of [true,false]){
     await worker.close();
   });
 }
+
+test("холодный ввод адреса будит до двух пар без CID и ждёт проверенного хранителя",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes}=await connectedWorker(false,()=>({cids:[]}),false,"reserve");
+  const result=worker.lookup(siteCid,()=>{},undefined,true,true);
+  await t.waitFor(()=>assert.ok(writes.at(-1).refreshOffers));
+  assert.deepEqual(writes.at(-1),{refreshOffers:[0,1]});
+  await emit({type:"replicas",index:1,offer:replicaOffer(siteCid)});
+  assert.equal(writes.some(row=>row.lookup),false);
+  await emit({type:"showcase",seq:1,index:1});
+  assert.equal(writes.some(row=>row.lookup),false);
+  await emit({type:"replicas",index:1,offer:replicaOffer(siteCid)});
+  await t.waitFor(()=>assert.equal(writes.at(-1).lookup,1));
+  assert.deepEqual(writes.at(-1),{lookup:1,index:1,cid:siteCid,replica:true});
+  await emit({type:"site",lookup:1,index:1,size:1,chunk:"Ag"});
+  await emit({type:"site",lookup:1,index:1,end:true});
+  assert.equal((await result).byteLength,1);
+  await worker.close();
+});
 
 test("явный поиск запрашивает только список копий без CID и объединяет повторы",async t=>{
   globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
