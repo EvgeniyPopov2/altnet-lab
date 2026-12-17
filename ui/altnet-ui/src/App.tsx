@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useS
 import "./index.css";
 import {DownloadButton,DownloadScope} from "./components/DownloadCenter";
 import { AnimatePresence, motion, MotionConfig, useReducedMotion } from "framer-motion";
-import { ArrowRight, ChevronDown, Compass, Globe2, House, Layers3, Mail as MailIcon, MessageCircle, Mic, Palette, Radio, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Star, UserRound, VenetianMask, Zap, type LucideIcon } from "lucide-react";
+import { Clapperboard, ArrowRight, ChevronDown, Compass, Globe2, House, Layers3, Mail as MailIcon, MessageCircle, Mic, Palette, Radio, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Star, UserRound, VenetianMask, Zap, type LucideIcon } from "lucide-react";
 import AppearanceDialog from "./components/AppearanceDialog";
 import { useAppearance } from "./core/settings/appearance";
 import "./workspaceAppearance.css";
@@ -14,6 +14,7 @@ import ExploreDiscover from "./screens/ExploreDiscover";
 import type { DmContact } from "./screens/Messages";
 const Messages = lazy(() => import("./screens/Messages"));
 import type { ServerItem } from "./screens/Servers";
+const VideoHub = lazy(() => import("./screens/VideoHub"));
 const Servers = lazy(() => import("./screens/Servers"));
 import SecurityCenter from "./screens/SecurityCenter";
 import Reputation from "./screens/Reputation";
@@ -45,6 +46,7 @@ type Section =
   | "feed"
   | "messages"
   | "servers"
+  | "video"
   | "explore"
   | "mail"
   | "reputation"
@@ -65,6 +67,7 @@ function entrySection(): Section | SiteSurface {
   switch (window.location.hash) {
     case "#section/messages": return "messages";
     case "#section/servers": return "servers";
+    case "#section/video": return "video";
     case "#section/mail": return "mail";
     case "#section/explore": return "explore";
     case "#section/reputation": return "reputation";
@@ -190,6 +193,7 @@ export default function App() {
   const channelLinkHandled = useCallback(() => setChannelLink(null), []);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [dmSearch, setDmSearch] = useState("");
+  const [videoTag,setVideoTag] = useState("");
   const [serverSearch, setServerSearch] = useState("");
 
   useEffect(() => {
@@ -204,6 +208,7 @@ export default function App() {
       if (next === "browser" || next === "builder") { setSiteSurface(next); return; }
       setSiteSurface(null);
       setRail(next === "messages" || next === "servers" ? next : "global");
+      setVideoTag("");
       setSection(next);
     }
     window.addEventListener("hashchange", followSectionLink);
@@ -345,6 +350,8 @@ export default function App() {
         return "Сообщения";
       case "servers":
         return "Серверы";
+      case "video":
+        return "Видео";
       case "explore":
         return "Путешествия";
       case "mail":
@@ -402,6 +409,14 @@ export default function App() {
     setTrustedDmId(null);
     setSelectedDmId(id);
     setMobilePanelOpen(false);
+  }
+
+  function openVideo(tag="") {
+    setSiteSurface(null);
+    setVideoTag(tag);
+    setRail("global");
+    setMobilePanelOpen(false);
+    setSection("video");
   }
 
   const openExplore = () => {
@@ -494,6 +509,7 @@ export default function App() {
       { id: "s:feed", kind: "section", label: "Лента", action: openFeed },
       { id: "s:messages", kind: "section", label: "Сообщения", action: openMessages },
       { id: "s:servers", kind: "section", label: "Серверы", action: openServers },
+      { id: "s:video", kind: "section", label: "Видео", action: () => openVideo() },
       { id: "s:explore", kind: "section", label: "Путешествия", action: openExplore },
       { id: "s:browser", kind: "section", label: "Браузер .alt", action: openBrowser },
       { id: "s:mail", kind: "section", label: "Почта", action: openMail },
@@ -584,6 +600,7 @@ export default function App() {
             <RailBtn icon={House} label="Лента" active={section === "feed"} onClick={openFeed} />
             <RailBtn icon={MessageCircle} label="Сообщения" active={section === "messages"} onClick={openMessages} />
             <RailBtn icon={Layers3} label="Серверы" active={section === "servers"} onClick={openServers} />
+            <RailBtn icon={Clapperboard} label="Видео" active={section === "video"} onClick={() => openVideo()} />
             <RailBtn icon={Compass} label="Путешествия" active={section === "explore"} onClick={openExplore} />
             <RailBtn icon={Globe2} label="Браузер .alt" onClick={() => openBrowser()} />
             <RailBtn icon={MailIcon} label="Почта" active={section === "mail"} onClick={openMail} />
@@ -771,6 +788,7 @@ export default function App() {
                 <Servers
                   profile={profile}
                   server={selectedServer}
+                  onVideo={() => openVideo(selectedServer.id)}
                   channelLink={channelLink}
                   onChannelLinkHandled={channelLinkHandled}
                   onOpenSite={openSharedSite}
@@ -780,6 +798,11 @@ export default function App() {
                 </Suspense>
               )}
 
+              {section === "video" && !siteSurface && <Suspense fallback={<p role="status">Открываем видео…</p>}>
+                {panic?<p>Просмотр остановлен в режиме «Паника».</p>:
+                  <VideoHub key={profile+videoTag+account.profiles?.[profile].id} profile={profile} initialTag={videoTag}
+                    servers={serverList} back={showServer} openProfile={openProfile}/>}
+              </Suspense>}
               {section === "explore" && <ExploreDiscover onOpenServer={showServer} servers={serverList} />}
 
               {section === "mail" && <Mail profile={profile} />}

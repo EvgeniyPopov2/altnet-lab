@@ -687,6 +687,10 @@ class Panel:
             self.wait("[data-fast-report]" if publish else "[data-fast-traffic]")
             self.b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
             return True
+        if op=="video_hub":
+            self.home()
+            self.fast()
+            return native["video_hub"](self.b,tap,data["cid"],"fast",data["task"])
         if op=="edit_showcase":
             self.home()
             self.fast()
@@ -696,7 +700,7 @@ class Panel:
             self.click('.pc-choices button[aria-label="Лёд"]')
             self.click(".pc-materials button.id-link")
             for selector,value in (("[data-card-bio]","Полевой атлас"),
-                    ('.pc-edit-item input[maxlength="60"]',"Звёздная карта"),
+                    ('.pc-edit-item input[maxlength="60"]',"▶ #altdev Звёздная карта" if data.get("hub") else "Звёздная карта"),
                     ('.pc-edit-item input[maxlength="200"]',data["cid"])):
                 self.wait(selector)
                 tap(self.b,selector)
@@ -724,8 +728,8 @@ class Panel:
                     return c.querySelector('.pc-bio').textContent==='Полевой атлас' &&
                         !!c.querySelector('.bm-mark[data-glyph=comet][data-palette=frost]') &&
                         c.querySelector('.pc-cid code').textContent===args[0] &&
-                        c.querySelector('.pc-cid b').textContent==='Звёздная карта';
-                """,data["cid"])
+                        c.querySelector('.pc-cid b').textContent===args[1];
+                """,data["cid"],"▶ #altdev Звёздная карта" if data.get("hub") else "Звёздная карта")
                 if op=="has_showcase" or not matches:return matches
                 self.click(sel+" [data-card-material]")
                 if op=="open_showcase":

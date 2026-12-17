@@ -1218,6 +1218,15 @@ def run():
                         send(status='published',cid=cid,refresh=refresh)
                     elif op=='movie-holder-return':
                         send(status='returned',seconds=return_movie_holder())
+                    elif op=='video-hub':
+                        task=msg['task']
+                        phase="video-hub-"+task
+                        checked=ws['video_hub'](browser,click,msg['cid'],'anon',task)
+                        if task=='publish':
+                            action('rename',{},'.vh-share .vh-action')
+                            wait(lambda:visible('.vh-share [role=status]'),"публикация канала",35)
+                            assert browser.panel("return win.document.querySelector('.vh-share [role=status]').textContent.startsWith('Обновлено');")
+                        send(status='video-checked',checked=checked)
                     elif op=='movie-read':
                         assert hd_reader==msg.get('hd',False)
                         send(status='played',metrics=read_movie(msg['cid'],msg.get('encoded',False),msg.get('cold',False)))

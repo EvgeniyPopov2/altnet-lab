@@ -40,6 +40,10 @@ def devices(files):
     files['device-fixture.js']=fixture('device-tor')
 
 def main(installed=None,nodes=nodes):
+    video_hub="--video-hub" in sys.argv[3:]
+    if video_hub:
+        assert installed and set(sys.argv[3:])=={"--auto","--movie","--video-hub"}
+        sys.argv.remove("--video-hub")
     showcase=None
     studio_only="--studio-only" in sys.argv[3:]
     if studio_only:
@@ -505,6 +509,26 @@ def main(installed=None,nodes=nodes):
                 log('two holders pinned the same film through the UI')
                 # Отдельный сценарий открывает адрес немедленно. Для проверки
                 # двух хранителей даём обеим парам обменяться объявлениями томов.
+                if video_hub:
+                    def hub(n,task):
+                        guests[n].send(dict(op='video-hub',task=task,cid=cid))
+                        value=receive(n,'video-checked')['checked']
+                        assert value
+                        log({'video':task,'node':n,'result':value})
+                        return value
+                    hub('node1','publish')
+                    hub('node3','listed')
+                    first=hub('node2','start')
+                    again=hub('node2','resume')
+                    assert abs(first["pausedSeconds"]-again["fromSeconds"])<.35
+                    order('node2','restart')
+                    receive('node2','ready')
+                    hub('node2','after-lock')
+                    result['movie']=dict(signedChannel=True,view=first,resumed=again,privateHistoryCleared=True)
+                    for n in nodes:order(n,'finish')
+                    for n in nodes:receive(n,'finished');guests[n].finish()
+                    result['locked']=True
+                    return
                 result['readerPreWaitSeconds']=0 if cold else 70
                 if returned:
                     order('node3','movie-holder-return')

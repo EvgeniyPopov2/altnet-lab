@@ -53,7 +53,8 @@ function player() {
       part:{mime:"video/webm",start,end:until,duration:180,bytes:new Uint8Array(4)}}});
     page.dispatchEvent(event);
   };
-  return {page,button,video,buffer,revoke,emit,respond,messages,expire:()=>fire?.(),cancel};
+  const position=(at:number)=>page.dispatchEvent(Object.assign(new Event("message"),{source:parent,data:{type:"altnet.movie-position",at}}));
+  return {page,button,video,buffer,revoke,emit,respond,messages,position,expire:()=>fire?.(),cancel};
 }
 
 describe("Запас потокового видео",()=>{
@@ -69,6 +70,24 @@ describe("Запас потокового видео",()=>{
     expect(p.messages.map(m=>m.at)).toEqual([0,2.001]);
     p.respond(2,4);
     expect(p.messages).toHaveLength(2);
+  });
+  it("принимает позицию только от родителя, не читает до нажатия и сообщает время просмотра",()=>{
+    const p=player();
+    const position=(at:number,source=parent)=>p.page.dispatchEvent(Object.assign(new Event("message"),{
+      source,data:{type:"altnet.movie-position",at}}));
+    const parent={};
+    position(40);
+    expect(p.messages).toHaveLength(0);
+    p.emit("click");
+    expect(p.messages[0].at).toBe(0);
+    const r=player();
+    r.position(NaN);r.position(15);
+    expect(r.messages).toEqual([]);
+    r.emit("click");expect(r.messages[0].at).toBe(15);
+    r.respond(14,18);
+    expect(r.video.currentTime).toBe(15);
+    r.video.currentTime=16.5;r.emit("pause");
+    expect(r.messages).toContainEqual({type:"altnet.movie-progress",id:0,at:16.5,ended:false});
   });
   it("ждёт второй короткий фрагмент, но ограничивает ожидание запуска",()=>{
     for(const timeout of [false,true]){

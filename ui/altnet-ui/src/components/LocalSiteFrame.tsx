@@ -16,11 +16,24 @@ type Props = {
   resources?: { path: string; mime: string; data: string }[];
   pagePath?: string;
   className?: string;
+  movie?: {start:number;duration:number;progress:(at:number)=>void};
 };
-export default function LocalSiteFrame({ html, paths, fragment, title, frameRef, resources, pagePath, className, assetCount, loadMedia }: Props) {
+export default function LocalSiteFrame({ html, paths, fragment, title, frameRef, resources, pagePath, className, assetCount, loadMedia, movie }: Props) {
   const [src, setSrc] = useState("");
   const [error, setError] = useState(false);
   const pathKey = JSON.stringify(paths);
+  useEffect(()=>{
+    if(!movie || loadMedia?.film?.id!==0 || assetCount!==1)return;
+    const receive=(event:MessageEvent)=>{
+      if(!event.source || event.source!==frameRef.current?.contentWindow || event.origin!=="null" ||
+          event.data?.type!=="altnet.movie-progress" || event.data.id!==0)return;
+      const {at,ended}=event.data;
+      if(!Number.isFinite(at)||at<=0||at>movie.duration+.3||typeof ended!=="boolean")return;
+      movie.progress(ended?movie.duration:Math.min(movie.duration,at));
+    };
+    window.addEventListener("message",receive);
+    return ()=>window.removeEventListener("message",receive);
+  },[assetCount,frameRef,loadMedia,movie]);
   useEffect(() => {
     if (!loadMedia || !assetCount) return;
     let live = true;
@@ -130,7 +143,9 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
   }, [html, pathKey, fragment, resources, pagePath, assetCount]);
   if (error) return <p role="alert">Не удалось открыть локальную страницу.</p>;
   return src ? (
-    <iframe ref={frameRef} title={title} sandbox="allow-scripts" srcDoc={src} className={className ?? "w-full h-[70vh] bg-white"} />
+    <iframe ref={frameRef} title={title} onLoad={movie?e=>{
+      e.currentTarget.contentWindow?.postMessage({type:"altnet.movie-position",at:movie.start},"*");
+    }:undefined} sandbox="allow-scripts" srcDoc={src} className={className ?? "w-full h-[70vh] bg-white"} />
   ) : (
     <p role="status">Открываем страницу…</p>
   );

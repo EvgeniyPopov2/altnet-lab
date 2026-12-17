@@ -1,7 +1,7 @@
 import { isRecord } from "../core/records";
 import { AttachmentCard, ConversationText, ReplyExcerpt } from "../components/conversation/MessageParts";
 import { quoteIntoDraft } from "../components/conversation/quoteText";
-import { Paperclip, Quote, Reply, Send, Shield, X } from "lucide-react";
+import { Clapperboard, Paperclip, Quote, Reply, Send, Shield, X } from "lucide-react";
 import "./channelConversation.css";
 import { RoomMark } from "../design/MotifArt";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -298,6 +298,7 @@ export default function Servers({
   onStartCall,
   onOpenVoiceVideoSettings,
   onOpenSite,
+  onVideo,
 }: {
   profile: PrivacyProfile;
   server: ServerItem;
@@ -305,6 +306,7 @@ export default function Servers({
   onChannelLinkHandled?: () => void;
   onStartCall: (call: CallWindowModel) => void;
   onOpenVoiceVideoSettings?: () => void;
+  onVideo?: () => void;
   onOpenSite?: (address: string, trigger: HTMLButtonElement) => void;
 }) {
   const [panic, setPanic] = usePanicMode();
@@ -944,6 +946,9 @@ export default function Servers({
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
+            {onVideo && <button type="button" className="an-text-action px-3" data-server-video onClick={onVideo}>
+              <Clapperboard size={17}/> Видео · #{server.id}
+            </button>}
             {visibleChannels.map((ch) => {
               const allowed = canAccess(myRole, ch);
               const active = selectedChannel?.id === ch.id;

@@ -75,7 +75,7 @@ def main(args):
                 report["cpuProtection"]=dict(baseline=samples,peak=peak,normal=recovered)
                 passed("cpuSlowdownAndRecovery")
             def has(ep):
-                return ep.cmd("has_showcase",id=ids[0],cid=args.cid)
+                return ep.cmd("has_showcase",id=ids[0],cid=args.cid,hub=args.video_hub)
             if args.neighbors:
                 assert a.cmd("fast_unknown",known=ids[1],other=ids[2])
                 assert c.cmd("fast_unknown",known=ids[1],other=ids[0])
@@ -105,7 +105,7 @@ def main(args):
                     assert args.cid==copy and len(copy)==59
                     passed("twoPublishersSameIndex")
             assert not has(b) and (args.neighbors or not has(c))
-            assert a.cmd("edit_showcase",cid=args.cid)==ids[0]
+            assert a.cmd("edit_showcase",cid=args.cid,hub=args.video_hub)==ids[0]
             passed("primaryEditedWithoutChangingIdentity")
             def received(ep):
                 wait(lambda:has(ep),bool,"updated contact through mesh",180)
@@ -228,6 +228,18 @@ def main(args):
                 assert ep.cmd("reputation_network_send",label=label,contact=ids[1],withdraw=withdraw)
                 wait(lambda:b.cmd("reputation_network_count"),lambda v:v==count,"receipt")
                 summary(mark)
+            if args.video_hub:
+                assert c.cmd("video_hub",cid=args.cid,task="listed")
+                passed("signedChannelOnKeeper")
+                report["view"]=b.cmd("video_hub",cid=args.cid,task="start")
+                passed("subscribedSavedAndPlayed")
+                b.cmd("restart")
+                assert b.cmd("unlock",password=passwords[1])==ids[1]
+                report["resumed"]=b.cmd("video_hub",cid=args.cid,task="resume")
+                assert abs(report["resumed"]["fromSeconds"]-report["view"]["pausedSeconds"])<.35
+                passed("subscriptionAndProgressAfterRestart")
+                report["accepted"]=True
+                return
             send(a,"Полевой атлас","trusted",1)
             passed("trusted")
             send(a,"Полевой атлас","caution",2)
@@ -629,7 +641,10 @@ if __name__=="__main__":
     parser.add_argument("--mirror",action="store_true",help="Второй хранитель получает ролик по ссылке от первого")
     parser.add_argument("--encode",action="store_true",help="Подготовить три версии из одного исходника 1080p")
     parser.add_argument("--large",action="store_true",help="Большая запись, остановка, перезапуск, дозагрузка и перемотка")
+    parser.add_argument("--video-hub",action="store_true",help="Подписка и продолжение просмотра после перезапуска")
     args=parser.parse_args()
+    if args.video_hub and not (args.movie and args.mirror and not args.encode and not args.large):
+        parser.error("--video-hub requires --movie --mirror without encoding or large fixture")
     if args.fixed_hd and not args.stream_hd:parser.error("--fixed-hd requires --stream-hd")
     if args.stream_hd and not (args.encode and args.mirror and args.movie and not args.large):
         parser.error("--stream-hd requires --movie --mirror --encode")

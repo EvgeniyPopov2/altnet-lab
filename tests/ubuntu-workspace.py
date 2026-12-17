@@ -17,6 +17,108 @@ WINDOW = "let w=Services.wm.getMostRecentWindow('navigator:browser'), b=w.gBrows
 NS = "{73a6fe31-595d-460b-a920-fcc0f8843232}"
 
 
+def video_hub(browser, click, cid, profile, task):
+    """Только одноразовое окно испытаний. Выбираем ролик по CID из полученной карточки."""
+    import re,time
+    began=time.monotonic()
+    assert re.fullmatch("b[a-z2-7]{58}",cid) and profile in ("anon","fast")
+    assert task in ("start","resume","after-lock","publish","listed")
+    def visible(selector,timeout=22):
+        return wait(lambda:browser.panel("return !!win.document.querySelector(args[0])?.getClientRects().length;",selector),
+                    "видео "+selector[:22],timeout)
+    def press(selector):
+        visible(selector)
+        click(browser,selector)
+    browser.panel("win.location.hash='#section/video';return true;")
+    visible('[data-video-hub='+profile+']')
+    row='[data-video-open="'+cid+'"]'
+    if task=="publish":
+        press('[data-video-link]')
+        press('[data-video-address]')
+        browser.script('Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(arguments[0]);',"ipfs://"+cid)
+        subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","ctrl+v"],check=True,timeout=5)
+        press('.vh-page form button')
+        visible('[data-video-player="'+cid+'"]',90)
+        press('.vh-share summary')
+        visible('.vh-share select')
+        assert browser.panel("""
+          const el=win.document.querySelector('.vh-share select');
+          el.value='altdev';el.dispatchEvent(new content.Event('change',{bubbles:true}));return true;
+        """)
+        wait(lambda:browser.panel("return win.document.querySelector('.vh-share b')?.textContent==='▶ #altdev Орбита';"),"метка",10)
+        return True
+    visible(row,195)
+    listed=time.monotonic()
+    if task=="listed":
+        assert browser.panel("return win.document.querySelector('.vh-grid .an-text-action')?.textContent==='#altdev';")
+        return True
+    if task=="start":
+        press('.vh-grid .vh-channel')
+        press('[data-video-follow][aria-pressed=false]')
+        visible('[data-video-follow][aria-pressed=true]')
+    press('[data-video-tab="Подписки"]')
+    visible(row)
+    if task=="start":
+        press('[data-video-save][aria-pressed=false]')
+    visible('[data-video-save][aria-pressed=true]')
+    press('[data-video-tab="Сохранённые"]')
+    visible(row)
+    if task=="after-lock":
+        press('[data-video-tab="История"]')
+        visible('.vh-welcome')
+        return browser.panel("return !win.document.querySelector('[data-video-open]');")
+    # Время загрузки отсчитывается от нажатия после прокрутки к кнопке.
+    assert browser.panel("""
+      const doc=win.document;
+      const observe=e=>{
+        if(!e.target.closest('[data-video-open],[data-video-resume]'))return;
+        doc.removeEventListener('click',observe,true);
+        doc.documentElement.setAttribute('data-qa-open-ms',String(win.performance.now()));
+      };
+      doc.addEventListener('click',observe,true);
+      return true;
+    """)
+    if task=="resume":
+        press('[data-video-tab="Для вас"]')
+        visible('[data-video-resume]')
+        saved=browser.panel("return win.document.querySelector('[data-video-resume] progress').value;")
+        assert 2<saved<15
+        press('[data-video-resume]')
+    else:
+        saved=0
+        press(row)
+    visible('[data-video-player="'+cid+'"]',135)
+    def video(js):
+        return browser.panel("""
+          const f=content.document.querySelector('iframe.vh-frame');
+          if(!f || f.sandbox.value!=='allow-scripts')return false;
+          const d=f.contentDocument,v=d?.querySelector("video");
+          if(!v)return false;
+        """+js)
+    wait(lambda:video("return !!d.querySelector('.alt-media-load') && !v.currentSrc;"),"плеер до запуска",25)
+    open_ms=browser.panel("""
+      const el=win.document.documentElement;
+      const ms=Number(el.getAttribute('data-qa-open-ms'));
+      el.removeAttribute('data-qa-open-ms');
+      return ms>0?Math.round(win.performance.now()-ms):null;
+    """)
+    assert open_ms and open_ms>0
+    launch=time.monotonic()
+    assert video("v.muted=true;d.querySelector('.alt-media-load').click();return true;")
+    wait(lambda:video("return !v.error && v.videoHeight>0 && v.currentSrc.startsWith('blob:') && v.currentTime>0.15 && !v.seeking;"),"первый кадр",100)
+    playback_ms=round((time.monotonic()-launch)*1000)
+    start=video("return v.currentTime;")
+    assert saved-.25<=start<saved+2.5,(start,saved)
+    wait(lambda:video("return !v.error && v.currentTime>"+str(saved+3.5)+";"),"движение видео",45)
+    end=video("v.pause();return v.currentTime;")
+    press('[data-video-close]')
+    press('[data-video-tab="История"]')
+    visible(row)
+    wait(lambda:browser.panel("return Math.abs(win.document.querySelector('.vh-cover progress').value-args[0])<0.35;",end),"история",12)
+    return dict(fromSeconds=round(saved,2),firstFrameSeconds=round(start,2),pausedSeconds=round(end,2),
+                channelWaitMs=round((listed-began)*1000),indexAndPlayerMs=open_ms,playbackMs=playback_ms)
+
+
 def child(stack, args, **kwargs):
     proc = subprocess.Popen(args, **kwargs)
     def stop():

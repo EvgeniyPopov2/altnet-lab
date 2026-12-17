@@ -7,7 +7,7 @@ import {useDownloads} from "./downloadContext";
 import {TransferList} from "./DownloadCenter";
 import type {PrivacyProfile} from "../core/policy/types";
 
-export default function MovieLibrary({profile,available,refresh}:{profile:PrivacyProfile;available:number;refresh:()=>void}){
+export default function MovieLibrary({profile,available,refresh,onPublished}:{profile:PrivacyProfile;available:number;refresh:()=>void;onPublished?:(plan:MoviePlan)=>void}){
   const [encoding,setEncoding]=useState<Encoding>("auto");
   const [mode,setMode]=useState<"publish"|"mirror">("publish");
   const [title,setTitle]=useState(""),[address,setAddress]=useState("");
@@ -89,7 +89,7 @@ export default function MovieLibrary({profile,available,refresh}:{profile:Privac
       if(store){updateJobs();refresh();}
     }
   }
-  return <details className="tc-film" data-film-library onToggle={e=>{if(e.currentTarget.open)updateJobs();}}>
+  return <details className="tc-film" open={onPublished?true:undefined} data-film-library onToggle={e=>{if(e.currentTarget.open)updateJobs();}}>
     <summary><Clapperboard size={16}/> Медиатека <span>WebM · MP4</span></summary>
     <TransferList compact/>
     {manualJobs.length>0 && !busy && <section className="tc-pending" aria-label="Незавершённые загрузки">
@@ -139,6 +139,7 @@ export default function MovieLibrary({profile,available,refresh}:{profile:Privac
             onClick={()=>void remote.enqueue(plan)}><Radio size={15}/>В очередь и раздавать</button></>:
           <button type="button" data-film-store disabled={busy||!!state?.active} onClick={()=>void run(true)}><Radio size={15}/>Закрепить и раздавать</button>}</>}
       {receipt&&<p role="status" data-film-result="saved">Видео закреплено. Адрес можно передать контактам.</p>}
+      {done && onPublished && <button type="button" onClick={()=>onPublished(plan)}>Открыть в «Видео»</button>}
       {(done||receipt) && <button type="button" onClick={()=>void navigator.clipboard.writeText("ipfs://"+plan.root).then(()=>setNote("Ссылка скопирована."),()=>setError("Скопируйте адрес из строки выше."))}><Copy size={15}/>Скопировать ссылку</button>}
     </>}
     {busy && <div className="tc-actions"><span>{percent}%</span><progress max={100} value={percent} aria-label="Обработка видео"/><button type="button" onClick={()=>pending.current?.abort()}>Остановить</button></div>}

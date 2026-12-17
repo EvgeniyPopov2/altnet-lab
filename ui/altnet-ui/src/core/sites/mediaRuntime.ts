@@ -8,7 +8,13 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }, {rootMargin:"160px 0px"});
   addEventListener("message", event => {
-    if (event.source !== parent || event.data?.type !== "altnet.media-result") return;
+    if (event.source !== parent) return;
+    if (event.data?.type === "altnet.movie-position") {
+      const at = event.data.at;
+      if (Number.isFinite(at) && at >= 0 && at < 86400) slots.get(0)?.position(at);
+      return;
+    }
+    if (event.data?.type !== "altnet.media-result") return;
     const slot = slots.get(event.data.id);
     if (!slot || !slot.pending) return;
     slot.apply(event.data);
@@ -153,11 +159,17 @@ export const MEDIA_RUNTIME = String.raw`(() => {
               if (!started) {
                 started = true;
                 target.controls = true;
+                if (resume>0 && resume<part.duration) {
+                  anchor = resume;
+                  target.currentTime = resume;
+                  // Не запускаем с нулевой позиции при асинхронном переходе Gecko.
+                  if (target.seeking) target.addEventListener("seeked",launch,{once:true});
+                }
                 target.removeEventListener("click",slot.request);
                 for (const type of events) target.addEventListener(type,pump);
                 // Дожидаемся второй группы кадров при коротком старте. Зритель может
                 // сразу запустить ролик сам, перемотать или отменить воспроизведение.
-                if (target.paused && part.end < 3.9 && part.end < part.duration - 0.02) {
+                if (!resume && target.paused && part.end < 3.9 && part.end < part.duration - 0.02) {
                   launchTimer = setTimeout(launch,4000);
                   ask(part.end + 0.001, part.end);
                   return;
@@ -170,10 +182,24 @@ export const MEDIA_RUNTIME = String.raw`(() => {
           buffer.appendBuffer(part.bytes);
         } catch { fallback(); }
       };
-      const slot = { target, player, pending:false, request() {
+      let tracking = false;
+      const slot = { target, player, pending:false, position(at) {
+        if (tracking || !streamable || started || slot.pending || disposed) return;
+        tracking = true;
+        resume = at;
+        let last = -1;
+        const report = event => {
+          if (!started || disposed || failed || target.seeking || !(target.currentTime>0)) return;
+          const time = target.currentTime;
+          if (event.type === "timeupdate" && Math.abs(time-last)<2) return;
+          last = time;
+          parent.postMessage({type:"altnet.movie-progress",id,at:time,ended:!!target.ended},"*");
+        };
+        for (const type of ["timeupdate","seeked","pause","ended"]) target.addEventListener(type,report);
+      }, request() {
         failed = false;
         if (started && !full) { button.remove(); pump(); }
-        else ask(streamable && !full ? 0 : undefined);
+        else ask(streamable && !full ? resume : undefined);
       }, apply({url,part}) {
         if (disposed) return;
         // Ответ из старой позиции не должен прервать новую перемотку или скрыть ошибку.
@@ -241,4 +267,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "fE6Vn7O35GCQPX96Tv2RHmZQKnkU74Yjvct4YVsTDFQ=";
+export const MEDIA_HASH = "UweNksHFyx6NBJkvjTr2IOSTtJwoPyoyqSe4qrFQ76M=";

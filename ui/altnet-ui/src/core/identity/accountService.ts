@@ -1,3 +1,4 @@
+import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
 import * as cryptoAccount from "./account";
 import {showcase,type Showcase} from "./profileShowcase";
@@ -190,6 +191,7 @@ export class AccountService {
     return this.reading;
   };
   lock = () => {
+    this.anonymousViews=[];
     this.generation.abort();
     this.preparedReputation=undefined;
     this.generation = new AbortController();
@@ -554,6 +556,42 @@ export class AccountService {
       !pin.test(row.device) || !["pending","accepted","rejected","unknown"].includes(row.state)))
       throw Error("Некорректный ответ о доставке.");
     return result as {device:string;state:"pending"|"accepted"|"rejected"|"unknown"}[];
+  }
+  private anonymousViews:Shelf["history"]=[];
+  private shelfWrites:Promise<void>=Promise.resolve();
+  movieShelf(profile:Profile,owner:string,change?:MovieChange) {
+    checkProfile(profile);
+    const signal=this.begin();
+    const update=async()=>{
+      const current=()=>{
+        this.guard(signal);
+        const live=this.requireLive();
+        if(live.session.personas[profile].id!==owner || this.syncProfile()!==profile)throw Error(closed);
+        return live.session;
+      };
+      const device=current().deviceIds[profile];
+      const key="altnet.movies.v1."+await digest(profile+"|"+owner+"|"+device);
+      const session=current();
+      const raw=window.localStorage.getItem(key);
+      const shelf=raw===null?emptyShelf():readShelf(JSON.parse(await cryptoAccount.movieShelfData(session,profile,"read",raw)));
+      current();
+      const anon=profile==="anon";
+      if(anon)shelf.history=this.anonymousViews.map(c=>({...c}));
+      if(!change)return shelf;
+      const next=editShelf(shelf,change);
+      if(anon && (change.op==="watch" || change.op==="forget")){
+        this.anonymousViews=next.history.map(c=>({...c}));
+        return next;
+      }
+      const data=await cryptoAccount.movieShelfData(current(),profile,"write",JSON.stringify(anon?{...next,history:[]}:next));
+      current();
+      if(window.localStorage.getItem(key)!==raw)throw Error("Список уже изменён.");
+      window.localStorage.setItem(key,data);
+      return next;
+    };
+    const work=this.shelfWrites.then(update);
+    this.shelfWrites=work.then(()=>{},()=>{});
+    return work;
   }
   async getReputationSummary(profile:Profile,kind:ReputationKind,id:string):Promise<ReputationSummary> {
     checkProfile(profile);

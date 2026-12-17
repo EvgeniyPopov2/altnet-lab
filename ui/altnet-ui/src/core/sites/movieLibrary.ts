@@ -91,6 +91,25 @@ export async function fetchMovie(address:string,profile:PrivacyProfile,signal?:A
   return fromIndex(root,profile,raw);
 }
 
+/** По нажатию зрителя. HTML публикации не передаётся плееру раздела «Видео». */
+export async function watchMovie(address:string,profile:PrivacyProfile,signal:AbortSignal){
+  const plan=await fetchMovie(address,profile,signal);
+  const api=workspaceRecords();
+  if(!api)throw Error();
+  const {openSitePage}=await import("./ipfsSitePackage");
+  const {loadMedia}=await openSitePage(plan.root,"index.html",async(select,media)=>{
+    signal.throwIfAborted();
+    if(!media)return plan.car;
+    const [part]=await api.batch("site-transport",[{cid:plan.root,profile,select,...media}]);
+    signal.throwIfAborted();
+    if(!(part instanceof ArrayBuffer))throw Error();
+    return new Uint8Array(part);
+  });
+  signal.throwIfAborted();
+  if(!loadMedia?.film || loadMedia.film.id!==0)throw Error();
+  return {cid:plan.root,title:plan.title,loadMedia,duration:plan.tracks[0].duration,levels:plan.tracks.map(t=>t.height)};
+}
+
 export type MovieTransfer={
   ticket:number;
   limited:()=>boolean;

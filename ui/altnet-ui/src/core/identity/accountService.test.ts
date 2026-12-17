@@ -28,6 +28,44 @@ async function endpoint(sha256:string) {
 }
 
 describe("Хранилище личности и адресная книга", () => {
+  it("разделяет профили видео, шифрует подписки и не пишет анонимные просмотры на диск",async()=>{
+    let active:"fast"|"anon"="anon";
+    const service=new AccountService(memory(),undefined,()=>active);
+    await service.register(opts);
+    const {anon,fast}=service.getSnapshot().profiles!;
+    const clip={cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq",title:"Открытие",duration:17,at:9};
+    const values=new Map<string,string>();
+    const localStorage={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,s:string)=>values.set(key,s)};
+    vi.stubGlobal("window",Object.assign(new EventTarget(),{localStorage}));
+    vi.stubGlobal("BroadcastChannel",undefined);
+    try{
+      await service.movieShelf("anon",anon.id,{op:"watch",clip});
+      expect(values.size).toBe(0);
+      await service.movieShelf("anon",anon.id,{op:"follow",id:"a".repeat(64),value:true});
+      const saved=[...values.values()][0];
+      expect(saved).not.toContain("a".repeat(64));
+      expect((await service.movieShelf("anon",anon.id)).history[0]).toEqual(clip);
+      await expect(service.movieShelf("fast",fast.id)).rejects.toThrow();
+      await expect(service.movieShelf("anon",fast.id)).rejects.toThrow();
+      active="fast";
+      await Promise.all([service.movieShelf("fast",fast.id,{op:"watch",clip}),
+        service.movieShelf("fast",fast.id,{op:"save",clip,value:true})]);
+      expect(values.size).toBe(2);
+      expect([...values.values()].join("")).not.toContain(clip.cid);
+      const late=service.movieShelf("fast",fast.id,{op:"forget"});
+      service.lock();
+      await expect(late).rejects.toThrow();
+      await service.unlock(password);
+      const result=await service.movieShelf("fast",fast.id);
+      expect(result.history).toEqual([clip]);expect(result.saved).toHaveLength(1);
+      expect(result.following).toEqual([]);
+      active="anon";
+      expect(await service.movieShelf("anon",anon.id)).toEqual({following:["a".repeat(64)],saved:[],history:[]});
+      values.set([...values.keys()][0],[...values.values()][1]);
+      await expect(service.movieShelf("anon",anon.id)).rejects.toThrow();
+    }finally{vi.unstubAllGlobals();}
+  },20000);
+
   it("меняет пароль только после проверки старого и сохраняет профили и контакты", async () => {
     const store=memory(), service=new AccountService(store), contact=await createAccount(opts);
     const recovery=await service.register(opts);

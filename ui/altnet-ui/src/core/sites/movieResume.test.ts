@@ -1,7 +1,7 @@
 import {beforeEach, expect, it, vi} from "vitest";
 import {filmVolume} from "./film";
 import {createSitePackage} from "./ipfsSitePackage";
-import {forgetMovie,pendingMovies,storeMovie,type MoviePlan} from "./movieLibrary";
+import {forgetMovie,pendingMovies,storeMovie,watchMovie,type MoviePlan} from "./movieLibrary";
 
 const batch=vi.hoisted(()=>vi.fn());
 vi.mock("../nativeWorkspaceRecords",()=>({workspaceRecords:()=>({linuxSites:true,batch})}));
@@ -16,6 +16,35 @@ const site=await createSitePackage("Запись",[{path:"index.html",title:"З�
 const {root,car}=site;
 const index=car.slice().buffer;
 function actions(){return batch.mock.calls.map(([bucket,[row]])=>[bucket,row.op??"fetch",row.key??row.volume]);}
+it.each(["fast","anon"] as const)("плеер %s запрашивает только индекс до запуска, затем проверяет части и маршрут",async profile=>{
+  const ctrl=new AbortController();
+  batch.mockResolvedValueOnce([index]).mockResolvedValueOnce([(await parts[0].car()).slice().buffer]);
+  const result=await watchMovie("ipfs://"+root,profile,ctrl.signal);
+  expect(result).toMatchObject({cid:root,title:"Запись",duration:20,levels:[360,720]});
+  expect(result).not.toHaveProperty("pages");
+  expect(batch).toHaveBeenCalledOnce();
+  const file=result.loadMedia.film!.file(0,()=>!ctrl.signal.aborted);
+  expect(await file.read(0,1)).toEqual(new Uint8Array([97]));
+  expect(batch.mock.calls.map(([bucket,[row]])=>[bucket,row.profile,row.cid,row.volume])).toEqual([
+    ["site-transport",profile,root,undefined],["site-transport",profile,root,first]]);
+  ctrl.abort();
+  await expect(file.read(0,1)).rejects.toThrow();
+  expect(batch).toHaveBeenCalledTimes(2);
+});
+
+it("не принимает за видео сайт из подписанной подборки и чужую часть",async()=>{
+  const ctrl=new AbortController();
+  const page=await createSitePackage("Материал",[{path:"index.html",title:"Ролик",html:"<p>Страница</p>"}]);
+  batch.mockResolvedValueOnce([page.car.slice().buffer]).mockResolvedValueOnce([index])
+    .mockResolvedValueOnce([(await parts[1].car()).slice().buffer]);
+  await expect(watchMovie(page.root,"anon",ctrl.signal)).rejects.toThrow();
+  const {loadMedia}=await watchMovie(root,"anon",ctrl.signal);
+  await expect(loadMedia.film!.file(0,()=>true).read(0,1)).rejects.toThrow();
+  expect(batch).toHaveBeenCalledTimes(3);
+  await expect(watchMovie("https://invalid.invalid/"+root,"anon",ctrl.signal)).rejects.toThrow();
+  expect(batch).toHaveBeenCalledTimes(3);
+});
+
 function local(){
   const a=vi.fn(async()=>parts[0].car()), b=vi.fn(async()=>parts[1].car());
   const movie:MoviePlan={root,car,title:"Запись",tracks:rows,parts:new Map([[first,a],[second,b]])};
