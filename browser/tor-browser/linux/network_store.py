@@ -971,7 +971,13 @@ elif __name__=="__main__" and sys.argv[1:]==["tor-read"]:
 elif __name__=="__main__" and sys.argv[1:]==["tor"]:
     try:
         os.umask(0o077)
-        print(json.dumps(tor_control(json.loads(sys.stdin.buffer.readline(1024)),sys.stdin.buffer)))
+        request=json.loads(sys.stdin.buffer.readline(1024))
+        try:
+            print(json.dumps(tor_control(request,sys.stdin.buffer)))
+        except OSError:
+            # Временная ошибка ввода-вывода. Отказ политики или проверки CAR
+            # остаётся окончательным. Каждый повтор заново берёт блокировку.
+            sys.exit(75 if isinstance(request,dict) and request.get("op")=="mirror" else 1)
     except (OSError,ValueError,TypeError,KeyError):
         sys.exit(1)
 elif __name__=="__main__":

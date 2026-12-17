@@ -16,6 +16,57 @@ import reputation_mailbox as mail
 import anonymous_reputation_transport as transport
 
 
+class TorReplicaTail(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_mirror_drains_tls_without_holding_send_slot(self):
+        # Ubuntu 22.04, Python 3.10. close_notify во время паузы чтения может
+        # сломать resume_reading перед последними 2–4 блоками.
+        import ssl, subprocess, tempfile
+        data=b"Q"*2870675
+        cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq"
+        slots=asyncio.Semaphore(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"source.car"
+            path.write_bytes(data)
+            crt,key=Path(tmp)/"crt",Path(tmp)/"key"
+            subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-keyout",str(key),
+                            "-out",str(crt),"-nodes","-days","1","-subj","/CN=localhost",
+                            "-addext","subjectAltName=IP:127.0.0.1"],
+                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version=ssl.TLSVersion.TLSv1_3
+            ctx.load_cert_chain(crt,key)
+            client=ssl.create_default_context(cafile=str(crt))
+            ended=asyncio.Event()
+            async def share(reader,writer):
+                try:
+                    await mail.serve_showcase(reader,writer,{"items":[cid]},lambda:True,slots,
+                                              True,mail.Distribution(),(0,0))
+                finally:
+                    writer.close()
+                    ended.set()
+            with patch.object(mail,"active_publication",return_value=path), \
+                 patch.object(mail,"publication_offer",return_value={"cid":cid,"bytes":len(data)}):
+                async with await asyncio.start_server(share,"127.0.0.1",0,ssl=ctx) as server:
+                    port=server.sockets[0].getsockname()[1]
+                    reader,writer=await asyncio.open_connection("127.0.0.1",port,ssl=client)
+                    received=bytearray()
+                    try:
+                        await mail._write(writer,{"mirror":cid})
+                        self.assertEqual(await mail._read(reader),{"size":len(data)})
+                        while len(received)<len(data):
+                            await asyncio.sleep(.01)
+                            count=min(mail.SITE_CHUNK,len(data)-len(received))
+                            try:received+=await asyncio.wait_for(reader.readexactly(count),3)
+                            except Exception as exc:
+                                self.fail(f"Read {len(received)}/{len(data)} bytes before {type(exc).__name__}")
+                        self.assertEqual(hashlib.sha256(received).digest(),hashlib.sha256(data).digest())
+                        self.assertFalse(slots.locked())
+                        self.assertFalse(ended.is_set())
+                    finally:
+                        writer.close()
+                        await asyncio.wait_for(ended.wait(),3)
+
+
 class TrafficPriority(unittest.IsolatedAsyncioTestCase):
     async def test_blocks_upload_before_first_byte_and_respects_manual_pause_after_call(self):
         traffic=mail.PublicationTraffic()

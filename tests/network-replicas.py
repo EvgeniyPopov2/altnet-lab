@@ -588,6 +588,37 @@ class Replicas(unittest.TestCase):
             store.tor_control(dict(namespace=scope,op="unpin",cid="../policy"),None)
         self.assertEqual(store.tor_status(state)["used"],len(self.a[1]))
 
+    def test_mirror_command_distinguishes_io_failure_policy_and_invalid_car(self):
+        import json,subprocess
+        cid,data=self.a
+        scope="7"*64
+        def invoke(op,payload=b"",**args):
+            command=json.dumps(dict(op=op,namespace=scope,cid=cid,**args)).encode()+b"\n"
+            # В установленной сборке site_onion находится рядом со службой.
+            launch="import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_path(sys.argv.pop(1),run_name='__main__')"
+            return subprocess.run([sys.executable,"-I","-B","-c",launch,str(root/"scripts"),store.__file__,"tor"],
+                                  input=command+payload,capture_output=True,timeout=10,
+                                  env={**os.environ,"HOME":str(self.parent)})
+        self.assertEqual(invoke("configure",quota=1,reserve=0,automatic=True).returncode,0)
+        directory,=self.parent.rglob("altnet-replicas-*")
+        offline=directory.with_name("disconnected")
+        directory.rename(offline)
+        try:
+            self.assertEqual(invoke("mirror",data).returncode,75)
+        finally:
+            offline.rename(directory)
+        self.assertEqual(invoke("mirror",data[:-1]+b"b").returncode,1)
+        self.assertEqual(invoke("configure",quota=1,reserve=0,automatic=False).returncode,0)
+        self.assertEqual(invoke("mirror",data).returncode,1)
+        self.assertEqual(list(directory.iterdir()),[])
+        self.assertEqual(invoke("configure",quota=1,reserve=0,automatic=True).returncode,0)
+        # Повтор после утраченной квитанции должен вернуть ту же запись.
+        for _ in range(2):
+            reply=invoke("mirror",data)
+            self.assertEqual(reply.returncode,0)
+            self.assertEqual(json.loads(reply.stdout)["items"],[dict(cid=cid,bytes=len(data))])
+        self.assertEqual(len(list(directory.iterdir())),1)
+
     def test_mirror_opt_in_is_distinct_from_quota_and_author_permission(self):
         scope="7"*64
         state=store.tor_state(scope)

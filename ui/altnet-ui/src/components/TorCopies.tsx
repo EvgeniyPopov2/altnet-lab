@@ -7,7 +7,7 @@ import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import "./torCopies.css";
 
 const mib=2**20;
-type Usage={extend?:boolean;assist?:boolean;accept?:boolean;balance?:boolean;relief?:boolean;free?:number|null;health?:(Health & {indirect?:boolean})|null;publication?:{cid:string;bytes:number}|null;inspected?:{cid:string;health:Health|null};suggestedMiB?:number;online:boolean;quota:number;reserve:number;used:number|null;additional:number;items:Item[];striped?:boolean;automatic?:boolean;distribute?:boolean;custodians?:number|null;standby?:number;repair?:boolean;transfers?:{viaBytes?:number;repaired:number;placedBytes:number;repairBytes:number}};
+type Usage={extend?:boolean;assist?:boolean;accept?:boolean;balance?:boolean;relief?:boolean;free?:number|null;health?:(Health & {indirect?:boolean})|null;publication?:{cid:string;bytes:number}|null;inspected?:{cid:string;health:Health|null};suggestedMiB?:number;online:boolean;quota:number;reserve:number;used:number|null;additional:number;items:Item[];striped?:boolean;automatic?:boolean;distribute?:boolean;custodians?:number|null;standby?:number;repair?:boolean;transfers?:{speedChoices?:number;chosenKiBps?:number;alternativeKiBps?:number;copyRetries?:number;copyReadErrors?:number;copyVerifyErrors?:number;copyWriteErrors?:number;viaBytes?:number;repaired:number;placedBytes:number;repairBytes:number}};
 type Action="status"|"configure"|"pin"|"unpin";
 const valid=(text:string)=>/^\d{1,7}$/.test(text)&&Number(text)<=8388608;
 
@@ -165,6 +165,12 @@ export default function TorCopies({cid,embedded=false}:{cid?:string;embedded?:bo
               <span><b>Восстанавливать части без автора</b>После трёх минут без хранителя сообщать CID проверенному добровольцу и принимать такие запросы. Для замены загружаются две пары, сохраняется одна.</span>
             </label>
           </div>}
+          {!!usage.transfers?.speedChoices && <p data-copy-speed>
+            При последнем выборе скорость хранителей составила {usage.transfers.chosenKiBps} и {usage.transfers.alternativeKiBps} КиБ/с. Вложения загружены с более быстрого узла.
+          </p>}
+          {!!usage.transfers?.copyRetries && <p data-copy-retries>Повторных попыток записи за сеанс — {usage.transfers.copyRetries}. Для них повторная загрузка не требовалась.</p>}
+          {usage.transfers && !!(usage.transfers.copyReadErrors || usage.transfers.copyVerifyErrors || usage.transfers.copyWriteErrors) &&
+            <p className="tc-warn" data-copy-errors>Сбои автосохранения за сеанс. Получение — {usage.transfers.copyReadErrors??0}, проверка — {usage.transfers.copyVerifyErrors??0}, запись — {usage.transfers.copyWriteErrors??0}.</p>}
           {!!usage.transfers?.viaBytes && <p data-copy-via>По рекомендации за сеанс получено {fmt(usage.transfers.viaBytes)}.</p>}
           {usage.transfers && (usage.transfers.placedBytes>0 || usage.transfers.repaired>0) && <p data-copy-traffic>
             За сеанс от авторов получено {fmt(usage.transfers.placedBytes)}. Восстановлено пар — {usage.transfers.repaired}, загружено {fmt(usage.transfers.repairBytes)}. Учтены данные успешных размещений.

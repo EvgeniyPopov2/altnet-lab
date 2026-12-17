@@ -73,6 +73,14 @@ def main(installed=None,nodes=nodes):
         sys.argv.remove("--movie")
         clips=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode","--hd"] if encode else []),cwd=root/"ui/altnet-ui",timeout=60))
         assert len(clips)==(1 if encode else 2) and all(0<len(c)<3500000 for c in clips)
+    rate='--keeper-rate' in sys.argv[3:]
+    album='--keeper-album' in sys.argv[3:]
+    if album:
+        assert rate
+        sys.argv.remove('--keeper-album')
+    if rate:
+        assert '--race-keepers' in sys.argv[3:]
+        sys.argv.remove('--keeper-rate')
     race='--race-keepers' in sys.argv[3:]
     if race:
         assert installed and set(sys.argv[3:])=={'--race-keepers','--stream-video','--auto','--distributed'}
@@ -99,10 +107,10 @@ def main(installed=None,nodes=nodes):
         assert '--showcase-car' not in sys.argv[3:] and (neighbors or demand or race or '--striped' in sys.argv[3:])
         if neighbors:assert set(sys.argv[3:])=={'--neighbors-media','--auto','--distributed'}
         if not (demand or race):sys.argv.remove('--neighbors-media' if neighbors else '--striped-media')
-        header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs']+(['--album'] if failover else ['--stream'] if streaming else []),
+        header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs']+(['--stream','--album'] if album else ['--album'] if failover else ['--stream'] if streaming else []),
                                                 cwd=root/'ui/altnet-ui',
                                                 timeout=50).split(b'\n',1)
-        assert len(header)==59 and ((8*1024**2<len(showcase)<24*1024**2) if failover else (1024**2<len(showcase)<3*1024**2))
+        assert len(header)==59 and ((8*1024**2<len(showcase)<24*1024**2) if failover or album else (1024**2<len(showcase)<3*1024**2))
     if '--showcase-car' in sys.argv[3:]:
         i=sys.argv.index('--showcase-car')
         showcase=Path(sys.argv[i+1]).read_bytes()
@@ -179,7 +187,11 @@ def main(installed=None,nodes=nodes):
     def check_progress(report):
         samples=report['samples']
         assert 0<samples['pageBytes']<len(showcase)//10
-        assert samples['attachmentBytes']>len(showcase)//2
+        if album:
+            # Страница с теми же тремя фото и видео. Остальные семь страниц
+            # с отдельными блоками не должны скачиваться при первом просмотре.
+            assert 2*1024**2<samples['attachmentBytes']<len(showcase)//3
+        else:assert samples['attachmentBytes']>len(showcase)//2
         assert 0<samples['text']<=samples['photo']<=samples['gallery']<samples['video']
         if streaming:
             assert samples['video']<samples['seek']<samples['back']
@@ -369,6 +381,10 @@ def main(installed=None,nodes=nodes):
                             receive(n,'checked')
                     log('opted in through UI on '+', '.join(initial))
                 if not heal:opt_in()
+                if rate:
+                    order('node2','test-write-failure')
+                    receive('node2','read-only')
+                    log('empty disposable storage on node2 temporarily read-only')
             order('node1','cards','node2')
             receive('node1','done')
             wait_cards([[1,0]]+[[0,0]]*(len(nodes)-1))
@@ -706,6 +722,19 @@ def main(installed=None,nodes=nodes):
                     if pending:time.sleep(5)
                 assert not pending
                 result['automaticCopies']=list(holders)
+                if rate:
+                    time.sleep(1)
+                    result['automaticReceipts']={}
+                    for n in holders:
+                        order(n,'keeper-progress')
+                        incoming,placed,items,auto_on,retries,reads,checks,writes=receive(n,'progress')['counts']
+                        receipt=dict(incoming=incoming,placed=placed,items=items,retries=retries,readErrors=reads,
+                                     verificationErrors=checks,writeErrors=writes)
+                        result['automaticReceipts'][n]=receipt
+                        log(dict(holder=n,receipt=receipt))
+                        assert auto_on and items==1 and placed==incoming==len(showcase)
+                        assert not any((reads,checks,writes))
+                        if n=='node2':assert 1<=retries<=2
                 order('node1','coverage')
                 receive('node1','confirmed')
                 result['confirmedInAuthorUI']=2
@@ -754,6 +783,11 @@ def main(installed=None,nodes=nodes):
                         assert samples['keeperPageRequests']==1
                         if mode!='cold':
                             assert samples['keeperSearches']==1 and samples['keeperMatches']==1
+                    if rate:
+                        trials=[trial['samples'] for trial in result['keeperTrials']]
+                        assert all(row['speedSamples']>=2 for row in trials)
+                        assert not trials[-1]['speedChoices']
+                        assert any(row['speedChoices'] and row['chosenKiBps']>row['alternativeKiBps'] for row in trials[:2])
                     stop_client('reader')
                     order('node3','address-cid')
                     receive('node3','site')

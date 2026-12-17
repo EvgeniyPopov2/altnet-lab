@@ -1006,6 +1006,9 @@ def run():
             target.mkdir(parents=True,mode=0o700)
             (target/(material+'.car')).write_bytes((root/'atlas.car').read_bytes())
             (target/'current').write_text(material+' tor',encoding='ascii')
+        # Моделируем отказ записи только в пустой каталог этого одноразового
+        # профиля. Дескриптор удерживает тот же объект даже при смене пути.
+        read_only=None
         processes=set()
         for step in range(5):
             if managed and step==1:start_manager(stack)
@@ -1036,6 +1039,13 @@ def run():
                     phase='waiting'
                     msg=read()
                     op=msg['op']
+                    if read_only is not None and op in ('card-status','auto-copy','keeper-progress'):
+                        if browser.panel("""
+                          const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                          return !!s.transfers?.copyRetries;
+                        """):
+                            os.fchmod(read_only,0o700)
+                            read_only=None
                     if op in ('restart','finish'):
                         if not locked:lock()
                         break
@@ -1094,10 +1104,12 @@ def run():
                           const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
                           const t=s.transfers||{};
                           return [t.reused||0,t.pageBytes||0,t.attachmentBytes||0,t.attachmentReused||0,
-                                  t.keeperSearches||0,t.keeperMatches||0,t.keeperPageRequests||0];
+                                  t.keeperSearches||0,t.keeperMatches||0,t.keeperPageRequests||0,
+                                  t.speedSamples||0,t.speedChoices||0,t.chosenKiBps||0,t.alternativeKiBps||0];
                         """)
                         samples.update(pageBytes=metrics[1],attachmentBytes=metrics[2],attachmentReused=metrics[3])
                         samples.update(keeperSearches=metrics[4],keeperMatches=metrics[5],keeperPageRequests=metrics[6])
+                        samples.update(speedSamples=metrics[7],speedChoices=metrics[8],chosenKiBps=metrics[9],alternativeKiBps=metrics[10])
                         samples["directoryAfterRead"]=(Path(folder)/'altnet-mail-directory-v1.bin').is_file()
                         send(status='site',elapsed=elapsed,reused=metrics[0],samples=samples)
                     elif op=='demand':
@@ -1145,11 +1157,24 @@ def run():
                         send(status='configured')
                     elif op=='coverage-stats':
                         send(status='stats',values=measure_coverage())
+                    elif op=='test-write-failure':
+                        assert not publisher and read_only is None and not has_auto_copy()
+                        replica_dir=Path(folder)/'.local/share/altnet/tor-replicas'
+                        dest,=replica_dir.glob('*/altnet-replicas-*')
+                        assert dest.resolve(strict=True)==dest and dest.is_relative_to(base)
+                        fd=os.open(dest,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                        stack.callback(os.close,fd)
+                        assert os.fstat(fd).st_uid==os.getuid() and os.fstat(fd).st_mode&0o777==0o700 and not os.listdir(fd)
+                        stack.callback(os.fchmod,fd,0o700)
+                        os.fchmod(fd,0o500)
+                        read_only=fd
+                        send(status='read-only')
                     elif op=='keeper-progress':
                         value=browser.panel("""
                           const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
                           const t=s.transfers||{};
-                          return [t.incomingBytes||0,t.placedBytes||0,s.items.length,!!s.automatic];
+                          return [t.incomingBytes||0,t.placedBytes||0,s.items.length,!!s.automatic,
+                                  t.copyRetries||0,t.copyReadErrors||0,t.copyVerifyErrors||0,t.copyWriteErrors||0];
                         """)
                         send(status='progress',counts=value)
                     elif op=='auto-copy':

@@ -1088,7 +1088,15 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
             selection(select)
         if not current():raise ValueError()
         await serve_payload(request,writer,local,current,sends,copies,distribution,peer,standby,signer,healing,balance,neighbors,select)
-        if select is None or turn==31 or not current():return
+        if not current():return
+        if select is None or turn==31:
+            # В asyncio 3.10 ранний close_notify может оборвать resume_reading,
+            # пока получатель дочитывает хвост CAR с ограничением скорости.
+            # Слот sends уже свободен. Закрытие потока не подтверждает запись.
+            if reader is not None:
+                try:await asyncio.wait_for(reader.read(1),8)
+                except (asyncio.TimeoutError,ConnectionError):pass
+            return
         try:
             more=await asyncio.wait_for(_read(reader),18 if streams else 9)
         except (asyncio.IncompleteReadError,asyncio.TimeoutError):

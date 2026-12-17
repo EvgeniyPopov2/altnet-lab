@@ -500,7 +500,11 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
           saveMirror:["Linux","WINNT"].includes(Services.appinfo.OS)?async(cid,car,current,group,packed,repair,via)=>{
             const check=()=>{current();valid();vault.check();};
             check();
-            await torReplicaCommand({op:"mirror",namespace:owner.replicaScope,cid,group,packed,repair,via},car,check);
+            const expected=group===undefined || packed ? car.byteLength : 68+2*Math.ceil(car.byteLength/4);
+            const [status]=await torReplicaCommand({op:"mirror",namespace:owner.replicaScope,cid,group,packed,repair,via},car,check);
+            check();
+            if(!status.online || !status.items?.some(row=>row.cid===cid && row.group===group && row.bytes===expected))
+              throw Object.assign(Error(),{retryMirror:true});
           }:undefined,
           failedRollback:()=>{securityFailed=true;notifySecurity();},
           changed:revoked=>{
@@ -976,7 +980,14 @@ async function torReplicaCommand(command,car,check){
   try{
     check();
     await proc.stdin.write(JSON.stringify(command)+"\n");
-    if(car){check();await proc.stdin.write(car);}
+    if(car && command.op==="mirror"){
+      // Subprocess отсоединяет записанный буфер. Сохраняем проверенный
+      // оригинал для локального повтора, копируя за раз не более 1 МиБ.
+      for(let pos=0;pos<car.byteLength;pos+=1048576){
+        check();
+        await proc.stdin.write(car.slice(pos,pos+1048576));
+      }
+    }else if(car){check();await proc.stdin.write(car);}
     check();
     await proc.stdin.close();
     if(reading){
@@ -999,7 +1010,8 @@ async function torReplicaCommand(command,car,check){
     }
     let result="",part;
     while((part=await proc.stdout.readString())){result+=part;if(result.length>32768)throw Error();}
-    if((await proc.wait()).exitCode!==0)throw Error();
+    const {exitCode}=await proc.wait();
+    if(exitCode!==0)throw Object.assign(Error(),{retryMirror:command.op==="mirror" && exitCode===75});
     check();
     return [JSON.parse(result)];
   }finally{clearTimeout(timer);transports.delete(proc);await proc.kill();}
@@ -1467,7 +1479,8 @@ async function fetchSite(msg, role, changes) {
         return [merged];
       }
       const opening=!!ticket || !!movie || offline!==undefined || (role==="viewer" && !volume && select==="start");
-      const car=await owner.worker.lookup(cid,check,select,opening,opening && Services.appinfo.OS==="Linux");
+      const car=await owner.worker.lookup(cid,check,select,opening,opening && Services.appinfo.OS==="Linux",
+        volume && select ? filmTools().volumeBlocks : undefined);
       check();
       return [car];
     } finally {

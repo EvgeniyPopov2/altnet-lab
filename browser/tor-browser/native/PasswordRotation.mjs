@@ -224,6 +224,11 @@ function makeSession(db,initial,session,reader,deviceRows,replicaScope) {
   const versions=new Map();
   mailboxes.set(vault,Object.freeze({
     replicaScope,
+    async verifyAttachment(car,cid,ids){
+      check();
+      await verifySiteSlice(new Uint8Array(car),cid,ids);
+      check();
+    },
     async verifyMirror(car,cid){
       check();
       await verifySitePackage(new Uint8Array(car),cid);

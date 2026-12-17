@@ -244,8 +244,9 @@ function readPage(page: SitePage, blocks: Blocks, expand: boolean) {
 }
 
 /** Предварительная проверка транспорта. Полноту запрошенного набора проверяет вкладка. */
-export async function verifySiteSlice(car: Uint8Array, root: string): Promise<void> {
-  await checkedBlocks(car, root);
+export async function verifySiteSlice(car: Uint8Array, root: string, requested?: readonly string[]): Promise<void> {
+  const { blocks } = await checkedBlocks(car, root);
+  if (requested?.some(id => !blocks.has(id))) throw new Error("Не получено вложение.");
 }
 
 export async function filmIndex(car:Uint8Array, root:string) {

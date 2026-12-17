@@ -4,7 +4,7 @@ import * as cbor from "@ipld/dag-cbor";
 import { CID } from "multiformats/cid";
 import * as raw from "multiformats/codecs/raw";
 import { sha256 } from "multiformats/hashes/sha2";
-import { createSitePackage, openSitePage, parseSiteRoot, SITE_CHUNK_BYTES, verifySitePackage } from "./ipfsSitePackage";
+import { createSitePackage, openSitePage, parseSiteRoot, SITE_CHUNK_BYTES, verifySitePackage, verifySiteSlice } from "./ipfsSitePackage";
 import { adaptFromSiteBuilderDoc, exportSingleHtml } from "../../builder/exporter";
 
 async function archive(roots: CID[], blocks: { cid: CID; bytes: Uint8Array }[]) {
@@ -83,6 +83,8 @@ describe("проверяемый IPLD-пакет сайта", () => {
     const [head, body, ...rest] = all;
     const first = await archive([root], [head, body]);
     expect(first.length).toBeLessThan(2048);
+    await expect(verifySiteSlice(first,site.root,[body.cid.toString()])).resolves.toBeUndefined();
+    await expect(verifySiteSlice(first,site.root,[rest[0].cid.toString()])).rejects.toThrow(/вложение/);
     await expect(verifySitePackage(first, site.root)).rejects.toThrow(/отсутствует/);
     expect((await verifySitePackage(site.car, site.root)).pages[1]).toEqual(material);
     const fetch = vi.fn(async (ids: "start" | string[]) => ids === "start" ? first :

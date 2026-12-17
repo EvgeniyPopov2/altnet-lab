@@ -67,7 +67,7 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
       assert.notEqual(release,previous);
     }
   };
-  const worker=runMailbox({verifyMirror:mirror.verify,routes:async()=>snapshot,device:async()=>({review:0,packet:null}),apply:event=>{
+  const worker=runMailbox({verifyMirror:mirror.verify,verifyAttachment:async bytes=>{if(new Uint8Array(bytes)[0])throw Error();},routes:async()=>snapshot,device:async()=>({review:0,packet:null}),apply:event=>{
     if(apply)return apply(event);
     if(listeningForAck && event.type==="introAck")return "linked";
     assert.fail("old vault");
@@ -1338,4 +1338,145 @@ test("принятая оценка даёт сигнал обновления �
   assert.equal(status.peers[0].state,"paired");
   assert.deepEqual(ack,{seq:1,ok:true,linked:false});
   assert.deepEqual(signals,["changed"]);
+});
+
+for(const mode of ["временный отказ","отзыв","запрет","постоянная ошибка","занято"])test("автокопия без второй передачи — "+mode,async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const saves=[];
+  let checks=0;
+  const s=await connectedWorker(false,e=>({cids:e.seq===2?[]:[siteCid]}),false,"replica",{
+    verify:async()=>{checks++;},
+    save:async(cid,car,current)=>{
+      current();
+      saves.push([...new Uint8Array(car)]);
+      if(mode==="запрет")throw Error();
+      if(mode!=="занято" && (saves.length===1 || mode==="постоянная ошибка"))throw Object.assign(Error(),{retryMirror:true});
+    }
+  });
+  const seed={type:"seed",index:0,cid:siteCid,bytes:2};
+  await s.emit({type:"showcase",seq:1,index:0});
+  if(mode==="занято"){
+    const opening=s.worker.lookup(siteCid,()=>{},"start");
+    await t.waitFor(()=>assert.ok(s.writes.some(w=>w.select==="start")));
+    await s.emit(seed);
+    assert.ok(!s.writes.some(w=>w.mirror));
+    await s.emit({type:"site",lookup:1,index:0,size:1,chunk:"Ag"});
+    await s.emit({type:"site",lookup:1,index:0,end:true});
+    await opening;
+  }else await s.emit(seed);
+  const {lookup}=s.writes.find(w=>w.mirror);
+  await s.emit({type:"site",index:0,lookup,size:2,chunk:"AQI"});
+  await s.emit({type:"site",index:0,lookup,end:true});
+  if(mode==="отзыв")await s.emit({type:"showcase",index:0,seq:2});
+  if(!["запрет","занято"].includes(mode)){
+    s.scheduled.get(1500)();
+    await new Promise(resolve=>setImmediate(resolve));
+    if(mode==="постоянная ошибка"){
+      s.scheduled.get(6000)();
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+  }
+  assert.equal(s.writes.filter(w=>w.mirror).length,1);
+  assert.equal(checks,1);
+  const attempts=mode==="постоянная ошибка"?3:mode==="временный отказ"?2:1;
+  assert.deepEqual(saves,Array.from({length:attempts},()=>[1,2]));
+  const stats=s.worker.transfers();
+  const success=mode==="временный отказ"||mode==="занято";
+  assert.equal(stats.placedBytes,success?2:0);
+  assert.equal(stats.copyWriteErrors??0,success?0:1);
+  assert.equal(stats.copyRetries??0,mode==="отзыв"?1:attempts-1);
+  await s.worker.close();
+});
+
+async function rateBlock(t,s,index,ms,options={}){
+  const n=options.before??s.sent().length;
+  const reply=options.reply??s.worker.lookup(siteCid,()=>{},["asset"]);
+  await t.waitFor(()=>assert.equal(s.sent().length,n+1));
+  const {lookup,index:actual}=s.sent().at(-1);
+  assert.equal(actual,index);
+  const chunk=Buffer.alloc(32768,options.corrupt?1:0).toString("base64url");
+  s.advance(ms);
+  for(let i=0;i<2;i++)await s.emit({type:"site",index,lookup,size:65536,chunk});
+  await s.emit({type:"site",index,lookup,end:true});
+  if(!options.corrupt)return reply;
+  return {reply};
+}
+
+for(const mode of ["смена","тот же","близкие","срок","перегрузка","отзыв","повреждение","видео","новая скорость"])
+test("измерение скорости по проверенным блокам — "+mode,async t=>{
+  const s=await keeperPair(t);
+  const fast=mode==="тот же"?1:0;
+  const begin=await rateBlock(t,s,0,fast?800:100);
+  assert.equal(begin.byteLength,65536);
+  if(mode==="повреждение"){
+    const {reply}=await rateBlock(t,s,1,1,{corrupt:true});
+    assert.equal(s.worker.transfers().speedSamples,1);
+    await rateBlock(t,s,0,110,{reply,before:2});
+    assert.equal(s.worker.transfers().speedChoices,undefined);
+    await s.worker.close();
+    return;
+  }
+  await rateBlock(t,s,1,fast?100:mode==="близкие"?115:800);
+  assert.equal(s.worker.transfers().speedSamples,2);
+  if(mode==="перегрузка")await s.update(0,siteCid,"4",true);
+  if(mode==="отзыв")await s.update(0,null);
+  if(mode==="срок")s.advance(91000);
+  const chosen=mode==="срок"?0:["близкие","перегрузка","отзыв"].includes(mode)?1:fast;
+  const reply=mode==="видео"?s.worker.lookupVolume(siteCid,()=>{},["a","b"],async(data,cid,want)=>{
+    assert.deepEqual(want,["a","b"]);
+    assert.equal(data.byteLength,65536);
+  }):undefined;
+  await rateBlock(t,s,chosen,mode==="новая скорость"?4000:100,{reply});
+  const stats=s.worker.transfers();
+  if(["смена","тот же","видео","новая скорость"].includes(mode)){
+    assert.equal(stats.speedChoices,1);
+    assert.equal(stats.chosenKiBps,640);
+    assert.equal(stats.alternativeKiBps,80);
+    if(mode==="видео")assert.deepEqual(s.sent()[2].select,["a","b"]);
+  }else assert.equal(stats.speedChoices,undefined);
+  if(mode==="новая скорость"){
+    await rateBlock(t,s,0,4000);
+    await rateBlock(t,s,0,4000);
+    await rateBlock(t,s,1,250);
+  }
+  assert.doesNotMatch(JSON.stringify(s.worker.transfers()),/bafyr|private-card|issuer|onion/);
+  await s.worker.close();
+});
+
+for(const mode of ["один владелец","давний ответ","повторное объявление","отзыв во время чтения","молчание"])
+test("условия измерения пропускной способности — "+mode,async t=>{
+  const s=await keeperPair(t,mode==="один владелец"?"twoDevices":"reserve");
+  await rateBlock(t,s,0,500);
+  if(mode==="давний ответ")s.advance(11000);
+  if(mode==="один владелец" || mode==="давний ответ"){
+    await rateBlock(t,s,0,400);
+  }else{
+    const reply=s.worker.lookup(siteCid,()=>{},["asset"]);
+    await t.waitFor(()=>assert.equal(s.sent().length,2));
+    assert.equal(s.sent()[1].index,1);
+    if(mode==="молчание"){
+      await s.scheduled.get(6000)();
+      assert.deepEqual(s.writes.filter(w=>w.cancel),[{lookup:2,cancel:true}]);
+    }else{
+      const chunk=Buffer.alloc(32768).toString("base64url");
+      await s.emit({type:"site",lookup:2,index:1,size:65536,chunk});
+      await s.scheduled.get(6000)();
+      assert.equal(s.writes.filter(w=>w.cancel).length,0);
+      await s.update(1,mode==="повторное объявление"?siteCid:null,"4");
+      s.advance(20);
+      await s.emit({type:"site",lookup:2,index:1,size:65536,chunk});
+      await s.emit({type:"site",lookup:2,index:1,end:true});
+    }
+    if(mode==="повторное объявление"){
+      assert.equal((await reply).byteLength,65536);
+      assert.equal(s.sent().length,2);
+    }else{
+      assert.equal(s.worker.transfers().speedSamples,1);
+      await rateBlock(t,s,0,300,{reply,before:2});
+    }
+  }
+  assert.equal(s.worker.transfers().speedSamples,2);
+  assert.equal(s.worker.transfers().speedChoices,undefined);
+  await s.worker.close();
 });

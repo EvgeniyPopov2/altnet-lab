@@ -78,10 +78,14 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   const valid=()=>{if(closed||held)throw Error();guard();};
   let request=0,mirroring=false,repairEpoch=0;
   const transfers={placedBytes:0,repairBytes:0,repaired:0};
+  const queuedCopies=new Map();
+  let activeCopy;
+  const countTransfer=key=>{transfers[key]=(transfers[key]??0)+1;};
   let voicePriority=false;
   function setVoicePriority(active){
     if(voicePriority===active)return;
     voicePriority=active;
+    if(!active)Promise.resolve().then(nextCopy);
     const child=proc;
     if(child&&!closed)void child.stdin.write(JSON.stringify({voicePriority})+"\n").catch(()=>{});
   }
@@ -114,7 +118,9 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   const reserveLifetime=24*60*60*1000;
   function clearCatalog(){
     standby.clear();
+    queuedCopies.clear();
     recentReads.clear();
+    rates.clear();
     warm=undefined;
     search=undefined;
     demand=undefined;
@@ -183,11 +189,38 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       job.offset+=part.length;
     }catch{job.abort();}
   }
+  // Одна заявка на контакт. Очередь не хранит данные сайта и очищается
+  // при смене сеанса. Разрешение проверяется повторно перед чтением.
+  function nextCopy(){
+    if(closed || held || voicePriority || reads.size || mirroring || !proc)return;
+    for(const [index,pending] of queuedCopies){
+      queuedCopies.delete(index);
+      if(pending.child===proc && pending.until>Date.now())
+        void mirrorSite(pending.event,proc).catch(()=>{});
+      if(mirroring)return;
+    }
+  }
+  async function persistCopy(cid,car,check,...options){
+    const delays=[1500,6000];
+    for(let i=0;;i++){
+      check();
+      try{
+        await saveMirror(cid,car,check,...options);
+        check();
+        return;
+      }catch(error){
+        if(!error?.retryMirror || i>=delays.length || !car.byteLength)throw error;
+        check();
+        countTransfer("copyRetries");
+        await new Promise(resolve=>after(resolve,delays[i]));
+      }
+    }
+  }
   // Фоновая передача занимает не более одного из двух слотов. Она
   // привязана к карточке автора или к свежему подтверждению посредника.
   async function mirrorSite(event,child){
     const {index,cid,bytes}=event;
-    if(!saveMirror || mirroring || reads.size || !snapshot?.replicaScope ||
+    if(!saveMirror || !snapshot?.replicaScope ||
        !Number.isSafeInteger(bytes) || bytes<=0 || bytes>72*1024*1024 ||
        typeof cid!=="string" || !/^b[a-z2-7]{58}$/.test(cid))return;
     const route=snapshot.routes.find(r=>r.index===index && r.showcase);
@@ -200,7 +233,14 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
               !sources.get(index)?.includes(cid)))throw Error();
     };
     check();
+    if(mirroring || reads.size || voicePriority){
+      if(activeCopy?.cid!==cid || activeCopy.index!==index)
+        queuedCopies.set(index,{event,child,until:Date.now()+90000});
+      return;
+    }
+    activeCopy=event;
     mirroring=true;
+    let stage="copyReadErrors";
     try{
       const assignment=event.striped===true?{}:undefined;
       const car=await download(child,route,cid,check,Date.now()+(via?180000:110000),via,bytes,assignment,undefined,undefined,via);
@@ -211,17 +251,25 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       }
       // При компактной передаче подпись точных байтов проверил транспорт.
       // Декодер сайта получает исключительно восстановленный, проверенный CAR.
+      stage="copyVerifyErrors";
       if(!assignment?.packed)await box.verifyMirror(car,cid);
       check();
-      const received=car.byteLength; // Передача буфера процессу записи может отсоединить его.
+      stage="copyWriteErrors";
+      const received=car.byteLength;
       if(via){
-        await saveMirror(cid,car,check,undefined,undefined,false,true);
+        await persistCopy(cid,car,check,undefined,undefined,false,true);
         transfers.viaBytes=(transfers.viaBytes??0)+received;
       }else{
-        await saveMirror(cid,car,check,assignment?.group,assignment?.packed);
+        await persistCopy(cid,car,check,assignment?.group,assignment?.packed);
         transfers.placedBytes+=received;
       }
-    }finally{mirroring=false;}
+    }catch{
+      countTransfer(stage);
+    }finally{
+      activeCopy=undefined;
+      mirroring=false;
+      nextCopy();
+    }
   }
   function pruneStandby(){
     for(const [index,permit] of standby){
@@ -270,11 +318,11 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         check();
         await box.verifyMirror(car,cid);
         check();
-        await saveMirror(cid,car,check,group,undefined,true);
+        await persistCopy(cid,car,check,group,undefined,true);
         transfers.repairBytes+=repair.received;
         transfers.repaired++;
         delete offers.get(lead.index)?.repair;
-      }finally{mirroring=false;}
+      }finally{mirroring=false;nextCopy();}
       return;
     }
   }
@@ -314,9 +362,9 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         check();
         await box.verifyMirror(car,cid);
         check();
-        await saveMirror(cid,car,check);
+        await persistCopy(cid,car,check);
         standby.delete(author);
-      }finally{mirroring=false;}
+      }finally{mirroring=false;nextCopy();}
       return;
     }
   }
@@ -360,6 +408,55 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       validUntil:live.length?Math.min(...live.map(r=>Math.min(r.expires*1000,r.offer.until))):null
     };
   }
+  // Запоминаем только скорость на этом канале. Время включает ожидание
+  // первого байта, но не распаковку, сверку хешей и отрисовку.
+  const rates=new Map();
+  function rate(index){
+    const row=rates.get(index);
+    const age=Date.now()-row?.at;
+    return age>=0 && age<90000 ? row.speed : 0;
+  }
+  function measured(index,bytes,ms){
+    if(bytes<65536 || !(ms>0 && ms<120000))return;
+    const value=bytes*1000/(1024*Math.max(ms,10)),old=rate(index);
+    rates.set(index,{speed:old?0.6*value+0.4*old:value,at:Date.now()});
+    countTransfer("speedSamples");
+  }
+  function selectedRate(fast,slow){
+    countTransfer("speedChoices");
+    transfers.chosenKiBps=Math.round(fast);
+    transfers.alternativeKiBps=Math.round(slow);
+  }
+  // Для сравнения используем только нужные читателю блоки. Пробуем
+  // соседний канал после свежего ответа, без дублирования запроса.
+  async function blockKeeper(order,initial,cid,scope,matches,tried){
+    const first=initial.index,owner=snapshot.peers[first]?.issuer;
+    const speed=rate(first);
+    const busy=Array.from(reads.values()).some(job=>job.index===first);
+    if(!owner || (!speed && !busy) || !usable(initial,offers.get(first),Date.now()))return;
+    let best,trial;
+    for(const r of order){
+      const index=r.index,offer=offers.get(index),other=snapshot.peers[index]?.issuer;
+      if(!other || other===owner || tried.has("copy"+index) || !usable(r,offer,Date.now()))continue;
+      // Не оценивать молчащий контакт из старого списка после нового опроса.
+      if(search?.indexes.includes(index) && offer.sequence<=search.after)continue;
+      const value=rate(index);
+      if(!value && (offer.readyUntil+12000<=Date.now() ||
+         Array.from(reads.values()).some(job=>job.index===index)))continue;
+      if(!matches.has(offer)){
+        const tag=await digest("altnet-replica-v1:"+offer.salt+":"+cid);
+        valid();scope();
+        matches.set(offer,offer.tags.has(tag));
+      }
+      if(offers.get(index)!==offer || !matches.get(offer))continue;
+      if(value && (!best || value>best.value))best={r,value};
+      if(!value && !trial)trial=r;
+    }
+    if(trial && (!best || busy))return {r:trial};
+    if(!speed || !best)return;
+    if(best.value>speed*1.25)return {r:best.r,fast:best.value,slow:speed};
+    if(speed>best.value*1.25)return {r:initial,fast:speed,slow:best.value};
+  }
   const recentReads=new Map();
   let warm;
   let turn=0;
@@ -370,7 +467,8 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     const child=proc;
     if(child && !reads.size && select.length>=2){
       const picks=[],owners=new Set();
-      for(const r of snapshot?.routes??[]){
+      const routes=[...(snapshot?.routes??[])].sort((a,b)=>rate(b.index)-rate(a.index));
+      for(const r of routes){
         const offer=offers.get(r.index),owner=snapshot.peers[r.index]?.issuer;
         if(!r.showcase || !owner || owners.has(owner) || !sources.has(r.index) ||
            !offer?.tags || offer.relief || cooldown.get(r.index)>Date.now() ||
@@ -380,8 +478,13 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         if(picks.length===2)break;
       }
       valid();scope();
-      if(picks.length===2 && !reads.size && child===proc){
-        const half=Math.ceil(select.length/2);
+      const a=rate(picks[0]?.r.index),b=rate(picks[1]?.r.index);
+      // Два блока через один быстрый канал выгоднее ожидания очень
+      // медленного второго. Для длинного диапазона делим пропорционально.
+      if(picks.length===2 && !reads.size && child===proc && !(b && a>=2*b && select.length===2)){
+        const half=b && a>b*1.25
+          ? Math.min(select.length-1,Math.round(select.length*a/(a+b)))
+          : Math.ceil(select.length/2);
         const parts=[select.slice(0,half),select.slice(half)];
         const read=async(target,ids)=>{
           const {r}=target;
@@ -393,10 +496,13 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           };
           check();
           recentReads.set(r.index,++turn);
+          const started=Date.now();
           const data=await download(child,r,cid,check,Date.now()+45000,true,undefined,undefined,undefined,undefined,false,ids,target);
           check();
+          const elapsed=Date.now()-started;
           await verifyPart(new Uint8Array(data),cid,ids);
           check();
+          measured(r.index,data.byteLength,elapsed);
           return data;
         };
         for(const target of picks)activeVolumes.add(target);
@@ -424,8 +530,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         }
       }
     }
-    const data=await lookup(cid,scope,select);
-    await verifyPart(new Uint8Array(data),cid,select);
+    const data=await lookup(cid,scope,select,false,false,verifyPart);
     valid();scope();
     return [data];
   }
@@ -499,7 +604,8 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       await waitForOffers(Math.min(500,left));
     }
   }
-  async function lookup(cid,scope,select,waitForPublication=false,refreshInventory=false){
+  async function lookup(cid,scope,select,waitForPublication=false,refreshInventory=false,verifyPart){
+    const blocks=Array.isArray(select);
     valid();scope();
     if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
     const deadline=Date.now()+118000;
@@ -521,7 +627,8 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       const cost=r=>cooldown.get(r.index)>now?2:offers.get(r.index)?.relief?1:0;
       const last=r=>recentReads.get(r.index)??0;
       const ready=r=>select && warm?.cid===cid && warm.until>now && warm.index===r.index ? 1 : 0;
-      for(const r of order.sort((a,b)=>cost(a)-cost(b)||ready(b)-ready(a)||last(a)-last(b))){
+      const known=r=>blocks && rate(r.index) ? 1 : 0;
+      for(const r of order.sort((a,b)=>cost(a)-cost(b)||ready(b)-ready(a)||known(b)-known(a)||last(a)-last(b))){
         if(!r.showcase || r.expires<=Date.now()/1000)continue;
         const index=r.index,offer=offers.get(index);
         if(!sources.has(index)){
@@ -622,6 +729,16 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
            !matches.get(offers.get(chosen.index)))continue;
         candidate=chosen;
       }
+      let choice;
+      if(replica && blocks && !voicePriority && !tried.size){
+        choice=await blockKeeper(order,candidate,cid,scope,matches,tried);
+        valid();scope();
+        if(child!==proc || reads.size>=2)throw Error();
+        if(choice){
+          if(!usable(choice.r,offers.get(choice.r.index),Date.now()))continue;
+          candidate=choice.r;
+        }
+      }
       const {index,expires}=candidate;
       const key=(replica?"copy":"site")+index;
       tried.add(key);
@@ -631,7 +748,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         recentReads.set(index,++turn);
         // A silent source must not consume the entire opening deadline. Only
         // switch if another authenticated peer really advertises this CID.
-        const first=select==="start" && tried.size===1 && order.length>1 ? {} : null;
+        const first=(select==="start" || (blocks && replica)) && tried.size===1 && order.length>1 ? {} : null;
         let timer;
         if(first)timer=after(async()=>{
           try{
@@ -652,21 +769,34 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           }catch{ /* the normal lease and timeout checks stay in force */ }
         },6000);
         // Смена соли не должна отменять чтение, отзыв именно этого CID должен.
-        const page=replica && select==="start" ? {r:candidate,offer:offers.get(index),cid} : null;
+        const page=replica && (select==="start" || blocks) ? {r:candidate,offer:offers.get(index),cid} : null;
         if(page){
           activeVolumes.add(page);
-          transfers.keeperPageRequests=(transfers.keeperPageRequests??0)+1;
+          if(!blocks)countTransfer("keeperPageRequests");
         }
         const checkPage=()=>{
           scope();
           if(page && (offers.get(index)!==page.offer || page.offer.until<=Date.now()))throw Error();
         };
-        const car=await download(child,candidate,cid,checkPage,deadline,replica,undefined,undefined,undefined,undefined,false,select,first)
-          .finally(()=>{
-            if(timer!==undefined)cancel(timer);
-            if(page)activeVolumes.delete(page);
-          });
-        checkPage();valid();
+        const started=Date.now();
+        let car;
+        try{
+          car=await download(child,candidate,cid,checkPage,deadline,replica,undefined,undefined,undefined,undefined,false,select,first);
+          const elapsed=Date.now()-started;
+          checkPage();valid();
+          if(blocks){
+            if(verifyPart)await verifyPart(new Uint8Array(car),cid,select);
+            else await box.verifyAttachment(car,cid,select);
+            checkPage();valid();
+            if(replica){
+              measured(index,car.byteLength,elapsed);
+              if(choice?.fast)selectedRate(choice.fast,choice.slow);
+            }
+          }
+        }finally{
+          if(timer!==undefined)cancel(timer);
+          if(page)activeVolumes.delete(page);
+        }
         cooldown.delete(index);
         if(select)warm={index,cid,until:Date.now()+10000};
         return car;
@@ -689,6 +819,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
            !(replica?sources.has(index)&&offers.get(index)?.tags:sources.get(index)?.includes(cid)))throw Error();
       },finish(ok,reserved=false,error){
         if(!reads.delete(lookup))return;
+        if(queuedCopies.size)Promise.resolve().then(nextCopy);
         cancel(watch);
         if(ok)resolve(reserved?null:job.bytes.buffer);
         else {job.bytes?.fill(0);reject(error??Error());}
@@ -811,7 +942,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           // Любой новый ответ автора отменяет прошлое разрешение. Продлить
           // его может только новый прямой ответ на запрос о размещении.
           standby.delete(index);
-          if(offer===null){offers.set(index,null);wakeLookups();return;}
+          if(offer===null){offers.set(index,null);rates.delete(index);wakeLookups();return;}
           if(("relief" in offer && offer.relief!==true) || typeof offer?.salt!=="string" || !/^[0-9a-f]{32}$/.test(offer.salt) ||
              !Array.isArray(offer.tags) || !offer.tags.length || offer.tags.length>256 ||
              !offer.tags.every(t=>typeof t==="string"&&/^[0-9a-f]{64}$/.test(t)))throw Error();
@@ -1048,6 +1179,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
       ({guard,changed,failedRollback,saveMirror}=runtime);
       cancel(holdTimer);
       held=false;
+      Promise.resolve().then(nextCopy);
       if(resumeIdle)after(resumeIdle,0);
       if(command){
         const child=proc;
