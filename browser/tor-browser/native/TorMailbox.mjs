@@ -62,7 +62,9 @@ export function mailAction(action){
     names.push("id","kind","packet");
     check(typeof d.id==="string"&&/^c[a-f0-9]{15}$/.test(d.id)&&typeof d.packet==="string"&&
       d.packet.length<=60000&&/^alt:\/\/community\/v1\/[\w-]+$/.test(d.packet));
-    detail="Отправить выбранную версию каналов или предложение через Tor? Копия может остаться на устройстве получателя.\n#"+d.id;
+    if("chat" in d){names.push("chat");check(d.chat==="on");}
+    if(d.chat)detail="Включить автоматический обмен сообщениями в этом сервере через Tor для указанного устройства? Новые сообщения и доступные каналы будут передаваться при открытом профиле без повторного ввода пароля.\n#"+d.id;
+    else detail="Отправить выбранную версию каналов или предложение через Tor? Копия может остаться на устройстве получателя.\n#"+d.id;
   }else if(d.op==="queue"){
     names.push("id","kind","mark");
     check(["person","content"].includes(d.kind)&&typeof d.id==="string"&&reputationId(d.kind,d.id)===d.id);
@@ -182,11 +184,19 @@ export async function planMailAction(session,row,state,d,generate,guard){
     const other=live.cards.anon.find(x=>x.id===p.issuer);
     const body=await roomExchange(session,"anon",other,p.device,true,d.packet);
     check(body.tag===d.id&&hasRoom(body.kind==="board"?session.personas.anon:other,body.tag));
+    const automatic=body.kind==="chat"||body.kind==="board"&&body.chat!==undefined;
+    check(automatic===(d.chat==="on"));
+    if(body.kind==="chat"){
+      const l=p.letters?.find(l=>l.tag===d.id&&l.kind==="board");
+      check(l);
+      const invite=await roomExchange(session,"anon",other,p.device,false,l.token);
+      check(invite.epoch===body.epoch&&invite.chat!==undefined&&["writer","moderator"].includes(invite.role));
+    }
     const hash=await digest(d.packet);
     guard();
     p.jobs=p.jobs.filter(j=>!same(j,d));
     check(p.jobs.length<128);
-    p.jobs.push({kind:"community",id:d.id,hash,token:d.packet,saved:false});
+    p.jobs.push({kind:"community",id:d.id,hash,token:d.packet,saved:false,...(automatic?{automatic:true}:{})});
     return {row};
   }
   const {events,state:history,card:own}=await graph(session,live.book,d);
@@ -348,6 +358,36 @@ export async function applyMailEvent(session,row,state,event,signal){
   }
   await getRemote(session,live,p,now);
   signal.throwIfAborted();
+  if(event.type==="channel"){
+    // Вызов только из открытой панели. Фоновая отправка не может создать
+    // разрешение, сменить сервер, получателя, тип документа, роль или эпоху.
+    check(p.cards===true&&typeof event.token==="string"&&event.token.length<=60000&&await digest(event.token)===event.hash);
+    const other=live.cards.anon.find(x=>x.id===p.issuer);
+    const body=await roomExchange(session,"anon",other,p.device,true,event.token);
+    const job=p.jobs.find(j=>j.kind==="community"&&j.id===body.tag&&j.automatic);
+    check(job&&await digest(job.token)===job.hash);
+    const prior=await roomExchange(session,"anon",other,p.device,true,job.token);
+    check(prior.kind===body.kind&&prior.tag===body.tag&&prior.epoch===body.epoch&&prior.seq<=body.seq);
+    if(body.kind==="board"){
+      check(isPrimaryAccount(session)&&hasRoom(session.personas.anon,body.tag)&&body.role===prior.role&&
+        body.chat!==undefined&&body.chat>=prior.chat);
+    }else{
+      check(body.kind==="chat"&&hasRoom(other,body.tag));
+      const l=p.letters?.find(l=>l.tag===body.tag&&l.kind==="board");
+      check(l);
+      const invite=await roomExchange(session,"anon",other,p.device,false,l.token);
+      check(invite.epoch===body.epoch&&invite.chat!==undefined&&["writer","moderator"].includes(invite.role)&&
+        body.entries.every(e=>invite.channels.some(c=>c.id===e.channel)));
+    }
+    signal.throwIfAborted();
+    if(prior.seq===body.seq){
+      check(JSON.stringify(prior)===JSON.stringify(body));
+      return null;
+    }
+    check(job.saved);
+    Object.assign(job,{token:event.token,hash:event.hash,saved:false});
+    return row;
+  }
   if(event.type==="introAck"){
     check(p.meeting===true && session.deviceIds.anon<p.device && await digest(p.offer)===event.hash);
     delete p.meeting;

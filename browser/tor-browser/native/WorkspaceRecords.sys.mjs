@@ -618,6 +618,16 @@ function bindSecurity(panel) {
           reply={id,inner,ok:true,value:car};
         }finally{reads--;}
       }
+      else if(op==="mailChannel" && !securityBusy && !securityFailed && !passwordChange){
+        const active=privateSession,policy=readPolicy();
+        if(active?.panel===panel&&active.inner===inner&&active.worker&&policy?.revision===active.revision&&
+           policy.profile==="anon"&&!policy.panic){
+          active.vault.check();
+          const queued=await active.worker.channel(next?.issuer,next?.device,next?.token);
+          active.vault.check();
+          if(active===privateSession)reply={id,inner,ok:true,value:queued};
+        }
+      }
       else if(op==="mailStatus" && !securityBusy && !securityFailed && !passwordChange){
         const active=privateSession;
         if(active?.panel===panel && active.inner===inner && active.worker && readPolicy()?.revision===active.revision){
@@ -681,7 +691,7 @@ function launchVoice(args = []) {
     return Subprocess.call({command: "/usr/bin/python3", arguments: ["-I", "-B", script, ...args]});
 }
 const voice = createVoiceSession({setTimeout, clearTimeout, launch: launchVoice});
-const airOps = new Set(["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airReputationSend","airReputationNext","airReputationAck","airReputationDiscard","airReputationStatus","airOwnSyncSend","airOwnSyncNext","airOwnSyncAck","airOwnSyncStatus","airClose"]);
+const airOps = new Set(["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airReputationSend","airReputationNext","airReputationAck","airReputationDiscard","airReputationStatus","airChannelSync","airOwnSyncSend","airOwnSyncNext","airOwnSyncAck","airOwnSyncStatus","airClose"]);
 const anonymousOps = new Set(["anonCreate","anonJoin","anonApprove","anonMicOn","anonMicOff","anonPoll","anonLeave"]);
 let air;
 function voiceBusy(){

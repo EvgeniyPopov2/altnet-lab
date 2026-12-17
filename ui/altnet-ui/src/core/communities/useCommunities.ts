@@ -1,5 +1,6 @@
 import {useEffect,useMemo,useRef,useState} from "react";
 import {accountService,type AccountSnapshot,type Profile} from "../identity/accountService";
+import {useChannels} from "./useChannels";
 import {directory,type Membership} from "./directory";
 
 type List={scope:string;ids:string[];error?:boolean};
@@ -32,7 +33,8 @@ export function useCommunities(account:AccountSnapshot,profile:Profile,panic:boo
     if(generation!==epoch.current)throw Error();
     setList({scope,ids});
   }
-  return {owner,profile,scope,rows,missing,change,ready:!!saved&&!saved.error,error:saved?.error,
+  const channels=useChannels({owner,profile,scope,rows});
+  return {owner,profile,scope,rows,channels,missing,change,ready:!!saved&&!saved.error,error:saved?.error,
     retry:()=>refresh(n=>n+1)};
 }
 export type Communities=ReturnType<typeof useCommunities>;

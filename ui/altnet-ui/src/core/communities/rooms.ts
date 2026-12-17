@@ -8,16 +8,19 @@ const level={removed:0,reader:1,writer:2,moderator:3};
 export type Channel={id:number;name:string;min:Exclude<Role,"removed">};
 type Post={id:number;channel:number;author:string;text:string};
 export type Peer={id:string;device:string};
-type Grant=Peer&{role:Role;epoch:number;seen:number};
+type Grant=Peer&{role:Role;epoch:number;seen:number;chat?:number};
 export type Content={channels:Channel[];posts:Post[]};
-export type Board=Content&{kind:"board";tag:string;seq:number;epoch:number;role:Role};
+export type Board=Content&{kind:"board";tag:string;seq:number;epoch:number;role:Role;chat?:number};
 export type Proposal={kind:"proposal";tag:string;seq:number;epoch:number;channel:number;text:string;remove:number};
-export type Packet=Board|Proposal;
+export type Entry={id:number;channel:number;text:string};
+export type Batch={kind:"chat";tag:string;epoch:number;seq:number;entries:Entry[]};
+export type Stream=Peer&{tag:string;epoch:number;host:boolean;cursor:number;pending:Entry[]};
+export type Packet=Board|Proposal|Batch;
 export type Hosted=Content&{tag:string;seq:number;members:Grant[]};
 export type Letter=Peer&{packet:Packet};
-export type Store={hosted:Hosted[];inbox:Letter[];sent:number};
+export type Store={hosted:Hosted[];inbox:Letter[];sent:number;streams?:Stream[]};
 export type Edit=
-  | {op:"grant";peer:Peer;role:Role}
+  | {op:"grant";peer:Peer;role:Role;chat?:boolean}
   | {op:"channel";name:string;min:Channel["min"]}
   | {op:"drop";channel:number}
   | {op:"post";channel:number;text:string}
@@ -40,9 +43,9 @@ const tagId=(s:unknown)=>typeof s==="string"&&/^c[a-f0-9]{15}$/.test(s);
 const validRole=(r:unknown):r is Role=>typeof r==="string"&&Object.hasOwn(roles,r);
 const validId=(s:unknown)=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
 export function canRead(role:Role,c:Channel){return level[role]>=level[c.min];}
-function checkContent(content:Content,role:Role){
+function checkContent(content:Content,role:Role,local=false){
   const {channels,posts}=content;
-  requireValue(Array.isArray(channels)&&channels.length<=12&&Array.isArray(posts)&&posts.length<=64);
+  requireValue(Array.isArray(channels)&&channels.length<=12&&Array.isArray(posts)&&posts.length<=(local?4096:64));
   const channelIds=new Set<number>(),ids=new Set<number>();
   for(const c of channels){
     fields(c,["id","name","min"]);
@@ -54,16 +57,21 @@ function checkContent(content:Content,role:Role){
     requireValue(number(post.id)&&!ids.has(post.id)&&channelIds.has(post.channel));
     boundedText(post.author,32,"Позывной");boundedText(post.text,800,"Сообщение");ids.add(post.id);
   }
-  requireValue(new TextEncoder().encode(JSON.stringify({channels,posts})).length<=20500,
+  requireValue(local||new TextEncoder().encode(JSON.stringify({channels,posts})).length<=20500,
     "Лента заполнена. Уберите старые сообщения перед публикацией.");
 }
 export function parsePacket(value:unknown):Packet{
   const p=value as Packet;
   requireValue(tagId(p.tag)&&number(p.seq)&&number(p.epoch));
   if(p.kind==="board"){
-    fields(p,["kind","tag","seq","epoch","role","channels","posts"]);
+    fields(p,["kind","tag","seq","epoch","role","channels","posts",...("chat" in p?["chat"]:[])]);
+    if("chat" in p)requireValue((p.chat===0||number(p.chat))&&p.role!=="removed");
     requireValue(validRole(p.role)&&p.epoch<=p.seq);
     checkContent(p,p.role);
+  }else if(p.kind==="chat"){
+    fields(p,["kind","tag","epoch","seq","entries"]);
+    checkEntries(p.entries);
+    requireValue(!p.entries.length||p.entries.at(-1)!.id<=p.seq);
   }else{
     fields(p,["kind","tag","seq","epoch","channel","remove","text"]);
     requireValue(p.kind==="proposal"&&number(p.channel)&&(p.remove===0||number(p.remove)));
@@ -72,7 +80,20 @@ export function parsePacket(value:unknown):Packet{
   return p;
 }
 export function checkedStore(store:Store):Store{
-  fields(store,["hosted","inbox","sent"]);
+  fields(store,["hosted","inbox","sent",...("streams" in store?["streams"]:[])]);
+  if("streams" in store){
+    requireValue(Array.isArray(store.streams)&&store.streams.length<=512);
+    const ids=new Set<string>();
+    for(const s of store.streams){
+      fields(s,["id","device","epoch","tag","host","cursor","pending"]);
+      const key=[s.id,s.device,s.tag,s.host].join(":");
+      requireValue(validId(s.id)&&validId(s.device)&&tagId(s.tag)&&typeof s.host==="boolean"&&
+        number(s.epoch)&&number(s.cursor)&&!ids.has(key));
+      checkEntries(s.pending);
+      requireValue(!s.host||!s.pending.length);
+      ids.add(key);
+    }
+  }
   requireValue(Array.isArray(store.hosted)&&store.hosted.length<=32&&Array.isArray(store.inbox)&&store.inbox.length<=256&&
     (store.sent===0||number(store.sent)));
   const tags=new Set<string>(),keys=new Set<string>();
@@ -80,10 +101,11 @@ export function checkedStore(store:Store):Store{
     fields(h,["tag","seq","members","channels","posts"]);
     requireValue(tagId(h.tag)&&!tags.has(h.tag)&&number(h.seq)&&Array.isArray(h.members)&&h.members.length<=128);
     tags.add(h.tag);
-    checkContent(h,"moderator");
+    checkContent(h,"moderator",true);
     const seen=new Set<string>();
     for(const g of h.members){
-      fields(g,["id","device","role","epoch","seen"]);
+      fields(g,["id","device","role","epoch","seen",...("chat" in g?["chat"]:[])]);
+      if("chat" in g)requireValue((g.chat===0||number(g.chat))&&g.role!=="removed");
       requireValue(validId(g.id)&&validId(g.device)&&!seen.has(g.id)&&validRole(g.role)&&number(g.epoch)&&
         g.epoch<=h.seq&&(g.seen===0||number(g.seen)));
       seen.add(g.id);
@@ -91,7 +113,9 @@ export function checkedStore(store:Store):Store{
   }
   for(const l of store.inbox){
     fields(l,["id","device","packet"]);
-    const p=parsePacket(l.packet),key=l.id+":"+p.kind+":"+p.tag;
+    const p=parsePacket(l.packet);
+    requireValue(p.kind!=="chat");
+    const key=l.id+":"+p.kind+":"+p.tag;
     requireValue(validId(l.id)&&validId(l.device)&&!keys.has(key));keys.add(key);
   }
   requireValue(JSON.stringify(store).length<=900000,"Недостаточно места в списке серверов.");
@@ -104,8 +128,19 @@ export function snapshotFor(h:Hosted,peer:Peer):Board{
   const g=h.members.find(m=>samePeer(m,peer));
   requireValue(g,"Сначала задайте доступ.");
   const channels=h.channels.filter(c=>canRead(g.role,c));
-  const posts=h.posts.filter(p=>channels.some(c=>c.id===p.channel));
-  return {kind:"board",tag:h.tag,seq:h.seq,epoch:g.epoch,role:g.role,channels,posts};
+  // На устройстве владельца сохраняется история. В сеть идёт только
+  // свежая часть доступных каналов, помещающаяся в один конверт.
+  const posts:Post[]=[];
+  const encoder=new TextEncoder();
+  let bytes=encoder.encode(JSON.stringify({channels,posts})).length;
+  for(let i=h.posts.length-1;i>=0&&posts.length<64;i--){
+    const post=h.posts[i];
+    if(!channels.some(c=>c.id===post.channel))continue;
+    bytes+=encoder.encode(JSON.stringify(post)).length+(posts.length?1:0);
+    if(bytes>20500)break;
+    posts.unshift(post);
+  }
+  return {kind:"board",tag:h.tag,seq:h.seq,epoch:g.epoch,role:g.role,channels,posts,...(g.chat!==undefined?{chat:g.chat}:{})};
 }
 export function allowed(h:Hosted,peer:Peer,p:Proposal){
   const grant=h.members.find(m=>samePeer(m,peer)),channel=h.channels.find(c=>c.id===p.channel);
@@ -116,26 +151,38 @@ export function allowed(h:Hosted,peer:Peer,p:Proposal){
 
 export function mergeLetter(state:Store,incoming:Letter):Store{
   const p=parsePacket(incoming.packet);
+  requireValue(p.kind!=="chat");
   const prior=state.inbox.find(l=>l.id===incoming.id&&l.packet.tag===p.tag&&l.packet.kind===p.kind);
   if(p.kind==="board"&&prior&&prior.device!==incoming.device)return state;
   if(p.kind==="proposal"&&!allowed(hosted(state,p.tag),incoming,p))return state;
   if(prior&&prior.packet.epoch===p.epoch&&prior.packet.seq>=p.seq)return state;
   if(prior&&p.kind==="board"&&(prior.packet.seq>=p.seq||prior.packet.epoch>p.epoch))return state;
   if(!prior&&state.inbox.filter(l=>l.id===incoming.id).length>=12)return state;
-  return checkedStore({...state,inbox:[...state.inbox.filter(l=>l!==prior),incoming]});
+  let streams=state.streams;
+  if(streams&&p.kind==="board"){
+    streams=streams.flatMap(s=>{
+      if(s.host||!samePeer(s,incoming)||s.tag!==p.tag)return [s];
+      if(p.chat===undefined||s.epoch!==p.epoch)return [];
+      return [{...s,pending:s.pending.filter(e=>e.id>p.chat!)}];
+    });
+  }
+  return checkedStore({...state,...(streams?{streams}:{}),inbox:[...state.inbox.filter(l=>l!==prior),incoming]});
 }
 
 export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):Store{
   requireValue(owner.primary&&hasRoom(owner,tag),"Нужна карточка владельца на основном устройстве.");
   const h=hosted(state,tag),seq=Math.max(Date.now(),h.seq+1),next={...h,seq};
   let inbox=state.inbox;
+  let streams=state.streams;
   if(action.op==="grant"){
     const {peer,role}=action;
     requireValue(active(owner.contacts.find(c=>c.id===peer.id),peer)&&validRole(role));
     const prior=h.members.find(m=>m.id===peer.id);
     requireValue(!prior||prior.device===peer.device,"Доступ уже связан с другим устройством.");
-    requireValue(prior?.role!==role&&(role!=="removed"||prior));
-    next.members=[...h.members.filter(m=>m.id!==peer.id),{id:peer.id,device:peer.device,role,epoch:seq,seen:0}];
+    const chat=!!action.chat&&role!=="removed";
+    requireValue((prior?.role!==role||chat!==(prior.chat!==undefined))&&(role!=="removed"||prior));
+    streams=streams?.filter(s=>!s.host||!samePeer(s,peer)||s.tag!==tag);
+    next.members=[...h.members.filter(m=>m.id!==peer.id),{id:peer.id,device:peer.device,role,epoch:seq,seen:0,...(chat?{chat:0}:{})}];
   }else if(action.op==="channel"){
     const name=action.name.trim();
     requireValue(h.channels.length<12&&!h.channels.some(c=>c.name.toLowerCase()===name.toLowerCase()),"Имя занято или достигнут предел каналов.");
@@ -159,5 +206,70 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
     }
   }
   inbox=inbox.filter(l=>l.packet.kind!=="proposal"||l.packet.tag!==tag||allowed(next,l,l.packet));
-  return checkedStore({...state,hosted:[...state.hosted.filter(r=>r.tag!==tag),next],inbox});
+  return checkedStore({...state,...(streams?{streams}:{}),hosted:[...state.hosted.filter(r=>r.tag!==tag),next],inbox});
+}
+
+function checkEntries(entries:Entry[]){
+  requireValue(Array.isArray(entries)&&entries.length<=8,"Дождитесь доставки сообщений в очереди.");
+  let last=0;
+  for(const entry of entries){
+    fields(entry,["id","channel","text"]);
+    requireValue(number(entry.id)&&entry.id>last&&number(entry.channel));
+    boundedText(entry.text,800,"Сообщение");
+    last=entry.id;
+  }
+}
+
+// Участник повторяет неподтверждённую часть своей очереди целиком. Поэтому
+// замена ещё не принятого конверта более новым не теряет предыдущий текст.
+export function streamFor(state:Store,tag:string,peer:Peer,host:boolean){
+  return state.streams?.find(s=>s.host===host&&s.tag===tag&&samePeer(s,peer));
+}
+function setStream(state:Store,s:Stream):Store{
+  const old=streamFor(state,s.tag,s,s.host);
+  return checkedStore({...state,streams:[...(state.streams??[]).filter(x=>x!==old),s]});
+}
+export function boardFrom(state:Store,tag:string,peer:Peer){
+  const p=state.inbox.find(l=>samePeer(l,peer)&&l.packet.tag===tag&&l.packet.kind==="board")?.packet;
+  return p?.kind==="board"?p:undefined;
+}
+export function activate(state:Store,peer:Peer,packet:Board|Batch){
+  const host=packet.kind==="board",{tag,epoch,seq}=packet;
+  const grant=host?hosted(state,tag).members.find(m=>samePeer(m,peer)):boardFrom(state,tag,peer);
+  requireValue(grant?.epoch===epoch&&grant.chat!==undefined,"Разрешение больше не действует.");
+  const old=streamFor(state,tag,peer,host);
+  return setStream(state,{id:peer.id,device:peer.device,tag,epoch,host,cursor:Math.max(seq,old?.cursor??0),pending:old?.pending??[]});
+}
+export function enqueueText(state:Store,tag:string,peer:Peer,channel:number,text:string){
+  const board=boardFrom(state,tag,peer),s=streamFor(state,tag,peer,false);
+  requireValue(s&&board?.chat!==undefined&&s.epoch===board.epoch&&level[board.role]>=level.writer&&
+    board.channels.some(c=>c.id===channel),"Сначала включите чат в этом канале.");
+  const id=Math.max(Date.now(),state.sent+1,s.cursor+1,board.chat+1);
+  return setStream({...state,sent:id},{...s,pending:[...s.pending,{id,channel,text:text.trim()}]});
+}
+export function readyPacket(state:Store,s:Stream):Board|Batch|undefined{
+  if(s.host){
+    const h=hosted(state,s.tag);
+    if(h.seq<=s.cursor)return;
+    const g=h.members.find(m=>samePeer(m,s));
+    if(g?.epoch===s.epoch&&g.chat!==undefined)return snapshotFor(h,s);
+    return;
+  }
+  const b=boardFrom(state,s.tag,s),seq=s.pending.at(-1)?.id??0;
+  if(seq>s.cursor&&b?.epoch===s.epoch&&b.chat!==undefined&&level[b.role]>=level.writer&&
+     s.pending.every(e=>b.channels.some(c=>c.id===e.channel)))
+    return {kind:"chat",tag:s.tag,epoch:s.epoch,seq,entries:s.pending};
+}
+export function receiveBatch(state:Store,owner:ProfileView,peer:Peer,p:Batch):Store{
+  parsePacket(p);
+  const h=hosted(state,p.tag),g=h.members.find(m=>samePeer(m,peer));
+  const person=owner.contacts.find(c=>c.id===peer.id);
+  if(!owner.primary||!person||!active(person,peer)||!hasRoom(owner,p.tag)||!g||g.chat===undefined||
+    level[g.role]<level.writer||p.epoch!==g.epoch||streamFor(state,p.tag,peer,true)?.epoch!==g.epoch)return state;
+  const fresh=p.entries.filter(e=>e.id>g.chat!);
+  if(!fresh.length||!fresh.every(e=>h.channels.some(c=>c.id===e.channel&&canRead(g.role,c))))return state;
+  let seq=Math.max(h.seq,Date.now());
+  const posts=fresh.map(e=>({id:++seq,channel:e.channel,text:e.text,author:person.callsign}));
+  const next={...h,seq,posts:[...h.posts,...posts],members:h.members.map(m=>m===g?{...m,chat:fresh.at(-1)!.id}:m)};
+  return checkedStore({...state,hosted:[...state.hosted.filter(x=>x!==h),next]});
 }

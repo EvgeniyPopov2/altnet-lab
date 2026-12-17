@@ -10,6 +10,7 @@ type PanelBridge = {
   editAccount?(revision:number,accountRevision:number,action:string):Promise<unknown>;
   deviceSyncMode?():Promise<unknown>;
   mailbox?(revision:number,accountRevision:number,action:string):Promise<unknown>;
+  mailChannel?(issuer:string,device:string,token:string):Promise<boolean>;
   mailStatus?():Promise<MailStatus|null>;
   torCopies?(change:{op:string;key:string;value?:unknown;archive?:ArrayBuffer}):Promise<unknown>;
   contactCar?(cid:string):Promise<ArrayBuffer>;

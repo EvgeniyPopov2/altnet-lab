@@ -21,7 +21,8 @@ def community(browser, click, cid, profile, task, approve=None, peer=None):
     """Только временный профиль испытаний. У получателей ищем подписанную публикацию."""
     import re
     assert re.fullmatch("b[a-z2-7]{58}",cid) and profile in ("anon","fast")
-    assert task in ("announce","join","leave","reopen","withdraw","removed","grant","revoke","received","reply","review","revoked","outside","restored")
+    group=("live2","live3","connect","speak1","speak2","speak3","offline2","see-all","see-return","after-revoke","see-final")
+    assert task in group or task in ("announce","join","leave","reopen","withdraw","removed","grant","revoke","received","reply","review","revoked","outside","restored")
     def visible(selector,timeout=25):
         return wait(lambda:browser.panel("return !!win.document.querySelector(args[0])?.getClientRects().length;",selector),
                     "сообщество "+selector.split('=')[0],timeout)
@@ -79,7 +80,7 @@ def community(browser, click, cid, profile, task, approve=None, peer=None):
         press(card+" [data-community-join]")
     else:press(card+" [data-community-open]")
     visible(room)
-    if task in ("grant","revoke","received","reply","review","revoked","outside","restored"):
+    if task in group or task in ("grant","revoke","received","reply","review","revoked","outside","restored"):
         def fill(sel,value):
             visible(sel)
             assert browser.panel("""
@@ -96,6 +97,39 @@ def community(browser, click, cid, profile, task, approve=None, peer=None):
             if approve:approve(sel)
             else:press(sel)
             visible('[data-room-sent]',45)
+        if task=="connect":
+            visible('[data-room-access=writer]',195)
+            visible('[data-room-connect]',195)
+            press('[data-room-connect]')
+            send()
+            visible('[data-room-live=active]')
+            return True
+        if task in ("speak2","speak3","speak1","offline2","see-all","see-return","after-revoke","see-final"):
+            visible('[data-room-live]',195)
+            def confirmed(text):
+                return browser.panel("""
+                  return [...win.document.querySelectorAll('[data-room-post] p')].filter(p=>p.textContent===args[0]).length===1
+                    && !win.document.querySelector('[data-room-review]') && !win.document.querySelector('[data-room-waiting]');
+                """,text)
+            if task.startswith("see-"):
+                messages=['Group station one','Group station two','Group station three']
+                if task in ("see-return","see-final"):messages+=['Offline one','Offline two']
+                if task=="see-final":messages+=['After removal']
+                wait(lambda:all(confirmed(t) for t in messages),"подтверждение общей ленты "+task,180)
+                return browser.panel("""
+                  const doc=win.document;
+                  return doc.querySelector('[data-room-access=owner]')!==null ||
+                    (doc.querySelectorAll('[data-room-channel]').length===1 && !doc.querySelector('.cr-panel').textContent.includes('Staff'));
+                """)
+            for text in {"speak1":["Group station one"],"speak2":["Group station two"],
+                         "speak3":["Group station three"],"offline2":["Offline one","Offline two"],
+                         "after-revoke":["After removal"]}[task]:
+                fill('[data-room-text]',text)
+                press('[data-room-post-add]')
+                wait(lambda:browser.panel("return win.document.querySelector('[data-room-text]')?.value==='';"),"запись в очередь",20)
+            if task=="offline2":
+                return browser.panel("return win.document.querySelectorAll('[data-room-waiting]').length===2;")
+            return True
         if task=="outside":
             visible('[data-room-access=waiting]')
             return browser.panel("return !win.document.querySelector('[data-room-post],[data-room-channel],[data-room-send]');")
@@ -140,8 +174,9 @@ def community(browser, click, cid, profile, task, approve=None, peer=None):
         key=browser.panel("return [...win.document.querySelector('[data-room-peer]').options].find(o=>o.value.startsWith(args[0]+':'))?.value;",peer)
         assert key
         fill('[data-room-peer]',key)
-        role="writer" if task=="grant" else "removed"
+        role="removed" if task=="revoke" else "writer"
         fill('[data-room-role]',role)
+        if task in ("live2","live3"):press('[data-room-auto]')
         press('[data-room-grant]')
         visible('[data-room-granted='+role+']')
         press('[data-room-prepare]')

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import {receivedBoard,useChannels} from "../core/communities/useChannels";
+import {receivedBoard} from "../core/communities/useChannels";
 import {CommunityCard,CommunityEditor} from "./Community";
 import {topics,matchesCommunity} from "../core/communities/directory";
 import type {Communities} from "../core/communities/useCommunities";
@@ -47,7 +47,7 @@ export default function ExploreDiscover({hub,demo,onOpenServer,openProfile}:Disc
   const [query,search]=useState(""),[category,choose]=useState(""),[mine,onlyMine]=useState(false);
   const [creating,create]=useState(false),[error,fail]=useState(false);
   const {owner,rows}=hub;
-  const {state}=useChannels(hub);
+  const {state}=hub.channels;
   if(!owner)return <>
     <div className="an-explore cm-head"><Compass size={32}/><div><h1>Путешествия</h1>
       <p>Откройте профиль, чтобы найти сообщества проверенных контактов.</p></div>

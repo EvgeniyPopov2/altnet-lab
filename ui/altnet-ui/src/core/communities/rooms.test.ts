@@ -2,7 +2,7 @@ import {describe,expect,it} from "vitest";
 import {createAccount,lockAccount,roomExchange} from "../identity/account";
 import {validReputationDelivery} from "../identity/reputationInbox";
 import type {ProfileView} from "../identity/accountService";
-import {applyEdit,checkedStore,emptyRooms,hosted,mergeLetter,parsePacket,snapshotFor,type Proposal,type Role} from "./rooms";
+import {activate,enqueueText,readyPacket,receiveBatch,streamFor,applyEdit,checkedStore,emptyRooms,hosted,mergeLetter,parsePacket,snapshotFor,type Proposal,type Role} from "./rooms";
 
 const tag="c123456789012345",peer={id:"a".repeat(64),device:"b".repeat(64)};
 const owner:ProfileView={id:"c".repeat(64),deviceId:"d".repeat(64),primary:true,callsign:"Север",displayName:"Север",
@@ -66,6 +66,50 @@ describe("Каналы по приглашению",()=>{
     expect(()=>applyEdit(s,{...owner,primary:false},tag,{op:"grant",peer,role:"writer"})).toThrow();
     expect(()=>applyEdit(s,owner,tag,{op:"drop",channel:1})).toThrow();
     expect(()=>applyEdit(s,owner,tag,{op:"drop",channel:hosted(s,tag).channels[1].id})).toThrow();
+  });
+  it("автоматически передаёт переписку через владельца, объединяет очередь и исключает повтор",()=>{
+    let server=setup("reader");
+    server=applyEdit(server,owner,tag,{op:"grant",peer,role:"writer",chat:true});
+    const board=snapshotFor(hosted(server,tag),peer);
+    expect(board.chat).toBe(0);
+    const parent={id:owner.id,device:owner.deviceId};
+    let client=mergeLetter(emptyRooms(),{...parent,packet:board});
+    expect(()=>enqueueText(client,tag,parent,1,"Мимо согласия")).toThrow();
+    client=activate(client,parent,{kind:"chat",tag,epoch:board.epoch,seq:1,entries:[]});
+    client=enqueueText(client,tag,parent,1,"Привет");
+    const a=readyPacket(client,streamFor(client,tag,parent,false)!)!;
+    client=enqueueText(client,tag,parent,1,"Как дела?");
+    const b=readyPacket(client,streamFor(client,tag,parent,false)!)!;
+    if(a.kind!=="chat"||b.kind!=="chat")throw Error();
+    expect(b.entries).toHaveLength(2);
+    expect(receiveBatch(server,owner,peer,b)).toBe(server);
+    server=activate(server,peer,board);
+    expect(receiveBatch(server,owner,peer,{...b,entries:[{...b.entries[0],channel:hosted(server,tag).channels[1].id}]})).toBe(server);
+    const accepted=receiveBatch(server,owner,peer,b);
+    expect(receiveBatch(accepted,owner,peer,a)).toBe(accepted);
+    expect(receiveBatch(accepted,owner,peer,b)).toBe(accepted);
+    expect(hosted(accepted,tag).posts.slice(-2).map(p=>p.author)).toEqual(["Орбита","Орбита"]);
+    const echoed=readyPacket(accepted,streamFor(accepted,tag,peer,true)!)!;
+    if(echoed.kind!=="board")throw Error();
+    expect(echoed.posts.map(p=>p.text)).toEqual(["Концерт","Привет","Как дела?"]);
+    client=mergeLetter(client,{...parent,packet:echoed});
+    expect(streamFor(client,tag,parent,false)?.pending).toEqual([]);
+    expect(readyPacket(client,streamFor(client,tag,parent,false)!)).toBeUndefined();
+    const removed=applyEdit(accepted,owner,tag,{op:"grant",peer,role:"removed"});
+    expect(removed.streams).toEqual([]);
+    expect(receiveBatch(removed,owner,peer,b)).toBe(removed);
+    client=mergeLetter(client,{...parent,packet:snapshotFor(hosted(removed,tag),peer)});
+    expect(client.streams).toEqual([]);
+    expect(()=>enqueueText(client,tag,parent,1,"Позже")).toThrow();
+  });
+  it("сохраняет историю у владельца и ограничивает размер зашифрованного окна",()=>{
+    let server=setup("writer");
+    for(let i=0;i<70;i++)server=applyEdit(server,owner,tag,{op:"post",channel:1,text:"я".repeat(780)+i});
+    const h=hosted(server,tag),packet=snapshotFor(h,peer);
+    expect(h.posts.length).toBe(72);
+    expect(packet.posts.length).toBeLessThan(64);
+    expect(packet.posts.at(-1)?.text.endsWith("69")).toBe(true);
+    expect(parsePacket(packet)).toEqual(packet);
   });
   it("связывает подпись и шифрование с направлением, профилем и устройствами",async()=>{
     const [a,b,c]=await Promise.all(["Север","Сигнал","Орион"].map(async name=>

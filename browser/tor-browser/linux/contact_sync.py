@@ -136,8 +136,11 @@ class ReputationDelivery:
         self.cursors[slot] = cursor + min(32, len(rows))
         return (rows + rows)[cursor:cursor + min(32, len(rows))]
 
-    def queue(self, contact, token, device=None):
+    def queue(self, contact, token, device=None, *, stream=None, epoch=None, automatic=False):
         check(valid_id(contact) and isinstance(token, str))
+        if stream is not None or automatic or epoch is not None:
+            check(token.startswith("alt://community/v1/") and valid_id(stream) and type(epoch) is int
+                  and 0 <= epoch < 2**53 and (epoch or not automatic))
         if token.startswith("alt://community/v1/"):
             check(valid_id(device))
         else:
@@ -149,6 +152,20 @@ class ReputationDelivery:
         until = int(time.time()) + TTL
         with self.sync.mail.transaction():
             self.sync.mail.prune()
+            if stream is not None:
+                # Только ручная отправка с жестом открывает право фоновой
+                # доставки. Индекс непрозрачный и остаётся на устройстве.
+                key = device + stream
+                old = self.sync.mail.get("chat-authority", key)
+                if automatic:
+                    check(old and old["contact"] == contact and old["auth"] == peers[0]["auth"] and old["epoch"] == epoch)
+                if old:
+                    self.sync.mail.remove("chat-authority", key)
+                    self.sync.mail.remove("rep-out-" + device, old["last"])
+                if epoch:
+                    self.sync.mail.put("chat-authority", peers[0]["auth"], key,
+                        {"contact":contact, "epoch":epoch, "auth":peers[0]["auth"], "last":ident},
+                        int(time.time()) + 28 * 86400)
             used = self.sync.mail.db.execute("SELECT COUNT(*) FROM mail WHERE slot LIKE 'rep-out-%'").fetchone()[0]
             new = sum(not self.sync.mail.has("rep-out-" + p["dev"], ident) for p in peers)
             check(used + new <= 128)

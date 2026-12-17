@@ -76,6 +76,7 @@ function sameDestinations(old,fresh){
 }
 export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,failedRollback,saveMirror}){
   let closed=false,timer,proc,running,delay=3000,phase="starting",transport=null,peers=[];
+  let syncing;
   let held=false,processing=false,snapshot,closing,holdTimer,resumeIdle;
   const valid=()=>{if(closed||held)throw Error();guard();};
   let request=0,mirroring=false,repairEpoch=0;
@@ -1015,6 +1016,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
           await new Promise(resolve=>{resumeIdle=resolve;});
           resumeIdle=undefined;
         }
+        if(syncing)await syncing.catch(()=>{});
         processing=true;
         try{
           await consume(event);
@@ -1287,8 +1289,37 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
     },
     // Удерживается только свободный обработчик. Входящий документ во
     // время ввода пароля закрывает его без выдачи квитанции.
+    async channel(issuer,device,token){
+      valid();
+      if(syncing||processing||!snapshot||!proc||!["listening","retry"].includes(phase)||
+         typeof token!=="string"||token.length>60000||!token.startsWith("alt://community/v1/"))return false;
+      const child=proc;
+      const index=snapshot.peers.findIndex(p=>p.cards&&p.issuer===issuer&&p.device===device);
+      const peer=peers.find(p=>p.cards&&p.issuer===issuer&&p.device===device&&p.state==="paired");
+      if(index<0||!peer||!snapshot.routes.some(r=>r.index===index&&r.host&&r.expires>Date.now()/1000))return false;
+      const check=()=>{valid();if(proc!==child)throw Error();};
+      syncing=(async()=>{
+        const hash=await digest(token);
+        check();
+        const result=await box.apply({type:"channel",index,token,hash},check,failedRollback);
+        check();
+        if(result!=="channel")return result==="duplicate";
+        // Успех возвращаем только после фиксации в зашифрованной очереди.
+        const fresh=await box.routes(check);
+        check();
+        const job=fresh.peers[index].jobs.find(j=>j.hash===hash&&j.kind==="community");
+        const item=peer.jobs.find(j=>j.kind==="community"&&j.id===job?.id);
+        if(!item||!job)throw Error();
+        Object.assign(item,{hash,saved:false,outdated:false});
+        delete item.reason;
+        try{await child.stdin.write(JSON.stringify({index,enqueue:{hash,token}})+"\n");}
+        catch{await child.stdin.close().catch(()=>{});}
+        return true;
+      })();
+      try{return await syncing;}finally{syncing=undefined;}
+    },
     hold(){
-      if(closed||held||processing||mirroring||reads.size||!proc||phase!=="listening"||!snapshot ||
+      if(syncing||closed||held||processing||mirroring||reads.size||!proc||phase!=="listening"||!snapshot ||
          snapshot.routes.some(r=>!r.deviceSync && (!r.host||r.meet)) ||
          peers.some(p=>p.own && (p.state!=="synced"||p.review||!p.lastSeen||
            Math.abs(Date.now()/1000-p.lastSeen)>35)) ||

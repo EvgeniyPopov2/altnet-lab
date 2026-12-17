@@ -42,6 +42,10 @@ def devices(files):
 def main(installed=None,nodes=nodes):
     communities="--communities" in sys.argv[3:]
     channels="--channels" in sys.argv[3:]
+    group="--group" in sys.argv[3:]
+    if group:
+        assert channels
+        sys.argv.remove("--group")
     if channels:
         assert communities
         sys.argv.remove("--channels")
@@ -531,7 +535,7 @@ def main(installed=None,nodes=nodes):
                     assert abs(first["pausedSeconds"]-again["fromSeconds"])<.35
                     if communities:
                         def community(n,task):
-                            guests[n].send(dict(op='community',task=task,cid=cid,issuer=cards['node2']['issuer'] if task in ('grant','revoke') else None))
+                            guests[n].send(dict(op='community',task=task,cid=cid,issuer=cards['node3' if task=='live3' else 'node2']['issuer'] if task in ('grant','revoke','live2','live3') else None))
                             assert receive(n,'community-checked')['checked']
                             log({'community':task,'node':n})
                         community('node1','announce')
@@ -550,8 +554,27 @@ def main(installed=None,nodes=nodes):
                             community('node2','restored')
                             community('node2','reply')
                             community('node1','review')
+                            if group:
+                                community('node1','live2')
+                                community('node2','connect')
+                                community('node1','live3')
+                                community('node3','connect')
+                                for i,n in enumerate(nodes,1):community(n,'speak'+str(i))
+                                for n in nodes:community(n,'see-all')
+                                order('node1','lock')
+                                receive('node1','locked')
+                                community('node2','offline2')
+                                order('node1','login')
+                                receive('node1','ready')
+                                for n in nodes:community(n,'see-return')
                             community('node1','revoke')
                             community('node2','revoked')
+                            if group:
+                                community('node1','after-revoke')
+                                community('node3','see-final')
+                                community('node2','revoked')
+                                result['group']=dict(sentByAll=True,receivedByAll=True,queuedWhileLocked=True,
+                                                     noDuplicates=True,excludedStillClosed=True)
                             result['channels']=dict(invited=True,filtered=True,thirdExcluded=True,
                                                     restored=True,approved=True,revoked=True)
                         community('node1','withdraw')

@@ -1,4 +1,5 @@
 import {active,applyEdit,checkedStore,emptyRooms,hasRoom,hosted,mergeLetter,samePeer,snapshotFor,
+  activate,boardFrom,enqueueText,readyPacket,receiveBatch,streamFor,type Board,type Batch,
   type Edit,type Packet,type Peer,type Store} from "../communities/rooms";
 import {directory,readMemberships,type Membership} from "../communities/directory";
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
@@ -22,7 +23,10 @@ import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJour
 type RoomCommand=
   | {op:"edit";tag:string;edit:Edit}
   | {op:"incoming";id:string;device:string;token:string}
-  | {op:"prepare";tag:string;peer:Peer;reply?:{channel:number;text:string;remove:number}};
+  | {op:"enable";peer:Peer;packet:Board|Batch}
+  | {op:"say";tag:string;peer:Peer;channel:number;text:string}
+  | {op:"sync";tag:string;peer:Peer;host:boolean}
+  | {op:"prepare";tag:string;peer:Peer;connect?:boolean;reply?:{channel:number;text:string;remove:number}};
 export type RoomDispatch={peer:Peer;hash:string;send:()=>Promise<void>};
 type RoomResult={state:Store;prepared?:RoomDispatch};
 class RoomRejected extends Error {constructor(){super("Нет подтверждения контакта или подписи сообщения.");}}
@@ -591,7 +595,7 @@ export class AccountService {
       const old=raw===null?emptyRooms():checkedStore(JSON.parse(await cryptoAccount.communityData(session,profile,"read",raw,"channels")));
       guard();
       let state=old;
-      let envelope:{token:string;peer:Peer;tag:string}|undefined;
+      let envelope:{token:string;peer:Peer;tag:string;packet:Packet}|undefined;
       if(command?.op==="edit"){
         if(command.edit.op==="grant"||command.edit.op==="review")contact(command.edit.peer);
         state=applyEdit(old,person,command.tag,command.edit);
@@ -601,11 +605,45 @@ export class AccountService {
         const packet=await cryptoAccount.roomExchange(session,profile,other,device,false,token).catch(()=>{throw new RoomRejected();});
         if(typeof packet==="string")throw new RoomRejected();
         guard();
-        state=mergeLetter(old,{...peer,packet});
+        state=packet.kind==="chat"?receiveBatch(old,person,peer,packet):mergeLetter(old,{...peer,packet});
+      }else if(command?.op==="enable"){
+        contact(command.peer);
+        state=activate(old,command.peer,command.packet);
+      }else if(command?.op==="say"){
+        const {tag,peer,channel,text}=command;
+        if(!hasRoom(contact(peer),tag))throw Error("Сервер недоступен.");
+        state=enqueueText(old,tag,peer,channel,text);
+      }else if(command?.op==="sync"){
+        const {tag,peer,host}=command,other=contact(peer);
+        const s=streamFor(old,tag,peer,host);
+        const packet=s&&readyPacket(old,s);
+        if(packet){
+          if(!hasRoom(host?person:other,tag)||host&&!person.primary)throw new RoomRejected();
+          const token=await cryptoAccount.roomExchange(session,profile,other,peer.device,true,packet);
+          if(typeof token!=="string")throw new RoomRejected();
+          const hash=await digest(token),stream=await digest([owner,peer.id,peer.device,tag,packet.kind].join("|"));
+          guard();
+          if(window.localStorage.getItem(key)!==raw)throw Error("Лента изменилась.");
+          if(profile==="fast"){
+            const result=await airRequest<{id:string}>("airChannelSync",{contact:peer.id,device:peer.device,token,stream,epoch:packet.epoch});
+            if(result?.id!==hash)throw Error("Ожидание доставки.");
+          }else{
+            if(!torSessionOpen()||!window.altNetSecurity?.mailChannel||
+              await window.altNetSecurity.mailChannel(peer.id,peer.device,token)!==true)throw Error("Ожидание Tor.");
+          }
+          guard();
+          state=activate(old,peer,packet);
+        }
       }else if(command?.op==="prepare"){
         const {tag,peer,reply}=command,other=contact(peer);
         let packet:Packet;
-        if(!reply){
+        if(command.connect){
+          const board=boardFrom(old,tag,peer);
+          if(!hasRoom(other,tag)||board?.chat===undefined||!["writer","moderator"].includes(board.role))throw new RoomRejected();
+          const s=streamFor(old,tag,peer,false);
+          state={...old,sent:Math.max(old.sent+1,Date.now())};
+          packet={kind:"chat",tag,epoch:board.epoch,seq:state.sent,entries:s?.pending??[]};
+        }else if(!reply){
           if(!person.primary||!hasRoom(person,tag))throw Error("Объявление недоступно.");
           packet=snapshotFor(hosted(old,tag),peer);
         }else{
@@ -618,7 +656,7 @@ export class AccountService {
         }
         const token=await cryptoAccount.roomExchange(session,profile,other,peer.device,true,packet);
         if(typeof token!=="string")throw Error();
-        envelope={token,peer:{id:peer.id,device:peer.device},tag};
+        envelope={token,peer:{id:peer.id,device:peer.device},tag,packet};
       }
       const updated=state===old?raw:await cryptoAccount.communityData(session,profile,"write",JSON.stringify(state),"channels");
       guard();
@@ -631,8 +669,9 @@ export class AccountService {
         try{contact(l);return true;}catch{return false;}
       })};
       if(!envelope)return {state:visible};
-      const {token,peer,tag}=envelope;
-      const hash=await digest(token);
+      const {token,peer,tag,packet}=envelope;
+      const automatic=packet.kind==="chat"||packet.kind==="board"&&packet.chat!==undefined;
+      const hash=await digest(token),stream=await digest([owner,peer.id,peer.device,tag,packet.kind].join("|"));
       guard();
       return {state:visible,prepared:{hash,peer,send:async()=>{
         guard();
@@ -640,9 +679,13 @@ export class AccountService {
         // Вызов из обработчика нажатия до первого await. Нативная панель
         // проверяет жест, а в анонимном профиле дополнительно запрашивает пароль.
         if(profile==="fast"){
-          const result=await airRequest<{id:string}>("airReputationSend",{contact:peer.id,device:peer.device,token});
+          const result=await airRequest<{id:string}>("airReputationSend",{contact:peer.id,device:peer.device,token,
+            ...(packet.kind!=="proposal"?{stream,epoch:automatic?packet.epoch:0}:{})});
           if(result?.id!==hash)throw Error("Доставка недоступна.");
-        }else await this.mailbox({op:"queue",issuer:peer.id,device:peer.device,kind:"community",id:tag,packet:token});
+        }else await this.mailbox({op:"queue",issuer:peer.id,device:peer.device,kind:"community",id:tag,packet:token,
+          ...(automatic?{chat:"on"}:{})});
+        guard();
+        if(automatic)await this.rooms(profile,owner,{op:"enable",peer,packet});
       }}};
     };
     const work=this.roomWrites.then(run);

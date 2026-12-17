@@ -44,6 +44,27 @@ class ReputationTransport(unittest.TestCase):
         self.assertIn(ident, self.transport.outgoing(self.p)["repAcks1"])
         self.assertNotIn(ident, self.transport.outgoing(second)["repAcks1"])
 
+    def test_background_chat_needs_exact_device_and_approved_epoch(self):
+        token = "alt://community/v1/encrypted"
+        dev, stream = self.p["dev"], "a"*64
+        def send(key=stream, epoch=9):
+            return self.transport.queue(self.b, token+"batch", dev, stream=key, epoch=epoch, automatic=True)
+        with self.assertRaises(ValueError):
+            send()
+        old = self.transport.queue(self.b, token, dev, stream=stream, epoch=9)
+        for key, epoch in ((stream, 8), (stream, 0), ("c"*64, 9)):
+            with self.assertRaises(ValueError):
+                send(key, epoch)
+        self.assertEqual(self.transport.outgoing(self.p)["rep1"]["id"], old)
+        current = send()
+        self.assertEqual(self.transport.outgoing(self.p)["rep1"]["id"], current)
+        self.assertEqual(len(self.mail.rows("rep-out-" + dev)), 1)
+        self.transport.queue(self.b, token+"closed", dev, stream=stream, epoch=0)
+        with self.assertRaises(ValueError):
+            send()
+        with self.assertRaises(ValueError):
+            self.transport.queue(self.b, "alt://reputation/v1/test", dev, stream=stream, epoch=9, automatic=True)
+
     def test_persistent_queue_ack_and_authenticated_binding(self):
         token = "alt://reputation/v1/example"
         ident = self.transport.queue(self.b, token)

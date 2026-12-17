@@ -1,16 +1,17 @@
 import {useEffect,useRef,useState} from "react";
 import {useMailboxStatus} from "../../components/identity/useMailboxStatus";
 import {accountService} from "../identity/accountService";
-import type {Communities} from "./useCommunities";
+import type {Profile,ProfileView} from "../identity/accountService";
+type CommunitiesBase={owner?:ProfileView;profile:Profile;scope:string;rows:Community[]};
 import type {Community} from "./directory";
-import type {Store} from "./rooms";
+import {readyPacket,type Store} from "./rooms";
 
 export function receivedBoard(store:Store|undefined,row:Community){
   return store?.inbox.find(l=>l.packet.kind==="board"&&l.packet.tag===row.tag&&l.id===row.person.id&&
     row.person.devices.some(d=>d.id===l.device&&!d.revoked));
 }
 
-export function useChannels({owner,profile,scope}:Communities){
+export function useChannels({owner,profile,scope,rows}:Pick<CommunitiesBase,"owner"|"profile"|"scope"|"rows">){
   const [sample,set]=useState<{scope:string;state?:Store}>();
   const {status,refresh}=useMailboxStatus(!!owner&&profile==="anon",owner?.revision);
   const seen=useRef(new Set<string>());
@@ -45,5 +46,29 @@ export function useChannels({owner,profile,scope}:Communities){
     seen.current=tokens;
   },[id,profile,status,owner]);
   const current=sample?.scope===scope?sample:undefined;
-  return {state:current?.state,error:!!current&&!current.state,status,refresh};
+  const state=current?.state;
+  useEffect(()=>{
+    if(!id||!state?.streams?.length)return;
+    const queue=state.streams.filter(s=>rows.some(r=>r.joined&&r.mine===s.host&&r.tag===s.tag&&
+      (s.host||r.person.id===s.id))&&readyPacket(state,s));
+    if(!queue.length)return;
+    let live=true,timer:number,backoff=1400;
+    async function flush(){
+      if(!id||!live)return;
+      // По одному локальному сохранению. Отказ одного маршрута не останавливает остальные.
+      for(const s of queue){
+        if(!live)return;
+        try{
+          await accountService.rooms(profile,id,{op:"sync",tag:s.tag,host:s.host,peer:{id:s.id,device:s.device}});
+        }catch{ /* Очередь остаётся зашифрованной до возврата маршрута. */ }
+      }
+      if(live){
+        timer=window.setTimeout(flush,backoff);
+        backoff=Math.min(backoff*2,20000);
+      }
+    }
+    timer=window.setTimeout(flush,90);
+    return ()=>{live=false;window.clearTimeout(timer);};
+  },[id,profile,rows,state]);
+  return {state,error:!!current&&!current.state,status,refresh};
 }

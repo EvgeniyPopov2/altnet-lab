@@ -486,9 +486,12 @@ class Lobby:
             if op=="airNetworkJoin":await self.sync.refresh_directory()
         elif op=="airSkipUpdate":
             self.sync.skip(arg["device"],arg["hash"],arg.get("defer") is True and bool(self.room))
-        elif op=="airReputationSend":
-            require(self.sync and set(arg) in ({"contact","token"},{"contact","token","device"}) and arg["contact"] in self.known)
-            return {"id":self.sync.reputation.queue(arg["contact"],arg["token"],arg.get("device"))}
+        elif op in ("airReputationSend","airChannelSync"):
+            live = set(arg)=={"contact","token","device","stream","epoch"}
+            require(self.sync and (live or (op=="airReputationSend" and set(arg) in ({"contact","token"},{"contact","token","device"})))
+                    and arg["contact"] in self.known)
+            return {"id":self.sync.reputation.queue(arg["contact"],arg["token"],arg.get("device"),
+                    stream=arg.get("stream"),epoch=arg.get("epoch"),automatic=op=="airChannelSync")}
         elif op=="airReputationNext":
             require(self.sync and arg=={})
             return self.sync.reputation.next()

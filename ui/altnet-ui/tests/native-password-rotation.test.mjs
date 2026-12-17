@@ -237,6 +237,31 @@ describe("Почтовый ящик Tor",()=>{
       expect(JSON.stringify(b.state())).not.toContain(last);
       await a.receive({type:"saved",index:0,hash:event(last).hash});
       expect((await a.routes()).routes[0].jobs).toEqual([]);
+      const liveBoard=(seq,role="writer",epoch=3)=>roomExchange(changed.session,"anon",b.own.session.personas.anon,a.peer.device,true,{
+        kind:"board",seq,epoch,role,tag,chat:0,posts:[],channels:[{name:"Общий",id:1,min:"reader"}],
+      });
+      const auto=token=>({...event(token),type:"channel"});
+      const start=await liveBoard(3);
+      await expect(a.receive(auto(start))).rejects.toThrow();
+      expect(await send(start)).toBe("invalid");
+      expect(await a.action("queue",{kind:"community",id:tag,packet:start,chat:"on"})).toBe("unchanged");
+      const next=await liveBoard(4);
+      await expect(a.receive(auto(next))).rejects.toThrow();
+      await a.receive({type:"saved",index:0,hash:event(start).hash});
+      await expect(a.receive(auto(await liveBoard(4,"moderator")))).rejects.toThrow();
+      await expect(a.receive(auto(await liveBoard(4,"writer",4)))).rejects.toThrow();
+      expect(await a.receive(auto(next))).toBe("channel");
+      expect(await a.receive(auto(next))).toBe("duplicate");
+      expect((await a.routes()).routes[0].jobs[0].token).toBe(next);
+      await b.receive(event(next));
+      const batch=(seq,channel)=>roomExchange(b.own.session,"anon",changed.session.personas.anon,b.peer.device,true,{
+        kind:"chat",tag,seq,epoch:3,entries:channel?[{id:seq,text:"Чат",channel}]:[],
+      });
+      const hello=await batch(10);
+      expect(await b.action("queue",{kind:"community",id:tag,packet:hello,chat:"on"})).toBe("unchanged");
+      await b.receive({type:"saved",index:0,hash:event(hello).hash});
+      await expect(b.receive(auto(await batch(11,2)))).rejects.toThrow();
+      expect(await b.receive(auto(await batch(11,1)))).toBe("channel");
       expect(await b.action("cardsOff")).toBe("unchanged");
       expect((await b.routes()).peers[0].letters).toBeUndefined();
       await a.vault.close();await b.vault.close();

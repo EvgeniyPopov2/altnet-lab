@@ -63,6 +63,11 @@ if (!this.altNetAccountFrameLoaded) {
            action.length>70000||!win.windowUtils.isHandlingUserInput)throw new win.Error("Нужно подтверждение");
         return call("mail",revision,{accountRevision,action},true);
       },policy,{defineAs:"mailbox"});
+      Cu.exportFunction((issuer,device,token)=>{
+        if(typeof token!=="string"||token.length>60000||![issuer,device].every(x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x)))
+          throw new win.Error("Недопустимый конверт");
+        return call("mailChannel",undefined,{issuer,device,token},true);
+      },policy,{defineAs:"mailChannel"});
       Cu.exportFunction(()=>call("mailStatus",undefined,undefined,true),policy,{defineAs:"mailStatus"});
       if(Services.appinfo.OS==="WINNT"){
         Cu.exportFunction(change=>call("torCopies",undefined,change,true),policy,{defineAs:"torCopies"});
