@@ -73,9 +73,13 @@ def main(installed=None,nodes=nodes):
         sys.argv.remove("--movie")
         clips=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode","--hd"] if encode else []),cwd=root/"ui/altnet-ui",timeout=60))
         assert len(clips)==(1 if encode else 2) and all(0<len(c)<3500000 for c in clips)
+    race='--race-keepers' in sys.argv[3:]
+    if race:
+        assert installed and set(sys.argv[3:])=={'--race-keepers','--stream-video','--auto','--distributed'}
+        sys.argv.remove('--race-keepers')
     streaming='--stream-video' in sys.argv[3:]
     if streaming:
-        assert '--neighbors-media' in sys.argv[3:] and '--neighbors-failover' not in sys.argv[3:]
+        assert race or ('--neighbors-media' in sys.argv[3:] and '--neighbors-failover' not in sys.argv[3:])
         sys.argv.remove('--stream-video')
     repeat_cold='--repeat-cold' in sys.argv[3:]
     if repeat_cold:
@@ -90,11 +94,11 @@ def main(installed=None,nodes=nodes):
         assert '--neighbors-media' in sys.argv[3:]
         sys.argv.remove('--neighbors-failover')
     neighbors='--neighbors-media' in sys.argv[3:]
-    media='--striped-media' in sys.argv[3:] or neighbors or demand
+    media='--striped-media' in sys.argv[3:] or neighbors or demand or race
     if media:
-        assert '--showcase-car' not in sys.argv[3:] and (neighbors or demand or '--striped' in sys.argv[3:])
+        assert '--showcase-car' not in sys.argv[3:] and (neighbors or demand or race or '--striped' in sys.argv[3:])
         if neighbors:assert set(sys.argv[3:])=={'--neighbors-media','--auto','--distributed'}
-        if not demand:sys.argv.remove('--neighbors-media' if neighbors else '--striped-media')
+        if not (demand or race):sys.argv.remove('--neighbors-media' if neighbors else '--striped-media')
         header,showcase=subprocess.check_output(['node','tests/showcase-media.mjs']+(['--album'] if failover else ['--stream'] if streaming else []),
                                                 cwd=root/'ui/altnet-ui',
                                                 timeout=50).split(b'\n',1)
@@ -265,6 +269,10 @@ def main(installed=None,nodes=nodes):
                     links[n].append('reader')
                     links['reader'].append(n)
             result.update(spareHost='node1')
+        elif race:
+            links={'node1':['node2','node3'],'node2':['node1','reader'],
+                   'node3':['node1','reader'],'reader':['node2','node3']}
+            result.update(readerOnlyKnowsCustodians=True,readerHost='node1')
         elif distributed:
             links={'node1':['node2','node3'],'node2':['node1'],'node3':['node1'],'reader':[survivor]}
             links[survivor].append('reader')
@@ -681,6 +689,7 @@ def main(installed=None,nodes=nodes):
                     return
                 holders=('node2','node3')
                 pending=set(holders)
+                progress={}
                 end=time.monotonic()+210
                 while pending and time.monotonic()<end:
                     for n in sorted(pending):
@@ -688,6 +697,12 @@ def main(installed=None,nodes=nodes):
                         if receive(n,'copy')['present'] is True:
                             pending.remove(n)
                             log(n+' automatically stored the publication without opening it')
+                        elif race:
+                            order(n,'keeper-progress')
+                            point=receive(n,'progress')['counts']
+                            if progress.get(n)!=point:
+                                log(dict(holder=n,counts=point))
+                                progress[n]=point
                     if pending:time.sleep(5)
                 assert not pending
                 result['automaticCopies']=list(holders)
@@ -703,6 +718,49 @@ def main(installed=None,nodes=nodes):
                     qa['assert_no_stage_processes'](clients[n],[guests[n].profile,stages[n].directory])
                     result['stopped'].append(n)
                     log(n+' stopped')
+                if race:
+                    assert links['reader']==list(holders)
+                    stop_client('node1')
+                    result['keeperTrials']=[]
+                    for mode in ('cold','both','node2-offline'):
+                        if mode=='cold':
+                            for n in holders:order(n,'restart')
+                            for n in holders:receive(n,'ready')
+                            for n in holders:
+                                order(n,'auto-copy')
+                                assert receive(n,'copy')['present'] is True
+                            result['retainedAfterRestart']=True
+                        order('reader','restart')
+                        receive('reader','ready')
+                        order('reader','no-copy')
+                        receive('reader','empty')
+                        if mode!='cold':
+                            # Обе карточки подтверждены. Дать завершиться предыдущему
+                            # короткому соединению до проверки двух новых опросов.
+                            until_ready=time.monotonic()+180
+                            while True:
+                                order('reader','card-status')
+                                if receive('reader','cards')['counts']==[2,2]:break
+                                if time.monotonic()>until_ready:raise TimeoutError('No cards after restart')
+                                time.sleep(1)
+                            time.sleep(7)
+                            if mode=='node2-offline':stop_client('node2')
+                        order('reader','address-timed')
+                        report=receive('reader','site')
+                        check_progress(report)
+                        samples=report['samples']
+                        log(dict(mode=mode,samples=samples))
+                        result['keeperTrials'].append(dict(mode=mode,samples=samples))
+                        assert samples['keeperPageRequests']==1
+                        if mode!='cold':
+                            assert samples['keeperSearches']==1 and samples['keeperMatches']==1
+                    stop_client('reader')
+                    order('node3','address-cid')
+                    receive('node3','site')
+                    result['localWithAllOthersOffline']=True
+                    stop_client('node3')
+                    result['locked']=True
+                    return
                 if demand:
                     def current_goal():
                         order('node1','demand')

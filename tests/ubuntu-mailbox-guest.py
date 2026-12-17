@@ -1093,9 +1093,11 @@ def run():
                         metrics=browser.panel("""
                           const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
                           const t=s.transfers||{};
-                          return [t.reused||0,t.pageBytes||0,t.attachmentBytes||0,t.attachmentReused||0];
+                          return [t.reused||0,t.pageBytes||0,t.attachmentBytes||0,t.attachmentReused||0,
+                                  t.keeperSearches||0,t.keeperMatches||0,t.keeperPageRequests||0];
                         """)
                         samples.update(pageBytes=metrics[1],attachmentBytes=metrics[2],attachmentReused=metrics[3])
+                        samples.update(keeperSearches=metrics[4],keeperMatches=metrics[5],keeperPageRequests=metrics[6])
                         samples["directoryAfterRead"]=(Path(folder)/'altnet-mail-directory-v1.bin').is_file()
                         send(status='site',elapsed=elapsed,reused=metrics[0],samples=samples)
                     elif op=='demand':
@@ -1143,6 +1145,13 @@ def run():
                         send(status='configured')
                     elif op=='coverage-stats':
                         send(status='stats',values=measure_coverage())
+                    elif op=='keeper-progress':
+                        value=browser.panel("""
+                          const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                          const t=s.transfers||{};
+                          return [t.incomingBytes||0,t.placedBytes||0,s.items.length,!!s.automatic];
+                        """)
+                        send(status='progress',counts=value)
                     elif op=='auto-copy':
                         send(status='copy',present=has_auto_copy())
                     elif op=='standby':

@@ -91,14 +91,14 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
   function wakeLookups(){
     for(const resume of waitingForOffers)resume();
   }
-  function waitForOffers(){
+  function waitForOffers(ms=500){
     return new Promise(resolve=>{
       const resume=()=>{
         if(!waitingForOffers.delete(resume))return;
         cancel(timer);
         resolve();
       };
-      const timer=after(resume,500);
+      const timer=after(resume,ms);
       waitingForOffers.add(resume);
     });
   }
@@ -116,6 +116,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     standby.clear();
     recentReads.clear();
     warm=undefined;
+    search=undefined;
     demand=undefined;
     cooldown.clear();
     wakeLookups();
@@ -428,13 +429,83 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
     valid();scope();
     return [data];
   }
+  // Запрашиваем только списки. Открывать две передачи сайта одновременно
+  // нельзя даже для маленькой страницы: у старого клиента ответом будет весь CAR.
+  let offerSequence=0,search;
+  const usable=(r,offer,now)=>r.host && r.showcase && sources.has(r.index) &&
+    r.expires>now/1000 && offer?.tags && offer.until>now &&
+    !offer.relief && !(cooldown.get(r.index)>now);
+  async function chooseKeeper(order,child,cid,scope,matches,deadline){
+    const check=()=>{
+      scope();valid();
+      if(child!==proc || phase!=="listening" || voicePriority || Date.now()>=deadline)throw Error();
+    };
+    check();
+    const seen=new Set(),picks=[];
+    for(const r of order){
+      const offer=offers.get(r.index);
+      const owner=snapshot.peers[r.index]?.issuer;
+      if(!owner || seen.has(owner) || !usable(r,offer,Date.now()))continue;
+      if(!matches.has(offer)){
+        const tag=await digest("altnet-replica-v1:"+offer.salt+":"+cid);
+        check();
+        matches.set(offer,offer.tags.has(tag));
+      }
+      if(offers.get(r.index)!==offer || !matches.get(offer))continue;
+      // Свежий ответ уже подтверждает доступность. Не ждём второго.
+      if(offer.readyUntil>Date.now())return r;
+      picks.push(r);seen.add(owner);
+      if(picks.length===2)break;
+    }
+    const now=Date.now();
+    if(picks.length!==2 || reads.size || picks.some(r=>!usable(r,offers.get(r.index),now) ||
+       !matches.get(offers.get(r.index))))return;
+    if(now>=nextInventoryRefresh){
+      const indexes=picks.map(r=>r.index);
+      search={child,indexes,after:offerSequence,until:now+6000};
+      nextInventoryRefresh=now+30000;
+      transfers.keeperSearches=(transfers.keeperSearches??0)+1;
+      await child.stdin.write(JSON.stringify({refreshOffers:indexes})+"\n");
+    }
+    // Одновременные открытия с теми же владельцами разделяют один опрос.
+    const round=search;
+    if(!round || child!==round.child || !picks.every(r=>round.indexes.includes(r.index)))return;
+    while(true){
+      check();
+      const left=Math.min(round.until,deadline)-Date.now();
+      if(left<=0)return;
+      const live=picks.filter(r=>usable(r,offers.get(r.index),Date.now()));
+      if(!live.length)return;
+      let waiting=false;
+      const version=offerSequence;
+      for(const r of live.sort((a,b)=>offers.get(a.index).sequence-offers.get(b.index).sequence)){
+        const offer=offers.get(r.index);
+        if(!usable(r,offer,Date.now()))continue;
+        if(offer.sequence<=round.after){waiting=true;continue;}
+        if(!matches.has(offer)){
+          const tag=await digest("altnet-replica-v1:"+offer.salt+":"+cid);
+          check();
+          matches.set(offer,offer.tags.has(tag));
+        }
+        if(offers.get(r.index)!==offer){waiting=true;continue;}
+        if(matches.get(offer) && usable(r,offer,Date.now())){
+          transfers.keeperMatches=(transfers.keeperMatches??0)+1;
+          return r;
+        }
+      }
+      // Второй ответ мог прийти, пока считалась метка первого.
+      if(version!==offerSequence)continue;
+      if(!waiting)return;
+      await waitForOffers(Math.min(500,left));
+    }
+  }
   async function lookup(cid,scope,select,waitForPublication=false,refreshInventory=false){
     valid();scope();
     if(!/^b[a-z2-7]{58}$/.test(cid) || reads.size>=2)throw Error();
     const deadline=Date.now()+118000;
     const publicationDeadline=deadline-43000;
     const tried=new Set(),matches=new WeakMap(),stripes=new WeakMap();
-    let pendingRetry,retried=false,inventoryRounds=0;
+    let pendingRetry,retried=false,inventoryRounds=0,compared=false;
     // Сверяем CID с объявлениями в памяти родителя. Ожидание отключённого
     // автора не мешает использовать готовую копию другого участника.
     while(Date.now()<deadline){
@@ -539,6 +610,18 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
         continue;
       }
       if(!child || child!==proc || reads.size>=2)break;
+      if(!compared && replica && select==="start" && waitForPublication && refreshInventory &&
+         snapshot?.replicaScope && order.length>1 && !tried.size && !voicePriority &&
+         !reads.size && Date.now()<publicationDeadline && !ready(candidate)){
+        compared=true;
+        const chosen=await chooseKeeper(order,child,cid,scope,matches,deadline);
+        valid();scope();
+        if(child!==proc)throw Error();
+        // При таймауте или отзыве возвращаемся к полному актуальному списку.
+        if(!chosen || reads.size>=2 || !usable(chosen,offers.get(chosen.index),Date.now()) ||
+           !matches.get(offers.get(chosen.index)))continue;
+        candidate=chosen;
+      }
       const {index,expires}=candidate;
       const key=(replica?"copy":"site")+index;
       tried.add(key);
@@ -568,8 +651,22 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
             }
           }catch{ /* the normal lease and timeout checks stay in force */ }
         },6000);
-        const car=await download(child,candidate,cid,scope,deadline,replica,undefined,undefined,undefined,undefined,false,select,first)
-          .finally(()=>{if(timer!==undefined)cancel(timer);});
+        // Смена соли не должна отменять чтение, отзыв именно этого CID должен.
+        const page=replica && select==="start" ? {r:candidate,offer:offers.get(index),cid} : null;
+        if(page){
+          activeVolumes.add(page);
+          transfers.keeperPageRequests=(transfers.keeperPageRequests??0)+1;
+        }
+        const checkPage=()=>{
+          scope();
+          if(page && (offers.get(index)!==page.offer || page.offer.until<=Date.now()))throw Error();
+        };
+        const car=await download(child,candidate,cid,checkPage,deadline,replica,undefined,undefined,undefined,undefined,false,select,first)
+          .finally(()=>{
+            if(timer!==undefined)cancel(timer);
+            if(page)activeVolumes.delete(page);
+          });
+        checkPage();valid();
         cooldown.delete(index);
         if(select)warm={index,cid,until:Date.now()+10000};
         return car;
@@ -737,6 +834,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,failedRollback,
           }
           const previous=offers.get(index);
           const next={salt:offer.salt,tags,permit,until:Date.now()+150000,repair:event.repair,
+                      sequence:++offerSequence,readyUntil:Date.now()+3000,
                       relief:offer.relief===true,indirect:event.indirect};
           // Опрос меняет соль даже у неизменившейся копии. Продлеваем только
           // непрерывное разрешение от того же владельца на тот же том.

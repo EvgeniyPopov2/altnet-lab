@@ -700,6 +700,135 @@ test("автор недоступен, CID уходит только подтв�
   assert.equal(writes.filter(w=>w.lookup).length,1);
   await worker.close();
 });
+async function keeperPair(t,mode="reserve"){
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const base=Date.now();
+  let elapsed=0;
+  t.mock.method(Date,"now",()=>base+elapsed);
+  const s=await connectedWorker(false,()=>({cids:[]}),false,mode);
+  const update=(index,cid=siteCid,salt="1",relief=false)=>s.emit({type:"replicas",index,
+    offer:cid===null?null:{...replicaOffer(cid,salt.repeat(32)),...(relief?{relief:true}:{})}});
+  for(const index of [0,1]){
+    await s.emit({type:"showcase",seq:index+1,index});
+    await update(index);
+  }
+  elapsed=5000;
+  const open=(scope=()=>{})=>s.worker.lookup(siteCid,scope,"start",true,true);
+  const sent=()=>s.writes.filter(w=>w.lookup && w.cid);
+  const polls=()=>s.writes.filter(w=>w.refreshOffers);
+  const finish=async(index,lookup=1)=>{
+    await s.emit({type:"site",lookup,index,size:1,chunk:"Ag"});
+    await s.emit({type:"site",lookup,index,end:true});
+  };
+  return {...s,open,update,sent,polls,finish,advance:ms=>{elapsed+=ms;}};
+}
+
+for(const winner of [0,1])test("хранители отвечают параллельно, CID получает только первый подтвердивший "+winner,async t=>{
+  const s=await keeperPair(t);
+  const result=s.open();
+  await t.waitFor(()=>assert.equal(s.polls().length,1));
+  assert.deepEqual(s.polls(),[{refreshOffers:[0,1]}]);
+  assert.equal(s.sent().length,0);
+  await s.update(winner,siteCid,"2");
+  await t.waitFor(()=>assert.equal(s.sent().length,1));
+  assert.deepEqual(s.sent()[0],{lookup:1,index:winner,cid:siteCid,select:"start",replica:true});
+  await s.update(1-winner,siteCid,"3");
+  await s.update(winner,siteCid,"4");
+  await s.finish(winner);
+  assert.equal((await result).byteLength,1);
+  assert.equal(s.sent().length,1);
+  const stats=s.worker.transfers();
+  assert.equal(stats.keeperSearches,1);
+  assert.equal(stats.keeperMatches,1);
+  assert.equal(stats.keeperPageRequests,1);
+  assert.ok(!JSON.stringify(stats).includes(siteCid));
+  await s.worker.close();
+});
+
+for(const mode of ["missing","withdraw","cancel","voice","timeout","close","revokeRead"]){
+  test("поиск двух копий сохраняет ограничения при "+mode,async t=>{
+    const s=await keeperPair(t);
+    let valid=true;
+    const opening=s.open(()=>{if(!valid)throw Error();});
+    const blocked=["close","cancel","voice"].includes(mode);
+    const result=blocked?assert.rejects(opening):opening;
+    await t.waitFor(()=>assert.equal(s.polls().length,1));
+    if(mode==="close")await s.worker.close();
+    if(mode==="voice")s.worker.setVoicePriority(true);
+    if(mode==="cancel")valid=false;
+    if(mode==="timeout"){
+      s.advance(6100);
+      s.scheduled.get(500)();
+    }else if(mode!=="close"){
+      await s.update(0,mode==="withdraw"?null:mode==="missing"?"other":siteCid,"2");
+      if(["missing","withdraw"].includes(mode)){
+        assert.equal(s.sent().length,0);
+        await s.update(1,siteCid,"3");
+      }
+    }
+    if(!blocked){
+      await t.waitFor(()=>assert.equal(s.sent().length,1));
+      if(mode==="revokeRead"){
+        await s.update(0,"other","3");
+        await s.emit({type:"site",lookup:1,index:0,size:1,chunk:"AQ"});
+        await t.waitFor(()=>assert.equal(s.sent().length,2));
+        assert.ok(s.writes.some(e=>e.cancel && e.lookup===1));
+      }
+      const index=mode==="timeout"?0:1;
+      assert.equal(s.sent().at(-1).index,index);
+      await s.finish(index,s.sent().length);
+      assert.deepEqual([...new Uint8Array(await result)],[2]);
+    }else{
+      await result;
+      assert.equal(s.sent().length,0);
+    }
+    assert.equal(s.polls().length,1);
+    await s.worker.close();
+  });
+}
+
+test("две открытые вкладки делят один опрос, отмена одной не лишает вторую ответа",async t=>{
+  const s=await keeperPair(t);
+  let live=true;
+  const cancelled=assert.rejects(s.open(()=>{if(!live)throw Error();}));
+  const current=s.open();
+  await t.waitFor(()=>assert.equal(s.polls().length,1));
+  live=false;
+  await s.update(1,siteCid,"2");
+  await cancelled;
+  await t.waitFor(()=>assert.equal(s.sent().length,1));
+  assert.equal(s.sent()[0].index,1);
+  await s.finish(1);
+  await current;
+  assert.equal(s.polls().length,1);
+  await s.worker.close();
+});
+
+test("обычное чтение без разрешения на опрос не будит дополнительные пары",async t=>{
+  const s=await keeperPair(t);
+  const current=s.worker.lookup(siteCid,()=>{},"start",true,false);
+  await t.waitFor(()=>assert.equal(s.sent().length,1));
+  assert.equal(s.polls().length,0);
+  await s.finish(0);
+  await current;
+  await s.worker.close();
+});
+
+for(const mode of ["sameOwner","fresh","relief"]){
+  test("лишний опрос хранителей исключён для "+mode,async t=>{
+    const s=await keeperPair(t,mode==="sameOwner"?"twoDevices":"reserve");
+    if(mode!=="sameOwner")await s.update(1,siteCid,"2",mode==="relief");
+    const result=s.open();
+    await t.waitFor(()=>assert.equal(s.sent().length,1));
+    assert.equal(s.sent()[0].index,mode==="fresh"?1:0);
+    assert.deepEqual(s.polls(),[]);
+    await s.finish(s.sent()[0].index);
+    await result;
+    await s.worker.close();
+  });
+}
+
 for(const alternate of [true,false])test("переключаем пустой старт только при подтверждённом запасном CID "+alternate,async t=>{
   globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
   t.after(()=>delete globalThis.ChromeUtils);
