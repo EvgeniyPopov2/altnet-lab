@@ -43,6 +43,10 @@ def main(installed=None,nodes=nodes):
     communities="--communities" in sys.argv[3:]
     channels="--channels" in sys.argv[3:]
     group="--group" in sys.argv[3:]
+    keepers="--keepers" in sys.argv[3:]
+    if keepers:
+        assert group
+        sys.argv.remove("--keepers")
     if group:
         assert channels
         sys.argv.remove("--group")
@@ -535,7 +539,7 @@ def main(installed=None,nodes=nodes):
                     assert abs(first["pausedSeconds"]-again["fromSeconds"])<.35
                     if communities:
                         def community(n,task):
-                            guests[n].send(dict(op='community',task=task,cid=cid,issuer=cards['node3' if task=='live3' else 'node2']['issuer'] if task in ('grant','revoke','live2','live3') else None))
+                            guests[n].send(dict(op='community',task=task,cid=cid,issuer=cards['node3' if task in ('live3','mesh3') else 'node2']['issuer'] if task in ('grant','revoke','live2','live3','mesh2','mesh3') else None))
                             assert receive(n,'community-checked')['checked']
                             log({'community':task,'node':n})
                         community('node1','announce')
@@ -555,23 +559,43 @@ def main(installed=None,nodes=nodes):
                             community('node2','reply')
                             community('node1','review')
                             if group:
-                                community('node1','live2')
+                                community('node1','mesh2' if keepers else 'live2')
                                 community('node2','connect')
-                                community('node1','live3')
+                                community('node1','mesh3' if keepers else 'live3')
                                 community('node3','connect')
+                                if keepers:
+                                    for n in nodes[1:]:community(n,'volunteer')
+                                    for n in nodes[1:]:community(n,'paired')
                                 for i,n in enumerate(nodes,1):community(n,'speak'+str(i))
                                 for n in nodes:community(n,'see-all')
                                 order('node1','lock')
                                 receive('node1','locked')
+                                if keepers:community('node2','checkpoint')
                                 community('node2','offline2')
+                                if keepers:
+                                    community('node3','direct2')
+                                    community('node2','rollback')
+                                    order('node2','lock')
+                                    receive('node2','locked')
+                                    community('node3','answer3')
+                                    order('node2','login')
+                                    receive('node2','ready')
+                                    community('node2','direct3')
+                                    community('node2','recover')
                                 order('node1','login')
                                 receive('node1','ready')
                                 for n in nodes:community(n,'see-return')
+                                if keepers:
+                                    for n in nodes:community(n,'reconciled')
                             community('node1','revoke')
                             community('node2','revoked')
                             if group:
                                 community('node1','after-revoke')
                                 community('node3','see-final')
+                                if keepers:
+                                    community('node3','no-pair')
+                                    result['keepers']=dict(ownerLocked=True,bidirectional=True,missedReply=True,
+                                        recoveredCopies=2,reconciledOnce=True,revoked=True)
                                 community('node2','revoked')
                                 result['group']=dict(sentByAll=True,receivedByAll=True,queuedWhileLocked=True,
                                                      noDuplicates=True,excludedStillClosed=True)

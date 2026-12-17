@@ -184,9 +184,9 @@ describe("Почтовый ящик Tor",()=>{
     for(const invalid of [{host:"localhost"},{profile:"fast"},{op:"export"},{device:""},{op:"accept",code:"url"}])
       expect(()=>mailAction(JSON.stringify({...base,...invalid}))).toThrow();
   });
-  async function prepareContactPair(a,b){
+  async function prepareContactPair(a,b,extra){
       for(const [self,peer] of [[a,b],[b,a]]){
-        const contacts={anon:[{token:invitation(peer.own.session,"anon"),removed:false}],fast:[]};
+        const contacts={anon:[peer,extra].filter(Boolean).map(p=>({token:invitation(p.own.session,"anon"),removed:false})),fast:[]};
         const marks={reputation:{anon:[{kind:"person",id:"a".repeat(64),mark:"trusted",label:"Только мне"}],fast:[]}};
         self.sql.prepare("UPDATE account_v1 SET book=?,reputation=?").run(
           await sealAccountData(self.own.session,JSON.stringify(contacts)),await sealReputationData(self.own.session,JSON.stringify(marks)));
@@ -201,6 +201,49 @@ describe("Почтовый ящик Tor",()=>{
         self.receive=(event,guard=()=>{})=>backgroundMailbox(self.vault).apply(event,guard,()=>{throw Error();});
       }
   }
+  it("разрешает хранение через Tor только для пары и каналов из последней версии владельца",async()=>{
+    await fixture(async owner=>fixture(async a=>fixture(async b=>{
+      const tag="c123456789012345",cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+      const changed=await renameAccount(owner.own.session,{name:"Карта",callsign:"Комета",profile:"anon",
+        showcase:{glyph:"comet",palette:"frost",bio:"Атлас",items:[{cid,title:"#"+tag+" ◈1a Свет"}]}});
+      owner.sql.prepare("UPDATE account_v1 SET vault=?").run(changed.vault);
+      lockAccount(owner.own.session);
+      owner.own.session=changed.session;
+      for(const [peer,other] of [[owner,b],[b,owner]]){
+        await prepareContactPair(a,peer,other);
+        const first=await a.action("offer"),reply=await peer.action("offer");
+        await a.action("accept",{code:reply});
+        await peer.action("accept",{code:first});
+        expect(await a.action("cardsOn")).toBe("unchanged");
+      }
+      const root={id:changed.session.personas.anon.id,device:changed.session.deviceIds.anon};
+      const link={id:a.peer.issuer,device:a.peer.device,epoch:2,channels:[1],chat:0};
+      const board=(seq,links)=>roomExchange(changed.session,"anon",a.own.session.personas.anon,a.own.session.deviceIds.anon,true,{
+        kind:"board",seq,epoch:1,role:"writer",tag,chat:0,posts:[],channels:[{name:"Общий",id:1,min:"reader"}],links,
+      });
+      const packet=(seq,extra={})=>roomExchange(a.own.session,"anon",b.own.session.personas.anon,a.peer.device,true,{
+        kind:"mirror",root,tag,seq,epoch:1,target:2,ack:0,entries:[],boxes:[],ask:0,after:0,answer:0,copies:[],more:false,...extra,
+      });
+      const event=(token,type="channel",index=1)=>({type,index,token,hash:createHash("sha256").update(token).digest("hex")});
+      const start=await packet(10);
+      const queue=chat=>a.action("queue",{kind:"community",id:tag,packet:start,chat});
+      expect(await queue("on")).toBe("invalid");
+      expect(await queue("mirror")).toBe("invalid");
+      await a.action("cardsOn");
+      await a.receive(event(await board(3,[link]),"incoming",0));
+      expect(await queue("mirror")).toBe("unchanged");
+      await a.receive({type:"saved",index:1,hash:event(start).hash});
+      const data={entries:[{id:1,channel:1,text:"Свет"}],boxes:["box"]};
+      await expect(a.receive(event(await packet(11,{target:3})))).rejects.toThrow();
+      await expect(a.receive(event(await packet(11,{...data,entries:[{...data.entries[0],channel:2}]})))).rejects.toThrow();
+      expect(await a.receive(event(await packet(11,data)))).toBe("channel");
+      expect((await a.routes()).routes.flatMap(r=>r.jobs)).toHaveLength(1);
+      await a.receive(event(await board(4,[]),"incoming",0));
+      expect((await a.routes()).routes.flatMap(r=>r.jobs)).toEqual([]);
+      await expect(a.receive(event(await packet(12,data)))).rejects.toThrow();
+      for(const guest of [a,b,owner])await guest.vault.close();
+    },false),false),false);
+  },60000);
   it("разрешает именную доставку только по согласованному маршруту и сохраняет отзыв при повторе",async()=>{
     await fixture(async a=>fixture(async b=>{
       const tag="c123456789012345",cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";

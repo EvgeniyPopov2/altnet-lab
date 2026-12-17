@@ -8,19 +8,26 @@ const level={removed:0,reader:1,writer:2,moderator:3};
 export type Channel={id:number;name:string;min:Exclude<Role,"removed">};
 type Post={id:number;channel:number;author:string;text:string};
 export type Peer={id:string;device:string};
-type Grant=Peer&{role:Role;epoch:number;seen:number;chat?:number};
+type Grant=Peer&{role:Role;epoch:number;seen:number;chat?:number;mesh?:true};
+export type Link=Peer&{epoch:number;chat:number;channels:number[]};
 export type Content={channels:Channel[];posts:Post[]};
-export type Board=Content&{kind:"board";tag:string;seq:number;epoch:number;role:Role;chat?:number};
+export type Board=Content&{kind:"board";tag:string;seq:number;epoch:number;role:Role;chat?:number;links?:Link[]};
 export type Proposal={kind:"proposal";tag:string;seq:number;epoch:number;channel:number;text:string;remove:number};
 export type Entry={id:number;channel:number;text:string};
 export type Batch={kind:"chat";tag:string;epoch:number;seq:number;entries:Entry[]};
 export type Stream=Peer&{tag:string;epoch:number;host:boolean;cursor:number;pending:Entry[]};
-export type Packet=Board|Proposal|Batch;
+// Квитанция относится к исходному номеру сообщения, а не к номеру конверта.
+export type Mirror={kind:"mirror";end?:true;root:Peer;tag:string;epoch:number;target:number;seq:number;
+  ack:number;entries:Entry[];boxes:string[];ask:number;after:number;answer:number;copies:string[];more:boolean};
+export type Keeper=Peer&{root:Peer;tag:string;epoch:number;target:number;cursor:number;seen:number;notified:boolean;
+  ack:number;offered:number;reported:number;saved:Entry[];boxes:string[];ask:number;after:number;restored:number;
+  wants:number;offset:number;answered:number};
+export type Packet=Board|Proposal|Batch|Mirror;
 export type Hosted=Content&{tag:string;seq:number;members:Grant[]};
 export type Letter=Peer&{packet:Packet};
-export type Store={hosted:Hosted[];inbox:Letter[];sent:number;streams?:Stream[]};
+export type Store={hosted:Hosted[];inbox:Letter[];sent:number;streams?:Stream[];keepers?:Keeper[]};
 export type Edit=
-  | {op:"grant";peer:Peer;role:Role;chat?:boolean}
+  | {op:"grant";peer:Peer;role:Role;chat?:boolean;mesh?:boolean}
   | {op:"channel";name:string;min:Channel["min"]}
   | {op:"drop";channel:number}
   | {op:"post";channel:number;text:string}
@@ -43,6 +50,14 @@ const tagId=(s:unknown)=>typeof s==="string"&&/^c[a-f0-9]{15}$/.test(s);
 const validRole=(r:unknown):r is Role=>typeof r==="string"&&Object.hasOwn(roles,r);
 const validId=(s:unknown)=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
 export function canRead(role:Role,c:Channel){return level[role]>=level[c.min];}
+const counter=(n:unknown)=>n===0||number(n);
+function checkPeer(p:Peer){
+  fields(p,["id","device"]);requireValue(validId(p.id)&&validId(p.device));
+}
+function checkBoxes(boxes:string[],limit:number){
+  requireValue(Array.isArray(boxes)&&boxes.length<=limit&&boxes.every(b=>typeof b==="string"&&
+    b.length<=5000&&/^[A-Za-z0-9._-]+$/.test(b)));
+}
 function checkContent(content:Content,role:Role,local=false){
   const {channels,posts}=content;
   requireValue(Array.isArray(channels)&&channels.length<=12&&Array.isArray(posts)&&posts.length<=(local?4096:64));
@@ -64,10 +79,29 @@ export function parsePacket(value:unknown):Packet{
   const p=value as Packet;
   requireValue(tagId(p.tag)&&number(p.seq)&&number(p.epoch));
   if(p.kind==="board"){
-    fields(p,["kind","tag","seq","epoch","role","channels","posts",...("chat" in p?["chat"]:[])]);
+    fields(p,["kind","tag","seq","epoch","role","channels","posts",...("chat" in p?["chat"]:[]),...("links" in p?["links"]:[])]);
     if("chat" in p)requireValue((p.chat===0||number(p.chat))&&p.role!=="removed");
     requireValue(validRole(p.role)&&p.epoch<=p.seq);
     checkContent(p,p.role);
+    if("links" in p){
+      requireValue(p.chat!==undefined&&level[p.role]>=level.writer&&Array.isArray(p.links)&&p.links.length<=8);
+      const ids=new Set<string>();
+      for(const l of p.links){
+        fields(l,["id","device","epoch","chat","channels"]);
+        requireValue(validId(l.id)&&validId(l.device)&&!ids.has(l.id)&&number(l.epoch)&&l.epoch<=p.seq&&
+          l.epoch!==p.epoch&&counter(l.chat)&&Array.isArray(l.channels)&&l.channels.length>0&&
+          l.channels.length<=12&&new Set(l.channels).size===l.channels.length&&l.channels.every(id=>p.channels.some(c=>c.id===id)));
+        ids.add(l.id);
+      }
+    }
+  }else if(p.kind==="mirror"){
+    fields(p,["kind","root","tag","epoch","target","seq","ack","entries","boxes","ask","after","answer","copies","more",...("end" in p?["end"]:[])]);
+    if("end" in p)requireValue(p.end===true&&!p.entries.length&&!p.copies.length&&!p.ask&&!p.answer);
+    checkPeer(p.root);checkEntries(p.entries);checkBoxes(p.boxes,8);checkBoxes(p.copies,8);
+    requireValue(number(p.target)&&[p.ack,p.ask,p.after,p.answer].every(counter)&&typeof p.more==="boolean"&&
+      p.entries.length===p.boxes.length&&(!p.entries.length||p.entries.at(-1)!.id<=p.seq)&&
+      (!!p.answer||!p.copies.length)&&(!p.more||p.copies.length>0)&&(!p.after||!!p.ask)&&
+      new TextEncoder().encode(JSON.stringify(p)).length<=21000);
   }else if(p.kind==="chat"){
     fields(p,["kind","tag","epoch","seq","entries"]);
     checkEntries(p.entries);
@@ -80,7 +114,7 @@ export function parsePacket(value:unknown):Packet{
   return p;
 }
 export function checkedStore(store:Store):Store{
-  fields(store,["hosted","inbox","sent",...("streams" in store?["streams"]:[])]);
+  fields(store,["hosted","inbox","sent",...("streams" in store?["streams"]:[]),...("keepers" in store?["keepers"]:[])]);
   if("streams" in store){
     requireValue(Array.isArray(store.streams)&&store.streams.length<=512);
     const ids=new Set<string>();
@@ -89,7 +123,7 @@ export function checkedStore(store:Store):Store{
       const key=[s.id,s.device,s.tag,s.host].join(":");
       requireValue(validId(s.id)&&validId(s.device)&&tagId(s.tag)&&typeof s.host==="boolean"&&
         number(s.epoch)&&number(s.cursor)&&!ids.has(key));
-      checkEntries(s.pending);
+      checkEntries(s.pending,128);
       requireValue(!s.host||!s.pending.length);
       ids.add(key);
     }
@@ -104,7 +138,8 @@ export function checkedStore(store:Store):Store{
     checkContent(h,"moderator",true);
     const seen=new Set<string>();
     for(const g of h.members){
-      fields(g,["id","device","role","epoch","seen",...("chat" in g?["chat"]:[])]);
+      fields(g,["id","device","role","epoch","seen",...("chat" in g?["chat"]:[]),...("mesh" in g?["mesh"]:[])]);
+      if("mesh" in g)requireValue(g.mesh===true&&g.chat!==undefined&&level[g.role]>=level.writer);
       if("chat" in g)requireValue((g.chat===0||number(g.chat))&&g.role!=="removed");
       requireValue(validId(g.id)&&validId(g.device)&&!seen.has(g.id)&&validRole(g.role)&&number(g.epoch)&&
         g.epoch<=h.seq&&(g.seen===0||number(g.seen)));
@@ -114,9 +149,23 @@ export function checkedStore(store:Store):Store{
   for(const l of store.inbox){
     fields(l,["id","device","packet"]);
     const p=parsePacket(l.packet);
-    requireValue(p.kind!=="chat");
+    requireValue(p.kind!=="chat"&&p.kind!=="mirror");
     const key=l.id+":"+p.kind+":"+p.tag;
     requireValue(validId(l.id)&&validId(l.device)&&!keys.has(key));keys.add(key);
+  }
+  if("keepers" in store){
+    requireValue(Array.isArray(store.keepers)&&store.keepers.length<=64);
+    const pairs=new Set<string>();
+    for(const k of store.keepers){
+      fields(k,["id","device","root","tag","epoch","target","cursor","seen","notified","ack","offered","reported",
+        "saved","boxes","ask","after","restored","wants","offset","answered"]);
+      checkPeer(k.root);checkBoxes(k.boxes,128);checkEntries(k.saved,128);
+      const pair=[k.root.id,k.tag,k.id].join("|"),b=boardFrom(store,k.tag,k.root),l=b?.links?.find(x=>samePeer(x,k));
+      requireValue(b&&l&&l.epoch===k.target&&b.epoch===k.epoch&&!pairs.has(pair)&&number(k.cursor)&&
+        [k.seen,k.ack,k.offered,k.reported,k.ask,k.after,k.restored,k.wants,k.offset,k.answered].every(counter)&&
+        typeof k.notified==="boolean"&&k.boxes.length===k.saved.length&&k.saved.every(e=>l.channels.includes(e.channel)));
+      pairs.add(pair);
+    }
   }
   requireValue(JSON.stringify(store).length<=900000,"Недостаточно места в списке серверов.");
   return store;
@@ -128,6 +177,10 @@ export function snapshotFor(h:Hosted,peer:Peer):Board{
   const g=h.members.find(m=>samePeer(m,peer));
   requireValue(g,"Сначала задайте доступ.");
   const channels=h.channels.filter(c=>canRead(g.role,c));
+  // Только явно включённые авторы узнают устройства друг друга и пересечение каналов.
+  const links=g.mesh?h.members.filter(m=>m.mesh&&!samePeer(m,g)).map(m=>({
+    id:m.id,device:m.device,epoch:m.epoch,chat:m.chat!,channels:channels.filter(c=>canRead(m.role,c)).map(c=>c.id)
+  })) : undefined;
   // На устройстве владельца сохраняется история. В сеть идёт только
   // свежая часть доступных каналов, помещающаяся в один конверт.
   const posts:Post[]=[];
@@ -137,10 +190,10 @@ export function snapshotFor(h:Hosted,peer:Peer):Board{
     const post=h.posts[i];
     if(!channels.some(c=>c.id===post.channel))continue;
     bytes+=encoder.encode(JSON.stringify(post)).length+(posts.length?1:0);
-    if(bytes>20500)break;
+    if(bytes>(links?17800:20500))break;
     posts.unshift(post);
   }
-  return {kind:"board",tag:h.tag,seq:h.seq,epoch:g.epoch,role:g.role,channels,posts,...(g.chat!==undefined?{chat:g.chat}:{})};
+  return {kind:"board",...(links?{links}:{}),tag:h.tag,seq:h.seq,epoch:g.epoch,role:g.role,channels,posts,...(g.chat!==undefined?{chat:g.chat}:{})};
 }
 export function allowed(h:Hosted,peer:Peer,p:Proposal){
   const grant=h.members.find(m=>samePeer(m,peer)),channel=h.channels.find(c=>c.id===p.channel);
@@ -151,7 +204,7 @@ export function allowed(h:Hosted,peer:Peer,p:Proposal){
 
 export function mergeLetter(state:Store,incoming:Letter):Store{
   const p=parsePacket(incoming.packet);
-  requireValue(p.kind!=="chat");
+  requireValue(p.kind!=="chat"&&p.kind!=="mirror");
   const prior=state.inbox.find(l=>l.id===incoming.id&&l.packet.tag===p.tag&&l.packet.kind===p.kind);
   if(p.kind==="board"&&prior&&prior.device!==incoming.device)return state;
   if(p.kind==="proposal"&&!allowed(hosted(state,p.tag),incoming,p))return state;
@@ -166,7 +219,16 @@ export function mergeLetter(state:Store,incoming:Letter):Store{
       return [{...s,pending:s.pending.filter(e=>e.id>p.chat!)}];
     });
   }
-  return checkedStore({...state,...(streams?{streams}:{}),inbox:[...state.inbox.filter(l=>l!==prior),incoming]});
+  const keepers=state.keepers?.flatMap(k=>{
+    if(p.kind!=="board"||k.tag!==p.tag||!samePeer(k.root,incoming))return [k];
+    const l=p.links?.find(x=>samePeer(x,k));
+    if(!l||l.epoch!==k.target||p.epoch!==k.epoch)return [];
+    // После подтверждения владельцем удаляем временные копии. Удалённое
+    // модератором сообщение не должно вернуться из резерва.
+    const retain=(e:Entry)=>e.id>l.chat&&l.channels.includes(e.channel);
+    return [{...k,saved:k.saved.filter(retain),boxes:k.boxes.filter((_,i)=>retain(k.saved[i]))}];
+  });
+  return checkedStore({...state,...(keepers?{keepers}:{}),...(streams?{streams}:{}),inbox:[...state.inbox.filter(l=>l!==prior),incoming]});
 }
 
 export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):Store{
@@ -180,9 +242,11 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
     const prior=h.members.find(m=>m.id===peer.id);
     requireValue(!prior||prior.device===peer.device,"Доступ уже связан с другим устройством.");
     const chat=!!action.chat&&role!=="removed";
-    requireValue((prior?.role!==role||chat!==(prior.chat!==undefined))&&(role!=="removed"||prior));
+    const mesh=!!action.mesh&&chat&&level[role]>=level.writer;
+    requireValue(!mesh||h.members.filter(m=>m.mesh&&m.id!==peer.id).length<8,"В группе взаимного хранения уже восемь участников.");
+    requireValue((prior?.role!==role||chat!==(prior.chat!==undefined)||mesh!==!!prior.mesh)&&(role!=="removed"||prior));
     streams=streams?.filter(s=>!s.host||!samePeer(s,peer)||s.tag!==tag);
-    next.members=[...h.members.filter(m=>m.id!==peer.id),{id:peer.id,device:peer.device,role,epoch:seq,seen:0,...(chat?{chat:0}:{})}];
+    next.members=[...h.members.filter(m=>m.id!==peer.id),{id:peer.id,device:peer.device,role,epoch:seq,seen:0,...(mesh?{mesh:true as const}:{}),...(chat?{chat:0}:{})}];
   }else if(action.op==="channel"){
     const name=action.name.trim();
     requireValue(h.channels.length<12&&!h.channels.some(c=>c.name.toLowerCase()===name.toLowerCase()),"Имя занято или достигнут предел каналов.");
@@ -209,8 +273,8 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
   return checkedStore({...state,...(streams?{streams}:{}),hosted:[...state.hosted.filter(r=>r.tag!==tag),next],inbox});
 }
 
-function checkEntries(entries:Entry[]){
-  requireValue(Array.isArray(entries)&&entries.length<=8,"Дождитесь доставки сообщений в очереди.");
+export function checkEntries(entries:Entry[],limit=8){
+  requireValue(Array.isArray(entries)&&entries.length<=limit,"Дождитесь доставки сообщений в очереди.");
   let last=0;
   for(const entry of entries){
     fields(entry,["id","channel","text"]);
@@ -255,10 +319,10 @@ export function readyPacket(state:Store,s:Stream):Board|Batch|undefined{
     if(g?.epoch===s.epoch&&g.chat!==undefined)return snapshotFor(h,s);
     return;
   }
-  const b=boardFrom(state,s.tag,s),seq=s.pending.at(-1)?.id??0;
+  const b=boardFrom(state,s.tag,s),entries=s.pending.slice(0,8),seq=entries.at(-1)?.id??0;
   if(seq>s.cursor&&b?.epoch===s.epoch&&b.chat!==undefined&&level[b.role]>=level.writer&&
-     s.pending.every(e=>b.channels.some(c=>c.id===e.channel)))
-    return {kind:"chat",tag:s.tag,epoch:s.epoch,seq,entries:s.pending};
+     entries.every(e=>b.channels.some(c=>c.id===e.channel)))
+    return {kind:"chat",tag:s.tag,epoch:s.epoch,seq,entries};
 }
 export function receiveBatch(state:Store,owner:ProfileView,peer:Peer,p:Batch):Store{
   parsePacket(p);

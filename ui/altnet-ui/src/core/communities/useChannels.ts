@@ -4,6 +4,7 @@ import {accountService} from "../identity/accountService";
 import type {Profile,ProfileView} from "../identity/accountService";
 type CommunitiesBase={owner?:ProfileView;profile:Profile;scope:string;rows:Community[]};
 import type {Community} from "./directory";
+import {mirrorReady} from "./keepers";
 import {readyPacket,type Store} from "./rooms";
 
 export function receivedBoard(store:Store|undefined,row:Community){
@@ -51,15 +52,18 @@ export function useChannels({owner,profile,scope,rows}:Pick<CommunitiesBase,"own
     if(!id||!state?.streams?.length)return;
     const queue=state.streams.filter(s=>rows.some(r=>r.joined&&r.mine===s.host&&r.tag===s.tag&&
       (s.host||r.person.id===s.id))&&readyPacket(state,s));
-    if(!queue.length)return;
+    const keepers=state.keepers?.filter(k=>rows.some(r=>r.joined&&!r.mine&&r.tag===k.tag&&
+      r.person.id===k.root.id)&&mirrorReady(state,k))??[];
+    if(!queue.length&&!keepers.length)return;
     let live=true,timer:number,backoff=1400;
     async function flush(){
       if(!id||!live)return;
       // По одному локальному сохранению. Отказ одного маршрута не останавливает остальные.
-      for(const s of queue){
+      // Отключённый владелец не блокирует постановку копий в очередь.
+      for(const s of [...keepers,...queue]){
         if(!live)return;
         try{
-          await accountService.rooms(profile,id,{op:"sync",tag:s.tag,host:s.host,peer:{id:s.id,device:s.device}});
+          await accountService.rooms(profile,id,{op:"sync",tag:s.tag,...("root" in s?{root:s.root,host:false}:{host:s.host}),peer:{id:s.id,device:s.device}});
         }catch{ /* Очередь остаётся зашифрованной до возврата маршрута. */ }
       }
       if(live){

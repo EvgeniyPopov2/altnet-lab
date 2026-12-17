@@ -246,7 +246,7 @@ export async function roomExchange(session:AccountSession,profile:Profile,peer:P
   owned(session);
   return result;
 }
-export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"="communities") {
+export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"|"channel-history"="communities") {
   const key=base64url.decode(owned(session).local.storageKey);
   const type="altnet-"+kind+"-"+profile+"-v1+jwe";
   try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}

@@ -1,5 +1,6 @@
 // Только родительский процесс. В очередь попадает хеш явно выбранной версии.
 // Новая личная отметка не даёт разрешения на отправку другой версии.
+import {permitsMirror} from "../../../ui/altnet-ui/src/core/communities/keepers.ts";
 import {hasRoom} from "../../../ui/altnet-ui/src/core/communities/rooms.ts";
 import {roomExchange,invitation,isPrimaryAccount,contactMeetingKeys,ownTorMeeting,openContactMailbox,sealContactMailbox,sealReputationData,signReputationV2,updateInvitation,sealAccountData}
   from "../../../ui/altnet-ui/src/core/identity/account.ts";
@@ -62,8 +63,10 @@ export function mailAction(action){
     names.push("id","kind","packet");
     check(typeof d.id==="string"&&/^c[a-f0-9]{15}$/.test(d.id)&&typeof d.packet==="string"&&
       d.packet.length<=60000&&/^alt:\/\/community\/v1\/[\w-]+$/.test(d.packet));
-    if("chat" in d){names.push("chat");check(d.chat==="on");}
-    if(d.chat)detail="Включить автоматический обмен сообщениями в этом сервере через Tor для указанного устройства? Новые сообщения и доступные каналы будут передаваться при открытом профиле без повторного ввода пароля.\n#"+d.id;
+    if("chat" in d){names.push("chat");check(d.chat==="on"||d.chat==="mirror"||d.chat==="stop");}
+    if(d.chat==="stop")detail="Остановить обмен копиями, убрать временную историю этой пары и уведомить участника?\n#"+d.id;
+    else if(d.chat==="mirror")detail="Разрешить взаимное хранение и доставку через Tor с этим устройством? Оно сможет читать сообщения общих каналов. Зашифрованные копии для восстановления будут сохраняться до подтверждения владельцем.\n#"+d.id;
+    else if(d.chat)detail="Включить автоматический обмен сообщениями в этом сервере через Tor для указанного устройства? Новые сообщения и доступные каналы будут передаваться при открытом профиле без повторного ввода пароля.\n#"+d.id;
     else detail="Отправить выбранную версию каналов или предложение через Tor? Копия может остаться на устройстве получателя.\n#"+d.id;
   }else if(d.op==="queue"){
     names.push("id","kind","mark");
@@ -115,6 +118,18 @@ async function acceptIntro(session,card,p,code,now){
 export function activeOwnPair(session,p){
   return p?.own===true && p.issuer===session.personas.anon.id && p.device!==session.deviceIds.anon &&
     [session.deviceIds.anon,p.device].every(id=>session.personas.anon.devices.some(d=>d.id===id&&!d.revoked));
+}
+// Права на взаимный обмен берём только из последней подписанной версии
+// владельца. Отправитель копии не может сам себе выдать доступ к каналу.
+async function mirrorAllowed(session,live,state,p,body,send){
+  const root=state.peers.find(x=>x.issuer===body.root.id&&x.device===body.root.device);
+  const letter=root?.letters?.find(l=>l.tag===body.tag&&l.kind==="board");
+  if(!root?.cards||!letter||p===root)return false;
+  peerCard(live,root);
+  const owner=live.cards.anon.find(x=>x.id===root.issuer);
+  if(!hasRoom(owner,body.tag))return false;
+  const board=await roomExchange(session,"anon",owner,root.device,false,letter.token);
+  return board.kind==="board"&&permitsMirror(board,{id:p.issuer,device:p.device},body,send);
 }
 export async function planMailAction(session,row,state,d,generate,guard){
   const live=await readBook(session,row),now=seconds();
@@ -183,20 +198,26 @@ export async function planMailAction(session,row,state,d,generate,guard){
     check(p.cards===true);
     const other=live.cards.anon.find(x=>x.id===p.issuer);
     const body=await roomExchange(session,"anon",other,p.device,true,d.packet);
-    check(body.tag===d.id&&hasRoom(body.kind==="board"?session.personas.anon:other,body.tag));
-    const automatic=body.kind==="chat"||body.kind==="board"&&body.chat!==undefined;
-    check(automatic===(d.chat==="on"));
+    check(body.tag===d.id);
+    const automatic=body.kind==="mirror"||body.kind==="chat"||body.kind==="board"&&body.chat!==undefined;
+    if(body.kind==="mirror"){
+      check(d.chat===(body.end?"stop":"mirror")&&!body.entries.length&&!body.copies.length&&await mirrorAllowed(session,live,state,p,body,true));
+    }else{
+      check(hasRoom(body.kind==="board"?session.personas.anon:other,body.tag));
+      check(automatic?d.chat==="on":!d.chat);
+    }
     if(body.kind==="chat"){
       const l=p.letters?.find(l=>l.tag===d.id&&l.kind==="board");
       check(l);
       const invite=await roomExchange(session,"anon",other,p.device,false,l.token);
       check(invite.epoch===body.epoch&&invite.chat!==undefined&&["writer","moderator"].includes(invite.role));
     }
+    if(body.kind==="mirror"&&body.end&&p.letters)p.letters=p.letters.filter(l=>l.tag!==d.id||l.kind!=="mirror");
     const hash=await digest(d.packet);
     guard();
     p.jobs=p.jobs.filter(j=>!same(j,d));
     check(p.jobs.length<128);
-    p.jobs.push({kind:"community",id:d.id,hash,token:d.packet,saved:false,...(automatic?{automatic:true}:{})});
+    p.jobs.push({kind:"community",id:d.id,hash,token:d.packet,saved:false,...(automatic&&!body.end?{automatic:true}:{})});
     return {row};
   }
   const {events,state:history,card:own}=await graph(session,live.book,d);
@@ -283,7 +304,10 @@ export async function routesFor(session,row,state,guard,receipts=new Set()){
           if(!p.cards||await digest(j.token)!==j.hash)continue;
           const other=live.cards.anon.find(x=>x.id===p.issuer);
           const body=await roomExchange(session,"anon",other,p.device,true,j.token);
-          if(body.tag!==j.id||!hasRoom(body.kind==="board"?session.personas.anon:other,body.tag))continue;
+          if(body.tag!==j.id)continue;
+          if(body.kind==="mirror"){
+            if(!await mirrorAllowed(session,live,state,p,body,true).catch(()=>false))continue;
+          }else if(!hasRoom(body.kind==="board"?session.personas.anon:other,body.tag))continue;
           if(j.saved)receipts.add(j);
           else jobs.push({hash:j.hash,token:j.token});
           continue;
@@ -368,7 +392,10 @@ export async function applyMailEvent(session,row,state,event,signal){
     check(job&&await digest(job.token)===job.hash);
     const prior=await roomExchange(session,"anon",other,p.device,true,job.token);
     check(prior.kind===body.kind&&prior.tag===body.tag&&prior.epoch===body.epoch&&prior.seq<=body.seq);
-    if(body.kind==="board"){
+    if(body.kind==="mirror"){
+      check(!body.end&&!prior.end&&prior.target===body.target&&prior.root.id===body.root.id&&prior.root.device===body.root.device&&
+        await mirrorAllowed(session,live,state,p,body,true));
+    }else if(body.kind==="board"){
       check(isPrimaryAccount(session)&&hasRoom(session.personas.anon,body.tag)&&body.role===prior.role&&
         body.chat!==undefined&&body.chat>=prior.chat);
     }else{
@@ -406,10 +433,22 @@ export async function applyMailEvent(session,row,state,event,signal){
   if(event.token?.startsWith("alt://community/v1/")){
     check(p.cards===true&&await digest(event.token)===event.hash);
     const other=live.cards.anon.find(x=>x.id===p.issuer);
-    const {tag,kind,seq}=await roomExchange(session,"anon",other,p.device,false,event.token);
+    const body=await roomExchange(session,"anon",other,p.device,false,event.token);
+    const {tag,kind,seq}=body;
+    if(kind==="mirror"){
+      if(!await mirrorAllowed(session,live,state,p,body,false))return null;
+      if(body.entries.length||body.copies.length){
+        const approved=p.jobs.find(j=>j.kind==="community"&&j.id===tag&&j.automatic);
+        if(!approved)return null;
+        const prior=await roomExchange(session,"anon",other,p.device,true,approved.token);
+        if(prior.kind!=="mirror"||prior.target!==body.epoch||prior.epoch!==body.target||
+          prior.root.id!==body.root.id||prior.root.device!==body.root.device)return null;
+      }
+    }
     signal.throwIfAborted();
     const letters=p.letters??[],old=letters.find(x=>x.tag===tag&&x.kind===kind);
     if(old&&old.seq>=seq)return row;
+    if(kind==="mirror"&&body.end)p.jobs=p.jobs.filter(j=>j.kind!=="community"||j.id!==tag);
     check(old||letters.length<12);
     p.letters=[...letters.filter(x=>x!==old),{tag,kind,seq,token:event.token}];
     check(state.peers.reduce((sum,peer)=>sum+(peer.letters??[]).reduce((n,l)=>n+l.token.length,0),0)<=786432);

@@ -22,6 +22,7 @@ def community(browser, click, cid, profile, task, approve=None, peer=None):
     import re
     assert re.fullmatch("b[a-z2-7]{58}",cid) and profile in ("anon","fast")
     group=("live2","live3","connect","speak1","speak2","speak3","offline2","see-all","see-return","after-revoke","see-final")
+    group+=("checkpoint","rollback","mesh2","mesh3","volunteer","paired","direct2","direct3","answer3","recover","reconciled","no-pair")
     assert task in group or task in ("announce","join","leave","reopen","withdraw","removed","grant","revoke","received","reply","review","revoked","outside","restored")
     def visible(selector,timeout=25):
         return wait(lambda:browser.panel("return !!win.document.querySelector(args[0])?.getClientRects().length;",selector),
@@ -97,6 +98,63 @@ def community(browser, click, cid, profile, task, approve=None, peer=None):
             if approve:approve(sel)
             else:press(sel)
             visible('[data-room-sent]',45)
+        if task in ("checkpoint","rollback"):
+            # Только одноразовый профиль ВМ. Запоминаем закрытый документ в
+            # памяти драйвера внутри гостя, не выносим его на компьютер оператора.
+            assert (profile=="fast" and Path.home()==Path("/tmp/home")) or (
+                profile=="anon" and Path.home().parent.parent==Path("/dev/shm"))
+            visible('[data-room-live=active]')
+            if task=="checkpoint":
+                pair=browser.panel(r"""
+                  const s=win.localStorage, keys=Array.from({length:s.length},(_,i)=>s.key(i))
+                    .filter(k=>/^altnet\.channels\.v1\.[0-9a-f]{64}$/.test(k));
+                  if(keys.length!==1||win.document.querySelector('[data-room-waiting],[data-room-direct]'))return null;
+                  return [keys[0],s.getItem(keys[0])];
+                """)
+                assert pair and re.fullmatch(r"[a-zA-Z0-9_-]+\.\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+",pair[1])
+                browser.keeper_checkpoint=pair
+                return True
+            key,raw=browser.keeper_checkpoint
+            del browser.keeper_checkpoint
+            assert browser.panel("""
+              const s=win.localStorage, current=s.getItem(args[0]);
+              if(!current||current===args[1]||current.includes('Offline one')||current.includes('Offline two')
+                ||win.document.querySelectorAll('[data-room-waiting]').length!==2)return false;
+              s.setItem(args[0],args[1]);
+              win.dispatchEvent(new content.Event("altnet:rooms"));
+              return s.getItem(args[0])===args[1];
+            """,key,raw)
+            return wait(lambda:browser.panel("return !win.document.querySelector('[data-room-waiting]');"),"откат тестовой очереди",15)
+        if task in ("volunteer","paired","recover"):
+            visible('[data-room-storage]',195)
+            press('[data-room-storage]')
+            if task=="volunteer":
+                press('[data-room-volunteer]')
+                send()
+                visible('[data-room-paired]')
+            else:
+                visible('[data-room-paired=yes]',195)
+                if task=="recover":
+                    assert browser.panel("return !win.document.querySelector('[data-room-waiting]');")
+                    press('[data-room-restore]')
+                    visible('[data-room-restored="2"]',195)
+                    return browser.panel("""
+                      const rows=[...win.document.querySelectorAll('[data-room-waiting] p')];
+                      return rows.length===2&&rows[0].textContent==='Offline one'&&rows[1].textContent==='Offline two';
+                    """)
+            return True
+        if task in ("direct2","direct3","reconciled","no-pair"):
+            visible('[data-room-live]',195)
+            if task=="no-pair":
+                return wait(lambda:browser.panel("return !win.document.querySelector('[data-room-storage],[data-room-direct]');"),"отзыв взаимного хранения",180)
+            texts=["Offline one","Offline two"] if task=="direct2" else ["Direct reply"]
+            if task=="reconciled":texts+=["Offline one","Offline two"]
+            return wait(lambda:browser.panel("""
+              const doc=win.document, list=[...doc.querySelectorAll(args[1]?'[data-room-post] p':'[data-room-direct] p')];
+              return args[0].every(t=>list.filter(el=>el.textContent===t).length===1)&&
+                (doc.querySelector('[data-room-access=owner]')!==null||!doc.querySelector('.cr-panel').textContent.includes('Staff'))&&
+                (!args[1]||!doc.querySelector('[data-room-waiting],[data-room-direct]'));
+            """,texts,task=="reconciled"),"история "+task,180)
         if task=="connect":
             visible('[data-room-access=writer]',195)
             visible('[data-room-connect]',195)
@@ -104,7 +162,7 @@ def community(browser, click, cid, profile, task, approve=None, peer=None):
             send()
             visible('[data-room-live=active]')
             return True
-        if task in ("speak2","speak3","speak1","offline2","see-all","see-return","after-revoke","see-final"):
+        if task in ("answer3","speak2","speak3","speak1","offline2","see-all","see-return","after-revoke","see-final"):
             visible('[data-room-live]',195)
             def confirmed(text):
                 return browser.panel("""
@@ -122,7 +180,7 @@ def community(browser, click, cid, profile, task, approve=None, peer=None):
                     (doc.querySelectorAll('[data-room-channel]').length===1 && !doc.querySelector('.cr-panel').textContent.includes('Staff'));
                 """)
             for text in {"speak1":["Group station one"],"speak2":["Group station two"],
-                         "speak3":["Group station three"],"offline2":["Offline one","Offline two"],
+                         "speak3":["Group station three"],"answer3":["Direct reply"],"offline2":["Offline one","Offline two"],
                          "after-revoke":["After removal"]}[task]:
                 fill('[data-room-text]',text)
                 press('[data-room-post-add]')
@@ -176,7 +234,8 @@ def community(browser, click, cid, profile, task, approve=None, peer=None):
         fill('[data-room-peer]',key)
         role="removed" if task=="revoke" else "writer"
         fill('[data-room-role]',role)
-        if task in ("live2","live3"):press('[data-room-auto]')
+        if task in ("live2","live3","mesh2","mesh3"):press('[data-room-auto]')
+        if task in ("mesh2","mesh3"):press('[data-room-mesh]')
         press('[data-room-grant]')
         visible('[data-room-granted='+role+']')
         press('[data-room-prepare]')

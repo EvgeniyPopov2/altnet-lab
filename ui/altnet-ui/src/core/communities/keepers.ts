@@ -1,0 +1,132 @@
+import {fields,requireValue} from "../identity/accountCrypto";
+import {boardFrom,checkedStore,checkEntries,parsePacket,samePeer,streamFor,
+  type Board,type Entry,type Keeper,type Mirror,type Peer,type Store} from "./rooms";
+
+// Резерв хранится у собеседника до подтверждения владельцем. Кроме доступного
+// ему текста он получает непрозрачную копию для исходного устройства.
+type Box=(value:string)=>Promise<string>;
+const pair=(p:Peer)=>({id:p.id,device:p.device});
+const numberAfter=(state:Store)=>Math.max(Date.now(),state.sent+1);
+export function keeperFor(state:Store,tag:string,root:Peer,peer:Peer){
+  return state.keepers?.find(k=>k.tag===tag&&samePeer(k.root,root)&&samePeer(k,peer));
+}
+function update(state:Store,k:Keeper){
+  const old=keeperFor(state,k.tag,k.root,k);
+  return checkedStore({...state,keepers:[...(state.keepers??[]).filter(x=>x!==old),k]});
+}
+export function changeKeeper(state:Store,k:Keeper,restore:boolean){
+  requireValue(keeperFor(state,k.tag,k.root,k)===k);
+  if(!restore)return checkedStore({...state,keepers:state.keepers!.filter(x=>x!==k)});
+  const ask=numberAfter(state);
+  return update({...state,sent:ask},{...k,ask,after:0,restored:0});
+}
+
+// Эту же проверку выполняет родительский процесс перед фоновой отправкой Tor.
+export function permitsMirror(board:Board|undefined,peer:Peer,p:Mirror,send:boolean){
+  const link=board?.links?.find(x=>samePeer(x,peer));
+  return !!(board&&link&&board.tag===p.tag&&board.chat!==undefined&&
+    board.epoch===(send?p.epoch:p.target)&&link.epoch===(send?p.target:p.epoch)&&
+    p.entries.every(e=>link.channels.includes(e.channel)));
+}
+export function hello(state:Store,tag:string,root:Peer,peer:Peer,end=false):Mirror{
+  const b=boardFrom(state,tag,root),link=b?.links?.find(x=>samePeer(x,peer));
+  requireValue(b&&link&&streamFor(state,tag,root,false)?.epoch===b.epoch&&!!keeperFor(state,tag,root,peer)===end,
+    "Нужны приглашение владельца и подключённый чат.");
+  return {kind:"mirror",...(end?{end:true as const}:{}),root:pair(root),tag,epoch:b.epoch,target:link.epoch,seq:numberAfter(state),
+    entries:[],boxes:[],ack:0,ask:0,after:0,answer:0,copies:[],more:false};
+}
+export function sentMirror(state:Store,peer:Peer,p:Mirror){
+  requireValue(permitsMirror(boardFrom(state,p.tag,p.root),peer,p,true));
+  const k=keeperFor(state,p.tag,p.root,peer);
+  const next={...state,sent:Math.max(state.sent,p.seq)};
+  if(p.end)return k?changeKeeper(next,k,false):next;
+  if(!k){
+    requireValue(!p.entries.length&&!p.copies.length);
+    return update(next,{...pair(peer),root:p.root,tag:p.tag,epoch:p.epoch,target:p.target,cursor:p.seq,
+      seen:0,notified:false,ack:0,offered:0,reported:0,saved:[],boxes:[],ask:0,after:0,restored:0,
+      wants:0,offset:0,answered:0});
+  }
+  return update(next,{...k,cursor:p.seq,notified:true,reported:p.ack,answered:p.answer,
+    offered:p.entries.at(-1)?.id??k.offered});
+}
+
+function waiting(state:Store,k:Keeper){
+  const link=boardFrom(state,k.tag,k.root)?.links?.find(x=>samePeer(x,k));
+  return streamFor(state,k.tag,k.root,false)?.pending.filter(e=>e.id>k.ack&&link?.channels.includes(e.channel))??[];
+}
+const received=(k:Keeper)=>Math.max(k.reported,k.saved.at(-1)?.id??0);
+export function mirrorReady(state:Store,k:Keeper){
+  if(!k.seen)return false;
+  const entries=waiting(state,k);
+  return !k.notified||received(k)>k.reported||k.ask>k.cursor||k.wants>k.answered||
+    !!entries.length&&entries[0].id>k.offered;
+}
+const context=(k:Keeper)=>[k.root.id,k.root.device,k.tag,k.epoch,k.id,k.device,k.target].join("|");
+export async function makeMirror(state:Store,k:Keeper,seal:Box):Promise<Mirror>{
+  requireValue(mirrorReady(state,k));
+  const entries:Entry[]=[],boxes:string[]=[],copies:string[]=[];
+  // Оставляем запас под подпись и оба уровня шифрования, включая длинные
+  // строки UTF-8. Пока не получена квитанция, повторяем начало очереди.
+  let used=0;
+  for(const e of waiting(state,k).slice(0,8)){
+    const box=await seal(JSON.stringify({context:context(k),entry:e}));
+    used+=box.length+new TextEncoder().encode(JSON.stringify(e)).length;
+    if(used>9600)break;
+    entries.push(e);boxes.push(box);
+  }
+  let more=false;
+  if(k.wants){
+    let size=0;
+    for(let i=0;i<k.saved.length;i++){
+      if(k.saved[i].id<=k.offset)continue;
+      size+=k.boxes[i].length;
+      if(copies.length===8||size>9600){more=true;break;}
+      copies.push(k.boxes[i]);
+    }
+  }
+  return {kind:"mirror",root:k.root,tag:k.tag,epoch:k.epoch,target:k.target,seq:numberAfter(state),
+    ack:received(k),entries,boxes,ask:k.ask,after:k.after,answer:k.wants,copies,more};
+}
+
+export async function receiveMirror(state:Store,peer:Peer,p:Mirror,open:Box):Promise<Store>{
+  parsePacket(p);
+  const k=keeperFor(state,p.tag,p.root,peer),b=boardFrom(state,p.tag,p.root);
+  const s=streamFor(state,p.tag,p.root,false);
+  if(!s||!b||!k||p.seq<=k.seen||!permitsMirror(b,peer,p,false))return state;
+  if(p.end)return changeKeeper(state,k,false);
+  const link=b.links!.find(x=>samePeer(x,peer))!;
+  const floor=Math.max(link.chat,received(k));
+  const saved=k.saved.slice(),boxes=k.boxes.slice();
+  for(const [i,e] of p.entries.entries()){
+    if(e.id<=floor)continue;
+    saved.push(e);boxes.push(p.boxes[i]);
+  }
+  // Номер подтверждения влияет только на повторы этому хранителю.
+  // Очередь владельца очищает исключительно его подписанная версия.
+  const next={...k,seen:p.seq,ack:p.ack<=k.offered?Math.max(k.ack,p.ack):k.ack,
+    saved,boxes,wants:p.ask,offset:p.after};
+  let result=state;
+  if(k.ask&&k.ask===p.answer){
+    const pending=s.pending.slice();
+    let last=k.after;
+    for(const box of p.copies){
+      const backup=JSON.parse(await open(box)) as {context:string;entry:Entry};
+      fields(backup,["context","entry"]);
+      const e=backup.entry;
+      checkEntries([e]);
+      requireValue(backup.context===context(k)&&e.id>last&&e.id<=state.sent&&link.channels.includes(e.channel));
+      last=e.id;
+      if(e.id<=b.chat!)continue;
+      const prior=pending.find(x=>x.id===e.id);
+      if(prior)requireValue(prior.text===e.text&&prior.channel===e.channel);
+      else pending.push(e);
+      next.restored++;
+    }
+    const changed=pending.length!==s.pending.length;
+    next.ask=p.more?numberAfter(state):0;
+    next.after=p.more?last:0;
+    result={...state,sent:Math.max(next.ask,state.sent),streams:state.streams!.map(x=>x===s&&changed?
+      {...s,pending:pending.sort((a,b)=>a.id-b.id),cursor:1}:x)};
+  }
+  return update(result,next);
+}

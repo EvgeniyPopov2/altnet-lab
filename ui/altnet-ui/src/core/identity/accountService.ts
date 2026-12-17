@@ -1,6 +1,7 @@
 import {active,applyEdit,checkedStore,emptyRooms,hasRoom,hosted,mergeLetter,samePeer,snapshotFor,
   activate,boardFrom,enqueueText,readyPacket,receiveBatch,streamFor,type Board,type Batch,
-  type Edit,type Packet,type Peer,type Store} from "../communities/rooms";
+  type Edit,type Packet,type Peer,type Store,type Mirror} from "../communities/rooms";
+import {changeKeeper,hello,keeperFor,makeMirror,mirrorReady,receiveMirror,sentMirror} from "../communities/keepers";
 import {directory,readMemberships,type Membership} from "../communities/directory";
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
@@ -23,11 +24,12 @@ import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJour
 type RoomCommand=
   | {op:"edit";tag:string;edit:Edit}
   | {op:"incoming";id:string;device:string;token:string}
-  | {op:"enable";peer:Peer;packet:Board|Batch}
+  | {op:"enable";peer:Peer;packet:Board|Batch|Mirror}
+  | {op:"restore";tag:string;peer:Peer;root:Peer}
   | {op:"say";tag:string;peer:Peer;channel:number;text:string}
-  | {op:"sync";tag:string;peer:Peer;host:boolean}
-  | {op:"prepare";tag:string;peer:Peer;connect?:boolean;reply?:{channel:number;text:string;remove:number}};
-export type RoomDispatch={peer:Peer;hash:string;send:()=>Promise<void>};
+  | {op:"sync";tag:string;peer:Peer;host:boolean;root?:Peer}
+  | {op:"prepare";tag:string;peer:Peer;root?:Peer;end?:boolean;connect?:boolean;reply?:{channel:number;text:string;remove:number}};
+export type RoomDispatch={peer:Peer;keeper?:boolean;end?:boolean;hash:string;send:()=>Promise<void>};
 type RoomResult={state:Store;prepared?:RoomDispatch};
 class RoomRejected extends Error {constructor(){super("Нет подтверждения контакта или подписи сообщения.");}}
 export type Profile = "anon" | "fast";
@@ -605,10 +607,21 @@ export class AccountService {
         const packet=await cryptoAccount.roomExchange(session,profile,other,device,false,token).catch(()=>{throw new RoomRejected();});
         if(typeof packet==="string")throw new RoomRejected();
         guard();
-        state=packet.kind==="chat"?receiveBatch(old,person,peer,packet):mergeLetter(old,{...peer,packet});
+        if(packet.kind==="mirror"){
+          if(!hasRoom(contact(packet.root),packet.tag))throw new RoomRejected();
+          state=await receiveMirror(old,peer,packet,value=>cryptoAccount.communityData(session,profile,"read",value,"channel-history"));
+        }else state=packet.kind==="chat"?receiveBatch(old,person,peer,packet):mergeLetter(old,{...peer,packet});
       }else if(command?.op==="enable"){
         contact(command.peer);
-        state=activate(old,command.peer,command.packet);
+        if(command.packet.kind==="mirror"){
+          if(!hasRoom(contact(command.packet.root),command.packet.tag))throw new RoomRejected();
+          state=sentMirror(old,command.peer,command.packet);
+        }else state=activate(old,command.peer,command.packet);
+      }else if(command?.op==="restore"){
+        const k=keeperFor(old,command.tag,command.root,command.peer);
+        if(!k)throw new RoomRejected();
+        contact(command.root);contact(command.peer);
+        state=changeKeeper(old,k,true);
       }else if(command?.op==="say"){
         const {tag,peer,channel,text}=command;
         if(!hasRoom(contact(peer),tag))throw Error("Сервер недоступен.");
@@ -616,9 +629,14 @@ export class AccountService {
       }else if(command?.op==="sync"){
         const {tag,peer,host}=command,other=contact(peer);
         const s=streamFor(old,tag,peer,host);
-        const packet=s&&readyPacket(old,s);
+        let packet:Board|Batch|Mirror|undefined;
+        if(command.root){
+          const k=keeperFor(old,tag,command.root,peer);
+          if(!k||!mirrorReady(old,k)||!hasRoom(contact(command.root),tag))throw new RoomRejected();
+          packet=await makeMirror(old,k,value=>cryptoAccount.communityData(session,profile,"write",value,"channel-history"));
+        }else packet=s&&readyPacket(old,s);
         if(packet){
-          if(!hasRoom(host?person:other,tag)||host&&!person.primary)throw new RoomRejected();
+          if(packet.kind!=="mirror"&&(!hasRoom(host?person:other,tag)||host&&!person.primary))throw new RoomRejected();
           const token=await cryptoAccount.roomExchange(session,profile,other,peer.device,true,packet);
           if(typeof token!=="string")throw new RoomRejected();
           const hash=await digest(token),stream=await digest([owner,peer.id,peer.device,tag,packet.kind].join("|"));
@@ -632,17 +650,20 @@ export class AccountService {
               await window.altNetSecurity.mailChannel(peer.id,peer.device,token)!==true)throw Error("Ожидание Tor.");
           }
           guard();
-          state=activate(old,peer,packet);
+          state=packet.kind==="mirror"?sentMirror(old,peer,packet):activate(old,peer,packet);
         }
       }else if(command?.op==="prepare"){
         const {tag,peer,reply}=command,other=contact(peer);
         let packet:Packet;
-        if(command.connect){
+        if(command.root){
+          if(!hasRoom(contact(command.root),tag))throw new RoomRejected();
+          packet=hello(old,tag,command.root,peer,command.end);
+        }else if(command.connect){
           const board=boardFrom(old,tag,peer);
           if(!hasRoom(other,tag)||board?.chat===undefined||!["writer","moderator"].includes(board.role))throw new RoomRejected();
           const s=streamFor(old,tag,peer,false);
           state={...old,sent:Math.max(old.sent+1,Date.now())};
-          packet={kind:"chat",tag,epoch:board.epoch,seq:state.sent,entries:s?.pending??[]};
+          packet={kind:"chat",tag,epoch:board.epoch,seq:state.sent,entries:s?.pending.slice(0,8)??[]};
         }else if(!reply){
           if(!person.primary||!hasRoom(person,tag))throw Error("Объявление недоступно.");
           packet=snapshotFor(hosted(old,tag),peer);
@@ -670,20 +691,20 @@ export class AccountService {
       })};
       if(!envelope)return {state:visible};
       const {token,peer,tag,packet}=envelope;
-      const automatic=packet.kind==="chat"||packet.kind==="board"&&packet.chat!==undefined;
+      const automatic=packet.kind==="mirror"||packet.kind==="chat"||packet.kind==="board"&&packet.chat!==undefined;
       const hash=await digest(token),stream=await digest([owner,peer.id,peer.device,tag,packet.kind].join("|"));
       guard();
-      return {state:visible,prepared:{hash,peer,send:async()=>{
+      return {state:visible,prepared:{hash,peer,keeper:packet.kind==="mirror",end:packet.kind==="mirror"&&packet.end,send:async()=>{
         guard();
         if(window.localStorage.getItem(key)!==updated)throw Error("Доступ изменился. Подготовьте версию заново.");
         // Вызов из обработчика нажатия до первого await. Нативная панель
         // проверяет жест, а в анонимном профиле дополнительно запрашивает пароль.
         if(profile==="fast"){
           const result=await airRequest<{id:string}>("airReputationSend",{contact:peer.id,device:peer.device,token,
-            ...(packet.kind!=="proposal"?{stream,epoch:automatic?packet.epoch:0}:{})});
+            ...(packet.kind!=="proposal"?{stream,epoch:automatic&&!(packet.kind==="mirror"&&packet.end)?packet.epoch:0}:{})});
           if(result?.id!==hash)throw Error("Доставка недоступна.");
         }else await this.mailbox({op:"queue",issuer:peer.id,device:peer.device,kind:"community",id:tag,packet:token,
-          ...(automatic?{chat:"on"}:{})});
+          ...(automatic?{chat:packet.kind==="mirror"?(packet.end?"stop":"mirror"):"on"}:{})});
         guard();
         if(automatic)await this.rooms(profile,owner,{op:"enable",peer,packet});
       }}};

@@ -192,7 +192,22 @@ try{
   await b.locator("[data-room-allow=false]").click();
   await b.locator("[data-room-review]").waitFor({state:"detached"});
   assert.equal(await b.locator("[data-room-post]").count(),1);
+  const pc=await card(p);
+  for(const [page,list] of [[b,[cc]],[c,[bc,pc]]])await page.evaluate(async list=>{
+    const {accountService:a}=await import("/src/core/identity/accountService.ts");
+    for(const entry of list)await a.trustContact("anon",entry.token,entry.id);
+  },list);
+  const target=async entry=>b.locator("[data-room-peer]").selectOption(
+    await b.locator('[data-room-peer] option[value^="'+entry.id+':"]').getAttribute("value"));
+  await target(cc);
+  await b.locator("[data-room-role]").selectOption("writer");
   await b.locator("[data-room-auto]").check();
+  await b.locator("[data-room-mesh]").check();
+  await b.locator("[data-room-grant]").click();
+  await b.locator('[data-room-granted="writer"]').waitFor();
+  await target(pc);
+  await b.locator("[data-room-auto]").check();
+  await b.locator("[data-room-mesh]").check();
   await b.locator("[data-room-grant]").click();
   await b.locator("[data-room-prepare]").click();
   await b.locator("[data-room-send]").waitFor();
@@ -201,6 +216,13 @@ try{
   await p.locator("[data-room-send]").waitFor();
   await relay(p,b);
   await p.locator("[data-room-live=active]").waitFor();
+  await p.locator("[data-room-storage]").click();
+  await p.locator("[data-room-volunteer]").click();
+  await p.locator("[data-room-send]").waitFor();
+  await relay(p,c);
+  await p.locator("[data-room-paired=waiting]").waitFor();
+  assert.ok(await p.locator("[data-room-restore]").isDisabled());
+  assert.ok(!(await p.locator(".cr-backup").textContent()).includes("Редакция"));
   await p.locator("[data-room-text]").fill("Собираемся у полярной станции?");
   await p.locator("[data-room-text]").press("Enter");
   await p.locator("[data-room-waiting]").waitFor();
@@ -208,9 +230,17 @@ try{
   for(const [width,height,theme] of [[1380,900,"pulse"],[834,1130,"folio"],[390,844,"folio"],[320,700,"pulse"]]){
     await view(p,"room",width,height,theme);
     await p.locator(".cr-panel").evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));
-    if(shots)await p.screenshot({path:join(shots,"chat-"+width+".png"),animations:"disabled"});
+    if(shots){
+      await p.screenshot({path:join(shots,"chat-"+width+".png"),animations:"disabled"});
+      await p.locator(".cr-pair").evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+      await p.screenshot({path:join(shots,"keepers-"+width+".png"),animations:"disabled"});
+    }
   }
   await p.setViewportSize({width:390,height:844});
+  await p.locator("[data-room-stop]").click();
+  await p.locator("[data-room-send]").waitFor();
+  await relay(p,c);
+  await p.locator("[data-room-volunteer]").waitFor();
   await p.locator("[data-server-video]").click();
   await p.locator('[data-video-open="'+roots[0]+'"]').waitFor();
   await button(p,"Вернуться на сервер").click();
