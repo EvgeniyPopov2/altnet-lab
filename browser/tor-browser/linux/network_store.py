@@ -473,6 +473,114 @@ def battery_state(root=Path("/sys/class/power_supply")):
     return min(level for level,_ in cells),False if all(s in ("Charging","Full","Not charging") for _,s in cells) else None
 
 
+def memory_state(path=Path("/proc/meminfo")):
+    with path.open(encoding="ascii") as f:
+        values={}
+        for line in f:
+            parts=line.split()
+            if len(parts)==3 and parts[0] in ("MemTotal:","MemAvailable:") and parts[2]=="kB":
+                values[parts[0]]=int(parts[1])
+            if len(values)==2:break
+    total=values.get("MemTotal:",0)
+    available=values.get("MemAvailable:",-1)
+    if not 0<=available<=total or total<1024:raise ValueError()
+    return total//1024,available//1024
+
+
+def temperature(root=Path("/sys/class")):
+    # Только известные датчики процессора и SoC. ACPI и накопители не
+    # подменяют температуру процессора. Отсутствие датчика не равно нулю.
+    sensors=[]
+    for device in (root/"thermal").glob("thermal_zone*"):
+        try:kind=(device/"type").read_text().strip().lower()
+        except (OSError,ValueError):continue
+        if kind in ("x86_pkg_temp","cpu-thermal","cpu_thermal","soc_thermal","soc-thermal","cpu","cpu-therm"):
+            sensors.append(device/"temp")
+    for device in (root/"hwmon").glob("hwmon*"):
+        try:kind=(device/"name").read_text().strip().lower()
+        except (OSError,ValueError):continue
+        if kind in ("coretemp","k10temp","zenpower","cpu_thermal","soc_thermal"):
+            sensors.extend(device.glob("temp*_input"))
+    readings=[]
+    for sensor in sensors:
+        try:
+            raw=int(sensor.read_text())
+            if 1000<=raw<=125000:readings.append(raw)
+        except (OSError,ValueError):continue
+    return round(max(readings)/1000,1) if readings else None
+
+
+def budget_key(token):
+    return "monthly-"+schedule_name(token)[6:]
+
+
+def budget_settings(limit,mode):
+    if type(limit) is not int or not 0<=limit<=8388608 or mode not in ("auto","eco","normal"):
+        raise ValueError()
+
+
+def monthly(directory,token,*,change=None,charge=None):
+    """Вызывается под policy_lock. По одному атомарному файлу на область профиля."""
+    key=budget_key(token)
+    month=time.strftime("%Y-%m",time.gmtime())
+    try:
+        with os.fdopen(os.open(directory/key,os.O_RDONLY|NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+            s=os.fstat(f.fileno())
+            if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_uid!=os.getuid() or s.st_size>1024:raise ValueError()
+            row=json.loads(f.read(1024))
+        if not isinstance(row,dict) or set(row)!={"month","limitMiB","mode","received","sent","blocked","serial"}:
+            raise ValueError()
+        budget_settings(row["limitMiB"],row["mode"])
+        if (type(row["blocked"]) is not bool or not isinstance(row["month"],str) or
+            not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])",row["month"]) or
+            any(type(row[k]) is not int or not 0<=row[k]<2**53 for k in ("sent","received","serial"))):
+            raise ValueError()
+    except FileNotFoundError:
+        row=dict(month=month,limitMiB=0,mode="auto",received=0,sent=0,blocked=False,serial=0)
+    # Перевод часов назад не даёт второй бюджет за уже прошедший месяц.
+    dirty=month>row["month"]
+    if dirty:row.update(month=month,received=0,sent=0,blocked=False)
+    used=row["sent"]+row["received"]
+    if change is not None:
+        if not isinstance(change,dict) or set(change)!={"limitMiB","mode"}:raise ValueError()
+        cap,mode=change["limitMiB"],change["mode"]
+        budget_settings(cap,mode)
+        row.update(limitMiB=cap,mode=mode,blocked=bool(cap and
+                   (used>=cap*MIB or (row["blocked"] and cap==row["limitMiB"]))))
+        dirty=True
+    if charge is not None:
+        upload,size=charge
+        if type(size) is not int or not 0<size<=256*1024 or type(upload) is not bool:raise ValueError()
+        cap=row["limitMiB"]*MIB
+        if cap and (row["blocked"] or used+size>cap):
+            if not row["blocked"]:
+                row["blocked"]=True
+                row["serial"]+=1
+                save_policy(directory,row,key)
+            raise ValueError("Недостаточно месячного остатка для блока")
+        row["sent" if upload else "received"]+=size
+        row["blocked"]=bool(cap and used+size==cap)
+        dirty=True
+    if dirty:
+        row["serial"]+=1
+        save_policy(directory,row,key)
+    return row
+
+
+def window_budget(directory,token,charge=None):
+    with policy_lock(directory):return monthly(directory,token,charge=charge)
+
+
+def extra_sample():
+    try:total,available=memory_state()
+    except (OSError,ValueError):total=available=None
+    try:temp=temperature()
+    except (OSError,ValueError):temp=None
+    try:cores=len(os.sched_getaffinity(0))
+    except (AttributeError,OSError):cores=os.cpu_count()
+    return total,available,temp,cores
+
+
 def resource_sample(directory):
     try:ticks=cpu_ticks()
     except (OSError,ValueError):ticks=None
@@ -489,7 +597,7 @@ def resource_sample(directory):
                 free=min(free,fs.f_bavail*fs.f_frsize-cfg["reserve"])
         headroom=max(0,free//MIB)
     except (OSError,ValueError,TypeError,KeyError):headroom=None
-    return ticks,battery,draining,headroom
+    return ticks,battery,draining,headroom,extra_sample()
 
 
 class ResourceGuard:
@@ -504,6 +612,8 @@ class ResourceGuard:
         self.last_link=None
         self.slow=self.healthy=0
         self.next_chunk={}
+        self.budget=None
+        self.metrics(None,None,None,None)
 
     async def refresh(self,directory):
         import asyncio
@@ -513,7 +623,25 @@ class ResourceGuard:
         self.update(*await asyncio.to_thread(resource_sample,directory))
         return True
 
-    def update(self,ticks,battery,draining,free):
+    def metrics(self,total,available,temp,cores):
+        self.ram,self.available,self.temp,self.cores=total,available,temp,cores
+        self.weak=bool((total and total<=4096) or (cores and cores<=2))
+        if total and available is not None:
+            self.tight_ram=available<=max(768 if self.tight_ram else 512,total*(.16 if self.tight_ram else .10))
+            self.empty_ram=available<=max(384 if self.empty_ram else 192,total*(.08 if self.empty_ram else .04))
+        else:self.tight_ram=self.empty_ram=False
+        self.warm=temp is not None and temp>=(72 if self.warm else 80)
+        self.overheat=temp is not None and temp>=(82 if self.overheat else 90)
+
+    def apply_budget(self,row):
+        if self.budget is None or self.budget["serial"]<=row["serial"]:self.budget=row
+
+    def economical(self):
+        mode=self.budget["mode"] if self.budget else "auto"
+        return mode=="eco" or (mode=="auto" and self.weak)
+
+    def update(self,ticks,battery,draining,free,extra=None):
+        if extra is not None:self.metrics(*extra)
         prev,self.ticks=self.ticks,ticks
         self.cpu=None
         if prev and ticks:
@@ -561,21 +689,27 @@ class ResourceGuard:
     def report(self):
         link=self.quality(time.monotonic())
         flags=[k for k,v in (("cpu",self.hot),("battery",self.low),("disk",self.tight),("link",link=="slow")) if v]
-        limit=256 if link=="slow" or len(flags)>1 else 512 if self.low or self.tight else 1024 if self.hot else 0
+        if self.tight_ram:flags.append("memory")
+        if self.warm:flags.append("heat")
+        limit=256 if link=="slow" or len(flags)>1 else 512 if self.low or self.tight or self.warm or self.tight_ram else 1024 if self.hot else 0
+        if self.economical():
+            flags.append("eco")
+            limit=min(limit or 512,512)
         return dict(cpu=self.cpu,battery=self.battery,draining=self.draining,free=self.free,
-                    link=link,flags=flags,limit=limit,hold=self.empty or self.critical,full=self.full)
+                    ram=self.ram,available=self.available,temp=self.temp,cores=self.cores,weak=self.weak,budget=self.budget,
+                    link=link,flags=flags,limit=limit,hold=self.empty or self.critical or self.empty_ram or self.overheat,full=self.full)
 
     async def pace(self,size,upload):
         # Один бюджет на направление в профиле. У крупных CAR есть срок
         # передачи, поэтому мелкие запросы очереди ограничиваются отдельно.
         import asyncio
         limit=self.report()["limit"]
-        if not limit or (upload and self.tight and not (self.low or self.hot or self.link=="slow")):
+        if not limit or (upload and self.tight and not (self.low or self.hot or self.link=="slow" or self.warm or self.tight_ram or self.economical())):
             self.next_chunk.pop(upload,None)
             return
         now=time.monotonic()
         start=max(now,self.next_chunk.get(upload,0))
-        self.next_chunk[upload]=start+size/(1536*1024)
+        self.next_chunk[upload]=start+size/((1024 if self.economical() else 1536)*1024)
         if start>now:await asyncio.sleep(start-now)
 
     async def read(self,reader,count,background):
@@ -599,12 +733,36 @@ class TransferWindow:
         self.rule=None
         self.valid=False
 
+    def directory(self):
+        return tor_state(self.token) if self.anonymous else STATE
+
     async def probe(self):
-        return await self.resources.refresh(tor_state(self.token) if self.anonymous else STATE)
+        import asyncio
+        directory=self.directory()
+        if not await self.resources.refresh(directory):return False
+        try:self.resources.apply_budget(await asyncio.to_thread(window_budget,directory,self.token))
+        except (OSError,ValueError,TypeError):
+            # Сбой чтения бюджета не останавливает доставку сообщений.
+            # Каждый блок проходит независимую проверку перед передачей.
+            pass
+        return True
+
+    async def require_budget(self):
+        # Не просим соседа начать выдачу, если остаток уже исчерпан.
+        # Окончательная проверка и резерв под блокировкой идут в debit.
+        import asyncio
+        row=await asyncio.to_thread(window_budget,self.directory(),self.token)
+        self.resources.apply_budget(row)
+        if row["blocked"]:raise ValueError("Исчерпан месячный лимит")
+
+    async def debit(self,size,upload):
+        import asyncio
+        row=await asyncio.to_thread(window_budget,self.directory(),self.token,(upload,size))
+        self.resources.apply_budget(row)
 
     def allows(self,upload=False):
         guard=self.resources
-        if guard.empty or guard.critical or (not upload and guard.full):return False
+        if guard.empty or guard.critical or guard.empty_ram or guard.overheat or (not upload and guard.full):return False
         now=time.monotonic()
         if now>=self.until:
             self.until=now+0.5
@@ -669,7 +827,7 @@ def movie_job(command, stream):
         return (not data["paused"] and in_window(read_schedule(directory,token)) and
                 any(i["root"]==root and not i["paused"] for i in data["items"]))
     with policy_lock(state):
-        if op in ("film-queue","film-control","film-site-done","film-schedule"):
+        if op in ("film-queue","film-control","film-site-done","film-schedule","film-budget"):
             q=queue()
             if op=="film-schedule":
                 setting=check_schedule(command["schedule"])
@@ -707,6 +865,7 @@ def movie_job(command, stream):
                         item["paused"]=action=="pause"
                     else:raise ValueError()
                 save_policy(directory,q,qname)
+            q["budget"]=monthly(directory,token,change=command["budget"] if op=="film-budget" else None)
             setting=read_schedule(directory,token)
             if setting is not None:q["schedule"]=setting
             for item in items:

@@ -1,7 +1,21 @@
 import {isRecord} from "../records";
 
-export type ResourceFlag="cpu"|"battery"|"disk"|"link";
+export type EcoMode="auto"|"eco"|"normal";
+export type Budget={month:string;limitMiB:number;mode:EcoMode;received:number;sent:number;blocked:boolean;serial:number};
+export function budgetFrom(value:unknown):Budget|null{
+  if(value===undefined||value===null)return null;
+  if(!isRecord(value))throw Error();
+  const {month,limitMiB,mode,received,sent,blocked,serial}=value;
+  const count=(n:unknown):n is number=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
+  if(typeof month!=="string"||!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)||
+    !count(limitMiB)||limitMiB>8388608||!count(received)||!count(sent)||!count(serial)||
+    typeof blocked!=="boolean"||(mode!=="auto"&&mode!=="eco"&&mode!=="normal"))throw Error();
+  return {month,limitMiB,mode,received,sent,blocked,serial};
+}
+
+export type ResourceFlag="cpu"|"battery"|"disk"|"link"|"memory"|"heat"|"eco";
 export type Resources={
+  ram?:number|null;available?:number|null;temp?:number|null;cores?:number|null;weak?:boolean;budget?:Budget|null;
   cpu:number|null;battery:number|null;draining:boolean|null;free:number|null;
   link:"unknown"|"stable"|"slow";flags:ResourceFlag[];limit:number;hold:boolean;full:boolean;
 };
@@ -15,9 +29,13 @@ export function resourceFrom(data:unknown):Resources|null{
   if(!metric(cpu)||!metric(battery)||!metric(free,Number.MAX_SAFE_INTEGER)||
     (draining!==null&&typeof draining!=="boolean")||
     (link!=="unknown"&&link!=="stable"&&link!=="slow")||
-    !Array.isArray(flags)||flags.length>4||!flags.every(f=>["cpu","battery","disk","link"].includes(f))||
+    !Array.isArray(flags)||flags.length>7||!flags.every(f=>["cpu","battery","disk","link","memory","heat","eco"].includes(f))||
     typeof limit!=="number"||![0,256,512,1024].includes(limit)||typeof hold!=="boolean"||typeof full!=="boolean")throw Error();
-  return {cpu,battery,draining,free,link,flags,limit,hold,full};
+  const {ram,available,temp,cores,weak}=data;
+  if(ram===undefined&&temp===undefined)return {cpu,battery,draining,free,link,flags,limit,hold,full};
+  if(!metric(ram,Number.MAX_SAFE_INTEGER)||!metric(available,ram??0)||!metric(cores,65536)||typeof weak!=="boolean"||
+    (temp!==null&&(typeof temp!=="number"||!Number.isFinite(temp)||temp<1||temp>125)))throw Error();
+  return {cpu,battery,draining,free,link,flags,limit,hold,full,ram,available,temp,cores,weak,budget:budgetFrom(data.budget)};
 }
 
 export const resourcePause=(r:Resources|null)=>!!(r?.hold||r?.full);

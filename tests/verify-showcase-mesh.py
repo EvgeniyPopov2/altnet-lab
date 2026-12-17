@@ -59,6 +59,11 @@ def main(args):
             if args.resources:
                 def metrics(ep):return ep.cmd("network_meter")["resources"]
                 samples=[wait(lambda:metrics(ep),lambda r:r and r["cpu"] is not None and r["free"] is not None,"замеры ресурсов",30) for ep in nodes]
+                for r in samples:
+                    assert r["ram"]>0 and 0<=r["available"]<=r["ram"] and r["cores"]>0
+                    assert r["weak"]==(r["ram"]<=4096 or r["cores"]<=2)==("eco" in r["flags"])
+                    assert not r["weak"] or 0<r["limit"]<=512
+                passed("automaticEconomyByHardware")
                 peak=b.cmd("pressure_cpu")
                 assert peak["cpu"]>=85 and peak["limit"]>0
                 recovered=wait(lambda:metrics(b),lambda r:"cpu" not in r["flags"] and not r["hold"],"восстановление CPU",40)
@@ -107,6 +112,10 @@ def main(args):
                     progress=c.cmd("movie_mirror",cid=args.cid,interrupt=True)
                     assert 0<progress["present"]<progress["total"] and progress["total"]>=9
                     report["stopped"]=progress
+                    if args.resources:
+                        usage=c.cmd("network_meter")["budget"]["received"]
+                        report["firstVolume"]=dict(present=progress["present"],received=usage)
+                        assert usage>=progress["present"]*8388608
                     print("Verified volumes",progress,flush=True)
                     passed("stoppedAfterVerifiedParts")
                     if args.network_center:
@@ -143,13 +152,20 @@ def main(args):
                         if args.resources:
                             assert c.cmd("fast_pressure")
                             critical=wait(lambda:meter(c),lambda row:row["resources"]["full"],"пауза приёма при нехватке места",22)
-                            time.sleep(2)
+                            # Показания и очередь опрашиваются независимо, раз в пять секунд.
+                            # Засекаем остановку в самой очереди и проверяем отсутствие трафика.
+                            started=time.monotonic()
+                            wait(lambda:meter(c),lambda row:row["resources"]["full"] and row["queueState"]=="paused","автопауза очереди",7)
+                            delay=round(time.monotonic()-started,2)
+                            time.sleep(1)
                             stalled=meter(c)
                             time.sleep(3)
-                            assert meter(c)["incoming"]==stalled["incoming"] and not stalled["paused"]
+                            check=meter(c)
+                            assert check["incoming"]==stalled["incoming"] and not stalled["paused"]
+                            assert check["resources"]["full"] and check["queueState"]=="paused"
                             assert c.cmd("fast_release")
                             normal=wait(lambda:meter(c),lambda row:not row["resources"]["full"] and row["incoming"]>stalled["incoming"],"продолжение после возврата места",55)
-                            report["diskProtection"]=dict(low=critical["resources"],normal=normal["resources"],bytesAfter=normal["incoming"]-stalled["incoming"])
+                            report["diskProtection"]=dict(low=critical["resources"],normal=normal["resources"],queueDelay=delay,bytesAfter=normal["incoming"]-stalled["incoming"])
                             passed("resumeAfterReserveReleased")
                         share=a.cmd("network_control",action="sharing",paused=True)
                         assert share["outgoing"]>0 and meter(a)["muted"]
@@ -163,6 +179,11 @@ def main(args):
                         assert not meter(a)["muted"]
                         report["graphBytes"]=[share["outgoing"],received["incoming"]]
                         passed("scheduleAndIndependentUploadPause")
+                        if args.resources:
+                            c.cmd("network_control",action="budget",mode="normal",limit=1)
+                            budget=meter(c)["budget"]
+                            assert budget["blocked"] and budget["received"]>=8*1024**2 and budget["mode"]=="normal"
+                            assert meter(a)["budget"]["sent"]>0 and not meter(a)["budget"]["blocked"]
                     c.cmd("restart")
                     assert c.cmd("unlock",password=passwords[2])==ids[2]
                     wait(lambda:c.cmd("reputation_network_ready",contact=ids[0]),bool,"контакт доступен")
@@ -173,9 +194,21 @@ def main(args):
                         assert meter(c)["incoming"]==before
                         c.cmd("network_control",action="hours",paused=False)
                         passed("scheduleHeldAcrossRestart")
+                        if args.resources:
+                            assert meter(c)["budget"]==budget and not meter(c)["scheduled"]
+                            time.sleep(3)
+                            assert meter(c)["incoming"]==before
+                            c.cmd("network_control",action="budget",mode="normal",limit=0)
+                            assert not meter(c)["budget"]["blocked"]
+                            passed("monthHeldAcrossRestart")
                     result=c.cmd("movie_resume",cid=args.cid)
                     assert result["same"] and progress["present"]<=result["count"]<progress["total"]
                     assert result["bytes"]>0 and 0<progress["speed"]<=2048*1024
+                    if args.network_center and args.resources:
+                        row=meter(c)
+                        assert row["budget"]["received"]>budget["received"] and "eco" not in row["resources"]["flags"]
+                        report["monthly"]=dict(before=budget,after=row["budget"])
+                        passed("monthlyResumeAndEcoOverride")
                     report["receivedAfterRestart"]=result["bytes"]
                     passed("pauseRateLimitAndAutomaticStart")
                     report["reusedVolumes"]=result["count"]

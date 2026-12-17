@@ -34,6 +34,29 @@ it("после перезапуска запрашивает по сети то�
   expect(batch.mock.calls[1][1][0]).toMatchObject({profile:"anon",cid:root,volume:second});
 });
 
+it("при кратком сбое повторами оплачивается только недостающий блок, с прежним билетом",async()=>{
+  const data=new Uint8Array(256*1024+1);
+  data[data.length-1]=1;
+  const volume=await filmVolume(new Blob([data]),0);
+  const name=volume.cid.toString();
+  const track={...rows[0],size:data.length,parts:[volume.cid],chunks:volume.chunks};
+  const page=await createSitePackage("Запись",[{path:"index.html",title:"Запись",html:'<video src="alt-film:0:"></video>'}],
+    new Map([["index.html",[track]]]));
+  const {mergeVolumes}=await import("./film");
+  const ids=volume.chunks.map(c=>c.toString());
+  const full=(await volume.car()).slice().buffer;
+  batch.mockResolvedValueOnce([{index:page.car.slice().buffer,missing:[name]}])
+    .mockResolvedValueOnce([await mergeVolumes([full],name,[ids[0]])])
+    .mockRejectedValueOnce(Error("Обрыв"))
+    .mockResolvedValueOnce([await mergeVolumes([full],name,[ids[1]])]);
+  const transfer={ticket:3,limited:()=>true,before:vi.fn(),retryBlock:vi.fn(),received:vi.fn(),verified:vi.fn()};
+  await storeMovie(page.root,vi.fn(),new AbortController().signal,"fast",transfer);
+  expect(transfer.retryBlock.mock.calls).toEqual([[0]]);
+  expect(transfer.before.mock.calls).toEqual([[262144],[1],[1]]);
+  expect(batch.mock.calls.slice(1,4).map(([, [q]])=>[q.select,q.queueTicket])).toEqual([[[ids[0]],3],[[ids[1]],3],[[ids[1]],3]]);
+  expect(transfer.received.mock.calls).toEqual([[262144,262144],[1,262145]]);
+});
+
 it("проверяет оглавление до сети и не принимает его под другим CID",async()=>{
   const damaged=index.slice(0);
   new Uint8Array(damaged)[damaged.byteLength-1]^=1;

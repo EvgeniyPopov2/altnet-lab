@@ -970,6 +970,12 @@ class PublicationTraffic:
         emit(type="traffic",incoming=self.incoming,outgoing=self.outgoing)
         self.incoming=self.outgoing=0
 
+    async def reserve(self,offset,remaining,upload):
+        # Одна запись на группу из восьми блоков Tor, включая неполный хвост.
+        group=8*SITE_CHUNK
+        if self.window and offset%group==0:
+            await self.window.debit(min(group,remaining),upload)
+
     async def read(self,reader,count,background):
         if self.window is None:return await asyncio.wait_for(reader.readexactly(count),20)
         return await asyncio.wait_for(self.window.resources.read(reader,count,background),20)
@@ -1006,6 +1012,7 @@ async def serve_copy(writer, local, cid, current, group=None, *, offset=0, selec
     for start in range(offset, len(data), SITE_CHUNK):
         if not current() or not network_store.available(cid, **args):
             raise ValueError()
+        await traffic.reserve(start-offset,len(data)-start,True)
         await traffic.write(writer,data[start:start+SITE_CHUNK])
     return time.monotonic()-started
 
@@ -1087,6 +1094,7 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
 
 
 async def serve_payload(request,writer,local,current,sends,copies,distribution,peer,standby,signer,healing,balance,neighbors,select):
+    if traffic.window:await traffic.window.require_budget()
     if not traffic.allowed(True):raise ValueError()
     if neighbors and distribution is not None and set(request) in ({"via"},{"via","offset"}) and not sends.locked():
         cid=site_cid(request["via"])
@@ -1146,6 +1154,7 @@ async def serve_payload(request,writer,local,current,sends,copies,distribution,p
                 await _write(writer,{"size":len(pair)})
                 for pos in range(0,len(pair),SITE_CHUNK):
                     if not current() or publication_offer(local)!=plan:raise ValueError()
+                    await traffic.reserve(pos,len(pair)-pos,True)
                     await traffic.write(writer,pair[pos:pos+SITE_CHUNK])
                 if not current() or publication_offer(local)!=plan:raise ValueError()
                 await _write(writer,{"group":group,"signature":b64(sig)})
@@ -1162,13 +1171,15 @@ async def serve_payload(request,writer,local,current,sends,copies,distribution,p
             else:
                 remaining=info.st_size
             await _write(writer, {"size": remaining})
+            payload_size=remaining
             while remaining:
                 if (not current() or active_publication(cid, local["items"]) != path or
                         (mirror and publication_offer(local) != plan)):
                     raise ValueError()
                 data = source.read(min(SITE_CHUNK, remaining))
-                if not data:
+                if len(data)!=min(SITE_CHUNK,remaining):
                     raise ValueError()
+                await traffic.reserve(payload_size-remaining,remaining,True)
                 remaining -= len(data)
                 if stripe:digest.update(data)
                 await traffic.write(writer,data)
@@ -1251,6 +1262,7 @@ class Showcase:
 
     @asynccontextmanager
     async def request(self, query, limit):
+        if "card" not in query and traffic.window:await traffic.window.require_budget()
         r = self.route
         if not self.current() or not await circuit(self.tor, self.current):
             raise ValueError()
@@ -1448,7 +1460,9 @@ class Showcase:
             try:
                 async with self.request(query,size) as (reader,total,_,_seed):
                     if total!=size or not allowed():raise ValueError()
+                    initial=offset
                     while offset<size:
+                        await traffic.reserve(offset-initial,size-offset,False)
                         count=min(size-offset,SITE_CHUNK)
                         data=await traffic.read(reader,count,True)
                         traffic.count(incoming=len(data))
@@ -1494,6 +1508,7 @@ class Showcase:
             left = size
             while left:
                 if traffic.priority or (mirror is not None and not traffic.allowed()):raise ValueError()
+                await traffic.reserve(size-left,left,False)
                 data = await traffic.read(reader,min(left,SITE_CHUNK),mirror is not None)
                 traffic.count(incoming=len(data))
                 if not self.current():
@@ -1513,6 +1528,7 @@ class Showcase:
             while len(data)<size:
                 if not self.current():raise ValueError()
                 if traffic.priority or (expected is not None and not traffic.allowed()):raise ValueError()
+                await traffic.reserve(len(data),size-len(data),False)
                 part=await traffic.read(reader,min(SITE_CHUNK,size-len(data)),expected is not None)
                 traffic.count(incoming=len(part))
                 data.extend(part)

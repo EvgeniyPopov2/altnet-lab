@@ -619,13 +619,29 @@ def resume_movie(mouse=False):
       return Number(win.document.querySelector('.an-downloads[open] [data-traffic-in]')?.dataset.trafficIn)>0;
     """),"tor graph incoming",20)
     wait(lambda:visible('.an-downloads[open] [data-resource-mode]:not([data-resource-mode=pending])'),"tor resource status",20)
-    enter('.an-downloads[open] .nc-resource summary')
+    enter('.an-downloads[open] [data-resource-mode] summary')
     wait(lambda:visible('.an-downloads[open] .nc-sensors'),"tor resource panel",10)
+    assert visible('.an-downloads[open] [data-memory]')
+    wait(lambda:browser.panel("""
+      return Number(win.document.querySelector('.an-downloads[open] [data-month-used]')?.dataset.monthUsed)>0;
+    """),"tor monthly traffic",10)
     cid=browser.panel("""
       const d=win.document.querySelector('.an-downloads[open] [data-queue-complete]').dataset;
       return d.queueReused==='1' && Number(d.queueBytes)>0 && d.queueComplete;
     """)
     assert cid and len(replica_state()[2].split(','))==3
+    enter('.an-downloads[open] [data-resource-mode] summary')
+    enter('.an-downloads[open] .nc-budget summary')
+    for cap,blocked in ((1,"true"),(0,"false")):
+        assert browser.panel("""
+          const el=win.document.querySelector('.an-downloads[open] [data-month-limit]');
+          el.focus();
+          return el===win.document.activeElement;
+        """)
+        subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a",str(cap)],check=True,timeout=4)
+        wait(lambda:visible('.an-downloads[open] [data-month-save]:enabled'),"tor limit ready",10)
+        enter('.an-downloads[open] [data-month-save]')
+        wait(lambda:visible(f'.an-downloads[open] [data-month-budget="{cap}"][data-month-blocked={blocked}]'),"tor limit",15)
     enter('.an-downloads[open] [data-net-tab="storage"]')
     wait(lambda:visible('.an-downloads[open] [data-network-storage=anon] [data-copy-quota]'),"tor storage",20)
     click(browser,'.an-downloads[open] [aria-label="Закрыть загрузки"]')
@@ -671,15 +687,17 @@ def read_movie(cid,encoded=False,cold=False):
     finally:
         client.call("Marionette:SetContext",{"value":"chrome"})
     phase="movie-parallel"
-    dual,refresh,inbytes,resources=browser.panel("""
+    dual,refresh,inbytes,resources,budget=browser.panel("""
       const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
-      return [s.transfers?.dualReads||0,s.transfers?.inventoryRequests||0,s.transfers?.incomingBytes||0,s.transfers?.resources];
+      const [q]=await win.altNetRecords.batch('media-storage',Cu.cloneInto([{op:'queue',key:''}],content));
+      return [s.transfers?.dualReads||0,s.transfers?.inventoryRequests||0,s.transfers?.incomingBytes||0,s.transfers?.resources,q.budget];
     """)
     assert inbytes>0 and resources and resources["free"] is not None
+    assert budget["received"]>=inbytes and budget["mode"]=="auto"
     assert resources["link"] in ("unknown","stable","slow")
     if not cold:assert dual>0
     assert 0<text<=low<high
-    return dict(text=text,low=low,high=high,dualReads=dual,levels=[base,top],inventoryRequests=refresh,networkIncomingBytes=inbytes,resources=resources)
+    return dict(text=text,low=low,high=high,dualReads=dual,levels=[base,top],inventoryRequests=refresh,networkIncomingBytes=inbytes,resources=resources,monthly=budget)
 
 def change_replica(pin):
     global phase

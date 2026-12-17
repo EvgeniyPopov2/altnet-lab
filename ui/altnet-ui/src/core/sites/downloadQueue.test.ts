@@ -222,3 +222,88 @@ it("в закрытом центре отменяет фоновый запро�
   }finally{stop();mock.mockRestore();}
   expect(vi.getTimerCount()).toBe(0);
 });
+
+
+it("сбрасывает задержку после сохранения новой части и ограничивает повтор одним томом",async()=>{
+  const {root}=await fixture();
+  const api=await import("./offlineQueue");
+  const limited:boolean[]=[];
+  let runs=0;
+  const mock=vi.spyOn(api,"offlineCopy").mockImplementation(async(_cid,_stage,_profile,_signal,tx)=>{
+    tx.verified(512);
+    limited.push(tx.limited());
+    if(++runs===3){
+      tx.verified(1024);
+      limited.push(tx.limited());
+    }
+    throw Error("Нет связи");
+  });
+  batch.mockImplementation(async()=>[state(root)]);
+  vi.useFakeTimers();
+  const q=new DownloadQueue("anon"),stop=q.start();
+  try{
+    await vi.waitFor(()=>expect(q.snapshot().retries[root]?.attempt).toBe(1));
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(q.snapshot().retries[root].attempt).toBe(2);
+    await vi.advanceTimersByTimeAsync(10100);
+    expect(q.snapshot().retries[root].attempt).toBe(1);
+    expect(limited).toEqual([false,true,true,false]);
+  }finally{stop();mock.mockRestore();}
+});
+
+it("сразу повторяет запрос после увеличения исчерпанного лимита",async()=>{
+  const {root}=await fixture();
+  const api=await import("./offlineQueue");
+  const saved={...state(root),budget:{month:"2026-12",limitMiB:1,received:900000,sent:0,serial:1,blocked:false,mode:"auto"}};
+  const mock=vi.spyOn(api,"offlineCopy").mockImplementation(async()=>{
+    saved.budget={...saved.budget,serial:2,blocked:true};
+    throw Error("Блок не помещается");
+  });
+  batch.mockImplementation(async()=>[structuredClone(saved)]);
+  vi.useFakeTimers();
+  const q=new DownloadQueue("anon"),stop=q.start();
+  try{
+    await vi.waitFor(()=>expect(q.snapshot().budget?.blocked).toBe(true));
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect(q.snapshot().retries[root].at).toBeGreaterThan(Date.now());
+    saved.budget={...saved.budget,serial:3,limitMiB:2,blocked:false};
+    expect(await q.budget({mode:"auto",limitMiB:2})).toBe(true);
+    await vi.waitFor(()=>expect(mock).toHaveBeenCalledTimes(2));
+  }finally{stop();mock.mockRestore();}
+});
+
+it("после исчерпания лимита ждёт следующего месяца, игнорирует устаревшие показания и сохраняет ручную паузу",async()=>{
+  const {root}=await fixture();
+  const api=await import("./offlineQueue");
+  const signals:AbortSignal[]=[];
+  const mock=vi.spyOn(api,"offlineCopy").mockImplementation((_cid,_stage,_profile,signal)=>{
+    signals.push(signal);
+    return new Promise<number>((_,reject)=>signal.addEventListener("abort",()=>reject(signal.reason),{once:true}));
+  });
+  const budget={month:"2026-12",limitMiB:1,received:1048576,sent:0,serial:5,blocked:true,mode:"auto"};
+  const resources={ram:4000,available:2000,temp:59,cores:4,weak:true,cpu:10,battery:null,
+    draining:null,free:5000,link:"stable",flags:["eco"],limit:512,hold:false,full:false,budget};
+  const saved={...state(root),call:false,budget,resources,incoming:100,outgoing:0};
+  batch.mockImplementation(async()=>[structuredClone(saved)]);
+  vi.useFakeTimers();
+  const q=new DownloadQueue("anon"),stop=q.start();
+  try{
+    await q.reload();
+    expect(signals).toHaveLength(0);
+    resources.budget={...budget,serial:4,blocked:false};
+    await q.sample();
+    expect(q.snapshot().budget?.blocked).toBe(true);
+    saved.budget=resources.budget={...budget,month:"2027-01",received:0,serial:6,blocked:false};
+    await vi.advanceTimersByTimeAsync(5100);
+    await vi.waitFor(()=>expect(signals).toHaveLength(1));
+    expect(q.snapshot().budget?.month).toBe("2027-01");
+    saved.paused=true;
+    saved.budget=resources.budget={...budget,serial:7};
+    await q.reload();
+    saved.budget=resources.budget={...budget,serial:8,limitMiB:0,blocked:false};
+    await q.reload();
+    expect(signals[0].aborted).toBe(true);
+    expect(signals).toHaveLength(1);
+  }finally{stop();mock.mockRestore();}
+  expect(vi.getTimerCount()).toBe(0);
+});

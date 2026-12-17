@@ -205,6 +205,7 @@ test("просмотр трафика не меняет расписание и 
   assert.equal(sample.outgoing,12);
   assert.equal(sample.resources.cpu,86);
   for(const [request,source] of [[usage,h.viewer],[{...usage,value:{ticket:ticket+1}},h.panel],
+    [{...usage,op:"budget"},h.panel],[{...usage,op:"budget"},h.viewer],
     [{...usage,op:"schedule"},h.panel],[{...usage,op:"dequeue",key:h.root},h.panel]]){
     assert.equal((await h.send(request,source,background)).ok,false);
   }

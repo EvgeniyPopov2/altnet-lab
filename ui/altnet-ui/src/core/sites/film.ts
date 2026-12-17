@@ -170,7 +170,19 @@ export function filmFile(track: FilmTrack, proof: ArrayBuffer, fetch: ReadVolume
         const volume=parts[n].toString();
         check();
         const start=performance.now();
-        const car=await fetch(ids,{volume,proof});
+        // При кратком обрыве повторяем запрос только текущего диапазона.
+        // Остаток трафика проверяет транспорт перед каждым сетевым чтением.
+        // Не повторяем получение при ошибке проверки содержимого.
+        let car:Uint8Array;
+        for(let attempt=0;;attempt++){
+          check();
+          try{car=await fetch(ids,{volume,proof});break;}
+          catch(error){
+            if(attempt>=2)throw error;
+            check();
+            await new Promise(resolve=>setTimeout(resolve,300*2**attempt));
+          }
+        }
         check();
         const {blocks}=await volumeBlocks(car,volume,ids);
         check();

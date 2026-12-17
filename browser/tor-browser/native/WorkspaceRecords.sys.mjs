@@ -1234,7 +1234,7 @@ async function mediaStorage(msg,changes){
     if(profile==="anon")checkReplicaOwner(msg,session);
     else if(profile!=="fast" || session!==air || session.profile!=="fast" || session.panel!==panel ||
          !session.owner || session.inner!==msg.data.inner || !voiceReady(msg))throw Error();
-    if(voiceBusy()&&!["queue","traffic","schedule","control","pending","cancel","forget"].includes(op))throw Error();
+    if(voiceBusy()&&!["queue","traffic","schedule","budget","control","pending","cancel","forget"].includes(op))throw Error();
   }
   check();
   const journal=(op,cid,params={},car=null,guard=check)=>torReplicaCommand({
@@ -1252,9 +1252,9 @@ async function mediaStorage(msg,changes){
              resources:counts?.resources??null}];
   }
   const reply=state=>[{...state,ticket,profile,call:voiceBusy(),resources:meter()?.resources??null}];
-  if(op==="queue" || op==="schedule"){
-    if(op==="schedule"&&(!activated||value?.ticket!==ticket))throw Error();
-    const [state]=await journal(op,"",op==="schedule"?{schedule:value.schedule}:{});
+  if(op==="queue" || op==="schedule" || op==="budget"){
+    if(op!=="queue"&&(!activated||value?.ticket!==ticket))throw Error();
+    const [state]=await journal(op,"",op==="queue"?{}:{[op]:value[op]});
     check();
     return reply(state);
   }

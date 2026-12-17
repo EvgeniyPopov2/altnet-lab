@@ -52,6 +52,53 @@ class Fast(unittest.IsolatedAsyncioTestCase):
             self.manager.observe(p,dict(salt=salt,tags=[fast.tag(salt,cid(root))]))
         return cid(root),[cid(k) for k,_ in raw],data
 
+    async def test_slow_consumer_can_read_last_tls_chunk_before_sender_closes(self):
+        # Ubuntu 22.04, Python 3.10. Быстрая раздача целиком уходит в буфер,
+        # пока экономичный получатель ещё читает с ограничением в 1 МиБ/с.
+        import socket,ssl,subprocess,secrets
+        import contact_sync as cs
+        crt,keyfile=self.root/"crt",self.root/"key"
+        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-keyout",str(keyfile),
+                        "-out",str(crt),"-nodes","-days","1","-subj","/CN=local"],
+                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+        server=cs.Sync.__new__(cs.Sync)
+        client=cs.Sync.__new__(cs.Sync)
+        server.receivers=set()
+        server.local_pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(crt.read_text())).hexdigest()
+        client.self_device="a"*64
+        key=secrets.token_bytes(32)
+        data=b'Q'*2870675
+        who=dict(key=key,own=False)
+        server.auth={cs.b64(cs.mac(key,"peer:"+client.self_device)):who}
+        async def send(p,request,w):
+            await server.write(w,{"bytes":len(data)})
+            for b in range(0,len(data),192*1024):
+                w.write(data[b:b+192*1024])
+                await w.drain()
+        server.copies=SimpleNamespace(send=send)
+        win=store.TransferWindow(client.self_device)
+        win.resources.metrics(4000,3010,62,4)
+        client.copies=SimpleNamespace(idle=lambda:True,window=win)
+        client.copies.incomingBytes=0
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(crt,keyfile)
+        sock=socket.socket(socket.AF_INET6)
+        sock.bind(("::1",0))
+        self.addCleanup(sock.close)
+        who["route"]=("::1",server.local_pin)
+        def new_conn(addr,port):
+            s=socket.socket(socket.AF_INET6)
+            s.setblocking(False)
+            return s
+        client.lobby=SimpleNamespace(bound=new_conn)
+        with patch.object(cs,"PORT",sock.getsockname()[1]):
+            async with await asyncio.start_server(server.receive,sock=sock,ssl=ctx):
+                result=await asyncio.wait_for(client.fetch_copy(who,self.cid,len(data)),12)
+                self.assertEqual(len(result),len(data))
+                self.assertEqual(hashlib.sha256(result).digest(),hashlib.sha256(data).digest())
+                self.assertEqual(client.copies.incomingBytes,len(data))
+
     async def test_split_read_retries_only_the_corrupt_half(self):
         root,ids,data=self.two_blocks()
         m=self.manager

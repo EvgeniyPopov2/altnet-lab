@@ -34,8 +34,9 @@ import {CID} from "multiformats/cid";
    return data;
  }
  window.site=site.root;
- const state={items,ticket:1,profile:window.profile,paused:true,limit:0};
- window.metrics=value=>{state.resources=value;};
+ const state={items,ticket:1,profile:window.profile,paused:true,limit:0,
+   budget:{month:"2026-12",limitMiB:5120,received:1650*1024**2,sent:765*1024**2,mode:"auto",blocked:false,serial:1}};
+ window.metrics=value=>{state.resources={ram:3890,available:1160,temp:67.5,cores:4,weak:true,...value};};
  window.changeSession=()=>{
    state.ticket++;
    state.limit=128;
@@ -52,6 +53,13 @@ import {CID} from "multiformats/cid";
      received+=Math.round((450+Math.sin(ticks*.39)*270+Math.cos(ticks*.98)*110)*1024);
      sent+=Math.round((130+Math.sin(ticks*.24)*75+Math.cos(ticks*.77)*30)*1024);
      return [{...state,call:false,incoming:received,outgoing:sent}];
+   }
+   if(op==="budget"){
+     if(value.ticket!==state.ticket)throw Error();
+     const b={...state.budget,...value.budget};
+     b.blocked=!!b.limitMiB&&b.sent+b.received>=b.limitMiB*1024**2;
+     b.serial++;
+     state.budget=b;
    }
    if(op==="schedule"){
      if(value.ticket!==state.ticket)throw Error();
@@ -125,9 +133,14 @@ for(const engine of [firefox,chromium]){
    });
    await page.clock.runFor(1200);
    await page.waitForSelector("[data-resource-mode=eco]");
-   await click(".nc-resource summary");
+   await click("[data-resource-mode] summary");
    assert.equal(await page.locator("[data-resource-limit]").getAttribute("data-resource-limit"),"256");
+   assert.match(await page.locator("[data-memory]").innerText(),/ГиБ/);
+   assert.match(await page.locator("[data-temperature]").innerText(),/67[.,]5/);
    await shot("resources");
+   await click("[data-eco-mode=normal]");
+   await page.waitForSelector("[data-eco-mode=normal][aria-pressed=true]");
+   await click("[data-eco-mode=auto]");
    await page.evaluate(()=>window.metrics({cpu:23,battery:null,draining:null,free:40,link:"slow",flags:["disk","link"],limit:256,hold:false,full:true}));
    await page.clock.runFor(1200);
    await page.waitForSelector("[data-resource-mode=pause]");
@@ -136,7 +149,18 @@ for(const engine of [firefox,chromium]){
    await page.clock.runFor(1200);
    await page.waitForSelector("[data-resource-mode=normal]");
    assert.equal(await page.locator("[data-resource-limit]").getAttribute("data-resource-limit"),"1024");
-   await click(".nc-resource summary");
+   await click("[data-resource-mode] summary");
+   await click(".nc-budget summary");
+   await shot("month");
+   await page.fill("[data-month-limit]","-2");
+   assert.equal(await page.locator("[data-month-save]").isDisabled(),true);
+   await page.fill("[data-month-limit]","2000");
+   await click("[data-month-save]");
+   await page.waitForSelector("[data-month-blocked=true]");
+   await page.fill("[data-month-limit]","0");
+   await click("[data-month-save]");
+   await page.waitForSelector("[data-month-blocked=false]");
+   await click(".nc-budget summary");
    await click("[data-net-tab=storage]");
    await page.waitForSelector("[data-network-storage="+profile+"] "+(profile==="fast"?"[data-fast-contacts]":"[data-copy-quota]"));
    await click("[data-net-share]");

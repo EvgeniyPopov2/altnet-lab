@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {effectiveLimit,resourceFrom,resourcePause,anytime,inWindow,noActivity,observe,scheduleFrom} from "./networkPlan";
+import {budgetFrom,effectiveLimit,resourceFrom,resourcePause,anytime,inWindow,noActivity,observe,scheduleFrom} from "./networkPlan";
 
 it("проверяет все дни недели, полные сутки и полуоткрытые интервалы UTC",()=>{
   const monday={...anytime,days:1,enabled:true,start:120,end:180};
@@ -57,5 +57,20 @@ it("не повышает ручной предел, разбирает толь
   expect(resourcePause(resourceFrom({...data,full:true}))).toBe(true);
   for(const patch of [{cpu:-1},{free:NaN},{limit:1337},{link:"address"},{flags:["id"]},{hold:1},{battery:109}]){
     expect(()=>resourceFrom({...data,...patch})).toThrow();
+  }
+});
+
+
+it("разбирает месячную квоту и датчики без подстановки температуры при отсутствии датчика",()=>{
+  const budget={month:"2026-12",limitMiB:1500,received:123,sent:45,serial:4,blocked:false,mode:"auto"};
+  const data={ram:4022,available:817,temp:null,cores:4,weak:true,budget,
+    cpu:40,battery:null,draining:null,free:1333,link:"stable",flags:["eco"],limit:512,hold:false,full:false};
+  expect(resourceFrom(data)).toEqual(data);
+  expect(resourceFrom({...data,temp:73.5})?.temp).toBe(73.5);
+  for(const x of [{temp:NaN},{temp:-20},{available:4023},{weak:2}]){
+    expect(()=>resourceFrom({...data,...x})).toThrow();
+  }
+  for(const x of [{month:"2026-00"},{limitMiB:8388609},{serial:-1},{received:1.2},{sent:"5"},{blocked:"yes"},{mode:"full"}]){
+    expect(()=>budgetFrom({...budget,...x})).toThrow();
   }
 });

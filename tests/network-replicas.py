@@ -102,7 +102,99 @@ class ResourceLimits(unittest.IsolatedAsyncioTestCase):
         with patch.object(store.time,"monotonic",return_value=54):
             self.assertEqual(g.report()["limit"],0)
             self.assertEqual(g.report()["link"],"unknown")
-        self.assertEqual(set(g.report()),{"cpu","battery","draining","free","link","flags","limit","hold","full"})
+        self.assertEqual(set(g.report()),{"cpu","battery","draining","free","link","flags","limit","hold","full","ram","available","temp","cores","weak","budget"})
+
+    def test_available_ram_and_real_temperature_sources(self):
+        info=self.root/"meminfo"
+        info.write_text("MemTotal: 4194304 kB\nMemFree: 1 kB\nMemAvailable: 786432 kB\n")
+        self.assertEqual(store.memory_state(info),(4096,768))
+        info.write_text("MemTotal: 4096 kB\nMemFree: 9 kB\n")
+        with self.assertRaises(ValueError):store.memory_state(info)
+        self.assertIsNone(store.temperature(self.root))
+        for i,(name,reading) in enumerate([("nvme",93000),("coretemp",79000),("k10temp",84500),("zenpower",999999)]):
+            device=self.root/"hwmon"/("hwmon"+str(i))
+            device.mkdir(parents=True)
+            (device/"name").write_text(name)
+            (device/"temp1_input").write_text(str(reading))
+        self.assertEqual(store.temperature(self.root),84.5)
+
+    def test_memory_temperature_recovery_and_eco_override(self):
+        r=self.guard
+        for free,temp,flag,stop in [(400,63,"memory",False),(190,66,"memory",True),(340,66,"memory",True),
+                                    (2048,80,"heat",False),(2048,90,"heat",True),(2048,84,"heat",True)]:
+            r.metrics(8192,free,temp,4)
+            self.assertIn(flag,r.report()["flags"])
+            self.assertEqual(r.report()["hold"],stop)
+            self.assertEqual(self.window.allows(True),not stop)
+        r.metrics(8192,2048,60,8)
+        self.assertEqual(r.report()["flags"],[])
+        for total,cores in [(4096,8),(8192,2)]:
+            r.metrics(total,2000,None,cores)
+            self.assertTrue(r.report()["weak"])
+            self.assertEqual(r.report()["limit"],512)
+        r.apply_budget(dict(serial=7,mode="normal"))
+        self.assertEqual(r.report()["limit"],0)
+        r.apply_budget(dict(serial=6,mode="eco"))
+        self.assertEqual(r.report()["limit"],0)
+        r.metrics(4096,100,95,2)
+        self.assertTrue(r.report()["hold"])
+        r.metrics(16384,12000,None,8)
+        r.apply_budget(dict(serial=8,mode="eco"))
+        self.assertEqual(r.report()["limit"],512)
+
+    async def test_month_persistence_reset_and_clock_rollback(self):
+        owner="a"*64
+        def status(limit=None):
+            change=None if limit is None else dict(limitMiB=limit,mode="auto")
+            with store.policy_lock():return store.monthly(store.STATE,owner,change=change)
+        with patch.object(store.time,"strftime",return_value="2026-12"):
+            status(1)
+            for i in range(4):await self.window.debit(256*1024,bool(i%2))
+            again=store.TransferWindow(owner)
+            with self.assertRaises(ValueError):await again.require_budget()
+            with self.assertRaises(ValueError):await again.debit(1,False)
+            self.assertEqual(status()["sent"],524288)
+            self.assertEqual(status()["received"],524288)
+            self.assertTrue(status(1)["blocked"])
+            self.assertFalse(status(2)["blocked"])
+            await again.require_budget()
+            await again.debit(1,False)
+            self.assertTrue(status(1)["blocked"])
+            self.assertEqual(status(0)["received"],524289)
+            status(1)
+        with patch.object(store.time,"strftime",return_value="2027-01"):
+            row=status()
+            self.assertFalse(row["blocked"])
+            self.assertEqual((row["received"],row["sent"],row["limitMiB"]),(0,0,1))
+            await again.debit(42,True)
+        with patch.object(store.time,"strftime",return_value="2026-12"):
+            self.assertEqual(status()["sent"],42)
+
+    async def test_parallel_monthly_charges_separate_profiles(self):
+        import asyncio
+        token="a"*64
+        with store.policy_lock():
+            store.monthly(store.STATE,token,change=dict(limitMiB=1,mode="normal"))
+        results=await asyncio.gather(*(store.TransferWindow(token).debit(200*1024,True)
+                                     for _ in range(9)),return_exceptions=True)
+        self.assertEqual(sum(r is None for r in results),5)
+        self.assertTrue(all(r is None or isinstance(r,ValueError) for r in results))
+        self.assertEqual(store.window_budget(store.STATE,token)["sent"],1000*1024)
+        tor=store.TransferWindow(token,anonymous=True)
+        await tor.debit(999,False)
+        self.assertEqual(store.window_budget(store.tor_state(token),token)["received"],999)
+        self.assertEqual(store.window_budget(store.STATE,"b"*64)["sent"],0)
+
+    async def test_invalid_budget_refused_without_reset(self):
+        token="a"*64
+        for value in (True,1.5,-1,8388609):
+            with self.assertRaises(ValueError):
+                with store.policy_lock():
+                    store.monthly(store.STATE,token,change=dict(limitMiB=value,mode="auto"))
+        path=store.STATE/store.budget_key(token)
+        path.write_text("{}")
+        with self.assertRaises(ValueError):await self.window.debit(111,True)
+        self.assertEqual(path.read_text(),"{}")
 
     async def test_shared_pacing_and_recovery(self):
         g=self.guard
@@ -195,8 +287,11 @@ class Replicas(unittest.TestCase):
         self.assertEqual(self.queue()["items"][0]["root"],second[0])
         self.assertEqual(self.queue()["items"][1]["done"],1)
         self.assertEqual(self.queue()["limit"],256)
-        self.assertEqual(self.queue(namespace="2"*64),dict(items=[],limit=0,paused=False))
-        self.assertEqual(self.queue(profile="anon"),dict(items=[],limit=0,paused=False))
+        for other in (self.queue(namespace="2"*64),self.queue(profile="anon")):
+            budget=other.pop("budget")
+            self.assertRegex(budget["month"],r"^\d{4}-\d{2}$")
+            self.assertEqual(budget,dict(month=budget["month"],mode="auto",limitMiB=0,received=0,sent=0,blocked=False,serial=0))
+            self.assertEqual(other,dict(items=[],limit=0,paused=False))
         with self.assertRaises(ValueError):self.queue("plan",enqueue=True)
         for limit in [True,1,-1,65536,"256"]:
             with self.assertRaises(ValueError):self.queue("control",action="limit",limit=limit)

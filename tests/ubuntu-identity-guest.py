@@ -512,7 +512,14 @@ class Panel:
                         time.sleep(1)
                         assert paused and sample()==paused and paused["speed"]==0
                         tap(self.b,"[data-film-library] [data-queue-all]")
-                        wait(lambda:(sample() or {}).get("present",0)>paused["present"],"записаны первые тома",140)
+                        peak=0
+                        def check_first():
+                            nonlocal peak
+                            row=sample() or {}
+                            peak=max(peak,row.get("speed",0))
+                            return row.get("present",0)>paused["present"]
+                        wait(check_first,"записаны первые тома",140)
+                        assert peak>0
                         return sample()
             cid=self.b.panel("""
                 const root=win.document.querySelector("[data-film-root]").textContent.slice(7);
@@ -605,7 +612,9 @@ class Panel:
                 tap(self.b,"[data-fast-save]")
                 if op!="fast_join":
                     self.wait("[data-fast-store] [role=status]")
-                    self.b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
+                    # Содержимое списка монтируется только в открытом хранилище.
+                    if op!="fast_pressure":
+                        self.b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
                     return True
             tap(self.b,"[data-fast-publish]" if publish else "[data-fast-auto]")
             tap(self.b,"[data-fast-apply]")
@@ -926,8 +935,9 @@ class Panel:
               const read=async q=>(await win.altNetRecords.batch('media-storage',Cu.cloneInto([q],content)))[0];
               const q=await read({op:'queue',key:''});
               const sample=await read({op:'traffic',key:'',value:{ticket:q.ticket}});
-              return {call:sample.call,incoming:sample.incoming,outgoing:sample.outgoing,resources:sample.resources,
+              return {call:sample.call,incoming:sample.incoming,outgoing:sample.outgoing,resources:sample.resources,budget:q.budget,
                 scheduled:q.schedule?.enabled===true,muted:q.schedule?.sharingPaused===true,
+                queueState:win.document.querySelector('[data-film-library] [data-queue-job]')?.dataset.queueState??null,
                 volumes:q.items[0]?.present??0,paused:q.paused};
             """)
         if op=="network_control":
@@ -950,7 +960,27 @@ class Panel:
                     """,box+selector)
                 wait(focus,selector,20)
                 subprocess.run(["xdotool","key","--clearmodifiers","space"],check=True,timeout=4)
-            if data["action"]=="sharing":
+            if data["action"]=="budget":
+                assert data["mode"] in ("normal","auto","eco")
+                mode="[data-eco-mode="+data["mode"]+"]"
+                limit=int(data["limit"])
+                press("[data-resource-mode] summary")
+                self.wait(box+mode+":enabled")
+                if not self.b.panel("return !!win.document.querySelector(args[0]);",box+mode+"[aria-pressed=true]"):
+                    press(mode)
+                    self.wait(box+mode+"[aria-pressed=true]:enabled")
+                press("[data-resource-mode] summary")
+                press(".nc-budget summary")
+                self.wait(box+"[data-month-limit]")
+                assert self.b.panel("""
+                  const el=win.document.querySelector('.an-downloads[open] [data-month-limit]');
+                  el.focus();
+                  return win.document.activeElement===el;
+                """)
+                subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a",*str(limit)],check=True,timeout=4)
+                press("[data-month-save]")
+                self.wait(box+f'[data-month-budget="{limit}"]')
+            elif data["action"]=="sharing":
                 press("[data-net-tab=storage]")
                 self.wait(box+"[data-network-storage=fast] [data-fast-contacts]")
                 press("[data-net-share]")

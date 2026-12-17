@@ -742,6 +742,12 @@ class Sync:
                 check(hmac.compare_digest(b64(mac(p["key"],"copy-login:"+challenge+self.local_pin)),hello["proof"]))
                 await self.write(w,{"slices":True,"proof":b64(mac(p["key"],"copy-server:"+hello["nonce"]+challenge+self.local_pin))})
                 await self.copies.send(p,await self.read(reader),w)
+                # drain освобождает очередь ОС, но получатель ещё может читать
+                # с ограничением скорости. В asyncio 3.10 раннее закрытие TLS
+                # ломает resume_reading на последнем блоке. Принимающая сторона
+                # сама закрывает одноразовый поток в finally у fetch_copy.
+                # Не держим слот раздачи и не ждём зависшего клиента бессрочно.
+                await asyncio.wait_for(reader.read(1),8)
                 return
             expected=b64(mac(p["key"],"login:"+challenge+self.local_pin))
             check(hmac.compare_digest(expected,hello["proof"]))
@@ -788,6 +794,7 @@ class Sync:
     async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None,select=None):
         # Свой запрос в отдельном потоке TLS. Репутация, приглашения и звук не ждут файл.
         check(not p.get("own") and self.copies and self.copies.idle())
+        await self.copies.window.require_budget()
         chosen=p["route"]
         w=None
         async def begin():
@@ -817,7 +824,9 @@ class Sync:
                 data=bytearray()
                 while len(data)<length:
                     check(self.copies.idle() and (size is None or self.copies.window.allows()))
-                    part=await self.copies.window.resources.read(reader,min(192*1024,length-len(data)),size is not None)
+                    count=min(192*1024,length-len(data))
+                    await self.copies.window.debit(count,False)
+                    part=await self.copies.window.resources.read(reader,count,size is not None)
                     self.copies.incomingBytes+=len(part)
                     data.extend(part)
                 return bytes(data)

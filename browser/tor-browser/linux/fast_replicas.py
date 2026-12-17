@@ -502,6 +502,7 @@ class FastCopies:
         return enabled(self.owner) and store.available(cid)
 
     async def send(self,p,request,writer):
+        await self.window.require_budget()
         if self.sending or p.get("own") or not self.idle() or not self.window.allows(True):raise ValueError()
         if not isinstance(request,dict) or set(request) not in ({"cid","auto"},{"cid","auto","via"},{"cid","auto","select"}):raise ValueError()
         if type(request["auto"]) is not bool or ("via" in request and request["via"] is not True):raise ValueError()
@@ -530,6 +531,8 @@ class FastCopies:
                 if not self.window.allows(True):raise ValueError()
                 part=data[offset:offset+CHUNK]
                 await self.window.resources.pace(len(part),True)
+                if not self.idle() or not self.window.allows(True):raise ValueError()
+                await self.window.debit(len(part),True)
                 if not self.idle() or not self.window.allows(True):raise ValueError()
                 writer.write(part)
                 await asyncio.wait_for(writer.drain(),8)

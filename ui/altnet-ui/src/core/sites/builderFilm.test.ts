@@ -1,7 +1,7 @@
 import {beforeEach, expect, it, vi} from "vitest";
 import {adaptFromSiteBuilderDoc, exportSingleHtml} from "../../builder/exporter";
 import {bindLibraryVideo} from "./builderFilm";
-import {filmVolume, verifyFilmLink} from "./film";
+import {filmFile, filmVolume, verifyFilmLink} from "./film";
 import {createSitePackage,filmIndex,openSitePage} from "./ipfsSitePackage";
 
 const batch=vi.hoisted(()=>vi.fn());
@@ -40,6 +40,28 @@ it("не переходит в другой профиль и не запраш�
   await expect(bindLibraryVideo(html+html,"fast")).rejects.toThrow("разных страницах");
   await expect(bindLibraryVideo('<a href="'+address+'">Ссылка</a>',"fast")).resolves.not.toHaveProperty("tracks");
   expect(batch).toHaveBeenCalledTimes(1);
+});
+it("повторяет только прерванный запрос проигрывателя, затем читает из кэша",async()=>{
+  const read=vi.fn().mockRejectedValueOnce(Error("Обрыв")).mockResolvedValue(await part.car());
+  const file=filmFile(track,new ArrayBuffer(0),read,()=>true);
+  expect(new TextDecoder().decode(await file.read(0,3))).toBe("abc");
+  await file.read(0,1);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(read.mock.calls[0]).toEqual(read.mock.calls[1]);
+});
+it("не повторяет запрос после закрытия или при несовпадении содержимого",async()=>{
+  let active=true;
+  const closed=vi.fn(async()=>{active=false;throw Error("Закрыто");});
+  await expect(filmFile(track,new ArrayBuffer(0),closed,()=>active).read(0,3)).rejects.toThrow("закрыта");
+  expect(closed).toHaveBeenCalledTimes(1);
+  const bad=vi.fn().mockResolvedValue(new Uint8Array(0));
+  await expect(filmFile(track,new ArrayBuffer(0),bad,()=>true).read(0,3)).rejects.toThrow();
+  expect(bad).toHaveBeenCalledTimes(1);
+});
+it("после двух повторов проигрыватель прекращает недоступный запрос",async()=>{
+  const failed=vi.fn().mockRejectedValue(Error("Недоступно"));
+  await expect(filmFile(track,new ArrayBuffer(0),failed,()=>true).read(0,3)).rejects.toThrow("Недоступно");
+  expect(failed).toHaveBeenCalledTimes(3);
 });
 it("отклоняет чужой том при проверке индекса до закрепления",async()=>{
   const other=await filmVolume(new Blob(["xyz"]),0);

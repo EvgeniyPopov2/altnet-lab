@@ -1,5 +1,5 @@
 import {lazy,Suspense,useEffect,useState,type ReactNode} from "react";
-import {Activity,Battery,ChevronDown,Cpu,Gauge,ArrowDownLeft,ArrowUpRight,CalendarClock,Check,Clock3,Download,HardDrive,Pause,PhoneCall,Play,Radio} from "lucide-react";
+import {Activity,Battery,ChevronDown,Cpu,Gauge,MemoryStick,Thermometer,ArrowDownLeft,ArrowUpRight,CalendarClock,Check,Clock3,Download,HardDrive,Pause,PhoneCall,Play,Radio} from "lucide-react";
 import {effectiveLimit,resourcePause,inWindow,type Schedule,type Sample} from "../core/sites/networkPlan";
 import {useDownloads} from "./downloadContext";
 import {fmt} from "./storageFormat";
@@ -29,26 +29,71 @@ function Lines({rows,now}:{rows:Sample[];now:number}){
   </div>;
 }
 
-const causes={cpu:"высокая нагрузка",battery:"низкий заряд",disk:"мало места",link:"медленная связь"};
+const causes={cpu:"высокая нагрузка",battery:"низкий заряд",disk:"мало места",link:"медленная связь",memory:"мало оперативной памяти",heat:"высокая температура",eco:"экономичный режим"};
 function Resources(){
-  const {state:s}=useDownloads();
-  if(!s)return null;
+  const {state:s,queue}=useDownloads();
+  if(!s||!queue)return null;
   const r=s.resources;
   const limit=effectiveLimit(s.limit,r);
-  const paused=resourcePause(r);
+  const paused=resourcePause(r)||s.budget?.blocked;
   const title=!s.online?"Профиль недоступен":!r?"Ожидаем данные":s.call?"Приоритет звонка":
-    r.hold?"Пауза передач":r.full?"Пауза приёма":r.limit?"Экономия":"Обычный режим";
+    s.budget?.blocked?"Месячный лимит":r.hold?"Пауза передач":r.full?"Пауза приёма":r.limit?"Экономия":"Обычный режим";
   return <details className="nc-resource" data-resource-mode={!s.online||!r?"pending":s.call?"call":paused?"pause":r.limit?"eco":"normal"}>
     <summary><Gauge size={16}/><b>Ресурсы</b><span>{title}</span><ChevronDown size={15}/></summary>
     {r&&s.online&&<div className="nc-effective"><span>Лимит очереди</span><b data-resource-limit={limit}>{paused||s.call||s.paused||s.outside?"Пауза":limit?fmt(limit*1024)+"/с":"Без лимита"}</b></div>}
     {r&&s.online?<div className="nc-sensors">
       <div><Cpu size={15}/>Процессор<b>{r.cpu===null?"Подсчёт…":r.cpu+" %"}</b></div>
       <div><Battery size={15}/>Батарея<b>{r.battery===null?"Нет данных":r.battery+" %"+(r.draining===false?" · от сети":"")}</b></div>
+      <div><MemoryStick size={15}/>Доступно ОЗУ<b data-memory>{r.available==null?"Нет данных":fmt(r.available*1024**2)+" из "+fmt((r.ram??0)*1024**2)}</b></div>
+      <div><Thermometer size={15}/>Процессор · t°<b data-temperature>{r.temp==null?"Нет данных":r.temp.toLocaleString("ru-RU")+" °C"}</b></div>
       <div><HardDrive size={15}/>Запас диска<b>{r.free===null?"Нет данных":fmt(r.free*1024**2)}</b></div>
       <div><Activity size={15}/>Связь<b>{{unknown:"Нет замера",stable:"Стабильная",slow:"Медленная"}[r.link]}</b></div>
     </div>:<small>Показания доступны при работающем сетевом профиле.</small>}
     {r&&s.online&&<small>Запас места учитывает резерв диска. Связь оценивается по получению данных. Измерения остаются на устройстве.</small>}
-    <small>При перегрузке или разряде батареи клиент замедляет фоновые передачи. При нехватке места ограничивает приём. Когда условия улучшаются, возвращает выбранные параметры.</small>
+    {s.budget&&<><b className="nc-caption">Экономичный режим</b>
+      <div className="nc-presets" role="group" aria-label="Экономичный режим">
+        {(["auto","eco","normal"] as const).map(mode=><button type="button" key={mode} data-eco-mode={mode}
+          disabled={!s.online||s.busy} aria-pressed={s.budget?.mode===mode}
+          onClick={()=>void queue.budget({mode,limitMiB:s.budget!.limitMiB})}>
+          {{auto:"Авто",eco:"Всегда",normal:"Выключен"}[mode]}</button>)}
+      </div>
+      <small>{r&&s.budget.mode==="auto"?(r.weak?"Экономия включена по характеристикам устройства. ":"Устройство работает в обычном режиме. "):""}
+        В режиме экономии очередь использует до 512 КиБ/с. Защита при перегреве, нехватке памяти, места и разряде батареи действует всегда.</small></>}
+  </details>;
+}
+
+function MonthlyTraffic(){
+  const {state:s,queue}=useDownloads();
+  const [draft,setDraft]=useState<string>();
+  const [saved,setSaved]=useState(false);
+  const b=s?.budget;
+  if(!s||!queue||!b)return null;
+  const used=b.received+b.sent,cap=b.limitMiB*1024**2;
+  const amount=draft??String(b.limitMiB);
+  const valid=/^\d{1,7}$/.test(amount)&&Number(amount)<=8388608;
+  const edit=(n:string)=>{setDraft(n);setSaved(false);};
+  const date=new Date(b.month+"-01T00:00:00Z");
+  date.setUTCMonth(date.getUTCMonth()+1);
+  const next=date.toLocaleDateString("ru-RU",{day:"numeric",month:"long",timeZone:"UTC"});
+  return <details className="nc-resource nc-budget" data-month-budget={b.limitMiB} data-month-used={used}
+    data-month-blocked={b.blocked}>
+    <summary><CalendarClock size={16}/><b>Трафик за месяц</b>
+      <span>{fmt(used)}{cap?" / "+fmt(cap):""}</span><ChevronDown size={15}/></summary>
+    {cap>0&&<progress value={Math.min(used,cap)} max={cap} aria-label="Использован месячный лимит"/>}
+    <div className="nc-effective"><span>Получено · {fmt(b.received)}</span><span>Отдано · {fmt(b.sent)}</span></div>
+    <div className="nc-effective"><b>{cap?"Осталось "+fmt(Math.max(0,cap-used)):"Без ограничения"}</b><span>Сброс {next} · UTC</span></div>
+    <label className="nc-cap">Лимит, МиБ<input type="number" min="0" max="8388608" step="1" inputMode="numeric"
+      data-month-limit value={amount} onChange={e=>edit(e.target.value)}/></label>
+    <div className="nc-presets">{[0,1,5,20,50].map(n=>
+      <button key={n} type="button" aria-pressed={valid&&Number(amount)===n*1024} onClick={()=>edit(String(n*1024))}>
+        {n?n+" ГиБ":"Без лимита"}</button>)}</div>
+    {!valid&&<small role="alert">Укажите целое число от 0 до 8 388 608 МиБ.</small>}
+    {valid&&Number(amount)>0&&Number(amount)*1024**2<=used&&<small>Выбранный лимит уже исчерпан. Новые передачи публикаций будут остановлены.</small>}
+    <button className="nc-apply" type="button" data-month-save disabled={s.busy||!s.online||!valid||Number(amount)===b.limitMiB}
+      onClick={async()=>{if(await queue.budget({mode:b.mode,limitMiB:Number(amount)})){setDraft(undefined);setSaved(true);}}}>
+      <Check size={15}/>Сохранить лимит</button>
+    {saved&&<small role="status">Лимит сохранён</small>}
+    <small>Приём и раздача публикаций в этом профиле, включая просмотр и повторы. Блоки учитываются заранее, до 256 КиБ за раз. Звонки, сообщения и служебный трафик сюда не входят. 0 отключает лимит.</small>
   </details>;
 }
 
@@ -132,12 +177,14 @@ export default function NetworkCenter({children}:{children:ReactNode}){
       <span>{!s.online?"Подключение профиля…":s.call?"Приоритет звонка · Передачи на паузе":s.outside?"Перерыв по расписанию":hours(rule)}</span>
     </div>
     <Resources/>
+    <MonthlyTraffic/>
+    {s.budget?.blocked&&<div className="nc-constraint" role="status">Месячного лимита недостаточно для следующего блока. Увеличьте лимит или дождитесь нового месяца.</div>}
     {s.online&&!s.call&&!!s.resources?.flags.length&&<div className="nc-constraint" role="status">
       <span>{s.resources.flags.map(key=>causes[key]).join(" · ")}</span>
-      <b>{resourcePause(s.resources)||s.outside||s.paused?"Очередь на паузе":"До "+fmt(effectiveLimit(s.limit,s.resources)*1024)+"/с"}</b>
+      <b>{resourcePause(s.resources)||s.outside||s.paused||s.budget?.blocked?"Очередь на паузе":"До "+fmt(effectiveLimit(s.limit,s.resources)*1024)+"/с"}</b>
     </div>}
     <Traffic/>
-    <div className="nc-share"><span>{rule.sharingPaused?"Раздача приостановлена":"Раздача по разрешениям"}</span>
+    <div className="nc-share"><span>{s.budget?.blocked?"Раздача на паузе по лимиту":rule.sharingPaused?"Раздача приостановлена":"Раздача по разрешениям"}</span>
       <button type="button" data-net-share aria-pressed={rule.sharingPaused} disabled={!s.online||s.busy}
         onClick={()=>void queue.schedule({...rule,sharingPaused:!rule.sharingPaused})}>
         {rule.sharingPaused?<Play size={14}/>:<Pause size={14}/>}{rule.sharingPaused?"Снять паузу":"Пауза раздачи"}</button></div>

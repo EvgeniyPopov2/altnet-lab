@@ -139,7 +139,19 @@ def main(installed=None,nodes=nodes):
         result['events'].append(row)
         print(row,flush=True)
     def receive(node,status):
-        raw=guests[node].stdout.readline()
+        # Локальный запрос состояния карточек не должен удерживать весь стенд,
+        # если при зависании ВМ SSH оставил открытым промежуточный канал.
+        stream=guests[node].stdout
+        if status=="cards":
+            channel=stream.channel
+            previous=channel.gettimeout()
+            try:
+                channel.settimeout(45)
+                raw=stream.readline()
+            finally:
+                channel.settimeout(previous)
+        else:
+            raw=stream.readline()
         if not raw or len(raw)>250000:raise RuntimeError('No response from '+node)
         packet=json.loads(raw)
         if packet.get('status')=='failed':

@@ -87,6 +87,7 @@ export type MovieTransfer={
   ticket:number;
   limited:()=>boolean;
   before:(bytes:number)=>Promise<void>;
+  retryBlock:(attempt:number)=>Promise<void>;
   received:(bytes:number,position:number)=>void;
   verified:(bytes:number)=>void;
 };
@@ -123,8 +124,17 @@ async function fromIndex(root:string,profile:PrivacyProfile,raw:ArrayBuffer,tran
       const got=new Set<string>();
       for(const [id,length] of unique){
         if(got.has(id))continue;
-        await transfer.before(length);
-        const data=await read([id]);
+        // Короткий обрыв в конце тома не должен стоить ещё 31 оплаченного блока.
+        // Верификация вне цикла. Повреждённые ответы не повторяем здесь.
+        let data:ArrayBuffer;
+        for(let attempt=0;;attempt++){
+          await transfer.before(length);
+          try{data=await read([id]);break;}
+          catch(error){
+            if(attempt>=2)throw error;
+            await transfer.retryBlock(attempt);
+          }
+        }
         const {blocks}=await volumeBlocks(new Uint8Array(data),volume,[id]);
         replies.push(data);
         let useful=0;

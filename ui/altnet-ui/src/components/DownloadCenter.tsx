@@ -58,10 +58,10 @@ export function TransferList({compact=false}:{compact?:boolean}){
     {items.map((item,index)=>{
       const {root,paused,damaged}=item,run=active?.root===root?active:undefined;
       const row=run??item,retry=s.retries[root];
-      const status=damaged?"Повреждена запись":paused?"Приостановлено":s.paused?"Пауза очереди":s.call?"Приоритет звонка":s.outside?"По расписанию":resourcePause(s.resources)?"Автопауза":run?
+      const status=damaged?"Повреждена запись":paused?"Приостановлено":s.paused?"Пауза очереди":s.call?"Приоритет звонка":s.outside?"По расписанию":s.budget?.blocked?"Лимит на месяц":resourcePause(s.resources)?"Автопауза":run?
         (run.speed?"Загрузка":"Подключение…"):retry?"Ждём повторной попытки":"В очереди";
       const progress=row.total?Math.min(100,Math.floor(row.done*100/row.total)):0;
-      return <article key={root} data-queue-job={root} data-queue-state={paused||s.paused||s.call||s.outside||resourcePause(s.resources)?"paused":run?"running":retry?"waiting":"queued"}
+      return <article key={root} data-queue-job={root} data-queue-state={paused||s.paused||s.call||s.outside||s.budget?.blocked||resourcePause(s.resources)?"paused":run?"running":retry?"waiting":"queued"}
         data-queue-present={row.present} data-queue-count={row.count} data-queue-speed={run?.speed??0}>
         <div className="an-transfer-title">{item.stage?<Globe2 size={17}/>:<FileVideo2 size={17}/>}
           <strong title={root}>{row.title||root}</strong><b>{row.total?progress+"%":"…"}</b></div>
@@ -70,7 +70,7 @@ export function TransferList({compact=false}:{compact?:boolean}){
         <progress aria-label={row.title||"Загрузка"} max={row.total||1} value={row.done}/>
         <div className="an-transfer-info"><span>{row.total?fmt(row.done)+" из "+fmt(row.total):"Сайт офлайн"}</span>
           {row.count>0&&<span>{row.present} из {row.count} {item.stage?"блоков":"томов"}</span>}</div>
-        {retry&&!paused&&!s.paused&&<small>Проверьте место и доступность источника. Следующая попытка в {new Date(retry.at).toLocaleTimeString("ru-RU")}.</small>}
+        {retry&&!paused&&!s.paused&&!s.budget?.blocked&&<small>Проверьте место и доступность источника. Следующая попытка в {new Date(retry.at).toLocaleTimeString("ru-RU")}.</small>}
         <div className="an-transfer-buttons">
           {!damaged&&<button type="button" data-queue-toggle disabled={!s.online||s.busy}
             onClick={()=>void queue.control(paused?"run":"pause",root)}>
