@@ -6,10 +6,11 @@ import TorCopies from "./TorCopies";
 import {CopyGoal,SpaceMeter,type Space} from "./StorageOverview";
 import MovieLibrary from "./MovieLibrary";
 import {fmt} from "./storageFormat";
+import {watchCopies} from "./watchCopies";
 
 type Permissions={automatic:boolean;distribute:boolean;extend?:boolean;assist?:boolean;accept?:boolean};
 type Usage = Space & {directory?:string;count?:number;contacts?:Permissions;
-  stats?:{copies:number;target?:number;relief:number;published:boolean;stored:number;received:number;indirect?:boolean;viaStored?:number;assisting?:boolean}};
+  stats?:{copies:number;target?:number;relief:number;published:boolean;stored:number;received:number;indirect?:boolean;viaStored?:number;assisting?:boolean;speedChoices?:number;chosenKiBps?:number;alternativeKiBps?:number}};
 const gib=2**30;
 
 export default function NetworkStorage({panic}:{panic:boolean}){
@@ -40,17 +41,15 @@ export function Storage({embedded=false}:{embedded?:boolean}){
   },[open,refresh]);
   useEffect(()=>{
     if(!open || busy)return;
-    let active=true,reading=false;
-    const timer=setInterval(async()=>{
-      if(document.hidden||reading)return;
-      reading=true;
+    let active=true;
+    const read=async()=>{
+      if(document.hidden)return;
       try{
         const [u]=await window.altNetRecords!.batch("replica-settings",[{op:"status",key:""}]);
         if(active)setUsage(u as Usage);
       }catch{if(active)setUsage(undefined);}
-      finally{reading=false;}
-    },12000);
-    return ()=>{active=false;clearInterval(timer);};
+    };
+    return watchCopies(read,12000,()=>{active=false;});
   },[open,busy]);
   function invalidate(){setConfirm(false);revision.current++;setChecked(undefined);setNote("");}
   async function perform(op:"configure"|"pin"|"unpin"|"contacts"){
@@ -124,6 +123,7 @@ export function Storage({embedded=false}:{embedded?:boolean}){
               "Ждём подтверждения от знакомого."}</p>}</>:
             <p>Ожидаем публикацию для Yggdrasil с CID из вашей карточки.</p>}
         </div>}
+        {!!usage.stats?.speedChoices&&<p data-fast-speed>Выбор по скорости · {usage.stats.speedChoices}. Последнее сравнение · {usage.stats.chosenKiBps} и {usage.stats.alternativeKiBps} КиБ/с.</p>}
         {usage.contacts.automatic && <p data-fast-traffic>Принято за сеанс · {usage.stats?.stored??0} · {fmt(usage.stats?.received??0)}</p>}
         {usage.contacts.assist&&usage.stats?.assisting&&<p data-fast-help>Копия предложена добровольцу.</p>}
         {usage.contacts.accept&&<p data-fast-received>По рекомендации за сеанс · {usage.stats?.viaStored??0}</p>}

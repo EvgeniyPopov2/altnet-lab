@@ -27,7 +27,7 @@ from anonymous_tor_session import PrivateTorSession
 import anonymous_tor_session as platform_tor
 from bridge_tor import command
 from site_onion import onion_address, site_cid, MAX_CAR
-from anonymous_reputation_transport import SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS
+from anonymous_reputation_transport import RECEIPTS, SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS
 from mailbox_bridge import BridgeLease, direct_allowed
 
 
@@ -1021,7 +1021,7 @@ async def serve_copy(writer, local, cid, current, group=None, *, offset=0, selec
     return time.monotonic()-started
 
 
-async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False, balance=False, neighbors=False, follow=False, progressive=False, streams=False):
+async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False, balance=False, neighbors=False, follow=False, progressive=False, streams=False, receipt=None, request_card=False):
     request = await _read(reader)
     if not current() or not isinstance(request, dict):
         raise ValueError()
@@ -1087,16 +1087,34 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
             if set(request) not in ({"cid"},{"replica"}):raise ValueError()
             selection(select)
         if not current():raise ValueError()
-        await serve_payload(request,writer,local,current,sends,copies,distribution,peer,standby,signer,healing,balance,neighbors,select)
+        ask=bool(receipt and request_card and set(request) in ({"mirror"},{"stripe"}))
+        delivered=await serve_payload(request,writer,local,current,sends,copies,distribution,peer,standby,signer,healing,balance,neighbors,select,ask)
         if not current():return
         if select is None or turn==31:
             # В asyncio 3.10 ранний close_notify может оборвать resume_reading,
             # пока получатель дочитывает хвост CAR с ограничением скорости.
             # Слот sends уже свободен. Закрытие потока не подтверждает запись.
-            if reader is not None:
+            if delivered and receipt:
+                # Только v12 и успешная передача по запросу размещения.
+                # Получатель отвечает после проверки и устойчивой записи.
+                try:
+                    # drain() отражает буфер локального Tor. Медленный получатель
+                    # может ещё дочитывать мегабайты. Срок записи (13 с) отсчитывает
+                    # сам хранитель после последнего байта. Общая граница — 110 с.
+                    offer=await asyncio.wait_for(_read(reader,header_timeout=65),70)
+                    if not isinstance(offer,dict) or not current():raise ValueError()
+                    token=None
+                    if ask:
+                        size=offer.pop("cardBytes",None)
+                        if type(size) is not int or not 0<size<=CARD_LIMIT:raise ValueError()
+                        token=await asyncio.wait_for(reader.readexactly(size),12)
+                    if current() and await receipt(*delivered,offer,token):return
+                except (ValueError,TypeError,KeyError,OSError,asyncio.TimeoutError,asyncio.IncompleteReadError):
+                    pass
+            elif reader is not None:
                 try:await asyncio.wait_for(reader.read(1),8)
                 except (asyncio.TimeoutError,ConnectionError):pass
-            return
+            return delivered
         try:
             more=await asyncio.wait_for(_read(reader),18 if streams else 9)
         except (asyncio.IncompleteReadError,asyncio.TimeoutError):
@@ -1106,7 +1124,7 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
         request=more
 
 
-async def serve_payload(request,writer,local,current,sends,copies,distribution,peer,standby,signer,healing,balance,neighbors,select):
+async def serve_payload(request,writer,local,current,sends,copies,distribution,peer,standby,signer,healing,balance,neighbors,select,ask=False):
     if traffic.window:await traffic.window.require_budget()
     if not traffic.allowed(True):raise ValueError()
     if neighbors and distribution is not None and set(request) in ({"via"},{"via","offset"}) and not sends.locked():
@@ -1164,14 +1182,14 @@ async def serve_payload(request,writer,local,current,sends,copies,distribution,p
                 if not current() or publication_offer(local)!=plan:raise ValueError()
                 key=ed25519.Ed25519PrivateKey.from_private_bytes(raw(signer))
                 sig=key.sign(compact_manifest(cid,group,info.st_size,hashlib.sha256(pair).digest()))
-                await _write(writer,{"size":len(pair)})
+                await _write(writer,{"size":len(pair),**({"sendCard":True} if ask else {})})
                 for pos in range(0,len(pair),SITE_CHUNK):
                     if not current() or publication_offer(local)!=plan:raise ValueError()
                     await traffic.reserve(pos,len(pair)-pos,True)
                     await traffic.write(writer,pair[pos:pos+SITE_CHUNK])
                 if not current() or publication_offer(local)!=plan:raise ValueError()
                 await _write(writer,{"group":group,"signature":b64(sig)})
-                return
+                return cid,group
             source=stream
             if select is not None:
                 import io
@@ -1183,7 +1201,7 @@ async def serve_payload(request,writer,local,current,sends,copies,distribution,p
                 remaining=len(subset)
             else:
                 remaining=info.st_size
-            await _write(writer, {"size": remaining})
+            await _write(writer, {"size": remaining,**({"sendCard":True} if ask else {})})
             payload_size=remaining
             while remaining:
                 if (not current() or active_publication(cid, local["items"]) != path or
@@ -1211,6 +1229,7 @@ async def serve_payload(request,writer,local,current,sends,copies,distribution,p
                 key=ed25519.Ed25519PrivateKey.from_private_bytes(raw(signer))
                 sig=key.sign(manifest(cid,group,info.st_size,digest.digest()))
                 await _write(writer,{"group":group,"signature":b64(sig)})
+            if mirror:return cid,group if stripe else None
 
 
 class Showcase:
@@ -1233,11 +1252,105 @@ class Showcase:
         self.refresh_requested = asyncio.Event()
         self.refresh_allowed = 0
         self.first_inventory = True
+        self.receipt = self.receipt_timer = None
+        self.post_commit = None
+        self.receipt_version = 0
+        self.card_verified = False
+        self.full_refresh = False
+
+    def drop_commit(self):
+        if self.post_commit:
+            _,writer,timer,_=self.post_commit
+            self.post_commit=None
+            timer.cancel()
+            writer.close()
+
+    def hold_commit(self,cid,writer,send_card=False):
+        self.drop_commit()
+        timer=asyncio.get_running_loop().call_later(13,self.drop_commit)
+        self.post_commit=(cid,writer,timer,send_card)
+
+    async def committed(self,cid):
+        # Вход только из нативного обработчика после saveMirror. Не открываем
+        # новое соединение. Метки берём из текущего состояния хранилища.
+        slot=self.post_commit
+        if not slot or slot[0]!=cid:return
+        try:
+            if not self.current() or traffic.priority:return
+            busy=self.distribution and self.distribution.outgoing.active(time.monotonic())
+            offer=await asyncio.to_thread(replica_tags,self.route["showcase"],True,True,busy)
+            if (self.post_commit is slot and self.current() and not traffic.priority and offer):
+                card=self.route["showcase"]["token"].encode("ascii") if slot[3] else None
+                if card:
+                    if len(card)>CARD_LIMIT:return
+                    offer=dict(offer,cardBytes=len(card))
+                await asyncio.wait_for(_write(slot[1],offer),2)
+                if card and self.current() and self.post_commit is slot:
+                    slot[1].write(card)
+                    await asyncio.wait_for(slot[1].drain(),2)
+        except (ValueError,TypeError,KeyError,RuntimeError,OSError,asyncio.TimeoutError):
+            pass
+        finally:
+            if self.post_commit is slot:self.drop_commit()
+
+    async def verify_receipt(self,confirm,cid,group,offer,token):
+        # При первой встрече входящее соединение иногда опережает исходящий
+        # запрос карточки. До проверки подписи в нативном профиле копию не считаем.
+        check_tags(offer,True)
+        if not self.card_verified:
+            if not token or not self.current():return False
+            ident=hashlib.sha256(token).hexdigest()
+            if not await confirm(self.index,"showcase",ident,self.current,token=token.decode("ascii")):return False
+            self.card_verified=True
+        return self.accept_receipt(cid,group,offer)
+
+    def accept_receipt(self,cid,group,offer):
+        check_tags(offer,True)
+        if not offer or not self.current() or not self.distribution:return False
+        plan=publication_offer(self.route["showcase"])
+        if not plan or plan["cid"]!=cid or bool(plan.get("striped"))!=(group is not None):return False
+        if group is None:
+            if not matches_copy(offer,cid):return False
+        elif part_tag(offer["salt"],cid,group) not in offer["tags"]:return False
+        self.receipt_version+=1
+        self.latest_offer=offer
+        self.update_distribution(offer,None)
+        self.cancel_receipt()
+        emit(type="replicas",index=self.index,offer=offer,committed=True)
+        return True
+
+    def cancel_receipt(self):
+        if self.receipt_timer:self.receipt_timer.cancel()
+        self.receipt=self.receipt_timer=None
+
+    def expect_copy(self,cid,group):
+        # Передача не доказывает запись. Запрашиваем обычную подписанную
+        # карточку той же пары без передачи CID и без параллельного опроса.
+        if self.receipt==(cid,group) or not self.current():return
+        self.cancel_receipt()
+        self.receipt=(cid,group)
+        self.receipt_timer=asyncio.get_running_loop().call_later(1.25,self.check_receipt,(6,12))
+
+    def check_receipt(self,delays):
+        if not self.receipt:return
+        cid,group=self.receipt
+        try:
+            plan=publication_offer(self.route["showcase"]) if self.current() else None
+        except (ValueError,TypeError,KeyError,OSError):
+            plan=None
+        if not plan or plan["cid"]!=cid or bool(plan.get("striped"))!=(group is not None):
+            self.cancel_receipt()
+            return
+        if not traffic.priority:self.refresh_requested.set()
+        if delays:
+            self.receipt_timer=asyncio.get_running_loop().call_later(delays[0],self.check_receipt,delays[1:])
+        else:self.cancel_receipt()
 
     def refresh_offers(self):
         now=time.monotonic()
         if self.current() and now>=self.refresh_allowed:
             self.refresh_allowed=now+30
+            self.full_refresh=True
             if self.first_inventory and not self.lookup.started:
                 # При явном открытии второй запрос описания должен поместиться
                 # в первые 38 с SOCKS, даже если хранитель публикует адрес заново.
@@ -1255,7 +1368,8 @@ class Showcase:
         if not self.refresh_requested.is_set():
             return False
         self.refresh_requested.clear()
-        return True
+        full,self.full_refresh=self.full_refresh,False
+        return full
 
     def drop_offer_channel(self):
         if self.offer_channel:
@@ -1314,6 +1428,8 @@ class Showcase:
             retained=False
             try:
                 protocol = _pin(writer, self.peer, showcase=True)
+                receipts=protocol==RECEIPTS
+                if receipts:protocol=STREAMS
                 if cached and protocol not in (FOLLOW,PROGRESSIVE,STREAMS):raise ValueError()
                 if (protocol not in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) or not self.current() or
                         (("stripe" in query or "part" in query) and protocol not in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS)) or
@@ -1344,6 +1460,9 @@ class Showcase:
                     yield reader, 0, None, "standby"
                     return
                 fields = {"size"}
+                send_card=bool(receipts and ("mirror" in query or "stripe" in query) and
+                               isinstance(header,dict) and header.get("sendCard") is True)
+                if send_card:fields.add("sendCard")
                 if "offset" in query:
                     if (not isinstance(header,dict) or type(header.get("offset")) is not int
                             or header["offset"]!=query["offset"]):raise ValueError()
@@ -1381,6 +1500,9 @@ class Showcase:
                         and (self.signed or header.get("copies")) and self.current()):
                     self.retain_offer_channel(reader,writer,header.get("copies"),5 if protocol==STREAMS else 3)
                     retained=True
+                elif receipts and header["size"] and ("mirror" in query or "stripe" in query) and self.current():
+                    self.hold_commit(query.get("mirror") or query["stripe"],writer,send_card)
+                    retained=True
                 elif "select" in query and self.current():
                     role="cid" if "cid" in query else "replica"
                     self.retain_offer_channel(reader,writer,(role,query[role],protocol==STREAMS),12 if protocol==STREAMS else 3)
@@ -1400,6 +1522,10 @@ class Showcase:
                     if offer:self.distribution.assign(self.route["group"],self.index,plan["cid"],offer)
                 else:
                     self.distribution.observe(self.route["group"], self.index, plan["cid"], offer)
+            if self.receipt and plan and plan["cid"]==self.receipt[0] and offer:
+                cid,group=self.receipt
+                if (matches_copy(offer,cid) if group is None else part_tag(offer["salt"],cid,group) in offer["tags"]):
+                    self.cancel_receipt()
             if seed and local.get("scope"):
                 network_store = replica_store()
                 state = network_store.tor_state(local["scope"])
@@ -1415,6 +1541,7 @@ class Showcase:
         while self.current():
             try:
                 async with slots:
+                    version=self.receipt_version
                     async with self.request({"card": known}, CARD_LIMIT) as (reader, size, offer, seed):
                         if not size and not known:
                             raise ValueError()
@@ -1425,7 +1552,10 @@ class Showcase:
                                                  token=data.decode("ascii")):
                                 raise ValueError()
                             known = ident
+                            self.card_verified=True
                         if not self.current():return
+                        # Опрос мог начаться до получения подтверждения в другом потоке.
+                        if version!=self.receipt_version:continue
                         self.latest_offer=offer
                         direct=self.update_distribution(offer,seed)
                         held=None
@@ -1449,6 +1579,7 @@ class Showcase:
                     # Запрос, пришедший во время подключения, уже обслужен.
                     # Не открываем вторую цепочку сразу после успешного ответа.
                     self.first_inventory=False
+                    self.full_refresh=False
                     self.refresh_requested.clear()
                     self.lookup.EARLY_RETRY_SECONDS=RecipientLookup.EARLY_RETRY_SECONDS
                     self.lookup.STALL_SECONDS=4
@@ -1734,6 +1865,12 @@ async def serve():
                     traffic.priority=data["voicePriority"]
                     if traffic.priority:
                         for task in list(downloads.values()):task.cancel()
+                    continue
+                if "copyStored" in data:
+                    index=data["copyStored"]
+                    if set(data)!={"copyStored","cid"} or type(index) is not int:return
+                    if listening.is_set() and index in catalogs:
+                        await catalogs[index].committed(site_cid(data["cid"]))
                     continue
                 if 'refreshOffers' in data:
                     indexes=data["refreshOffers"]
@@ -2052,18 +2189,26 @@ async def serve():
                 stack.callback(channel.close)
                 share = None
                 if r.get('showcase'):
-                    srv.set_alpn_protocols([STREAMS, PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
+                    srv.set_alpn_protocols([RECEIPTS, STREAMS, PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
                     _, ctx = contexts(local, peer)
-                    ctx.set_alpn_protocols([STREAMS, PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
+                    ctx.set_alpn_protocols([RECEIPTS, STREAMS, PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
                     catalog = Showcase(tor, auth, r, peer, ctx, current, spares, distribution)
                     stack.callback(catalog.drop_offer_channel)
+                    stack.callback(catalog.cancel_receipt)
+                    stack.callback(catalog.drop_commit)
                     catalogs[r['index']] = catalog
                     tasks.append(asyncio.create_task(catalog.poll(confirm, polls)))
                     async def share(reader, writer, protocol):
+                        receipt=None
+                        if protocol==RECEIPTS:
+                            protocol=STREAMS
+                            async def receipt(cid,group,offer,token):
+                                return await catalog.verify_receipt(confirm,cid,group,offer,token)
                         planner = distribution if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) and 'group' in r else None
-                        await asyncio.wait_for(serve_showcase(reader, writer, r['showcase'], current, sends,
+                        delivered=await asyncio.wait_for(serve_showcase(reader, writer, r['showcase'], current, sends,
                             protocol != SHOWCASE, planner, (r.get('group'), r['index']), protocol in (STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS),
-                            local['tls'] if protocol in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) else None, protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (NEIGHBORS,FOLLOW,PROGRESSIVE,STREAMS), protocol in (FOLLOW,PROGRESSIVE,STREAMS), protocol in (PROGRESSIVE,STREAMS), protocol==STREAMS), 110)
+                            local['tls'] if protocol in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) else None, protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (NEIGHBORS,FOLLOW,PROGRESSIVE,STREAMS), protocol in (FOLLOW,PROGRESSIVE,STREAMS), protocol in (PROGRESSIVE,STREAMS), protocol==STREAMS,receipt,not catalog.card_verified), 110)
+                        if delivered and planner and current():catalog.expect_copy(*delivered)
                 servers.append(await serve_onion_listener(service.listener.dup(), srv, peer, current=current,
                                                            save_verified=save, channel=channel, showcase=share))
                 queue = asyncio.Queue(maxsize=1)

@@ -1169,6 +1169,23 @@ def run():
                         os.fchmod(fd,0o500)
                         read_only=fd
                         send(status='read-only')
+                    elif op=='receipt-open':
+                        click(browser,'[data-tor-copies]')
+                        wait(lambda:visible('[data-copy-coverage]'),'ожидание отчёта',22)
+                        send(status='watching')
+                    elif op=='receipt-count':
+                        copies=browser.panel("""
+                          const report=win.document.querySelector('dialog[open] [data-copy-coverage]');
+                          return report&&report.getClientRects().length?Number(report.dataset.copyCoverage||0):-1;
+                        """)
+                        send(status='display',count=copies)
+                    elif op=='receipt-close':
+                        receipts=browser.panel("""
+                          const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
+                          return s.transfers?.commitReceipts||0;
+                        """)
+                        click(browser,'dialog[open] [data-copy-close]')
+                        send(status='closed',receipts=receipts)
                     elif op=='keeper-progress':
                         value=browser.panel("""
                           const [s]=await win.altNetRecords.batch('tor-replica-settings',Cu.cloneInto([{op:'status',key:''}],content));

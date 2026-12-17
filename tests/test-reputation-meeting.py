@@ -113,6 +113,137 @@ class TrafficPriority(unittest.IsolatedAsyncioTestCase):
 class Showcases(unittest.IsolatedAsyncioTestCase):
     cid = 'bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq'
 
+    async def test_v12_receipt_uses_held_stream_only_after_local_commit(self):
+        active=True
+        s=mail.Showcase(None,None,{"index":1,"showcase":{}},None,None,lambda:active)
+        self.addCleanup(s.drop_commit)
+        writer=Mock()
+        s.hold_commit(self.cid,writer)
+        with patch.object(mail,"replica_tags",return_value={"salt":"a"*32,"tags":["b"*64]}) as tags, \
+                patch.object(mail,"_write",AsyncMock()) as send:
+            await s.committed("not this transfer")
+            tags.assert_not_called()
+            send.assert_not_awaited()
+            await s.committed(self.cid)
+            send.assert_awaited_once_with(writer,tags.return_value)
+            writer.close.assert_called_once()
+            self.assertIsNone(s.post_commit)
+            await s.committed(self.cid)
+            s.hold_commit(self.cid,Mock())
+            active=False
+            await s.committed(self.cid)
+            self.assertEqual(send.await_count,1)
+            self.assertIsNone(s.post_commit)
+
+    async def test_v12_invalid_or_unrelated_inventory_cannot_confirm(self):
+        active=True
+        s=mail.Showcase(None,None,{"index":1,"group":2,"showcase":{}},None,None,lambda:active,distribution=Mock())
+        salt="a"*32
+        tag=hashlib.sha256(("altnet-replica-v1:"+salt+":"+self.cid).encode("ascii")).hexdigest()
+        offer={"salt":salt,"tags":[tag]}
+        with patch.object(mail,"publication_offer",return_value={"cid":self.cid,"bytes":42}) as plan, \
+                patch.object(mail,"emit") as emit,patch.object(mail,"repair_status",return_value=None):
+            self.assertFalse(s.accept_receipt(self.cid,None,{"salt":salt,"tags":["0"*64]}))
+            self.assertFalse(s.accept_receipt(self.cid,None,None))
+            with self.assertRaises(ValueError):s.accept_receipt(self.cid,None,dict(offer,cid=self.cid))
+            emit.assert_not_called()
+            self.assertTrue(s.accept_receipt(self.cid,None,offer))
+            emit.assert_called_once_with(type="replicas",index=1,offer=offer,committed=True)
+            plan.return_value=None
+            self.assertFalse(s.accept_receipt(self.cid,None,offer))
+            plan.return_value={"cid":self.cid,"bytes":42,"striped":True}
+            self.assertFalse(s.accept_receipt(self.cid,None,offer))
+            group=next(iter(mail.GROUPS))
+            self.assertFalse(s.accept_receipt(self.cid,group,offer))
+            self.assertTrue(s.accept_receipt(self.cid,group,dict(offer,tags=[mail.part_tag(salt,self.cid,group)])))
+            active=False
+            self.assertFalse(s.accept_receipt(self.cid,None,offer))
+            self.assertEqual(emit.call_count,2)
+
+    async def test_v12_receipt_before_card_requires_native_signature_check(self):
+        s=mail.Showcase(None,None,{"index":1,"group":2,"showcase":{}},None,None,lambda:True,distribution=Mock())
+        salt="a"*32
+        tag=hashlib.sha256(("altnet-replica-v1:"+salt+":"+self.cid).encode("ascii")).hexdigest()
+        offer={"salt":salt,"tags":[tag]}
+        confirm=AsyncMock(side_effect=[False,True])
+        with patch.object(mail,"publication_offer",return_value={"cid":self.cid,"bytes":42}), \
+                patch.object(mail,"emit") as emit,patch.object(mail,"repair_status",return_value=None):
+            self.assertFalse(await s.verify_receipt(confirm,self.cid,None,offer,None))
+            self.assertFalse(await s.verify_receipt(confirm,self.cid,None,offer,b"invalid"))
+            self.assertFalse(s.card_verified)
+            emit.assert_not_called()
+            self.assertTrue(await s.verify_receipt(confirm,self.cid,None,offer,b"signed"))
+            confirm.assert_awaited_with(1,"showcase",hashlib.sha256(b"signed").hexdigest(),s.current,token="signed")
+            self.assertTrue(s.card_verified)
+            self.assertTrue(await s.verify_receipt(confirm,self.cid,None,offer,None))
+            self.assertEqual(confirm.await_count,2)
+
+    async def test_v12_signed_card_is_optional_and_bounded(self):
+        s=mail.Showcase(None,None,{"index":1,"showcase":{"token":"signed"}},None,None,lambda:True)
+        writer=Mock(drain=AsyncMock())
+        s.hold_commit(self.cid,writer,True)
+        offer={"salt":"a"*32,"tags":["b"*64]}
+        with patch.object(mail,"replica_tags",return_value=offer),patch.object(mail,"_write",AsyncMock()) as send:
+            await s.committed(self.cid)
+            send.assert_awaited_once_with(writer,dict(offer,cardBytes=6))
+            writer.write.assert_called_once_with(b"signed")
+        for size in (True,0,mail.CARD_LIMIT+1,6):
+            reader=Mock(readexactly=AsyncMock(return_value=b"signed"))
+            ack=AsyncMock(return_value=True)
+            with patch.object(mail,"_read",AsyncMock(side_effect=[{"mirror":self.cid},dict(offer,cardBytes=size)])), \
+                    patch.object(mail,"serve_payload",AsyncMock(return_value=(self.cid,None))):
+                await mail.serve_showcase(reader,Mock(),{},lambda:True,None,receipt=ack,request_card=True)
+                if size==6:ack.assert_awaited_once_with(self.cid,None,offer,b"signed")
+                else:
+                    ack.assert_not_awaited()
+                    reader.readexactly.assert_not_awaited()
+
+    async def test_v12_falls_back_to_inventory_when_receipt_lost(self):
+        for answer,ok in [(None,False),({"tags":[]},False),({"tags":["tag"]},True)]:
+            ack=AsyncMock(return_value=ok)
+            with patch.object(mail,"_read",AsyncMock(side_effect=[{"mirror":self.cid},answer or asyncio.IncompleteReadError(b"",4)])), \
+                    patch.object(mail,"serve_payload",AsyncMock(return_value=(self.cid,None))):
+                result=await mail.serve_showcase(Mock(),Mock(),{},lambda:True,None,receipt=ack)
+                self.assertEqual(result,None if ok else (self.cid,None))
+                if answer:ack.assert_awaited_once_with(self.cid,None,answer,None)
+                else:ack.assert_not_called()
+
+    async def test_receipt_requires_inventory_and_coalesces(self):
+        planner=Mock()
+        s=mail.Showcase(None,None,{"index":1,"group":2,"showcase":{}},None,None,lambda:True,distribution=planner)
+        self.addCleanup(s.cancel_receipt)
+        salt="a"*32
+        tag=hashlib.sha256(("altnet-replica-v1:"+salt+":"+self.cid).encode("ascii")).hexdigest()
+        with patch.object(mail,"publication_offer",return_value={"cid":self.cid,"bytes":42}),patch.object(mail,"repair_status",return_value=None):
+            s.expect_copy(self.cid,None)
+            timer=s.receipt_timer
+            s.expect_copy(self.cid,None)
+            self.assertIs(s.receipt_timer,timer)
+            timer.cancel()
+            s.check_receipt((6,12))
+            self.assertTrue(s.refresh_requested.is_set())
+            self.assertFalse(await s.wait_for_refresh(0.1))
+            planner.observe.assert_not_called()
+            s.update_distribution(None,None)
+            self.assertTrue(s.receipt)
+            s.update_distribution({"salt":salt,"tags":[tag]},None)
+            self.assertIsNone(s.receipt_timer)
+            self.assertIsNone(s.receipt)
+
+    async def test_receipt_cancels_on_lock_revocation_or_exhaustion(self):
+        s=mail.Showcase(None,None,{"index":1,"showcase":{}},None,None,lambda:True)
+        for plan,active,expected in [(None,True,False),({"cid":self.cid},False,False),
+                                     ({"cid":self.cid,"striped":True},True,False),({"cid":self.cid},True,True)]:
+            s.current=lambda:True
+            s.expect_copy(self.cid,None)
+            s.current=lambda:active
+            with patch.object(mail,"publication_offer",return_value=plan):
+                timer=s.receipt_timer
+                s.check_receipt(())
+                self.assertTrue(timer.cancelled())
+                self.assertIsNone(s.receipt)
+                self.assertEqual(s.refresh_requested.is_set(),expected)
+
     async def test_offer_refresh_bounded_and_stopped_on_lock(self):
         active=True
         s=mail.Showcase(None,None,{"index":1},None,None,lambda:active)
@@ -944,8 +1075,9 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
             (root/(self.cid+".car")).write_bytes(b"hello")
             async def request(owner,device):
                 writer=Mock(drain=AsyncMock())
-                await mail.serve_showcase(None,writer,local,lambda:True,slots,True,planner,(owner,device))
+                delivered=await mail.serve_showcase(None,writer,local,lambda:True,slots,True,planner,(owner,device))
                 content=b"".join(c.args[0] for c in writer.write.call_args_list)
+                self.assertEqual(delivered,(self.cid,None) if content else None)
                 self.assertEqual(header.await_args.args[1],{"size":len(content)})
                 return content
             self.assertEqual(await request(0,0),b"hello")

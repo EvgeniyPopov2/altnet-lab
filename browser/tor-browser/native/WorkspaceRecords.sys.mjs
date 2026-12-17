@@ -263,6 +263,9 @@ async function securitySnapshot(panel,inner,legacy) {
   return privateSession && (privateSession.panel!==panel||privateSession.inner!==inner)?
     Object.freeze({...state,sessionLocked:true}):state;
 }
+function notifyCopies(panel,inner){
+  try{panel.messageManager?.sendAsyncMessage("AltNet:CopiesChanged",{inner});}catch{}
+}
 function notifySecurity() {
   for(const panel of securityPanels)try{panel.messageManager.sendAsyncMessage("AltNet:SecurityChanged");}catch{}
 }
@@ -506,6 +509,7 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
             if(!status.online || !status.items?.some(row=>row.cid===cid && row.group===group && row.bytes===expected))
               throw Object.assign(Error(),{retryMirror:true});
           }:undefined,
+          copiesChanged:()=>{if(privateSession===owner)notifyCopies(panel,inner);},
           failedRollback:()=>{securityFailed=true;notifySecurity();},
           changed:revoked=>{
             if(revoked){voice.release();closeAir();}
@@ -798,7 +802,10 @@ async function airCommand(msg, op, raw, internal=false) {
     }
     if(op==="airPoll" && result.value?.replicas && current.owner){
       const {pending,...stats}=result.value.replicas;
+      const prior=current.stats;
       current.stats=stats;
+      if(["stored","copies","published","target","relief","indirect","speedChoices"].some(k=>stats[k]!==prior?.[k]))
+        notifyCopies(panel,inner);
       delete result.value.replicas;
       if(pending && !current.active && !current.mirroring){
         current.mirroring=true;

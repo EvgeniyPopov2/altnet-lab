@@ -74,6 +74,10 @@ def main(installed=None,nodes=nodes):
         clips=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode","--hd"] if encode else []),cwd=root/"ui/altnet-ui",timeout=60))
         assert len(clips)==(1 if encode else 2) and all(0<len(c)<3500000 for c in clips)
     rate='--keeper-rate' in sys.argv[3:]
+    timing='--receipt-time' in sys.argv[3:]
+    if timing:
+        assert rate
+        sys.argv.remove('--receipt-time')
     album='--keeper-album' in sys.argv[3:]
     if album:
         assert rate
@@ -394,6 +398,38 @@ def main(installed=None,nodes=nodes):
                 for n,m in batch:order(n,'cards',m)
                 for n,m in batch:receive(n,'done')
                 until(lambda rows:all(r['phase']=='listening' for r in rows),180)
+            if timing:
+                # Только чтение открытой панели. Координатор не обновляет данные автора.
+                order('node1','receipt-open')
+                receive('node1','watching')
+                watch_start=time.monotonic()
+                saved={}
+                displayed={}
+                last=-1
+                while time.monotonic()-watch_start<180:
+                    for holder in ('node2','node3'):order(holder,'keeper-progress')
+                    for holder in ('node2','node3'):
+                        incoming,placed,items,*_=receive(holder,'progress')['counts']
+                        if items==1 and placed==incoming==len(showcase):
+                            saved.setdefault(holder,round(time.monotonic()-watch_start,3))
+                    order('node1','receipt-count')
+                    current=receive('node1','display')['count']
+                    assert current in (0,1,2)
+                    if current!=last:
+                        last=current
+                        displayed.setdefault(current,round(time.monotonic()-watch_start,3))
+                        log(dict(visibleCopies=current,seconds=displayed[current],saved=dict(saved)))
+                    if current==2 and len(saved)==2:break
+                    time.sleep(.4)
+                assert len(saved)==2 and 2 in displayed
+                result['receiptTiming']=dict(saved=saved,visible=displayed,
+                    lagSeconds=round(max(0,displayed[2]-max(saved.values())),3),manualRefresh=False)
+                log(result['receiptTiming'])
+                order('node1','receipt-close')
+                receipts=receive('node1','closed')['receipts']
+                result['receiptTiming']['directReceipts']=receipts
+                log(dict(directReceipts=receipts))
+                assert receipts==2
             wait_cards([[k,k] for k in counts])
             if movie:
                 order('node1','movie-publish')

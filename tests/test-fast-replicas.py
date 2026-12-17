@@ -52,6 +52,129 @@ class Fast(unittest.IsolatedAsyncioTestCase):
             self.manager.observe(p,dict(salt=salt,tags=[fast.tag(salt,cid(root))]))
         return cid(root),[cid(k) for k,_ in raw],data
 
+    async def test_real_block_rates_and_failed_peer(self):
+        m=self.manager
+        a,b=self.peers[:2]
+        for p in (a,b):m.observe(p,self.plan)
+        def record(value):
+            key=b"\x01\x55\x12\x20"+hashlib.sha256(value).digest()
+            n=len(key)+len(value)
+            return bytes((128|n&127,128|(n>>7)&127,n>>14))+key+value
+        data=self.data+record(b"z"*131072)
+        self.sync.fetch_copy.side_effect=[data,data[:-1]+b"!",data]
+        m.lookup(self.cid)
+        await m.download["task"]
+        self.assertEqual(m.samples,1)
+        m.discard(m.download)
+        m.lookup(self.cid)
+        await m.download["task"]
+        self.assertEqual(m.download["data"],data)
+        self.assertEqual(m.samples,2)
+        self.assertNotIn(b["dev"],m.rates)
+        self.assertIn(b["dev"],m.slow_until)
+        self.assertEqual([x.args[0] for x in self.sync.fetch_copy.await_args_list],[a,b,a])
+
+    async def test_prefer_fast_holder_skip_slow_split_and_keep_fallback(self):
+        cid,ids,data=self.two_blocks()
+        m=self.manager
+        a,b=self.peers[:2]
+        m.measured(a,True,131072,2)
+        m.measured(b,True,131072,0.5)
+        self.sync.fetch_copy.side_effect=[data,OSError(),data]
+        m.lookup(cid,ids)
+        await m.download["task"]
+        self.sync.fetch_copy.assert_awaited_once()
+        self.assertEqual(self.sync.fetch_copy.await_args.args[0],b)
+        self.assertEqual(m.download["data"],data)
+        self.assertEqual(m.report()["speedChoices"],1)
+        self.assertEqual(m.last_choice,(256,64))
+        m.discard(m.download)
+        m.lookup(cid,ids)
+        await m.download["task"]
+        self.assertEqual(m.download["source"],a["dev"])
+        self.assertEqual(m.choices,1)
+        self.assertEqual(m.dual_reads,0)
+
+    def test_expiry_route_relief_and_owner_boundaries(self):
+        m=self.manager
+        a,b=self.peers[:2]
+        for p in (a,b):m.observe(p,self.plan)
+        m.measured(a,True,32000,1)
+        m.measured(a,True,131072,0)
+        self.assertFalse(m.samples)
+        m.measured(a,True,131072,2)
+        m.measured(b,True,131072,0.5)
+        now=fast.time.monotonic()
+        self.assertEqual(m.prefer_speed([a,b],now),(b["dev"],256,64))
+        m.offers[b["dev"]][1]["relief"]=True
+        self.assertIsNone(m.prefer_speed([a,b],now))
+        m.offers[b["dev"]][1].pop("relief")
+        m.slow_until[b["dev"]]=now+10
+        self.assertIsNone(m.prefer_speed([a,b],now))
+        self.assertFalse(m.rate(a,now+91))
+        b["route"]="changed"
+        self.assertFalse(m.rate(b,now))
+        b["id"]=a["id"]
+        m.measured(b,"changed",131072,1)
+        self.assertIsNone(m.prefer_speed([a,b],now+12))
+        m.observe(b,None)
+        self.assertFalse(m.rates)
+
+    async def test_confirmation_during_previous_exchange_cannot_be_postponed(self):
+        import contact_sync as cs
+        from unittest.mock import Mock
+        p=self.peers[0]
+        p.update(key=b"q"*32,route=("contact","digest"),delay=2,copy_version=1,next=0)
+        client=cs.Sync.__new__(cs.Sync)
+        client.copy_wake=asyncio.Event()
+        client.meeting=SimpleNamespace(batch=8,offers=lambda *_:([],{}))
+        client.self_device=self.id
+        client.peers={p["dev"]:p}
+        client.tokens={}
+        client.active=set()
+        client.open_peer=AsyncMock(return_value=(None,Mock()))
+        client.wanted=lambda:[]
+        client.accept_payload=lambda *_:None
+        client.payload=lambda *_:{"inventory":p["copy_version"]}
+        challenge="a"*64
+        received=[]
+        async def send(writer,message):
+            if "nonce" in message:
+                proof=cs.b64(cs.mac(p["key"],"server:"+message["nonce"]+challenge+p["route"][1]))
+                received.extend([dict(proof=proof,want=[],payload={},seen=None),{"ok":True}])
+            elif message["inventory"]==1:
+                p.update(copy_version=2,next=0)
+        async def read(_):return received.pop(0)
+        client.write=send
+        client.read=read
+        for changed in (True,False):
+            received.append(dict(challenge=challenge))
+            client.copy_wake.clear()
+            await client.exchange(p)
+            self.assertFalse(p["failed"])
+            self.assertEqual(p["next"]==0,changed)
+            self.assertEqual(client.copy_wake.is_set(),changed)
+
+    async def test_commit_updates_inventory_and_wakes_sender_once(self):
+        m=self.manager
+        store.set_consent(self.id,True,False)
+        p,q=self.peers[:2]
+        q.update(failed=True,next=93)
+        self.sync.copy_wake=asyncio.Event()
+        m.observe(p,self.plan)
+        await m.tick()
+        await m.download["task"]
+        self.assertFalse(m.announce())
+        self.sync.copy_wake.clear()
+        before=p.get("copy_version",0)
+        await m.command(dict(op="commit",id=m.report()["pending"],cid=self.cid))
+        self.assertTrue(fast.has_copy(m.announce(),self.cid))
+        self.assertTrue(self.sync.copy_wake.is_set())
+        self.assertEqual((p["next"],p["copy_version"],q["next"]),(-1,before+1,93))
+        self.sync.copy_wake.clear()
+        await m.refresh()
+        self.assertFalse(self.sync.copy_wake.is_set())
+
     async def test_slow_consumer_can_read_last_tls_chunk_before_sender_closes(self):
         # Ubuntu 22.04, Python 3.10. Быстрая раздача целиком уходит в буфер,
         # пока экономичный получатель ещё читает с ограничением в 1 МиБ/с.

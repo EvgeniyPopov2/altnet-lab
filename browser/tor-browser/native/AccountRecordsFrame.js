@@ -80,6 +80,10 @@ if (!this.altNetAccountFrameLoaded) {
   addMessageListener("AltNet:SecurityChanged",()=>{
     if(current(content.document))content.dispatchEvent(new content.CustomEvent("altnet:security-changed"));
   });
+  addMessageListener("AltNet:CopiesChanged",msg=>{
+    if(current(content.document)&&content.windowGlobalChild.innerWindowId===msg.data.inner)
+      content.dispatchEvent(new content.CustomEvent("altnet:copies-changed"));
+  });
   addMessageListener("AltNet:RatingsChanged",()=>{
     if(current(content.document))content.dispatchEvent(new content.CustomEvent("altnet:ratings-changed"));
   });

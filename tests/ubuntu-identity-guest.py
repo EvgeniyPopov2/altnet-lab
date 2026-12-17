@@ -532,8 +532,14 @@ class Panel:
               const [u]=await win.altNetRecords.batch('replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
               return u.stats?.dualReads||0;
             """)
-        if op in ("fast_publish","fast_join","fast_status","fast_pressure","fast_release","fast_neighbor","fast_remove_fixture","fast_confirmed_ui"):
+        if op in ("fast_publish","fast_join","fast_status","fast_pressure","fast_release","fast_neighbor","fast_remove_fixture","fast_confirmed_ui","fast_watch","fast_measure"):
             assert Path.home()==Path("/tmp/home") and not Path("/etc/altnet-browser/mesh.json").exists()
+            if op=="fast_measure":
+                return self.b.panel("""
+                  const [bytes]=await win.altNetRecords.batch('site-transport',Cu.cloneInto(
+                    [{profile:'fast',cid:args[0],select:args[1]}],content));
+                  return bytes.byteLength;
+                """,data["cid"],data["ids"])
             if op=="fast_status":
                 return self.b.panel("""
                   const [u]=await win.altNetRecords.batch('replica-settings',Cu.cloneInto([{op:'status',key:''}],content));
@@ -544,6 +550,11 @@ class Panel:
                     target:u.stats?.target??0,published:u.stats?.published===true,
                     indirect:u.stats?.indirect===true,via:u.stats?.viaStored??0,
                     assist:u.contacts?.assist===true,accept:u.contacts?.accept===true,
+                    rendered:Number(win.document.querySelector('[data-fast-report]')?.dataset.fastReport??-1),
+                    comparison:!!win.document.querySelector('[data-fast-speed]'),
+                    samples:u.stats?.speedSamples??0,choices:u.stats?.speedChoices??0,
+                    best:u.stats?.chosenKiBps??0,other:u.stats?.alternativeKiBps??0,
+                    dual:u.stats?.dualReads??0,sent:u.stats?.outgoingBytes??0,
                     reserve:u.reserve,stored:u.stats?.stored??0};
                 """,data["cid"])
             self.home()
@@ -553,7 +564,8 @@ class Panel:
                 import base64,hashlib
                 car=base64.b64decode(data["car"],validate=True)
                 if data.get("generated"):
-                    assert 1024**2<len(car)<3*1024**2 and hashlib.sha256(car).hexdigest()==data["generated"]
+                    small,large=(8,24) if data.get("album") else (1,3)
+                    assert small*1024**2<len(car)<large*1024**2 and hashlib.sha256(car).hexdigest()==data["generated"]
                 else:
                     assert hashlib.sha256(car).hexdigest()=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
                 assert re.fullmatch("b[a-z2-7]{58}",data["cid"])
@@ -567,6 +579,9 @@ class Panel:
             self.wait("[data-fast-store]")
             self.b.panel("win.document.querySelector('[data-fast-store]').open=true;return true;")
             self.wait("[data-fast-contacts]")
+            if op=="fast_watch":
+                self.wait("[data-fast-report]")
+                return True
             if op=="fast_confirmed_ui":
                 wait(lambda:self.visible('[data-fast-report="1"] [data-fast-indirect="yes"]'),"подтверждение через контакт",35)
                 self.b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
@@ -739,6 +754,7 @@ class Panel:
                         assert media("v.currentTime=.5;return true;")
                         wait(lambda:media("""return v.currentSrc.startsWith('blob:') && !v.error &&
                           !v.seeking && v.currentTime>2.35 && v.currentTime<9;"""),"возврат к началу",45)
+                        if data.get("measure"):return True
                         tap(self.b,".browser-tab-tools [data-download-center]")
                         self.set_download_limit(".an-downloads[open]",128)
                         tap(self.b,".an-downloads[open] [aria-label='Закрыть загрузки']")

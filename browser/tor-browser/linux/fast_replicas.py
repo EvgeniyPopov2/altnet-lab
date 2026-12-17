@@ -127,6 +127,10 @@ class FastCopies:
         self.demand=DirectDemand()
         self.outgoing=SendPressure()
         self.slow_until={}
+        self.rates={}
+        self.samples=self.choices=0
+        self.last_choice=(0,0)
+        self.refresh_lock=asyncio.Lock()
         self.tried={}
         self.sending=False
         self.download=None
@@ -297,7 +301,9 @@ class FastCopies:
         self.neighbors[p["dev"]]=near
         self.plan_due=0
         if value or near:self.offers[p["dev"]]=(time.monotonic()+FRESH,value)
-        else:self.offers.pop(p["dev"],None)
+        else:
+            self.offers.pop(p["dev"],None)
+            self.rates.pop(p["dev"],None)
         if self.publication and has_copy(value,self.publication[0]):self.slots.pop(p["id"],None)
 
     def report(self):
@@ -306,12 +312,18 @@ class FastCopies:
         target=self.demand.target(self.publication[0],time.monotonic()) if self.publication else 2
         return dict(copies=len(owners),target=target,relief=sum(owners.values()),published=bool(self.publication),
                     stored=self.stored,received=self.received,indirect=self.confirmed,
+                    speedSamples=self.samples,speedChoices=self.choices,
+                    chosenKiBps=self.last_choice[0],alternativeKiBps=self.last_choice[1],
                     incomingBytes=self.incomingBytes,outgoingBytes=self.outgoingBytes,
                     resources=self.window.resources.report() if self.window.resources.ready else None,
                     viaStored=self.via_stored,dualReads=self.dual_reads,assisting=self.assignment is not None,
                     pending=job["id"] if job and job["auto"] and job.get("data") else None)
 
-    async def refresh(self):
+    async def refresh(self,source=None):
+        async with self.refresh_lock:
+            await self._refresh(source)
+
+    async def _refresh(self,source):
         try:current,pins,pressure,self.online,self.rights=await asyncio.to_thread(local_state,self.owner,self.mine)
         except (OSError,ValueError,TypeError,KeyError):
             current,pins,pressure,self.online,self.rights=None,[],False,False,{}
@@ -320,7 +332,11 @@ class FastCopies:
             self.demand.reset()
         if (current,pins,pressure)!=(self.publication,self.pins,self.pressure):
             for p in self.sync.peers.values():
-                if not p.get("own") and not p.get("failed"):p["next"]=0
+                if p.get("own"):continue
+                p["copy_version"]=p.get("copy_version",0)+1
+                if not p.get("failed"):p["next"]=-1 if p["dev"]==source else 0
+            wake=getattr(self.sync,"copy_wake",None)
+            if wake:wake.set()
         self.publication,self.pins,self.pressure=current,pins,pressure
         self.refresh_at=time.monotonic()+8
         self.plan_due=0
@@ -365,6 +381,44 @@ class FastCopies:
         task=job["task"]
         if not task.done() and task is not asyncio.current_task():task.cancel()
 
+    def rate(self,p,now):
+        item=self.rates.get(p["dev"])
+        if item and item[:2]==(p["id"],p.get("route")) and now<item[2]:return item[3]
+        self.rates.pop(p["dev"],None)
+        return 0
+
+    def measured(self,p,route,size,elapsed):
+        # Только полезная проверенная передача с учётом времени установки TLS.
+        now=time.monotonic()
+        if (size<65536 or not 0<elapsed<=120 or not route or p.get("route")!=route or
+                self.sync.peers.get(p["dev"]) is not p or self.offers.get(p["dev"],(0,))[0]<=now):return
+        previous=self.rate(p,now)
+        speed=size/(1024*elapsed)
+        if previous:speed=0.6*speed+0.4*previous
+        self.rates[p["dev"]]=(p["id"],route,now+90,speed)
+        self.samples+=1
+
+    def prefer_speed(self,peers,now):
+        # Знакомимся со вторым владельцем на обычном чтении. Не шлём пробных запросов.
+        owners={}
+        for p in peers:
+            dev=p["dev"]
+            if self.slow_until.get(dev,0)>now or self.offers[dev][1].get("relief") or p.get("failed"):continue
+            speed=self.rate(p,now)
+            if p["id"] not in owners or owners[p["id"]][0]<speed:owners[p["id"]]=(speed,p)
+        if len(owners)<2:return None
+        ranked=sorted(owners.values(),key=lambda row:-row[0])
+        best,p=ranked[0]
+        other,q=ranked[1]
+        if not best:return None
+        if not other:p=q
+        elif best<1.25*other:
+            # При близких скоростях сохраняем чередование, исключая явное отставание.
+            p=next(x for speed,x in owners.values() if speed*1.25>=best)
+        peers.remove(p)
+        peers.insert(0,p)
+        if other and best>=1.25*other:return p["dev"],round(best),round(other)
+
     def lookup(self,cid,select=None):
         if select is not None:selection(select)
         if not self.idle():return None
@@ -381,7 +435,10 @@ class FastCopies:
         if self.download:
             if not self.download["auto"]:return None
             self.discard(self.download)
-        return self.start(cid,peers[:4],select=select)
+        choice=self.prefer_speed(peers,now) if select!="start" else None
+        key=self.start(cid,peers[:4],select=select)
+        self.download["choice"]=choice
+        return key
 
     async def dual_pull(self,job,peers):
         ids=job["select"]
@@ -397,12 +454,17 @@ class FastCopies:
             if ready(p) and (not active or active[0]["id"]!=p["id"]):active.append(p)
             if len(active)==2:break
         if len(active)!=2:return False
+        now=time.monotonic()
+        speeds=[self.rate(p,now) for p in active]
+        if min(speeds)>0 and max(speeds)>=2*min(speeds):return False
         async def piece(peer,key):
-            self.last_read[peer["dev"]]=time.monotonic()
+            route=peer.get("route")
+            started=self.last_read[peer["dev"]]=time.monotonic()
             data=await asyncio.wait_for(self.sync.fetch_copy(peer,job["cid"],None,select=[key],setup_timeout=8),35)
+            elapsed=time.monotonic()-started
             subset=await asyncio.to_thread(select_car,data,job["cid"],[key])
             if not ready(peer):raise ValueError()
-            return subset
+            return subset,route,elapsed
         values=await asyncio.gather(*(piece(p,k) for p,k in zip(active,ids)),return_exceptions=True)
         for i,v in enumerate(values):
             if isinstance(v,BaseException):
@@ -410,8 +472,9 @@ class FastCopies:
                 self.slow_until[active[i]["dev"]]=time.monotonic()+90
                 active[i]=active[1-i]
                 values[i]=await piece(active[i],ids[i])
-        data=await asyncio.to_thread(combine_selected,*values,job["cid"],ids)
+        data=await asyncio.to_thread(combine_selected,values[0][0],values[1][0],job["cid"],ids)
         if not all(ready(peer) for peer in active):return False
+        for peer,(subset,route,elapsed) in zip(active,values):self.measured(peer,route,len(subset),elapsed)
         job.update(data=data,source=active[0]["dev"])
         if active[0] is not active[1]:self.dual_reads+=1
         return True
@@ -435,13 +498,24 @@ class FastCopies:
                     options={"via":True} if job["via"] else {}
                     if job.get("select") is not None:options["select"]=job["select"]
                     if not job["auto"] and i+1<len(peers):options["setup_timeout"]=8
+                    route=p.get("route")
+                    started=time.monotonic()
                     data=await asyncio.wait_for(self.sync.fetch_copy(p,job["cid"],size,**options),85)
-                    await asyncio.to_thread(verify,data,job["cid"])
+                    elapsed=time.monotonic()-started
+                    if isinstance(job["select"],list):
+                        data=await asyncio.to_thread(select_car,data,job["cid"],job["select"])
+                    else:await asyncio.to_thread(verify,data,job["cid"])
                 except (OSError,KeyError,ValueError,TypeError,asyncio.IncompleteReadError,asyncio.TimeoutError):
                     if not job["auto"]:self.slow_until[p["dev"]]=time.monotonic()+90
                     continue
                 self.slow_until.pop(p["dev"],None)
                 if self.idle() and self.download is job:
+                    if not job["auto"] and job["select"]!="start":
+                        self.measured(p,route,len(data),elapsed)
+                        choice=job.get("choice")
+                        if choice and choice[0]==p["dev"] and route==p.get("route"):
+                            self.choices+=1
+                            self.last_choice=choice[1:]
                     job.update(data=data,source=p["dev"])
                 return
         finally:
@@ -482,6 +556,7 @@ class FastCopies:
             self.received+=len(data)
             self.refresh_at=0
             self.discard(job)
+            await self.refresh(job["source"])
             return {"stored":True}
         raise ValueError()
 
@@ -546,6 +621,7 @@ class FastCopies:
 
     async def close(self):
         self.closed=True
+        self.rates.clear()
         if self.download:
             job=self.download
             self.discard(job)

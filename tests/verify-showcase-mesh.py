@@ -17,8 +17,12 @@ def main(args):
         movies=json.loads(subprocess.check_output(["node","tests/movie-fixture.mjs"]+(["--encode"] if args.encode else []),cwd=root.parent/"ui/altnet-ui",timeout=60))
     if args.progressive:
         import subprocess
-        header,media=subprocess.check_output(["node","tests/showcase-media.mjs"]+(["--stream"] if args.stream_video else []),cwd=root.parent/"ui/altnet-ui",timeout=60).split(b"\n",1)
-        assert len(header)==59 and 1024**2<len(media)<3*1024**2
+        fixture=["node","tests/showcase-media.mjs"]
+        if args.stream_video:fixture.append("--stream")
+        if args.keeper_album:fixture.append("--album")
+        header,media=subprocess.check_output(fixture,cwd=root.parent/"ui/altnet-ui",timeout=60).split(b"\n",1)
+        small,large=(8,24) if args.keeper_album else (1,3)
+        assert len(header)==59 and small*1024**2<len(media)<large*1024**2
         args.cid=header.decode("ascii")
     config=json.loads(args.connections.read_text(encoding="utf-8-sig"))
     assert not args.out.exists() and manifest['package']
@@ -243,7 +247,71 @@ def main(args):
                 wait(lambda:b.cmd("movie_sources"),lambda n:n>0,"two simultaneous sources",45)
                 report["dualReads"]=b.cmd("movie_sources")
                 passed("differentBlocksFromTwoOwners")
-            if args.neighbors:
+            if args.keeper_rate:
+                # node1 — автор, node3 — первый доброволец. Сначала node2 читает
+                # сайт без своей копии, затем тоже становится хранителем.
+                def status(ep):return ep.cmd("fast_status",cid=args.cid)
+                def copied(row):
+                    return row["has"] and row["automatic"] and row["used"]==len(media) and row["stored"]==1
+                report["bytes"]=len(media)
+                report["receipts"]=[]
+                def confirm(ep,count):
+                    assert a.cmd("fast_status",cid=args.cid)["rendered"]==count-1
+                    assert ep.cmd("fast_join")
+                    started=time.monotonic()
+                    saved=None
+                    while time.monotonic()-started<120:
+                        if saved is None and copied(status(ep)):saved=time.monotonic()
+                        row=status(a)
+                        if row["rendered"]==count and row["copies"]==count and saved is not None:
+                            report["receipts"].append(dict(keeper=ep.name,storedSeconds=round(saved-started,3),
+                                displayLagSeconds=round(time.monotonic()-saved,3)))
+                            print(report["receipts"][-1],flush=True)
+                            return
+                        time.sleep(.25)
+                    raise TimeoutError("automatic copy confirmation")
+                assert a.cmd("fast_publish",cid=args.cid,car=base64.b64encode(media).decode(),
+                             generated=hashlib.sha256(media).hexdigest(),album=args.keeper_album)
+                wait(lambda:status(a),lambda row:row["published"],"author")
+                assert a.cmd("fast_watch")
+                confirm(c,1)
+                passed("firstReceiptInOpenPanel")
+                assert not status(b)["has"] and not status(b)["cached"]
+                assert b.cmd("open_showcase",id=ids[0],cid=args.cid,progressive=True,streaming=True,measure=True)
+                played=wait(lambda:status(b),lambda row:row["samples"]>=2,"real media measurements",20)
+                report["playback"]={key:played[key] for key in ("samples","choices","best","other")}
+                passed("progressivePhotosVideoAndTwoSeeks")
+                assert b.cmd("return_to_card")
+                confirm(b,2)
+                passed("secondReceiptInOpenPanel")
+                # Прочитать те же проверенные блоки с двух независимых копий.
+                # Автор локально публикует архив, но не имеет закреплённой копии.
+                import sys
+                sys.path[:0]=[str(root.parent/"scripts"),str(root.parent/"browser/tor-browser/linux")]
+                from replica_car import varint,verify
+                verify(media,args.cid)
+                size,pos=varint(media,0)
+                pos+=size
+                blocks=[]
+                while pos<len(media):
+                    size,pos=varint(media,pos)
+                    if size>=65536+36 and media[pos:pos+4]==b"\x01\x55\x12\x20":
+                        blocks.append("b"+base64.b32encode(media[pos:pos+36]).decode().lower().rstrip("="))
+                    pos+=size
+                assert len(blocks)>=2
+                before=[status(ep)["sent"] for ep in (b,c)]
+                assert a.cmd("fast_measure",cid=args.cid,ids=blocks[:2])>=2*65536
+                wait(lambda:status(a),lambda row:row["dual"]>0 and row["samples"]>=2,"split from both holders",20)
+                for i in range(24):
+                    assert a.cmd("fast_measure",cid=args.cid,ids=[blocks[i%len(blocks)]])>=65536
+                    if i>=5 and status(a)["choices"]>0:break
+                row=wait(lambda:status(a),lambda r:r["comparison"] and r["choices"]>0,"holder selected by speed",12)
+                report["comparison"]={key:row[key] for key in ("samples","choices","best","other","dual")}
+                report["served"]=[status(ep)["sent"]-old for ep,old in zip((b,c),before)]
+                assert all(n>0 for n in report["served"]) and row["best"]>row["other"]>0
+                assert all(copied(status(ep)) for ep in (b,c))
+                passed("twoKeepersComparedByVerifiedTransfer")
+            elif args.neighbors:
                 car=media if args.progressive else args.fast_copies.read_bytes()
                 digest=hashlib.sha256(car).hexdigest()
                 if not args.progressive:assert digest=="bfe7ef3ba66e772c74e2eee27c5c6716176bc1d841b739bddeecbb719f682ab3"
@@ -416,6 +484,8 @@ if __name__=="__main__":
     method.add_argument("--open-site",action="store_true",help="Проверить также карточку с запущенным тестовым издателем node1")
     parser.add_argument("--neighbors",action="store_true",help="Цепочка node1 → node2 → node3. Проверка отдельного согласия и чтения без автора")
     parser.add_argument("--demand",action="store_true",help="Проверить спрос по чтению разными владельцами и реакцию на заполнение хранилища")
+    parser.add_argument("--keeper-album",action="store_true",help="Восемь страниц вместо одной в проверке --keeper-rate")
+    parser.add_argument("--keeper-rate",action="store_true",help="Измерить подтверждения у автора и выбор по скорости двух хранителей")
     parser.add_argument("--stream-video",action="store_true",help="Потоковое видео с перемоткой при --progressive")
     parser.add_argument("--mirror",action="store_true",help="Второй хранитель получает ролик по ссылке от первого")
     parser.add_argument("--encode",action="store_true",help="Подготовить три версии из одного исходника 1080p")
@@ -428,6 +498,8 @@ if __name__=="__main__":
     if args.network_center and not (args.large and args.movie and args.mirror):parser.error("--network-center requires --movie --mirror --large")
     if args.stream_video and not args.progressive:parser.error("--stream-video requires --progressive")
     if args.demand and (not args.fast_copies or args.neighbors):parser.error("--demand requires only --fast-copies")
-    if args.progressive:args.neighbors=True
+    if args.keeper_album and not args.keeper_rate:parser.error("--keeper-album requires --keeper-rate")
+    if args.keeper_rate and (not args.stream_video or args.neighbors):parser.error("--keeper-rate requires --stream-video and direct contacts")
+    if args.progressive and not args.keeper_rate:args.neighbors=True
     if args.neighbors and not (args.fast_copies or args.progressive):parser.error("--neighbors requires --fast-copies")
     main(args)

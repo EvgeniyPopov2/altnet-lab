@@ -40,6 +40,7 @@ NEIGHBORS = 'altnet-anon-showcase/8'
 FOLLOW = 'altnet-anon-showcase/9'
 PROGRESSIVE = 'altnet-anon-showcase/10'
 STREAMS = 'altnet-anon-showcase/11'
+RECEIPTS = 'altnet-anon-showcase/12'
 SERIES = 'altnet-anon-reputation/2'
 DUPLEX = 'altnet-anon-reputation/3'
 MAX_SERIES = 4
@@ -128,7 +129,7 @@ def _pin(writer, expected_der, *, series=False, duplex=False, showcase=False):
     _check(peer is not None and hmac.compare_digest(peer, expected_der) and tls.version() == 'TLSv1.3')
     protocol = tls.selected_alpn_protocol()
     _check(protocol == PROTOCOL or (series and protocol == SERIES) or (duplex and protocol == DUPLEX)
-           or (showcase and protocol in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS)))
+           or (showcase and protocol in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS, RECEIPTS)))
     return protocol
 
 
@@ -563,7 +564,7 @@ async def receive_one(reader, writer, sender_cert, *, current, save_verified, ch
     try:
         _check(callable(current) and current() and callable(save_verified))
         protocol = _pin(writer, sender_cert, series=True, duplex=channel is not None, showcase=showcase is not None)
-        if protocol in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS):
+        if protocol in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS, RECEIPTS):
             await showcase(reader, writer, protocol)
             return
         if protocol == DUPLEX:

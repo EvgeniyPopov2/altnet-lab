@@ -3,6 +3,7 @@ import {HardDrive,ShieldCheck,X,RefreshCw,Network,Layers3,SlidersHorizontal} fro
 import {SpaceMeter,CopyGoal,Resilience,type Health,type Item} from "./StorageOverview";
 import MovieLibrary from "./MovieLibrary";
 import {fmt} from "./storageFormat";
+import {watchCopies} from "./watchCopies";
 import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import "./torCopies.css";
 
@@ -36,11 +37,10 @@ export default function TorCopies({cid,embedded=false}:{cid?:string;embedded?:bo
     balance!==!!usage.balance || automatic!==!!usage.automatic || distribute!==!!usage.distribute || striped!==!!usage.striped || repair!==!!usage.repair);
   useEffect(()=>{
     if(!open || busy || !loaded)return;
-    let active=true,reading=false;
+    let active=true;
     const seq=generation.current;
     const refresh=async()=>{
-      if(document.hidden||reading||(!embedded&&!dialog.current?.open)||seq!==generation.current)return;
-      reading=true;
+      if(document.hidden||(!embedded&&!dialog.current?.open)||seq!==generation.current)return;
       const request={op:"status" as const,key:inspect};
       try{
         const row=windows?await windows(request):(await native!.batch("tor-replica-settings",[request]))[0];
@@ -51,11 +51,9 @@ export default function TorCopies({cid,embedded=false}:{cid?:string;embedded?:bo
         if(active && seq===generation.current){
           setUsage(undefined);setError("Обновление недоступно. Проверьте профиль и откройте хранилище заново.");
         }
-      }finally{reading=false;}
+      }
     };
-    const timer=setInterval(refresh,20000);
-    document.addEventListener("visibilitychange",refresh);
-    return ()=>{active=false;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+    return watchCopies(refresh,20000,()=>{active=false;});
   },[open,busy,loaded,inspect,native,windows,embedded]);
   useEffect(()=>{
     if(embedded)void act("status");

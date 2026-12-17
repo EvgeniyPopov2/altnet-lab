@@ -552,6 +552,7 @@ class Sync:
         self.updates={}
         self.deferred={}
         self.active=set()
+        self.copy_wake=asyncio.Event()
         self.handlers=set()
         self.receivers=set()
         self.server=None
@@ -857,6 +858,7 @@ class Sync:
             check(isinstance(wants,list) and len(wants)<=1024 and all(isinstance(t,str) and len(t)==43 for t in wants))
             check(not p.get("own") or not wants)
             self.accept_payload(p,response["payload"])
+            version=p.get("copy_version")
             outgoing=self.payload(p,response["seen"],set(wants))
             if "meet1" in response and not p.get("own"):
                 meeting=response["meet1"]
@@ -871,6 +873,10 @@ class Sync:
             recent_search=any(time.monotonic()-v.get("search_since",0)<90 for v in requested.values())
             full_batch=len({v["dev"] for v in requested.values()})>=self.meeting.batch//2
             p["next"]=time.monotonic()+(12 if (recent_search or full_batch) and "meet1" in response else 40)
+            # Во время подтверждения предыдущего пакета могла завершиться запись на диск.
+            if version!=p.get("copy_version"):
+                p["next"]=0
+                self.copy_wake.set()
         except Exception:
             if not p.get("failed"):
                 p["failed"]=True
@@ -901,7 +907,9 @@ class Sync:
                 job=asyncio.create_task(self.exchange(p))
                 self.handlers.add(job)
                 job.add_done_callback(self.handlers.discard)
-            await asyncio.sleep(1)
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.copy_wake.wait(),1)
+            self.copy_wake.clear()
 
     async def close(self):
         if self.server:
