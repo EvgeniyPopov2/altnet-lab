@@ -205,7 +205,7 @@ print(json.dumps([n for _,n in json.loads(row[0])] if row else []))
         finally:run(c,"sudo -n systemctl stop "+unit+" || ! systemctl is-active --quiet "+unit)
 
 
-def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,three=False,rebalance=False,forecast=False,diverse=False):
+def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,three=False,rebalance=False,forecast=False,diverse=False,wan=None):
     st=time.monotonic()
     ids=[secrets.token_hex(32) for i in range(6)]
     people=[identity() for _ in range(2)]
@@ -217,6 +217,7 @@ def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,thre
             pairs[i][j]=pairs[j][i]=secrets.token_hex(32)
     sha=json.loads((out/'manifest.json').read_text())['package']
     hosts=[2,2,1,1,3,3,1,2]+([1,2] if reserve else [])
+    if wan:hosts=[3,3,4,4,5,5,1,2]
     apps={}
     report=dict(bytes=size,ubuntuSHA256=sha,hosts=hosts,physicalNodes=[2,3,1] if rotated else [1,2,3],synthetic=True,transport='Sync.fetch_copy / FastCopies.send, TLS 1.3, Yggdrasil',events=[])
     def event(kind,data):
@@ -263,7 +264,7 @@ def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,thre
                 h=hashlib.sha256(tar.read_bytes()).hexdigest()
                 assert run(c,f'cd {at} && test "$(sha256sum node.tar.xz|cut -d" " -f1)" = {h} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',timeout=120)=='v24.13.0'
         worker(a)
-        info=dict(n=n,address=address,size=size,sha=sha,ids=ids,keeper=keeper,autonomous=autonomous,three=three or diverse,rebalance=rebalance)
+        info=dict(n=n,address=address,size=size,sha=sha,ids=ids,keeper=keeper,autonomous=autonomous,three=three or diverse or bool(wan),rebalance=rebalance,wan=bool(wan))
         if n!=3:info['crypto']=dict(secret=people[n-1]['secret'],me=people[n-1]['endpoint'],peer=people[2-n]['endpoint'])
         if rebalance and n==2:
             info["mailKey"]=secrets.token_hex(32)
@@ -272,6 +273,10 @@ def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,thre
         a.address=address
     try:
         with concurrent.futures.ThreadPoolExecutor(3) as pool:list(pool.map(start,(1,2,3)))
+        if wan:
+            wan(apps,request,event,ids,pairs,hosts,size)
+            report["accepted"]=True
+            return
         routes=[[apps[n].address,apps[n].reply['pin'],apps[n].reply['ports'][str(i)]] for i,n in enumerate(hosts)]
         for n in (1,2,3):
             assert request(n,cmd="link",pairs={k:pairs[k] for k,h in enumerate(hosts) if h==n},routes=routes)
@@ -440,6 +445,28 @@ print(count)
         if failures:raise RuntimeError(failures)
         event("cleaned",len(apps))
 
+def prepare(directory,rotated=False):
+    global out,client,configs
+    out=directory
+    tar=out/'node-v24.13.0-linux-x64.tar.xz'
+    assert hashlib.sha256(tar.read_bytes()).hexdigest()=="e798599612f4bb71333a3397ab0d095fd62214e115aea45aa858a145fc72d67e"
+    logging.getLogger("paramiko").setLevel(logging.CRITICAL)
+    qa=runpy.run_path(str(repo/'tests/verify-gecko-tor-signed-reputation-3vm.py'))
+    helper=runpy.run_path(str(qa['WORK']/'air-reserve-history/install_release.py'))
+    assert qa['sha'](helper["MESH"])==helper["MESH_SHA"]
+    client=runpy.run_path(str(helper['MESH']))['PinnedSSH']
+    configs=json.loads(helper['CONNECTIONS'].read_text(encoding="utf-8-sig"))
+    if rotated:configs={f"node{i}":configs[f"node{i%3+1}"] for i in (1,2,3)}
+    code=subprocess.check_output(["node","-e","""
+    require('esbuild').build({entryPoints:['../../tests/attachment-six-codec.mjs'],
+        bundle:true,format:'cjs',platform:'node',write:false,plugins:[{name:'lab',setup(build){
+          build.onResolve({filter:/(accountService|nativeWorkspaceRecords)$/},()=>({path:'bridge',namespace:'lab'}));
+          build.onLoad({filter:/.*/,namespace:'lab'},()=>({contents:
+            'export const workspaceRecords=()=>globalThis.labRecords;export const accountService={keeperGroups:(...a)=>globalThis.labAccount.keeperGroups(...a),fileContact:(...a)=>globalThis.labAccount.fileContact(...a),getSnapshot:()=>globalThis.labAccount.getSnapshot()};'}));
+        }}]}).then(bundle=>process.stdout.write(bundle.outputFiles[0].contents));
+    """],cwd=repo/'ui/altnet-ui')
+    (out/"codec.cjs").write_bytes(code)
+
 if __name__=="__main__":
     if not __debug__:raise SystemExit("Требуются проверки assert")
     forecast=sys.argv[-1:] in (["--forecast"],["--forecast-rotate"])
@@ -461,22 +488,5 @@ if __name__=="__main__":
     if keeper:assert lost==([1,4] if autonomous else [0,1]) and (out/"isolated-keeper-lab").is_file()
     name="six-"+str(size)+"-"+"".join(map(str,lost))+("-diverse" if diverse else "-reserve" if reserve else "-forecast" if forecast else "-rebalance" if rebalance else "-closed" if three else "-autonomous" if autonomous else "-keeper" if keeper else "")
     assert not (out/(name+".json")).exists()
-    tar=out/'node-v24.13.0-linux-x64.tar.xz'
-    assert hashlib.sha256(tar.read_bytes()).hexdigest()=="e798599612f4bb71333a3397ab0d095fd62214e115aea45aa858a145fc72d67e"
-    logging.getLogger("paramiko").setLevel(logging.CRITICAL)
-    qa=runpy.run_path(str(repo/'tests/verify-gecko-tor-signed-reputation-3vm.py'))
-    helper=runpy.run_path(str(qa['WORK']/'air-reserve-history/install_release.py'))
-    assert qa['sha'](helper["MESH"])==helper["MESH_SHA"]
-    client=runpy.run_path(str(helper['MESH']))['PinnedSSH']
-    configs=json.loads(helper['CONNECTIONS'].read_text(encoding="utf-8-sig"))
-    if rotated:configs={f"node{i}":configs[f"node{i%3+1}"] for i in (1,2,3)}
-    code=subprocess.check_output(["node","-e","""
-    require('esbuild').build({entryPoints:['../../tests/attachment-six-codec.mjs'],
-        bundle:true,format:'cjs',platform:'node',write:false,plugins:[{name:'lab',setup(build){
-          build.onResolve({filter:/(accountService|nativeWorkspaceRecords)$/},()=>({path:'bridge',namespace:'lab'}));
-          build.onLoad({filter:/.*/,namespace:'lab'},()=>({contents:
-            'export const workspaceRecords=()=>globalThis.labRecords;export const accountService={keeperGroups:(...a)=>globalThis.labAccount.keeperGroups(...a),fileContact:(...a)=>globalThis.labAccount.fileContact(...a),getSnapshot:()=>globalThis.labAccount.getSnapshot()};'}));
-        }}]}).then(bundle=>process.stdout.write(bundle.outputFiles[0].contents));
-    """],cwd=repo/'ui/altnet-ui')
-    (out/"codec.cjs").write_bytes(code)
+    prepare(out,rotated)
     step(size,name,lost,reserve,keeper,rotated,autonomous,three,rebalance,forecast,diverse)

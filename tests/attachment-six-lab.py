@@ -70,13 +70,18 @@ class Run:
         self.wire=self.size+16*self.total
         self.address=cfg["address"]
         assert ipaddress.ip_address(self.address) in sync.MESH
-        assert (app/'BUILD-SHA256').read_text().strip()==cfg['sha']
+        if cfg.get("wan") and self.n in (4,5):
+            # На временной машине проверяются модули из checkout, без пользовательского профиля.
+            assert Path(sync.__file__).resolve().parent==Path(cfg["modules"]).resolve()
+        else:assert (app/'BUILD-SHA256').read_text().strip()==cfg['sha']
         store.ROOT=root/"attachments"
         network_store.STATE=root/"policy"
         network_store.STATE.mkdir(mode=0o700,exist_ok=bool(cfg.get("reopen")))
         self.clients={}
         self.servers={}
-        self.roles={1:[2,3,6],2:[0,1,7],3:[4,5]}[self.n]
+        if cfg.get("wan"):
+            self.roles={1:[6],2:[7],3:[0,1],4:[2,3],5:[4,5]}[self.n]
+        else:self.roles={1:[2,3,6],2:[0,1,7],3:[4,5]}[self.n]
         if cfg.get("reopen"):
             assert self.n==2 and cfg.get("rebalance")
             self.roles=[7]
@@ -150,8 +155,14 @@ class Run:
             original=c.open_peer
             c.open_peer=MethodType(FunctionType(dial.__code__,dict(dial.__globals__,PORT=self.routes[j][2])),c)
             try:
-                reply=await keeper_client.retrieve(c.copies,c.peers[self.ids[j]],
-                    dict(mode="reserveCapacity",target=self.tags[7]))
+                for attempt in range(5):
+                    try:
+                        reply=await keeper_client.retrieve(c.copies,c.peers[self.ids[j]],
+                            dict(mode="reserveCapacity",target=self.tags[7]))
+                        break
+                    except (TimeoutError,OSError,asyncio.TimeoutError,asyncio.IncompleteReadError):
+                        if attempt==4:raise
+                        await asyncio.sleep(2)
             finally:c.open_peer=original
             data=json.loads(reply)
             assert data["room"]>0
@@ -174,7 +185,30 @@ class Run:
             else:i,h=row["id"],row["header"]
             sources[lane]=j
         assert len(sources)==2
-        return await self.download(i,h,sources,3)
+        received=await self.download(i,h,sources,3)
+        if self.cfg.get("wan"):
+            assert self.local(7,6,"forget",id=i)==b"ok"
+            assert json.loads(self.local(7,6,"inbox"))==[]
+        return received
+
+    async def restore_wan(self,k):
+        # Испорчена только тестовая роль в /dev/shm. Отправитель уже отключён.
+        assert self.cfg.get("wan") and self.n==3 and k in self.roles and not self.servers
+        [row]=json.loads(self.local(k,6,"held",automatic=True))
+        assert row["complete"] and row["lanes"]==3
+        with store.database("fast",self.ids[k]) as db:
+            assert db.execute("DELETE FROM sealed WHERE id=? AND pos=13",(row["id"],)).rowcount==1
+        [bad]=json.loads(self.local(k,6,"held",automatic=True))
+        assert not bad["complete"] and self.local(k,6,"keep",**bad["repair"])==b"13"
+        peers=[self.tags.index(t) for t in self.members if t!=self.tags[k]]
+        assert sorted(j//2 for j in peers)==[1,2]
+        a,b=await asyncio.gather(*(self.get(k,j,mode="share",origin=self.tags[6],id=row["id"],part=13) for j in peers))
+        assert len(a)==len(b)==store.width_of(3)
+        chunk=bytes(x^y for x,y in zip(a,b))
+        assert self.local(k,6,"seal",chunk,id=row["id"],part=13,automatic=True)==b"done"
+        self.servers[k]=await asyncio.start_server(self.clients[k].receive,self.address,self.routes[k][2],
+            ssl=self.ctx,ssl_handshake_timeout=5)
+        return dict(block=13,fromRunners=len(peers),complete=True)
 
     def send(self):
         proc=codec(dict(self.cfg["crypto"],action="send",size=self.size))
@@ -356,6 +390,7 @@ async def main():
             lab.members=[lab.tags[j] for j in cfg["picks"]]
             result=True
         elif cmd=="pair":result=await lab.pair(cfg["offline"])
+        elif cmd=="restore-wan":result=await lab.restore_wan(cfg["k"])
         elif cmd=="send":result=lab.send()
         elif cmd=="deposit":result=await lab.deposit(cfg["k"])
         elif cmd=="standby":result=await lab.standby(cfg["k"])

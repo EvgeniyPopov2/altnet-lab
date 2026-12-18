@@ -1,0 +1,104 @@
+"""Временный вход лаборатории. Один приглашённый клиент, без доступа к файлам профиля."""
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import base64
+import hmac
+import ipaddress
+import json
+from pathlib import Path
+import re
+import runpy
+import secrets
+import socket
+import sys
+import threading
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
+
+OUT={"config","link","take","finish"}
+IN={"hello","ready","stored","closed"}
+state={}
+lock=threading.Lock()
+token=secrets.token_urlsafe(32)
+
+
+def valid(slot,value):
+    if slot=="hello":
+        return (set(value)=={"ip","pin"} and "%" not in value["ip"] and
+                ipaddress.IPv6Address(value["ip"]) in ipaddress.IPv6Network("200::/8")
+                and re.fullmatch("[0-9a-f]{64}",value["pin"]))
+    if slot=="stored":
+        return (set(value)=={"lane","bytes"} and type(value["bytes"]) is int and
+                0<value["bytes"]<16*1024**2 and value["lane"] in (0,1,2))
+    return value is True
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(12)
+    def slot(self,allowed):
+        key=self.path.removeprefix("/")
+        if key in allowed and hmac.compare_digest(self.headers.get("Authorization",""),"Bearer "+token):
+            return key
+        self.send_error(404)
+    def reply(self,status,data=b""):
+        self.send_response(status)
+        self.send_header("Content-Length",str(len(data)))
+        self.end_headers()
+        if data:self.wfile.write(data)
+    def do_GET(self):
+        key=self.slot(OUT)
+        if key:
+            with lock:data=state.get(key)
+            self.reply(204 if data is None else 200,b"" if data is None else json.dumps(data).encode())
+    def do_POST(self):
+        key=self.slot(IN)
+        if not key:return
+        try:
+            n=int(self.headers["Content-Length"])
+            if not 0<n<=1024:raise ValueError()
+            value=json.loads(self.rfile.read(n))
+            if not valid(key,value):raise ValueError()
+        except (ValueError,TypeError,KeyError):
+            return self.reply(400)
+        with lock:
+            if key in state and value!=state[key]:return self.reply(409)
+            state[key]=value
+        self.reply(200,b"true")
+
+
+def main():
+    assert __debug__
+    tor=runpy.run_path("/opt/altnet-browser/Browser/altnet-linux/bridge_tor.py")["command"]
+    key=X25519PrivateKey.generate()
+    def b32(data):return base64.b32encode(data).rstrip(b"=")
+    public=b32(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw))
+    with ThreadingHTTPServer(("127.0.0.1",0),Handler) as server,socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(12)
+        sock.connect("/run/tor/control")
+        with sock.makefile("rwb",buffering=0) as stream:
+            tor(stream,b"AUTHENTICATE "+Path("/run/tor/control.authcookie").read_bytes().hex().encode())
+            assert b"status/circuit-established=1" in tor(stream,b"GETINFO status/circuit-established")
+            entry=b"ADD_ONION NEW:ED25519-V3 Flags=DiscardPK,V3Auth MaxStreams=12 ClientAuthV3="+public
+            ports=f" Port=80,127.0.0.1:{server.server_port} Port=17907,127.0.0.1:17910".encode()
+            reply=tor(stream,entry+ports)
+            match=re.search(rb"(?m)^ServiceID=([a-z2-7]{56})$",reply)
+            assert match
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            # Только закрытый канал SSH организатора. Не сохранять и не журналировать.
+            print(json.dumps(dict(onion=match[1].decode()+".onion",token=token,
+                  auth=b32(key.private_bytes(Encoding.Raw,PrivateFormat.Raw,NoEncryption())).decode())),flush=True)
+            for line in sys.stdin:
+                request=json.loads(line)
+                slot=request["slot"]
+                assert slot in OUT|IN
+                with lock:
+                    if "value" in request:
+                        assert slot in OUT and slot not in state
+                        state[slot]=request["value"]
+                    print(json.dumps(state.get(slot)),flush=True)
+            server.shutdown()
+
+
+if __name__=="__main__":main()
