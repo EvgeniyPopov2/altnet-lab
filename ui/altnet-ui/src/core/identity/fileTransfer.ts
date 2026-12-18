@@ -1,3 +1,4 @@
+import {STRIPE_MIN,WIDTH,stripeSize,joinLanes,validPlan,collectPair,xorLanes,type Provider,type Plan} from "./stripes";
 import {choose,sample,trusted,type Candidate} from "./custodians";
 import {streamFile,largeFile} from "./largeTransfer";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
@@ -15,10 +16,10 @@ export function helperDevices(profile:Profile,exclude:string[]):ContactDevice[]{
       []:c.devices.filter(d=>!d.revoked).map(d=>({id:c.id,device:d.id,label:c.callsign+" · "+d.label+" · "+d.id.slice(0,6)})))??[];
 }
 
-export type Offer = Descriptor & {header:string; count:number; saved:boolean; paused:boolean; sent:boolean;helpers?:string[];sources?:Peer[];helper?:string;proof?:string};
-type Action = "send"|"inbox"|"outbox"|"list"|"pull"|"append"|"start"|"resume"|"pause"|"forget"|"read"|"offers"|"proof"|"pick"|"keep"|"held"|"drop"|"seal"|"capacity"|"index"|"begin"|"stage"|"commit";
-export type Deposit={automatic?:boolean;id:string;size:number;target:string;header:string;until:number;digest:string};
-export type Held={id:string;size:number;until:number;complete:boolean;count:number};
+export type Offer = Descriptor & {header:string; count:number; saved:boolean; paused:boolean; sent:boolean;helpers?:string[];hashes?:string[];sources?:Provider[];helper?:string;proof?:string};
+type Action = "send"|"inbox"|"outbox"|"list"|"pull"|"append"|"start"|"resume"|"pause"|"forget"|"read"|"offers"|"proof"|"pick"|"keep"|"held"|"drop"|"seal"|"capacity"|"index"|"begin"|"stage"|"commit"|"stripeCapacity"|"share"|"probe";
+export type Deposit={plan?:Plan;automatic?:boolean;id:string;size:number;target:string;header:string;until:number;digest:string};
+export type Held={lane?:number;repair?:Deposit;id:string;size:number;until:number;complete:boolean;count:number};
 const hash=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 export const peerTag=(p:Peer)=>digest("AltNet attachment peer v1:"+p.id+":"+p.device);
 const unit=PART+16;
@@ -51,7 +52,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   const pool=()=>helperDevices(profile,[issuer]).filter(p=>trusted(profile,p));
   async function remote(peer:Peer,action:Action,details:Record<string,unknown>={}){
     const auth=accountService.fileContact(profile,peer.id,peer.device);
-    const valid=()=>{guard();auth.check();if(!trusted(profile,peer))throw Error();};
+    const valid=()=>{guard();auth.check();if(!trusted(profile,peer)&&action!=="share"&&action!=="probe")throw Error();};
     valid();
     const [result]=await api!.batch("contact-attachments",[{op:"attachment",key:action,
       value:{...details,profile,issuer:peer.id,device:peer.device}}]);
@@ -64,45 +65,58 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     if(!automatic)return {};
     const candidates:Candidate[]=[];
     const shortlist=sample(pool(),id);
+    const striped=size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=3;
     for(let i=0;i<shortlist.length;i+=2){
       await Promise.all(shortlist.slice(i,i+2).map(async p=>{
         try{
           const start=performance.now();
-          const cap=Number(decoder.decode(await remote(p,"capacity")));
+          const cap=Number(decoder.decode(await remote(p,striped?"stripeCapacity":"capacity")));
           if(cap>0&&cap<=4096)candidates.push({...p,capacity:cap*1048576,latency:performance.now()-start});
         }catch{guard();}
       }));
-      if(choose(candidates,size).length===2)break;
+      if(striped?choose(candidates,stripeSize(size),4).length===4:choose(candidates,size).length===2)break;
+    }
+    if(striped){
+      const team=choose(candidates,stripeSize(size),4).filter(p=>trusted(profile,p));
+      if(team.length>=3)return {automatic:true,stripe:true,helpers:await Promise.all(team.map(peerTag))};
     }
     const selected=choose(candidates,size).filter(p=>trusted(profile,p));
     return {automatic:true,helpers:await Promise.all(selected.map(peerTag))};
   }
   async function directory(){
-    const rows:{id:string;header:string;source:Peer}[]=[];
+    const rows:{id:string;header:string;source:Provider}[]=[];
     for(const p of sample(pool(),issuer+device+Math.floor(Date.now()/60000))){
       try{
         const items=JSON.parse(decoder.decode(await remote(p,"index")));
         if(Array.isArray(items)&&items.length<=32)for(const item of items){
           if(typeof item?.id==="string"&&hash(item.id)&&typeof item.header==="string"&&item.header.length<=4096)
-            rows.push({id:item.id,header:item.header,source:p});
+            rows.push({id:item.id,header:item.header,source:{...p,lane:[0,1,2].includes(item.lane)?item.lane:undefined}});
         }
       }catch{guard();}
     }
     return rows;
   }
-  async function* blocks(id:string,from:number,total:number,copy=false,sources:Peer[]=[]){
+  async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[]){
     const origin=await peerTag({id:issuer,device});
-    const options=sources.slice();
+    let options=sources.slice();
     for(let part=from;part<total;){
-      const span=Math.min(profile==="anon"||total>342?8:1,total-part);
-      const via=!copy&&!!helper;
+      const span=Math.min(profile==="anon"||total>342||options.some(p=>p.lane!==undefined)?8:1,total-part);
       const req={id,part,...(span>1?{span}:{})};
       let data:ArrayBuffer;
-      if(!copy&&automatic&&options.length){
+      if(automatic&&options.some(p=>p.lane!==undefined)){
+        const {pair,failed}=await collectPair(options,span,p=>remote(p,"pull",{...req,origin}));
+        guard();
+        options=options.filter(p=>!failed.has(p));
+        if(pair.length!==2){
+          options=options.filter(p=>p.lane===undefined);
+          continue;
+        }
+        data=joinLanes(pair[0][0],pair[0][1],pair[1][0],pair[1][1],Math.min(span*unit,wire-part*unit));
+      }else if(automatic&&options.length){
         try{data=await remote(options[0],"pull",{...req,origin});}
         catch{guard();options.shift();continue;}
-      }else data=await call(copy?"pick":"pull",{...req,...(via?{origin}:{})},via);
-      if(Math.ceil(data.byteLength/unit)!==span)throw Error("Неполный ответ.");
+      }else data=await call("pull",{...req,...(helper?{origin}:{})},!!helper);
+      if(data.byteLength!==Math.min(span*unit,wire-part*unit))throw Error("Неполный ответ.");
       guard();
       yield {data,span,part};
       part+=span;
@@ -117,14 +131,15 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     for(const row of rows){
       try{
         const {id,header}=row;
-        if(typeof id!=="string"||items.some(x=>x.id===id))continue;
+        if((via&&row.lane!==undefined)||typeof id!=="string"||items.some(x=>x.id===id))continue;
         const meta=await box.inspect(id,header,action==="outbox");
         if((meta.delivery?.scope??"dm")!==scope)continue;
         const saved=action!=="list",count=saved?row.count:0;
         if(!Number.isSafeInteger(count)||count<0||count>Math.ceil(meta.size/PART))continue;
         const outgoing=action==="outbox";
         const job=outgoing&&hash(row.helper)&&hash(row.digest)?{helper:row.helper,proof:row.digest,
-          helpers:Array.isArray(row.helpers)?row.helpers.filter(hash).slice(0,2):[row.helper]}:{};
+          helpers:Array.isArray(row.helpers)?row.helpers.filter(hash).slice(0,4):[row.helper],
+          hashes:Array.isArray(row.hashes)&&row.hashes.length===3&&row.hashes.every(hash)?row.hashes:undefined}:{};
         const sources=index.filter(r=>r.id===id&&r.header===header).map(r=>r.source);
         items.push({...meta,header,...(sources.length?{sources}:{}),saved,count,paused:saved&&row.paused===true,sent:outgoing,...job});
       }catch{guard();} // Просроченный или поддельный конверт не скрывает остальные.
@@ -133,8 +148,77 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     if(index.length&&!items.length)return list(action,true);
     return items;
   }
+  const source={id:issuer,device};
+  function permitted(){
+    guard();
+    if(!trusted(profile,source))throw Error("Отправитель больше не отмечен доверенным.");
+  }
+  async function keep(r:Deposit,progress:Progress,auto=false,repair?:{pair:Provider[];lane:number}){
+    const {id,header,digest,target,until,size,plan}=r;
+    if(auto)permitted();
+    if(plan){
+      const me=accountService.getSnapshot().profiles?.[profile];
+      if(!auto||!me||plan.members[plan.lane]!==await peerTag({id:me.id,device:me.deviceId}))throw Error();
+    }
+    const position=decoder.decode(await call("keep",{id,header,digest,target,until,size,automatic:auto,
+      plan,replacement:plan?.lane===3?repair?.lane:undefined}));
+    if(position==="standby")return;
+    const origin=await peerTag(source),width=plan?WIDTH:unit;
+    let part=Number(position);
+    const total=Math.ceil(size/width);
+    if(!Number.isInteger(part)||part<0||part>total)throw Error("Неверное смещение.");
+    while(part<total){
+      progress("receive",part,total);
+      if(auto)permitted();
+      const span=Math.min(profile==="anon"||total>342||plan?8:1,total-part);
+      const req={id,part,...(span>1?{span}:{})};
+      let bytes:ArrayBuffer;
+      if(repair){
+        const {pair}=await collectPair(repair.pair,span,p=>remote(p,"share",{...req,origin}));
+        if(pair.length!==2||pair[0][0]+pair[1][0]+repair.lane!==3)throw Error();
+        bytes=xorLanes(pair[0][1],pair[1][1]).buffer;
+      }else bytes=await call("pick",req);
+      if(bytes.byteLength!==Math.min(span*width,size-part*width))throw Error();
+      if(auto)permitted();
+      const saved=decoder.decode(await call("seal",{id,part,bytes,automatic:auto}));
+      if(saved==="done"){progress("receive",total,total);return;}
+      if(saved!=="ok")throw Error("Контрольная сумма фрагмента не совпала.");
+      part+=span;
+    }
+    progress("receive",part,total);
+  }
+  async function heal(h:Held,contacts:Map<string,ContactDevice>,misses:Map<string,number>){
+    const r=h.repair;
+    if(!r?.plan||h.lane===undefined||h.complete||!contacts.has(r.target)||r.until*1000<=Date.now())return false;
+    permitted();
+    const origin=await peerTag(source);
+    const available=new Map<number,Provider>();
+    for(const tag of r.plan.members){
+      const peer=contacts.get(tag);
+      if(!peer)continue;
+      try{
+        const result=decoder.decode(await remote(peer,"probe",{id:r.id,origin}));
+        if(/^[012]$/.test(result))available.set(Number(result),{...peer,lane:Number(result)});
+      }catch{permitted();}
+    }
+    let lane=h.lane;
+    if(lane===3){
+      // Не копируем данные из-за единичного тайм-аута или незаконченной раздачи.
+      const absent=[0,1,2].filter(n=>!available.has(n));
+      if(absent.length!==1){for(const n of [0,1,2])misses.delete(r.id+":"+n);return false;}
+      lane=absent[0];
+      const key=r.id+":"+lane,now=Date.now();
+      for(const n of available.keys())misses.delete(r.id+":"+n);
+      if(!misses.has(key)){misses.set(key,now);return false;}
+      if(now-misses.get(key)!<60000)return false;
+    }
+    available.delete(lane);
+    if(available.size!==2)return false;
+    await keep(r,()=>{},true,{pair:Array.from(available.values()),lane});
+    return true;
+  }
   return {
-    list,
+    list,keep,heal,
     pause:(id:string)=>update("pause",{id}),
     forget:(id:string)=>update("forget",{id}),
     async remember(offer:Offer){
@@ -146,37 +230,30 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       const rows:Deposit[]=JSON.parse(decoder.decode(await call("offers")));
       if(!Array.isArray(rows)||rows.length>16||rows.some(r=>!r||!hash(r.id)||!hash(r.digest)||!hash(r.target)||
         typeof r.header!=="string"||!/^[A-Za-z0-9._-]{64,4096}$/.test(r.header)||!Number.isSafeInteger(r.until)||
-        !Number.isSafeInteger(r.size)||r.size<=16||r.size>STREAM_LIMIT+16384*16))throw Error("Неверное поручение.");
+        !Number.isSafeInteger(r.size)||r.size<=16||r.size>STREAM_LIMIT+16384*16||
+        (r.plan!==undefined&&(!r.automatic||!validPlan(r.plan,r.size,r.digest)))))throw Error("Неверное поручение.");
       return rows;
     },
     async held(announce=false):Promise<Held[]>{
       return JSON.parse(decoder.decode(await call("held",{automatic:announce&&trusted(profile,{id:issuer,device})})));
     },
     drop:(id:string)=>update("drop",{id}),
-    async keep(r:Deposit,progress:Progress,auto=false){
-      const {id,header,digest,target,until,size}=r;
-      let part=Number(decoder.decode(await call("keep",{id,header,digest,target,until,size,automatic:auto})));
-      const total=Math.ceil(size/unit);
-      if(!Number.isInteger(part)||part<0||part>total)throw Error("Неверное смещение.");
-      progress("receive",part,total);
-      for await(const chunk of blocks(id,part,total,true)){
-        if(auto&&!trusted(profile,{id:issuer,device}))throw Error();
-        await update("seal",{id,part,bytes:chunk.data,automatic:auto});
-        part+=chunk.span;
-        progress("receive",part,total);
-      }
-    },
     async proofs(offer:Offer){
-      let count=0;
+      const unique=new Set<string>();
       for(const p of pool()){
-        if(!offer.helpers?.includes(await peerTag(p)))continue;
-        try{if(decoder.decode(await remote(p,"proof",{id:offer.id}))===offer.proof)count++;}catch{guard();}
+        const tag=await peerTag(p);
+        if(!offer.helpers?.includes(tag))continue;
+        try{
+          const proof=decoder.decode(await remote(p,"proof",{id:offer.id}));
+          if(offer.hashes?offer.hashes.includes(proof):proof===offer.proof)unique.add(offer.hashes?proof:tag);
+        }catch{guard();}
       }
-      return count;
+      return unique.size;
     },
     async confirmed(offer:Offer){
       if(!helper||!offer.sent||!offer.proof||!offer.helpers?.includes(await peerTag(helper)))return false;
-      return decoder.decode(await call("proof",{id:offer.id},true))===offer.proof;
+      const proof=decoder.decode(await call("proof",{id:offer.id},true));
+      return offer.hashes?offer.hashes.includes(proof):proof===offer.proof;
     },
     async send(file:File|undefined,progress:Progress,caption="",prepared?:File){
       guard();
@@ -238,7 +315,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       try{
         if(stream)await stream.start(meta);
         const sources=automatic&&offer.count<total?(offer.sources??(await directory()).filter(r=>r.id===id&&r.header===header).map(r=>r.source)):[];
-        const network=blocks(id,offer.count,total,false,sources);
+        const network=blocks(id,offer.count,total,meta.size+16*total,sources);
         for(let part=0;part<total;){
           const cached=part<offer.count;
           progress(cached?"restore":"receive",part,total);

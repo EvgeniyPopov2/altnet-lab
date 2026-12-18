@@ -3,7 +3,7 @@ import {workspaceRecords} from "../nativeWorkspaceRecords";
 import type {Peer} from "../communities/rooms";
 import type {ContactDevice} from "./fileTransfer";
 
-export type StoragePolicy={quota:number;mode:number;paused:boolean;enabled:boolean;used:number;done:number;count:number;free:number};
+export type StoragePolicy={quota:number;mode:number;paused:boolean;enabled:boolean;used:number;done:number;count:number;free:number;fragments:number;reserve:number};
 export async function storagePolicy(profile:Profile,action:"settings"|"usage"|"purge"="usage",settings?:Pick<StoragePolicy,"quota"|"mode"|"paused">){
   const me=accountService.getSnapshot().profiles?.[profile];
   if(!me)throw Error();
@@ -29,13 +29,13 @@ export function sample<T extends Peer>(candidates:T[],seed:string,limit=6){
   return [...candidates].sort((a,b)=>score(a.device)-score(b.device)).slice(0,limit);
 }
 export type Candidate=ContactDevice&{capacity:number;latency:number};
-export function choose(candidates:Candidate[],size:number){
+export function choose(candidates:Candidate[],size:number,limit:2|4=2){
   const selected:Candidate[]=[];
   for(const p of [...candidates].sort((a,b)=>a.latency-b.latency||b.capacity-a.capacity)){
     if(!Number.isFinite(p.latency)||p.latency<0||!Number.isSafeInteger(p.capacity)||p.capacity<size||
        selected.some(c=>c.id===p.id||c.device===p.device))continue;
     selected.push(p);
-    if(selected.length===2)break;
+    if(selected.length===limit)break;
   }
   return selected;
 }

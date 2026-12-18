@@ -3,8 +3,9 @@ import { keypair } from "./accountCrypto";
 import { device, type Persona } from "./accountRoster";
 import { attachmentCrypto, fileDigest, MAX_FILE, PART } from "./attachmentCrypto";
 import { accountService } from "./accountService";
-import { fileTransfer } from "./fileTransfer";
+import { fileTransfer,peerTag,type Held } from "./fileTransfer";
 import * as records from "../nativeWorkspaceRecords";
+import {joinLanes,WIDTH,xorLanes} from "./stripes";
 
 async function identity(name:string) {
   const secret=await keypair();
@@ -41,6 +42,66 @@ describe("Вложения для одного устройства",()=>{
     expect(()=>attachmentCrypto(a.secret,a,{...b,person:{...b.person,profile:"fast"}},guard)).toThrow();
     a.person.devices[0].revoked=true;
     expect(()=>attachmentCrypto(b.secret,b,a,guard)).toThrow();
+  });
+  it("даже собрав весь шифротекст, хранитель не читает подпись и файл",async()=>{
+    const {sender,receiver,a,c,guard}=await pair();
+    const raw=new Uint8Array(PART).fill(91);
+    const caption="Закрытое вложение";
+    const {id,header,bytes}=await sender.encode(raw,"txt",{scope:"dm",caption,note:false});
+    expect(header).not.toContain(caption);
+    const first=new Uint8Array(bytes.slice(0,WIDTH)),second=new Uint8Array(bytes.slice(WIDTH));
+    const parity=xorLanes(first,second);
+    const rebuilt=joinLanes(1,second,2,parity,bytes.byteLength);
+    const meta=await receiver.inspect(id,header,false);
+    expect(meta.delivery?.caption).toBe(caption);
+    const decrypt=await receiver.reader(meta);
+    expect((await decrypt(0,rebuilt)).every(x=>x===91)).toBe(true);
+    const keeper=attachmentCrypto(c.secret,c,a,guard);
+    await expect(keeper.inspect(id,header,false)).rejects.toThrow();
+    await expect((await keeper.reader(meta))(0,rebuilt)).rejects.toThrow();
+    parity[1]^=1;
+    await expect(decrypt(0,joinLanes(1,second,2,parity,bytes.byteLength))).rejects.toThrow();
+  });
+  it("резерв ждёт повторной проверки, заменяет выбывшую часть и не запрашивает ключи",async()=>{
+    const {receiver}=await pair();
+    const ctrl=new AbortController();
+    const peers=["1","2","3","4","5","6"].map(x=>({id:x.repeat(64),device:x.repeat(64),label:x}));
+    const tags=await Promise.all(peers.map(peerTag));
+    const [origin,recipient,,,missing,spare]=peers;
+    const contacts=new Map(peers.slice(0,5).map((p,i)=>[tags[i],p]));
+    vi.spyOn(accountService,"fileContact").mockReturnValue({box:receiver,check:vi.fn(),owner:spare.id,signal:ctrl.signal});
+    vi.spyOn(accountService,"getSnapshot").mockReturnValue({
+      profiles:{anon:{id:spare.id,deviceId:spare.device,contacts:[{id:origin.id,devices:[{id:origin.device}]}]}},
+      reputation:{anon:[{kind:"person",id:origin.id,mark:"trusted"}]}
+    } as unknown as ReturnType<typeof accountService.getSnapshot>);
+    const wire=43*WIDTH*2+101;
+    const hashes=peers.slice(0,3).map(p=>p.id);
+    const offer={id:"f".repeat(64),automatic:true,header:"a".repeat(120),digest:hashes[0],target:await peerTag(recipient),
+      size:44*WIDTH,until:Math.ceil(Date.now()/1000)+600,plan:{lane:3,wire,members:tags.slice(2),hashes}};
+    const held:Held={...offer,complete:false,count:0,repair:offer,lane:3};
+    const seen:number[]=[];
+    const batch=vi.fn(async(_store:string,[{key,value}]:{key:string;value:{issuer:string;replacement?:number;part:number;span:number;bytes:ArrayBuffer}}[])=>{
+      const lane=peers.findIndex(p=>p.id===value.issuer)-2;
+      if(value.issuer===missing.id)throw Error("offline");
+      if(key==="probe")return [new TextEncoder().encode(String(lane)).buffer];
+      if(key==="share")return [new Uint8Array(WIDTH*value.span).fill(lane+1).buffer];
+      if(key==="keep"){
+        expect(value.replacement).toBe(2);
+        return [new TextEncoder().encode("0").buffer];
+      }
+      if(key!=="seal")throw Error("unexpected request");
+      seen.push(value.part);
+      expect(new Uint8Array(value.bytes).every(x=>x===3)).toBe(true);
+      return [new TextEncoder().encode(value.part===40?"done":"ok").buffer];
+    });
+    vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+    const api=fileTransfer("anon",origin.id,origin.device,ctrl.signal);
+    const misses=new Map<string,number>();
+    expect(await api.heal(held,contacts,misses)).toBe(false);
+    expect(seen).toHaveLength(0);
+    vi.spyOn(Date,"now").mockReturnValue(Date.now()+61000);
+    expect(await api.heal(held,contacts,misses)).toBe(true);
+    expect(seen).toEqual([0,8,16,24,32,40]);
   });
   it("отвергает порчу, подмену позиции, усечение и блокировку профиля",async()=>{
     const {sender,receiver,guard}=await pair();

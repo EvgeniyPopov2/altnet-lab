@@ -40,11 +40,15 @@ def devices(files):
     files['device-fixture.js']=fixture('device-tor')
 
 def main(installed=None,nodes=nodes):
+    shards="--attachment-stripes" in sys.argv[3:]
+    if shards:
+        sys.argv.remove("--attachment-stripes")
+        assert "--auto-custody" in sys.argv[3:]
     multiple="--auto-custody" in sys.argv[3:]
     if multiple:
         sys.argv.remove("--auto-custody")
         assert "--offline-files" in sys.argv and "--movie" not in sys.argv
-        nodes+=("reader",)
+        nodes+=("reader","third") if shards else ("reader",)
     offline_files="--offline-files" in sys.argv[3:]
     if offline_files:
         sys.argv.remove("--offline-files")
@@ -319,11 +323,13 @@ def main(installed=None,nodes=nodes):
             cards[n]=receive(n,'card')['card']
             assert set(cards[n])=={'token','issuer','device'}
         assert len({c['issuer'] for c in cards.values()})==len(nodes)
-        log('five independent identities' if striped or failover or demand or spare else 'four independent identities' if distributed or multiple else 'three independent identities')
+        log('five independent identities' if shards or striped or failover or demand or spare else 'four independent identities' if distributed or multiple else 'three independent identities')
         # Для копий проверяем цепочку. Читатель не получает даже исходную
         # карточку автора, единственным общим контактом остаётся хранитель.
         links={n:[m for m in nodes if n!=m and (not offline or 'node2' in (n,m))] for n in nodes}
-        if multiple:
+        if shards:
+            result.update(secondKeeperHost="node1",thirdKeeperHost="node2")
+        elif multiple:
             # Два независимых хранителя, не знающих друг друга.
             links["reader"].remove("node3")
             links["node3"].remove("reader")
@@ -521,20 +527,21 @@ def main(installed=None,nodes=nodes):
                 assert receipts==2
             wait_cards([[k,k] for k in counts])
             def check_files(channel):
-                count=68000
+                count=710000 if shards else 68000
                 def transfer(n,task,other="node1"):
                     guests[n].send(dict(op='offline-files',task=task,peer=cards[other]['issuer'],
                         helper="auto" if multiple else cards['node3']['device'],count=count,channel=channel and task not in ("keep","held")))
                     assert receive(n,'copy-checked')['checked']
                     log(n+' '+task)
                 if multiple:
-                    for holder in ("node3","reader"):
+                    holders=("node3","reader","third") if shards else ("node3","reader")
+                    for holder in holders:
                         transfer(holder,"volunteer")
                         for n in ("node1","node2"):transfer(n,"trust-copy",holder)
                     until(lambda rows:all(r['phase']=='listening' and r['paired']==k for r,k in zip(rows,counts)),180)
-                    log("both volunteers enabled after protected profile confirmation")
+                    log("volunteers enabled after protected profile confirmation")
                 transfer('node1','send','node2')
-                if multiple:transfer('node1','two','node2')
+                if multiple:transfer('node1','three' if shards else 'two','node2')
                 else:
                     transfer('node3','keep')
                     transfer('node1','proof','node2')
@@ -543,17 +550,28 @@ def main(installed=None,nodes=nodes):
                 guests['node1'].finish()
                 qa['assert_no_stage_processes'](clients['node1'],[guests['node1'].profile,stages['node1'].directory])
                 log('sender closed')
+                if shards:
+                    for holder in holders:order(holder,'test-stripe')
+                    roles={holder:receive(holder,'stripe')['lane'] for holder in holders}
+                    assert sorted(roles.values())==[0,1,2]
+                    result.update(stripes=roles,storedBytesPerHolder=44*98312,plaintextAbsent=True)
+                    log("three different encrypted fragments, no sender")
+                    order('node3','lose-stripe')
+                    assert receive('node3','stripe')['lane']==roles['node3']
+                    result.update(repairedWithoutSender=True,missingBlock=13)
+                    log("missing block restored on node3 with original checksum")
                 if multiple:
                     order("reader","finish")
                     receive("reader","finished")
                     guests["reader"].finish()
                     qa["assert_no_stage_processes"](clients["reader"],[guests["reader"].profile,stages["reader"].directory])
                     log("second keeper closed")
-                    result.update(automatic=True,confirmedCopies=2,secondKeeperOffline=True)
+                    result.update(automatic=True,confirmedCopies=0 if shards else 2,secondKeeperOffline=True)
+                    if shards:result.update(confirmedFragments=3)
                 order('node3','restart')
                 receive('node3','ready')
                 transfer('node3','held')
-                live=('node2','node3')
+                live=('node2','node3','third') if shards else ('node2','node3')
                 until(lambda rows:all(r['phase']=='listening' for r in rows),180,live)
                 transfer('node2','receive')
                 for n in live:order(n,'finish')

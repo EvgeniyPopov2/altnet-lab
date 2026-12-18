@@ -314,6 +314,36 @@ def material_votes():
         return values;
     """)
 
+def test_stripe(root,lose=False):
+    """Только временный профиль сценария. Не выдаём тесту содержимое или ключи."""
+    import sqlite3,hashlib
+    from contextlib import closing
+    home=Path.home()
+    assert root==home and home.parent.name.startswith('altnet-gecko-profile.') and home.parent.parent==Path('/dev/shm')
+    directory=home/'.local/share/altnet/attachments-v1'
+    [file]=directory.glob('anon-*.sqlite')
+    assert file.resolve()==file and file.stat().st_uid==os.getuid() and file.stat().st_nlink==1
+    with closing(sqlite3.connect(file,timeout=5)) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        with db:
+            [(i,lane,digest,size,header,complete)]=db.execute("SELECT id,lane,digest,size,header,complete FROM copies JOIN tickets USING(id)").fetchall()
+            assert complete and lane in (0,1,2) and size==44*98312
+            def verified():
+                h=hashlib.sha256(header.encode())
+                rows=db.execute("SELECT payload FROM sealed WHERE id=? ORDER BY pos",(i,)).fetchall()
+                if len(rows)!=44:return False
+                for piece, in rows:
+                    assert len(piece)==98312 and b'AltNet-safe-' not in piece
+                    h.update(piece)
+                return h.hexdigest()==digest and db.execute("SELECT complete FROM copies WHERE id=?",(i,)).fetchone()==(1,)
+            assert verified()
+            if lose:
+                assert db.execute("DELETE FROM sealed WHERE id=? AND pos=13",(i,)).rowcount==1
+                assert not verified()
+        if lose:
+            wait(verified,"возврат утраченного фрагмента",450)
+        return lane
+
 def private_pair():
     # Только наш одноразовый Gecko, даже если под тем же uid открыта обычная сессия.
     assert type(browser_pid) is int and browser_pid>1
@@ -1324,6 +1354,9 @@ def run():
                         current=state()
                         startup=mailbox_sample() if managed and current['phase']=='bridge' else None
                         send(status='state',state=current,bridge=bridge_sample(),mailboxBootstrap=startup)
+                    elif op in ('test-stripe','lose-stripe'):
+                        phase='check-stripe' if op=='test-stripe' else 'restore-stripe'
+                        send(status='stripe',lane=test_stripe(Path(folder),op=='lose-stripe'))
                     elif op=='offline-files':
                         phase='copy-'+msg['task']
                         checked=ws['offline_attachment'](browser,msg['peer'],msg['task'],msg['helper'],msg['count'],msg['channel'],action)

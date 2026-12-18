@@ -1360,18 +1360,23 @@ let transferCount=0;
 async function contactAttachment(msg,changes){
   if(Services.appinfo.OS!=="Linux"||transferCount>=3||!Array.isArray(changes)||changes.length!==1)throw Error();
   const {op,key:action,value}=changes[0];
-  const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target,helpers,automatic,quota,mode,paused}=value;
+  const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target,helpers,automatic,quota,mode,paused,stripe,plan,replacement}=value;
   const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
   if(op!=="attachment"||!hex(issuer)||!hex(device)||
-     !["send","outbox","inbox","start","pause","resume","forget","read","append","list","pull","held","keep","drop","seal","pick","offers","proof","capacity","index","settings","usage","purge","flow","stage","begin","commit"].includes(action))throw Error();
-  if(!["inbox","outbox","list","offers","held","capacity","index","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
-  if(["pull","read","append","pick","seal","stage"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=16384))throw Error();
+     !["send","outbox","inbox","start","pause","resume","forget","read","append","list","pull","held","keep","drop","seal","pick","offers","proof","capacity","index","settings","usage","purge","flow","stage","begin","commit","stripeCapacity","probe","share"].includes(action))throw Error();
+  if(!["inbox","outbox","list","offers","held","capacity","index","stripeCapacity","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
+  if(["pull","read","append","pick","seal","stage","share"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=16384))throw Error();
   if(helper!==undefined&&(action!=="send"||!hex(helper)))throw Error();
-  if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>2||!helpers.every(hex)))throw Error();
+  if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>(stripe===true?4:2)||!helpers.every(hex)))throw Error();
+  if(stripe!==undefined&&(stripe!==true||!["send","commit"].includes(action)||!automatic))throw Error();
+  if(plan!==undefined&&(action!=="keep"||!automatic||!Array.isArray(plan?.members)||plan.members.length>4||
+     !plan.members.every(hex)||!Array.isArray(plan.hashes)||plan.hashes.length!==3||!plan.hashes.every(hex)))throw Error();
+  if(replacement!==undefined&&(plan?.lane!==3||![0,1,2].includes(replacement)))throw Error();
+  if(["probe","share"].includes(action)&&!hex(origin))throw Error();
   if(automatic!==undefined&&typeof automatic!=="boolean")throw Error();
   if(action==="settings"&&(!Number.isSafeInteger(quota)||!Number.isSafeInteger(mode)||typeof paused!=="boolean"))throw Error();
-  if(origin!==undefined&&(!["pull","list"].includes(action)||!hex(origin)))throw Error();
-  if(span!==undefined&&(!["pull","pick","read"].includes(action)||!Number.isSafeInteger(span)||span<1||
+  if(origin!==undefined&&(!["pull","list","probe","share"].includes(action)||!hex(origin)))throw Error();
+  if(span!==undefined&&(!["pull","pick","read","share"].includes(action)||!Number.isSafeInteger(span)||span<1||
        span>8||part+span>16384))throw Error();
   if(action==="keep"&&(!hex(digest)||!hex(target)||!Number.isSafeInteger(size)||!Number.isSafeInteger(expiry)))throw Error();
   if(["send","start","keep","begin"].includes(action)&&(typeof header!=="string"||!/^[A-Za-z0-9._-]{64,4096}$/.test(header)))throw Error();
@@ -1394,9 +1399,10 @@ async function contactAttachment(msg,changes){
   let proc,timer;
   try{
     if(action==="flow")return await advanceFileFlow(session,owner,check,value);
-    if(["pull","list","offers","pick","proof","capacity","index"].includes(action)){
+    if(["pull","list","offers","pick","proof","capacity","index","stripeCapacity","probe","share"].includes(action)){
       if(voiceBusy())throw Error();
-      const query=["offers","capacity","index"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
+      const query=action==="probe"?{mode:"probe",id,origin}:action==="share"?{mode:"share",id,origin,part,span}:
+        ["offers","capacity","index","stripeCapacity"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
         action==="pick"?{mode:"pick",id,part,span}:
         origin?{mode:"forward",origin,...(action==="pull"?{id,part,span}:{})}:
         action==="list"?{list:true}:{id,part,span};
@@ -1438,11 +1444,11 @@ async function contactAttachment(msg,changes){
       check();
       if(Date.now()>=deadline)throw Error();
       // Ограничиваем зависание без прогресса отдельно от общего времени передачи.
-      timer=setTimeout(()=>proc.kill(),Math.min(18000,deadline-Date.now()));
+      timer=setTimeout(()=>proc.kill(),Math.min(["seal","commit"].includes(action)?110000:18000,deadline-Date.now()));
     };
     watch();
     check();
-    const cmd={action,owner,profile,issuer,device,id,part,header,helper,helpers,automatic,span,
+    const cmd={action,owner,profile,issuer,device,id,part,header,helper,helpers,automatic,span,stripe,plan,replacement,
       ...(action==="settings"?{quota,mode,paused}:{}),
       ...(action==="begin"?{size}:{}),
       ...(action==="keep"?{target,digest,size,until:expiry}:{})};

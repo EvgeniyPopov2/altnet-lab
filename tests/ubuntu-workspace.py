@@ -60,8 +60,8 @@ def offline_attachment(browser,peer,task,helper,count,channel=False,approve=None
     """Доступ через интерфейс. Не передаём тесту ключи или первичный файл с узла на узел."""
     import hashlib
     if task in ("trust-copy","volunteer"):return custody_setup(browser,peer,task=="volunteer",approve)
-    assert task in ("send","keep","proof","receive","paused","resume","held","two")
-    assert count in (68000,920000,5592404,5700000)
+    assert task in ("send","keep","proof","receive","paused","resume","held","two","three")
+    assert count in (68000,710000,920000,5592404,5700000)
     def see(selector,timeout=40):
         def probe():
             ok,notice=browser.panel("""
@@ -112,10 +112,10 @@ def offline_attachment(browser,peer,task,helper,count,channel=False,approve=None
           field.dispatchEvent(new content.Event('input',Cu.cloneInto({bubbles:true},content)));
           return true;""",base,count,'[data-channel-caption]' if channel else '[data-dm-text]',caption)
         tap(base+('[data-channel-send]' if channel else '[data-dm-send]'))
-        see(base+'[data-file-row=sent]',100)
+        see(base+'[data-file-row=sent]',210 if count==710000 else 100)
         see(base+'[data-file-proof=false]')
         return True
-    if task in ("proof","two"):
+    if task in ("proof","two","three"):
         if helper=="auto":
             def proof():
                 return browser.panel("""
@@ -123,16 +123,16 @@ def offline_attachment(browser,peer,task,helper,count,channel=False,approve=None
                   const label=doc.querySelector(args[0]+'.cf-body>p[role=status]')?.textContent;
                   if(label?.includes(args[1]))return true;
                   if(el&&!el.disabled)el.click();
-                  return false;""",base,"2 из 2" if task=="two" else "1 из 1")
+                  return false;""",base,"3 из 3" if task=="three" else "2 из 2" if task=="two" else "1 из 1")
             import time
-            for _ in range(80):
+            for _ in range(300 if task=="three" else 80):
                 if proof():return True
                 time.sleep(2)
             raise AssertionError("Нет подтверждения автодоставки")
         tap(base+'[data-file-proof]')
         see(base+'[data-file-proof=true]',85)
         return True
-    see(base+'[data-file-row=incoming]',125)
+    see(base+'[data-file-row=incoming]',300 if count==710000 else 125)
     cid="cidv1-sha256-"+hashlib.sha256(b"AltNet-safe-"*count+b"\n").hexdigest()
     row=browser.panel("""
       const el=win.document.querySelector(args[0]+'[data-file-row=incoming]');
@@ -167,7 +167,7 @@ def offline_attachment(browser,peer,task,helper,count,channel=False,approve=None
           });""")
         assert "cidv1-sha256-"+digest==cid
         return True
-    see(base+'a[download]',225)
+    see(base+'a[download]',480 if count==710000 else 225)
     assert browser.panel(r"""
       const el=win.document.querySelector(args[0]+'a[download]');
       const data=await (await win.fetch(el.href)).text();

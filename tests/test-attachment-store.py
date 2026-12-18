@@ -28,6 +28,67 @@ class Storage(unittest.TestCase):
     def serve(self,request,peer=None):
         return store.serve("fast",self.base["owner"],peer or self.peer,request)
 
+    def test_stripes_repair_without_author_and_spare(self):
+        members=[store.peer_key(str(n)*64,"9"*64) for n in range(1,5)]
+        owner="f"*64
+        source=store.peer_key(owner,"7"*64)
+        # 43 полных блока и последний блок нечётной длины.
+        raw=(bytes(range(256))*((43*store.CHUNK)//256+1))[:43*store.CHUNK]+b"Q"*51
+        self.local("send",raw,helpers=members,automatic=True,stripe=True)
+        offers=[json.loads(self.serve(dict(mode="offers"),m))[0] for m in members]
+        self.assertEqual(len(set(x["plan"]["lane"] for x in offers)),4)
+        self.assertTrue(all(x["size"]==44*store.WIDTH for x in offers))
+        def local(n,action,data=b"",**opt):
+            return store.local(dict(profile="fast",owner=str(n+1)*64,issuer=owner,device="7"*64,action=action,**opt),data)
+        def get(n,peer,mode,**kw):
+            return store.serve("fast",str(n+1)*64,peer,dict(mode=mode,**kw))
+        with patch.object(store,"environment",side_effect=lambda mode:mode==2):
+            for n,m in enumerate(members):
+                local(n,"settings",quota=5,mode=2,paused=False)
+                first=local(n,"keep",**offers[n])
+                if n==3:
+                    self.assertEqual(first,b"standby")
+                    self.assertEqual(json.loads(local(n,"usage"))["used"],0)
+                    with self.assertRaises(ValueError):self.serve(dict(mode="pick",id=self.file,part=0),m)
+                    break
+                self.assertEqual(first,b"0")
+                for part in range(0,44,8):
+                    batch=self.serve(dict(mode="pick",id=self.file,part=part,span=min(8,44-part),batch=1),m)
+                    ack=local(n,"seal",batch,id=self.file,automatic=True,part=part)
+                self.assertEqual(ack,b"done")
+                self.assertEqual(json.loads(get(n,self.peer,"index"))[0]["lane"],n)
+                self.assertEqual(get(n,source,"proof",id=self.file).decode(),offers[n]["digest"])
+            self.local("forget")
+            def piece(n,who,p):
+                return get(n,who,"share",origin=source,id=self.file,part=p)
+            with self.assertRaises(ValueError):piece(0,"e"*64,1)
+            with self.assertRaises(ValueError):piece(0,self.peer,1)
+            with self.assertRaises(ValueError):get(0,members[2],"forward",origin=source,id=self.file,part=1)
+            with store.database("fast","1"*64) as db:
+                db.execute("DELETE FROM sealed WHERE id=? AND pos=13",(self.file,))
+            [broken]=json.loads(local(0,"held",automatic=True))
+            self.assertFalse(broken["complete"])
+            self.assertEqual(broken["count"],43)
+            self.assertEqual(get(0,self.peer,"index"),b"[]")
+            self.assertEqual(local(0,"keep",**broken["repair"]),b"13")
+            def rebuild(n,role,pos):
+                a,b=[piece(k,members[n],pos) for k in range(3) if k!=role]
+                recovered=(int.from_bytes(a,"little")^int.from_bytes(b,"little")).to_bytes(store.WIDTH,"little")
+                return local(n,"seal",recovered,part=pos,id=self.file,automatic=True)
+            self.assertEqual(rebuild(0,0,13),b"done")
+            self.assertEqual(get(0,source,"proof",id=self.file).decode(),offers[0]["digest"])
+            # Доброволец отключил выдачу. Резерв восполняет недоступный фрагмент.
+            local(0,"settings",quota=5,mode=2,paused=True)
+            with self.assertRaises(ValueError):piece(0,members[3],0)
+            self.assertEqual(local(3,"keep",replacement=0,**offers[3]),b"0")
+            for pos in range(44):ack=rebuild(3,0,pos)
+            self.assertEqual(ack,b"done")
+            self.assertEqual(get(3,source,"proof",id=self.file).decode(),offers[0]["digest"])
+            self.assertEqual(json.loads(get(3,self.peer,"index"))[0]["lane"],0)
+            local(3,"drop",id=self.file)
+            with self.assertRaises(ValueError):local(3,"keep",**offers[3])
+            self.assertEqual(local(3,"held",automatic=True),b"[]")
+
     def test_isolation(self):
         self.local("send",self.payload)
         rows=json.loads(self.serve({"list":True}))

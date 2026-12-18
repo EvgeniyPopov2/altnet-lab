@@ -14,6 +14,7 @@ export function CustodyAgent({profile}:{profile:Profile}){
   useEffect(()=>{
     if(!workspaceRecords()?.linuxSites)return;
     const c=new AbortController();
+    const misses=new Map<string,number>();
     let timer:number|undefined,running=false,round=0;
     async function run(){
       if(c.signal.aborted||running)return;
@@ -28,15 +29,19 @@ export function CustodyAgent({profile}:{profile:Profile}){
         const sources=sample(contacts.filter(p=>trusted(profile,p)),String(++round),3);
         if(!sources.length)return;
         delay=15000;
-        const targets=new Set(await Promise.all(contacts.map(peerTag)));
+        const targets=new Map(await Promise.all(contacts.map(async p=>[await peerTag(p),p] as const)));
+        for(const [key,at] of misses)if(Date.now()-at>600000)misses.delete(key);
         for(const peer of sources){
           try{
             const api=fileTransfer(profile,peer.id,peer.device,c.signal);
             const held=await api.held(true);
+            for(const h of held){
+              if(h.repair&&await api.heal(h,targets,misses)){delay=2500;return;}
+            }
             const rows=await api.offers();
             for(const r of rows){
               const stored=held.find(h=>h.id===r.id);
-              if(!r.automatic||stored?.complete||(!stored&&r.size>policy.free)||!targets.has(r.target)||!trusted(profile,peer))continue;
+              if(!r.automatic||stored?.complete||stored?.lane===3||(!stored&&r.size>policy.free)||!targets.has(r.target)||!trusted(profile,peer))continue;
               await api.keep(r,()=>{},true);
               delay=2500;
               return;
@@ -87,7 +92,9 @@ export function AttachmentStorage({profile}:{profile:Profile}){
     <summary><HardDrive size={16}/><b>Помощь друзьям</b>
       <span>{!value?"Нет связи":value.paused?"Пауза":value.enabled?"Автоматически":value.mode?"Ожидание сети":"Вручную"}</span><ChevronDown size={15}/></summary>
     {value&&settings?<><p>Хранить зашифрованные вложения до 7 дней, чтобы друзья могли забрать их, пока отправитель офлайн.</p>
+      <small>От 8 МиБ файл можно распределить между тремя хранителями. Для получения нужны любые два фрагмента. При потере части клиент может восстановить её у назначенных участников. Содержимое и подпись им недоступны.</small>
       <div className="nc-effective"><span>Готово {value.done} из {value.count}</span><b>{fmt(value.used)} / {fmt(value.quota*1048576)}</b></div>
+      {!!(value.fragments||value.reserve)&&<small>Распределённых частей · {value.fragments}&#x3000;В резерве · {value.reserve}</small>}
       <progress max={Math.max(1,value.quota*1048576)} value={value.used} aria-label="Зарезервировано под вложения"/>
       <label className="nc-cap">Место, МиБ<input type="number" min={0} max={32768} data-custody-quota value={settings.quota}
         onChange={e=>setDraft({...settings,quota:Number(e.target.value)})}/></label>
@@ -104,7 +111,7 @@ export function AttachmentStorage({profile}:{profile:Profile}){
       <label><input type="checkbox" checked={settings.paused} onChange={e=>setDraft({...settings,paused:e.target.checked})}/> Приостановить хранение и выдачу копий</label>
       <button type="button" data-custody-apply className="nc-apply" disabled={busy||!Number.isInteger(settings.quota)||settings.quota<0||settings.quota>32768}
         onClick={()=>void save()}>Сохранить</button>
-      {value.count>0&&<button type="button" disabled={busy} onClick={()=>confirm?void save(true):ask(true)}>
+      {(value.count>0||value.reserve>0||value.fragments>0)&&<button type="button" disabled={busy} onClick={()=>confirm?void save(true):ask(true)}>
         {confirm?"Отключить автоприём и удалить копии друзей":"Удалить копии друзей"}</button>}
       {confirm&&<button type="button" onClick={()=>ask(false)}>Отмена</button>}
       {notice&&<small role="status">{notice}</small>}</>:<small>Откройте подключённый профиль.</small>}
