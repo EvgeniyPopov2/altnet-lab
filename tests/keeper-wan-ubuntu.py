@@ -36,18 +36,18 @@ async def run(cfg,root,stack):
     assert cfg["code"]==modules() and cfg["n"] in (4,5)
     auth=root/"auth"
     auth.mkdir(mode=0o700)
-    routes=[]
     for i,entry in enumerate((cfg,cfg["backup"])):
         assert re.fullmatch("[A-Z2-7]{52}",entry["auth"]) and re.fullmatch("[a-f0-9]{64}",entry["key"])
         assert re.fullmatch(r"[a-z2-7]{56}\.onion",entry["onion"])
         (auth/f"qa{i}.auth_private").write_text(entry["onion"][:-6]+":descriptor:x25519:"+entry["auth"]+"\n")
-        routes.append("socks://127.0.0.1:19050/"+entry["onion"]+":17907?key="+entry["key"])
     assert cfg["backup"]["key"]!=cfg["key"]
     binary=Path(os.environ["RUNNER_TEMP"])/"keeper-deps/usr/sbin"
     stage("starting isolated Tor")
-    (root/"torrc").write_text("ClientOnly 1\n")
+    # Два локальных входа в один Tor. Yggdrasil получает разные адреса
+    # SOCKS даже для двух закрытых точек на одном и том же компьютере.
+    (root/"torrc").write_text("ClientOnly 1\nSocksPort 127.0.0.1:19050\nSocksPort 127.0.0.1:19051\n")
     tor=subprocess.Popen([str(binary/"tor"),"-f",str(root/"torrc"),"--DataDirectory",str(root/"tor"),
-            "--SocksPort","127.0.0.1:19050","--ClientOnionAuthDir",str(auth)],
+            "--ClientOnionAuthDir",str(auth)],
             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def end():
         tor.terminate()
@@ -66,6 +66,9 @@ async def run(cfg,root,stack):
     if tor.poll() is not None:raise RuntimeError()
     job=await slot("config")
     stage("authenticated control channel")
+    # Сначала пробуем вход, который уже ответил на запрос конфигурации.
+    # Ключи обоих пиров остаются привязаны к своим адресам.
+    routes=[f"socks://127.0.0.1:{19050+i}/"+p["onion"]+":17907?key="+p["key"] for i,p in enumerate(paths)]
     assert set(job)=={"ids","size"} and len(job["ids"])==8 and 8*1024**2<=job["size"]<=16*1024**2
     assert all(re.fullmatch("[a-f0-9]{64}",v) for v in job["ids"])
     assert not Path("/sys/class/net/tun0").exists()
