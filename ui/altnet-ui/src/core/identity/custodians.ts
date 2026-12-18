@@ -29,7 +29,7 @@ export function sample<T extends Peer>(candidates:T[],seed:string,limit=6){
   }
   return [...candidates].sort((a,b)=>score(a.device)-score(b.device)).slice(0,limit);
 }
-export type Candidate=ContactDevice&{network?:number;machine?:number;host?:string;pin?:string;six?:boolean;capacity:number;latency:number;stability?:number;permanent?:boolean;resilient?:boolean;autonomous?:boolean};
+export type Candidate=ContactDevice&{rateKiB?:number;spare3?:number;spare6?:number;network?:number;machine?:number;host?:string;pin?:string;six?:boolean;capacity:number;latency:number;stability?:number;permanent?:boolean;resilient?:boolean;autonomous?:boolean};
 export function choose(candidates:Candidate[],size:number,limit:2|4|6|8=2){
   const selected:Candidate[]=[];
   for(const p of [...candidates].sort((a,b)=>(b.stability??0)-(a.stability??0)||Number(!!b.permanent)-Number(!!a.permanent)||a.latency-b.latency||b.capacity-a.capacity)){

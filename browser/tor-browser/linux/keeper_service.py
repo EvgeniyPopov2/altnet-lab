@@ -224,17 +224,28 @@ class Vault:
         require(row)
         return json.loads(row[0])
 
+    def spare_cost(self,exclude=None):
+        # Оставляем запас на полное восстановление уже выданных поручений.
+        return sum(size*(4 if len(json.loads(raw)["plan"]["hashes"])==6 else 2)+64
+                   for i,size,raw in self.db.execute("SELECT id,size,proposal FROM spares WHERE until>?",(int(time.time()),))
+                   if i!=exclude)
+
     def capacity(self,tag,request):
         self.lease(tag)
         require(set(request)=={"mode","target"} and self.db.execute(
             "SELECT 1 FROM leases WHERE peer=? AND tag!=? AND until>?",(ident(request["target"]),tag,int(time.time()))).fetchone())
         s=self.usage()
-        free=min(s["capacity"]-s["used"],s["budget"]-s["received"]-s["sent"],
-                 shutil.disk_usage(self.root).free-128*MONTH)
-        room=max((n for n in (1,8,32,64,96,128,256,512,1024,1536,2048,3073,4096)
-                  if n*MONTH<=free and s["items"]<32),default=0)
+        left=s["budget"]-s["received"]-s["sent"]-self.spare_cost()
+        free=min(s["capacity"]-s["used"],left,shutil.disk_usage(self.root).free-128*MONTH-s["reserved"])
+        def bucket(space):
+            return max((n for n in (1,4,8,16,32,64,96,128,256,512,1024,1536,2048,3073,4096)
+                        if n*MONTH<=space and s["items"]<32),default=0)
+        room=bucket(free)
         if request["mode"]=="reserveCapacity":
-            return json.dumps(dict(room=room,permanent=bool(room and s["budget"]-s["received"]-s["sent"]>=4*MONTH),autonomous=True)).encode()
+            # Эта же грубая шкала учитывает стоимость ремонта. Не раскрываем
+            # точный остаток трафика, число файлов или параметры устройства.
+            return json.dumps(dict(room=room,permanent=bool(room and left>=4*MONTH),autonomous=True,
+                                   spare6=bucket(min(free,(left-64)//4)),spare3=bucket(min(free,(left-64)//2)))).encode()
         return str(room).encode()
 
     def authorized_spare(self,job):
@@ -263,7 +274,7 @@ class Vault:
         require(status["items"]<32 and status["used"]+size<=self.quota)
         require(shutil.disk_usage(self.root).free>=128*MONTH+status["reserved"]+size)
         need=4 if len(job["plan"]["hashes"])==6 else 2
-        require(status["received"]+status["sent"]+need*size+64<=self.budget)
+        require(status["received"]+status["sent"]+self.spare_cost()+need*size+64<=self.budget)
         with self.db:
             self.db.execute("INSERT INTO spares(id,proposal,until,size) VALUES(?,?,?,?)",(i,packed,job["until"],size))
         return dict(assigned=True)
@@ -279,17 +290,19 @@ class Vault:
             "SELECT peer,record FROM leases WHERE until>?",(int(time.time()),))}
         primary=job["plan"]["members"][:len(job["plan"]["hashes"])]
         routes=[(peer,records[peer]["routes"],records[peer]["inbound"]) for peer in primary]
-        return hashlib.sha256(json.dumps(routes,separators=(",",":")).encode()).digest()
+        # Наблюдения относятся к конкретному плану и месту резерва в нём.
+        scope=[job["plan"],routes]
+        return hashlib.sha256(json.dumps(scope,sort_keys=True,separators=(",",":")).encode()).digest()
 
-    def forecast(self,job,sources,busy,stamp,now):
-        # Храним только последние восемь проверок конкретного поручения.
-        # -1 означает полный комплект, число от 0 до 5 — одну пропавшую роль.
+    def forecast(self,job,sources,busy,stamp,now,covered=()):
+        # В истории нет адресов. Одиночные значения совместимы с предыдущей
+        # версией. Для двух пропавших ролей сохраняем только их номера.
         i=job["id"]
         plan=job["plan"]
         count=len(plan["hashes"])
-        if plan["lane"]!=count:return None  # Второй резерв оставляем на случай реальной потери.
-        missing=set(range(count))-sources.keys()
-        if busy or len(missing)>1 or any(plan["members"][n]!=p["peer"] for n,p,_ in sources.values()):
+        missing=sorted(set(range(count))-sources.keys())
+        if (busy or len(missing)>(2 if count==6 else 1) or
+                any(plan["members"][n]!=p["peer"] for n,p,_ in sources.values())):
             with self.db:self.db.execute("DELETE FROM observations WHERE id=?",(i,))
             return None
         row=self.db.execute("SELECT stamp,history FROM observations WHERE id=?",(i,)).fetchone()
@@ -298,19 +311,34 @@ class Vault:
             gap=now-history[-1][0]
             if gap<0 or gap>600:history=[]
             elif gap<20:return None
-        history=[v for v in history[-7:] if now-v[0]<=900]
-        history.append([now,next(iter(missing),-1)])
+        history=[v for v in history[-11:] if now-v[0]<=900]
+        history.append([now,missing if len(missing)>1 else missing[0] if missing else -1])
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO observations VALUES(?,?,?,?)",
                             (i,stamp,now,json.dumps(history,separators=(",",":"))))
         if missing:return None
-        # Считаем только отдельные исчезновения одной роли между полными
-        # комплектами. Первичная рассылка и серия пропусков подряд не подходят.
-        events=[]
+        # Сбой засчитывается между двумя полными опросами. Даже если ответы
+        # пришли в разное время, один непрерывный сбой учитывается один раз.
+        episodes=[]
+        absent=None
         for _,value in history:
-            if not events or events[-1]!=value:events.append(value)
-        if len(events)>=5 and events[-5:]==[-1,events[-2],-1,events[-2],-1]:
-            return events[-2]
+            if value==-1:
+                if absent:episodes.append(absent)
+                absent=set()
+            elif absent is not None:
+                absent.update(value if isinstance(value,list) else [value])
+        if len(episodes)<2:return None
+        # Две нестабильные роли могут пропадать и по очереди.
+        recent=episodes[-4:]
+        risks=sorted(n for n in range(count) if sum(n in event for event in recent)>=2)
+        if not any(n in episodes[-1] for n in risks):return None
+        if len(risks) not in (1,2):return None
+        # При двух одновременных рисках выбираем противоположные роли
+        # независимо от скорости сети и порядка прихода ответов.
+        second=plan["lane"]>count
+        free=[n for n in risks if n not in covered]
+        if not free or (second and len(risks)==1 and not covered):return None
+        return free[-1 if second else 0]
 
     def forecast_counts(self):
         copying,protected=self.db.execute("""SELECT count(*)-coalesce(sum(ready),0),coalesce(sum(ready),0)
@@ -327,7 +355,8 @@ class Vault:
         meta={k:job[k] for k in ("id","origin","target","until","size","header")}
         meta.update(lane=lane,lanes=count,digest=plan["hashes"][lane])
         s=self.usage()
-        require(s["received"]+s["sent"]+job["size"]*(4 if count==6 else 2)<=self.budget)
+        reserve=self.spare_cost(i) if preventive else 0
+        require(s["received"]+s["sent"]+reserve+job["size"]*(4 if count==6 else 2)<=self.budget)
         # Роль и запись для дозагрузки фиксируются до первого запроса данных.
         with self.db:
             self.db.execute("DELETE FROM spares WHERE id=?",(i,))
@@ -795,7 +824,7 @@ class Server:
                 await asyncio.gather(*tasks,return_exceptions=True)
         return result
 
-    async def survey(self,i,origin,members,count):
+    async def survey(self,i,origin,members,count,covered=None):
         async with self.lock:
             entries={p:self.vault.lease(tag) for p,tag in self.vault.db.execute(
                 "SELECT peer,tag FROM leases WHERE until>?",(int(time.time()),)) if p in members}
@@ -832,7 +861,10 @@ class Server:
             if result and result!="working":
                 # Сохраняем ответ резерва, если часть уже продублирована.
                 lane,entry,_=result
-                if lane not in sources or entry["peer"]!=members[lane]:sources[lane]=result
+                spare=entry["peer"]!=members[lane]
+                if covered is not None and spare:covered.add(lane)
+                # При наблюдении отличаем возврат оригинала от копии у соседа.
+                if lane not in sources or spare==(covered is None):sources[lane]=result
         return sources,"working" in results
 
     async def check_reserve(self,job,watch):
@@ -840,7 +872,9 @@ class Server:
         async with self.lock:
             require(self.vault.authorized_spare(job))
             stamp=self.vault.route_stamp(job)
-        sources,working=await self.survey(job["id"],job["origin"],plan["members"],len(plan["hashes"]))
+        covered=set()
+        count=len(plan["hashes"])
+        sources,working=await self.survey(job["id"],job["origin"],plan["members"],count,covered)
         async with self.lock:
             require(self.vault.authorized_spare(job) and self.vault.route_stamp(job)==stamp)
             require(all(self.vault.lease(p["tag"])==p for _,p,_ in sources.values()))
@@ -848,7 +882,9 @@ class Server:
             if lane is not None:
                 self.vault.promote(job,lane)
                 return
-            risk=self.vault.forecast(job,sources,working,stamp,int(time.time()))
+            # Наличие всех оригиналов разрешает соседу параллельно готовить
+            # вторую роль. Отсутствие хотя бы одного сохраняет приоритет ремонта.
+            risk=self.vault.forecast(job,sources,working and len(sources)<count,stamp,int(time.time()),covered)
             if risk is not None:self.vault.promote(job,risk,preventive=True)
 
     async def patrol(self):

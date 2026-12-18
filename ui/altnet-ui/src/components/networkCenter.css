@@ -105,4 +105,5 @@
 .nc-keeper-list>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px;padding:10px 2px 2px;border-top:1px solid var(--q-line)}
 .nc-keeper-list b{grid-column:1/-1;font-size:12px;overflow-wrap:anywhere}
 .an-network .nc-keeper-list label{flex-direction:column;align-items:stretch;min-width:0;font-size:11px}
+.an-network .nc-keeper-list .nc-metered{grid-column:1/-1;flex-direction:row;align-items:center;gap:7px;min-height:32px;cursor:pointer}
 .an-network .nc-keeper-list select{width:100%;min-width:0;min-height:32px}

@@ -16,7 +16,7 @@ WIDTH=49156
 LANES=range(6)
 
 
-def verify(directory,delivery):
+def verify(directory,delivery,*,anticipate=False):
     assert __debug__ and (directory/"isolated-keeper-lab").is_file()
     file=directory/"duty.json"
     assert not file.exists()
@@ -93,7 +93,7 @@ def verify(directory,delivery):
                             ids=ids,pairs=pairs if n==1 else {7:pairs[7]},dest=cards,until=until,
                             crypto=dict(secret=people[n-1]["secret"],me=people[n-1]["endpoint"],peer=people[2-n]["endpoint"]))
             # На node1 запускаются последовательно два разных временных профиля.
-            with worker(apps[1],directory,config(1)) as (send,receive):
+            with worker(apps[1],directory,dict(config(1),anticipate=anticipate)) as (send,receive):
                 plans=receive()["enroll"]
                 def revoke(c,owner):
                     assert local(c,"cleanup",owner=owner)
@@ -104,14 +104,16 @@ def verify(directory,delivery):
                     [peer]=[p for p in req["peers"] if p["peer"]==plans["0"]["owner"]]
                     [route]=peer["routes"]
                     assert route==[cards[0]["address"],cards[0]["pin"],17923]
-                    peer["routes"].insert(0,route[:2]+[17908])
+                    if not anticipate:peer["routes"].insert(0,route[:2]+[17908])
                     stack.callback(revoke,c,req["owner"])
                     assert local(c,"enroll",request=req,six=True)
-                for j in LANES:offer(j,"link",plans[str(j)])
+                for j in LANES:offer(j,"link",dict(plans[str(j)],testForecast=anticipate))
                 assert all(x is True for x in wait_all(LANES,"ready",450).values())
                 event("delegated")
                 send(send=True)
-                assert receive()["reachable"]
+                placement=receive()
+                assert placement["reachable"]
+                if anticipate:event("placement",placement["balance"])
                 event("routesReady")
                 msg=receive()
                 uid=msg["order"]
@@ -126,6 +128,7 @@ def verify(directory,delivery):
                     assert j in LANES and j not in times
                     times[j]=row["elapsed"]
                     event("upload",row)
+                if anticipate:event("rebalance",receive()["measured"])
                 for j,row in wait_all(LANES,"shard",220).items():
                     assert row==dict(lane=j,bytes=43*WIDTH)
                 send(activate=True)
@@ -137,15 +140,38 @@ def verify(directory,delivery):
             baseline={j:local(c,"standby",id=uid)["rx"] for j,c in reserves.items()}
             event("emptyReserves",len(baseline))
             # Два самых медленных узла, кроме контрольного порта роли 0.
-            lost=sorted(sorted(range(1,6),key=times.get)[-2:])
+            lost=[1,5] if anticipate else sorted(sorted(range(1,6),key=times.get)[-2:])
             live=sorted(set(LANES)-set(lost))
             def disconnect(roles,failed=False):
                 for j in roles:offer(j,"finish","disconnect" if failed else True)
                 assert all(x is True for x in wait_all(roles,"closed",150).values())
-            event("disconnecting",lost)
-            disconnect(lost,True)
-            closed()
-            event("twoOffline",lost)
+            if anticipate:
+                def observe(expected,timeout):
+                    limit=time.monotonic()+timeout
+                    while time.monotonic()<limit:
+                        samples=[local(c,"sample",id=uid) for c in reserves.values()]
+                        assert all(not x["blocks"] and not x["preventive"] for x in samples)
+                        if all(x["observed"]==expected for x in samples):
+                            closed()
+                            event("observed",expected)
+                            return
+                        time.sleep(2)
+                    raise TimeoutError("forecast sample")
+                def toggle(command,ack):
+                    for j in lost:offer(j,command,True)
+                    assert all(x is True for x in wait_all(lost,ack,90).values())
+                observe(-1,205)
+                for index in ("1","2"):
+                    toggle("pause"+index,"paused"+index)
+                    observe(lost,145)
+                    toggle("resume"+index,"back"+index)
+                    if index=="1":observe(-1,170)
+                event("bothReturned",lost)
+            else:
+                event("disconnecting",lost)
+                disconnect(lost,True)
+                closed()
+                event("twoOffline",lost)
             previous={}
             ready={}
             deadline=time.monotonic()+1120
@@ -160,7 +186,11 @@ def verify(directory,delivery):
                         event("blocks",dict(reserve=j,lane=lane,blocks=row["blocks"]))
                     if not row["ready"]:continue
                     assert row["digest"]==hashes[lane] and row["blocks"]==43
-                    assert pid(c)==instances[j] and row["rx"]-baseline[j]>=4*43*WIDTH
+                    assert pid(c)==instances[j]
+                    if anticipate:
+                        assert local(c,"sample",id=uid)["preventive"]
+                        assert 43*WIDTH<=row["rx"]-baseline[j]<4*43*WIDTH
+                    else:assert row["rx"]-baseline[j]>=4*43*WIDTH
                     stats=local(c,"stats")
                     switches=stats["switches"]-initial[j]["switches"]
                     ready[j]=dict(lane=lane,sameProcess=True,digest=True,received=row["rx"]-baseline[j],
@@ -175,8 +205,15 @@ def verify(directory,delivery):
             else:raise TimeoutError("service recovery")
             closed()
             assert sorted(r["lane"] for r in ready.values())==lost
-            assert sum(r["switches"] for r in ready.values())>=1
-            event("autonomousRepair",ready)
+            if anticipate:
+                event("bothProtected",ready)
+                event("disconnecting",lost)
+                disconnect(lost,True)
+                closed()
+                event("twoOffline",lost)
+            else:
+                assert sum(r["switches"] for r in ready.values())>=1
+                event("autonomousRepair",ready)
             def read(name,roles):
                 with worker(apps[1],directory,dict(config(2),read=roles,order=uid,lost=lost)) as (_,receive):
                     row=receive()

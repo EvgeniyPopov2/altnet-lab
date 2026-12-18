@@ -7,7 +7,28 @@ import type {Peer} from "../communities/rooms";
 // не доказывает независимость. Совпадения используются только как штраф.
 export class OutageHistory {
   private rounds:{at:number;up:Set<string>;down:Set<string>}[]=[];
-  clear(){this.rounds=[];}
+  private assigned=new Map<string,{at:number;bytes:number}>();
+  clear(){this.rounds=[];this.assigned.clear();}
+  recent(device:string,now=performance.now()){
+    const last=this.assigned.get(device);
+    if(!last||now<last.at||now-last.at>=900000)return 0;
+    return last.bytes*2**(-(now-last.at)/180000);
+  }
+  // Нагрузка от наших подтверждённых назначений, без идентификаторов файлов.
+  commit(team:Candidate[],count:number,wire:number,now=performance.now()){
+    const part=count>=3?stripeSize(wire,count):wire;
+    team.forEach((p,i)=>{
+      const bytes=this.recent(p.device,now)+Math.max(65536,part)*(i<count?1:.25);
+      this.assigned.delete(p.device);
+      this.assigned.set(p.device,{at:now,bytes});
+    });
+    if(this.assigned.size>512){
+      for(const device of this.assigned.keys()){
+        if(this.assigned.size<=512)break;
+        this.assigned.delete(device);
+      }
+    }
+  }
   record(up:string[],down:string[],now=performance.now()){
     const last=this.rounds.at(-1);
     if(last&&now-last.at<30000)return;
@@ -39,12 +60,27 @@ function better(a:number[],b:number[]){
   return false;
 }
 type Plan={team:Candidate[];count:number;worst:number};
-function select(pool:Candidate[],size:number,count:1|2|3|6,strict:boolean,history:OutageHistory):Plan{
+function select(pool:Candidate[],size:number,count:1|2|3|6,groups:KeeperGroups,history:OutageHistory):Plan{
+  const {strict}=groups;
   const valid=pool.filter(p=>p.capacity>=size&&(count!==6||p.six)&&(!strict||p.network));
   const result:Plan={team:[],count,worst:0};
   if(valid.length<count)return result;
   const conflicts=valid.map(a=>valid.map(b=>sameDevice(a,b)));
   const shared=valid.map(a=>valid.map(b=>!!(a.network&&a.network===b.network)||history.linked(a.device,b.device)));
+  // Сравниваем только варианты с одинаковой защитой от совместного отказа.
+  // Время доставки оценивается по подтверждениям, а не со слов хранителя.
+  const now=performance.now();
+  const costs=valid.map(p=>{
+    const assigned=history.recent(p.device,now);
+    const rate=p.rateKiB&&Number.isFinite(p.rateKiB)&&p.rateKiB>0?p.rateKiB:128;
+    const queue=assigned/Math.max(size,65536);
+    const seconds=(size+assigned)/1024/rate;
+    const pressure=(size+assigned)/p.capacity;
+    return Math.round(100*(Math.min(8,queue)*4+Math.min(2,pressure)*6+
+      Math.min(20,Math.log2(1+seconds))+Math.min(4,p.latency/1000)-
+      2*(p.stability??0)-Number(!!p.permanent)));
+  });
+  const metered=valid.map(p=>Number(!!groups.devices[p.device]?.metered));
   const ranked:number[]=[];
   let best:number[]=[];
   function evaluate(){
@@ -62,7 +98,10 @@ function select(pool:Candidate[],size:number,count:1|2|3|6,strict:boolean,histor
     const reserves=ranked.slice(count);
     const score=[-worst,-pairs,new Set(primary.map(i=>valid[i].network).filter(Boolean)).size,
       reserves.length,-reservePairs,reserves.filter(i=>valid[i].autonomous).length,
-      reserves.filter(i=>valid[i].permanent).length, -ranked.reduce((n,i)=>n+i,0),
+      reserves.filter(i=>valid[i].permanent).length,
+      -ranked.reduce((n,i)=>n+metered[i],0),-primary.reduce((n,i)=>n+metered[i],0),
+      -ranked.reduce((n,i)=>n+costs[i],0),-primary.reduce((n,i)=>n+costs[i],0),
+      -ranked.reduce((n,i)=>n+i,0),
       -reserves.reduce((n,i)=>n+i,0)];
     if(!best.length||better(score,best)){
       best=score;
@@ -79,6 +118,8 @@ function select(pool:Candidate[],size:number,count:1|2|3|6,strict:boolean,histor
     }
     for(let i=from;i<valid.length;i++){
       if(!spare&&valid.length-i<count-ranked.length)break;
+      if(spare&&valid[i].autonomous&&(count===6?valid[i].spare6:valid[i].spare3)!==undefined&&
+        (count===6?valid[i].spare6!:valid[i].spare3!)<size)continue;
       if(spare&&count===6&&(!valid[i].permanent||!valid[i].resilient||ranked.some(j=>!valid[j].resilient)))continue;
       if(ranked.some(j=>conflicts[i][j]||(strict&&shared[i][j])))continue;
       ranked.push(i);
@@ -96,14 +137,14 @@ export function placement(candidates:Candidate[],wire:number,groups:KeeperGroups
     .sort((a,b)=>(b.stability??0)-(a.stability??0)||Number(!!b.permanent)-Number(!!a.permanent)||
       a.latency-b.latency||b.capacity-a.capacity||a.device.localeCompare(b.device)).slice(0,12);
   if(wire>=STRIPE_MIN){
-    const six=select(pool,stripeSize(wire,6),6,groups.strict,history);
+    const six=select(pool,stripeSize(wire,6),6,groups,history);
     if(six.team.length&&six.worst<=2)return six;
-    const three=select(pool,stripeSize(wire),3,groups.strict,history);
+    const three=select(pool,stripeSize(wire),3,groups,history);
     if(six.team.length&&(!three.team.length||three.worst>1))return six;
     if(three.team.length)return three;
   }
-  const pair=select(pool,wire,2,groups.strict,history);
-  return pair.team.length?pair:select(pool,wire,1,groups.strict,history);
+  const pair=select(pool,wire,2,groups,history);
+  return pair.team.length?pair:select(pool,wire,1,groups,history);
 }
 
 // При большой адресной книге сначала опрашиваем разные отмеченные сети.

@@ -60,7 +60,13 @@ def command(db,msg):
         if db.execute("SELECT count(*) FROM leases").fetchone()==(0,):return True
         assert db.execute("SELECT DISTINCT actor FROM leases").fetchall()==[(ks.ident(msg["owner"]),)]
         return asyncio.run(authorize(dict(owner=msg["owner"],until=int(time.time())+600,peers=[])))==0
-    assert op in ("status","lose","standby")
+    assert op in ("status","lose","standby","sample")
+    if op=="sample":
+        i=ks.ident(msg["id"])
+        row=db.execute("SELECT history FROM observations WHERE id=?",(i,)).fetchone()
+        return dict(observed=json.loads(row[0])[-1][1] if row else None,
+                    blocks=db.execute("SELECT COUNT(*) FROM blocks WHERE id=?",(i,)).fetchone()[0],
+                    preventive=bool(db.execute("SELECT 1 FROM preventive WHERE id=?",(i,)).fetchone()))
     if op=="standby":
         assert db.execute("SELECT id FROM spares").fetchall()==[(ks.ident(msg["id"]),)]
         assert db.execute("SELECT count(*) FROM blocks").fetchone()==(0,)

@@ -30,6 +30,42 @@ async function main(){
   const {size,action,ids}=cfg;
   const unit=PART+16,w=stripeWidth(cfg.lanes??6),total=Math.ceil(size/PART);
   const fragments=(span)=>ids.map(i=>[i,read(span*w)]);
+  if(action==="balance"){
+    // Восемь ответов реальных служб. В первом плане резервные машины
+    // отмечены как тарифицируемые, затем сравниваем равные условия.
+    const devices=[0,1,2,3,4,5,8,9];
+    const contacts=devices.map(j=>({id:ids[j],devices:[{id:ids[j]}]}));
+    const tags=await Promise.all(contacts.map(({id})=>peerTag({id,device:id})));
+    const signal=new AbortController().signal;
+    const groups={strict:false,devices:{}};
+    for(const j of [8,9])groups.devices[ids[j]]={network:0,machine:0,metered:true};
+    globalThis.labAccount={
+      getSnapshot:()=>({profiles:{fast:{id:ids[6],deviceId:ids[6],contacts}},
+        reputation:{fast:contacts.map(({id})=>({kind:"person",id,mark:"trusted"}))}}),
+      keeperGroups:async()=>groups,
+      fileContact:()=>({owner:ids[6],signal,check:()=>{},box:{encode:async()=>({id:"a".repeat(64),bytes:new ArrayBuffer(size)})}})
+    };
+    const plans=[];
+    const target=await peerTag({id:ids[7],device:ids[7]});
+    globalThis.labRecords={linuxSites:true,batch:async(_,[{key,value}])=>{
+      if(key==="reserveCapacity"&&value.target===target&&value.issuer===value.device){
+        return [new TextEncoder().encode(JSON.stringify(cfg.rows[ids.indexOf(value.device)])).buffer];
+      }
+      if(key!=="send"||!value.stripe||!value.automatic||value.helpers.length!==8||
+        Object.keys(value).some(k=>!["profile","issuer","device","automatic","stripe","helpers","id","bytes"].includes(k)))throw Error();
+      const plan=value.helpers.map(t=>devices[tags.indexOf(t)]);
+      if(plan.some(j=>j===undefined)||new Set(plan).size!==8)throw Error();
+      plans.push(plan);
+      return [new TextEncoder().encode("ok").buffer];
+    }};
+    const transfer=fileTransfer("fast",ids[7],ids[7],signal,"dm",undefined,true);
+    await transfer.send(undefined,()=>{},"placement");
+    groups.devices={};
+    await transfer.send(undefined,()=>{},"placement");
+    if(![8,9].every(j=>plans[0].slice(6).includes(j)&&plans[1].slice(0,6).includes(j)))throw Error();
+    write(JSON.stringify({initial:plans[0],next:plans[1]}));
+    return;
+  }
   if(action==="place"){
     // Передаём ответы установленных клиентов по тому же контракту, что и панель.
     // Сначала проверяем назначение, затем send/receive ниже шифруют и сверяют весь файл.

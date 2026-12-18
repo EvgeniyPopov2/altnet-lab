@@ -244,10 +244,72 @@ class Keeper(unittest.TestCase):
         for j,sample in enumerate(series):
             sources={}
             for n,peer in enumerate(plan["members"][:len(plan["hashes"])]):
-                if n==sample or sample=="partition":continue
+                if n==sample or sample=="partition" or isinstance(sample,tuple) and n in sample:continue
                 sources[n]=(n,dict(peer=peer),None)
             result.append(self.v.forecast(job,sources,sample=="busy",self.v.route_stamp(job),start+30*j))
         return result
+
+    def test_confirmed_speed_is_local_expiring_and_scoped(self):
+        from types import SimpleNamespace
+        pub=client.Publisher(None)
+        dst=("201::2","9"*64,17923)
+        def status(chosen=dst):
+            raw=json.dumps(dict(permanent=True,room=8,spare6=4,autonomous=True,localKiB=999)).encode()
+            return json.loads(client.local_capacity(SimpleNamespace(keeper=pub),dict(mode="reserveCapacity"),raw,chosen))
+        self.assertNotIn("localKiB",status())
+        pub.measure(dst,1024*100,2)
+        self.assertEqual(status()["localKiB"],50)
+        pub.measure(dst,1024*100,1)
+        self.assertEqual(status()["localKiB"],62)
+        self.assertNotIn("localKiB",status((dst[0],"0"*64,17923)))
+        self.assertEqual(status()["spare6"],4)
+        with patch.object(client.time,"monotonic",return_value=time.monotonic()+901):
+            self.assertNotIn("localKiB",status())
+
+    def test_new_reserve_respects_earlier_repair_budgets(self):
+        job=self.assign_spare()
+        self.v.budget=7*job["size"]
+        status=json.loads(self.v.read("a"*43,dict(mode="reserveCapacity",target="b"*64)))
+        self.assertLess(status["spare6"]*keeper.MONTH,job["size"])
+        with self.assertRaises(ValueError):self.v.admit("a"*43,dict(self.offer,id="e"*64))
+        self.assertEqual(self.v.counts()["waiting"],1)
+        self.v.promote(job,1,preventive=True)
+        self.assertEqual(self.v.counts()["copying"],1)
+
+    def test_forecast_every_joint_pair_and_staggered_losses(self):
+        import itertools
+        job=self.assign_spare()
+        for a,b in itertools.combinations(range(6),2):
+            for seat in (6,7):
+                candidate=dict(job,plan=dict(job["plan"],lane=seat))
+                pair=(a,b)
+                for series in ([None,pair,None,pair,None],[None,a,None,b,None,a,None,b,None]):
+                    result=self.observe_series(candidate,series)
+                    self.assertEqual(result[-1],a if seat==6 else b)
+                    self.assertNotIn(b,result[:4])
+        self.assertEqual(self.v.counts()["preventive"],0)
+
+    def test_forecast_requires_repeat_and_distinct_live_sources(self):
+        job=self.assign_spare()
+        for series in ([None,(0,1),(0,1),None,None],[None,(1,2),None,(0,3),None],
+                       [None,(1,2),None,"partition",(1,2),None],
+                       [None,(1,2),None,(0,1,2),(1,2),None],
+                       [None,(1,2),None,(1,2)]):
+            self.assertEqual(self.observe_series(job,series),[None]*len(series))
+        self.assertEqual(self.observe_series(job,[None,(0,1),None,(0,1)]),[None]*4)
+        sources={n:(n,dict(peer=p),None) for n,p in enumerate(job["plan"]["members"][:6])}
+        self.assertEqual(self.v.forecast(job,sources,False,self.v.route_stamp(job),1120,{0}),1)
+
+    def test_forecast_restarts_without_reusing_old_trust(self):
+        job=self.assign_spare()
+        self.observe_series(job,[None,(2,4),None])
+        self.v.db.close()
+        self.v=keeper.Vault(self.root,30,40)
+        self.addCleanup(self.v.db.close)
+        self.assertEqual(self.observe_series(job,[(2,4),None],1090),[None,2])
+        self.people[-1].update(routes=[["201::9","5"*64,17908]])
+        self.v.authorize(self.owner,self.until,self.people)
+        self.assertEqual(self.observe_series(job,[(2,4),None],1150),[None,None])
 
     def test_forecast_requires_two_separate_losses_and_return(self):
         job=self.assign_spare()
@@ -271,7 +333,7 @@ class Keeper(unittest.TestCase):
         self.assertEqual(self.observe_series(job,[3,None],290),[None,None])
         self.assertEqual(self.observe_series(job,[None]*12,400),[None]*12)
         [(h,)]=self.v.db.execute("SELECT history FROM observations")
-        self.assertEqual(len(json.loads(h)),8)
+        self.assertEqual(len(json.loads(h)),12)
         self.assertNotIn("201::",h)
 
     def test_forecast_restart_revoke_and_second_reserve(self):

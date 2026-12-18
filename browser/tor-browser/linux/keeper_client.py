@@ -96,9 +96,19 @@ def local_capacity(copies,query,data,chosen):
     address,pin=route(*chosen[:2])
     def marker(kind,value):
         return hmac.digest(copies.keeper.placement_key,(kind+":"+value).encode(),"sha256").hex()
-    return json.dumps(dict(room=info["room"],permanent=info["permanent"],
+    local=dict(room=info["room"],permanent=info["permanent"],
         autonomous=info.get("autonomous") is True and len(chosen)==3,
-        localHost=marker("mesh",address),localPin=marker("tls",pin)),separators=(",",":")).encode()
+        localHost=marker("mesh",address),localPin=marker("tls",pin))
+    if local["autonomous"]:
+        for name in ("spare3","spare6"):
+            if name in info:
+                check(type(info[name]) is int and 0<=info[name]<=info["room"])
+                local[name]=info[name]
+        # Скорость вычисляет только отправитель. Чужие оценки не принимаем.
+        if hasattr(copies.keeper,"speed"):
+            speed=copies.keeper.speed(chosen)
+            if speed:local["localKiB"]=speed
+    return json.dumps(local,separators=(",",":")).encode()
 
 
 async def retrieve(copies,p,query):
@@ -319,12 +329,16 @@ async def push(c,p,dst,job):
                 await c.window.resources.pace(n,True)
                 await c.window.debit(n,True)
             allowed()
+            started=time.monotonic()
             await sync.write(w,dict(pos=pos,length=len(payload)))
             w.write(payload)
             await asyncio.wait_for(w.drain(),40)
             c.outgoingBytes+=len(payload)
             state=await sync.read(r,timeout=45)
             check(type(state["pos"]) is int and pos<state["pos"]<=total)
+            allowed()
+            if state["pos"]==pos+span and len(payload)>=65536:
+                c.keeper.measure(chosen,len(payload),time.monotonic()-started)
         return state["ready"]
     finally:w.close()
 
@@ -337,6 +351,20 @@ class Publisher:
         self.due=0
         self.sent={}
         self.routes={}
+        self.rates={}
+
+    def speed(self,chosen):
+        row=self.rates.get(chosen)
+        if row and 0<=time.monotonic()-row[0]<900:return row[1]
+
+    def measure(self,chosen,size,elapsed):
+        # Только подтверждённая порция. Время подготовки на диске и ожидание
+        # локального ограничителя трафика к скорости канала не относятся.
+        current=min(1048576,max(1,round(size/1024/max(.001,elapsed))))
+        old=self.speed(chosen)
+        self.rates.pop(chosen,None)
+        self.rates[chosen]=(time.monotonic(),round((3*old+current)/4) if old else current)
+        if len(self.rates)>64:self.rates.pop(next(iter(self.rates)))
 
     def notice(self,peer):
         value=self.routes.get(peer["dev"])
@@ -391,6 +419,7 @@ class Publisher:
                 break
 
     async def close(self):
+        self.rates.clear()
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task,return_exceptions=True)

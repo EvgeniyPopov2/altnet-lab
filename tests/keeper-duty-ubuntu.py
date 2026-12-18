@@ -35,8 +35,9 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
         endpoint=command("hello",sha=sha)
         assert endpoint["ip"]==ip and await slot("hello",endpoint)
         link=await slot("link",timeout=700 if six else 360)
+        forecast=six and link.pop("testForecast",False) is True
         assert command("enroll",request=link,six=six)
-        if six and lane==0:
+        if six and lane==0 and not forecast:
             # Только в одноразовой Ubuntu. Дополнительный порт имитирует
             # потерю одного из двух согласованных путей к тому же узлу.
             fault=subprocess.Popen(["sudo","-n","-u",SVC,"python3","-IBu","-c",
@@ -56,14 +57,33 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
         assert row["digest"]==order["digest"] and count("rx")>=row["bytes"]
         assert await slot("shard" if six else "stored",dict(lane=order["lane"],bytes=row["bytes"]))
         print("AltNet QA encrypted share verified, bytes",row["bytes"],flush=True)
+        if forecast and lane in (1,5):
+            # Временные Ubuntu. Отключаем только установленную здесь службу.
+            # Контрольный канал и Tor продолжают работать, база сохраняется.
+            for index in ("1","2"):
+                assert await slot("pause"+index,timeout=1090) is True
+                run("sudo","-n","systemctl","stop",SVC)
+                assert instance()==0
+                assert await slot("paused"+index,True)
+                assert await slot("resume"+index,timeout=210) is True
+                run("sudo","-n","systemctl","start",SVC)
+                pid=instance()
+                assert pid>1 and command("status",id=order["id"],lane=lane,six=True)["digest"]==row["digest"]
+                assert await slot("back"+index,True)
+                print("AltNet QA storage pause and return",index,flush=True)
         finish=await slot("finish",timeout=2110 if six else 1050)
         assert finish is True or (six and finish=="disconnect" and lane!=0)
         final=command("status",id=order["id"],lane=order["lane"],six=six)
         assert instance()==pid and final["ready"] and final["digest"]==row["digest"]
         if finish is True:
-            assert final["tx"]-row["tx"]>=row["bytes"]*2 and count("tx")>=row["bytes"]*2
-            print("AltNet QA repair and full read served by the same service",flush=True)
+            required=row["bytes"]*(1 if forecast else 2)
+            assert final["tx"]-row["tx"]>=required and count("tx")>=required
+            print("AltNet QA original share read" if forecast else
+                  "AltNet QA repair and full read served by the same service",flush=True)
         else:
+            if forecast:
+                assert lane in (1,5) and final["tx"]-row["tx"]>=row["bytes"]
+                print("AltNet QA preventive share sent before loss",flush=True)
             print("AltNet QA confirmed loss of a primary keeper",flush=True)
     finally:
         if fault:

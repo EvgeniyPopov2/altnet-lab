@@ -89,7 +89,7 @@ class Streams(unittest.IsolatedAsyncioTestCase):
     def paths(self):
         primary=["201::1","7"*64,17908]
         alternate=["201::2","8"*64,ks.PORT]
-        entry=dict(tag=self.tag,routes=[primary,alternate],until=123)
+        entry=dict(tag=self.tag,peer=self.origin,routes=[primary,alternate],until=123)
         self.srv.active_paths[self.i]={}
         self.v.lease=lambda tag:entry
         return entry,primary,alternate,dict(self.q,mode="share",part=8,span=8)
@@ -161,12 +161,31 @@ class Streams(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls,[a,b,b])
         self.assertEqual(self.srv.alternate_probes,1)
 
+    async def test_watch_distinguishes_original_from_ready_reserve(self):
+        members=[str(i)*64 for i in range(8)]
+        entries={}
+        for i in (0,6):
+            tag=str(i)*43
+            entries[tag]=dict(peer=members[i],tag=tag,routes=[["201::1","5"*64,ks.PORT]])
+            self.v.db.execute("INSERT INTO leases VALUES(?,?,?,?,?)",(members[i],tag,2**32,"actor","{}"))
+        self.v.lease=entries.__getitem__
+        async def fetch(p,r,msg,n):return b"0"
+        self.srv.request_piece=fetch
+        covered=set()
+        rows,busy=await self.srv.survey(self.i,self.origin,members,6,covered)
+        self.assertEqual(covered,{0})
+        self.assertEqual(rows[0][1]["peer"],members[0])
+        self.assertFalse(busy)
+        rows,_=await self.srv.survey(self.i,self.origin,members,6)
+        self.assertEqual(rows[0][1]["peer"],members[6])
+        self.assertEqual(len(rows),1)
+
     async def test_six_probes_progress_past_two_stalled_nodes(self):
         members=[str(i)*64 for i in range(6)]
         entries={}
         for i,peer in enumerate(members):
             tag=str(i)*43
-            entries[tag]=dict(tag=tag,lane=i,routes=[["201::1","5"*64,ks.PORT]])
+            entries[tag]=dict(tag=tag,peer=peer,lane=i,routes=[["201::1","5"*64,ks.PORT]])
             self.v.db.execute("INSERT INTO leases VALUES(?,?,?,?,?)",(peer,tag,2**32,"actor","{}"))
         self.v.lease=entries.__getitem__
         active=peak=0

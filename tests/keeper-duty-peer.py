@@ -63,6 +63,7 @@ async def main():
             reply(enroll=plans)
             assert json.loads(await asyncio.to_thread(sys.stdin.readline))=={"send":True}
             # Готовность канала управления ещё не означает, что есть путь к хранилищу.
+            rooms={}
             async def probe(j):
                 deadline=time.monotonic()+210
                 while True:
@@ -74,9 +75,21 @@ async def main():
                         continue
                     cap=json.loads(data)
                     assert cap["room"]>0 and cap["autonomous"]
+                    rooms[j]=cap
                     return
             await asyncio.gather(*(probe(j) for j in (helpers if six else [2,4])))
-            reply(reachable=True)
+            if cfg.get("anticipate"):
+                def balance():
+                    proc=lab["codec"](dict(action="balance",size=a.wire,ids=a.ids,rows=rooms))
+                    plan=json.loads(proc.stdout.read())
+                    assert not proc.wait(timeout=20)
+                    return plan
+                plan=balance()
+                # Номера ролей для измерения риска должны совпадать во всех запусках.
+                assert sorted(plan["initial"][:6])+sorted(plan["initial"][6:])==helpers
+                a.members=[a.tags[j] for j in sorted(plan["initial"][:6])+sorted(plan["initial"][6:])]
+                reply(reachable=True,balance=plan)
+            else:reply(reachable=True)
             item=a.send()
             tasks=dict(kc.scheduled(a.ids[k],set(a.members)))
             assert len(tasks)==len(helpers) and item["blocks"]==43
@@ -98,8 +111,14 @@ async def main():
                     async with gate:
                         start=time.monotonic()
                         await push(j)
-                        reply(upload=j,elapsed=round(time.monotonic()-start,2))
+                        speed={}
+                        if cfg.get("anticipate"):
+                            speed["confirmedKiB"]=c.copies.keeper.speed(kc.address(cards[a.ids[j]]))
+                            assert speed["confirmedKiB"]
+                            rooms[j]["localKiB"]=speed["confirmedKiB"]
+                        reply(upload=j,elapsed=round(time.monotonic()-start,2),**speed)
                 await asyncio.gather(*(upload(j) for j in range(6)))
+                if cfg.get("anticipate"):reply(measured=balance())
                 assert json.loads(await asyncio.to_thread(sys.stdin.readline))=={"activate":True}
                 await asyncio.gather(push(8),push(9))
             else:

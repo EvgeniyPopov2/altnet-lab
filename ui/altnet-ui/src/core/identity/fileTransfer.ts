@@ -67,8 +67,8 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     return result;
   }
   async function assign(size:number,id:string){
-    if(helper)return {helpers:[await peerTag(helper)]};
-    if(!automatic)return {};
+    if(helper)return {job:{helpers:[await peerTag(helper)]}};
+    if(!automatic)return {job:{}};
     const groups=await accountService.keeperGroups(profile,owner);
     guard();
     const candidates:Candidate[]=[],up:string[]=[],down:string[]=[];
@@ -83,7 +83,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
           const start=performance.now();
           let capable=six;
           let resilient=reserve||profile==="fast",permanent=false,autonomous=false;
-          let host:string|undefined,pin:string|undefined;
+          let host:string|undefined,pin:string|undefined,rateKiB:number|undefined,spare3:number|undefined,spare6:number|undefined;
           let reply:ArrayBuffer|undefined;
           if(resilient){
             try{reply=await remote(p,"reserveCapacity");}
@@ -106,11 +106,16 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
             if(profile==="fast"){
               if(!hash(status.localHost)||!hash(status.localPin))return;
               host=status.localHost;pin=status.localPin;
+              if(autonomous){
+                if(Number.isInteger(status.localKiB)&&status.localKiB>0&&status.localKiB<=1048576)rateKiB=status.localKiB;
+                const available=(n:unknown)=>typeof n==="number"&&Number.isInteger(n)&&n>=0&&n<=cap?n*1048576:undefined;
+                spare3=available(status.spare3);spare6=available(status.spare6);
+              }
             }
           }
           history.note(p,Number.isInteger(cap)&&cap>0&&cap<=4096);
           if(Number.isInteger(cap)&&cap>0&&cap<=4096){
-            const candidate={...p,resilient,permanent,autonomous,host,pin,six:capable,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
+            const candidate={...p,resilient,permanent,autonomous,host,pin,rateKiB,spare3,spare6,six:capable,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
             candidates.push(candidate);
           }
         }catch{guard();history.note(p,false);if(!up.includes(p.device))down.push(p.device);}
@@ -124,7 +129,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const helpers=await Promise.all(team.map(peerTag));
     guard();
     if(team.some(p=>!trusted(profile,p)))throw Error("Список доверенных хранителей изменился.");
-    return {automatic:true,...(count>=3?{stripe:true}:{}),helpers};
+    return {job:{automatic:true,...(count>=3?{stripe:true}:{}),helpers},record:()=>history.outages.commit(team,count,size)};
   }
   async function directory(){
     const rows:{id:string;header:string;source:Provider}[]=[];
@@ -330,7 +335,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       const total=Math.ceil(meta.size/PART),wire=meta.size+16*total;
       const writer=await box.writer(meta.size,meta.cid,meta.kind,meta.delivery);
       const {id,header}=writer;
-      const job=await assign(wire,id);
+      const {job,record}=await assign(wire,id);
       await update("begin",{id,header,size:wire});
       let committed=false;
       try{
@@ -348,6 +353,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
           }finally{raw.fill(0);}
         }
         await update("commit",{id,...job});
+        record?.();
         committed=true;
         return id;
       }finally{
@@ -368,7 +374,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
           const writer=await box.writer(size,cid,kind,delivery);
           const {id,header}=writer;
           const total=Math.ceil(size/PART),wire=size+16*total;
-          const job=await assign(wire,id);
+          const {job,record}=await assign(wire,id);
           await update("begin",{id,header,size:wire});
           draft=id;
           for(let part=0;part<total;part+=8){
@@ -378,6 +384,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
             finally{bytes.fill(0);}
           }
           await update("commit",{id,...job});
+          record?.();
           draft="";
           return id;
         }finally{
@@ -394,7 +401,9 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       const raw=copy?new Uint8Array(await copy.arrayBuffer()):new Uint8Array([0]);
       try{
         const encrypted=await box.encode(raw,kind,delivery);
-        await update("send",{...encrypted,...await assign(encrypted.bytes.byteLength,encrypted.id)});
+        const {job,record}=await assign(encrypted.bytes.byteLength,encrypted.id);
+        await update("send",{...encrypted,...job});
+        record?.();
         return encrypted.id;
       }finally{raw.fill(0);}
     },

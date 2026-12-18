@@ -91,7 +91,7 @@ function KeeperNetworks({profile}:{profile:Profile}){
       ()=>{if(active)say("Не удалось открыть настройки профиля.");});
     return ()=>{active=false;};
   },[profile,owner,open]);
-  function change(device:string,key:"network"|"machine",value:number){
+  function change(device:string,key:"network"|"machine"|"metered",value:number|boolean){
     if(!groups)return;
     const row=groups.devices[device]??{network:0,machine:0};
     edit({...groups,devices:{...groups.devices,[device]:{...row,[key]:value}}});
@@ -133,6 +133,9 @@ function KeeperNetworks({profile}:{profile:Profile}){
               {Array.from({length:64},(_,i)=><option key={i} value={i+1}>№ {i+1}</option>)}
             </select></label>;
           })}
+          <label className="nc-metered"><input type="checkbox" disabled={busy}
+            aria-label={"Экономить трафик · "+p.label} checked={groups.devices[p.device]?.metered===true}
+            onChange={e=>change(p.device,"metered",e.target.checked)}/>Экономить трафик</label>
         </div>)}
       </div>
       {peers.length>8&&<div className="nc-effective">
@@ -143,6 +146,7 @@ function KeeperNetworks({profile}:{profile:Profile}){
       <label><input type="checkbox" disabled={busy} checked={groups.strict} data-keeper-strict
         onChange={e=>{edit({...groups,strict:e.target.checked});say("");}}/>Только разные отмеченные сети</label>
       <small>{groups.strict?"Для файлов от 8 МиБ нужно минимум три сети, для остальных — две. Если их не хватает, автоматическая отправка остановится.":"Клиент учитывает общие сбои и совпадения устройств. Разные подключения к интернету не гарантированы."}</small>
+      <small>При равной надёжности AltNet сначала выберет устройства без отметки «Экономить трафик». Если их мало, отмеченные устройства тоже могут получить поручение.</small>
       <button type="button" disabled={busy} data-keeper-save onClick={save}>Сохранить группы</button>
     </>}
     {notice&&<small role="status">{notice}</small>}

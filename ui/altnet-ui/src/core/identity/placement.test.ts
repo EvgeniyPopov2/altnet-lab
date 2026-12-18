@@ -68,3 +68,41 @@ describe("Размещение зашифрованных частей",()=>{
     expect(team.map(p=>p.device)).toEqual(pool.slice(3).map(p=>p.device));
   });
 });
+
+describe("Нагрузка и лимиты дежурных хранителей",()=>{
+  it("выбирает по скорости данных, сохраняет независимость и учитывает тариф",()=>{
+    const pool=make(9).map((p,i)=>({...p,autonomous:true,rateKiB:i===0?2:512}));
+    const net=settings([1,2,3,4,5,6,7,8,9],true);
+    expect(placement(pool,wire,net).team.map(p=>p.device)).not.toContain("d0");
+    Object.assign(net.devices.d2,{metered:true});
+    const group=placement(pool,wire,net);
+    expect(group.team.map(p=>p.device)).not.toContain("d2");
+    expect(group.team).toHaveLength(8);
+    net.devices.d0.network=1;
+    net.devices.d3.network=1;
+    expect(placement(pool,wire,net).team.map(p=>p.device)).toContain("d2");
+  });
+  it("не даёт резерв с недостаточным запасом на полный ремонт",()=>{
+    const pool=make(8).map((p,i)=>({...p,autonomous:true,spare6:i===0?p.capacity:1024}));
+    const group=placement(pool,wire,settings([]));
+    expect(group.count).toBe(6);
+    expect(group.team.slice(6).map(p=>p.device)).toEqual(["d0"]);
+    expect(placement(pool.slice(0,4).map(p=>({...p,spare3:0})),wire,settings([])).team).toHaveLength(3);
+  });
+  it("после назначения передаёт следующую работу другим узлам и забывает нагрузку",()=>{
+    const h=new OutageHistory(),pool=make(12);
+    const first=placement(pool,wire,settings([]),h);
+    h.commit(first.team,first.count,wire);
+    const next=placement(pool,wire,settings([]),h);
+    expect(next.team.slice(0,6).filter(p=>first.team.slice(0,6).some(q=>q.device===p.device))).toHaveLength(0);
+    expect(h.recent("d0")).toBeGreaterThan(h.recent("d7"));
+    expect(h.recent("d0",performance.now()+900001)).toBe(0);
+    h.clear();
+    expect(placement(pool,wire,settings([]),h)).toEqual(first);
+  });
+  it("при равной доступности оставляет место на почти заполненных устройствах",()=>{
+    const pool=make(9);
+    pool[0].capacity=5*1024**2;
+    expect(placement(pool,wire,settings([])).team.map(p=>p.device)).not.toContain("d0");
+  });
+});

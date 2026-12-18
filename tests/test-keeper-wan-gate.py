@@ -54,6 +54,17 @@ class GateTest(unittest.TestCase):
         self.request("shard",409,{"lane":1,"bytes":42})
         self.request("stored",400,{"lane":5,"bytes":42})
 
+    def test_pause_is_controller_only(self):
+        for i in ("1","2"):
+            for name in ("pause","resume"):
+                self.request(name+i,404,True)
+                self.request(name+i,204)
+            for name in ("paused","back"):
+                self.request(name+i,404,True,auth="bad")
+                self.request(name+i,400,1)
+                self.request(name+i,200,True)
+        self.request("paused3",404,True)
+
     def test_receipts_are_bounded_and_retries_idempotent(self):
         self.request("ready", 400, "1")
         self.request("ready", 200, True)

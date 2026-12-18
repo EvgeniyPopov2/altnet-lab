@@ -21,7 +21,7 @@ import {validateReputationEvents,reputationGraphBundle,inspectReputationGraph,GR
 import {evaluateReputationV2,inspectReputationV2Event,inspectReputationV2HistoricalEvent} from "./reputationV2";
 import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJournal";
 
-export type KeeperGroups={strict:boolean;devices:Record<string,{network:number;machine:number}>};
+export type KeeperGroups={strict:boolean;devices:Record<string,{network:number;machine:number;metered?:boolean}>};
 
 type RoomCommand=
   | {op:"edit";tag:string;edit:Edit}
@@ -627,7 +627,9 @@ export class AccountService {
     for(const [device,row] of Object.entries(groups.devices)){
       if(!/^[a-f0-9]{64}$/.test(device)||!row||![row.network,row.machine].every(
         n=>Number.isSafeInteger(n)&&n>=0&&n<=64))throw Error("Некорректная группа.");
-      if(row.network||row.machine)devices[device]={network:row.network,machine:row.machine};
+      if(row.metered!==undefined&&typeof row.metered!=="boolean")throw Error("Некорректная отметка тарифа.");
+      if(row.network||row.machine||row.metered)devices[device]={network:row.network,machine:row.machine,
+        ...(row.metered?{metered:true}:{})};
     }
     const result={strict:groups.strict,devices};
     if(update){
