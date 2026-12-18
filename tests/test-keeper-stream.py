@@ -1,0 +1,169 @@
+"""Перенос нескольких порций в одном сеансе. Только временные локальные данные."""
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
+import keeper_service as ks
+import contact_sync as sync
+
+
+class Writer:
+    def __init__(self):
+        self.data=[]
+        self.closed=False
+
+    def write(self,data):
+        self.data.append(data)
+
+    async def drain(self):
+        pass
+
+    def close(self):
+        self.closed=True
+
+    def is_closing(self):
+        return self.closed
+
+
+class Streams(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path=Path(folder.name)
+        (path/"publisher").write_bytes(os.urandom(32))
+        self.v=ks.Vault(path,4,4)
+        self.addCleanup(self.v.db.close)
+        self.tag="t"*43
+        self.key=bytes.fromhex("c"*64)
+        self.i="d"*64
+        self.origin="a"*64
+        self.block=os.urandom(ks.UNIT//2)
+        header="Q"*64
+        self.meta=dict(id=self.i,origin=self.origin,target="b"*64,lane=0,lanes=3,
+            header=header,digest=hashlib.sha256(header.encode()+self.block*2).hexdigest(),
+            size=len(self.block)*2,until=int(time.time())+600,
+            access=[dict(role="read",tag=self.tag,key=self.key.hex())])
+        self.v.begin(self.meta)
+        self.v.append(self.i,0,self.block*2)
+        with patch.object(ks,"fingerprint",return_value="a"*64):self.srv=ks.Server(self.v)
+        self.q=dict(mode="forward",id=self.i,origin=self.origin,part=0)
+
+    async def series(self,change=None,after=None):
+        writer=Writer()
+        async def next_request(r,timeout):
+            if after:after()
+            return dict(attachment=dict(self.q,**(change or {"part":1})))
+        reader=asyncio.StreamReader()
+        reader.feed_eof()
+        with patch.object(ks,"read_json",next_request):
+            await self.srv.serve_parts(reader,writer,self.tag,dict(attachment=self.q),self.key,None)
+        return writer.data
+
+    async def test_bound_and_budget_per_frame(self):
+        self.assertEqual((await self.series())[1::2],[self.block]*16)
+        self.assertEqual(self.v.usage()["sent"],16*len(self.block))
+        self.v.budget=self.v.usage()["sent"]+len(self.block)
+        with self.assertRaises(ValueError):await self.series()
+        self.assertEqual(self.v.usage()["sent"],17*len(self.block))
+
+    async def test_revocation_between_blocks(self):
+        with self.assertRaises(ValueError):await self.series(after=lambda:self.v.sync([]))
+        self.assertEqual(self.v.usage()["sent"],len(self.block))
+
+    async def test_scope_and_integrity_checked_on_next_request(self):
+        for change in ({"mode":"share"},{"id":"e"*64},{"origin":"b"*64},{"part":2}):
+            with self.assertRaises(ValueError):await self.series(change)
+        def corrupt():
+            with self.v.db:self.v.db.execute("UPDATE blocks SET data=? WHERE pos=1",(bytes(len(self.block)),))
+        with self.assertRaises(ValueError):await self.series(after=corrupt)
+        self.assertEqual(self.v.usage()["sent"],5*len(self.block))
+
+    async def test_parallel_pairs_preserve_order(self):
+        live=peak=0
+        async def fetch(p,r,q,size):
+            nonlocal live,peak
+            live+=1
+            peak=max(peak,live)
+            await asyncio.sleep(.01 if p%2==0 else .001)
+            live-=1
+            return p
+        self.srv.request_piece=fetch
+        actual=await self.srv.collect([(i,i,None) for i in range(4)],{},1)
+        self.assertEqual(actual,[0,1,2,3])
+        self.assertEqual((live,peak),(0,2))
+
+    async def test_failure_cancels_the_other_read(self):
+        stopped=asyncio.Event()
+        async def fetch(p,r,q,size):
+            if p==1:raise ConnectionResetError()
+            try:await asyncio.sleep(10)
+            finally:stopped.set()
+        self.srv.request_piece=fetch
+        with self.assertRaises(ConnectionResetError):
+            await self.srv.collect([(0,0,None),(1,1,None)],{},1)
+        self.assertTrue(stopped.is_set())
+
+    async def test_repair_uses_negotiated_stream_only(self):
+        self.srv.repairs[self.i]={}
+        source={"tag":self.tag}
+        self.v.lease=lambda tag:source
+        query=dict(self.q,mode="share")
+        for supported in (False,True):
+            writers=[]
+            async def connect(p,d):
+                writer=Writer()
+                writers.append(writer)
+                reader=asyncio.StreamReader()
+                msg=json.dumps({"bytes":3}).encode()
+                reader.feed_data((len(msg).to_bytes(4,"big")+msg+b"abc")*2)
+                return reader,writer,supported
+            self.srv.connect=connect
+            for j in (0,1):
+                data=await self.srv.request_piece(source,["201::1"],dict(query,part=j),3)
+                self.assertEqual(data,b"abc")
+            self.assertEqual(len(writers),1 if supported else 2)
+            self.assertTrue(all(w.closed!=supported for w in writers))
+        self.v.lease=lambda tag:None
+        with self.assertRaises(ValueError):
+            await self.srv.request_piece(source,["201::1"],query,3)
+        self.assertTrue(writers[0].closed)
+        self.assertEqual(self.v.usage()["received"],12)
+
+    async def test_closed_client_preserves_keeper_timeout(self):
+        from types import SimpleNamespace
+        import keeper_client
+        entry=dict(address="201::4",pin="9"*64,until=int(time.time())+600)
+        peer=dict(dev=self.i,own=False,route=None,key=os.urandom(32))
+        async def fail(*args,**kwargs):
+            raise asyncio.TimeoutError()
+        c=SimpleNamespace(self_device=self.origin,mail=SimpleNamespace(get=lambda *_:entry),
+                          fetch_copy=fail,peers={self.i:peer})
+        with self.assertRaises(asyncio.TimeoutError):
+            await keeper_client.retrieve(SimpleNamespace(sync=c,idle=lambda:True),peer,self.q)
+
+    async def test_pool_expires_and_is_bounded(self):
+        c=sync.Sync.__new__(sync.Sync)
+        c.keeper_streams={}
+        writers=[Writer() for _ in range(5)]
+        for n,w in enumerate(writers):c.save_stream(n,asyncio.StreamReader(),w,5)
+        self.assertTrue(writers[0].closed)
+        self.assertEqual(len(c.keeper_streams),4)
+        old=c.keeper_streams[1]
+        old[0].feed_eof()
+        self.assertIsNone(c.release_stream(1))
+        self.assertTrue(old[1].closed)
+        self.assertTrue(old[3].cancelled())
+        for n in list(c.keeper_streams):c.drop_stream(n)
+        self.assertTrue(all(w.closed for w in writers))
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -116,7 +116,9 @@ async def retrieve(copies,p,query):
             check(sync.peers.get(p["dev"]) is p and copies.idle())
             if result not in (b"[]",b"-"):return local_capacity(copies,query,result,chosen)
         except ERRORS:
-            pass
+            # При закрытом клиенте альтернативного маршрута нет. Сохраняем
+            # исходную причину для корректной обработки тайм-аута и обрыва.
+            if not p.get("route"):raise
     check(p.get("route") and sync.peers.get(p["dev"]) is p and copies.idle())
     endpoint=p["route"]
     result=await sync.fetch_copy(p,None,None,attachment={"mode":query["mode"]} if capacity else query)

@@ -717,7 +717,7 @@ class Server:
                 require(self.vault.lease(source["tag"])==source)
                 self.vault.charge(expected,False)
             await write_json(writer,{"attachment":query})
-            size=(await read_json(r))["bytes"]
+            size=(await read_json(r,15 if query["mode"]=="share" else 6))["bytes"]
             require(type(size) is int)
             if query["mode"]=="probe" and size==7:
                 async with self.lock:self.vault.charge(size-expected,False)
@@ -930,7 +930,7 @@ class Server:
                 await asyncio.wait_for(r.read(1),8)
                 return
             scope=current
-            request=await read_json(r,30)
+            request=await read_json(r,50)
 
     async def session(self,r,w):
         # Обычный обмен copy1 поверх TLS 1.3. Для управляющего доступа
@@ -963,7 +963,7 @@ class Server:
         if not control:reply["parts1"]=True
         await write_json(w,reply)
         if not control:
-            request=await read_json(r)
+            request=await read_json(r,15)
             if not mend and set(request)=={"offer"}:
                 return await self.incoming(r,w,tag,key,request["offer"])
             return await self.serve_parts(r,w,tag,request,key,(base,msg["until"]) if mend else None)

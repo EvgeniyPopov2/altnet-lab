@@ -70,7 +70,7 @@ def worker(c,directory,config):
         six.py(c,"from pathlib import Path\nimport shutil,os\np=Path("+repr(root)+")\nassert p.resolve(strict=True)==p and p.parent==Path('/dev/shm') and p.name.startswith('altnet-six.') and p.stat().st_uid==os.getuid()\nshutil.rmtree(p)\nassert not p.exists()")
 
 
-def verify(directory,delivery):
+def verify(directory,delivery,compare=False):
     assert __debug__ and (directory/"isolated-keeper-lab").is_file()
     assert not (directory/"duty.json").exists()
     six.prepare(directory)
@@ -185,14 +185,18 @@ def verify(directory,delivery):
             event("autonomousRepair",dict(blocks=43,sameProcess=True,received=received,verified=True))
             for n in gates:
                 assert wait(n,"ready") is True
-            for name,offline,roles in [("cloudOnly",[0,1],[2,4]),("homeAndCloud",[2,3],[0,4])]:
-                with worker(apps[2],directory,dict(reader,offline=offline)) as (_,receive):
+            reads=[("cloudOnly",[0,1],[2,4]),("homeAndCloud",[2,3],[0,4])]
+            if compare:reads.insert(1,("freshSessions",[0,1],[2,4]))
+            for name,offline,roles in reads:
+                with worker(apps[2],directory,dict(reader,offline=offline,fresh=name=="freshSessions")) as (_,receive):
                     result=receive()
                 a=result["download"]
                 assert sorted(a["providers"].values())==roles and a["blocks"]==43 and a["bytes"]==size
                 assert a["sha256"] and a["gcm"] and a["verifiedHeader"]
                 event(name,result)
-                n=4 if name=="cloudOnly" else 5
+                if compare and name=="cloudOnly":continue
+                if name=="freshSessions":assert result["dials"]>=14
+                n=5 if name=="homeAndCloud" else 4
                 offer(n,"finish",True)
                 assert wait(n,"closed",120) is True
                 event("stopped",n)

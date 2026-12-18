@@ -219,7 +219,9 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         data=b'Q'*2870675
         who=dict(key=key,own=False)
         server.auth={cs.b64(cs.mac(key,"peer:"+client.self_device)):who}
+        requests=[]
         async def send(p,request,w):
+            requests.append(request)
             await server.write(w,{"bytes":len(data)})
             for b in range(0,len(data),192*1024):
                 w.write(data[b:b+192*1024])
@@ -247,6 +249,11 @@ class Fast(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(result),len(data))
                 self.assertEqual(hashlib.sha256(result).digest(),hashlib.sha256(data).digest())
                 self.assertEqual(client.copies.incomingBytes,len(data))
+                # Загрузка части сайта использует своё согласование slices,
+                # без повторного использования канала хранения вложений.
+                sliced=await asyncio.wait_for(client.fetch_copy(who,self.cid,None,select=[self.cid]),12)
+                self.assertEqual(sliced,data)
+                self.assertEqual(requests[-1]["select"],[self.cid])
 
     async def test_adaptive_parallel_blocks_without_redundant_reads(self):
         cid,ids,data=self.two_blocks(16)

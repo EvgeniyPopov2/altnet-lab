@@ -77,6 +77,10 @@ async def main():
             await asyncio.gather(push(2),push(4))
             reply(sent=c.copies.outgoingBytes)
         else:
+            if cfg.get("fresh"):
+                # Контрольный прогон. Закрываем каждый поток после чтения,
+                # не затрагивая проверку сертификатов, роли или лимиты.
+                c.save_stream=lambda slot,reader,writer,left:writer.close()
             before=time.monotonic()
             result=await a.pair(cfg["offline"])
             assert c.copies.incomingBytes>=2*a.total*98312

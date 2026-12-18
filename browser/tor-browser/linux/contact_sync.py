@@ -817,8 +817,9 @@ class Sync:
             ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
             ctx.check_hostname=False
             ctx.verify_mode=ssl.CERT_NONE  # До обмена сверяем точный отпечаток карточки.
-            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,port)),4)
-            reader,writer=await asyncio.open_connection(sock=sock,ssl=ctx,server_hostname="",ssl_handshake_timeout=4)
+            timeout=10 if len(chosen)==3 else 4
+            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,port)),timeout)
+            reader,writer=await asyncio.open_connection(sock=sock,ssl=ctx,server_hostname="",ssl_handshake_timeout=timeout)
             check(hmac.compare_digest(hashlib.sha256(writer.get_extra_info("ssl_object").getpeercert(True)).hexdigest(),digest))
             return reader,writer
         except BaseException:
@@ -859,6 +860,11 @@ class Sync:
         if (len(chosen)==3 and isinstance(attachment,dict) and attachment.get("mode") in ("forward","share")
                 and "part" in attachment and valid_id(attachment.get("id")) and valid_id(attachment.get("origin"))):
             slot=(chosen,p["dev"],p["key"],attachment["mode"],attachment["id"],attachment["origin"])
+        async def header(reader):
+            # Во время параллельной выдачи через Tor заголовок может
+            # стоять в очереди за данными другого хранителя.
+            if len(chosen)==3:return await self.read(reader,timeout=15)
+            return await self.read(reader)
         async def begin():
             nonlocal w,left
             saved=self.release_stream(slot) if slot else None
@@ -866,30 +872,30 @@ class Sync:
                 reader,w,left=saved
                 return await request(reader)
             reader,w=await self.open_peer(chosen)
-            challenge=(await self.read(reader))["challenge"]
+            challenge=(await header(reader))["challenge"]
             check(valid_id(challenge))
             nonce=secrets.token_hex(32)
             digest=chosen[1]
             await self.write(w,{"copy1":True,"nonce":nonce,"tag":b64(mac(p["key"],"peer:"+self.self_device)),
                 "proof":b64(mac(p["key"],"copy-login:"+challenge+digest))})
-            response=await self.read(reader)
+            response=await header(reader)
             check(hmac.compare_digest(response["proof"],b64(mac(p["key"],"copy-server:"+nonce+challenge+digest))))
             check_route()
             p["slice_route"]=chosen if response.get("slices") is True else None
             if permitted is not None:check(response.get("slices") is True)
             if slot and response.get("parts1") is True:left=16
-            return await request(reader)
+            return await request(reader,response.get("slices") is True)
 
-        async def request(reader):
+        async def request(reader,slices=False):
             check_route()
             request={"cid":cid,"auto":size is not None,**({"via":True} if via else {})}
-            if select is not None and size is None and not via and response.get("slices") is True:
+            if select is not None and size is None and not via and slices:
                 request["select"]=select
             if attachment is not None:
                 check(not via and size is None and permitted is None and select is None)
                 request={"attachment":attachment}
             await self.write(w,request)
-            length=(await self.read(reader))["bytes"]
+            length=(await header(reader))["bytes"]
             if attachment is not None:
                 span=attachment.get("span",1)
                 check(type(span) is int and 1<=span<=8 and type(length) is int and length<=(192*1024+16)*span)
