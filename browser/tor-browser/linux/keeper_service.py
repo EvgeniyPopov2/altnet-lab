@@ -690,15 +690,15 @@ class Server:
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,iface.encode()+b"\x00")
             sock.bind((own,0))
             sock.setblocking(False)
-            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,port)),6)
-            r,writer=await asyncio.open_connection(sock=sock,ssl=self.outgoing,server_hostname="",ssl_handshake_timeout=7)
+            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,port)),10)
+            r,writer=await asyncio.open_connection(sock=sock,ssl=self.outgoing,server_hostname="",ssl_handshake_timeout=10)
             require(hmac.compare_digest(hashlib.sha256(writer.get_extra_info("ssl_object").getpeercert(True)).hexdigest(),pin))
-            challenge=ident((await read_json(r))["challenge"])
+            challenge=ident((await read_json(r,12))["challenge"])
             key=bytes.fromhex(source["outbound"])
             nonce=secrets.token_hex(32)
             await write_json(writer,dict(mend1=True,tag=source["caller"],nonce=nonce,until=source["until"],
                 proof=proof(key,"mend-login:"+challenge+pin)))
-            reply=await read_json(r)
+            reply=await read_json(r,12)
             require(hmac.compare_digest(reply["proof"],proof(key,"mend-server:"+nonce+challenge+pin)))
             return r,writer,reply.get("parts1") is True
         except BaseException:
@@ -721,7 +721,7 @@ class Server:
                 require(self.vault.lease(source["tag"])==source)
                 self.vault.charge(expected,False)
             await write_json(writer,{"attachment":query})
-            size=(await read_json(r,15 if query["mode"]=="share" else 6))["bytes"]
+            size=(await read_json(r,15 if query["mode"]=="share" else 12))["bytes"]
             require(type(size) is int)
             if query["mode"]=="probe" and size==7:
                 async with self.lock:self.vault.charge(size-expected,False)
@@ -816,11 +816,17 @@ class Server:
                     return lane,entry,route
                 except FAILURES:continue
             return None
-        # До двух одновременных соединений. Две копии одной роли дают один голос.
-        results=[]
-        tasks=list(entries.items())
-        for n in range(0,len(tasks),2):
-            results.extend(await asyncio.gather(*(probe(*item) for item in tasks[n:n+2])))
+        # Медленный узел не должен задерживать весь следующий ряд опросов.
+        # Для шести ролей разрешаем четыре коротких опроса, данные по-прежнему
+        # читаются только парами. Отменённый цикл не меняет наблюдения.
+        limit=asyncio.Semaphore(4 if count==6 else 2)
+        async def limited(peer,entry):
+            async with limit:return await probe(peer,entry)
+        tasks=[asyncio.create_task(limited(peer,entry)) for peer,entry in entries.items()]
+        try:results=await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
         sources={}
         for result in results:
             if result and result!="working":
@@ -855,7 +861,8 @@ class Server:
         for job,watch in sorted(self.watches.values(),key=lambda entry:entry[1].due)[:4]:
             if watch.due>time.monotonic():break
             previous=watch.lane
-            try:await asyncio.wait_for(self.check_reserve(job,watch),25)
+            timeout=75 if len(job["plan"]["hashes"])==6 else 35
+            try:await asyncio.wait_for(self.check_reserve(job,watch),timeout)
             except FAILURES:
                 watch.observe(job["plan"],{},True,time.monotonic())
                 async with self.lock:

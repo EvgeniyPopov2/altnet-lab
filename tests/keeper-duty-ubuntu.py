@@ -47,7 +47,7 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
         print("AltNet QA standalone service ready without a client",flush=True)
         order=await slot("take",timeout=600)
         if six:assert order["lane"]==lane
-        deadline=time.monotonic()+600
+        deadline=time.monotonic()+(880 if six else 600)
         while time.monotonic()<deadline:
             row=command("status",id=order["id"],lane=order["lane"],six=six)
             if row["ready"]:break
@@ -56,7 +56,7 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
         assert row["digest"]==order["digest"] and count("rx")>=row["bytes"]
         assert await slot("shard" if six else "stored",dict(lane=order["lane"],bytes=row["bytes"]))
         print("AltNet QA encrypted share verified, bytes",row["bytes"],flush=True)
-        finish=await slot("finish",timeout=1380 if six else 1050)
+        finish=await slot("finish",timeout=2110 if six else 1050)
         assert finish is True or (six and finish=="disconnect" and lane!=0)
         final=command("status",id=order["id"],lane=order["lane"],six=six)
         assert instance()==pid and final["ready"] and final["digest"]==row["digest"]

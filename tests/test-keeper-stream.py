@@ -161,6 +161,35 @@ class Streams(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls,[a,b,b])
         self.assertEqual(self.srv.alternate_probes,1)
 
+    async def test_six_probes_progress_past_two_stalled_nodes(self):
+        members=[str(i)*64 for i in range(6)]
+        entries={}
+        for i,peer in enumerate(members):
+            tag=str(i)*43
+            entries[tag]=dict(tag=tag,lane=i,routes=[["201::1","5"*64,ks.PORT]])
+            self.v.db.execute("INSERT INTO leases VALUES(?,?,?,?,?)",(peer,tag,2**32,"actor","{}"))
+        self.v.lease=entries.__getitem__
+        active=peak=0
+        ready=asyncio.Event()
+        async def fetch(p,r,msg,n):
+            nonlocal active,peak
+            active+=1
+            peak=max(active,peak)
+            try:
+                lane=p["lane"]
+                if lane in (0,1):
+                    await ready.wait()
+                    raise asyncio.TimeoutError()
+                await asyncio.sleep(.01)
+                if lane==5:ready.set()
+                return str(lane).encode()
+            finally:active-=1
+        self.srv.request_piece=fetch
+        sources,busy=await asyncio.wait_for(self.srv.survey(self.i,self.origin,members,6),2)
+        self.assertEqual(set(sources),{2,3,4,5})
+        self.assertFalse(busy)
+        self.assertEqual((peak,active),(4,0))
+
     async def test_parallel_pairs_preserve_order(self):
         live=peak=0
         async def fetch(lane,p,r,q,size):

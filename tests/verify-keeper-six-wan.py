@@ -54,7 +54,7 @@ def verify(directory,delivery):
         hello={j:local(c,"hello",sha=sha) for j,c in reserves.items()}
         initial={j:local(c,"stats") for j,c in reserves.items()}
         with ExitStack() as stack:
-            gates={j:[wan["Gate"](stack,apps[n],j+4,guest["modules"]()) for n in ((1,2) if j%2==0 else (2,1))]
+            gates={j:[wan["Gate"](stack,apps[n],j+4,guest["modules"](),extended=True) for n in ((1,2) if j%2==0 else (2,1))]
                    for j in LANES}
             def offer(j,slot,value):
                 for gate in gates[j]:gate.exchange(slot,value=value)
@@ -86,7 +86,7 @@ def verify(directory,delivery):
             address=six.run(apps[1],"ip -6 -o addr show tun0 scope global|awk '{print $4}'|cut -d/ -f1")
             assert len({v["ip"] for v in hello.values()}|{address})==9
             assert len({v["pin"] for v in hello.values()})==8
-            until=int(time.time())+1800
+            until=int(time.time())+2250
             cards={k:dict(address=v["ip"],pin=v["pin"],until=until,inbox=True) for k,v in hello.items()}
             def config(n):
                 return dict(sha=package["package"],size=size,n=n,wan=True,six=True,address=address,
@@ -148,7 +148,7 @@ def verify(directory,delivery):
             event("twoOffline",lost)
             previous={}
             ready={}
-            deadline=time.monotonic()+870
+            deadline=time.monotonic()+1120
             check=time.monotonic()
             while time.monotonic()<deadline:
                 for j,c in reserves.items():

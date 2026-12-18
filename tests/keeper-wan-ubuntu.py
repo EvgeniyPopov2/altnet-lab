@@ -80,7 +80,7 @@ async def run(cfg,root,stack):
     # Временный процесс, без установки службы и без открытых входящих портов.
     unit="altnet-keeper-qa-"+str(os.getpid())
     proc=subprocess.Popen(["sudo","-n","systemd-run","--unit="+unit,"--quiet","--pipe","--collect",
-             "--property=RuntimeMaxSec=1700",ygg,"-useconf"],stdin=subprocess.PIPE,
+             "--property=RuntimeMaxSec="+("2440" if six else "1700"),ygg,"-useconf"],stdin=subprocess.PIPE,
              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def stop():
         if proc.poll() is None:
