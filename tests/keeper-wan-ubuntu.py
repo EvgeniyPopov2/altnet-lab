@@ -41,7 +41,8 @@ async def run(cfg,root,stack):
     (auth/"qa.auth_private").write_text(cfg["onion"][:-6]+":descriptor:x25519:"+cfg["auth"]+"\n")
     binary=Path(os.environ["RUNNER_TEMP"])/"keeper-deps/usr/sbin"
     stage("starting isolated Tor")
-    tor=subprocess.Popen([str(binary/"tor"),"-f","/dev/null","--DataDirectory",str(root/"tor"),
+    (root/"torrc").write_text("ClientOnly 1\n")
+    tor=subprocess.Popen([str(binary/"tor"),"-f",str(root/"torrc"),"--DataDirectory",str(root/"tor"),
             "--SocksPort","127.0.0.1:19050","--ClientOnionAuthDir",str(auth)],
             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def end():
