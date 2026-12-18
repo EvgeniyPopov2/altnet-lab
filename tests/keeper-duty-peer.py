@@ -22,7 +22,9 @@ async def main():
     a=lab["Run"](cfg)
     [k]=a.roles
     assert k in (6,7)
-    a.members=[a.tags[j] for j in (0,2,4)]
+    six=cfg.get("six") is True
+    helpers=[0,1,2,3,4,5,8,9] if six else [0,2,4]
+    a.members=[a.tags[j] for j in helpers]
     me=dict(id=a.ids[k],device=a.ids[k],certificate=a.certificate)
     c=sync.Sync(SimpleNamespace(me=me,room=False,route_current=lambda:True,bound=a.bound))
     c.copies=FastCopies(c,{})
@@ -55,7 +57,7 @@ async def main():
     try:
         if k==6:
             plans={}
-            for j in (0,2,4):
+            for j in helpers:
                 proxy=SimpleNamespace(sync=SimpleNamespace(self_device=a.ids[j],peers=peers(j),mail=c.mail),owner=a.ids[j])
                 plans[j],_=kc.inbox_request(proxy,cards[a.ids[j]],a.tags,cfg["until"])
             reply(enroll=plans)
@@ -73,11 +75,11 @@ async def main():
                     cap=json.loads(data)
                     assert cap["room"]>0 and cap["autonomous"]
                     return
-            await asyncio.gather(probe(2),probe(4))
+            await asyncio.gather(*(probe(j) for j in (helpers if six else [2,4])))
             reply(reachable=True)
             item=a.send()
             tasks=dict(kc.scheduled(a.ids[k],set(a.members)))
-            assert len(tasks)==3 and item["blocks"]==43
+            assert len(tasks)==len(helpers) and item["blocks"]==43
             reply(order=item["id"],digests=[tasks[t]["digest"] for t in a.members])
             async def push(j):
                 job=tasks[a.tags[j]]
@@ -88,8 +90,21 @@ async def main():
                         if seq==9:raise
                         await asyncio.sleep(2)
                 raise TimeoutError()
-            await push(0)
-            await asyncio.gather(push(2),push(4))
+            if six:
+                # Поручения выдаются только после подтверждения всех шести
+                # загрузок, чтобы первичную рассылку не считать отказом.
+                gate=asyncio.Semaphore(2)
+                async def upload(j):
+                    async with gate:
+                        start=time.monotonic()
+                        await push(j)
+                        reply(upload=j,elapsed=round(time.monotonic()-start,2))
+                await asyncio.gather(*(upload(j) for j in range(6)))
+                assert json.loads(await asyncio.to_thread(sys.stdin.readline))=={"activate":True}
+                await asyncio.gather(push(8),push(9))
+            else:
+                await push(0)
+                await asyncio.gather(push(2),push(4))
             reply(sent=c.copies.outgoingBytes)
         else:
             if cfg.get("fresh"):
@@ -97,8 +112,21 @@ async def main():
                 # не затрагивая проверку сертификатов, роли или лимиты.
                 c.save_stream=lambda slot,reader,writer,left:writer.close()
             before=time.monotonic()
-            result=await a.pair(cfg["offline"])
-            assert c.copies.incomingBytes>=2*a.total*98312
+            if six:
+                providers={}
+                for j in cfg["read"]:
+                    assert j in helpers
+                    [row]=json.loads(await get(7,j,mode="index"))
+                    lane=row["lane"]
+                    assert row["lanes"]==6 and lane not in providers and row["id"]==cfg["order"]
+                    assert lane==(j if j<6 else cfg["lost"][j-8])
+                    if providers:assert header==row["header"]
+                    else:header=row["header"]
+                    providers[lane]=j
+                assert len(providers)==4
+                result=await a.download(cfg["order"],header,providers,6)
+            else:result=await a.pair(cfg["offline"])
+            assert c.copies.incomingBytes>=a.total*196624
             reply(download=result,dials=dials,seconds=round(time.monotonic()-before,2))
     finally:
         c.mail=None

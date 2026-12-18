@@ -672,6 +672,10 @@ class Server:
         self.clients=0
         self.watches={}
         self.repairs={}
+        self.active_paths={}
+        self.preferred={}
+        self.switches=0
+        self.alternate_probes=0
         self.resuming=set()
         with vault.db:vault.db.execute("UPDATE spares SET suspect=NULL WHERE suspect IS NOT NULL")
         self.lock=asyncio.Lock()
@@ -730,13 +734,61 @@ class Server:
         finally:
             if writer:writer.close()
 
+    def candidates(self,entry):
+        # Метка включает адреса, ключи и срок из текущего разрешения. При
+        # отзыве она бесполезна. Адресов вне утверждённого списка здесь нет.
+        routes=entry["routes"]
+        if len(routes)<2:return routes
+        stamp=hashlib.sha256(json.dumps(entry,sort_keys=True).encode()).digest()
+        if self.preferred.get(stamp,0)>time.monotonic():return routes[::-1]
+        return routes
+
+    def prefer(self,entry,dst):
+        if len(entry["routes"])<2:return
+        stamp=hashlib.sha256(json.dumps(entry,sort_keys=True).encode()).digest()
+        if dst==entry["routes"][0]:
+            self.preferred.pop(stamp,None)
+        else:
+            if len(self.preferred)>=24:self.preferred.pop(next(iter(self.preferred)))
+            self.preferred[stamp]=time.monotonic()+180
+
+    async def routed_piece(self,lane,entry,dst,query,expected):
+        # Если связь оборвалась после опроса, повторяем только текущую
+        # порцию. Другой адрес должен подтвердить ту же роль в этом файле.
+        routes=entry["routes"]
+        chosen=self.active_paths.get(query["id"],{})
+        first=chosen.get(entry["tag"],dst)
+        require(dst in routes and first in routes)
+        async def allowed():
+            async with self.lock:
+                require(self.vault.lease(entry["tag"])==entry)
+        async def read(route,verify):
+            await allowed()
+            if verify:
+                q=dict(mode="probe",id=query["id"],origin=query["origin"])
+                require(await self.request_piece(entry,route,q,1)==str(lane).encode())
+                await allowed()
+            return await self.request_piece(entry,route,query,expected)
+        try:
+            data=await read(first,False)
+        except (OSError,asyncio.TimeoutError,asyncio.IncompleteReadError):
+            alternate=next((r for r in routes if r!=first),None)
+            if alternate is None:raise
+            data=await read(alternate,True)
+            await allowed()
+            chosen[entry["tag"]]=alternate
+            self.prefer(entry,alternate)
+            self.switches+=1
+            return data
+        return data
+
     async def collect(self,sources,query,expected):
         # Максимум два чтения одновременно, включая схему 4 из 6.
         # При ошибке дожидаемся отмены второго запроса до закрытия каналов.
         result=[]
         for start in range(0,len(sources),2):
-            tasks=[asyncio.create_task(self.request_piece(p,r,query,expected))
-                   for _,p,r in sources[start:start+2]]
+            tasks=[asyncio.create_task(self.routed_piece(lane,p,r,query,expected))
+                   for lane,p,r in sources[start:start+2]]
             try:result.extend(await asyncio.gather(*tasks))
             finally:
                 for task in tasks:task.cancel()
@@ -748,14 +800,19 @@ class Server:
             entries={p:self.vault.lease(tag) for p,tag in self.vault.db.execute(
                 "SELECT peer,tag FROM leases WHERE until>?",(int(time.time()),)) if p in members}
         async def probe(peer,entry):
-            for route in entry["routes"]:
+            for index,route in enumerate(self.candidates(entry)):
                 try:
+                    async with self.lock:
+                        require(self.vault.lease(entry["tag"])==entry)
                     q=dict(mode="probe",id=i,origin=origin)
                     result=await self.request_piece(entry,route,q,1)
                     if result==b"working":return "working"
                     require(result in [str(j).encode() for j in range(count)])
                     lane=int(result)
                     require(members.index(peer)==lane or members.index(peer)>=count)
+                    if index:
+                        self.prefer(entry,route)
+                        self.alternate_probes+=1
                     return lane,entry,route
                 except FAILURES:continue
             return None
@@ -817,8 +874,10 @@ class Server:
     async def mend(self,i,row,members):
         require(i not in self.repairs)
         self.repairs[i]={}
+        self.active_paths[i]={}
         try:await self.mend_parts(i,row,members)
         finally:
+            self.active_paths.pop(i)
             for _,writer,_ in self.repairs.pop(i).values():writer.close()
 
     async def mend_parts(self,i,row,members):
@@ -843,7 +902,7 @@ class Server:
             q=dict(mode="share",id=i,origin=row["origin"],part=pos,span=span,batch=1)
             if direct:
                 _,p,r=direct
-                try:data=await self.request_piece(p,r,q,width*span)
+                try:data=await self.routed_piece(row["lane"],p,r,q,width*span)
                 except FAILURES:
                     if len(fallback)<needed:raise
                     direct=None
@@ -976,7 +1035,12 @@ class Server:
                 async with self.lock:
                     result=await self.commit(request["block"],request["pos"],data)
             elif set(request)=={"owner","until","peers"}:
-                async with self.lock:result=self.vault.authorize(**request)
+                async with self.lock:
+                    result=self.vault.authorize(**request)
+                    if not request["peers"]:self.preferred.clear()
+            elif request=={"routeStats":True}:
+                # Только управляющий Unix-сокет. Без идентификаторов и адресов.
+                result=dict(probes=self.alternate_probes,switches=self.switches)
             elif set(request)=={"begin"}:
                 async with self.lock:
                     row=request["begin"]

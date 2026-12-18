@@ -47,6 +47,13 @@ class GateTest(unittest.TestCase):
         self.request("hello", 409, dict(peer, ip="201::2"))
         self.assertEqual(self.gate["state"]["hello"], peer)
 
+    def test_six_roles_have_separate_receipts(self):
+        for lane in (-1,6,True):
+            self.request("shard",400,{"lane":lane,"bytes":42})
+        self.request("shard",200,{"lane":5,"bytes":42})
+        self.request("shard",409,{"lane":1,"bytes":42})
+        self.request("stored",400,{"lane":5,"bytes":42})
+
     def test_receipts_are_bounded_and_retries_idempotent(self):
         self.request("ready", 400, "1")
         self.request("ready", 200, True)

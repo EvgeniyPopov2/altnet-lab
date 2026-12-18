@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
 
 OUT={"config","link","take","finish"}
-IN={"hello","ready","stored","closed"}
+IN={"hello","ready","stored","shard","closed"}
 state={}
 lock=threading.Lock()
 token=secrets.token_urlsafe(32)
@@ -26,9 +26,9 @@ def valid(slot,value):
         return (set(value)=={"ip","pin"} and "%" not in value["ip"] and
                 ipaddress.IPv6Address(value["ip"]) in ipaddress.IPv6Network("200::/8")
                 and re.fullmatch("[0-9a-f]{64}",value["pin"]))
-    if slot=="stored":
+    if slot in ("stored","shard"):
         return (set(value)=={"lane","bytes"} and type(value["bytes"]) is int and
-                0<value["bytes"]<16*1024**2 and value["lane"] in (0,1,2))
+                0<value["bytes"]<16*1024**2 and type(value["lane"]) is int and value["lane"] in range(6 if slot=="shard" else 3))
     return value is True
 
 

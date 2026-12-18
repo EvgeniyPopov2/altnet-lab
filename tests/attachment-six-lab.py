@@ -87,7 +87,7 @@ class Run:
             self.roles=[7]
         small=(2,1,0,5) if cfg.get("rebalance") else (2,1,5)
         self.members=[self.tags[i] for i in small] if cfg.get("three") else self.tags[:6]+self.tags[8:]
-        if len(self.ids)==10 and self.n!=3:self.roles.append(7+self.n)
+        if len(self.ids)==10 and self.n!=3 and not cfg.get("wan"):self.roles.append(7+self.n)
         self.misses=[]
         self.ctx,self.certificate=cert()
 

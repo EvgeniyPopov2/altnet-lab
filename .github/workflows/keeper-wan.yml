@@ -1,7 +1,7 @@
 name: AltNet encrypted keeper WAN test
 on:
   push:
-    branches: ['qa/keeper-wan-20261218-*', 'qa/keeper-stream-20261218-*']
+    branches: ['qa/keeper-wan-20261218-*', 'qa/keeper-stream-20261218-*', 'qa/keeper-six-20261218-*']
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        slot: [A, B]
+        slot: ${{ fromJSON(startsWith(github.ref_name, 'qa/keeper-six-') && '["A","B","C","D","E","F"]' || '["A","B"]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -29,5 +29,5 @@ jobs:
           keeper-deps/usr/sbin/yggdrasil -version
       - name: Receive and serve a synthetic encrypted share
         env:
-          KEEPER_INVITE: ${{ secrets[format('ALTNET_KEEPER_WAN_20261218_{0}', matrix.slot)] }}
+          KEEPER_INVITE: ${{ secrets[format('ALTNET_KEEPER_{0}_20261218_{1}', startsWith(github.ref_name, 'qa/keeper-six-') && 'SIX' || 'WAN', matrix.slot)] }}
         run: /usr/bin/python3 -IBu tests/keeper-wan-ubuntu.py

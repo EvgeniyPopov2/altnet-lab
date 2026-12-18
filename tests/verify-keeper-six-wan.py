@@ -1,0 +1,197 @@
+"""Шесть внешних служб и два пустых резерва. Только выделенный стенд."""
+from contextlib import ExitStack,closing
+import hashlib
+import json
+from pathlib import Path
+import re
+import runpy
+import secrets
+import time
+
+HERE=Path(__file__).resolve().parent
+duty=runpy.run_path(str(HERE/"verify-keeper-duty.py"))
+wan,six=duty["wan"],duty["six"]
+local,quiet,worker=duty["local"],duty["quiet"],duty["worker"]
+WIDTH=49156
+LANES=range(6)
+
+
+def verify(directory,delivery):
+    assert __debug__ and (directory/"isolated-keeper-lab").is_file()
+    file=directory/"duty.json"
+    assert not file.exists()
+    six.prepare(directory)
+    size=8400001
+    package=json.loads((directory/"manifest.json").read_text("utf-8"))
+    sha=package["entries"]["Browser/altnet-linux/keeper_service.py"]
+    assert hashlib.sha256((HERE.parent/"browser/tor-browser/linux/keeper_service.py").read_bytes().replace(b"\r\n",b"\n")).hexdigest()==sha
+    report=dict(bytes=size,ubuntu=package["package"],service=sha,events=[],synthetic=True)
+    start=time.monotonic()
+    def event(key,value=True):
+        row=dict(event=key,seconds=round(time.monotonic()-start,2),data=value)
+        print(row,flush=True)
+        report["events"].append(row)
+        file.write_text(json.dumps(report,indent=2))
+    guest=runpy.run_path(str(HERE/"keeper-wan-ubuntu.py"))
+    people=[six.identity() for _ in range(2)]
+    ids=[secrets.token_hex(32) for i in LANES]+[p["endpoint"]["device"] for p in people]+[secrets.token_hex(32) for _ in (8,9)]
+    pairs={k:{} for k in range(10)}
+    for k in pairs:
+        for j in range(k):
+            pairs[k][j]=pairs[j][k]=secrets.token_hex(32)
+    with ExitStack() as hosts:
+        apps={n:hosts.enter_context(closing(six.ssh(n))) for n in (1,2,3)}
+        reserves={8:apps[2],9:apps[3]}
+        def pid(c):return int(six.run(c,"systemctl show -p MainPID --value altnet-keeper"))
+        def closed():
+            for c in apps.values():quiet(c)
+        for c in apps.values():
+            c.get_transport().set_keepalive(10)
+            assert six.run(c,"cat /opt/altnet-browser/BUILD-SHA256")==package["package"]
+        closed()
+        instances={j:pid(c) for j,c in reserves.items()}
+        assert min(instances.values())>1
+        hello={j:local(c,"hello",sha=sha) for j,c in reserves.items()}
+        initial={j:local(c,"stats") for j,c in reserves.items()}
+        with ExitStack() as stack:
+            gates={j:[wan["Gate"](stack,apps[n],j+4,guest["modules"]()) for n in ((1,2) if j%2==0 else (2,1))]
+                   for j in LANES}
+            def offer(j,slot,value):
+                for gate in gates[j]:gate.exchange(slot,value=value)
+            for j,(first,backup) in gates.items():
+                first.invite.update(backup=backup.invite,duty=True,six=True)
+                offer(j,"config",dict(ids=ids,size=size))
+            status=stack.enter_context(delivery({j+4:g[0].invite for j,g in gates.items()}))
+            event("started")
+            def wait_all(roles,slot,limit):
+                results={}
+                deadline=time.monotonic()+limit
+                check=time.monotonic()
+                while time.monotonic()<deadline:
+                    for j in roles:
+                        if j in results:continue
+                        for gate in gates[j]:
+                            row=gate.exchange(slot)
+                            if row is not None:
+                                results[j]=row
+                                event(slot,j)
+                                break
+                    if len(results)==len(roles):return results
+                    if time.monotonic()>=check:
+                        status()
+                        check=time.monotonic()+15
+                    time.sleep(2)
+                raise TimeoutError((slot,sorted(set(roles)-results.keys())))
+            hello.update(wait_all(LANES,"hello",530))
+            address=six.run(apps[1],"ip -6 -o addr show tun0 scope global|awk '{print $4}'|cut -d/ -f1")
+            assert len({v["ip"] for v in hello.values()}|{address})==9
+            assert len({v["pin"] for v in hello.values()})==8
+            until=int(time.time())+1800
+            cards={k:dict(address=v["ip"],pin=v["pin"],until=until,inbox=True) for k,v in hello.items()}
+            def config(n):
+                return dict(sha=package["package"],size=size,n=n,wan=True,six=True,address=address,
+                            ids=ids,pairs=pairs if n==1 else {7:pairs[7]},dest=cards,until=until,
+                            crypto=dict(secret=people[n-1]["secret"],me=people[n-1]["endpoint"],peer=people[2-n]["endpoint"]))
+            # На node1 запускаются последовательно два разных временных профиля.
+            with worker(apps[1],directory,config(1)) as (send,receive):
+                plans=receive()["enroll"]
+                def revoke(c,owner):
+                    assert local(c,"cleanup",owner=owner)
+                for j,c in reserves.items():
+                    req=plans[str(j)]
+                    # У роли 0 два тестовых адреса с одним сертификатом. Первый
+                    # отвечает на опросы, затем разрывает запрос порции.
+                    [peer]=[p for p in req["peers"] if p["peer"]==plans["0"]["owner"]]
+                    [route]=peer["routes"]
+                    assert route==[cards[0]["address"],cards[0]["pin"],17923]
+                    peer["routes"].insert(0,route[:2]+[17908])
+                    stack.callback(revoke,c,req["owner"])
+                    assert local(c,"enroll",request=req,six=True)
+                for j in LANES:offer(j,"link",plans[str(j)])
+                assert all(x is True for x in wait_all(LANES,"ready",450).values())
+                event("delegated")
+                send(send=True)
+                assert receive()["reachable"]
+                event("routesReady")
+                msg=receive()
+                uid=msg["order"]
+                assert re.fullmatch("[a-f0-9]{64}",uid)
+                hashes=msg["digests"]
+                assert len(set(hashes[:6]))==6
+                for j in LANES:offer(j,"take",dict(id=uid,lane=j,digest=hashes[j]))
+                times={}
+                for _ in LANES:
+                    row=receive()
+                    j=row["upload"]
+                    assert j in LANES and j not in times
+                    times[j]=row["elapsed"]
+                    event("upload",row)
+                for j,row in wait_all(LANES,"shard",220).items():
+                    assert row==dict(lane=j,bytes=43*WIDTH)
+                send(activate=True)
+                sent=receive()["sent"]
+                assert sent>=6*43*WIDTH
+                event("stored",sent)
+            closed()
+            event("allClientsExited")
+            baseline={j:local(c,"standby",id=uid)["rx"] for j,c in reserves.items()}
+            event("emptyReserves",len(baseline))
+            # Два самых медленных узла, кроме контрольного порта роли 0.
+            lost=sorted(sorted(range(1,6),key=times.get)[-2:])
+            live=sorted(set(LANES)-set(lost))
+            def disconnect(roles,failed=False):
+                for j in roles:offer(j,"finish","disconnect" if failed else True)
+                assert all(x is True for x in wait_all(roles,"closed",150).values())
+            event("disconnecting",lost)
+            disconnect(lost,True)
+            closed()
+            event("twoOffline",lost)
+            previous={}
+            ready={}
+            deadline=time.monotonic()+870
+            check=time.monotonic()
+            while time.monotonic()<deadline:
+                for j,c in reserves.items():
+                    if j in ready:continue
+                    lane=lost[j-8]
+                    row=local(c,"status",id=uid,lane=lane,six=True)
+                    if previous.get(j)!=row["blocks"]:
+                        previous[j]=row["blocks"]
+                        event("blocks",dict(reserve=j,lane=lane,blocks=row["blocks"]))
+                    if not row["ready"]:continue
+                    assert row["digest"]==hashes[lane] and row["blocks"]==43
+                    assert pid(c)==instances[j] and row["rx"]-baseline[j]>=4*43*WIDTH
+                    stats=local(c,"stats")
+                    switches=stats["switches"]-initial[j]["switches"]
+                    ready[j]=dict(lane=lane,sameProcess=True,digest=True,received=row["rx"]-baseline[j],
+                                  switches=switches,alternateProbes=stats["probes"]-initial[j]["probes"])
+                    event("restored",ready[j])
+                if len(ready)==2:break
+                if time.monotonic()>=check:
+                    closed()
+                    status()
+                    check=time.monotonic()+30
+                time.sleep(3)
+            else:raise TimeoutError("service recovery")
+            closed()
+            assert sorted(r["lane"] for r in ready.values())==lost
+            assert sum(r["switches"] for r in ready.values())>=1
+            event("autonomousRepair",ready)
+            def read(name,roles):
+                with worker(apps[1],directory,dict(config(2),read=roles,order=uid,lost=lost)) as (_,receive):
+                    row=receive()
+                result=row["download"]
+                assert sorted(result["providers"].values())==sorted(roles) and len(roles)==4
+                assert result["bytes"]==size and result["blocks"]==43
+                assert result["verifiedHeader"] and result["gcm"] and result["sha256"]
+                event(name,row)
+            read("originalFour",live)
+            disconnect(live[2:])
+            event("fourOriginalsOffline",sorted(lost+live[2:]))
+            read("bothRebuilt",live[:2]+[8,9])
+            disconnect(live[:2])
+        event("gatesClosed")
+        closed()
+        for j,c in reserves.items():assert local(c,"hello",sha=sha)==hello[j]
+        report["accepted"]=True
+        event("cleaned")

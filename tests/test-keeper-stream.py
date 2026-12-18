@@ -86,27 +86,102 @@ class Streams(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await self.series(after=corrupt)
         self.assertEqual(self.v.usage()["sent"],5*len(self.block))
 
+    def paths(self):
+        primary=["201::1","7"*64,17908]
+        alternate=["201::2","8"*64,ks.PORT]
+        entry=dict(tag=self.tag,routes=[primary,alternate],until=123)
+        self.srv.active_paths[self.i]={}
+        self.v.lease=lambda tag:entry
+        return entry,primary,alternate,dict(self.q,mode="share",part=8,span=8)
+
+    async def test_drop_retries_only_the_failed_batch(self):
+        entry,a,b,q=self.paths()
+        calls=[]
+        async def fetch(p,r,msg,n):
+            calls.append((r,msg["mode"],msg.get("part")))
+            if r==a:raise asyncio.IncompleteReadError(b"bad",n)
+            return b"4" if msg["mode"]=="probe" else b"good"
+        self.srv.request_piece=fetch
+        for pos in (8,16):
+            self.assertEqual(await self.srv.routed_piece(4,entry,a,dict(q,part=pos),4),b"good")
+        self.assertEqual(calls,[(a,"share",8),(b,"probe",None),(b,"share",8),(b,"share",16)])
+        self.assertEqual(self.srv.switches,1)
+        self.assertEqual(self.srv.candidates(entry),[b,a])
+        self.assertEqual(self.srv.candidates(dict(entry,until=124)),[a,b])
+        with patch.object(ks.time,"monotonic",return_value=time.monotonic()+181):
+            self.assertEqual(self.srv.candidates(entry),[a,b])
+
+    async def test_alternate_must_have_exact_lane(self):
+        entry,a,b,q=self.paths()
+        async def fetch(p,r,msg,n):
+            if r==a:raise ConnectionResetError()
+            self.assertEqual(msg,dict(mode="probe",id=q["id"],origin=q["origin"]))
+            return b"3"
+        self.srv.request_piece=fetch
+        with self.assertRaises(ValueError):await self.srv.routed_piece(4,entry,a,q,4)
+        self.assertEqual(self.srv.switches,0)
+
+    async def test_revoke_after_probe_stops_transfer(self):
+        entry,a,b,q=self.paths()
+        async def fetch(p,r,msg,n):
+            if r==a:raise asyncio.TimeoutError()
+            self.assertEqual(msg["mode"],"probe")
+            self.v.lease=lambda tag:None
+            return b"4"
+        self.srv.request_piece=fetch
+        with self.assertRaises(ValueError):await self.srv.routed_piece(4,entry,a,q,4)
+        self.assertFalse(self.srv.preferred)
+
+    async def test_no_retry_after_rejection_or_cancellation(self):
+        entry,a,b,q=self.paths()
+        for error in (ValueError,asyncio.CancelledError):
+            calls=[]
+            async def fail(p,r,msg,n):
+                calls.append(r)
+                raise error()
+            self.srv.request_piece=fail
+            with self.assertRaises(error):await self.srv.routed_piece(4,entry,a,q,4)
+            self.assertEqual(calls,[a])
+        with self.assertRaises(ValueError):await self.srv.routed_piece(4,entry,["::1"],q,4)
+        self.assertEqual(calls,[a])
+
+    async def test_scoped_survey_avoids_failed_route(self):
+        entry,a,b,q=self.paths()
+        self.v.db.execute("INSERT INTO leases VALUES(?,?,?,?,?)",(self.origin,self.tag,2**32,"actor","{}"))
+        calls=[]
+        async def fetch(p,r,msg,n):
+            calls.append(r)
+            if r==a:raise asyncio.TimeoutError()
+            return b"0"
+        self.srv.request_piece=fetch
+        for _ in range(2):
+            rows,busy=await self.srv.survey(self.i,self.origin,[self.origin],6)
+            self.assertFalse(busy)
+            self.assertEqual(rows[0][2],b)
+        self.assertEqual(calls,[a,b,b])
+        self.assertEqual(self.srv.alternate_probes,1)
+
     async def test_parallel_pairs_preserve_order(self):
         live=peak=0
-        async def fetch(p,r,q,size):
+        async def fetch(lane,p,r,q,size):
             nonlocal live,peak
             live+=1
             peak=max(peak,live)
             await asyncio.sleep(.01 if p%2==0 else .001)
             live-=1
             return p
-        self.srv.request_piece=fetch
+        self.srv.routed_piece=fetch
         actual=await self.srv.collect([(i,i,None) for i in range(4)],{},1)
         self.assertEqual(actual,[0,1,2,3])
         self.assertEqual((live,peak),(0,2))
 
     async def test_failure_cancels_the_other_read(self):
         stopped=asyncio.Event()
-        async def fetch(p,r,q,size):
+        async def fetch(lane,p,r,q,size):
             if p==1:raise ConnectionResetError()
             try:await asyncio.sleep(10)
             finally:stopped.set()
-        self.srv.request_piece=fetch
+        self.srv.routed_piece=fetch
         with self.assertRaises(ConnectionResetError):
             await self.srv.collect([(0,0,None),(1,1,None)],{},1)
         self.assertTrue(stopped.is_set())
