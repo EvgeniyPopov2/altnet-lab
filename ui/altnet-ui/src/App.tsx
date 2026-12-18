@@ -27,6 +27,7 @@ import BridgeConnection from "./components/BridgeConnection";
 import MobileNavigation from "./components/MobileNavigation";
 import { RoomMark } from "./design/MotifArt";
 import ContactAirWindow from "./components/rtc/ContactAirWindow";
+import {CustodyAgent} from "./components/AttachmentStorage";
 import { usePrivacyProfile } from "./core/settings/profile";
 import { createBrowserTab } from "./core/sites/browserNavigation";
 import { SecurityCoach } from "./core/security/coach";
@@ -761,6 +762,7 @@ export default function App() {
           </div>
         </header>
         <BridgeConnection panic={panic} />
+        {!panic&&account.status==="unlocked"&&<CustodyAgent profile={profile} key={profile+account.profiles?.[profile].id}/>}
         <ContactAirWindow enabled={profile==="fast" && !panic}/>
 
         <div className="altnet-main flex-1 p-4 overflow-hidden">

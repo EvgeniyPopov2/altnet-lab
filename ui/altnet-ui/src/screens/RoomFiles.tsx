@@ -7,6 +7,8 @@ import {fileTransfer,helperDevices} from "../core/identity/fileTransfer";
 import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import {attachmentAccept,prepareAttachment,CdrError} from "../core/security/cdr";
 import {channelTargets} from "../core/communities/channelFiles";
+import {largeFile,streamAccept} from "../core/identity/largeTransfer";
+import {trusted} from "../core/identity/custodians";
 import {samePeer,type Peer,type Store} from "../core/communities/rooms";
 
 type Props={profile:Profile;owner:ProfileView;root:Peer;tag:string;channel:number;state:Store};
@@ -26,7 +28,7 @@ export default function RoomFiles(props:Props){
 }
 
 function Panel({profile,owner,root,tag,channel,targets}:Props&{targets:ReturnType<typeof channelTargets>}){
-  const [selected,select]=useState(""),[via,route]=useState(""),[all,broadcast]=useState(true);
+  const [selected,select]=useState(""),[via,route]=useState(()=>helperDevices(profile,[]).some(p=>trusted(profile,p))?"auto":""),[all,broadcast]=useState(true);
   const [busy,wait]=useState(false),[version,reload]=useState(0);
   const [caption,write]=useState(""),[file,pick]=useState<File>(),[notice,tell]=useState("");
   const input=useRef<HTMLInputElement>(null);
@@ -36,14 +38,15 @@ function Panel({profile,owner,root,tag,channel,targets}:Props&{targets:ReturnTyp
   const sendTo=(all?targets:[peer]).filter(p=>p.canSend);
   const helpers=helperDevices(profile,[peer.id]);
   const helper=helpers.find(c=>c.device===via);
+  const automatic=via==="auto";
   async function send(){
-    if(!file||busy||!sendTo.length||(via&&!helper))return;
+    if(!file||busy||!sendTo.length||(via&&!automatic&&!helper))return;
     const c=new AbortController();
     work.current=c;
     wait(true);tell("Проверка и очистка на устройстве…");
     const done:string[]=[];
     try{
-      const prepared=(await prepareAttachment(file,true)).file;
+      const prepared=largeFile(file)?undefined:(await prepareAttachment(file,true)).file;
       for(const to of sendTo){
         c.signal.throwIfAborted();
         const {state}=await accountService.rooms(profile,owner.id);
@@ -51,11 +54,11 @@ function Panel({profile,owner,root,tag,channel,targets}:Props&{targets:ReturnTyp
         if(!live.some(t=>samePeer(t,to)&&t.scope===to.scope&&t.canSend))throw Error();
         tell("Шифрование · "+(done.length+1)+" / "+sendTo.length);
         const keeper=helper?.id===to.id?undefined:helper;
-        const id=await fileTransfer(profile,to.id,to.device,c.signal,to.scope,keeper)
+        const id=await fileTransfer(profile,to.id,to.device,c.signal,to.scope,keeper,automatic)
           .send(file,()=>{},caption.trim(),prepared);
         done.push(to.label+" · "+id.slice(-8));
       }
-      tell("Подготовлено для "+done.join(", ")+(helper?". Перед отключением проверьте копии.":"."));
+      tell("Подготовлено для "+done.join(", ")+(helper||automatic?". Перед отключением проверьте копии.":"."));
       pick(undefined);write("");
     }catch(error){
       tell((error instanceof CdrError?error.message:"Проверьте доступ участников, размер файла и свободное место.")+
@@ -73,15 +76,15 @@ function Panel({profile,owner,root,tag,channel,targets}:Props&{targets:ReturnTyp
       {peer.canSend&&<>
         {targets.length>1&&<label><input type="checkbox" checked={all} onChange={e=>broadcast(e.target.checked)}/> Всем доступным участникам</label>}
         <div className="cf-compose">
-          <input type="file" ref={input} hidden accept={attachmentAccept()} onChange={e=>{pick(e.target.files?.[0]);e.target.value="";}}/>
+          <input type="file" ref={input} hidden accept={attachmentAccept()+streamAccept} onChange={e=>{pick(e.target.files?.[0]);e.target.value="";}}/>
           <button type="button" onClick={()=>input.current?.click()}><Paperclip size={15}/> {file?Math.ceil(file.size/1024)+" КиБ":"Выбрать файл"}</button>
           <input data-channel-caption="" placeholder="Подпись к файлу" maxLength={240} value={caption} onChange={e=>write(e.target.value)}/>
-          <button type="button" data-channel-send="" disabled={!file||!!via&&!helper} onClick={()=>void send()}>Отправить · {sendTo.length}</button>
+          <button type="button" data-channel-send="" disabled={!file||!!via&&!automatic&&!helper} onClick={()=>void send()}>Отправить · {sendTo.length}</button>
         </div>
       </>}
     </fieldset>
     {notice&&<p role="status">{notice}</p>}
-    {via&&!helper?<p>Хранитель недоступен.</p>:<TransferList key={peer.device+via+version} profile={profile}
-      issuer={peer.id} device={peer.device} helper={helper} scope={peer.scope} incomingEnabled={peer.canReceive}/>}
+    {via&&!automatic&&!helper?<p>Хранитель недоступен.</p>:<TransferList key={peer.device+via+version} profile={profile}
+      issuer={peer.id} device={peer.device} helper={helper} automatic={automatic} scope={peer.scope} incomingEnabled={peer.canReceive}/>}
   </div>;
 }

@@ -73,6 +73,30 @@ describe("Вложения для одного устройства",()=>{
     }
     expect(await fileDigest(raw)).toBe(meta.cid);
   },30000);
+  it("шифрует 3 ГиБ в окнах до 1,5 МиБ и проверяет каждую часть без выделения всего файла",async()=>{
+    const {sender,receiver}=await pair();
+    const length=3*1024**3;
+    const block=new Uint8Array(PART*8);
+    const sha=await import("@noble/hashes/sha2.js");
+    const hash=sha.sha256.create();
+    for(let i=0;i<length/block.length;i++){
+      new DataView(block.buffer).setUint32(0,i);
+      hash.update(block);
+    }
+    const cid="cidv1-sha256-"+Array.from(hash.digest(),x=>x.toString(16).padStart(2,"0")).join("");
+    const writer=await sender.writer(length,cid,"txt");
+    const read=await receiver.reader(await receiver.inspect(writer.id,writer.header,false));
+    const received=sha.sha256.create();
+    const unit=PART+16;
+    for(let i=0;i<length/block.length;i++){
+      new DataView(block.buffer).setUint32(0,i);
+      const packet=await writer.encrypt(block);
+      for(let j=0;j<8;j++)received.update(await read(i*8+j,packet.slice(j*unit,(j+1)*unit)));
+    }
+    expect("cidv1-sha256-"+Array.from(received.digest(),x=>x.toString(16).padStart(2,"0")).join("")).toBe(cid);
+    await expect(writer.encrypt(block)).rejects.toThrow();
+    await expect(sender.writer(length+1,cid,"txt")).rejects.toThrow();
+  },300000);
   it("отвергает неверный размер и просроченную отправку",async()=>{
     const {sender,receiver}=await pair();
     await expect(sender.encode(new Uint8Array(),"png")).rejects.toThrow();

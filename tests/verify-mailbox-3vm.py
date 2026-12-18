@@ -40,6 +40,11 @@ def devices(files):
     files['device-fixture.js']=fixture('device-tor')
 
 def main(installed=None,nodes=nodes):
+    multiple="--auto-custody" in sys.argv[3:]
+    if multiple:
+        sys.argv.remove("--auto-custody")
+        assert "--offline-files" in sys.argv and "--movie" not in sys.argv
+        nodes+=("reader",)
     offline_files="--offline-files" in sys.argv[3:]
     if offline_files:
         sys.argv.remove("--offline-files")
@@ -314,10 +319,15 @@ def main(installed=None,nodes=nodes):
             cards[n]=receive(n,'card')['card']
             assert set(cards[n])=={'token','issuer','device'}
         assert len({c['issuer'] for c in cards.values()})==len(nodes)
-        log('five independent identities' if striped or failover or demand or spare else 'four independent identities' if distributed else 'three independent identities')
+        log('five independent identities' if striped or failover or demand or spare else 'four independent identities' if distributed or multiple else 'three independent identities')
         # Для копий проверяем цепочку. Читатель не получает даже исходную
         # карточку автора, единственным общим контактом остаётся хранитель.
         links={n:[m for m in nodes if n!=m and (not offline or 'node2' in (n,m))] for n in nodes}
+        if multiple:
+            # Два независимых хранителя, не знающих друг друга.
+            links["reader"].remove("node3")
+            links["node3"].remove("reader")
+            result["secondKeeperHost"]="node1"
         if striped:
             links={'node1':['node2','node3','third'],'node2':['node1','reader','node3'],
                    'node3':['node1','reader','node2'],'third':['node1'],'reader':['node2','node3']}
@@ -514,17 +524,32 @@ def main(installed=None,nodes=nodes):
                 count=68000
                 def transfer(n,task,other="node1"):
                     guests[n].send(dict(op='offline-files',task=task,peer=cards[other]['issuer'],
-                        helper=cards['node3']['device'],count=count,channel=channel and task not in ("keep","held")))
+                        helper="auto" if multiple else cards['node3']['device'],count=count,channel=channel and task not in ("keep","held")))
                     assert receive(n,'copy-checked')['checked']
                     log(n+' '+task)
+                if multiple:
+                    for holder in ("node3","reader"):
+                        transfer(holder,"volunteer")
+                        for n in ("node1","node2"):transfer(n,"trust-copy",holder)
+                    until(lambda rows:all(r['phase']=='listening' and r['paired']==k for r,k in zip(rows,counts)),180)
+                    log("both volunteers enabled after protected profile confirmation")
                 transfer('node1','send','node2')
-                transfer('node3','keep')
-                transfer('node1','proof','node2')
+                if multiple:transfer('node1','two','node2')
+                else:
+                    transfer('node3','keep')
+                    transfer('node1','proof','node2')
                 order('node1','finish')
                 receive('node1','finished')
                 guests['node1'].finish()
                 qa['assert_no_stage_processes'](clients['node1'],[guests['node1'].profile,stages['node1'].directory])
                 log('sender closed')
+                if multiple:
+                    order("reader","finish")
+                    receive("reader","finished")
+                    guests["reader"].finish()
+                    qa["assert_no_stage_processes"](clients["reader"],[guests["reader"].profile,stages["reader"].directory])
+                    log("second keeper closed")
+                    result.update(automatic=True,confirmedCopies=2,secondKeeperOffline=True)
                 order('node3','restart')
                 receive('node3','ready')
                 transfer('node3','held')

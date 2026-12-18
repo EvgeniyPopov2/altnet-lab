@@ -9,6 +9,7 @@ export function HelperPicker({options,value,change}:{options:ContactDevice[];val
   return <label className="cf-route"><HardDrive size={15}/> Доставка
     <select data-attachment-route="" value={value} onChange={e=>change(e.target.value)}>
       <option value="">Напрямую</option>
+      <option value="auto">Авто · до двух доверенных хранителей</option>
       {options.map(p=><option key={p.device} value={p.device}>Через {p.label}</option>)}
     </select>
   </label>;
@@ -43,7 +44,7 @@ export function Custody({profile,peer}:{profile:Profile;peer:Peer}){
   }
   return <details className="cf-keeper" data-custody="" onToggle={e=>{if(e.currentTarget.open)void run("refresh");}}>
     <summary><HardDrive size={16}/> Хранить для этого контакта</summary>
-    <p>Только по вашему согласию. Содержимое зашифровано, видны объём, срок и отпечаток адресата. Общая квота копий — 128 МиБ.</p>
+    <p>Только по вашему согласию. Содержимое зашифровано, видны объём, срок и отпечаток адресата. Квота задаётся в сетевом центре, в разделе «Раздача и диск».</p>
     <button type="button" disabled={busy} onClick={()=>void run("refresh")}><RefreshCw size={14}/> Проверить поручения</button>
     {offers.filter(x=>!held.some(h=>h.id===x.id&&h.complete)).map(x=>
       <div className="cf-row" key={x.id}><span>№ {x.id.slice(-8)} · {Math.ceil(x.size/1024)} КиБ</span>

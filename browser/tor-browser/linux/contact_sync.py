@@ -844,7 +844,9 @@ class Sync:
                 request={"attachment":attachment}
             await self.write(w,request)
             length=(await self.read(reader))["bytes"]
-            if attachment is not None:check(type(length) is int and length<=192*1024+16)
+            if attachment is not None:
+                span=attachment.get("span",1)
+                check(type(span) is int and 1<=span<=8 and type(length) is int and length<=(192*1024+16)*span)
             check(type(length) is int and 0<length<=72*1024*1024 and (size is None or size==length))
             if permitted is not None:
                 from replica_car import slice_limit

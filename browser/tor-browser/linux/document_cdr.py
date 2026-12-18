@@ -1,5 +1,6 @@
 """Local attachment quarantine. Only the isolated worker parses document formats."""
 import hashlib
+import json
 from io import BytesIO
 import os
 from pathlib import Path
@@ -326,6 +327,152 @@ def sanitize(kind, data, budget, depth=0):
     return "zip", bounded(result.getvalue())
 
 
+# Одноразовый процесс, связанный с открытым профилем. Содержимое больших
+# вложений помещается только в анонимные файлы с ограниченным сроком жизни.
+STREAM_LIMIT=3*1024**3
+STREAM_BLOCK=8*192*1024
+
+
+def stream_scan(source):
+    source.seek(0)
+    tail=b""
+    while True:
+        chunk=source.read(60*MIB)
+        if not chunk:break
+        scan(tail+chunk)
+        tail=chunk[-65536:]
+        del chunk
+
+
+def stream_text(source,out):
+    import io
+    source.seek(0)
+    # Универсальные переводы строк и декодер сохраняют границы между блоками.
+    reader=io.TextIOWrapper(source,encoding="utf-8-sig",errors="strict",newline=None)
+    try:
+        while True:
+            text=reader.read(MIB)
+            if not text:break
+            if out.tell()==0:require(not text.startswith(("MZ","#!","%PDF-","PK\x03\x04")))
+            require(not re.search(r"[\x00-\x08\x0b-\x1f\x7f]",text))
+            if not text.isascii():
+                require(all(c in "\t\n" or not unicodedata.category(c).startswith("C") for c in text))
+            out.write(text.encode())
+            require(out.tell()<=STREAM_LIMIT)
+    finally:
+        reader.detach()
+
+
+def stream_video(source,out,kind):
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    import movie_encoder as media
+    w,h,duration,_=media.inspect(source,kind)
+    require(0<w<=4096 and 0<h<=4096 and w*h<=8847360 and 0<duration<=14400)
+    source.seek(0)
+    cmd=media.sandbox("ffmpeg")+["-nostdin","-y","-xerror","-threads","2"]+media.input_args(kind)+[
+        "-map","0:v:0","-map","0:a:0?","-sn","-dn","-map_metadata","-1","-map_metadata:s","-1",
+        "-map_chapters","-1","-c:v","libvpx-vp9","-deadline","realtime","-cpu-used","5","-threads","2",
+        "-b:v","0","-crf","30","-pix_fmt","yuv420p","-fpsmax","60","-c:a","libopus","-b:a","128k",
+        "-f","webm","/proc/self/fd/1"]
+    import shutil
+    cap=min(STREAM_LIMIT,shutil.disk_usage(Path.home()).free-128*MIB)
+    require(cap>0)
+    result=subprocess.run(cmd,stdin=source,stdout=out,stderr=subprocess.DEVNULL,timeout=7100,
+                          preexec_fn=lambda:media.limits(cap))
+    require(result.returncode==0)
+
+
+def stream_clean(source,out,kind):
+    import hashlib
+    stream_scan(source)
+    if kind=="txt":stream_text(source,out)
+    else:stream_video(source,out,kind)
+    out.flush()
+    size=out.seek(0,2)
+    require(0<size<=STREAM_LIMIT)
+    stream_scan(out)
+    out.seek(0)
+    digest=hashlib.sha256()
+    for block in iter(lambda:out.read(MIB),b""):digest.update(block)
+    cid=digest.hexdigest()
+    out.seek(0)
+    return dict(size=size,kind="txt" if kind=="txt" else "webm",cid="cidv1-sha256-"+cid)
+
+
+def stream_save(source,kind):
+    import secrets
+    directory=Path.home()/"Downloads"
+    directory.mkdir(mode=0o700,exist_ok=True)
+    require(directory.resolve()==directory and directory.stat().st_uid==os.getuid())
+    name="altnet-"+secrets.token_hex(8)+"."+kind
+    # Создать новое имя атомарно только после всех проверок, без перезаписи.
+    fd=os.open(directory,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(source.fileno())
+        os.link("/proc/self/fd/"+str(source.fileno()),name,dst_dir_fd=fd,follow_symlinks=True)
+    finally:
+        os.close(fd)
+    return name
+
+
+def stream_worker():
+    import tempfile,shutil,hashlib,threading,struct
+    from concurrent.futures import Future
+    root=Path.home()/".local/share/altnet/attachments-v1"
+    root.mkdir(mode=0o700,parents=True,exist_ok=True)
+    require(root.resolve()==root and root.stat().st_uid==os.getuid() and not root.stat().st_mode&0o077)
+    def reply(value):
+        binary=isinstance(value,bytes)
+        data=value if binary else json.dumps(value).encode()
+        sys.stdout.buffer.write(struct.pack(">BI",int(binary),len(data))+data)
+        sys.stdout.buffer.flush()
+    def request():
+        line=sys.stdin.buffer.readline(2048)
+        return json.loads(line)
+    spec=request()
+    kind,size=spec["kind"],spec["size"]
+    receive=spec["receive"]
+    require(type(receive) is bool and type(size) is int and 0<size<=STREAM_LIMIT)
+    require(kind in (("txt","webm") if receive else ("txt","webm","mp4")))
+    require(shutil.disk_usage(root).free>128*MIB+size*2)
+    with tempfile.TemporaryFile(dir=root) as raw,os.fdopen(os.open(root,os.O_TMPFILE|os.O_RDWR,0o600),'w+b') as clean:
+        reply({"ok":True})
+        incoming=hashlib.sha256()
+        while raw.tell()<size:
+            n=request()["n"]
+            require(type(n) is int and 0<n<=STREAM_BLOCK and n<=size-raw.tell())
+            require(shutil.disk_usage(root).free>128*MIB+n)
+            data=sys.stdin.buffer.read(n)
+            require(len(data)==n)
+            incoming.update(data)
+            raw.write(data)
+            reply({"ok":True})
+        raw.flush()
+        if receive:require(spec["cid"]=="cidv1-sha256-"+incoming.hexdigest())
+        future=Future()
+        def process():
+            try:
+                status=stream_clean(raw,clean,kind)
+                raw.close()
+                future.set_result(status)
+            except Exception:
+                future.set_result({"error":True})
+        threading.Thread(target=process,daemon=True).start()
+        while True:
+            cmd=request()["phase"]
+            if cmd=="poll":
+                reply(future.result() if future.done() else {"working":True})
+                continue
+            require(future.done() and "error" not in future.result())
+            if cmd=="save" and receive:
+                reply({"name":stream_save(clean,future.result()["kind"])})
+                return
+            require(cmd=="read" and not receive)
+            block=clean.read(STREAM_BLOCK)
+            require(block)
+            reply(block)
+
+
 def main(args):
     global LIMIT
     if args and args[0]=="--transfer":
@@ -333,6 +480,8 @@ def main(args):
         args=args[1:]
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if args==["--stream"]:
+        return stream_worker()
     data = bounded(sys.stdin.buffer.read(LIMIT+1))
     if len(args) == 2 and args[0] == "--worker" and os.getcwd() == "/tmp" and __file__ == "/worker.py":
         result = sanitize(args[1], data, Budget())[1]

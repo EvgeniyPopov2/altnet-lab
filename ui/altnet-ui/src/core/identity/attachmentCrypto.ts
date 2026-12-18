@@ -7,7 +7,8 @@ const SIGN = "altnet-attachment-v1+jws";
 const BOX = "altnet-attachment-v1+jwe";
 export const PART = 192 * 1024;
 export const MAX_FILE = 64 * 1024 * 1024;
-export const kinds = {png:"image/png", pdf:"application/pdf", txt:"text/plain", zip:"application/zip"} as const;
+export const STREAM_LIMIT = 3*1024**3;
+export const kinds = {webm:"video/webm",png:"image/png", pdf:"application/pdf", txt:"text/plain", zip:"application/zip"} as const;
 export type FileKind = keyof typeof kinds;
 type Endpoint = { person: Persona; device: string };
 export type Delivery = {scope:string; caption:string; note:boolean};
@@ -40,7 +41,7 @@ function valid(meta: Descriptor) {
   const now = Date.now();
   requireValue(typeof meta.id==="string" && /^[a-f0-9]{64}$/.test(meta.id) &&
     typeof meta.cid==="string" && /^cidv1-sha256-[a-f0-9]{64}$/.test(meta.cid) &&
-    Number.isSafeInteger(meta.size) && meta.size>0 && meta.size<=MAX_FILE &&
+    Number.isSafeInteger(meta.size) && meta.size>0 && meta.size<=((meta.kind==="txt"||meta.kind==="webm")?STREAM_LIMIT:MAX_FILE) &&
     typeof meta.kind==="string" && Object.hasOwn(kinds,meta.kind) &&
     Number.isSafeInteger(meta.expires) && meta.expires>now && meta.expires<=now+8*86400000);
   return meta;
@@ -76,8 +77,32 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
     return {name:"AES-GCM",iv,additionalData:bytes([meta.id,meta.cid,meta.size,meta.kind,index].join("|")),tagLength:128};
   }
   return {
+    async writer(size:number,cid:string,kind:FileKind,delivery?:Delivery) {
+      guard();
+      const id=hex(crypto.getRandomValues(new Uint8Array(32)));
+      const meta=valid({id,size,cid,kind,...(delivery?{delivery}:{}),expires:Date.now()+7*86400000});
+      const signature=await sign(SIGN,{context:binding(true),meta},secret);
+      const header=await seal(BOX,signature,await key(true,id,"meta"));
+      requireValue(header.length<=4096);
+      const body=await key(true,id,"body");
+      let offset=0;
+      return {id,header,async encrypt(data:Uint8Array<ArrayBuffer>){
+        guard();
+        requireValue(data.length===Math.min(PART*8,size-offset)&&data.length>0);
+        const first=offset/PART;
+        offset+=data.length; // Не использовать тот же nonce повторно, даже если операция прервана.
+        const out=new Uint8Array(data.length+16*Math.ceil(data.length/PART));
+        for(let pos=0,i=0;pos<data.length;pos+=PART,i++){
+          guard();
+          out.set(new Uint8Array(await crypto.subtle.encrypt(params(meta,first+i),body,data.subarray(pos,pos+PART))),i*(PART+16));
+        }
+        guard();
+        return out.buffer;
+      }};
+    },
     async encode(data:Uint8Array<ArrayBuffer>,kind:FileKind,delivery?:Delivery) {
       guard();
+      requireValue(data.length<=MAX_FILE);
       const id=hex(crypto.getRandomValues(new Uint8Array(32)));
       const meta=valid({id,kind,...(delivery?{delivery}:{}),size:data.length,cid:await fileDigest(data),expires:Date.now()+7*86400000});
       const signature=await sign(SIGN,{context:binding(true),meta},secret);

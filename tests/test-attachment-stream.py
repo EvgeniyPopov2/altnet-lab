@@ -1,0 +1,110 @@
+"""Регрессии поточной обработки на Ubuntu. Все пути и данные одноразовые."""
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+worker = Path(__file__).resolve().parents[1]/"browser/tor-browser/linux/document_cdr.py"
+if os.environ.get("ALTNET_INSTALLED_CDR") == "1":
+    worker = Path("/opt/altnet-browser/Browser/altnet-linux/document_cdr.py")
+spec = importlib.util.spec_from_file_location("cdr", worker)
+cdr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cdr)
+
+
+def cid(data):
+    return "cidv1-sha256-"+hashlib.sha256(data).hexdigest()
+
+
+class StreamTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.env = {**os.environ, "HOME": tmp.name}
+
+    def test_digest_before_save_and_bounds(self):
+        data = b"example"
+        for kind, size, n in [("txt", len(data), len(data)), ("txt", cdr.STREAM_LIMIT+1, 0),
+                              ("zip", len(data), 0), ("txt", len(data), cdr.STREAM_BLOCK+1)]:
+            spec = dict(kind=kind, size=size, receive=True, cid=cid(data+b"wrong"))
+            request = json.dumps(spec).encode()+b"\n"+json.dumps(dict(n=n)).encode()+b"\n"+data
+            p = subprocess.run([sys.executable, "-IB", str(worker), "--stream"],
+                               input=request, capture_output=True, timeout=15, env=self.env)
+            self.assertEqual(p.returncode, 10)
+            self.assertNotIn(data, p.stdout)
+            self.assertFalse((self.root/"Downloads").exists())
+            self.assertFalse(any(f.is_file() for f in self.root.rglob("*")))
+
+    def test_text_clean_before_digest_and_second_scan(self):
+        data = b"\xef\xbb\xbf"+b"a"*(cdr.MIB-1)+b"\r\n"+b"b"*16
+        expected = b"a"*(cdr.MIB-1)+b"\n"+b"b"*16
+        clean = io.BytesIO()
+        with patch.object(cdr, "scan") as scan:
+            row = cdr.stream_clean(io.BytesIO(data), clean, "txt")
+            self.assertEqual(scan.call_count, 2)
+            self.assertEqual(scan.call_args.args[0], expected)
+        self.assertEqual(row["cid"], cid(expected))
+        self.assertEqual(clean.read(), expected)
+        with patch.object(cdr, "scan", side_effect=[None, cdr.Blocked()]):
+            with self.assertRaises(cdr.Blocked):
+                cdr.stream_clean(io.BytesIO(data), io.BytesIO(), "txt")
+
+    def test_binary_or_hidden_control_rejected(self):
+        for data in [b"PK\x03\x04", b"MZ...", b"#!bin", b"\x00", b"\x80", "x\u202e".encode()]:
+            with self.assertRaises((cdr.Blocked, UnicodeError)):
+                cdr.stream_text(io.BytesIO(data), io.BytesIO())
+
+    @unittest.skipUnless(os.environ.get("ALTNET_LIVE_CDR") == "1", "Requires ClamAV and FFmpeg")
+    def test_both_ends_video_and_metadata(self):
+        path = self.root/"source.webm"
+        subprocess.run(["ffmpeg","-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=s=320x240:r=12",
+                        "-f","lavfi","-i","sine=frequency=440","-t","1","-c:v","libvpx-vp9","-c:a","libopus",
+                        "-metadata","title=SECRET_SYNTHETIC",str(path)],check=True,timeout=40)
+        data = path.read_bytes()
+        self.assertIn(b"SECRET_SYNTHETIC", data)
+        for receive in (False, True):
+            with subprocess.Popen([sys.executable, "-IB", str(worker), "--stream"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, env=self.env) as p:
+                def step(obj,payload=b""):
+                    p.stdin.write(json.dumps(obj).encode()+b"\n"+payload)
+                    p.stdin.flush()
+                    kind, size = struct.unpack(">BI",p.stdout.read(5))
+                    result = p.stdout.read(size)
+                    return result if kind else json.loads(result)
+                self.assertTrue(step(dict(kind="webm",size=len(data),receive=receive,cid=cid(data)))["ok"])
+                self.assertTrue(step(dict(n=len(data)),data)["ok"])
+                deadline = time.monotonic()+210
+                while time.monotonic()<deadline:
+                    status = step(dict(phase="poll"))
+                    if not status.get("working"):
+                        break
+                    time.sleep(.5)
+                self.assertEqual(status["kind"], "webm")
+                self.assertFalse((self.root/"Downloads").exists())
+                if not receive:
+                    data = step(dict(phase="read"))
+                    self.assertEqual(status["cid"],cid(data))
+                    self.assertNotIn(b"SECRET_SYNTHETIC", data)
+                    p.terminate()
+                else:
+                    saved = self.root/"Downloads"/step(dict(phase="save"))["name"]
+                    self.assertEqual(status["cid"],cid(saved.read_bytes()))
+                    self.assertNotIn(b"SECRET_SYNTHETIC",saved.read_bytes())
+                    info = subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_name",
+                                                    "-of","csv=p=0",str(saved)]).decode()
+                    self.assertIn("vp9", info)
+                    self.assertIn("opus", info)
+
+
+if __name__ == "__main__":
+    unittest.main()

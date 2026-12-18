@@ -223,7 +223,14 @@ def action(op,msg,selector=None):
         return true;
     """,password)
     try:
-        click(browser,sel)
+        if op=="trust-copy":
+            assert browser.panel("""
+              const el=win.document.querySelector(args[0]);
+              el.scrollIntoView({block:'center',behavior:'instant'});el.focus();
+              return el.value==='' && el===win.document.activeElement;""",sel)
+            subprocess.run(["xdotool","key","--clearmodifiers","Down"],check=True,timeout=4,capture_output=True)
+        else:
+            click(browser,sel)
     except AssertionError:
         phase+='-hidden' if not visible(sel) else '-hit'
         raise
@@ -1319,7 +1326,7 @@ def run():
                         send(status='state',state=current,bridge=bridge_sample(),mailboxBootstrap=startup)
                     elif op=='offline-files':
                         phase='copy-'+msg['task']
-                        checked=ws['offline_attachment'](browser,msg['peer'],msg['task'],msg['helper'],msg['count'],msg['channel'])
+                        checked=ws['offline_attachment'](browser,msg['peer'],msg['task'],msg['helper'],msg['count'],msg['channel'],action)
                         send(status='copy-checked',checked=checked)
                     elif op=='attachments':
                         phase='file-'+msg['task']

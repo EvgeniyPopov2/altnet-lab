@@ -1295,25 +1295,89 @@ async function documentCdr(msg,changes){
 
 // Только доверенная панель. Пространство хранения и маршрут определяет
 // открытый нативный профиль, а не поля полученного файла.
+let fileFlow;
+function stopFileFlow(job){
+  if(!job||fileFlow!==job)return;
+  fileFlow=null;
+  clearTimeout(job.watch);
+  if(job.proc){
+    transports.delete(job.proc);
+    void job.proc.kill().catch(()=>{});
+  }
+}
+async function advanceFileFlow(session,owner,check,value){
+  const {phase,id,bytes,kind,size,receive,cid}=value;
+  if(!/^[a-f0-9]{64}$/.test(id))throw Error();
+  let job=fileFlow;
+  if(phase==="open"){
+    if(job||!["txt","mp4","webm"].includes(kind)||typeof receive!=="boolean"||
+      !Number.isSafeInteger(size)||size<=0||size>3*1024**3||
+      (receive&&!/^cidv1-sha256-[a-f0-9]{64}$/.test(cid)))throw Error();
+    job=fileFlow={id,session,owner,until:Date.now()+135000};
+  }
+  if(!job||job.session!==session||job.owner!==owner||job.id!==id)throw Error();
+  if(phase==="close"){stopFileFlow(job);return [true];}
+  if(job.busy)throw Error();
+  job.busy=true;
+  const guard=()=>{
+    check();
+    if(job!==fileFlow||job.until<Date.now())throw Error();
+  };
+  try{
+    guard();
+    if(phase==="open"){
+      const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+      const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","document_cdr.py");
+      job.proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path,"--stream"]});
+      if(job!==fileFlow){await job.proc.kill();throw Error();}
+      transports.add(job.proc);
+      const watch=()=>{
+        try{guard();job.watch=setTimeout(watch,1000);}
+        catch{stopFileFlow(job);}
+      };
+      watch();
+      guard();
+      await job.proc.stdin.write(JSON.stringify({kind,size,receive,cid:receive?cid:undefined})+"\n");
+    }else if(phase==="write"){
+      if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<1||bytes.byteLength>1572864)throw Error();
+      await job.proc.stdin.write(JSON.stringify({n:bytes.byteLength})+"\n");
+      await writeTransferInput(job.proc,bytes,guard);
+    }else{
+      if(!["read","save","poll"].includes(phase))throw Error();
+      await job.proc.stdin.write(JSON.stringify({phase})+"\n");
+    }
+    const result=await movieReply(job.proc,phase==="read");
+    guard();
+    if(result?.error)throw Error();
+    job.until=Date.now()+135000;
+    if(phase==="save")stopFileFlow(job);
+    return [result];
+  }catch(e){stopFileFlow(job);throw e;}
+  finally{job.busy=false;}
+}
+
 let transferCount=0;
 async function contactAttachment(msg,changes){
   if(Services.appinfo.OS!=="Linux"||transferCount>=3||!Array.isArray(changes)||changes.length!==1)throw Error();
   const {op,key:action,value}=changes[0];
-  const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target}=value;
+  const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target,helpers,automatic,quota,mode,paused}=value;
   const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
   if(op!=="attachment"||!hex(issuer)||!hex(device)||
-     !["send","outbox","inbox","start","pause","resume","forget","read","append","list","pull","held","keep","drop","seal","pick","offers","proof"].includes(action))throw Error();
-  if(!["inbox","outbox","list","offers","held"].includes(action)&&!hex(id))throw Error();
-  if(["pull","read","append","pick","seal"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=342))throw Error();
+     !["send","outbox","inbox","start","pause","resume","forget","read","append","list","pull","held","keep","drop","seal","pick","offers","proof","capacity","index","settings","usage","purge","flow","stage","begin","commit"].includes(action))throw Error();
+  if(!["inbox","outbox","list","offers","held","capacity","index","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
+  if(["pull","read","append","pick","seal","stage"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=16384))throw Error();
   if(helper!==undefined&&(action!=="send"||!hex(helper)))throw Error();
+  if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>2||!helpers.every(hex)))throw Error();
+  if(automatic!==undefined&&typeof automatic!=="boolean")throw Error();
+  if(action==="settings"&&(!Number.isSafeInteger(quota)||!Number.isSafeInteger(mode)||typeof paused!=="boolean"))throw Error();
   if(origin!==undefined&&(!["pull","list"].includes(action)||!hex(origin)))throw Error();
-  if(span!==undefined&&(!["pull","pick"].includes(action)||!Number.isSafeInteger(span)||span<1||
-       span>(value.profile==="anon"?8:1)||part+span>342))throw Error();
+  if(span!==undefined&&(!["pull","pick","read"].includes(action)||!Number.isSafeInteger(span)||span<1||
+       span>8||part+span>16384))throw Error();
   if(action==="keep"&&(!hex(digest)||!hex(target)||!Number.isSafeInteger(size)||!Number.isSafeInteger(expiry)))throw Error();
-  if(["send","start","keep"].includes(action)&&(typeof header!=="string"||!/^[A-Za-z0-9._-]{64,4096}$/.test(header)))throw Error();
-  if(["send","append","seal"].includes(action)){
-    if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<=16||
-       bytes.byteLength>(action==="send"?67108864+342*16:196624))throw Error();
+  if(["send","start","keep","begin"].includes(action)&&(typeof header!=="string"||!/^[A-Za-z0-9._-]{64,4096}$/.test(header)))throw Error();
+  if(["send","append","seal","stage"].includes(action)||(action==="flow"&&bytes!==undefined)){
+    if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<=(action==="flow"?0:16)||
+       bytes.byteLength>(action==="send"?67108864+342*16:196624*8))throw Error();
   }else if(bytes!==undefined)throw Error();
   const panel=msg.target,inner=msg.data.inner,profile=selectedProfile(),epoch=securityEpoch,generation=documentEpoch;
   const session=profile==="anon"?privateSession:air;
@@ -1329,9 +1393,10 @@ async function contactAttachment(msg,changes){
   transferCount++;
   let proc,timer;
   try{
-    if(["pull","list","offers","pick","proof"].includes(action)){
+    if(action==="flow")return await advanceFileFlow(session,owner,check,value);
+    if(["pull","list","offers","pick","proof","capacity","index"].includes(action)){
       if(voiceBusy())throw Error();
-      const query=action==="offers"?{mode:"offers"}:action==="proof"?{mode:"proof",id}:
+      const query=["offers","capacity","index"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
         action==="pick"?{mode:"pick",id,part,span}:
         origin?{mode:"forward",origin,...(action==="pull"?{id,part,span}:{})}:
         action==="list"?{list:true}:{id,part,span};
@@ -1341,20 +1406,25 @@ async function contactAttachment(msg,changes){
         if(!(data instanceof ArrayBuffer)||!data.byteLength||data.byteLength>196624*(span??1))throw Error();
         return [data];
       }
+      if(span)query.batch=1;
       const {ticket}=await fastReplica(session,"attachment",{issuer,device,query});
       if(!/^[a-f0-9]{32}$/.test(ticket))throw Error();
       const until=Date.now()+52000;
+      const buffer=new Uint8Array(196624*(span??1));
+      let offset=0;
       while(Date.now()<until){
-        await new Promise(resolve=>setTimeout(resolve,120));
+        if(!offset)await new Promise(resolve=>setTimeout(resolve,120));
         check();
         if(voiceBusy())throw Error();
-        const result=await fastReplica(session,"attachment",{issuer,device,ticket});
+        const result=await fastReplica(session,"attachment",{issuer,device,ticket,offset});
         check();
         if(result?.waiting)continue;
         if(!result?.chunk||result.chunk.length>262166)throw Error();
         const data=ChromeUtils.base64URLDecode(result.chunk,{padding:"reject"});
         if(!data.byteLength||data.byteLength>196624)throw Error();
-        return [data];
+        buffer.set(new Uint8Array(data),offset);
+        offset+=data.byteLength;
+        if(!result.more)return [buffer.slice(0,offset).buffer];
       }
       throw Error();
     }
@@ -1372,7 +1442,9 @@ async function contactAttachment(msg,changes){
     };
     watch();
     check();
-    const cmd={action,owner,profile,issuer,device,id,part,header,helper,
+    const cmd={action,owner,profile,issuer,device,id,part,header,helper,helpers,automatic,span,
+      ...(action==="settings"?{quota,mode,paused}:{}),
+      ...(action==="begin"?{size}:{}),
       ...(action==="keep"?{target,digest,size,until:expiry}:{})};
     const line=JSON.stringify(cmd);
     if(line.length>7000)throw Error();
@@ -1380,7 +1452,7 @@ async function contactAttachment(msg,changes){
     if(bytes)await writeTransferInput(proc,bytes,watch);
     watch();
     await proc.stdin.close();
-    const out=new Uint8Array(196624);
+    const out=new Uint8Array(196624*(span??1));
     let offset=0;
     for(;;){
       const data=new Uint8Array(await proc.stdout.read());

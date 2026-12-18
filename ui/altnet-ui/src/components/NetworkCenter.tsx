@@ -1,6 +1,7 @@
 import {lazy,Suspense,useEffect,useState,type ReactNode} from "react";
 import {Activity,Battery,ChevronDown,Cpu,Gauge,MemoryStick,Thermometer,ArrowDownLeft,ArrowUpRight,CalendarClock,Check,Clock3,Download,HardDrive,Pause,PhoneCall,Play,Radio} from "lucide-react";
 import {effectiveLimit,resourcePause,inWindow,type Schedule,type Sample} from "../core/sites/networkPlan";
+import {AttachmentStorage} from "./AttachmentStorage";
 import {useDownloads} from "./downloadContext";
 import {fmt} from "./storageFormat";
 import "./networkCenter.css";
@@ -211,6 +212,7 @@ export default function NetworkCenter({children}:{children:ReactNode}){
     <div className="nc-page" hidden={tab!=="downloads"}>{children}</div>
     <div className="nc-page" hidden={tab!=="hours"}><Hours saved={rule}/></div>
     <div className="nc-page" hidden={tab!=="storage"}>
+      {tab==="storage"&&<AttachmentStorage key={"custody-"+queue.profile} profile={queue.profile}/>}
       {tab==="storage"&&<PreviewUsage key={queue.profile} profile={queue.profile}/>}
       {storageLoaded&&<Suspense fallback={<small>Читаем параметры диска…</small>}>
         {queue.profile==="anon"?<TorStorage embedded/>:<FastStorage embedded/>}

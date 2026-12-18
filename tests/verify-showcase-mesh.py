@@ -64,13 +64,14 @@ def main(args):
             passed('initialFingerprintExchange')
             for ep in (a,c):
                 wait(lambda:ep.cmd("reputation_network_ready",contact=ids[1]),bool,"ready")
+            def transfer_file(ep,task,index=0):
+                in_channel=args.channels and task not in ("keep","held","volunteer","trust-copy")
+                assert ep.cmd("offline_files",task=task,peer=ids[index],helper="auto" if args.auto_custody else devices[2],count=file_count,channel=in_channel)
+                passed(ep.name+"-"+task)
             def check_files(channel):
-                count=5592404 if args.large_attachment else 68000 if channel else 920000
-                def transfer(ep,task,index=0):
-                    assert ep.cmd("offline_files",task=task,peer=ids[index],helper=devices[2],count=count,channel=channel and task not in ("keep","held"))
-                    passed(ep.name+"-"+task)
+                transfer=transfer_file
                 transfer(a,"send",1)
-                transfer(c,"keep")
+                if not args.auto_custody:transfer(c,"keep")
                 transfer(a,"proof",1)
                 a.cmd("offline")
                 passed("senderClosed")
@@ -86,9 +87,14 @@ def main(args):
                     assert b.cmd("unlock",password=passwords[1])==ids[1]
                     wait(lambda:b.cmd("reputation_network_ready",contact=ids[2]),bool,"получатель")
                     transfer(b,"resume")
-                report.update(accepted=True,bytes=count*12+1,sourceOffline=True,channel=channel)
+                report.update(accepted=True,bytes=file_count*12+1,sourceOffline=True,channel=channel,automatic=args.auto_custody,stream=args.stream_attachment)
             if args.offline_files:
                 devices=[next(d["id"] for d in ep.cmd("devices") if d["own"] and not d["revoked"]) for ep in nodes]
+                file_count=5700000 if args.stream_attachment else 5592404 if args.large_attachment else 68000 if args.channels else 920000
+                if args.auto_custody:
+                    transfer_file(c,"volunteer")
+                    transfer_file(a,"trust-copy",2)
+                    transfer_file(b,"trust-copy",2)
                 if not args.channels:
                     check_files(False)
                     return
@@ -771,10 +777,14 @@ if __name__=="__main__":
     parser.add_argument("--group",action="store_true",help="Автоматический групповой чат, очередь и отзыв")
     parser.add_argument("--channels",action="store_true",help="Именной доступ и модерация каналов")
     parser.add_argument("--communities",action="store_true",help="Объявление сервера через карточку и вступление")
+    parser.add_argument("--auto-custody",action="store_true",help="Автоматический хранитель с квотой в сетевом центре")
+    parser.add_argument("--stream-attachment",action="store_true",help="Потоковая обработка и запись в Downloads")
     parser.add_argument("--large-attachment",action="store_true",help="Вложение на 342 части, чуть меньше 64 МиБ")
     parser.add_argument("--offline-files",action="store_true",help="Вложения от отключённого отправителя")
     parser.add_argument("--attachments",action="store_true",help="Вложения, пауза, перезапуск, сторонний контакт")
     args=parser.parse_args()
+    if (args.auto_custody or args.stream_attachment) and (not args.offline_files or (args.movie and not args.channels) or args.large_attachment):
+        parser.error("Use --offline-files alone or with --channels, without --large-attachment")
     if args.large_attachment and not args.offline_files:parser.error("--large-attachment requires --offline-files")
     if args.keepers and not args.group:parser.error("--keepers requires --group")
     if args.group and not args.channels:parser.error("--group requires --channels")

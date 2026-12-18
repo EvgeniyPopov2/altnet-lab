@@ -1,0 +1,112 @@
+import {useEffect,useState} from "react";
+import {ChevronDown,HardDrive} from "lucide-react";
+import {workspaceRecords} from "../core/nativeWorkspaceRecords";
+import {sample,storagePolicy,trusted,type StoragePolicy} from "../core/identity/custodians";
+import {helperDevices,fileTransfer,peerTag} from "../core/identity/fileTransfer";
+import type {Profile} from "../core/identity/accountService";
+import {fmt} from "./storageFormat";
+
+const changed="altnet-custody-settings";
+
+// В фоне работает только один приём. Источник должен быть явно отмечен,
+// а устройство получателя уже знакомо хранителю. Опрос не обходит расписание сети.
+export function CustodyAgent({profile}:{profile:Profile}){
+  useEffect(()=>{
+    if(!workspaceRecords()?.linuxSites)return;
+    const c=new AbortController();
+    let timer:number|undefined,running=false,round=0;
+    async function run(){
+      if(c.signal.aborted||running)return;
+      running=true;
+      window.clearTimeout(timer);
+      let delay=30000;
+      try{
+        const policy=await storagePolicy(profile);
+        if(!policy.mode||policy.paused)return;
+        if(!policy.enabled)return;
+        const contacts=helperDevices(profile,[]);
+        const sources=sample(contacts.filter(p=>trusted(profile,p)),String(++round),3);
+        if(!sources.length)return;
+        delay=15000;
+        const targets=new Set(await Promise.all(contacts.map(peerTag)));
+        for(const peer of sources){
+          try{
+            const api=fileTransfer(profile,peer.id,peer.device,c.signal);
+            const held=await api.held(true);
+            const rows=await api.offers();
+            for(const r of rows){
+              const stored=held.find(h=>h.id===r.id);
+              if(!r.automatic||stored?.complete||(!stored&&r.size>policy.free)||!targets.has(r.target)||!trusted(profile,peer))continue;
+              await api.keep(r,()=>{},true);
+              delay=2500;
+              return;
+            }
+          }catch{if(c.signal.aborted)return;}
+        }
+      }catch{/* Сеанс может ещё открываться. */}
+      finally{
+        running=false;
+        if(!c.signal.aborted&&delay)timer=window.setTimeout(run,delay);
+      }
+    }
+    const start=()=>{void run();};
+    window.addEventListener(changed,start);
+    timer=window.setTimeout(start,5000);
+    return ()=>{c.abort();window.clearTimeout(timer);window.removeEventListener(changed,start);};
+  },[profile]);
+  return null;
+}
+
+export function AttachmentStorage({profile}:{profile:Profile}){
+  const [value,setValue]=useState<StoragePolicy>();
+  const [draft,setDraft]=useState<{mode:number;quota:number;paused:boolean}>();
+  const [busy,wait]=useState(false),[notice,say]=useState(""),[confirm,ask]=useState(false);
+  useEffect(()=>{
+    let live=true;
+    async function read(){try{const next=await storagePolicy(profile);if(live)setValue(next);}catch{if(live)setValue(undefined);}}
+    if(!workspaceRecords()?.linuxSites)return;
+    void read();
+    const id=window.setInterval(read,10000);
+    return ()=>{live=false;window.clearInterval(id);};
+  },[profile]);
+  if(!workspaceRecords()?.linuxSites)return null;
+  const settings=draft??value;
+  async function save(purge=false){
+    if(!settings||busy)return;
+    wait(true);say("");
+    try{
+      const {mode,quota,paused}=settings;
+      setValue(await storagePolicy(profile,purge?"purge":"settings",{mode,quota,paused}));
+      setDraft(undefined);ask(false);
+      say(purge?"Зашифрованные копии удалены.":"Настройки сохранены");
+      window.dispatchEvent(new Event(changed));
+    }catch{say("Не удалось сохранить. Проверьте подключение профиля.");}
+    finally{wait(false);}
+  }
+  return <details className="nc-resource" data-custody-plan={value?.mode}>
+    <summary><HardDrive size={16}/><b>Помощь друзьям</b>
+      <span>{!value?"Нет связи":value.paused?"Пауза":value.enabled?"Автоматически":value.mode?"Ожидание сети":"Вручную"}</span><ChevronDown size={15}/></summary>
+    {value&&settings?<><p>Хранить зашифрованные вложения до 7 дней, чтобы друзья могли забрать их, пока отправитель офлайн.</p>
+      <div className="nc-effective"><span>Готово {value.done} из {value.count}</span><b>{fmt(value.used)} / {fmt(value.quota*1048576)}</b></div>
+      <progress max={Math.max(1,value.quota*1048576)} value={value.used} aria-label="Зарезервировано под вложения"/>
+      <label className="nc-cap">Место, МиБ<input type="number" min={0} max={32768} data-custody-quota value={settings.quota}
+        onChange={e=>setDraft({...settings,quota:Number(e.target.value)})}/></label>
+      <div className="nc-presets">{[0,128,512,1024,4096,8192].map(n=><button type="button" key={n}
+        aria-pressed={settings.quota===n} onClick={()=>setDraft({...settings,quota:n})}>{n?fmt(n*1048576):"0"}</button>)}</div>
+      <label>Когда принимать новые копии
+        <select data-custody-mode value={settings.mode} onChange={e=>setDraft({...settings,mode:Number(e.target.value)})}>
+          <option value="0">Только по моему выбору</option>
+          <option value="1">Авто · только безлимитная сеть</option>
+          <option value="2">Авто · разрешаю трафик в любой сети</option>
+        </select>
+      </label>
+      <small>Автоматически принимаем только от людей с отметкой «Доверяю», при питании от сети. Приём и раздача расходуют общий месячный лимит. При уменьшении квоты уже принятые копии останутся до истечения срока.</small>
+      <label><input type="checkbox" checked={settings.paused} onChange={e=>setDraft({...settings,paused:e.target.checked})}/> Приостановить хранение и выдачу копий</label>
+      <button type="button" data-custody-apply className="nc-apply" disabled={busy||!Number.isInteger(settings.quota)||settings.quota<0||settings.quota>32768}
+        onClick={()=>void save()}>Сохранить</button>
+      {value.count>0&&<button type="button" disabled={busy} onClick={()=>confirm?void save(true):ask(true)}>
+        {confirm?"Отключить автоприём и удалить копии друзей":"Удалить копии друзей"}</button>}
+      {confirm&&<button type="button" onClick={()=>ask(false)}>Отмена</button>}
+      {notice&&<small role="status">{notice}</small>}</>:<small>Откройте подключённый профиль.</small>}
+  </details>;
+}

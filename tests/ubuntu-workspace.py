@@ -17,11 +17,51 @@ WINDOW = "let w=Services.wm.getMostRecentWindow('navigator:browser'), b=w.gBrows
 NS = "{73a6fe31-595d-460b-a920-fcc0f8843232}"
 
 
-def offline_attachment(browser,peer,task,helper,count,channel=False):
+def custody_setup(browser,person,volunteer,approve=None):
+    """Только временные контакты. Проверяем согласие именно через сетевой центр."""
+    browser.panel("win.location.hash='#section/profile';return true;")
+    wait(lambda:browser.panel("""
+      const doc=win.document;
+      if(doc.querySelector('section[data-identity-contact="'+args[0]+'"] [data-contact-files]'))return true;
+      const row=doc.querySelector('button[data-identity-contact="'+args[0]+'"]');
+      if(row)row.click();else doc.querySelector('button.id-back')?.click();
+      return false;""",person),"карточка",40)
+    sel='section[data-identity-contact] [data-reputation-control=person] select'
+    if approve:
+        approve("trust-copy",{},sel)
+    else:
+        assert browser.panel("""
+          const el=win.document.querySelector(args[0]);el.value='trusted';
+          el.dispatchEvent(new content.Event('change',Cu.cloneInto({bubbles:true},content)));return true;""",sel)
+    wait(lambda:browser.panel("const el=win.document.querySelector(args[0]);return el?.value==='trusted'&&!el.disabled;",sel),"доверие",30)
+    if volunteer:
+        def tap(selector):
+            def press():
+                return browser.panel("const el=win.document.querySelector(args[0]);if(!el||el.disabled)return false;el.click();return true;",selector)
+            wait(press,selector,30)
+        tap('[data-download-center]')
+        tap('.an-downloads[open] [data-net-tab="storage"]')
+        tap('.an-downloads[open] [data-custody-plan="0"] summary')
+        assert browser.panel("""
+          const doc=win.document,el=doc.querySelector('[data-custody-mode]'),amount=doc.querySelector('[data-custody-quota]');
+          if(el.value!=='0'||amount.value!=='128')return false;
+          Object.getOwnPropertyDescriptor(content.HTMLInputElement.prototype,'value').set.call(amount,'256');
+          amount.dispatchEvent(new content.Event('input',Cu.cloneInto({bubbles:true},content)));
+          el.value='2';el.dispatchEvent(new content.Event('change',Cu.cloneInto({bubbles:true},content)));
+          return true;""")
+        tap('[data-custody-apply]')
+        wait(lambda:browser.panel("return win.document.querySelector('[data-custody-plan]')?.dataset.custodyPlan==='2'&&win.document.querySelector('[data-custody-quota]').value==='256';"),"квота",25)
+        tap('.an-downloads[open] .an-download-head button')
+        wait(lambda:browser.panel("return !win.document.querySelector('.an-downloads[open]');"),"закрытие сетевого центра",10)
+    return True
+
+
+def offline_attachment(browser,peer,task,helper,count,channel=False,approve=None):
     """Доступ через интерфейс. Не передаём тесту ключи или первичный файл с узла на узел."""
     import hashlib
-    assert task in ("send","keep","proof","receive","paused","resume","held")
-    assert count in (68000,920000,5592404)
+    if task in ("trust-copy","volunteer"):return custody_setup(browser,peer,task=="volunteer",approve)
+    assert task in ("send","keep","proof","receive","paused","resume","held","two")
+    assert count in (68000,920000,5592404,5700000)
     def see(selector,timeout=40):
         def probe():
             ok,notice=browser.panel("""
@@ -75,7 +115,20 @@ def offline_attachment(browser,peer,task,helper,count,channel=False):
         see(base+'[data-file-row=sent]',100)
         see(base+'[data-file-proof=false]')
         return True
-    if task=="proof":
+    if task in ("proof","two"):
+        if helper=="auto":
+            def proof():
+                return browser.panel("""
+                  const doc=win.document,el=doc.querySelector(args[0]+'[data-file-proof]');
+                  const label=doc.querySelector(args[0]+'.cf-body>p[role=status]')?.textContent;
+                  if(label?.includes(args[1]))return true;
+                  if(el&&!el.disabled)el.click();
+                  return false;""",base,"2 из 2" if task=="two" else "1 из 1")
+            import time
+            for _ in range(80):
+                if proof():return True
+                time.sleep(2)
+            raise AssertionError("Нет подтверждения автодоставки")
         tap(base+'[data-file-proof]')
         see(base+'[data-file-proof=true]',85)
         return True
@@ -100,6 +153,19 @@ def offline_attachment(browser,peer,task,helper,count,channel=False):
     tap(base+"[data-file-receive]")
     if task=="paused":
         see(base+"[data-file-paused=true]",125)
+        return True
+    if count==5700000:
+        see(base+'[data-stream-save]',230)
+        tap(base+'[data-stream-save]')
+        wait(lambda:browser.panel("return win.document.querySelector('.cf-body>p[role=status]')?.textContent?.includes('Downloads');"),"сохранение",25)
+        digest=browser.script("""
+          const path=Services.dirsvc.get("Home",Ci.nsIFile).path+"/Downloads";
+          return IOUtils.getChildren(path).then(entries=>{
+            const matches=entries.filter(x=>/altnet-[0-9a-f]{16}[.]txt$/.test(x));
+            if(matches.length!==1)throw Error();
+            return IOUtils.computeHexDigest(matches[0],"sha256");
+          });""")
+        assert "cidv1-sha256-"+digest==cid
         return True
     see(base+'a[download]',225)
     assert browser.panel(r"""

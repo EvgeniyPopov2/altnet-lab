@@ -626,9 +626,15 @@ class FastCopies:
                 job=self.file_jobs.get(ticket)
                 if not job or job[2]!=peer["dev"]:return {}
                 if not job[0].done():return {"waiting":True}
-                del self.file_jobs[ticket]
                 data=job[0].result()
-                return {"chunk":base64.urlsafe_b64encode(data).decode().rstrip("=")} if data else {}
+                offset=arg.get("offset",0)
+                if not data or type(offset) is not int or not 0<=offset<len(data):
+                    del self.file_jobs[ticket]
+                    return {}
+                piece=data[offset:offset+CHUNK+16]
+                more=offset+len(piece)<len(data)
+                if not more:del self.file_jobs[ticket]
+                return {"chunk":base64.urlsafe_b64encode(piece).decode().rstrip("="),"more":more}
             if len(self.file_jobs)>=3:return {}
             lock=next((v[3] for v in self.file_jobs.values() if v[2]==peer["dev"]),None) or asyncio.Lock()
             async def fetch():

@@ -115,6 +115,70 @@ class Storage(unittest.TestCase):
         with self.assertRaises(ValueError):batch(part=59,span=2)
         with self.assertRaises(ValueError):self.serve(dict(id=self.file,part=0,span=2))
 
+    def test_stream_visibility_and_two_helpers(self):
+        helpers=["7"*64,"8"*64]
+        self.local("begin",size=len(self.payload))
+        with self.assertRaises(ValueError):self.local("commit",helpers=helpers)
+        with self.assertRaises(ValueError):self.local("stage",self.payload,part=1)
+        self.local("stage",self.payload,part=0)
+        self.assertEqual(self.serve({"list":True}),b"[]")
+        for peer in helpers:self.assertEqual(self.serve(dict(mode="offers"),peer),b"[]")
+        with self.assertRaises(ValueError):self.local("commit",helpers=helpers+["9"*64])
+        with self.assertRaises(ValueError):self.local("commit",helpers=helpers[:1]*2)
+        self.local("commit",helpers=helpers,automatic=True)
+        for peer in helpers:
+            [item]=json.loads(self.serve(dict(mode="offers"),peer))
+            self.assertTrue(item["automatic"])
+            self.assertEqual(self.serve(dict(mode="pick",id=self.file,part=0,batch=1,span=2),peer),self.payload)
+        self.assertEqual(self.serve(dict(mode="offers"),"9"*64),b"[]")
+        self.assertEqual(self.serve(dict(id=self.file,part=0,batch=1,span=2)),self.payload)
+
+    def test_consent_reservation_pause_and_purge(self):
+        with patch.object(store,"environment",side_effect=lambda mode:mode==2):
+            def settings(q,p=False):
+                return json.loads(self.local("settings",quota=q,mode=2,paused=p))
+            self.assertFalse(json.loads(self.local("usage"))["enabled"])
+            settings(128)
+            self.assertEqual(self.serve(dict(mode="capacity")),b"0")
+            self.local("held",automatic=True)
+            self.assertEqual(self.serve(dict(mode="capacity")),b"128")
+            with patch.object(store.time,"time",return_value=store.time.time()+181):
+                self.assertEqual(self.serve(dict(mode="capacity")),b"0")
+            self.assertEqual(self.serve(dict(mode="capacity"),"9"*64),b"0")
+            target="8"*64
+            digest=store.hashlib.sha256(b"e"*120+self.payload).hexdigest()
+            def keep():
+                return self.local("keep",automatic=True,size=len(self.payload),target=target,
+                                  digest=digest,until=int(store.time.time())+600)
+            settings(0)
+            with self.assertRaises(ValueError):keep()
+            settings(1)
+            keep()
+            self.assertEqual(json.loads(self.local("usage"))["used"],len(self.payload))
+            self.local("seal",self.payload,part=0,automatic=True)
+            self.assertEqual(len(json.loads(self.serve(dict(mode="index"),target))),1)
+            self.assertEqual(self.serve(dict(mode="index"),"9"*64),b"[]")
+            self.assertEqual(settings(0,True)["done"],1)
+            with self.assertRaises(ValueError):self.serve(dict(mode="index"),target)
+            self.assertEqual(json.loads(self.local("purge"))["used"],0)
+            self.assertEqual(json.loads(self.local("usage"))["mode"],0)
+
+    def test_power_and_tariff_policy(self):
+        with patch.object(store.Path,"iterdir",return_value=[Path("test")]), \
+             patch.object(store.Path,"read_text",side_effect=["Battery","Discharging"]):
+            self.assertFalse(store.environment(2))
+        with patch.object(store.Path,"iterdir",return_value=[]), patch.object(store.subprocess,"run") as query:
+            self.assertFalse(store.environment(0))
+            self.assertTrue(store.environment(2))
+            query.assert_not_called()
+            for report in (b"",b"GENERAL.METERED:unknown",b"GENERAL.METERED:yes",b"GENERAL.METERED:no\nGENERAL.METERED:yes"):
+                query.return_value.stdout=report
+                self.assertFalse(store.environment(1))
+            query.return_value.stdout=b"GENERAL.METERED:no"
+            self.assertTrue(store.environment(1))
+            query.side_effect=OSError()
+            self.assertFalse(store.environment(1))
+
     def test_expiry(self):
         with patch.object(store.time,"time",return_value=100):
             self.local("send",self.payload)
