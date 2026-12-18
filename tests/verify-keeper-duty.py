@@ -104,8 +104,9 @@ def verify(directory,delivery,compare=False):
         assert instance>1
         hello={0:local(home,"hello",sha=sha)}
         with ExitStack() as stack:
+            # Оба входа в сеть независимы от машины, на которой восстанавливается часть.
             gates={n:[wan["Gate"](stack,apps[j],n,guest["modules"]()) for j in js]
-                   for n,js in ((4,[1,3]),(5,[3,1]))}
+                   for n,js in ((4,[1,2]),(5,[2,1]))}
             def offer(n,slot,data):
                 for gate in gates[n]:gate.exchange(slot,value=data)
             for n,(first,backup) in gates.items():
