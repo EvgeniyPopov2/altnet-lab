@@ -70,7 +70,7 @@ async def run(cfg,root,stack):
     # Сначала пробуем вход, который уже ответил на запрос конфигурации.
     # Ключи обоих пиров остаются привязаны к своим адресам.
     routes=[f"socks://127.0.0.1:{19050+i}/"+p["onion"]+":17907?key="+p["key"] for i,p in enumerate(paths)]
-    assert set(job)=={"ids","size"} and len(job["ids"])==(10 if six else 8) and 8*1024**2<=job["size"]<=16*1024**2
+    assert set(job)=={"ids","size"} and len(job["ids"]) in ((10,11) if six else (8,)) and 8*1024**2<=job["size"]<=16*1024**2
     assert all(re.fullmatch("[a-f0-9]{64}",v) for v in job["ids"])
     assert not Path("/sys/class/net/tun0").exists()
     ygg=str(binary/"yggdrasil")

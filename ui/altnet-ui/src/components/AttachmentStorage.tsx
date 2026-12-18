@@ -218,7 +218,7 @@ export function AttachmentStorage({profile}:{profile:Profile}){
       <div className="nc-duty">
         <label><input type="checkbox" data-custody-duty disabled={!tiered} checked={tiered&&!!settings.permanent}
           onChange={e=>setDraft({...settings,permanent:e.target.checked})}/>Дежурный хранитель</label>
-        <small>{tiered?"Резерв может заменить до двух хранителей. Для работы без открытого профиля подключите ПК или NAS.":"Включите автоматическую помощь и выделите от 1 ГиБ. Дежурство работает при открытом профиле."}</small>
+        <small>{tiered?"При потере одной или двух частей резерв может собрать их заново. Для работы при закрытом приложении подключите ПК или NAS.":"Включите автоматическую помощь и выделите от 1 ГиБ. Дежурство работает при открытом профиле."}</small>
         {keeper&&<div className="nc-keeper" data-keeper-paired={keeper.paired}>
           <div className="nc-effective"><b>ПК или NAS</b><span>{keeper.paired?"Привязан":"Не привязан"}</span></div>
           {keeper.paired?<small role="status">{keeper.checked?
@@ -233,11 +233,14 @@ export function AttachmentStorage({profile}:{profile:Profile}){
               onChange={e=>setDraft({...settings,autonomous:e.target.checked})}/>Автономный приём и ремонт</label>
             <small>До 24 доверенных устройств получат адрес службы. Она сможет принимать и восстанавливать части до 7 дней без входа в профиль. Действуют отдельные лимиты и тариф сети хранителя.</small>
             {!!keeper.active&&<small role="status">Доступ до {new Date((keeper.until??0)*1000).toLocaleString("ru-RU")} · устройств {keeper.active} · готово {keeper.stored} из {keeper.total}</small>}
-            {!!keeper.active&&<small data-keeper-reserve>В резерве · {keeper.waiting??0} · Готовых замен · {keeper.covered??0}</small>}
-            {!!keeper.active&&keeper.preventive!==undefined&&<small data-keeper-forecast>
-              Из них заранее · {keeper.preventive} · Копируется сейчас · {keeper.copying??0}
+            {!!keeper.active&&<small data-keeper-reserve>В резерве · {(keeper.waiting??0)-(keeper.queued??0)} · Готовых замен · {keeper.covered??0}</small>}
+            {!!keeper.active&&!!(keeper.queued||keeper.replenished)&&<small data-keeper-refill>
+              В очереди на пополнение · {keeper.queued??0} · Пополнили резерв · {keeper.replenished??0}
             </small>}
-            {autonomous&&<small>Резерв занимает место в квоте сразу. После двух кратких сбоев у одного хранителя служба заранее скопирует его часть, если хватит трафика. При длительном отключении она попробует собрать часть у соседей.</small>}
+            {!!keeper.active&&keeper.preventive!==undefined&&<small data-keeper-forecast>
+              Скопировано заранее · {keeper.preventive} · Копируется сейчас · {keeper.copying??0}
+            </small>}
+            {autonomous&&<small>Место для резерва и очереди учитывается сразу. После повторных сбоев служба может заранее скопировать часть. Когда замена готова, следующее доверенное устройство из очереди вступает в резерв без участия автора.</small>}
             {autonomous&&!keeper.active&&<small>Нет подтверждённых разрешений. Проверьте соединение и отметки «Доверяю».</small>}
           </>}
           {keeper.paired&&<small>Выключение отправляет запрос на отзыв при следующей связи. Для немедленной остановки выключите службу на хранителе.</small>}

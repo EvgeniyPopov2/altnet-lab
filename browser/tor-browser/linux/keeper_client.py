@@ -100,6 +100,7 @@ def local_capacity(copies,query,data,chosen):
         autonomous=info.get("autonomous") is True and len(chosen)==3,
         localHost=marker("mesh",address),localPin=marker("tls",pin))
     if local["autonomous"]:
+        if info.get("refill") is True:local["refill"]=True
         for name in ("spare3","spare6"):
             if name in info:
                 check(type(info[name]) is int and 0<=info[name]<=info["room"])
@@ -256,6 +257,10 @@ def incoming_report(owner,device,stats,until):
         copying,preventive=stats.get("copying",0),stats.get("preventive",0)
         check(all(type(count) is int and 0<=count<=32 for count in (copying,preventive)))
         check(preventive<=covered and copying+preventive<=stats["total"])
+        queued,replenished=stats.get("queued",0),stats.get("replenished",0)
+        check(all(type(count) is int and 0<=count<=32 for count in (queued,replenished)))
+        check(queued+replenished<=waiting)
+        db.execute("INSERT OR REPLACE INTO keeper_refills VALUES(?,?,?)",(device,queued,replenished))
         db.execute("INSERT OR REPLACE INTO keeper_forecast VALUES(?,?,?)",(device,copying,preventive))
         db.execute("INSERT OR REPLACE INTO keeper_spares VALUES(?,?,?)",(device,waiting,covered))
         db.execute("INSERT OR REPLACE INTO keeper_report VALUES(?,?,?,?,?)",

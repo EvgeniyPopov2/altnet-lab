@@ -13,7 +13,7 @@ const hash=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 export function validPlan(p:Plan,size:number,digest:string){
   const count=p?.hashes?.length;
   return p&&Number.isSafeInteger(p.wire)&&STRIPE_MIN<=p.wire&&p.wire<=16384*WIDTH*2&&stripeSize(p.wire,count)===size&&
-    Array.isArray(p.members)&&(count===6?p.members.length>=6&&p.members.length<=8:p.members.length>=3&&p.members.length<=4)&&new Set(p.members).size===p.members.length&&
+    Array.isArray(p.members)&&(count===6?p.members.length>=6&&p.members.length<=10:p.members.length>=3&&p.members.length<=5)&&new Set(p.members).size===p.members.length&&
     p.members.every(hash)&&Number.isInteger(p.lane)&&p.lane>=0&&p.lane<p.members.length&&
     Array.isArray(p.hashes)&&(count===3||count===6)&&p.hashes.every(hash)&&p.hashes[p.lane%count]===digest;
 }

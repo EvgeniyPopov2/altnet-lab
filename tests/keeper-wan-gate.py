@@ -53,7 +53,7 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 # На шести машинах короткий опрос создавал сотни лишних
                 # потоков Tor, пока шла передача. Будим сразу по готовности.
-                if key not in state and len(state.get("config",{}).get("ids",[]))==10:
+                if key not in state and len(state.get("config",{}).get("ids",[])) in (10,11):
                     lock.wait_for(lambda:key in state,timeout=7)
                 data=state.get(key)
             self.reply(204 if data is None else 200,b"" if data is None else json.dumps(data).encode())

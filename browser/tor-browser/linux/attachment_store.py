@@ -147,7 +147,7 @@ def stripe_size(wire,count=3):
 
 def assign(db,i,peer,helpers,size,header,data=None,automatic=False,stripe=False):
     check(type(helpers) is list and len(set(helpers))==len(helpers))
-    check((automatic and len(helpers) in (3,4,6,7,8)) if stripe else len(helpers)<=2)
+    check((automatic and len(helpers) in (3,4,5,6,7,8,9,10)) if stripe else len(helpers)<=2)
     if not helpers:return
     count=6 if len(helpers)>=6 else 3
     lanes=[hashlib.sha256(header.encode()) for _ in range(count if stripe else 1)]
@@ -186,7 +186,7 @@ def ticket(db,i,peer,command):
     members=plan["members"]
     hashes=plan["hashes"]
     lane=plan["lane"]
-    check(type(members) is list and len(members) in (3,4,6,7,8) and len(set(members))==len(members))
+    check(type(members) is list and len(members) in (3,4,5,6,7,8,9,10) and len(set(members))==len(members))
     check(type(hashes) is list and len(hashes)==(6 if len(members)>=6 else 3) and type(lane) is int and 0<=lane<len(members))
     check(all(ident(k) for k in members+hashes) and peer not in members and command["target"] not in members)
     check(command.get("automatic") is True and stripe_size(plan["wire"],len(hashes))==command["size"])
@@ -299,6 +299,7 @@ def database(profile, owner):
         INSERT OR IGNORE INTO duty VALUES(1,0,0,'',0,0);
         CREATE TABLE IF NOT EXISTS keeper_inbox(device TEXT PRIMARY KEY,enabled INTEGER,peers TEXT,changed INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_forecast(device TEXT PRIMARY KEY,copying INTEGER,preventive INTEGER);
+        CREATE TABLE IF NOT EXISTS keeper_refills(device TEXT PRIMARY KEY,queued INTEGER,replenished INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_spares(device TEXT PRIMARY KEY,waiting INTEGER,covered INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_report(device TEXT PRIMARY KEY,active INTEGER,ready INTEGER,total INTEGER,until INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_status(device TEXT PRIMARY KEY,ready INTEGER,checked INTEGER);
@@ -628,6 +629,8 @@ def local(command, data):
                 info["autonomous"]=enabled
                 ahead=db.execute("SELECT copying,preventive FROM keeper_forecast WHERE device=?",(dev,)).fetchone()
                 if info["paired"] and ahead:info.update(copying=ahead[0],preventive=ahead[1])
+                refill=db.execute("SELECT queued,replenished FROM keeper_refills WHERE device=?",(dev,)).fetchone()
+                if info["paired"] and refill:info.update(queued=refill[0],replenished=refill[1])
                 spare=db.execute("SELECT waiting,covered FROM keeper_spares WHERE device=?",(dev,)).fetchone()
                 if info["paired"] and spare:info.update(waiting=spare[0],covered=spare[1])
                 stats=db.execute("SELECT active,ready,total,until FROM keeper_report WHERE device=?",(dev,)).fetchone()

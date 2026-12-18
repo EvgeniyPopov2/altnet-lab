@@ -47,7 +47,7 @@ def command(db,msg):
             assert hashlib.sha256(Path(ks.__file__).read_bytes()).hexdigest()==msg["sha"]
             return dict(ip=ks.mesh()[1],pin=ks.fingerprint(ks.HOME))
         req=msg["request"]
-        n=9 if msg.get("six") else 4
+        n=(10 if msg.get("refill") else 9) if msg.get("six") else 4
         assert len(req["peers"])==n
         for p in req["peers"]:
             routes=p["routes"]
@@ -70,7 +70,9 @@ def command(db,msg):
     if op=="standby":
         assert db.execute("SELECT id FROM spares").fetchall()==[(ks.ident(msg["id"]),)]
         assert db.execute("SELECT count(*) FROM blocks").fetchone()==(0,)
-        return dict(rx=db.execute("SELECT rx FROM meter").fetchone()[0],waiting=True)
+        item=db.execute("SELECT active FROM refills WHERE id=?",(msg["id"],)).fetchone()
+        return dict(rx=db.execute("SELECT rx FROM meter").fetchone()[0],waiting=True,
+                    refill=item[0] if item else None)
     rows=db.execute("SELECT id,meta,pos,ready FROM objects").fetchall()
     if not rows:
         assert op=="status"

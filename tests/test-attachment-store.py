@@ -89,12 +89,28 @@ class Storage(unittest.TestCase):
             with self.assertRaises(ValueError):local(3,"keep",**offers[3])
             self.assertEqual(local(3,"held",automatic=True),b"[]")
 
+    def test_refill_seats_have_no_original_blocks(self):
+        members=[store.peer_key(format(n,"x")*64,"9"*64) for n in range(11)]
+        raw=b"z"*(store.STRIPE_MIN+3)
+        with self.assertRaises(ValueError):
+            self.local("send",raw,helpers=members,automatic=True,stripe=True)
+        for size,count in ((5,3),(9,6),(10,6)):
+            self.file=format(size,"064x")
+            self.local("send",raw,helpers=members[:size],automatic=True,stripe=True)
+            peer=members[size-1]
+            [offer]=[o for o in json.loads(self.serve(dict(mode="offers"),peer)) if o["id"]==self.file]
+            self.assertEqual(len(offer["plan"]["hashes"]),count)
+            self.assertEqual(offer["plan"]["lane"],size-1)
+            self.assertEqual(offer["plan"]["members"],members[:size])
+            with self.assertRaises(ValueError):
+                self.serve(dict(mode="pick",id=self.file,part=0),peer)
+
     def test_six_lanes_permissions_and_storage(self):
         members=[store.peer_key(str(n)*64,"9"*64) for n in range(1,7)]
         raw=bytes((17*i+i//257)%256 for i in range(509))
         raw=(raw*(store.STRIPE_MIN//len(raw)+1))[:store.STRIPE_MIN+3]
         with self.assertRaises(ValueError):
-            self.local("send",raw,helpers=members[:5],automatic=True,stripe=True)
+            self.local("send",raw,helpers=members[:2],automatic=True,stripe=True)
         with self.assertRaises(ValueError):
             self.local("send",raw,helpers=members[:-1]+members[:1],automatic=True,stripe=True)
         self.local("send",raw,helpers=members,automatic=True,stripe=True)

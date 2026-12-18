@@ -82,7 +82,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         try{
           const start=performance.now();
           let capable=six;
-          let resilient=reserve||profile==="fast",permanent=false,autonomous=false;
+          let resilient=reserve||profile==="fast",permanent=false,autonomous=false,refill=false;
           let host:string|undefined,pin:string|undefined,rateKiB:number|undefined,spare3:number|undefined,spare6:number|undefined;
           let reply:ArrayBuffer|undefined;
           if(resilient){
@@ -110,12 +110,13 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
                 if(Number.isInteger(status.localKiB)&&status.localKiB>0&&status.localKiB<=1048576)rateKiB=status.localKiB;
                 const available=(n:unknown)=>typeof n==="number"&&Number.isInteger(n)&&n>=0&&n<=cap?n*1048576:undefined;
                 spare3=available(status.spare3);spare6=available(status.spare6);
+                refill=status.refill===true&&spare3!==undefined&&spare6!==undefined;
               }
             }
           }
           history.note(p,Number.isInteger(cap)&&cap>0&&cap<=4096);
           if(Number.isInteger(cap)&&cap>0&&cap<=4096){
-            const candidate={...p,resilient,permanent,autonomous,host,pin,rateKiB,spare3,spare6,six:capable,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
+            const candidate={...p,resilient,permanent,autonomous,refill,host,pin,rateKiB,spare3,spare6,six:capable,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
             candidates.push(candidate);
           }
         }catch{guard();history.note(p,false);if(!up.includes(p.device))down.push(p.device);}
@@ -194,7 +195,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if(!Number.isSafeInteger(count)||count<0||count>Math.ceil(meta.size/PART))continue;
         const outgoing=action==="outbox";
         const job=outgoing&&hash(row.helper)&&hash(row.digest)?{helper:row.helper,proof:row.digest,
-          helpers:Array.isArray(row.helpers)?row.helpers.filter(hash).slice(0,8):[row.helper],
+          helpers:Array.isArray(row.helpers)?row.helpers.filter(hash).slice(0,10):[row.helper],
           hashes:Array.isArray(row.hashes)&&[3,6].includes(row.hashes.length)&&row.hashes.every(hash)?row.hashes:undefined}:{};
         const sources=index.filter(r=>r.id===id&&r.header===header).map(r=>r.source);
         items.push({...meta,header,...(sources.length?{sources}:{}),saved,count,paused:saved&&row.paused===true,sent:outgoing,...job});

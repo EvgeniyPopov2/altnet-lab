@@ -36,8 +36,9 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
         assert endpoint["ip"]==ip and await slot("hello",endpoint)
         link=await slot("link",timeout=700 if six else 360)
         forecast=six and link.pop("testForecast",False) is True
-        assert command("enroll",request=link,six=six)
-        if six and lane==0 and not forecast:
+        refill=six and link.pop("testRefill",False) is True
+        assert command("enroll",request=link,six=six,refill=refill)
+        if six and lane==0 and not forecast and not refill:
             # Только в одноразовой Ubuntu. Дополнительный порт имитирует
             # потерю одного из двух согласованных путей к тому же узлу.
             fault=subprocess.Popen(["sudo","-n","-u",SVC,"python3","-IBu","-c",
@@ -76,9 +77,9 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
         final=command("status",id=order["id"],lane=order["lane"],six=six)
         assert instance()==pid and final["ready"] and final["digest"]==row["digest"]
         if finish is True:
-            required=row["bytes"]*(1 if forecast else 2)
+            required=row["bytes"]*(1 if forecast or refill else 2)
             assert final["tx"]-row["tx"]>=required and count("tx")>=required
-            print("AltNet QA original share read" if forecast else
+            print("AltNet QA original share read" if forecast or refill else
                   "AltNet QA repair and full read served by the same service",flush=True)
         else:
             if forecast:

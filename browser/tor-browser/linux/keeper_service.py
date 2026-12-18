@@ -96,7 +96,7 @@ def validate(row):
     require(type(size) is int and 16<size<=16384*width)
     require(size%width==0 if count!=1 else (size-1)%width>=16)
     acl=row["access"]
-    require(type(acl) is list and 1<=len(acl)<=9)
+    require(type(acl) is list and 1<=len(acl)<=11)
     roles=set()
     for entry in acl:
         require(set(entry)=={"tag","key","role"} and entry["role"] in ("read","proof","repair"))
@@ -151,11 +151,30 @@ def restore(lanes,wanted,available,blocks):
     return out.to_bytes(len(blocks[0]),"little")
 
 
+def predecessor(plan):
+    count=len(plan["hashes"])
+    width=2 if count==6 else 1
+    return plan["lane"]-width if plan["lane"]>=count+width else None
+
+
+def secondary_slot(plan):
+    return len(plan["hashes"])==6 and plan["lane"]%2==1
+
+
+def receipt(job,lane):
+    # Обе службы уже знают поручение. Сверяем его целиком, включая срок,
+    # состав участников и хеш части, без выдачи адресов или ключей.
+    plan=job["plan"]
+    fields=[job[k] for k in ("id","origin","target","until","size","header")]
+    fields.extend([plan["wire"],plan["members"],plan["hashes"],lane])
+    return hashlib.sha256(json.dumps(fields,separators=(",",":")).encode()).digest()
+
+
 def missing_lane(plan,available):
     count=len(plan["hashes"])
     missing=[n for n in range(count) if n not in available]
     if not missing or len(missing)>(2 if count==6 else 1):return None
-    secondary=plan["lane"]>count
+    secondary=secondary_slot(plan)
     lane=missing[-1] if secondary else missing[0]
     return lane,180 if secondary and len(missing)==1 else 60
 
@@ -208,6 +227,9 @@ class Vault:
             touched INTEGER,cursor INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0);
           CREATE TABLE IF NOT EXISTS spares(
             id TEXT PRIMARY KEY,proposal TEXT NOT NULL,until INTEGER NOT NULL,size INTEGER NOT NULL,suspect INTEGER);
+          CREATE TABLE IF NOT EXISTS refills(
+            id TEXT PRIMARY KEY REFERENCES spares ON DELETE CASCADE,
+            active INTEGER NOT NULL DEFAULT 0 CHECK(active IN (0,1)));
           CREATE TABLE IF NOT EXISTS promotions(
             id TEXT PRIMARY KEY REFERENCES orders ON DELETE CASCADE,proposal TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS observations(
@@ -244,7 +266,7 @@ class Vault:
         if request["mode"]=="reserveCapacity":
             # Эта же грубая шкала учитывает стоимость ремонта. Не раскрываем
             # точный остаток трафика, число файлов или параметры устройства.
-            return json.dumps(dict(room=room,permanent=bool(room and left>=4*MONTH),autonomous=True,
+            return json.dumps(dict(room=room,permanent=bool(room and left>=4*MONTH),autonomous=True,refill=True,
                                    spare6=bucket(min(free,(left-64)//4)),spare3=bucket(min(free,(left-64)//2)))).encode()
         return str(room).encode()
 
@@ -255,7 +277,10 @@ class Vault:
         if job["origin"] not in peers or job["target"] not in peers:return False
         plan=job["plan"]
         if plan["members"][plan["lane"]]!=peers[job["origin"]]["owner"]:return False
-        return all(peer in peers and peers[peer]["routes"] for peer in plan["members"][:len(plan["hashes"])])
+        required=plan["members"][:len(plan["hashes"])]
+        seat=predecessor(plan)
+        if seat is not None:required.append(plan["members"][seat])
+        return all(peer in peers and peers[peer]["routes"] for peer in required)
 
     def reserve(self,job):
         # Храним только поручение и учитываем будущую часть в квоте.
@@ -277,7 +302,36 @@ class Vault:
         require(status["received"]+status["sent"]+self.spare_cost()+need*size+64<=self.budget)
         with self.db:
             self.db.execute("INSERT INTO spares(id,proposal,until,size) VALUES(?,?,?,?)",(i,packed,job["until"],size))
+            if predecessor(job["plan"]) is not None:self.db.execute("INSERT INTO refills(id) VALUES(?)",(i,))
         return dict(assigned=True)
+
+    def queued(self,i):
+        return bool(self.db.execute("SELECT 1 FROM refills WHERE id=? AND active=0",(i,)).fetchone())
+
+    def refill_source(self,job):
+        # Приём поручения уже зарезервировал место и стоимость восстановления.
+        plan=job["plan"]
+        seat=predecessor(plan)
+        require(seat is not None and self.queued(job["id"]) and self.authorized_spare(job))
+        row=self.db.execute("SELECT proposal FROM spares WHERE id=? AND until>?",(job["id"],int(time.time()))).fetchone()
+        require(row and json.loads(row[0])==job)
+        tag=self.db.execute("SELECT tag FROM leases WHERE peer=?",(plan["members"][seat],)).fetchone()
+        require(tag)
+        return self.lease(tag[0])
+
+    def activate(self,job,source,ack):
+        require(self.refill_source(job)==source)
+        require(any(hmac.compare_digest(receipt(job,n),ack) for n in range(len(job["plan"]["hashes"]))))
+        status=self.usage()
+        require(status["used"]<=self.quota and status["received"]+status["sent"]+self.spare_cost()<=self.budget)
+        require(shutil.disk_usage(self.root).free>=128*MONTH+status["reserved"])
+        with self.db:
+            require(self.db.execute("UPDATE refills SET active=1 WHERE id=? AND active=0",(job["id"],)).rowcount==1)
+
+    def refill_counts(self):
+        queued,active=self.db.execute("""SELECT count(*)-coalesce(sum(active),0),coalesce(sum(active),0)
+            FROM refills JOIN spares USING(id) WHERE until>?""",(int(time.time()),)).fetchone()
+        return dict(queued=queued,replenished=active)
 
     def watches(self):
         return [json.loads(packed) for packed, in self.db.execute(
@@ -335,7 +389,7 @@ class Vault:
         if len(risks) not in (1,2):return None
         # При двух одновременных рисках выбираем противоположные роли
         # независимо от скорости сети и порядка прихода ответов.
-        second=plan["lane"]>count
+        second=secondary_slot(plan)
         free=[n for n in risks if n not in covered]
         if not free or (second and len(risks)==1 and not covered):return None
         return free[-1 if second else 0]
@@ -348,7 +402,7 @@ class Vault:
     def promote(self,job,lane,*,preventive=False):
         i=job["id"]
         row=self.db.execute("SELECT proposal FROM spares WHERE id=? AND until>?",(i,int(time.time()))).fetchone()
-        require(row and json.loads(row[0])==job and self.authorized_spare(job))
+        require(row and json.loads(row[0])==job and self.authorized_spare(job) and not self.queued(i))
         plan=job["plan"]
         count=len(plan["hashes"])
         require(type(lane) is int and 0<=lane<count)
@@ -410,7 +464,7 @@ class Vault:
         n,ready=self.db.execute("SELECT count(*),coalesce(sum(ready),0) FROM orders JOIN objects USING(id)").fetchone()
         waiting=self.db.execute("SELECT count(*) FROM spares WHERE until>?",(int(time.time()),)).fetchone()[0]
         covered=self.db.execute("SELECT count(*) FROM promotions JOIN objects USING(id) WHERE ready=1 AND until>?",(int(time.time()),)).fetchone()[0]
-        return dict(total=n,ready=ready,waiting=waiting,covered=covered,**self.forecast_counts(),peers=self.db.execute("SELECT count(*) FROM leases WHERE until>?",(int(time.time()),)).fetchone()[0])
+        return dict(total=n,ready=ready,waiting=waiting,covered=covered,**self.forecast_counts(),**self.refill_counts(),peers=self.db.execute("SELECT count(*) FROM leases WHERE until>?",(int(time.time()),)).fetchone()[0])
 
     def rules(self,row,members,seat=None):
         now=int(time.time())
@@ -442,7 +496,7 @@ class Vault:
         if plan is not None:
             require(type(plan) is dict and set(plan)=={"lane","wire","members","hashes"})
             members=plan["members"]
-            require(type(members) is list and len(members) in (3,4,6,7,8) and all(ident(k) for k in members))
+            require(type(members) is list and len(members) in (3,4,5,6,7,8,9,10) and all(ident(k) for k in members))
             require(len(set(members))==len(members) and row["target"] not in members and row["origin"] not in members)
             count=6 if len(members)>=6 else 3
             lane=plan["lane"]
@@ -531,7 +585,7 @@ class Vault:
         used,count,ready=self.db.execute("SELECT coalesce(sum(size),0),count(*),coalesce(sum(ready),0) FROM objects").fetchone()
         reserved,waiting=self.db.execute("SELECT coalesce(sum(size),0),count(*) FROM spares").fetchone()
         return dict(month=old,received=rx,sent=tx,used=used+reserved,items=count+waiting,ready=ready,
-                    reserved=reserved,waiting=waiting,capacity=self.quota,budget=self.budget,**self.forecast_counts(),
+                    reserved=reserved,waiting=waiting,capacity=self.quota,budget=self.budget,**self.forecast_counts(),**self.refill_counts(),
                     suspect=self.db.execute("SELECT count(suspect) FROM spares").fetchone()[0],
                     covered=self.db.execute("SELECT count(*) FROM promotions JOIN objects USING(id) WHERE ready=1").fetchone()[0])
 
@@ -633,7 +687,7 @@ class Vault:
         mode=request["mode"]
         if mode in ("capacity","stripeCapacity","sixCapacity","reserveCapacity"):
             return self.capacity(tag,request)
-        role={"index":"read","forward":"read","proof":"proof","share":"repair","probe":"repair"}[mode]
+        role={"index":"read","forward":"read","proof":"proof","share":"repair","probe":"repair","refill":"repair"}[mode]
         rows=self.db.execute("""SELECT meta FROM objects JOIN grants USING(id)
           WHERE ready=1 AND until>? AND tag=? AND role=? AND (id NOT IN (SELECT id FROM orders) OR
             EXISTS(SELECT 1 FROM leases WHERE tag=grants.tag AND until>?)) ORDER BY objects.rowid DESC""",
@@ -661,6 +715,16 @@ class Vault:
             require(set(request)=={"mode","id"})
             return row["digest"].encode()
         require(request["origin"]==row["origin"])
+        if mode=="refill":
+            require(set(request)=={"mode","id","origin"})
+            promoted=self.db.execute("SELECT proposal FROM promotions WHERE id=?",(i,)).fetchone()
+            require(promoted)
+            job=json.loads(promoted[0])
+            plan=job["plan"]
+            next_seat=plan["lane"]+(2 if row["lanes"]==6 else 1)
+            require(next_seat<len(plan["members"]) and plan["members"][next_seat]==self.lease(tag)["peer"])
+            require(plan["hashes"][row["lane"]]==row["digest"])
+            return receipt(job,row["lane"])
         if mode in ("probe","share"):require(row["lanes"]>1)
         if mode=="probe":
             require(set(request)=={"mode","id","origin"})
@@ -872,6 +936,21 @@ class Server:
         async with self.lock:
             require(self.vault.authorized_spare(job))
             stamp=self.vault.route_stamp(job)
+            source=self.vault.refill_source(job) if self.vault.queued(job["id"]) else None
+        if source:
+            # До подтверждения от назначенной службы не опрашиваем всю сеть.
+            # Незавершённое восстановление, тайм-аут и старый ключ не подходят.
+            query=dict(mode="refill",id=job["id"],origin=job["origin"])
+            for route in self.candidates(source):
+                try:ack=await self.request_piece(source,route,query,32)
+                except FAILURES:continue
+                async with self.lock:
+                    require(self.vault.route_stamp(job)==stamp)
+                    self.vault.activate(job,source,ack)
+                watch.due=0
+                return
+            watch.due=time.monotonic()+30
+            return
         covered=set()
         count=len(plan["hashes"])
         sources,working=await self.survey(job["id"],job["origin"],plan["members"],count,covered)
@@ -1020,7 +1099,7 @@ class Server:
             async with self.lock:
                 if repair:
                     base,until=repair
-                    require(mode in ("share","probe") and time.time()<until)
+                    require(mode in ("share","probe","refill") and time.time()<until)
                     require(hmac.compare_digest(base,bytes.fromhex(self.vault.lease(tag)["inbound"])))
                 else:require(hmac.compare_digest(key,self.vault.reader_key(tag)))
                 data=self.vault.read(tag,query)

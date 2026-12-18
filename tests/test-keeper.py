@@ -101,6 +101,104 @@ class Keeper(unittest.TestCase):
         self.assertEqual(self.v.admit("a"*43,self.offer),dict(assigned=True))
         return self.v.watches()[0]
 
+    def assign_refill(self,seat=8):
+        self.authorize()
+        # Все участники заданы владельцем службы. У каждого собственный ключ.
+        members=list("0123456789" if seat>=6 else "01234")
+        members[seat]="f"
+        for k in members:
+            if k not in "01234f":
+                self.people.append(dict(self.people[0],peer=k*64,key=k*64,tag=k*43))
+        self.v.authorize(self.owner,self.until,self.people)
+        count=6 if seat>=6 else 3
+        hashes=["c"*64]*count
+        hashes[count-1]=self.offer["digest"]
+        self.offer.update(plan=dict(self.offer["plan"],lane=seat,members=[k*64 for k in members],hashes=hashes),
+                          digest=hashes[seat%count],size=len(self.parts)*(1 if count==6 else 2))
+        self.assertEqual(self.v.admit("a"*43,self.offer),dict(assigned=True))
+        return self.v.watches()[0]
+
+    def test_refill_requires_matching_receipt_and_keeps_quota(self):
+        job=self.assign_refill()
+        src=self.v.refill_source(job)
+        self.assertEqual(src["peer"],"6"*64)
+        self.assertEqual(self.v.counts()["queued"],1)
+        self.assertEqual(self.v.usage()["reserved"],job["size"])
+        with self.assertRaises(ValueError):self.v.promote(job,3)
+        for ack in (b"working",b"1",keeper.receipt(dict(job,until=job["until"]+1),1)):
+            with self.assertRaises(ValueError):self.v.activate(job,src,ack)
+        ack=keeper.receipt(job,1)
+        with self.assertRaises(ValueError):self.v.activate(job,self.v.lease("7"*43),ack)
+        self.v.budget=self.v.spare_cost()-1
+        with self.assertRaises(ValueError):self.v.activate(job,src,ack)
+        self.v.budget=40*keeper.MONTH
+        self.v.activate(job,src,ack)
+        self.assertEqual(self.v.usage()["used"],job["size"])
+        with self.assertRaises(ValueError):self.v.activate(job,src,ack)
+        self.assertEqual(self.v.admit("a"*43,self.offer),dict(assigned=True))
+        self.v.db.close()
+        self.v=keeper.Vault(self.root,30,40)
+        self.addCleanup(self.v.db.close)
+        self.assertEqual(self.v.refill_counts(),dict(queued=0,replenished=1))
+        self.v.promote(job,5)
+        self.assertEqual(self.v.refill_counts(),dict(queued=0,replenished=0))
+        self.assertEqual(self.v.usage()["used"],job["size"])
+
+    def test_refill_second_slot_does_not_duplicate_first(self):
+        job=self.assign_refill(9)
+        src=self.v.refill_source(job)
+        self.assertEqual(src["peer"],"7"*64)
+        self.v.activate(job,src,keeper.receipt(job,0))
+        first=dict(job["plan"],lane=8)
+        for i in range(6):
+            for j in range(i+1,6):
+                up=set(range(6))-{i,j}
+                self.assertEqual(keeper.missing_lane(first,up),(i,60))
+                self.assertEqual(keeper.missing_lane(job["plan"],up),(j,60))
+
+    def test_refill_three_revoke_during_probe(self):
+        job=self.assign_refill(4)
+        src=self.v.refill_source(job)
+        self.assertEqual(src["peer"],"3"*64)
+        stripped=[p for p in self.people if p["peer"]!=src["peer"]]
+        self.v.authorize(self.owner,self.until,stripped)
+        with self.assertRaises(ValueError):self.v.activate(job,src,keeper.receipt(job,1))
+        self.assertEqual(self.v.usage()["reserved"],0)
+        self.assertEqual(self.v.usage()["queued"],0)
+
+    def test_refill_three_patrol_without_author(self):
+        import asyncio
+        job=self.assign_refill(4)
+        server=keeper.Server.__new__(keeper.Server)
+        server.vault=self.v
+        server.lock=asyncio.Lock()
+        calls=[]
+        async def probe(entry,route,query,length):
+            calls.append((entry["peer"],query["mode"],length))
+            return keeper.receipt(job,2)
+        server.request_piece=probe
+        watch=keeper.Watch()
+        asyncio.run(server.check_reserve(job,watch))
+        self.assertEqual(calls,[("3"*64,"refill",32)])
+        self.assertEqual(self.v.counts()["replenished"],1)
+        self.assertEqual(self.v.usage()["used"],job["size"])
+        self.assertEqual(self.v.db.execute("SELECT COUNT(*) FROM blocks").fetchone(),(0,))
+        self.assertIsNone(watch.observe(job["plan"],{0,2},False,10))
+        self.assertEqual(watch.observe(job["plan"],{0,2},False,70),1)
+
+    def test_refill_sender_requires_full_verified_role_and_paired_peer(self):
+        job=self.assign_refill(6)
+        self.v.promote(job,5)
+        query=dict(mode="refill",id=job["id"],origin=job["origin"])
+        with self.assertRaises(ValueError):self.v.read("8"*43,query)
+        for n in range(0,self.blocks,8):
+            self.v.append(self.id,n,self.parts[n*self.width:(n+8)*self.width])
+        self.assertEqual(self.v.read("8"*43,query),keeper.receipt(job,5))
+        for tag in "ab079":
+            with self.assertRaises(ValueError):self.v.read(tag*43,query)
+        with patch.object(time,"time",return_value=self.until+1):
+            with self.assertRaises(ValueError):self.v.read("8"*43,query)
+
     def test_spare_quota_no_data_no_early_proof(self):
         job=self.assign_spare()
         self.assertTrue(client.is_reserve(job))
@@ -413,7 +511,7 @@ class Keeper(unittest.TestCase):
 
     def test_forecast_report_scoped_to_paired_device(self):
         owner,dev="3"*64,"4"*64
-        stats=dict(total=3,ready=2,peers=7,covered=1,waiting=2,preventive=1,copying=1)
+        stats=dict(total=3,ready=2,peers=7,covered=1,waiting=2,queued=1,replenished=1,preventive=1,copying=1)
         def usage():
             return json.loads(store.local(dict(profile="fast",owner=owner,issuer=owner,
                                                device=dev,action="usage"),b""))["keeper"]
@@ -425,7 +523,8 @@ class Keeper(unittest.TestCase):
             paired.touch()
             current=usage()
             self.assertEqual((current["preventive"],current["copying"]),(1,1))
-            for bad in (dict(copying=-1),dict(preventive=2),dict(preventive=True),dict(copying=3)):
+            self.assertEqual((current["queued"],current["replenished"]),(1,1))
+            for bad in (dict(queued=-1),dict(replenished=2),dict(queued=False),dict(copying=-1),dict(preventive=2),dict(preventive=True),dict(copying=3)):
                 with self.assertRaises(ValueError):client.incoming_report(owner,dev,dict(stats,**bad),0)
             self.assertEqual(usage()["preventive"],1)
             client.incoming_report(owner,dev,dict(total=0,ready=0,peers=0),0)

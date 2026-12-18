@@ -16,7 +16,8 @@ WIDTH=49156
 LANES=range(6)
 
 
-def verify(directory,delivery,*,anticipate=False):
+def verify(directory,delivery,*,anticipate=False,refill=False):
+    assert not (anticipate and refill)
     assert __debug__ and (directory/"isolated-keeper-lab").is_file()
     file=directory/"duty.json"
     assert not file.exists()
@@ -35,13 +36,15 @@ def verify(directory,delivery,*,anticipate=False):
     guest=runpy.run_path(str(HERE/"keeper-wan-ubuntu.py"))
     people=[six.identity() for _ in range(2)]
     ids=[secrets.token_hex(32) for i in LANES]+[p["endpoint"]["device"] for p in people]+[secrets.token_hex(32) for _ in (8,9)]
-    pairs={k:{} for k in range(10)}
+    if refill:ids.append(secrets.token_hex(32))
+    pairs={k:{} for k in range(len(ids))}
     for k in pairs:
         for j in range(k):
             pairs[k][j]=pairs[j][k]=secrets.token_hex(32)
     with ExitStack() as hosts:
         apps={n:hosts.enter_context(closing(six.ssh(n))) for n in (1,2,3)}
         reserves={8:apps[2],9:apps[3]}
+        if refill:reserves[10]=apps[1]
         def pid(c):return int(six.run(c,"systemctl show -p MainPID --value altnet-keeper"))
         def closed():
             for c in apps.values():quiet(c)
@@ -85,11 +88,12 @@ def verify(directory,delivery,*,anticipate=False):
             hello.update(wait_all(LANES,"hello",530))
             address=six.run(apps[1],"ip -6 -o addr show tun0 scope global|awk '{print $4}'|cut -d/ -f1")
             assert len({v["ip"] for v in hello.values()}|{address})==9
-            assert len({v["pin"] for v in hello.values()})==8
+            assert len({v["pin"] for v in hello.values()})==len(hello)
+            if refill:assert hello[10]["ip"]==address
             until=int(time.time())+2250
             cards={k:dict(address=v["ip"],pin=v["pin"],until=until,inbox=True) for k,v in hello.items()}
             def config(n):
-                return dict(sha=package["package"],size=size,n=n,wan=True,six=True,address=address,
+                return dict(sha=package["package"],size=size,n=n,wan=True,six=True,address=address,refill=refill,
                             ids=ids,pairs=pairs if n==1 else {7:pairs[7]},dest=cards,until=until,
                             crypto=dict(secret=people[n-1]["secret"],me=people[n-1]["endpoint"],peer=people[2-n]["endpoint"]))
             # На node1 запускаются последовательно два разных временных профиля.
@@ -104,10 +108,10 @@ def verify(directory,delivery,*,anticipate=False):
                     [peer]=[p for p in req["peers"] if p["peer"]==plans["0"]["owner"]]
                     [route]=peer["routes"]
                     assert route==[cards[0]["address"],cards[0]["pin"],17923]
-                    if not anticipate:peer["routes"].insert(0,route[:2]+[17908])
+                    if not anticipate and not refill:peer["routes"].insert(0,route[:2]+[17908])
                     stack.callback(revoke,c,req["owner"])
-                    assert local(c,"enroll",request=req,six=True)
-                for j in LANES:offer(j,"link",dict(plans[str(j)],testForecast=anticipate))
+                    assert local(c,"enroll",request=req,six=True,refill=refill)
+                for j in LANES:offer(j,"link",dict(plans[str(j)],testForecast=anticipate,testRefill=refill))
                 assert all(x is True for x in wait_all(LANES,"ready",450).values())
                 event("delegated")
                 send(send=True)
@@ -132,15 +136,26 @@ def verify(directory,delivery,*,anticipate=False):
                 for j,row in wait_all(LANES,"shard",220).items():
                     assert row==dict(lane=j,bytes=43*WIDTH)
                 send(activate=True)
+                if refill:handoff=receive()["handoff"]
                 sent=receive()["sent"]
                 assert sent>=6*43*WIDTH
                 event("stored",sent)
+            if refill:
+                # У службы приём привязан к tun0. Для последнего поручения
+                # меняем адрес временного отправителя, без переноса файла.
+                cfg=dict(config(1),address=hello[8]["ip"],handoff=handoff,
+                         dest={10:cards[10]},pairs={6:{10:pairs[6][10]}})
+                del cfg["crypto"]
+                with worker(apps[2],directory,cfg) as (_,receive):
+                    assert receive()==dict(assigned=True)
+                assert local(apps[1],"standby",id=uid)["refill"]==0
+                event("queuedWithoutBlocks")
             closed()
             event("allClientsExited")
             baseline={j:local(c,"standby",id=uid)["rx"] for j,c in reserves.items()}
             event("emptyReserves",len(baseline))
             # Два самых медленных узла, кроме контрольного порта роли 0.
-            lost=[1,5] if anticipate else sorted(sorted(range(1,6),key=times.get)[-2:])
+            lost=[1,5] if anticipate or refill else sorted(sorted(range(1,6),key=times.get)[-2:])
             live=sorted(set(LANES)-set(lost))
             def disconnect(roles,failed=False):
                 for j in roles:offer(j,"finish","disconnect" if failed else True)
@@ -178,6 +193,7 @@ def verify(directory,delivery,*,anticipate=False):
             check=time.monotonic()
             while time.monotonic()<deadline:
                 for j,c in reserves.items():
+                    if j==10 and len(lost)==2:continue
                     if j in ready:continue
                     lane=lost[j-8]
                     row=local(c,"status",id=uid,lane=lane,six=True)
@@ -196,7 +212,16 @@ def verify(directory,delivery,*,anticipate=False):
                     ready[j]=dict(lane=lane,sameProcess=True,digest=True,received=row["rx"]-baseline[j],
                                   switches=switches,alternateProbes=stats["probes"]-initial[j]["probes"])
                     event("restored",ready[j])
-                if len(ready)==2:break
+                if refill and len(ready)==2 and len(lost)==2:
+                    standby=local(apps[1],"standby",id=uid)
+                    if standby["refill"]==1:
+                        closed()
+                        event("refilledWithoutBlocks",dict(ready=2,standby=1))
+                        lost=lost+[3]
+                        live.remove(3)
+                        disconnect([3],True)
+                        event("thirdOffline",3)
+                if len(ready)==len(reserves):break
                 if time.monotonic()>=check:
                     closed()
                     status()
@@ -204,7 +229,7 @@ def verify(directory,delivery,*,anticipate=False):
                 time.sleep(3)
             else:raise TimeoutError("service recovery")
             closed()
-            assert sorted(r["lane"] for r in ready.values())==lost
+            assert sorted(r["lane"] for r in ready.values())==sorted(lost)
             if anticipate:
                 event("bothProtected",ready)
                 event("disconnecting",lost)
@@ -212,21 +237,27 @@ def verify(directory,delivery,*,anticipate=False):
                 closed()
                 event("twoOffline",lost)
             else:
-                assert sum(r["switches"] for r in ready.values())>=1
+                if not refill:assert sum(r["switches"] for r in ready.values())>=1
                 event("autonomousRepair",ready)
-            def read(name,roles):
-                with worker(apps[1],directory,dict(config(2),read=roles,order=uid,lost=lost)) as (_,receive):
+            def read(name,roles,host=1):
+                source=address if host==1 else hello[host+6]["ip"]
+                with worker(apps[host],directory,dict(config(2),address=source,read=roles,order=uid,lost=lost)) as (_,receive):
                     row=receive()
                 result=row["download"]
                 assert sorted(result["providers"].values())==sorted(roles) and len(roles)==4
                 assert result["bytes"]==size and result["blocks"]==43
                 assert result["verifiedHeader"] and result["gcm"] and result["sha256"]
                 event(name,row)
-            read("originalFour",live)
-            disconnect(live[2:])
-            event("fourOriginalsOffline",sorted(lost+live[2:]))
-            read("bothRebuilt",live[:2]+[8,9])
-            disconnect(live[:2])
+            if refill:
+                read("afterThirdLoss",live+[10],2)
+                read("bothRebuilt",live[:2]+[8,9])
+                disconnect(live)
+            else:
+                read("originalFour",live)
+                disconnect(live[2:])
+                event("fourOriginalsOffline",sorted(lost+live[2:]))
+                read("bothRebuilt",live[:2]+[8,9])
+                disconnect(live[:2])
         event("gatesClosed")
         closed()
         for j,c in reserves.items():assert local(c,"hello",sha=sha)==hello[j]

@@ -1367,9 +1367,9 @@ async function contactAttachment(msg,changes){
   if(!["inbox","outbox","list","offers","held","capacity","index","stripeCapacity","sixCapacity","reserveCapacity","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
   if(["pull","read","reread","append","pick","seal","stage","share"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=16384))throw Error();
   if(helper!==undefined&&(action!=="send"||!hex(helper)))throw Error();
-  if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>(stripe===true?8:2)||!helpers.every(hex)))throw Error();
+  if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>(stripe===true?10:2)||!helpers.every(hex)))throw Error();
   if(stripe!==undefined&&(stripe!==true||!["send","commit"].includes(action)||!automatic))throw Error();
-  if(plan!==undefined&&(action!=="keep"||!automatic||!Array.isArray(plan?.members)||plan.members.length>8||
+  if(plan!==undefined&&(action!=="keep"||!automatic||!Array.isArray(plan?.members)||plan.members.length>10||
      !plan.members.every(hex)||!Array.isArray(plan.hashes)||plan.hashes.length!==(plan.members.length>=6?6:3)||!plan.hashes.every(hex)))throw Error();
   if(replacement!==undefined&&(!plan||plan.lane<plan.hashes.length||!Number.isInteger(replacement)||replacement<0||replacement>=plan.hashes.length))throw Error();
   if(action==="allow"&&(automatic!==true||!Number.isSafeInteger(size)||size<=0||size>196624*8))throw Error();

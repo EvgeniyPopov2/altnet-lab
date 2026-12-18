@@ -8,6 +8,30 @@ const make=(length:number):Candidate[]=>Array.from({length},(_,i)=>({
 const settings=(nets:number[],strict=false,machines:number[]=[])=>({strict,devices:Object.fromEntries(
   nets.map((network,i)=>["d"+i,{network,machine:machines[i]??0}]))});
 const wire=18*1024**2;
+describe("Автоматическое пополнение резерва",()=>{
+  const ready=(n:number)=>make(n).map(p=>({...p,refill:true,autonomous:true,spare3:p.capacity,spare6:p.capacity}));
+  it("добавляет только по одному преемнику и сохраняет основные роли",()=>{
+    for(const n of [5,9,10,12]){
+      const group=settings([]);
+      const active=n===5?4:8;
+      const {team}=placement(ready(n),wire,group);
+      expect(team).toHaveLength(Math.min(10,n));
+      expect(team.slice(0,active)).toEqual(placement(ready(active),wire,group).team);
+    }
+  });
+  it("не расширяет план при смешанных версиях служб",()=>{
+    const peers=ready(9);
+    peers[0].refill=false;
+    expect(placement(peers,wire,settings([])).team).toHaveLength(8);
+  });
+  it("не использует псевдоним, исчерпанную квоту и повтор сети в строгом режиме",()=>{
+    const peers=ready(10);
+    peers[9].spare6=0;
+    peers[8].id=peers[0].id;
+    expect(placement(peers,wire,settings([])).team).toHaveLength(8);
+    expect(placement(ready(10),wire,settings([1,2,3,4,5,6,7,8,2,3],true)).team).toHaveLength(8);
+  });
+});
 describe("Размещение зашифрованных частей",()=>{
   it("отводит максимум две из шести частей одной сети, даже если она быстрее",()=>{
     const result=placement(make(9),wire,settings([1,1,1,1,1,2,2,3,3]));

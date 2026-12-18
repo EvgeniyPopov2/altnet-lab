@@ -4,7 +4,7 @@ import {OutageHistory} from "./placement";
 import type {Peer} from "../communities/rooms";
 import type {ContactDevice} from "./fileTransfer";
 
-export type StoragePolicy={autonomous?:boolean;delegates?:string[];keeper?:{copying?:number;preventive?:number;waiting?:number;covered?:number;autonomous?:boolean;active?:number;stored?:number;total?:number;until?:number;scope:string;paired:boolean;ready?:number;checked?:number};permanent?:boolean;background?:number;incoming?:number;outgoing?:number;exhausted?:boolean;pending?:string[];quota:number;mode:number;paused:boolean;enabled:boolean;used:number;done:number;count:number;free:number;fragments:number;reserve:number};
+export type StoragePolicy={autonomous?:boolean;delegates?:string[];keeper?:{queued?:number;replenished?:number;copying?:number;preventive?:number;waiting?:number;covered?:number;autonomous?:boolean;active?:number;stored?:number;total?:number;until?:number;scope:string;paired:boolean;ready?:number;checked?:number};permanent?:boolean;background?:number;incoming?:number;outgoing?:number;exhausted?:boolean;pending?:string[];quota:number;mode:number;paused:boolean;enabled:boolean;used:number;done:number;count:number;free:number;fragments:number;reserve:number};
 export async function storagePolicy(profile:Profile,action:"settings"|"usage"|"purge"="usage",settings?:Pick<StoragePolicy,"quota"|"mode"|"paused"|"permanent"|"background"|"autonomous"|"delegates">|{delegates:string[]}){
   const me=accountService.getSnapshot().profiles?.[profile];
   if(!me)throw Error();
@@ -29,7 +29,7 @@ export function sample<T extends Peer>(candidates:T[],seed:string,limit=6){
   }
   return [...candidates].sort((a,b)=>score(a.device)-score(b.device)).slice(0,limit);
 }
-export type Candidate=ContactDevice&{rateKiB?:number;spare3?:number;spare6?:number;network?:number;machine?:number;host?:string;pin?:string;six?:boolean;capacity:number;latency:number;stability?:number;permanent?:boolean;resilient?:boolean;autonomous?:boolean};
+export type Candidate=ContactDevice&{refill?:boolean;rateKiB?:number;spare3?:number;spare6?:number;network?:number;machine?:number;host?:string;pin?:string;six?:boolean;capacity:number;latency:number;stability?:number;permanent?:boolean;resilient?:boolean;autonomous?:boolean};
 export function choose(candidates:Candidate[],size:number,limit:2|4|6|8=2){
   const selected:Candidate[]=[];
   for(const p of [...candidates].sort((a,b)=>(b.stability??0)-(a.stability??0)||Number(!!b.permanent)-Number(!!a.permanent)||a.latency-b.latency||b.capacity-a.capacity)){

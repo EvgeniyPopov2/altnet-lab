@@ -24,6 +24,7 @@ async def main():
     assert k in (6,7)
     six=cfg.get("six") is True
     helpers=[0,1,2,3,4,5,8,9] if six else [0,2,4]
+    if cfg.get("refill"):helpers.append(10)
     a.members=[a.tags[j] for j in helpers]
     me=dict(id=a.ids[k],device=a.ids[k],certificate=a.certificate)
     c=sync.Sync(SimpleNamespace(me=me,room=False,route_current=lambda:True,bound=a.bound))
@@ -55,7 +56,15 @@ async def main():
                 await asyncio.sleep(2)
     a.get=get
     try:
-        if k==6:
+        if cfg.get("handoff"):
+            # Второй исходящий адрес тестового отправителя. Нет ключей файла.
+            job=cfg["handoff"]
+            assert k==6 and cfg["refill"] and kc.is_reserve(job) and job["plan"]["lane"]==8
+            cap=json.loads(await get(6,10,mode="reserveCapacity",target=a.tags[7]))
+            assert cap["refill"] and cap["spare6"]*1024**2>=job["size"]
+            assert await kc.push(c.copies,c.peers[a.ids[10]],cards[a.ids[10]],job)
+            reply(assigned=True)
+        elif k==6:
             plans={}
             for j in helpers:
                 proxy=SimpleNamespace(sync=SimpleNamespace(self_device=a.ids[j],peers=peers(j),mail=c.mail),owner=a.ids[j])
@@ -75,9 +84,10 @@ async def main():
                         continue
                     cap=json.loads(data)
                     assert cap["room"]>0 and cap["autonomous"]
+                    if cfg.get("refill"):assert cap["refill"]
                     rooms[j]=cap
                     return
-            await asyncio.gather(*(probe(j) for j in (helpers if six else [2,4])))
+            await asyncio.gather(*(probe(j) for j in (helpers[:8] if six else [2,4])))
             if cfg.get("anticipate"):
                 def balance():
                     proc=lab["codec"](dict(action="balance",size=a.wire,ids=a.ids,rows=rooms))
@@ -121,6 +131,7 @@ async def main():
                 if cfg.get("anticipate"):reply(measured=balance())
                 assert json.loads(await asyncio.to_thread(sys.stdin.readline))=={"activate":True}
                 await asyncio.gather(push(8),push(9))
+                if cfg.get("refill"):reply(handoff=tasks[a.tags[10]])
             else:
                 await push(0)
                 await asyncio.gather(push(2),push(4))
