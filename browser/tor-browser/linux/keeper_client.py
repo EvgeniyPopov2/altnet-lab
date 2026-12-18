@@ -82,6 +82,25 @@ def remember(sync,p,value):
         if value is not None:sync.mail.put(SLOT,"",p["dev"],value,value["until"])
 
 
+def local_capacity(copies,query,data,chosen):
+    # Только локальный ответ интерфейсу. Не доверяем меткам собеседника.
+    # Одинаковый узел Yggdrasil или сертификат у нескольких профилей
+    # нельзя учитывать как разные хранилища. Метки меняются между сеансами.
+    if query.get("mode")=="reserveCapacity":
+        info=json.loads(data)
+    elif query.get("mode") in ("capacity","stripeCapacity","sixCapacity") and "target" in query:
+        info=dict(room=int(data),permanent=False)
+    else:return data
+    if info==0:return b"0"
+    check(type(info) is dict and type(info.get("permanent")) is bool and type(info.get("room")) is int)
+    address,pin=route(*chosen[:2])
+    def marker(kind,value):
+        return hmac.digest(copies.keeper.placement_key,(kind+":"+value).encode(),"sha256").hex()
+    return json.dumps(dict(room=info["room"],permanent=info["permanent"],
+        autonomous=info.get("autonomous") is True and len(chosen)==3,
+        localHost=marker("mesh",address),localPin=marker("tls",pin)),separators=(",",":")).encode()
+
+
 async def retrieve(copies,p,query):
     sync=copies.sync
     check(not p["own"] and copies.idle())
@@ -95,11 +114,14 @@ async def retrieve(copies,p,query):
             check(sync.peers.get(p["dev"]) is p)
             result=await sync.fetch_copy(peer,None,None,attachment=query)
             check(sync.peers.get(p["dev"]) is p and copies.idle())
-            if result not in (b"[]",b"-"):return result
+            if result not in (b"[]",b"-"):return local_capacity(copies,query,result,chosen)
         except ERRORS:
             pass
     check(p.get("route") and sync.peers.get(p["dev"]) is p and copies.idle())
-    return await sync.fetch_copy(p,None,None,attachment={"mode":query["mode"]} if capacity else query)
+    endpoint=p["route"]
+    result=await sync.fetch_copy(p,None,None,attachment={"mode":query["mode"]} if capacity else query)
+    check(sync.peers.get(p["dev"]) is p and p.get("route")==endpoint)
+    return local_capacity(copies,query,result,endpoint)
 
 
 def snapshot(owner):
@@ -308,6 +330,7 @@ async def push(c,p,dst,job):
 class Publisher:
     def __init__(self,copies):
         self.copies=copies
+        self.placement_key=secrets.token_bytes(32)
         self.task=None
         self.due=0
         self.sent={}

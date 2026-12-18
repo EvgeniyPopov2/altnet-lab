@@ -3,7 +3,7 @@ import {ChevronDown,HardDrive} from "lucide-react";
 import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import {sample,storagePolicy,trusted,type StoragePolicy} from "../core/identity/custodians";
 import {helperDevices,fileTransfer,peerTag} from "../core/identity/fileTransfer";
-import type {Profile} from "../core/identity/accountService";
+import {accountService,type KeeperGroups,type Profile} from "../core/identity/accountService";
 import {fmt} from "./storageFormat";
 
 const changed="altnet-custody-settings";
@@ -80,6 +80,75 @@ export function CustodyAgent({profile}:{profile:Profile}){
   return null;
 }
 
+function KeeperNetworks({profile}:{profile:Profile}){
+  const [groups,edit]=useState<KeeperGroups>(),[busy,wait]=useState(false),[notice,say]=useState("");
+  const [open,expand]=useState(false),[page,turn]=useState(0);
+  const owner=accountService.getSnapshot().profiles?.[profile]?.id;
+  useEffect(()=>{
+    if(!owner||!open)return;
+    let active=true;
+    void accountService.keeperGroups(profile,owner).then(g=>{if(active)edit(g);},
+      ()=>{if(active)say("Не удалось открыть настройки профиля.");});
+    return ()=>{active=false;};
+  },[profile,owner,open]);
+  function change(device:string,key:"network"|"machine",value:number){
+    if(!groups)return;
+    const row=groups.devices[device]??{network:0,machine:0};
+    edit({...groups,devices:{...groups.devices,[device]:{...row,[key]:value}}});
+    say("");
+  }
+  async function save(){
+    if(!owner||!groups||busy)return;
+    wait(true);
+    try{
+      const trustedIds=new Set(helperDevices(profile,[]).filter(p=>trusted(profile,p)).map(p=>p.device));
+      const devices=Object.fromEntries(Object.entries(groups.devices).filter(([id])=>trustedIds.has(id)));
+      edit(await accountService.keeperGroups(profile,owner,{strict:groups.strict,devices}));
+      say("Сохранено только на этом устройстве.");
+    }catch{say("Не удалось сохранить. Откройте настройки заново.");}
+    finally{wait(false);}
+  }
+  const peers=open?helperDevices(profile,[]).filter(p=>trusted(profile,p)):[];
+  const at=Math.min(page,Math.max(0,Math.ceil(peers.length/8)-1));
+  const count=new Set(peers.map(p=>groups?.devices[p.device]?.network).filter(Boolean)).size;
+  return <details className="nc-networks" data-keeper-networks onToggle={e=>{
+    const active=e.currentTarget.open;
+    expand(active);
+    if(!active){edit(undefined);say("");turn(0);}
+  }}>
+    <summary><b>Сети хранителей</b><ChevronDown size={15}/></summary>
+    <small>Для автоматической отправки. Отметьте одинаковым номером общую сеть или один компьютер с несколькими профилями. Номера видны только вам. Не знаете — оставьте «Авто».</small>
+    {groups&&<>
+      <div className="nc-effective"><span>Отмечено сетей</span><b>{count}</b></div>
+      <div className="nc-keeper-list">
+        {!peers.length&&<small>Здесь появятся устройства контактов с отметкой «Доверяю».</small>}
+        {peers.slice(at*8,at*8+8).map(p=><div key={p.device}>
+          <b>{p.label}</b>
+          {(["network","machine"] as const).map(key=>{
+            const label=key==="network"?"Сеть":"Устройство";
+            return <label key={key}>{label}<select aria-label={label+" · "+p.label} disabled={busy}
+              data-keeper-group={key} value={groups.devices[p.device]?.[key]??0}
+              onChange={e=>change(p.device,key,Number(e.target.value))}>
+              <option value="0">Авто</option>
+              {Array.from({length:64},(_,i)=><option key={i} value={i+1}>№ {i+1}</option>)}
+            </select></label>;
+          })}
+        </div>)}
+      </div>
+      {peers.length>8&&<div className="nc-effective">
+        <button type="button" disabled={!at} onClick={()=>turn(at-1)}>Назад</button>
+        <span>{at+1} / {Math.ceil(peers.length/8)}</span>
+        <button type="button" disabled={(at+1)*8>=peers.length} onClick={()=>turn(at+1)}>Далее</button>
+      </div>}
+      <label><input type="checkbox" disabled={busy} checked={groups.strict} data-keeper-strict
+        onChange={e=>{edit({...groups,strict:e.target.checked});say("");}}/>Только разные отмеченные сети</label>
+      <small>{groups.strict?"Для файлов от 8 МиБ нужно минимум три сети, для остальных — две. Если их не хватает, автоматическая отправка остановится.":"Клиент учитывает общие сбои и совпадения устройств. Разные подключения к интернету не гарантированы."}</small>
+      <button type="button" disabled={busy} data-keeper-save onClick={save}>Сохранить группы</button>
+    </>}
+    {notice&&<small role="status">{notice}</small>}
+  </details>;
+}
+
 export function AttachmentStorage({profile}:{profile:Profile}){
   const [value,setValue]=useState<StoragePolicy>();
   const [draft,setDraft]=useState<Pick<StoragePolicy,"mode"|"quota"|"paused"|"background"|"permanent"|"autonomous">>();
@@ -141,6 +210,7 @@ export function AttachmentStorage({profile}:{profile:Profile}){
         </select>
       </label>
       <small>Только от контактов с отметкой «Доверяю» и при внешнем питании. Уменьшение лимита не удаляет принятые копии.</small>
+      <KeeperNetworks key={profile+accountService.getSnapshot().profiles?.[profile]?.id} profile={profile}/>
       <div className="nc-duty">
         <label><input type="checkbox" data-custody-duty disabled={!tiered} checked={tiered&&!!settings.permanent}
           onChange={e=>setDraft({...settings,permanent:e.target.checked})}/>Дежурный хранитель</label>

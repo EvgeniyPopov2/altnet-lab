@@ -33,6 +33,44 @@ class Keeper(unittest.TestCase):
             access=[dict(role=role,key=key*64,tag=key*43) for role,key in
                     [("read","1"),("proof","2"),("repair","3")]])
 
+    def test_capacity_labels_are_local_short_lived_and_not_peer_controlled(self):
+        from types import SimpleNamespace
+        copies=SimpleNamespace(keeper=SimpleNamespace(placement_key=os.urandom(32)))
+        query={"mode":"reserveCapacity"}
+        reply=json.dumps(dict(permanent=True,room=100,autonomous=True,
+            localHost="0"*64,localPin="1"*64,extra="not forwarded")).encode()
+        def info(host,pin="a",port=()):
+            return json.loads(client.local_capacity(copies,query,reply,(host,pin*64,*port)))
+        a=info("201::1")
+        self.assertEqual(set(a),{"room","permanent","autonomous","localHost","localPin"})
+        self.assertFalse(a["autonomous"])
+        self.assertTrue(info("201::1",port=(17923,))["autonomous"])
+        self.assertNotEqual(a["localHost"],"0"*64)
+        self.assertNotEqual(a["localPin"],"1"*64)
+        self.assertEqual(info("201:0::1","b")["localHost"],a["localHost"])
+        self.assertEqual(info("201::2")["localPin"],a["localPin"])
+        self.assertNotEqual(info("201::2")["localHost"],a["localHost"])
+        copies.keeper.placement_key=os.urandom(32)
+        for key in ("localHost","localPin"):self.assertNotEqual(info("201::1")[key],a[key])
+        self.assertEqual(client.local_capacity(copies,{"mode":"index"},b"[]",None),b"[]")
+        self.assertEqual(client.local_capacity(copies,query,b"0",None),b"0")
+
+    def test_capacity_query_discloses_no_group_or_recipient_to_regular_peer(self):
+        import asyncio
+        from types import SimpleNamespace
+        p=dict(own=False,dev=self.id,route=("201::2","9"*64))
+        async def fetch(peer,*args,attachment):
+            self.assertIs(peer,p)
+            self.assertEqual(attachment,{"mode":"sixCapacity"})
+            return b"120"
+        sync=SimpleNamespace(peers={self.id:p},fetch_copy=fetch)
+        copies=SimpleNamespace(sync=sync,idle=lambda:True,keeper=SimpleNamespace(placement_key=os.urandom(32)))
+        result=json.loads(asyncio.run(client.retrieve(copies,p,dict(mode="sixCapacity",target=self.origin))))
+        self.assertEqual(result["room"],120)
+        self.assertEqual(len(result["localHost"]),64)
+        self.assertNotIn(p["route"][0],str(result))
+        self.assertNotIn(p["route"][1],str(result))
+
     def finish(self):
         self.v.begin(self.meta)
         self.v.append(self.id,0,self.data)

@@ -21,6 +21,8 @@ import {validateReputationEvents,reputationGraphBundle,inspectReputationGraph,GR
 import {evaluateReputationV2,inspectReputationV2Event,inspectReputationV2HistoricalEvent} from "./reputationV2";
 import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJournal";
 
+export type KeeperGroups={strict:boolean;devices:Record<string,{network:number;machine:number}>};
+
 type RoomCommand=
   | {op:"edit";tag:string;edit:Edit}
   | {op:"incoming";id:string;device:string;token:string}
@@ -603,6 +605,40 @@ export class AccountService {
     };
     return {owner,check,signal,box:cryptoAccount.fileExchange(session,profile,peer,device,check)};
   }
+  // Локальные группы не включаются в карточки, синхронизацию или поручения.
+  async keeperGroups(profile:Profile,owner:string,update?:KeeperGroups) {
+    checkProfile(profile);
+    const signal=this.begin(),session=this.requireLive().session;
+    const guard=()=>{
+      this.guard(signal);
+      if(this.requireLive().session!==session||session.personas[profile].id!==owner||
+          this.syncProfile()!==profile)throw Error(closed);
+    };
+    guard();
+    const key="altnet.keeper-groups.v1."+await digest(profile+"|"+owner+"|"+session.deviceIds[profile]);
+    guard();
+    const raw=window.localStorage.getItem(key);
+    const groups:KeeperGroups=update??(raw===null?{strict:false,devices:{}}:
+      JSON.parse(await cryptoAccount.communityData(session,profile,"read",raw,"keeper-groups")));
+    guard();
+    if(!groups||typeof groups.strict!=="boolean"||!groups.devices||typeof groups.devices!=="object"||
+       Array.isArray(groups.devices)||Object.keys(groups.devices).length>512)throw Error("Некорректные группы хранения.");
+    const devices:KeeperGroups["devices"]={};
+    for(const [device,row] of Object.entries(groups.devices)){
+      if(!/^[a-f0-9]{64}$/.test(device)||!row||![row.network,row.machine].every(
+        n=>Number.isSafeInteger(n)&&n>=0&&n<=64))throw Error("Некорректная группа.");
+      if(row.network||row.machine)devices[device]={network:row.network,machine:row.machine};
+    }
+    const result={strict:groups.strict,devices};
+    if(update){
+      const encrypted=await cryptoAccount.communityData(session,profile,"write",JSON.stringify(result),"keeper-groups");
+      guard();
+      if(window.localStorage.getItem(key)!==raw)throw Error("Настройки изменились в другом окне.");
+      window.localStorage.setItem(key,encrypted);
+    }
+    return result;
+  }
+
   private roomWrites:Promise<void>=Promise.resolve();
   rooms(profile:Profile,owner:string,command?:RoomCommand) {
     checkProfile(profile);

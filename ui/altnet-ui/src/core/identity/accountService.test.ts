@@ -28,6 +28,34 @@ async function endpoint(sha256:string) {
 }
 
 describe("Хранилище личности и адресная книга", () => {
+  it("шифрует локальные группы хранителей и разделяет их между профилями",async()=>{
+    let active:"fast"|"anon"="anon";
+    const service=new AccountService(memory(),undefined,()=>active);
+    await service.register(opts);
+    const {anon,fast}=service.getSnapshot().profiles!;
+    const values=new Map<string,string>();
+    const localStorage={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,s:string)=>values.set(key,s)};
+    vi.stubGlobal("window",Object.assign(new EventTarget(),{localStorage}));
+    vi.stubGlobal("BroadcastChannel",undefined);
+    try{
+      const device="d".repeat(64),groups={strict:true,devices:{[device]:{network:4,machine:8}}};
+      await service.keeperGroups("anon",anon.id,groups);
+      expect(await service.keeperGroups("anon",anon.id)).toEqual(groups);
+      for(const field of [device,anon.id,"network","machine","strict"])
+        expect([...values.entries()].flat().join("")).not.toContain(field);
+      await expect(service.keeperGroups("anon",anon.id,{strict:false,devices:{[device]:{network:65,machine:0}}})).rejects.toThrow();
+      active="fast";
+      await expect(service.keeperGroups("anon",anon.id)).rejects.toThrow();
+      expect(await service.keeperGroups("fast",fast.id)).toEqual({strict:false,devices:{}});
+      active="anon";
+      expect(await service.keeperGroups("anon",anon.id)).toEqual(groups);
+      const key=Array.from(values.keys())[0];
+      values.set(key,"damaged");
+      await expect(service.keeperGroups("anon",anon.id)).rejects.toThrow();
+      service.lock();
+      await expect(service.keeperGroups("anon",anon.id,groups)).rejects.toThrow();
+    } finally {vi.unstubAllGlobals();}
+  });
   it("запоминает только доступные серверы зашифрованно, с привязкой к профилю",async()=>{
     let active:"fast"|"anon"="anon";
     const service=new AccountService(memory(),undefined,()=>active);

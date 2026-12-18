@@ -97,3 +97,12 @@
 .nc-keeper {display:grid;gap:7px;min-width:0;border-block:1px solid var(--an-border);padding:10px 0}
 .nc-keeper code {display:block;overflow-wrap:anywhere;user-select:all;font-size:12px;padding:6px 0}
 .nc-keeper summary {cursor:pointer;font-size:13px}
+
+.an-network .nc-networks{border-block:1px solid var(--q-line);margin:10px 0;padding:2px 0}
+.an-network .nc-networks summary{justify-content:space-between}
+.an-network .nc-networks label{display:flex;align-items:center;gap:6px;margin:9px 0;font-size:12px}
+.nc-keeper-list{max-height:265px;overflow:auto;scrollbar-width:thin}
+.nc-keeper-list>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px;padding:10px 2px 2px;border-top:1px solid var(--q-line)}
+.nc-keeper-list b{grid-column:1/-1;font-size:12px;overflow-wrap:anywhere}
+.an-network .nc-keeper-list label{flex-direction:column;align-items:stretch;min-width:0;font-size:11px}
+.an-network .nc-keeper-list select{width:100%;min-width:0;min-height:32px}

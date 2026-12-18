@@ -142,6 +142,38 @@ describe("Вложения для одного устройства",()=>{
     expect(await api.heal(held,contacts,misses)).toBe(true);
     expect(seen).toEqual([0,8,16,24,32,40]);
   });
+  it("разносит полные копии в анонимном профиле без выдачи меток и без скрытого перехода на прямую отправку",async()=>{
+    const {sender,b}=await pair();
+    const ctrl=new AbortController();
+    const helpers=["1","2","3"].map(k=>({id:k.repeat(64),device:k.repeat(64)}));
+    const tags=await Promise.all(helpers.map(peerTag));
+    const devices=Object.fromEntries(helpers.map((p,j)=>[p.device,{network:j===2?2:1,machine:0}]));
+    vi.spyOn(accountService,"fileContact").mockReturnValue({box:sender,check:vi.fn(),owner:"",signal:ctrl.signal});
+    vi.spyOn(accountService,"getSnapshot").mockReturnValue({
+      profiles:{anon:{contacts:helpers.map(p=>({id:p.id,devices:[{id:p.device}]}))}},
+      reputation:{anon:helpers.map(p=>({id:p.id,kind:"person",mark:"trusted"}))}
+    } as unknown as ReturnType<typeof accountService.getSnapshot>);
+    vi.spyOn(accountService,"keeperGroups").mockResolvedValue({strict:true,devices});
+    const sends:string[][]=[],queries:string[][]=[];
+    const batch=async(_store:string,[{key,value}]:{key:string;value:{helpers:string[];profile:string}}[])=>{
+      expect(value.profile).toBe("anon");
+      if(key==="capacity")queries.push(Object.keys(value).sort());
+      else if(key==="send"){
+        for(const field of ["network","machine","strict","localHost","localPin"])expect(value).not.toHaveProperty(field);
+        sends.push(value.helpers);
+      }else throw Error("Непредвиденный запрос");
+      return [new TextEncoder().encode(key==="capacity"?"1":"ok").buffer];
+    };
+    vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+    const api=fileTransfer("anon",b.person.id,b.device,ctrl.signal,"dm",undefined,true);
+    await api.send(undefined,()=>{},"проверка");
+    expect(sends[0]).toHaveLength(2);
+    expect(sends[0]).toContain(tags[2]);
+    devices[helpers[2].device].network=1;
+    await expect(api.send(undefined,()=>{},"повтор")).rejects.toThrow("Недостаточно хранителей");
+    expect(sends).toHaveLength(1);
+    expect(queries).toEqual(Array(6).fill(["device","issuer","profile"]));
+  });
   it("выбирает шесть независимых владельцев и считает только их собственные подтверждения",async()=>{
     const {sender,b}=await pair();
     const c=new AbortController();
@@ -152,6 +184,7 @@ describe("Вложения для одного устройства",()=>{
       profiles:{anon:{contacts:helpers.map(p=>({id:p.id,devices:[{id:p.device}]}))}},
       reputation:{anon:helpers.map(p=>({id:p.id,kind:"person",mark:"trusted"}))}
     } as unknown as ReturnType<typeof accountService.getSnapshot>);
+    vi.spyOn(accountService,"keeperGroups").mockResolvedValue({strict:false,devices:{}});
     const content=new Uint8Array(8*1024**2+1);
     const cid=await fileDigest(content);
     const replies=helpers.map(p=>p.id);

@@ -134,6 +134,48 @@ class Run:
     def local(self,k,other,action,payload=b"",**kw):
         return store.local(dict(profile="fast",owner=self.ids[k],issuer=self.ids[other],device=self.ids[other],action=action,**kw),payload)
 
+    def permit(self):
+        for k in self.roles:
+            if k>=6:continue
+            self.local(k,6,"settings",quota=1024,permanent=True,mode=2,paused=False,background=100)
+            self.local(k,6,"held",automatic=True)
+        return True
+
+    async def place(self):
+        import keeper_client
+        c=self.clients[6]
+        rows=[]
+        for j in range(6):
+            dial=sync.Sync.open_peer
+            original=c.open_peer
+            c.open_peer=MethodType(FunctionType(dial.__code__,dict(dial.__globals__,PORT=self.routes[j][2])),c)
+            try:
+                reply=await keeper_client.retrieve(c.copies,c.peers[self.ids[j]],
+                    dict(mode="reserveCapacity",target=self.tags[7]))
+            finally:c.open_peer=original
+            data=json.loads(reply)
+            assert data["room"]>0
+            rows.append(data)
+        for key in ("localHost","localPin"):
+            assert len({r[key] for r in rows})==3 and all(rows[j][key]==rows[j+1][key] for j in (0,2,4))
+        proc=codec(dict(action="place",size=self.wire,ids=self.ids,rows=rows))
+        choice=json.loads(proc.stdout.readline())
+        assert not proc.wait(timeout=20)
+        return choice
+
+    async def pair(self,offline):
+        sources={}
+        for lane,tag in enumerate(self.members):
+            j=self.tags.index(tag)
+            if j in offline:continue
+            [row]=json.loads(await self.get(7,j,mode="index"))
+            assert row["lane"]==lane and row["lanes"]==3
+            if sources:assert i==row["id"] and h==row["header"]
+            else:i,h=row["id"],row["header"]
+            sources[lane]=j
+        assert len(sources)==2
+        return await self.download(i,h,sources,3)
+
     def send(self):
         proc=codec(dict(self.cfg["crypto"],action="send",size=self.size))
         info=json.loads(proc.stdout.readline())
@@ -308,6 +350,12 @@ async def main():
         cfg=json.loads(line)
         cmd=cfg["cmd"]
         if cmd=="link":result=lab.link(cfg)
+        elif cmd=="permit":result=lab.permit()
+        elif cmd=="place":result=await lab.place()
+        elif cmd=="members":
+            lab.members=[lab.tags[j] for j in cfg["picks"]]
+            result=True
+        elif cmd=="pair":result=await lab.pair(cfg["offline"])
         elif cmd=="send":result=lab.send()
         elif cmd=="deposit":result=await lab.deposit(cfg["k"])
         elif cmd=="standby":result=await lab.standby(cfg["k"])

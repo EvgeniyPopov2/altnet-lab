@@ -1,6 +1,7 @@
-import {STRIPE_MIN,stripeWidth,stripeSize,threshold,assemble,validPlan,collectPair,recoverLane,type Provider,type Plan} from "./stripes";
+import {STRIPE_MIN,stripeWidth,threshold,assemble,validPlan,collectPair,recoverLane,type Provider,type Plan} from "./stripes";
 import {replacement} from "./reserve";
-import {choose,distinctSample,observation,smallTeam,teamWithReserve,trusted,type Candidate} from "./custodians";
+import {placement,spread} from "./placement";
+import {distinctSample,observation,trusted,type Candidate} from "./custodians";
 import {streamFile,largeFile} from "./largeTransfer";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
 import { prepareAttachment, requireCleanAttachment } from "../security/cdr";
@@ -30,7 +31,7 @@ const kindsByType = (type:string) => (Object.keys(kinds) as FileKind[]).find(k=>
 const decoder=new TextDecoder("utf-8",{fatal:true});
 
 export function fileTransfer(profile:Profile,issuer:string,device:string,signal:AbortSignal,scope="dm",helper?:Peer,automatic=false) {
-  const {check,box,signal:session}=accountService.fileContact(profile,issuer,device);
+  const {owner,check,box,signal:session}=accountService.fileContact(profile,issuer,device);
   const history=observation(session,profile);
   if(helper?.id===issuer)throw Error("Хранитель должен быть другим участником.");
   const backup=helper&&accountService.fileContact(profile,helper.id,helper.device);
@@ -68,19 +69,21 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   async function assign(size:number,id:string){
     if(helper)return {helpers:[await peerTag(helper)]};
     if(!automatic)return {};
-    const candidates:Candidate[]=[];
-    const shortlist=distinctSample(pool(),id,size>=STRIPE_MIN?12:6);
-    const modern:Candidate[]=[];
+    const groups=await accountService.keeperGroups(profile,owner);
+    guard();
+    const candidates:Candidate[]=[],up:string[]=[],down:string[]=[];
+    const all=pool();
+    const shortlist=spread(distinctSample(all,id,all.length),groups).slice(0,size>=STRIPE_MIN?12:6);
     const six=size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=6;
     const reserve=six&&new Set(shortlist.map(p=>p.id)).size>6;
-    const smallReserve=profile==="fast"&&!six&&size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=4;
     const striped=size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=3;
     for(let i=0;i<shortlist.length;i+=2){
       await Promise.all(shortlist.slice(i,i+2).map(async p=>{
         try{
           const start=performance.now();
           let capable=six;
-          let resilient=reserve||smallReserve,permanent=false,autonomous=false;
+          let resilient=reserve||profile==="fast",permanent=false,autonomous=false;
+          let host:string|undefined,pin:string|undefined;
           let reply:ArrayBuffer|undefined;
           if(resilient){
             try{reply=await remote(p,"reserveCapacity");}
@@ -93,36 +96,35 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
             capable=false;
             reply=await remote(p,"stripeCapacity");
           }
+          up.push(p.device);
           const raw=decoder.decode(reply);
           let cap=Number(raw);
-          if(resilient){
+          if(resilient||profile==="fast"){
             const status=JSON.parse(raw);
             if(!status||typeof status.permanent!=="boolean")return;
             cap=status.room;permanent=status.permanent;autonomous=status.autonomous===true;
+            if(profile==="fast"){
+              if(!hash(status.localHost)||!hash(status.localPin))return;
+              host=status.localHost;pin=status.localPin;
+            }
           }
           history.note(p,Number.isInteger(cap)&&cap>0&&cap<=4096);
           if(Number.isInteger(cap)&&cap>0&&cap<=4096){
-            const candidate={...p,resilient,permanent,autonomous,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
+            const candidate={...p,resilient,permanent,autonomous,host,pin,six:capable,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
             candidates.push(candidate);
-            if(capable)modern.push(candidate);
           }
-        }catch{guard();history.note(p,false);}
+        }catch{guard();history.note(p,false);if(!up.includes(p.device))down.push(p.device);}
       }));
-      if(reserve?teamWithReserve(modern,stripeSize(size,6)).length===8:six?choose(modern,stripeSize(size,6),6).length===6:striped?choose(candidates,stripeSize(size),4).length===4:choose(candidates,size).length===2)break;
     }
-    if(six){
-      const eligible=modern.filter(p=>trusted(profile,p));
-      const larger=teamWithReserve(eligible,stripeSize(size,6));
-      if(larger.length>=7)return {automatic:true,stripe:true,helpers:await Promise.all(larger.map(peerTag))};
-      const team=choose(eligible,stripeSize(size,6),6);
-      if(team.length===6)return {automatic:true,stripe:true,helpers:await Promise.all(team.map(peerTag))};
-    }
-    if(striped){
-      const team=smallTeam(candidates,stripeSize(size)).filter(p=>trusted(profile,p));
-      if(team.length>=3)return {automatic:true,stripe:true,helpers:await Promise.all(team.map(peerTag))};
-    }
-    const selected=choose(candidates,size).filter(p=>trusted(profile,p));
-    return {automatic:true,helpers:await Promise.all(selected.map(peerTag))};
+    guard();
+    history.outages.record(up,down);
+    const {team,count}=placement(candidates.filter(p=>trusted(profile,p)),size,groups,history.outages);
+    if(groups.strict&&team.length<(size>=STRIPE_MIN?3:2))
+      throw Error("Недостаточно хранителей в разных отмеченных сетях. Проверьте раздел «Помощь друзьям».");
+    const helpers=await Promise.all(team.map(peerTag));
+    guard();
+    if(team.some(p=>!trusted(profile,p)))throw Error("Список доверенных хранителей изменился.");
+    return {automatic:true,...(count>=3?{stripe:true}:{}),helpers};
   }
   async function directory(){
     const rows:{id:string;header:string;source:Provider}[]=[];

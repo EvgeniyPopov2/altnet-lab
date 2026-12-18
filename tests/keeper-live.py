@@ -107,7 +107,7 @@ class Offline:
                 p=c.peers[self.ids[j]]
                 assert p["route"] is None
                 capacity=await keeper.retrieve(c.copies,p,dict(mode="sixCapacity",target=self.tags[7]))
-                assert int(capacity)>0
+                assert json.loads(capacity)["room"]>0
                 if self.cfg.get("rebalance") and j==5:
                     info=json.loads(await keeper.retrieve(c.copies,p,dict(mode="reserveCapacity",target=self.tags[7])))
                     assert info["permanent"] and info["autonomous"] and info["room"]>0

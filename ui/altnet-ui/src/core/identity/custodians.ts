@@ -1,5 +1,6 @@
 import {accountService,type Profile} from "./accountService";
 import {workspaceRecords} from "../nativeWorkspaceRecords";
+import {OutageHistory} from "./placement";
 import type {Peer} from "../communities/rooms";
 import type {ContactDevice} from "./fileTransfer";
 
@@ -28,7 +29,7 @@ export function sample<T extends Peer>(candidates:T[],seed:string,limit=6){
   }
   return [...candidates].sort((a,b)=>score(a.device)-score(b.device)).slice(0,limit);
 }
-export type Candidate=ContactDevice&{capacity:number;latency:number;stability?:number;permanent?:boolean;resilient?:boolean;autonomous?:boolean};
+export type Candidate=ContactDevice&{network?:number;machine?:number;host?:string;pin?:string;six?:boolean;capacity:number;latency:number;stability?:number;permanent?:boolean;resilient?:boolean;autonomous?:boolean};
 export function choose(candidates:Candidate[],size:number,limit:2|4|6|8=2){
   const selected:Candidate[]=[];
   for(const p of [...candidates].sort((a,b)=>(b.stability??0)-(a.stability??0)||Number(!!b.permanent)-Number(!!a.permanent)||a.latency-b.latency||b.capacity-a.capacity)){
@@ -44,6 +45,7 @@ export function choose(candidates:Candidate[],size:number,limit:2|4|6|8=2){
 // рейтинг и журнал. За один интервал учитываем максимум один успешный ответ.
 type Sample={seen:number;last:number;score:number;hasParts:boolean};
 const sessions=new WeakMap<AbortSignal,Map<string,Sample>>();
+const faults=new WeakMap<AbortSignal,Map<Profile,OutageHistory>>();
 export function observation(signal:AbortSignal,profile:Profile){
   let history=sessions.get(signal);
   if(!history){
@@ -54,12 +56,19 @@ export function observation(signal:AbortSignal,profile:Profile){
       signal.addEventListener("abort",()=>map.clear(),{once:true});
     }
   }
+  const profiles=faults.get(signal)??new Map<Profile,OutageHistory>();
+  if(!signal.aborted&&!faults.has(signal)){
+    faults.set(signal,profiles);
+    signal.addEventListener("abort",()=>{for(const r of profiles.values())r.clear();profiles.clear();},{once:true});
+  }
+  if(!profiles.has(profile))profiles.set(profile,new OutageHistory());
   const key=(p:Peer)=>[profile,p.id,p.device].join("|");
   const current=(p:Peer)=>{
     const row=history.get(key(p));
     if(row&&performance.now()-row.last<15*60000)return row;
   };
   return {
+    outages:profiles.get(profile)!,
     note(p:Peer,ok:boolean,hasParts?:boolean){
       if(signal.aborted)return;
       const row=current(p);

@@ -205,7 +205,7 @@ print(json.dumps([n for _,n in json.loads(row[0])] if row else []))
         finally:run(c,"sudo -n systemctl stop "+unit+" || ! systemctl is-active --quiet "+unit)
 
 
-def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,three=False,rebalance=False,forecast=False):
+def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,three=False,rebalance=False,forecast=False,diverse=False):
     st=time.monotonic()
     ids=[secrets.token_hex(32) for i in range(6)]
     people=[identity() for _ in range(2)]
@@ -263,7 +263,7 @@ def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,thre
                 h=hashlib.sha256(tar.read_bytes()).hexdigest()
                 assert run(c,f'cd {at} && test "$(sha256sum node.tar.xz|cut -d" " -f1)" = {h} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',timeout=120)=='v24.13.0'
         worker(a)
-        info=dict(n=n,address=address,size=size,sha=sha,ids=ids,keeper=keeper,autonomous=autonomous,three=three,rebalance=rebalance)
+        info=dict(n=n,address=address,size=size,sha=sha,ids=ids,keeper=keeper,autonomous=autonomous,three=three or diverse,rebalance=rebalance)
         if n!=3:info['crypto']=dict(secret=people[n-1]['secret'],me=people[n-1]['endpoint'],peer=people[2-n]['endpoint'])
         if rebalance and n==2:
             info["mailKey"]=secrets.token_hex(32)
@@ -276,6 +276,21 @@ def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,thre
         for n in (1,2,3):
             assert request(n,cmd="link",pairs={k:pairs[k] for k,h in enumerate(hosts) if h==n},routes=routes)
         event("ready",True)
+        if diverse:
+            for n in (1,2,3):assert request(n,cmd="permit")
+            choice=request(1,cmd="place")
+            picks=choice["selected"]
+            assert sorted(hosts[k] for k in picks)==[1,2,3] and all(0<=k<6 for k in picks)
+            event("placement",choice)
+            for n in (1,2,3):assert request(n,cmd="members",picks=picks)
+            event("encrypted",request(1,cmd="send")["blocks"])
+            for k in picks:event("part",request(hosts[k],cmd="deposit",k=k))
+            assert request(1,cmd="finish") and apps[1].output.channel.recv_exit_status()==0
+            event("lostGroup",dict(senderOffline=True,keepers=lost))
+            event("received",request(2,cmd="pair",offline=lost))
+            for n in (2,3):assert request(n,cmd="finish")
+            report["accepted"]=True
+            return
         if autonomous:
             # До генерации файла завершаем процесс обоих хранителей третьей ВМ.
             ctl="sudo -n -u altnet-keeper python3 -IB /usr/local/lib/altnet-keeper/keeper_service.py "
@@ -431,18 +446,20 @@ if __name__=="__main__":
     rebalance=forecast or sys.argv[-1:]==["--rebalance"]
     three=rebalance or sys.argv[-1:]==["--all-closed"]
     autonomous=three or sys.argv[-1:] in (["--autonomous"],["--autonomous-rotate"])
-    rotated=sys.argv[-1:] in (["--keeper-rotate"],["--autonomous-rotate"],["--forecast-rotate"])
+    diverse=sys.argv[-1:] in (["--diverse"],["--diverse-rotate"])
+    rotated=sys.argv[-1:] in (["--diverse-rotate"],["--keeper-rotate"],["--autonomous-rotate"],["--forecast-rotate"])
     reserve=sys.argv[-1:]==["--reserve"]
-    keeper=autonomous or rotated or sys.argv[-1:]==["--keeper"]
-    if reserve or keeper:sys.argv.pop()
+    keeper=autonomous or (rotated and not diverse) or sys.argv[-1:]==["--keeper"]
+    if reserve or keeper or diverse:sys.argv.pop()
     if len(sys.argv)!=5:raise SystemExit("Укажите каталог сборки, число байт и два различных номера от 0 до 5")
     out=Path(sys.argv[1]).resolve(strict=True)
     size=int(sys.argv[2])
     lost=list(map(int,sys.argv[3:]))
     assert len(set(lost))==2 and all(k in range(6) for k in lost)
-    assert 8*1024**2<=size<=(30*1024**2 if reserve or keeper else 3*1024**3)
+    assert 8*1024**2<=size<=(30*1024**2 if reserve or keeper or diverse else 3*1024**3)
+    if diverse:assert lost==[2,3]
     if keeper:assert lost==([1,4] if autonomous else [0,1]) and (out/"isolated-keeper-lab").is_file()
-    name="six-"+str(size)+"-"+"".join(map(str,lost))+("-reserve" if reserve else "-forecast" if forecast else "-rebalance" if rebalance else "-closed" if three else "-autonomous" if autonomous else "-keeper" if keeper else "")
+    name="six-"+str(size)+"-"+"".join(map(str,lost))+("-diverse" if diverse else "-reserve" if reserve else "-forecast" if forecast else "-rebalance" if rebalance else "-closed" if three else "-autonomous" if autonomous else "-keeper" if keeper else "")
     assert not (out/(name+".json")).exists()
     tar=out/'node-v24.13.0-linux-x64.tar.xz'
     assert hashlib.sha256(tar.read_bytes()).hexdigest()=="e798599612f4bb71333a3397ab0d095fd62214e115aea45aa858a145fc72d67e"
@@ -458,8 +475,8 @@ if __name__=="__main__":
         bundle:true,format:'cjs',platform:'node',write:false,plugins:[{name:'lab',setup(build){
           build.onResolve({filter:/(accountService|nativeWorkspaceRecords)$/},()=>({path:'bridge',namespace:'lab'}));
           build.onLoad({filter:/.*/,namespace:'lab'},()=>({contents:
-            'export const workspaceRecords=()=>globalThis.labRecords;export const accountService={fileContact:(...a)=>globalThis.labAccount.fileContact(...a),getSnapshot:()=>globalThis.labAccount.getSnapshot()};'}));
+            'export const workspaceRecords=()=>globalThis.labRecords;export const accountService={keeperGroups:(...a)=>globalThis.labAccount.keeperGroups(...a),fileContact:(...a)=>globalThis.labAccount.fileContact(...a),getSnapshot:()=>globalThis.labAccount.getSnapshot()};'}));
         }}]}).then(bundle=>process.stdout.write(bundle.outputFiles[0].contents));
     """],cwd=repo/'ui/altnet-ui')
     (out/"codec.cjs").write_bytes(code)
-    step(size,name,lost,reserve,keeper,rotated,autonomous,three,rebalance,forecast)
+    step(size,name,lost,reserve,keeper,rotated,autonomous,three,rebalance,forecast,diverse)

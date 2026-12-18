@@ -30,6 +30,46 @@ async function main(){
   const {size,action,ids}=cfg;
   const unit=PART+16,w=stripeWidth(cfg.lanes??6),total=Math.ceil(size/PART);
   const fragments=(span)=>ids.map(i=>[i,read(span*w)]);
+  if(action==="place"){
+    // Передаём ответы установленных клиентов по тому же контракту, что и панель.
+    // Сначала проверяем назначение, затем send/receive ниже шифруют и сверяют весь файл.
+    const contacts=ids.slice(0,6).map(id=>({id,devices:[{id}]}));
+    const tags=await Promise.all(contacts.map(({id})=>peerTag({id,device:id})));
+    const signal=new AbortController().signal;
+    let groups={strict:false,devices:{}},selected;
+    const target=await peerTag({id:ids[7],device:ids[7]});
+    globalThis.labAccount={
+      getSnapshot:()=>({profiles:{fast:{id:ids[6],deviceId:ids[6],contacts}},
+        reputation:{fast:contacts.map(({id})=>({kind:"person",id,mark:"trusted"}))}}),
+      keeperGroups:async()=>groups,
+      fileContact:()=>({owner:ids[6],signal,check:()=>{},box:{encode:async()=>({id:"a".repeat(64),bytes:new ArrayBuffer(size)})}})
+    };
+    globalThis.labRecords={linuxSites:true,batch:async(_,[{key,value}])=>{
+      if(key==="reserveCapacity"&&value.target===target&&value.issuer===value.device){
+        const row=cfg.rows[ids.indexOf(value.device)];
+        if(!row)throw Error();
+        return [new TextEncoder().encode(JSON.stringify(row)).buffer];
+      }
+      if(key!=="send"||!value.stripe||!value.automatic||
+        Object.keys(value).some(k=>!["profile","issuer","device","automatic","stripe","helpers","id","bytes"].includes(k)))throw Error();
+      selected=value.helpers.map(t=>tags.indexOf(t));
+      if(selected.length!==3||Math.min(...selected)<0||new Set(selected.map(j=>j>>1)).size!==3)throw Error();
+      return [new TextEncoder().encode("ok").buffer];
+    }};
+    const transfer=fileTransfer("fast",ids[7],ids[7],signal,"dm",undefined,true);
+    const check=()=>transfer.send(undefined,()=>{},"placement");
+    await check();
+    const auto=selected;
+    groups={strict:true,devices:Object.fromEntries(contacts.map(({id},j)=>[id,{network:1+(j>>1),machine:0}]))};
+    await check();
+    const strict=selected;
+    for(const device of Object.values(groups.devices))device.network=1;
+    let refused=false;
+    try{await check();}catch(e){if(!String(e).includes("Недостаточно хранителей"))throw e;refused=true;}
+    if(!refused)throw Error();
+    write(JSON.stringify({selected:auto,strict,refused,localHosts:3,profiles:6})+"\n");
+    return;
+  }
   if(action==="heal"){
     // Вне Firefox подменяем только хранилище тестовых контактов и IPC панели.
     // Реальные запросы выполняет установленный клиент в worker.py на каждой ВМ.
