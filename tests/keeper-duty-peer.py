@@ -1,0 +1,93 @@
+"""Временные отправитель и получатель. Между отправкой и чтением оба процесса завершаются."""
+import asyncio
+import json
+from pathlib import Path
+import runpy
+import sys
+import time
+import traceback
+from types import SimpleNamespace
+
+lab=runpy.run_path(str(Path.cwd()/"worker.py"))
+import keeper_client as kc
+import contact_sync as sync
+from fast_replicas import FastCopies
+
+def reply(**data):
+    print(json.dumps(data),flush=True)
+
+
+async def main():
+    cfg=json.loads(sys.stdin.readline())
+    a=lab["Run"](cfg)
+    [k]=a.roles
+    assert k in (6,7)
+    a.members=[a.tags[j] for j in (0,2,4)]
+    me=dict(id=a.ids[k],device=a.ids[k],certificate=a.certificate)
+    c=sync.Sync(SimpleNamespace(me=me,room=False,route_current=lambda:True,bound=a.bound))
+    c.copies=FastCopies(c,{})
+    cards={a.ids[int(i)]:v for i,v in cfg["dest"].items()}
+    def lookup(slot,dev):
+        assert slot==kc.SLOT
+        return cards.get(dev)
+    c.mail=SimpleNamespace(get=lookup)
+    def peers(j):
+        return {a.ids[int(n)]:dict(id=a.ids[int(n)],dev=a.ids[int(n)],own=False,
+                route=None,key=bytes.fromhex(pair)) for n,pair in cfg["pairs"][str(j)].items()}
+    c.peers=peers(k)
+    dials=0
+    dial=c.open_peer
+    async def open_peer(chosen):
+        nonlocal dials
+        dials+=1
+        assert chosen[2]==kc.PORT
+        return await dial(chosen)
+    c.open_peer=open_peer
+    async def get(who,j,**q):
+        assert who==k
+        if "span" in q:q["batch"]=1
+        for seq in range(4):
+            try:return await kc.retrieve(c.copies,c.peers[a.ids[j]],q)
+            except kc.ERRORS:
+                if seq==3:raise
+                await asyncio.sleep(1)
+    a.get=get
+    try:
+        if k==6:
+            plans={}
+            for j in (0,2,4):
+                proxy=SimpleNamespace(sync=SimpleNamespace(self_device=a.ids[j],peers=peers(j),mail=c.mail),owner=a.ids[j])
+                plans[j],_=kc.inbox_request(proxy,cards[a.ids[j]],a.tags,cfg["until"])
+            reply(enroll=plans)
+            assert json.loads(await asyncio.to_thread(sys.stdin.readline))=={"send":True}
+            item=a.send()
+            tasks=dict(kc.scheduled(a.ids[k],set(a.members)))
+            assert len(tasks)==3 and item["blocks"]==43
+            reply(order=item["id"],digests=[tasks[t]["digest"] for t in a.members])
+            async def push(j):
+                job=tasks[a.tags[j]]
+                for seq in range(6):
+                    try:
+                        if await kc.push(c.copies,c.peers[a.ids[j]],cards[a.ids[j]],job):return
+                    except kc.ERRORS:
+                        if seq==5:raise
+                        await asyncio.sleep(2)
+                raise TimeoutError()
+            await push(0)
+            await asyncio.gather(push(2),push(4))
+            reply(sent=c.copies.outgoingBytes)
+        else:
+            before=time.monotonic()
+            result=await a.pair(cfg["offline"])
+            assert c.copies.incomingBytes>=2*a.total*98312
+            reply(download=result,dials=dials,seconds=round(time.monotonic()-before,2))
+    finally:
+        c.mail=None
+        await c.close()
+
+
+if __name__=="__main__":
+    try:asyncio.run(main())
+    except Exception as e:
+        reply(failed=type(e).__name__,where=[[Path(f.filename).name,f.lineno] for f in traceback.extract_tb(e.__traceback__)[-7:]])
+        sys.exit(1)

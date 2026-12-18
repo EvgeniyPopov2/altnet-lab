@@ -20,7 +20,7 @@ class Gate:
         key=re.fullmatch(r"tls://127\.0\.0\.1:17910\?key=([a-f0-9]{64})",uri)
         assert key
         source=(HERE/"keeper-wan-gate.py").read_text("utf-8")
-        self.i,self.o,_=client.exec_command("sudo -n -u debian-tor timeout 1350 python3 -IBu -c "+shlex.quote(source),timeout=30)
+        self.i,self.o,_=client.exec_command("sudo -n -u debian-tor timeout 1830 python3 -IBu -c "+shlex.quote(source),timeout=30)
         stack.callback(self.close)
         self.invite=dict(json.loads(self.o.readline()),key=key[1],code=code,n=slot)
     def exchange(self,slot,**request):

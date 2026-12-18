@@ -576,6 +576,7 @@ class Sync:
         self.copy_wake=asyncio.Event()
         self.handlers=set()
         self.receivers=set()
+        self.keeper_streams={}
         self.server=None
         self.worker=None
         self.directory_worker=None
@@ -731,8 +732,8 @@ class Sync:
             self.deferred.clear()
         return next(iter(self.updates.values()),None)
 
-    async def read(self,reader):
-        n=int.from_bytes(await asyncio.wait_for(reader.readexactly(4),5),"big")
+    async def read(self,reader,timeout=5):
+        n=int.from_bytes(await asyncio.wait_for(reader.readexactly(4),timeout),"big")
         check(0<n<=LIMIT)
         return json.loads(await asyncio.wait_for(reader.readexactly(n),5))
 
@@ -825,6 +826,24 @@ class Sync:
             else:sock.close()
             raise
 
+    def release_stream(self,slot):
+        entry=self.keeper_streams.pop(slot,None)
+        if entry:
+            reader,writer,left,timer=entry
+            timer.cancel()
+            if not reader.at_eof() and not writer.is_closing():return reader,writer,left
+            writer.close()
+
+    def drop_stream(self,slot):
+        entry=self.release_stream(slot)
+        if entry:entry[1].close()
+
+    def save_stream(self,slot,reader,writer,left):
+        self.drop_stream(slot)
+        if len(self.keeper_streams)>=4:self.drop_stream(next(iter(self.keeper_streams)))
+        timer=asyncio.get_running_loop().call_later(12,self.drop_stream,slot)
+        self.keeper_streams[slot]=(reader,writer,left,timer)
+
     async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None,select=None,permitted=None,progress=None,attachment=None):
         # Свой запрос в отдельном потоке TLS. Репутация, приглашения и звук не ждут файл.
         check(not p.get("own") and self.copies and self.copies.idle())
@@ -834,8 +853,18 @@ class Sync:
             check(self.copies.idle() and p.get("route")==chosen and (permitted is None or permitted()))
         check_route()
         w=None
+        slot=None
+        left=0
+        # Только служба с подтверждённым маршрутом, одной парой и одним вложением.
+        if (len(chosen)==3 and isinstance(attachment,dict) and attachment.get("mode") in ("forward","share")
+                and "part" in attachment and valid_id(attachment.get("id")) and valid_id(attachment.get("origin"))):
+            slot=(chosen,p["dev"],p["key"],attachment["mode"],attachment["id"],attachment["origin"])
         async def begin():
-            nonlocal w
+            nonlocal w,left
+            saved=self.release_stream(slot) if slot else None
+            if saved:
+                reader,w,left=saved
+                return await request(reader)
             reader,w=await self.open_peer(chosen)
             challenge=(await self.read(reader))["challenge"]
             check(valid_id(challenge))
@@ -848,6 +877,11 @@ class Sync:
             check_route()
             p["slice_route"]=chosen if response.get("slices") is True else None
             if permitted is not None:check(response.get("slices") is True)
+            if slot and response.get("parts1") is True:left=16
+            return await request(reader)
+
+        async def request(reader):
+            check_route()
             request={"cid":cid,"auto":size is not None,**({"via":True} if via else {})}
             if select is not None and size is None and not via and response.get("slices") is True:
                 request["select"]=select
@@ -884,7 +918,12 @@ class Sync:
                     self.copies.incomingBytes+=len(part)
                     data.extend(part)
                 return bytes(data)
-            return await asyncio.wait_for(body(),75)
+            result=await asyncio.wait_for(body(),75)
+            if slot and left>1:
+                check_route()
+                self.save_stream(slot,reader,w,left-1)
+                w=None
+            return result
         except (OSError,asyncio.TimeoutError):
             self.copies.window.resources.observe(0,0,True)
             raise
@@ -974,5 +1013,6 @@ class Sync:
         for task in tasks:task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
         if self.copies:await self.copies.close()
+        for slot in list(self.keeper_streams):self.drop_stream(slot)
         if self.mail:self.mail.db.close()
 

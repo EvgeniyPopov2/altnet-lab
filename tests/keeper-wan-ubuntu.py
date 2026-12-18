@@ -25,7 +25,7 @@ def stage(name):
 
 def modules():
     h=hashlib.sha256()
-    for name in ("contact_sync","fast_replicas","network_store","attachment_store","keeper_client",
+    for name in ("contact_sync","fast_replicas","network_store","attachment_store","keeper_client","keeper_service",
                  "replica_car","bridge_route","site_onion"):
         src=(SCRIPTS if name in ("bridge_route","site_onion") else LINUX)/(name+".py")
         h.update(hashlib.sha256(src.read_bytes().replace(b"\r\n",b"\n")).digest())
@@ -76,7 +76,7 @@ async def run(cfg,root,stack):
     # Временный процесс, без установки службы и без открытых входящих портов.
     unit="altnet-keeper-qa-"+str(os.getpid())
     proc=subprocess.Popen(["sudo","-n","systemd-run","--unit="+unit,"--quiet","--pipe","--collect",
-             "--property=RuntimeMaxSec=1100",ygg,"-useconf"],stdin=subprocess.PIPE,
+             "--property=RuntimeMaxSec=1700",ygg,"-useconf"],stdin=subprocess.PIPE,
              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def stop():
         if proc.poll() is None:
@@ -97,6 +97,14 @@ async def run(cfg,root,stack):
     assert ipaddress.ip_address(ip) in ipaddress.ip_network("200::/8")
     def count(k):return int(Path("/sys/class/net/tun0/statistics/"+k+"_bytes").read_text())
     rx,tx=count("rx"),count("tx")
+    if cfg.get("duty") is True:
+        task=runpy.run_path(str(HERE/"keeper-duty-ubuntu.py"))
+        await task["serve"](root,ip,slot,lambda k:count(k)-(rx if k=="rx" else tx))
+        stop()
+        assert not Path("/sys/class/net/tun0").exists()
+        assert await slot("closed",True)
+        stage("share served, isolated mesh stopped")
+        return
     sys.path[:0]=[str(LINUX),str(SCRIPTS)]
     worker=runpy.run_path(str(HERE/"attachment-six-lab.py"))
     lab=worker["Run"](dict(job,wan=True,n=cfg["n"],modules=str(LINUX),address=ip,three=True))

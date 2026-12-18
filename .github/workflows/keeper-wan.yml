@@ -1,13 +1,13 @@
 name: AltNet encrypted keeper WAN test
 on:
   push:
-    branches: ['qa/keeper-wan-20261218-*']
+    branches: ['qa/keeper-wan-20261218-*', 'qa/keeper-stream-20261218-*']
 permissions:
   contents: read
 jobs:
   keeper:
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: true
       matrix:

@@ -319,9 +319,9 @@ async def push(c,p,dst,job):
             allowed()
             await sync.write(w,dict(pos=pos,length=len(payload)))
             w.write(payload)
-            await asyncio.wait_for(w.drain(),15)
+            await asyncio.wait_for(w.drain(),40)
             c.outgoingBytes+=len(payload)
-            state=await sync.read(r)
+            state=await sync.read(r,timeout=45)
             check(type(state["pos"]) is int and pos<state["pos"]<=total)
         return state["ready"]
     finally:w.close()
@@ -376,6 +376,7 @@ class Publisher:
             token=(peer,job["id"],dst["pin"])
             if token in self.sent:continue
             self.sent[token]=now+60
+            before=c.outgoingBytes
             try:
                 if await asyncio.wait_for(push(c,p,dst,job),120):
                     self.sent[token]=now+900
@@ -383,6 +384,7 @@ class Publisher:
                 self.due=time.monotonic()+1
                 break
             except ERRORS:
+                if c.outgoingBytes>before:self.sent.pop(token,None)
                 self.due=time.monotonic()+5
                 break
 

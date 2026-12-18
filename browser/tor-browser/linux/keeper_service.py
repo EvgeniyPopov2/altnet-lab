@@ -451,7 +451,7 @@ class Vault:
         require(entry and json.loads(entry[0])["origin"]==source["peer"] and type(pos) is int)
         require(type(size) is int and 0<size<=8*entry[1] and size+pos*entry[1]<=entry[2])
 
-    def inspect(self):
+    def inspect(self,resuming=()):
         # Короткая фоновая проверка и немедленное обнаружение пропавших блоков.
         now=int(time.time())
         jobs=[]
@@ -471,7 +471,7 @@ class Vault:
                     self.db.execute("UPDATE orders SET cursor=? WHERE id=?",(end%last,i))
                     if bad:self.rewind(i,last)
                 if not bad:continue
-            elif now-touched<min(1800,45*(2**min(6,attempts))):
+            elif i not in resuming and now-touched<min(1800,45*(2**min(6,attempts))):
                 # Назначенную резервную роль наполняет только сама служба.
                 # Не ждём тайм-аут отправителя между успешными порциями.
                 if attempts or not self.db.execute("SELECT 1 FROM promotions WHERE id=?",(i,)).fetchone():continue
@@ -649,8 +649,8 @@ def proof(key,label):
     return base64.urlsafe_b64encode(hmac.digest(key,label.encode(),"sha256")).rstrip(b"=").decode()
 
 
-async def read_json(reader):
-    size=int.from_bytes(await asyncio.wait_for(reader.readexactly(4),5),"big")
+async def read_json(reader,timeout=6):
+    size=int.from_bytes(await asyncio.wait_for(reader.readexactly(4),timeout),"big")
     require(0<size<=32768)
     data=json.loads(await asyncio.wait_for(reader.readexactly(size),6))
     require(isinstance(data,dict))
@@ -671,28 +671,48 @@ class Server:
         self.pin=fingerprint(vault.root)
         self.clients=0
         self.watches={}
+        self.repairs={}
+        self.resuming=set()
         with vault.db:vault.db.execute("UPDATE spares SET suspect=NULL WHERE suspect IS NOT NULL")
         self.lock=asyncio.Lock()
 
-    async def request_piece(self,source,dst,query,expected):
+    async def connect(self,source,dst):
         addr,pin,port=checked_destination(dst)
         iface,own=self.endpoint
         require(addr!=own)
         sock=socket.socket(socket.AF_INET6,socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,iface.encode()+b"\x00")
-        sock.bind((own,0))
-        sock.setblocking(False)
         writer=None
         try:
-            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,port)),4)
-            r,writer=await asyncio.open_connection(sock=sock,ssl=self.outgoing,server_hostname="",ssl_handshake_timeout=5)
+            sock.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,iface.encode()+b"\x00")
+            sock.bind((own,0))
+            sock.setblocking(False)
+            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,port)),6)
+            r,writer=await asyncio.open_connection(sock=sock,ssl=self.outgoing,server_hostname="",ssl_handshake_timeout=7)
             require(hmac.compare_digest(hashlib.sha256(writer.get_extra_info("ssl_object").getpeercert(True)).hexdigest(),pin))
             challenge=ident((await read_json(r))["challenge"])
             key=bytes.fromhex(source["outbound"])
             nonce=secrets.token_hex(32)
             await write_json(writer,dict(mend1=True,tag=source["caller"],nonce=nonce,until=source["until"],
                 proof=proof(key,"mend-login:"+challenge+pin)))
-            require(hmac.compare_digest((await read_json(r))["proof"],proof(key,"mend-server:"+nonce+challenge+pin)))
+            reply=await read_json(r)
+            require(hmac.compare_digest(reply["proof"],proof(key,"mend-server:"+nonce+challenge+pin)))
+            return r,writer,reply.get("parts1") is True
+        except BaseException:
+            if writer:writer.close()
+            else:sock.close()
+            raise
+
+    async def request_piece(self,source,dst,query,expected):
+        # Повторно используем только соединение текущего ремонта. Опросы,
+        # другие поручения и другие маршруты никогда не получают этот поток.
+        streams=self.repairs.get(query["id"]) if query["mode"]=="share" else None
+        slot=(source["tag"],tuple(dst))
+        saved=streams.pop(slot,None) if streams is not None else None
+        if saved and (saved[0].at_eof() or saved[1].is_closing()):
+            saved[1].close()
+            saved=None
+        r,writer,again=saved or await self.connect(source,dst)
+        try:
             async with self.lock:
                 require(self.vault.lease(source["tag"])==source)
                 self.vault.charge(expected,False)
@@ -702,10 +722,26 @@ class Server:
             if query["mode"]=="probe" and size==7:
                 async with self.lock:self.vault.charge(size-expected,False)
             else:require(size==expected)
-            return await asyncio.wait_for(r.readexactly(size),18)
+            data=await asyncio.wait_for(r.readexactly(size),45)
+            if again and streams is not None:
+                streams[slot]=(r,writer,again)
+                writer=None
+            return data
         finally:
             if writer:writer.close()
-            else:sock.close()
+
+    async def collect(self,sources,query,expected):
+        # Максимум два чтения одновременно, включая схему 4 из 6.
+        # При ошибке дожидаемся отмены второго запроса до закрытия каналов.
+        result=[]
+        for start in range(0,len(sources),2):
+            tasks=[asyncio.create_task(self.request_piece(p,r,query,expected))
+                   for _,p,r in sources[start:start+2]]
+            try:result.extend(await asyncio.gather(*tasks))
+            finally:
+                for task in tasks:task.cancel()
+                await asyncio.gather(*tasks,return_exceptions=True)
+        return result
 
     async def survey(self,i,origin,members,count):
         async with self.lock:
@@ -779,6 +815,14 @@ class Server:
             await asyncio.sleep(10)
 
     async def mend(self,i,row,members):
+        require(i not in self.repairs)
+        self.repairs[i]={}
+        try:await self.mend_parts(i,row,members)
+        finally:
+            for _,writer,_ in self.repairs.pop(i).values():writer.close()
+
+    async def mend_parts(self,i,row,members):
+        started=time.monotonic()
         needed=4 if row["lanes"]==6 else 2
         async with self.lock:
             state=self.vault.db.execute("""SELECT attempts,preventive.id IS NOT NULL
@@ -804,23 +848,29 @@ class Server:
                     if len(fallback)<needed:raise
                     direct=None
             if not direct:
-                blocks=[await self.request_piece(p,r,q,width*span) for lane,p,r in fallback]
+                blocks=await self.collect(fallback,q,width*span)
                 data=restore(row["lanes"],row["lane"],[lane for lane,p,r in fallback],blocks)
             selected=[direct] if direct else fallback
             async with self.lock:
                 require(all(self.vault.lease(p["tag"])==p for lane,p,r in selected))
                 require(self.vault.gap(i,row)==(pos,span,width))
                 if (await self.commit(i,pos,data))["ready"]:return
+            # Длинная передача уступает очередь другим поручениям. Сохранённая
+            # порция не считается ошибкой и не включает задержку после отказа.
+            if time.monotonic()-started>=90:break
+        self.resuming.add(i)
 
     async def maintain(self):
         while True:
             require(mesh()==self.endpoint)
             async with self.lock:
                 self.vault.prune()
-                jobs=self.vault.inspect()
+                jobs=self.vault.inspect(self.resuming)
+                self.resuming.intersection_update(i for i,_,_ in jobs)
             for i,row,members in jobs[:2]:
+                self.resuming.discard(i)
                 try:
-                    await asyncio.wait_for(self.mend(i,row,members),90)
+                    await asyncio.wait_for(self.mend(i,row,members),165)
                 except FAILURES:
                     async with self.lock:
                         with self.vault.db:
@@ -849,12 +899,38 @@ class Server:
             async with self.lock:
                 self.vault.pending(tag,offer["id"],pos,size)
                 self.vault.charge(size,False)
-            data=await asyncio.wait_for(r.readexactly(size),30)
+            data=await asyncio.wait_for(r.readexactly(size),45)
             async with self.lock:
                 require(hmac.compare_digest(key,self.vault.reader_key(tag)))
                 self.vault.pending(tag,offer["id"],pos,size)
                 state=await self.commit(offer["id"],pos,data)
             await write_json(w,state)
+
+    async def serve_parts(self,r,w,tag,request,key,repair):
+        scope=None
+        for seq in range(16):
+            require(set(request)=={"attachment"})
+            query=request["attachment"]
+            mode=query["mode"]
+            current=(mode,query.get("id"),query.get("origin"))
+            if seq:require(scope==current)
+            # Повторно проверяем разрешение даже на уже открытом TLS.
+            async with self.lock:
+                if repair:
+                    base,until=repair
+                    require(mode in ("share","probe") and time.time()<until)
+                    require(hmac.compare_digest(base,bytes.fromhex(self.vault.lease(tag)["inbound"])))
+                else:require(hmac.compare_digest(key,self.vault.reader_key(tag)))
+                data=self.vault.read(tag,query)
+                self.vault.charge(len(data),True)
+            await write_json(w,{"bytes":len(data)})
+            w.write(data)
+            await asyncio.wait_for(w.drain(),40)
+            if mode not in ("forward","share") or "part" not in query or seq==15:
+                await asyncio.wait_for(r.read(1),8)
+                return
+            scope=current
+            request=await read_json(r,30)
 
     async def session(self,r,w):
         # Обычный обмен copy1 поверх TLS 1.3. Для управляющего доступа
@@ -883,24 +959,14 @@ class Server:
             else:key=self.secret if control else self.vault.reader_key(tag)
         prefix="mend" if mend else "copy"
         require(hmac.compare_digest(msg["proof"],proof(key,prefix+"-login:"+challenge+self.pin)))
-        await write_json(w,dict(proof=proof(key,prefix+"-server:"+nonce+challenge+self.pin)))
+        reply=dict(proof=proof(key,prefix+"-server:"+nonce+challenge+self.pin))
+        if not control:reply["parts1"]=True
+        await write_json(w,reply)
         if not control:
             request=await read_json(r)
             if not mend and set(request)=={"offer"}:
                 return await self.incoming(r,w,tag,key,request["offer"])
-            require(set(request)=={"attachment"})
-            async with self.lock:
-                if mend:
-                    require(request["attachment"]["mode"] in ("share","probe") and time.time()<msg["until"])
-                    require(hmac.compare_digest(base,bytes.fromhex(self.vault.lease(tag)["inbound"])))
-                else:require(hmac.compare_digest(key,self.vault.reader_key(tag)))
-                data=self.vault.read(tag,request["attachment"])
-                self.vault.charge(len(data),True)
-            await write_json(w,{"bytes":len(data)})
-            w.write(data)
-            await asyncio.wait_for(w.drain(),20)
-            await asyncio.wait_for(r.read(1),8)
-            return
+            return await self.serve_parts(r,w,tag,request,key,(base,msg["until"]) if mend else None)
         for _ in range(512):
             request=await read_json(r)
             if set(request)=={"block","pos","length"}:

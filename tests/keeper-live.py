@@ -134,9 +134,9 @@ class Offline:
         assert target==tag
         original=c.read
         interrupted=False
-        async def disconnect(reader):
+        async def disconnect(reader,**limits):
             nonlocal interrupted
-            reply=await original(reader)
+            reply=await original(reader,**limits)
             if reply.get("pos")==8:
                 interrupted=True
                 raise ConnectionResetError()
