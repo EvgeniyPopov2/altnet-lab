@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as tmp:
 """
 
 
-def rebalance_test(apps,request,event,status,item,reopen):
+def rebalance_test(apps,request,event,status,item,reopen,forecast,rotated):
     total=item["blocks"]
     assert re.fullmatch("[0-9a-f]{64}",item["id"])
     assert [status(n)["ready"] for n in (1,2,3)]==[1,1,0]
@@ -120,26 +120,77 @@ print(h.hexdigest())
         if o.readline().strip()!="ready":raise RuntimeError(e.read().decode()[-400:])
         original=digest(2)
         event("fourthServiceReady",True)
-        action(2,"stop")
-        action(3,"restart")
-        wait_for(lambda r:r["suspect"]==1,90)
-        spare()
-        action(2,"start")
-        wait_for(lambda r:r["suspect"]==0,75)
-        spare()
-        event("shortOutageNoTransfer",True)
-        t=time.monotonic()
-        action(2,"stop")
-        wait_for(lambda r:r["suspect"]==1,100)
-        event("longOutageDetected",round(time.monotonic()-t,2))
-        spare()
-        v=wait_for(lambda r:r["ready"]==1 and r["covered"]==1,180)
-        duration=round(time.monotonic()-t,2)
-        assert duration>=60 and v["reserved"]==v["waiting"]==0
-        assert original==digest(3) and len(original)==64
-        assert run(c,"systemctl show -p ActiveState --value altnet-keeper")=="inactive"
-        event("autonomousReplacement",dict(seconds=duration,blocks=total,lane=1,sources=[0,2],
-              sha256Matched=True,received=v["received"]-baseline,oldKeeperOffline=True))
+        if forecast:
+            def history():
+                script="""import json,sqlite3
+db=sqlite3.connect('file:/var/lib/altnet-keeper/vault.sqlite?mode=ro',uri=True)
+row=db.execute('SELECT history FROM observations').fetchone()
+print(json.dumps([n for _,n in json.loads(row[0])] if row else []))
+"""
+                return json.loads(run(apps[3].c,"sudo -n -u altnet-keeper python3 -IB -c "+shlex.quote(script)))
+            # После запуска четвёртой роли дождаться полноценного наблюдения.
+            action(3,"restart")
+            wait_for(lambda r:history()[-1:]==[-1],100)
+            spare()
+            event("healthyBaseline",True)
+            for cycle in (1,2):
+                action(2,"stop")
+                wait_for(lambda r:r["suspect"]==1 and history()[-1:]==[1],110)
+                spare()
+                action(2,"start")
+                t=time.monotonic()
+                event("briefLossRecovered",cycle)
+                if cycle==1:
+                    wait_for(lambda r:r["suspect"]==0 and history()[-3:]==[-1,1,-1],80)
+                    spare()
+                    event("shortOutageNoTransfer",True)
+                    # История остаётся в базе. Таймер длительного отказа сбрасывается.
+                    action(3,"restart")
+                    assert history()[-3:]==[-1,1,-1]
+                    event("observationsSurvivedRestart",True)
+                else:
+                    before=status(2)["sent"]
+            v=wait_for(lambda r:r["ready"]==1 and r["preventive"]==1,140)
+            elapsed=round(time.monotonic()-t,2)
+            assert v["reserved"]==v["waiting"]==v["copying"]==0 and v["covered"]==1
+            assert run(c,"systemctl show -p ActiveState --value altnet-keeper")=="active"
+            assert original==digest(3)==digest(2) and len(original)==64
+            assert total*98312<=status(2)["sent"]-before<total*98312+1024
+            assert total*98312<=v["received"]-baseline<total*98312+1024
+            event("copiedBeforeLoss",dict(secondsFromReturn=elapsed,blocks=total,lane=1,sha256Matched=True,
+                  received=v["received"]-baseline,originalOnline=True))
+            action(2,"stop")
+            action(3,"restart")
+            assert status(3)["preventive"]==1 and original==digest(3)
+            event("originalNowOffline",True)
+            if rotated:
+                # После раннего переноса оставляем ещё и без третьей
+                # исходной роли. Доступны ровно одна исходная часть и резерв.
+                run(c,"sudo -n systemctl stop "+unit)
+                assert not run(c,"ss -H -ltn 'sport = :17908'")
+                assert run(c,"systemctl show -p ActiveState --value altnet-keeper")=="inactive"
+                event("twoOriginalsOffline",[1,2])
+        else:
+            action(2,"stop")
+            action(3,"restart")
+            wait_for(lambda r:r["suspect"]==1,90)
+            spare()
+            action(2,"start")
+            wait_for(lambda r:r["suspect"]==0,75)
+            spare()
+            event("shortOutageNoTransfer",True)
+            t=time.monotonic()
+            action(2,"stop")
+            wait_for(lambda r:r["suspect"]==1,100)
+            event("longOutageDetected",round(time.monotonic()-t,2))
+            spare()
+            v=wait_for(lambda r:r["ready"]==1 and r["covered"]==1,180)
+            duration=round(time.monotonic()-t,2)
+            assert duration>=60 and v["reserved"]==v["waiting"]==0
+            assert original==digest(3) and len(original)==64
+            assert run(c,"systemctl show -p ActiveState --value altnet-keeper")=="inactive"
+            event("autonomousReplacement",dict(seconds=duration,blocks=total,lane=1,sources=[0,2],
+                  sha256Matched=True,received=v["received"]-baseline,oldKeeperOffline=True))
         reopen()
         event("recipientReopened",request(2,cmd="recovered"))
         assert request(2,cmd="finish") and apps[2].output.channel.recv_exit_status()==0
@@ -154,7 +205,7 @@ print(h.hexdigest())
         finally:run(c,"sudo -n systemctl stop "+unit+" || ! systemctl is-active --quiet "+unit)
 
 
-def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,three=False,rebalance=False):
+def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,three=False,rebalance=False,forecast=False):
     st=time.monotonic()
     ids=[secrets.token_hex(32) for i in range(6)]
     people=[identity() for _ in range(2)]
@@ -251,7 +302,7 @@ def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,thre
             assert request(1,cmd="enroll",k=2)["ready"]==1
             event("receivedWhileClosed",request(1,cmd="intake",verify=True))
             if rebalance:
-                rebalance_test(apps,request,event,status,item,reopen)
+                rebalance_test(apps,request,event,status,item,reopen,forecast,rotated)
                 report["accepted"]=True
                 return
             assert [status(n)["ready"] for n in (1,2,3)]==[1,1,1]
@@ -376,10 +427,11 @@ print(count)
 
 if __name__=="__main__":
     if not __debug__:raise SystemExit("Требуются проверки assert")
-    rebalance=sys.argv[-1:]==["--rebalance"]
+    forecast=sys.argv[-1:] in (["--forecast"],["--forecast-rotate"])
+    rebalance=forecast or sys.argv[-1:]==["--rebalance"]
     three=rebalance or sys.argv[-1:]==["--all-closed"]
     autonomous=three or sys.argv[-1:] in (["--autonomous"],["--autonomous-rotate"])
-    rotated=sys.argv[-1:] in (["--keeper-rotate"],["--autonomous-rotate"])
+    rotated=sys.argv[-1:] in (["--keeper-rotate"],["--autonomous-rotate"],["--forecast-rotate"])
     reserve=sys.argv[-1:]==["--reserve"]
     keeper=autonomous or rotated or sys.argv[-1:]==["--keeper"]
     if reserve or keeper:sys.argv.pop()
@@ -390,7 +442,7 @@ if __name__=="__main__":
     assert len(set(lost))==2 and all(k in range(6) for k in lost)
     assert 8*1024**2<=size<=(30*1024**2 if reserve or keeper else 3*1024**3)
     if keeper:assert lost==([1,4] if autonomous else [0,1]) and (out/"isolated-keeper-lab").is_file()
-    name="six-"+str(size)+"-"+"".join(map(str,lost))+("-reserve" if reserve else "-rebalance" if rebalance else "-closed" if three else "-autonomous" if autonomous else "-keeper" if keeper else "")
+    name="six-"+str(size)+"-"+"".join(map(str,lost))+("-reserve" if reserve else "-forecast" if forecast else "-rebalance" if rebalance else "-closed" if three else "-autonomous" if autonomous else "-keeper" if keeper else "")
     assert not (out/(name+".json")).exists()
     tar=out/'node-v24.13.0-linux-x64.tar.xz'
     assert hashlib.sha256(tar.read_bytes()).hexdigest()=="e798599612f4bb71333a3397ab0d095fd62214e115aea45aa858a145fc72d67e"
@@ -410,4 +462,4 @@ if __name__=="__main__":
         }}]}).then(bundle=>process.stdout.write(bundle.outputFiles[0].contents));
     """],cwd=repo/'ui/altnet-ui')
     (out/"codec.cjs").write_bytes(code)
-    step(size,name,lost,reserve,keeper,rotated,autonomous,three,rebalance)
+    step(size,name,lost,reserve,keeper,rotated,autonomous,three,rebalance,forecast)

@@ -219,6 +219,10 @@ def incoming_report(owner,device,stats,until):
     with closing(store.database("fast",owner)) as db,db:
         waiting,covered=stats.get("waiting",0),stats.get("covered",0)
         check(all(type(count) is int and 0<=count<=32 for count in (waiting,covered)))
+        copying,preventive=stats.get("copying",0),stats.get("preventive",0)
+        check(all(type(count) is int and 0<=count<=32 for count in (copying,preventive)))
+        check(preventive<=covered and copying+preventive<=stats["total"])
+        db.execute("INSERT OR REPLACE INTO keeper_forecast VALUES(?,?,?)",(device,copying,preventive))
         db.execute("INSERT OR REPLACE INTO keeper_spares VALUES(?,?,?)",(device,waiting,covered))
         db.execute("INSERT OR REPLACE INTO keeper_report VALUES(?,?,?,?,?)",
                    (device,stats["peers"],stats["ready"],stats["total"],until))

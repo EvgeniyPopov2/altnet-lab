@@ -210,6 +210,11 @@ class Vault:
             id TEXT PRIMARY KEY,proposal TEXT NOT NULL,until INTEGER NOT NULL,size INTEGER NOT NULL,suspect INTEGER);
           CREATE TABLE IF NOT EXISTS promotions(
             id TEXT PRIMARY KEY REFERENCES orders ON DELETE CASCADE,proposal TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS observations(
+            id TEXT PRIMARY KEY REFERENCES spares ON DELETE CASCADE,
+            stamp BLOB NOT NULL,updated INTEGER NOT NULL,history TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS preventive(
+            id TEXT PRIMARY KEY REFERENCES promotions ON DELETE CASCADE);
           CREATE TABLE IF NOT EXISTS meter(id INTEGER PRIMARY KEY,month TEXT,rx INTEGER,tx INTEGER);
           INSERT OR IGNORE INTO meter VALUES(1,'',0,0);
         """)
@@ -267,7 +272,52 @@ class Vault:
         return [json.loads(packed) for packed, in self.db.execute(
             "SELECT proposal FROM spares WHERE until>? ORDER BY rowid",(int(time.time()),))]
 
-    def promote(self,job,lane):
+    def route_stamp(self,job):
+        # Продление тех же прав не стирает наблюдения. При смене адреса,
+        # ключа или участника начинаем заново. Исходные адреса не дублируем.
+        records={peer:json.loads(r) for peer,r in self.db.execute(
+            "SELECT peer,record FROM leases WHERE until>?",(int(time.time()),))}
+        primary=job["plan"]["members"][:len(job["plan"]["hashes"])]
+        routes=[(peer,records[peer]["routes"],records[peer]["inbound"]) for peer in primary]
+        return hashlib.sha256(json.dumps(routes,separators=(",",":")).encode()).digest()
+
+    def forecast(self,job,sources,busy,stamp,now):
+        # Храним только последние восемь проверок конкретного поручения.
+        # -1 означает полный комплект, число от 0 до 5 — одну пропавшую роль.
+        i=job["id"]
+        plan=job["plan"]
+        count=len(plan["hashes"])
+        if plan["lane"]!=count:return None  # Второй резерв оставляем на случай реальной потери.
+        missing=set(range(count))-sources.keys()
+        if busy or len(missing)>1 or any(plan["members"][n]!=p["peer"] for n,p,_ in sources.values()):
+            with self.db:self.db.execute("DELETE FROM observations WHERE id=?",(i,))
+            return None
+        row=self.db.execute("SELECT stamp,history FROM observations WHERE id=?",(i,)).fetchone()
+        history=json.loads(row[1]) if row and row[0]==stamp else []
+        if history:
+            gap=now-history[-1][0]
+            if gap<0 or gap>600:history=[]
+            elif gap<20:return None
+        history=[v for v in history[-7:] if now-v[0]<=900]
+        history.append([now,next(iter(missing),-1)])
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO observations VALUES(?,?,?,?)",
+                            (i,stamp,now,json.dumps(history,separators=(",",":"))))
+        if missing:return None
+        # Считаем только отдельные исчезновения одной роли между полными
+        # комплектами. Первичная рассылка и серия пропусков подряд не подходят.
+        events=[]
+        for _,value in history:
+            if not events or events[-1]!=value:events.append(value)
+        if len(events)>=5 and events[-5:]==[-1,events[-2],-1,events[-2],-1]:
+            return events[-2]
+
+    def forecast_counts(self):
+        copying,protected=self.db.execute("""SELECT count(*)-coalesce(sum(ready),0),coalesce(sum(ready),0)
+            FROM preventive JOIN objects USING(id) WHERE until>?""",(int(time.time()),)).fetchone()
+        return dict(copying=copying,preventive=protected)
+
+    def promote(self,job,lane,*,preventive=False):
         i=job["id"]
         row=self.db.execute("SELECT proposal FROM spares WHERE id=? AND until>?",(i,int(time.time()))).fetchone()
         require(row and json.loads(row[0])==job and self.authorized_spare(job))
@@ -286,6 +336,7 @@ class Vault:
             self.db.execute("INSERT INTO orders(id,members,touched) VALUES(?,?,0)",
                             (i,json.dumps(plan["members"])))
             self.db.execute("INSERT INTO promotions VALUES(?,?)",(i,row[0]))
+            if preventive:self.db.execute("INSERT INTO preventive VALUES(?)",(i,))
         del meta["access"]
         return meta
 
@@ -330,7 +381,7 @@ class Vault:
         n,ready=self.db.execute("SELECT count(*),coalesce(sum(ready),0) FROM orders JOIN objects USING(id)").fetchone()
         waiting=self.db.execute("SELECT count(*) FROM spares WHERE until>?",(int(time.time()),)).fetchone()[0]
         covered=self.db.execute("SELECT count(*) FROM promotions JOIN objects USING(id) WHERE ready=1 AND until>?",(int(time.time()),)).fetchone()[0]
-        return dict(total=n,ready=ready,waiting=waiting,covered=covered,peers=self.db.execute("SELECT count(*) FROM leases WHERE until>?",(int(time.time()),)).fetchone()[0])
+        return dict(total=n,ready=ready,waiting=waiting,covered=covered,**self.forecast_counts(),peers=self.db.execute("SELECT count(*) FROM leases WHERE until>?",(int(time.time()),)).fetchone()[0])
 
     def rules(self,row,members,seat=None):
         now=int(time.time())
@@ -420,7 +471,10 @@ class Vault:
                     self.db.execute("UPDATE orders SET cursor=? WHERE id=?",(end%last,i))
                     if bad:self.rewind(i,last)
                 if not bad:continue
-            elif now-touched<min(1800,45*(2**min(6,attempts))):continue
+            elif now-touched<min(1800,45*(2**min(6,attempts))):
+                # Назначенную резервную роль наполняет только сама служба.
+                # Не ждём тайм-аут отправителя между успешными порциями.
+                if attempts or not self.db.execute("SELECT 1 FROM promotions WHERE id=?",(i,)).fetchone():continue
             row=json.loads(meta)
             if row["lanes"]>1:jobs.append((i,row,json.loads(members)))
         return jobs
@@ -448,7 +502,7 @@ class Vault:
         used,count,ready=self.db.execute("SELECT coalesce(sum(size),0),count(*),coalesce(sum(ready),0) FROM objects").fetchone()
         reserved,waiting=self.db.execute("SELECT coalesce(sum(size),0),count(*) FROM spares").fetchone()
         return dict(month=old,received=rx,sent=tx,used=used+reserved,items=count+waiting,ready=ready,
-                    reserved=reserved,waiting=waiting,capacity=self.quota,budget=self.budget,
+                    reserved=reserved,waiting=waiting,capacity=self.quota,budget=self.budget,**self.forecast_counts(),
                     suspect=self.db.execute("SELECT count(suspect) FROM spares").fetchone()[0],
                     covered=self.db.execute("SELECT count(*) FROM promotions JOIN objects USING(id) WHERE ready=1").fetchone()[0])
 
@@ -464,6 +518,7 @@ class Vault:
         now=int(time.time())
         with self.db:
             self.db.execute("DELETE FROM leases WHERE until<=?",(now,))
+            self.db.execute("DELETE FROM observations WHERE updated<? OR updated>?",(now-600,now))
             self.db.execute("DELETE FROM spares WHERE until<=? OR NOT EXISTS(SELECT 1 FROM leases)",(now,))
             self.db.execute("""DELETE FROM objects WHERE until<=? OR
                 (id IN (SELECT id FROM orders) AND NOT EXISTS(SELECT 1 FROM leases))""",(now,))
@@ -652,7 +707,7 @@ class Server:
             if writer:writer.close()
             else:sock.close()
 
-    async def survey(self,i,origin,members,count,ignore=None):
+    async def survey(self,i,origin,members,count):
         async with self.lock:
             entries={p:self.vault.lease(tag) for p,tag in self.vault.db.execute(
                 "SELECT peer,tag FROM leases WHERE until>?",(int(time.time()),)) if p in members}
@@ -675,19 +730,27 @@ class Server:
             results.extend(await asyncio.gather(*(probe(*item) for item in tasks[n:n+2])))
         sources={}
         for result in results:
-            if result and result!="working" and result[0]!=ignore:
-                sources.setdefault(result[0],result)
+            if result and result!="working":
+                # Сохраняем ответ резерва, если часть уже продублирована.
+                lane,entry,_=result
+                if lane not in sources or entry["peer"]!=members[lane]:sources[lane]=result
         return sources,"working" in results
 
     async def check_reserve(self,job,watch):
         plan=job["plan"]
-        async with self.lock:require(self.vault.authorized_spare(job))
-        sources,working=await self.survey(job["id"],job["origin"],plan["members"],len(plan["hashes"]))
-        lane=watch.observe(plan,sources,working,time.monotonic())
-        if lane is None:return
         async with self.lock:
+            require(self.vault.authorized_spare(job))
+            stamp=self.vault.route_stamp(job)
+        sources,working=await self.survey(job["id"],job["origin"],plan["members"],len(plan["hashes"]))
+        async with self.lock:
+            require(self.vault.authorized_spare(job) and self.vault.route_stamp(job)==stamp)
             require(all(self.vault.lease(p["tag"])==p for _,p,_ in sources.values()))
-            self.vault.promote(job,lane)
+            lane=watch.observe(plan,sources,working,time.monotonic())
+            if lane is not None:
+                self.vault.promote(job,lane)
+                return
+            risk=self.vault.forecast(job,sources,working,stamp,int(time.time()))
+            if risk is not None:self.vault.promote(job,risk,preventive=True)
 
     async def patrol(self):
         async with self.lock:pending={j["id"]:j for j in self.vault.watches()}
@@ -702,6 +765,9 @@ class Server:
             try:await asyncio.wait_for(self.check_reserve(job,watch),25)
             except FAILURES:
                 watch.observe(job["plan"],{},True,time.monotonic())
+                async with self.lock:
+                    with self.vault.db:
+                        self.vault.db.execute("DELETE FROM observations WHERE id=?",(job["id"],))
             if watch.lane!=previous:
                 async with self.lock:
                     with self.vault.db:
@@ -715,19 +781,32 @@ class Server:
     async def mend(self,i,row,members):
         needed=4 if row["lanes"]==6 else 2
         async with self.lock:
-            state=self.vault.db.execute("SELECT attempts FROM orders WHERE id=?",(i,)).fetchone()
+            state=self.vault.db.execute("""SELECT attempts,preventive.id IS NOT NULL
+                FROM orders LEFT JOIN preventive USING(id) WHERE orders.id=?""",(i,)).fetchone()
             require(state)
-            attempt=state[0]
-        available,_=await self.survey(i,row["origin"],members,row["lanes"],row["lane"])
+            attempt,preventive=state
+        available,_=await self.survey(i,row["origin"],members,row["lanes"])
+        original=available.pop(row["lane"],None)
         sources=list(available.values())
-        require(len(sources)>=needed)
-        start=attempt%len(sources)
-        selected=(sources[start:]+sources[:start])[:needed]
+        # При раннем копировании нужен всего один поток. При пропаже
+        # устройства добираем оставшиеся блоки из независимых ролей.
+        direct=original if preventive and (not attempt or len(sources)<needed) else None
+        require(direct or len(sources)>=needed)
+        start=attempt%max(len(sources),1)
+        fallback=(sources[start:]+sources[:start])[:needed]
         for _ in range(16):
             async with self.lock:pos,span,width=self.vault.gap(i,row)
             q=dict(mode="share",id=i,origin=row["origin"],part=pos,span=span,batch=1)
-            blocks=[await self.request_piece(p,r,q,width*span) for lane,p,r in selected]
-            data=restore(row["lanes"],row["lane"],[lane for lane,p,r in selected],blocks)
+            if direct:
+                _,p,r=direct
+                try:data=await self.request_piece(p,r,q,width*span)
+                except FAILURES:
+                    if len(fallback)<needed:raise
+                    direct=None
+            if not direct:
+                blocks=[await self.request_piece(p,r,q,width*span) for lane,p,r in fallback]
+                data=restore(row["lanes"],row["lane"],[lane for lane,p,r in fallback],blocks)
+            selected=[direct] if direct else fallback
             async with self.lock:
                 require(all(self.vault.lease(p["tag"])==p for lane,p,r in selected))
                 require(self.vault.gap(i,row)==(pos,span,width))

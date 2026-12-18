@@ -200,6 +200,137 @@ class Keeper(unittest.TestCase):
                 self.assertEqual(s.vault.read("a"*43,dict(mode="proof",id=self.id)),hashes[lane].encode())
         asyncio.run(trial())
 
+    def observe_series(self,job,series,start=1000):
+        plan=job["plan"]
+        result=[]
+        for j,sample in enumerate(series):
+            sources={}
+            for n,peer in enumerate(plan["members"][:len(plan["hashes"])]):
+                if n==sample or sample=="partition":continue
+                sources[n]=(n,dict(peer=peer),None)
+            result.append(self.v.forecast(job,sources,sample=="busy",self.v.route_stamp(job),start+30*j))
+        return result
+
+    def test_forecast_requires_two_separate_losses_and_return(self):
+        job=self.assign_spare()
+        self.assertEqual(self.observe_series(job,[1,None,1,1,None,1,None]),[None]*6+[1])
+        self.assertEqual(self.v.counts()["waiting"],1)
+        self.assertEqual(self.v.counts()["preventive"],0)
+        self.assertEqual(self.v.usage()["received"],0)
+        self.assertEqual(self.v.db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0],0)
+
+    def test_forecast_rejects_partitions_stale_history_and_new_routes(self):
+        job=self.assign_spare()
+        for middle in ("busy","partition",None):
+            series=[None,1,None,middle,2,None]
+            self.assertEqual(self.observe_series(job,series),[None]*len(series))
+        for middle in ("busy","partition"):
+            self.assertEqual(self.observe_series(job,[None,0,None,middle,0,None]),[None]*6)
+        for t in (1200,2050,200):
+            self.assertEqual(self.observe_series(job,[None,3,None],t),[None]*3)
+        self.people[-1].update(routes=[["201::9","5"*64,17908]])
+        self.v.authorize(self.owner,self.until,self.people)
+        self.assertEqual(self.observe_series(job,[3,None],290),[None,None])
+        self.assertEqual(self.observe_series(job,[None]*12,400),[None]*12)
+        [(h,)]=self.v.db.execute("SELECT history FROM observations")
+        self.assertEqual(len(json.loads(h)),8)
+        self.assertNotIn("201::",h)
+
+    def test_forecast_restart_revoke_and_second_reserve(self):
+        job=self.assign_spare()
+        self.assertEqual(self.observe_series(job,[None,5,None]),[None]*3)
+        self.v.db.close()
+        self.v=keeper.Vault(self.root,30,40)
+        self.addCleanup(self.v.db.close)
+        self.assertEqual(self.observe_series(job,[5,None],1090),[None,5])
+        secondary=dict(job,plan=dict(job["plan"],lane=7))
+        self.assertEqual(self.observe_series(secondary,[None,4,None,4,None],1200),[None]*5)
+        self.v.authorize(self.owner,self.until,self.people[:-1])
+        self.assertEqual(self.v.db.execute("SELECT COUNT(*) FROM observations").fetchone()[0],0)
+        with self.assertRaises(ValueError):self.v.promote(job,5,preventive=True)
+
+    def test_forecast_preventive_copy_and_receipt(self):
+        job=self.assign_spare()
+        self.v.promote(job,5,preventive=True)
+        self.assertEqual(self.v.counts()["copying"],1)
+        self.assertEqual(self.v.counts()["preventive"],0)
+        self.assertEqual(self.v.read("b"*43,dict(mode="index")),b"[]")
+        for pos in range(0,self.blocks,8):
+            self.v.append(self.id,pos,self.parts[pos*self.width:(pos+8)*self.width])
+        self.assertEqual(self.v.counts()["preventive"],1)
+        self.assertEqual(self.v.counts()["copying"],0)
+        self.assertEqual(self.v.counts()["covered"],1)
+        self.assertEqual(self.v.usage()["used"],len(self.parts))
+        self.v.authorize(self.owner,self.until,[])
+        self.assertEqual(self.v.counts()["preventive"],0)
+
+    def test_forecast_interrupted_copy_recovers_only_remaining_blocks(self):
+        import asyncio
+        job=self.assign_spare()
+        parts=[store.split_block(os.urandom(keeper.UNIT),6) for _ in range(self.blocks)]
+        self.parts=b"".join(row[5] for row in parts)
+        digest=hashlib.sha256(self.meta["header"].encode()+self.parts).hexdigest()
+        self.v.sync([])
+        self.v.authorize(self.owner,self.until,self.people)
+        self.offer["plan"]["hashes"][5]=digest
+        self.v.admit("a"*43,self.offer)
+        job=self.v.watches()[0]
+        self.v.promote(job,5,preventive=True)
+        (self.root/"publisher").write_bytes(os.urandom(32))
+        calls=[]
+        async def fetch(p,route,query,expected):
+            k=job["plan"]["members"].index(p["peer"])
+            if query["mode"]=="probe":return str(k).encode()
+            pos=query["part"]
+            calls.append((k,pos))
+            if k==5 and pos:raise ConnectionResetError()
+            return b"".join(row[k] for row in parts[pos:pos+query["span"]])
+        async def trial():
+            with patch.object(keeper,"fingerprint",return_value="d"*64):
+                srv=keeper.Server(self.v)
+            srv.request_piece=fetch
+            await srv.mend(*self.v.inspect()[0])
+        asyncio.run(trial())
+        self.assertEqual(calls[:2],[(5,0),(5,8)])
+        self.assertTrue(all(k!=5 and pos>=8 for k,pos in calls[2:]))
+        self.assertEqual(self.v.read("a"*43,dict(mode="proof",id=self.id)),digest.encode())
+        self.assertEqual(self.v.counts()["preventive"],1)
+
+    def test_forecast_damaged_copy_never_published(self):
+        job=self.assign_spare()
+        self.v.promote(job,5,preventive=True)
+        for pos in range(0,self.blocks-8,8):
+            self.v.append(self.id,pos,self.parts[pos*self.width:(pos+8)*self.width])
+        last=((self.blocks-1)//8)*8
+        tail=self.parts[last*self.width:]
+        with self.assertRaises(ValueError):
+            self.v.append(self.id,last,tail[:-1]+bytes([tail[-1]^1]))
+        self.assertEqual(self.v.counts()["preventive"],0)
+        self.assertEqual(self.v.read("b"*43,dict(mode="index")),b"[]")
+        self.assertEqual(self.v.db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0],0)
+        with self.assertRaises(ValueError):
+            self.v.read("a"*43,dict(mode="proof",id=self.id))
+
+    def test_forecast_report_scoped_to_paired_device(self):
+        owner,dev="3"*64,"4"*64
+        stats=dict(total=3,ready=2,peers=7,covered=1,waiting=2,preventive=1,copying=1)
+        def usage():
+            return json.loads(store.local(dict(profile="fast",owner=owner,issuer=owner,
+                                               device=dev,action="usage"),b""))["keeper"]
+        with patch.object(store,"ROOT",self.root/"storage"),patch.object(Path,"home",return_value=self.root):
+            client.incoming_report(owner,dev,stats,int(time.time())+600)
+            self.assertNotIn("preventive",usage())
+            paired=self.root/".config/altnet-keeper"/(store.peer_key(owner,dev)+".json")
+            paired.parent.mkdir(parents=True)
+            paired.touch()
+            current=usage()
+            self.assertEqual((current["preventive"],current["copying"]),(1,1))
+            for bad in (dict(copying=-1),dict(preventive=2),dict(preventive=True),dict(copying=3)):
+                with self.assertRaises(ValueError):client.incoming_report(owner,dev,dict(stats,**bad),0)
+            self.assertEqual(usage()["preventive"],1)
+            client.incoming_report(owner,dev,dict(total=0,ready=0,peers=0),0)
+            self.assertEqual((usage()["preventive"],usage()["copying"]),(0,0))
+
     def test_scoped_intake_and_revoke(self):
         self.authorize()
         tag="a"*43

@@ -298,6 +298,7 @@ def database(profile, owner):
         CREATE TABLE IF NOT EXISTS duty(singleton INTEGER PRIMARY KEY,permanent INTEGER,cap INTEGER,month TEXT,received INTEGER,sent INTEGER);
         INSERT OR IGNORE INTO duty VALUES(1,0,0,'',0,0);
         CREATE TABLE IF NOT EXISTS keeper_inbox(device TEXT PRIMARY KEY,enabled INTEGER,peers TEXT,changed INTEGER);
+        CREATE TABLE IF NOT EXISTS keeper_forecast(device TEXT PRIMARY KEY,copying INTEGER,preventive INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_spares(device TEXT PRIMARY KEY,waiting INTEGER,covered INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_report(device TEXT PRIMARY KEY,active INTEGER,ready INTEGER,total INTEGER,until INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_status(device TEXT PRIMARY KEY,ready INTEGER,checked INTEGER);
@@ -625,6 +626,8 @@ def local(command, data):
                     if not enabled:peers=[]
                     db.execute("INSERT OR REPLACE INTO keeper_inbox VALUES(?,?,?,?)",(dev,int(enabled),json.dumps(sorted(set(peers))),now))
                 info["autonomous"]=enabled
+                ahead=db.execute("SELECT copying,preventive FROM keeper_forecast WHERE device=?",(dev,)).fetchone()
+                if info["paired"] and ahead:info.update(copying=ahead[0],preventive=ahead[1])
                 spare=db.execute("SELECT waiting,covered FROM keeper_spares WHERE device=?",(dev,)).fetchone()
                 if info["paired"] and spare:info.update(waiting=spare[0],covered=spare[1])
                 stats=db.execute("SELECT active,ready,total,until FROM keeper_report WHERE device=?",(dev,)).fetchone()
