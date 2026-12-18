@@ -222,7 +222,10 @@ class Run:
         return dict(id=i,blocks=self.total)
 
     async def deposit(self,k):
-        assert self.n in (1,2,3) and k in self.roles and k<6
+        assert k in self.roles and k<6
+        if self.cfg.get("wan"):
+            assert (self.n,k//2) in ((3,0),(4,1),(5,2))
+        else:assert self.n in (1,2,3)
         self.local(k,6,"settings",quota=1024,mode=2,paused=False)
         self.local(k,6,"held",automatic=True)
         [item]=json.loads(await self.get(k,6,mode="offers"))
