@@ -159,6 +159,8 @@ export function AttachmentStorage({profile}:{profile:Profile}){
               onChange={e=>setDraft({...settings,autonomous:e.target.checked})}/>Автономный приём и ремонт</label>
             <small>До 24 доверенных устройств получат адрес службы. Она сможет принимать и восстанавливать части до 7 дней без входа в профиль. Действуют отдельные лимиты и тариф сети хранителя.</small>
             {!!keeper.active&&<small role="status">Доступ до {new Date((keeper.until??0)*1000).toLocaleString("ru-RU")} · устройств {keeper.active} · готово {keeper.stored} из {keeper.total}</small>}
+            {!!keeper.active&&<small data-keeper-reserve>В резерве · {keeper.waiting??0} · Восстановлено взамен недоступных частей · {keeper.covered??0}</small>}
+            {autonomous&&<small>Резерв занимает квоту сразу. Если хранитель недоступен от минуты, служба восстановит его часть при наличии достаточного числа соседей и свободного трафика.</small>}
             {autonomous&&!keeper.active&&<small>Нет подтверждённых разрешений. Проверьте соединение и отметки «Доверяю».</small>}
           </>}
           {keeper.paired&&<small>Выключение отправляет запрос на отзыв при следующей связи. Для немедленной остановки выключите службу на хранителе.</small>}

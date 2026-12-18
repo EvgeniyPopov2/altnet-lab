@@ -73,11 +73,15 @@ class Run:
         assert (app/'BUILD-SHA256').read_text().strip()==cfg['sha']
         store.ROOT=root/"attachments"
         network_store.STATE=root/"policy"
-        network_store.STATE.mkdir(mode=0o700)
+        network_store.STATE.mkdir(mode=0o700,exist_ok=bool(cfg.get("reopen")))
         self.clients={}
         self.servers={}
         self.roles={1:[2,3,6],2:[0,1,7],3:[4,5]}[self.n]
-        self.members=[self.tags[i] for i in (2,1,5)] if cfg.get("three") else self.tags[:6]+self.tags[8:]
+        if cfg.get("reopen"):
+            assert self.n==2 and cfg.get("rebalance")
+            self.roles=[7]
+        small=(2,1,0,5) if cfg.get("rebalance") else (2,1,5)
+        self.members=[self.tags[i] for i in small] if cfg.get("three") else self.tags[:6]+self.tags[8:]
         if len(self.ids)==10 and self.n!=3:self.roles.append(7+self.n)
         self.misses=[]
         self.ctx,self.certificate=cert()
@@ -268,13 +272,17 @@ class Run:
             providers[lane]=j
         live=sorted(providers)
         assert len(live)==4 and sorted(providers.values())==[j for j in range(6) if j not in offline]+list(range(8,len(self.ids)))
-        proc=codec(dict(self.cfg['crypto'],action="receive",ids=live,id=i,header=h,size=self.size))
+        return await self.download(i,h,providers,6)
+
+    async def download(self,i,h,providers,lanes):
+        live=sorted(providers)
+        proc=codec(dict(self.cfg['crypto'],action="receive",ids=live,id=i,header=h,size=self.size,lanes=lanes))
         self.local(7,6,"start",id=i,header=h)
         for pos in range(0,self.total,8):
             req=dict(mode="forward",id=i,origin=self.tags[6],part=pos,span=min(8,self.total-pos))
             blocks=await asyncio.gather(*(self.get(7,providers[k],**req) for k in live))
             for b in blocks:
-                assert len(b)==req["span"]*store.CHUNK//4
+                assert len(b)==req["span"]*store.width_of(lanes)
                 proc.stdin.write(b)
             proc.stdin.flush()
             size=min(self.wire-pos*store.CHUNK,8*store.CHUNK)
@@ -307,6 +315,8 @@ async def main():
         elif cmd=="restartRepair":result=await lab.heal(cfg["k"],False,True)
         elif cmd=="enroll":result=await lab.enroll(cfg["k"],cfg.get("grant"))
         elif cmd=="learn":result=await lab.learn(cfg["k"],cfg["other"])
+        elif cmd=="recovered":result=await lab.recovered()
+        elif cmd=="extra":result=lab.extra()
         elif cmd=="intake":result=await lab.intake(cfg["verify"])
         elif cmd=="publish":result=await lab.publish(cfg["k"],cfg["grant"])
         elif cmd=="announce":result=await lab.announce()

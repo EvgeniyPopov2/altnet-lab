@@ -1,6 +1,6 @@
 import {STRIPE_MIN,stripeWidth,stripeSize,threshold,assemble,validPlan,collectPair,recoverLane,type Provider,type Plan} from "./stripes";
 import {replacement} from "./reserve";
-import {choose,distinctSample,observation,teamWithReserve,trusted,type Candidate} from "./custodians";
+import {choose,distinctSample,observation,smallTeam,teamWithReserve,trusted,type Candidate} from "./custodians";
 import {streamFile,largeFile} from "./largeTransfer";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
 import { prepareAttachment, requireCleanAttachment } from "../security/cdr";
@@ -73,15 +73,16 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const modern:Candidate[]=[];
     const six=size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=6;
     const reserve=six&&new Set(shortlist.map(p=>p.id)).size>6;
+    const smallReserve=profile==="fast"&&!six&&size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=4;
     const striped=size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=3;
     for(let i=0;i<shortlist.length;i+=2){
       await Promise.all(shortlist.slice(i,i+2).map(async p=>{
         try{
           const start=performance.now();
           let capable=six;
-          let resilient=reserve,permanent=false;
+          let resilient=reserve||smallReserve,permanent=false,autonomous=false;
           let reply:ArrayBuffer|undefined;
-          if(reserve){
+          if(resilient){
             try{reply=await remote(p,"reserveCapacity");}
             catch{guard();resilient=false;}
           }
@@ -97,11 +98,11 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
           if(resilient){
             const status=JSON.parse(raw);
             if(!status||typeof status.permanent!=="boolean")return;
-            cap=status.room;permanent=status.permanent;
+            cap=status.room;permanent=status.permanent;autonomous=status.autonomous===true;
           }
           history.note(p,Number.isInteger(cap)&&cap>0&&cap<=4096);
           if(Number.isInteger(cap)&&cap>0&&cap<=4096){
-            const candidate={...p,resilient,permanent,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
+            const candidate={...p,resilient,permanent,autonomous,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
             candidates.push(candidate);
             if(capable)modern.push(candidate);
           }
@@ -117,7 +118,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       if(team.length===6)return {automatic:true,stripe:true,helpers:await Promise.all(team.map(peerTag))};
     }
     if(striped){
-      const team=choose(candidates,stripeSize(size),4).filter(p=>trusted(profile,p));
+      const team=smallTeam(candidates,stripeSize(size)).filter(p=>trusted(profile,p));
       if(team.length>=3)return {automatic:true,stripe:true,helpers:await Promise.all(team.map(peerTag))};
     }
     const selected=choose(candidates,size).filter(p=>trusted(profile,p));
@@ -303,7 +304,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         try{
           const proof=decoder.decode(await remote(p,"proof",{id:offer.id}));
           const seat=offer.helpers.indexOf(tag);
-          if(offer.hashes?.length===6&&seat>=6&&proof==="standby"){reserves++;continue;}
+          if(offer.hashes&&seat>=offer.hashes.length&&proof==="standby"){reserves++;continue;}
           if(offer.hashes?.length===6&&seat<6&&offer.hashes[seat]!==proof)continue;
           if(offer.hashes?offer.hashes.includes(proof):proof===offer.proof)unique.add(offer.hashes?proof:tag);
         }catch{guard();}

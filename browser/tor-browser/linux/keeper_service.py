@@ -151,6 +151,38 @@ def restore(lanes,wanted,available,blocks):
     return out.to_bytes(len(blocks[0]),"little")
 
 
+def missing_lane(plan,available):
+    count=len(plan["hashes"])
+    missing=[n for n in range(count) if n not in available]
+    if not missing or len(missing)>(2 if count==6 else 1):return None
+    secondary=plan["lane"]>count
+    lane=missing[-1] if secondary else missing[0]
+    return lane,180 if secondary and len(missing)==1 else 60
+
+
+class Watch:
+    """Непрерывное наблюдение. После перезапуска отсчёт начинается заново."""
+    def __init__(self):
+        self.first=None
+        self.last=None
+        self.lane=None
+        self.due=0
+
+    def observe(self,plan,available,working,now):
+        candidate=None if working else missing_lane(plan,available)
+        if candidate is None:
+            self.first=self.last=self.lane=None
+            self.due=now+(30 if working else 60)
+            return
+        lane,delay=candidate
+        self.due=now+30
+        if lane!=self.lane or self.last is None or now<self.last or now-self.last>600:
+            self.lane=lane
+            self.first=now
+        self.last=now
+        if now-self.first>=delay:return lane
+
+
 class Vault:
     def __init__(self,root,quota,budget):
         require(1<=quota<=1048576 and 1<=budget<=8388608)
@@ -174,6 +206,10 @@ class Vault:
           CREATE TABLE IF NOT EXISTS orders(
             id TEXT PRIMARY KEY REFERENCES objects ON DELETE CASCADE,members TEXT,
             touched INTEGER,cursor INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS spares(
+            id TEXT PRIMARY KEY,proposal TEXT NOT NULL,until INTEGER NOT NULL,size INTEGER NOT NULL,suspect INTEGER);
+          CREATE TABLE IF NOT EXISTS promotions(
+            id TEXT PRIMARY KEY REFERENCES orders ON DELETE CASCADE,proposal TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS meter(id INTEGER PRIMARY KEY,month TEXT,rx INTEGER,tx INTEGER);
           INSERT OR IGNORE INTO meter VALUES(1,'',0,0);
         """)
@@ -192,10 +228,71 @@ class Vault:
                  shutil.disk_usage(self.root).free-128*MONTH)
         room=max((n for n in (1,8,32,64,96,128,256,512,1024,1536,2048,3073,4096)
                   if n*MONTH<=free and s["items"]<32),default=0)
-        # Не занимать запасные места, для которых пока нет назначенной части.
         if request["mode"]=="reserveCapacity":
-            return json.dumps(dict(room=room,permanent=False)).encode()
+            return json.dumps(dict(room=room,permanent=bool(room and s["budget"]-s["received"]-s["sent"]>=4*MONTH),autonomous=True)).encode()
         return str(room).encode()
+
+    def authorized_spare(self,job):
+        # Доверие и адреса поступают от владельца службы, а не от автора файла.
+        now=int(time.time())
+        peers={k:json.loads(v) for k,v in self.db.execute("SELECT peer,record FROM leases WHERE until>?",(now,))}
+        if job["origin"] not in peers or job["target"] not in peers:return False
+        plan=job["plan"]
+        if plan["members"][plan["lane"]]!=peers[job["origin"]]["owner"]:return False
+        return all(peer in peers and peers[peer]["routes"] for peer in plan["members"][:len(plan["hashes"])])
+
+    def reserve(self,job):
+        # Храним только поручение и учитываем будущую часть в квоте.
+        # Повторный запрос после потери подтверждения не продлевает срок.
+        i=job["id"]
+        packed=json.dumps(job,sort_keys=True,separators=(",",":"))
+        for table in ("spares","promotions"):
+            saved=self.db.execute("SELECT proposal FROM "+table+" WHERE id=?",(i,)).fetchone()
+            if saved:
+                require(saved[0]==packed)
+                return dict(assigned=True)
+        require(not self.db.execute("SELECT 1 FROM objects WHERE id=?",(i,)).fetchone())
+        require(self.authorized_spare(job))
+        size=job["size"]
+        status=self.usage()
+        require(status["items"]<32 and status["used"]+size<=self.quota)
+        require(shutil.disk_usage(self.root).free>=128*MONTH+status["reserved"]+size)
+        need=4 if len(job["plan"]["hashes"])==6 else 2
+        require(status["received"]+status["sent"]+need*size+64<=self.budget)
+        with self.db:
+            self.db.execute("INSERT INTO spares(id,proposal,until,size) VALUES(?,?,?,?)",(i,packed,job["until"],size))
+        return dict(assigned=True)
+
+    def watches(self):
+        return [json.loads(packed) for packed, in self.db.execute(
+            "SELECT proposal FROM spares WHERE until>? ORDER BY rowid",(int(time.time()),))]
+
+    def promote(self,job,lane):
+        i=job["id"]
+        row=self.db.execute("SELECT proposal FROM spares WHERE id=? AND until>?",(i,int(time.time()))).fetchone()
+        require(row and json.loads(row[0])==job and self.authorized_spare(job))
+        plan=job["plan"]
+        count=len(plan["hashes"])
+        require(type(lane) is int and 0<=lane<count)
+        meta={k:job[k] for k in ("id","origin","target","until","size","header")}
+        meta.update(lane=lane,lanes=count,digest=plan["hashes"][lane])
+        s=self.usage()
+        require(s["received"]+s["sent"]+job["size"]*(4 if count==6 else 2)<=self.budget)
+        # Роль и запись для дозагрузки фиксируются до первого запроса данных.
+        with self.db:
+            self.db.execute("DELETE FROM spares WHERE id=?",(i,))
+            meta["access"]=self.rules(meta,plan["members"],plan["lane"])
+            self.begin(meta,delegated=True)
+            self.db.execute("INSERT INTO orders(id,members,touched) VALUES(?,?,0)",
+                            (i,json.dumps(plan["members"])))
+            self.db.execute("INSERT INTO promotions VALUES(?,?)",(i,row[0]))
+        del meta["access"]
+        return meta
+
+    def spare_status(self,tag,i):
+        row=self.db.execute("SELECT proposal FROM spares WHERE id=? AND until>?",(i,int(time.time()))).fetchone()
+        if not row:return False
+        return self.lease(tag)["peer"]==json.loads(row[0])["origin"]
 
     def authorize(self,owner,until,peers):
         ident(owner)
@@ -214,6 +311,9 @@ class Vault:
             for p in peers:
                 self.db.execute("INSERT INTO leases VALUES(?,?,?,?,?)",
                     (p["peer"],p["tag"],until,owner,json.dumps(dict(p,until=until,owner=owner))))
+            for job in self.watches():
+                if not self.authorized_spare(job):
+                    self.db.execute("DELETE FROM spares WHERE id=?",(job["id"],))
             for i,packed,members in self.db.execute(
                     "SELECT id,meta,members FROM objects JOIN orders USING(id)").fetchall():
                 row=json.loads(packed)
@@ -228,14 +328,20 @@ class Vault:
 
     def counts(self):
         n,ready=self.db.execute("SELECT count(*),coalesce(sum(ready),0) FROM orders JOIN objects USING(id)").fetchone()
-        return dict(total=n,ready=ready,peers=self.db.execute("SELECT count(*) FROM leases WHERE until>?",(int(time.time()),)).fetchone()[0])
+        waiting=self.db.execute("SELECT count(*) FROM spares WHERE until>?",(int(time.time()),)).fetchone()[0]
+        covered=self.db.execute("SELECT count(*) FROM promotions JOIN objects USING(id) WHERE ready=1 AND until>?",(int(time.time()),)).fetchone()[0]
+        return dict(total=n,ready=ready,waiting=waiting,covered=covered,peers=self.db.execute("SELECT count(*) FROM leases WHERE until>?",(int(time.time()),)).fetchone()[0])
 
-    def rules(self,row,members):
+    def rules(self,row,members,seat=None):
         now=int(time.time())
         peers={k:json.loads(v) for k,v in self.db.execute("SELECT peer,record FROM leases WHERE until>?",(now,))}
         require(row["origin"] in peers and row["target"] in peers)
         owner=peers[row["origin"]]["owner"]
-        if members:require(members[row["lane"]]==owner)
+        if members:
+            if seat is None:
+                saved=self.db.execute("SELECT proposal FROM promotions WHERE id=?",(row["id"],)).fetchone()
+                seat=json.loads(saved[0])["plan"]["lane"] if saved else row["lane"]
+            require(members[seat]==owner)
         def grant(peer,role):
             return dict(tag=peers[peer]["tag"],key=peers[peer]["key"],role=role)
         return [grant(row["origin"],"proof"),grant(row["target"],"read")]+[
@@ -260,13 +366,19 @@ class Vault:
             require(len(set(members))==len(members) and row["target"] not in members and row["origin"] not in members)
             count=6 if len(members)>=6 else 3
             lane=plan["lane"]
-            require(type(lane) is int and 0<=lane<count and members[lane]==source["owner"])
+            require(type(lane) is int and 0<=lane<len(members) and members[lane]==source["owner"])
             require(type(plan["hashes"]) is list and len(plan["hashes"])==count and all(ident(k) for k in plan["hashes"]))
-            require(plan["hashes"][lane]==row["digest"])
+            require(plan["hashes"][lane%count]==row["digest"])
             wire=plan["wire"]
             require(type(wire) is int and 8*MONTH<=wire<=16384*UNIT and (wire-1)%UNIT>=16)
             require(row["size"]==((wire+UNIT-1)//UNIT)*(UNIT//(4 if count==6 else 2)))
+            if lane>=count:
+                # Валидируем заголовок и размеры теми же правилами, что и у обычной части.
+                sample=dict(row,lane=lane%count,lanes=count)
+                validate(dict(sample,access=self.rules(sample,members,lane)))
+                return self.reserve(dict(row,plan=plan))
             row.update(lane=lane,lanes=count)
+        require(not self.db.execute("SELECT 1 FROM spares WHERE id=?",(i,)).fetchone())
         row["access"]=self.rules(row,members)
         validate(row)
         old=self.db.execute("SELECT meta,members,pos,ready FROM objects LEFT JOIN orders USING(id) WHERE id=?",(i,)).fetchone()
@@ -334,7 +446,11 @@ class Vault:
         old,rx,tx=self.db.execute("SELECT month,rx,tx FROM meter WHERE id=1").fetchone()
         if month>old:old,rx,tx=month,0,0
         used,count,ready=self.db.execute("SELECT coalesce(sum(size),0),count(*),coalesce(sum(ready),0) FROM objects").fetchone()
-        return dict(month=old,received=rx,sent=tx,used=used,items=count,ready=ready,capacity=self.quota,budget=self.budget)
+        reserved,waiting=self.db.execute("SELECT coalesce(sum(size),0),count(*) FROM spares").fetchone()
+        return dict(month=old,received=rx,sent=tx,used=used+reserved,items=count+waiting,ready=ready,
+                    reserved=reserved,waiting=waiting,capacity=self.quota,budget=self.budget,
+                    suspect=self.db.execute("SELECT count(suspect) FROM spares").fetchone()[0],
+                    covered=self.db.execute("SELECT count(*) FROM promotions JOIN objects USING(id) WHERE ready=1").fetchone()[0])
 
     def charge(self,size,outgoing):
         state=self.usage()
@@ -348,6 +464,7 @@ class Vault:
         now=int(time.time())
         with self.db:
             self.db.execute("DELETE FROM leases WHERE until<=?",(now,))
+            self.db.execute("DELETE FROM spares WHERE until<=? OR NOT EXISTS(SELECT 1 FROM leases)",(now,))
             self.db.execute("""DELETE FROM objects WHERE until<=? OR
                 (id IN (SELECT id FROM orders) AND NOT EXISTS(SELECT 1 FROM leases))""",(now,))
 
@@ -355,7 +472,9 @@ class Vault:
         require(type(ids) is list and len(ids)<=32)
         keep={ident(i) for i in ids}
         with self.db:
-            if reset:self.db.execute("DELETE FROM leases")
+            if reset:
+                self.db.execute("DELETE FROM leases")
+                self.db.execute("DELETE FROM spares")
             for i, in self.db.execute("SELECT id FROM objects WHERE ? OR id NOT IN (SELECT id FROM orders)",(int(reset),)).fetchall():
                 if i not in keep:self.db.execute("DELETE FROM objects WHERE id=?",(i,))
         return self.usage()
@@ -373,7 +492,8 @@ class Vault:
             else:
                 status=self.usage()
                 require(status["items"]<32 and status["used"]+row["size"]<=self.quota)
-                require(shutil.disk_usage(self.root).free>=row["size"]+128*MONTH)
+                require(not self.db.execute("SELECT 1 FROM spares WHERE id=?",(i,)).fetchone())
+                require(shutil.disk_usage(self.root).free>=row["size"]+status["reserved"]+128*MONTH)
                 self.db.execute("INSERT INTO objects VALUES(?,?,?,?,?,0,0)",(i,row["until"],row["size"],width,meta))
             self.db.execute("DELETE FROM grants WHERE id=?",(i,))
             for a in row["access"]:
@@ -442,6 +562,16 @@ class Vault:
             return json.dumps(result[:32 if mode=="index" else 16],separators=(",",":")).encode()
         i=ident(request["id"])
         row=next((x for x in allowed if x["id"]==i),None)
+        if not row and mode=="proof" and set(request)=={"mode","id"} and self.spare_status(tag,i):
+            return b"standby"
+        if not row and mode=="probe" and set(request)=={"mode","id","origin"}:
+            now=int(time.time())
+            pending=self.db.execute("""SELECT meta FROM objects JOIN orders USING(id) JOIN grants USING(id)
+                WHERE id=? AND ready=0 AND until>? AND touched>? AND tag=? AND role='repair'""",
+                (i,now,now-120,tag)).fetchone()
+            require(pending and json.loads(pending[0])["origin"]==request["origin"])
+            self.lease(tag)
+            return b"working"
         require(row)
         if mode=="proof":
             require(set(request)=={"mode","id"})
@@ -485,6 +615,8 @@ class Server:
         require(len(self.secret)==32)
         self.pin=fingerprint(vault.root)
         self.clients=0
+        self.watches={}
+        with vault.db:vault.db.execute("UPDATE spares SET suspect=NULL WHERE suspect IS NOT NULL")
         self.lock=asyncio.Lock()
 
     async def request_piece(self,source,dst,query,expected):
@@ -510,30 +642,84 @@ class Server:
                 require(self.vault.lease(source["tag"])==source)
                 self.vault.charge(expected,False)
             await write_json(writer,{"attachment":query})
-            require((await read_json(r))["bytes"]==expected)
-            return await asyncio.wait_for(r.readexactly(expected),18)
+            size=(await read_json(r))["bytes"]
+            require(type(size) is int)
+            if query["mode"]=="probe" and size==7:
+                async with self.lock:self.vault.charge(size-expected,False)
+            else:require(size==expected)
+            return await asyncio.wait_for(r.readexactly(size),18)
         finally:
             if writer:writer.close()
             else:sock.close()
 
-    async def mend(self,i,row,members):
-        needed=4 if row["lanes"]==6 else 2
+    async def survey(self,i,origin,members,count,ignore=None):
         async with self.lock:
             entries={p:self.vault.lease(tag) for p,tag in self.vault.db.execute(
                 "SELECT peer,tag FROM leases WHERE until>?",(int(time.time()),)) if p in members}
-            attempt=self.vault.db.execute("SELECT attempts FROM orders WHERE id=?",(i,)).fetchone()[0]
-        sources=[]
-        for peer,entry in entries.items():
+        async def probe(peer,entry):
             for route in entry["routes"]:
                 try:
-                    q=dict(mode="probe",id=i,origin=row["origin"])
+                    q=dict(mode="probe",id=i,origin=origin)
                     result=await self.request_piece(entry,route,q,1)
-                    require(result in [str(j).encode() for j in range(row["lanes"])])
+                    if result==b"working":return "working"
+                    require(result in [str(j).encode() for j in range(count)])
                     lane=int(result)
-                    require(lane!=row["lane"] and (members.index(peer)==lane or members.index(peer)>=row["lanes"]))
-                    if lane not in [s[0] for s in sources]:sources.append((lane,entry,route))
-                    break
+                    require(members.index(peer)==lane or members.index(peer)>=count)
+                    return lane,entry,route
                 except FAILURES:continue
+            return None
+        # До двух одновременных соединений. Две копии одной роли дают один голос.
+        results=[]
+        tasks=list(entries.items())
+        for n in range(0,len(tasks),2):
+            results.extend(await asyncio.gather(*(probe(*item) for item in tasks[n:n+2])))
+        sources={}
+        for result in results:
+            if result and result!="working" and result[0]!=ignore:
+                sources.setdefault(result[0],result)
+        return sources,"working" in results
+
+    async def check_reserve(self,job,watch):
+        plan=job["plan"]
+        async with self.lock:require(self.vault.authorized_spare(job))
+        sources,working=await self.survey(job["id"],job["origin"],plan["members"],len(plan["hashes"]))
+        lane=watch.observe(plan,sources,working,time.monotonic())
+        if lane is None:return
+        async with self.lock:
+            require(all(self.vault.lease(p["tag"])==p for _,p,_ in sources.values()))
+            self.vault.promote(job,lane)
+
+    async def patrol(self):
+        async with self.lock:pending={j["id"]:j for j in self.vault.watches()}
+        # Наблюдение не переживает отзыв, смену поручения и перезапуск процесса.
+        for i in list(self.watches):
+            if self.watches[i][0]!=pending.get(i):del self.watches[i]
+        for i,job in pending.items():
+            if i not in self.watches:self.watches[i]=(job,Watch())
+        for job,watch in sorted(self.watches.values(),key=lambda entry:entry[1].due)[:4]:
+            if watch.due>time.monotonic():break
+            previous=watch.lane
+            try:await asyncio.wait_for(self.check_reserve(job,watch),25)
+            except FAILURES:
+                watch.observe(job["plan"],{},True,time.monotonic())
+            if watch.lane!=previous:
+                async with self.lock:
+                    with self.vault.db:
+                        self.vault.db.execute("UPDATE spares SET suspect=? WHERE id=?",(watch.lane,job["id"]))
+
+    async def monitor(self):
+        while True:
+            await self.patrol()
+            await asyncio.sleep(10)
+
+    async def mend(self,i,row,members):
+        needed=4 if row["lanes"]==6 else 2
+        async with self.lock:
+            state=self.vault.db.execute("SELECT attempts FROM orders WHERE id=?",(i,)).fetchone()
+            require(state)
+            attempt=state[0]
+        available,_=await self.survey(i,row["origin"],members,row["lanes"],row["lane"])
+        sources=list(available.values())
         require(len(sources)>=needed)
         start=attempt%len(sources)
         selected=(sources[start:]+sources[:start])[:needed]
@@ -575,6 +761,7 @@ class Server:
             require(hmac.compare_digest(key,self.vault.reader_key(tag)))
             state=self.vault.admit(tag,offer)
         await write_json(w,state)
+        if state.get("assigned"):return
         for _ in range(128):
             if state["ready"]:return
             req=await read_json(r)
@@ -646,7 +833,12 @@ class Server:
             elif set(request)=={"owner","until","peers"}:
                 async with self.lock:result=self.vault.authorize(**request)
             elif set(request)=={"begin"}:
-                async with self.lock:result=self.vault.begin(request["begin"])
+                async with self.lock:
+                    row=request["begin"]
+                    if self.vault.db.execute("SELECT 1 FROM spares WHERE id=? UNION SELECT 1 FROM promotions WHERE id=?",
+                                             (ident(row["id"]),row["id"])).fetchone():
+                        result={"managed":True}
+                    else:result=self.vault.begin(row)
             elif set(request)=={"keep"}:
                 async with self.lock:result=self.vault.sync(request["keep"],reset=False)
             else:raise ValueError()
@@ -689,7 +881,7 @@ class Server:
         local=await asyncio.start_unix_server(self.accept,path,ssl=ctx,ssl_handshake_timeout=6,backlog=4)
         path.chmod(0o666)
         async with local, await asyncio.start_server(self.accept,sock=sock,ssl=ctx,ssl_handshake_timeout=6,backlog=16):
-            await self.maintain()
+            await asyncio.gather(self.maintain(),self.monitor())
 
 
 def main():

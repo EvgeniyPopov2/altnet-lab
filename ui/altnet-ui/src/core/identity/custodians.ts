@@ -3,7 +3,7 @@ import {workspaceRecords} from "../nativeWorkspaceRecords";
 import type {Peer} from "../communities/rooms";
 import type {ContactDevice} from "./fileTransfer";
 
-export type StoragePolicy={autonomous?:boolean;delegates?:string[];keeper?:{autonomous?:boolean;active?:number;stored?:number;total?:number;until?:number;scope:string;paired:boolean;ready?:number;checked?:number};permanent?:boolean;background?:number;incoming?:number;outgoing?:number;exhausted?:boolean;pending?:string[];quota:number;mode:number;paused:boolean;enabled:boolean;used:number;done:number;count:number;free:number;fragments:number;reserve:number};
+export type StoragePolicy={autonomous?:boolean;delegates?:string[];keeper?:{waiting?:number;covered?:number;autonomous?:boolean;active?:number;stored?:number;total?:number;until?:number;scope:string;paired:boolean;ready?:number;checked?:number};permanent?:boolean;background?:number;incoming?:number;outgoing?:number;exhausted?:boolean;pending?:string[];quota:number;mode:number;paused:boolean;enabled:boolean;used:number;done:number;count:number;free:number;fragments:number;reserve:number};
 export async function storagePolicy(profile:Profile,action:"settings"|"usage"|"purge"="usage",settings?:Pick<StoragePolicy,"quota"|"mode"|"paused"|"permanent"|"background"|"autonomous"|"delegates">|{delegates:string[]}){
   const me=accountService.getSnapshot().profiles?.[profile];
   if(!me)throw Error();
@@ -28,7 +28,7 @@ export function sample<T extends Peer>(candidates:T[],seed:string,limit=6){
   }
   return [...candidates].sort((a,b)=>score(a.device)-score(b.device)).slice(0,limit);
 }
-export type Candidate=ContactDevice&{capacity:number;latency:number;stability?:number;permanent?:boolean;resilient?:boolean};
+export type Candidate=ContactDevice&{capacity:number;latency:number;stability?:number;permanent?:boolean;resilient?:boolean;autonomous?:boolean};
 export function choose(candidates:Candidate[],size:number,limit:2|4|6|8=2){
   const selected:Candidate[]=[];
   for(const p of [...candidates].sort((a,b)=>(b.stability??0)-(a.stability??0)||Number(!!b.permanent)-Number(!!a.permanent)||a.latency-b.latency||b.capacity-a.capacity)){
@@ -92,8 +92,16 @@ export function distinctSample<T extends Peer>(pool:T[],seed:string,limit:number
 // должны понимать расширенный список, даже если они сами не дежурят.
 export function teamWithReserve(candidates:Candidate[],size:number){
   const ranked=choose(candidates.filter(p=>p.resilient),size,8);
-  const standby=ranked.filter(p=>p.permanent).slice(-Math.max(1,ranked.length-6));
+  const standby=ranked.filter(p=>p.permanent).sort((a,b)=>Number(!!b.autonomous)-Number(!!a.autonomous))
+    .slice(0,Math.max(1,ranked.length-6));
   if(!standby.length||ranked.length<7)return [];
   const first=ranked.filter(p=>!standby.includes(p)).slice(0,6);
   return [...first,...standby];
+}
+
+export function smallTeam(candidates:Candidate[],size:number){
+  const ranked=choose(candidates,size,4);
+  if(ranked.length!==4)return ranked;
+  const standby=ranked.find(p=>p.autonomous&&p.permanent);
+  return standby?[...ranked.filter(p=>p!==standby),standby]:ranked;
 }

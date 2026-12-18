@@ -217,6 +217,9 @@ def inbox_request(c,cfg,allowed,deadline):
 def incoming_report(owner,device,stats,until):
     check(all(type(stats[k]) is int and 0<=stats[k]<=32 for k in ("peers","ready","total")))
     with closing(store.database("fast",owner)) as db,db:
+        waiting,covered=stats.get("waiting",0),stats.get("covered",0)
+        check(all(type(count) is int and 0<=count<=32 for count in (waiting,covered)))
+        db.execute("INSERT OR REPLACE INTO keeper_spares VALUES(?,?,?)",(device,waiting,covered))
         db.execute("INSERT OR REPLACE INTO keeper_report VALUES(?,?,?,?,?)",
                    (device,stats["peers"],stats["ready"],stats["total"],until))
 
@@ -229,11 +232,15 @@ def scheduled(owner,permitted):
             WHERE outgoing=1 AND automatic=1 AND paused=0 AND expires>? ORDER BY items.rowid DESC""",(int(time.time()),)):
             if peer not in permitted:continue
             job=store.offer(db,i,h,t,until,size,d,1,peer)
-            plan=job.setdefault("plan",None)
-            if plan and plan["lane"]>=len(plan["hashes"]):continue
+            job.setdefault("plan",None)
             jobs.append((peer,job))
             if len(jobs)>=256:break
-        return jobs
+        # До начала больших передач отдать небольшие резервные поручения.
+        return sorted(jobs,key=lambda entry:0 if is_reserve(entry[1]) else 1)
+
+
+def is_reserve(job):
+    return bool(job["plan"] and job["plan"]["lane"]>=len(job["plan"]["hashes"]))
 
 
 def read_outgoing(owner,peer,job,pos,span):
@@ -266,6 +273,9 @@ async def push(c,p,dst,job):
         allowed()
         await sync.write(w,dict(offer=job))
         state=await sync.read(r)
+        if is_reserve(job):
+            check(state=={"assigned":True})
+            return True
         count=len(job["plan"]["hashes"]) if job["plan"] else 1
         width=store.CHUNK if count==1 else store.width_of(count)
         total=(job["size"]+width-1)//width
@@ -395,6 +405,7 @@ class Publisher:
                 check(c.idle() and all(sync.peers.get(p["dev"]) is p for p in readers))
                 await sync.write(w,{"begin":job})
                 status=await sync.read(r)
+                if status.get("managed") is True:continue
                 while not status["ready"]:
                     if calls>=400:
                         self.due=0

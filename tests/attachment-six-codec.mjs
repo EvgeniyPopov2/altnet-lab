@@ -28,7 +28,7 @@ async function main(){
     return;
   }
   const {size,action,ids}=cfg;
-  const unit=PART+16,w=stripeWidth(6),total=Math.ceil(size/PART);
+  const unit=PART+16,w=stripeWidth(cfg.lanes??6),total=Math.ceil(size/PART);
   const fragments=(span)=>ids.map(i=>[i,read(span*w)]);
   if(action==="heal"){
     // Вне Firefox подменяем только хранилище тестовых контактов и IPC панели.
@@ -80,7 +80,7 @@ async function main(){
   for(let pos=0;pos<total;pos+=8){
     const span=Math.min(8,total-pos);
     const length=Math.min(span*PART,size-pos*PART)+16*span;
-    const batch=assemble(fragments(span),length,6);
+    const batch=assemble(fragments(span),length,cfg.lanes??6);
     for(let j=0;j<span;j++){
       const plain=await decrypt(pos+j,batch.slice(j*unit,(j+1)*unit));
       digest.update(plain);

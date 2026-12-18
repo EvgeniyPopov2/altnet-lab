@@ -13,7 +13,8 @@ class Offline:
     def link(self,cfg):
         super().link(cfg)
         for k,c in self.clients.items():
-            c.mail=sync.Mailbox(Path.cwd()/("test-"+str(k)+".sqlite"),os.urandom(32))
+            key=bytes.fromhex(self.cfg["mailKey"]) if k==7 and self.cfg.get("rebalance") else os.urandom(32)
+            c.mail=sync.Mailbox(Path.cwd()/("test-"+str(k)+".sqlite"),key)
             c.lobby.wake_delivery=lambda who:None
             c.in_tags={}
             c.tokens={}
@@ -55,6 +56,50 @@ class Offline:
             for j in other:c.peers[self.ids[j]]["route"]=None
         return True
 
+    async def recovered(self):
+        # Открываем старый журнал получателя без свежей карточки. Только
+        # исходная роль 0 и новая роль 1, пока прежний хранитель выключен.
+        assert self.cfg.get("reopen") and set(self.clients)=={7}
+        c=self.clients[7]
+        sources={}
+        for lane,j in enumerate((2,5)):
+            p=c.peers[self.ids[j]]
+            assert c.mail.get(keeper.SLOT,p["dev"])["inbox"]
+            p["route"]=None
+            [row]=json.loads(await self.get(7,j,mode="index"))
+            assert row["lane"]==lane and row["lanes"]==3
+            if lane:assert row["id"]==i and row["header"]==h
+            else:i,h=row["id"],row["header"]
+            sources[lane]=j
+        return await self.download(i,h,sources,3)
+
+    def extra(self):
+        # Изолированная четвёртая роль для трёх ВМ. Ключ только этой
+        # тестовой TLS-точки и база службы, без журнала и секретов профиля.
+        import keeper_service as server
+        import shutil
+        import time
+        assert self.cfg.get("rebalance") and self.n==2
+        root=Path.cwd()/"fourth"
+        root.mkdir(0o700)
+        for f in ("tls.pem","tls.key"):shutil.copyfile(Path.cwd()/f,root/f)
+        (root/"publisher").write_bytes(os.urandom(32))
+        v=server.Vault(root,32,100)
+        c=self.clients[0]
+        cfg=dict(address=self.address,pin=c.local_pin)
+        req,_=keeper.inbox_request(c.copies,cfg,self.tags,int(time.time())+600)
+        v.authorize(**json.loads(json.dumps(req)))
+        self.local(0,0,"settings",quota=1024,permanent=True,mode=2,paused=False,background=100)
+        rows,_=keeper.snapshot(c.copies.owner)
+        [(job,_)]=list(c.copies.keeper.plan(rows,cfg))
+        assert job["lane"]==2
+        v.begin(job)
+        for pos in range(0,self.total,8):
+            state=v.append(job["id"],pos,keeper.portion(c.copies.owner,job["id"],pos))
+        assert state["ready"]
+        v.db.close()
+        return True
+
     async def intake(self,verify):
         c=self.clients[6]
         if not verify:
@@ -63,9 +108,22 @@ class Offline:
                 assert p["route"] is None
                 capacity=await keeper.retrieve(c.copies,p,dict(mode="sixCapacity",target=self.tags[7]))
                 assert int(capacity)>0
+                if self.cfg.get("rebalance") and j==5:
+                    info=json.loads(await keeper.retrieve(c.copies,p,dict(mode="reserveCapacity",target=self.tags[7])))
+                    assert info["permanent"] and info["autonomous"] and info["room"]>0
             return True
         [offer]=json.loads(self.local(6,7,"outbox"))
         sent=c.copies.outgoingBytes
+        if self.cfg.get("rebalance"):
+            for j in (5,1):
+                task=c.copies.keeper
+                task.due=0
+                task.tick()
+                await task.task
+                data=await keeper.retrieve(c.copies,c.peers[self.ids[j]],dict(mode="proof",id=offer["id"]))
+                assert data.decode()==("standby" if j==5 else offer["hashes"][1])
+                assert c.copies.outgoingBytes-sent==(0 if j==5 else self.total*98312)
+            return dict(primary=1,standby=5,reservePayload=0,bytes=c.copies.outgoingBytes-sent)
         expected=2*self.total*(98312 if self.cfg.get("three") else 49156)
         # Теряем подтверждение первых восьми блоков. Повторный запуск
         # штатного планировщика должен запросить именно следующую позицию.

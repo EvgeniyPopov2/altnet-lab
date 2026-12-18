@@ -31,7 +31,130 @@ def py(c,script):
 def identity():
     a=b'{"action":"identity"}'
     return json.loads(subprocess.check_output(['node',str(out/"codec.cjs")],input=struct.pack('>I',len(a))+a))
-def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,three=False):
+
+# Отдельная временная служба с настоящим обработчиком AltNet.
+# На второй ВМ порт тестового клиента освободился после его завершения.
+FOURTH=r"""import asyncio,os,socket,ssl,sys,tarfile,tempfile
+from pathlib import Path
+sys.path.insert(0,"/usr/local/lib/altnet-keeper")
+import keeper_service as ks
+async def serve(root):
+    srv=ks.Server(ks.Vault(root,32,100))
+    iface,addr=ks.mesh()
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(root/"tls.pem",root/"tls.key")
+    with socket.socket(socket.AF_INET6,socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,iface.encode()+b"\x00")
+        s.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,1)
+        s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        s.bind((addr,17908))
+        s.setblocking(False)
+        async with await asyncio.start_server(srv.accept,sock=s,ssl=ctx,ssl_handshake_timeout=6) as listener:
+            print("ready",flush=True)
+            await listener.serve_forever()
+os.umask(0o077)
+with tempfile.TemporaryDirectory() as tmp:
+    files={"tls.pem","tls.key","publisher","vault.sqlite"}
+    with tarfile.open(fileobj=sys.stdin.buffer,mode="r|") as tar:
+        for member in tar:
+            assert member.isfile() and 0<member.size<32*1024**2
+            files.remove(member.name)
+            (Path(tmp)/member.name).write_bytes(tar.extractfile(member).read())
+    assert not files
+    asyncio.run(serve(Path(tmp)))
+"""
+
+
+def rebalance_test(apps,request,event,status,item,reopen):
+    total=item["blocks"]
+    assert re.fullmatch("[0-9a-f]{64}",item["id"])
+    assert [status(n)["ready"] for n in (1,2,3)]==[1,1,0]
+    baseline=status(3)["received"]
+    def spare():
+        row=status(3)
+        assert row["items"]==1 and row["waiting"]==1 and row["reserved"]==total*98312
+        # Счётчик месячный и учитывает в том числе короткие ответы на опросы.
+        assert not row["ready"]
+        assert run(apps[3].c,"sudo -n -u altnet-keeper python3 -IB -c "+shlex.quote(
+            "import sqlite3;print(sqlite3.connect('file:/var/lib/altnet-keeper/vault.sqlite?mode=ro',uri=True).execute('SELECT count(*) FROM blocks').fetchone()[0])"))=="0"
+        return row
+    spare()
+    assert request(2,cmd="extra")
+    for n in (1,2):
+        assert request(n,cmd="finish") and apps[n].output.channel.recv_exit_status()==0
+    event("allClientsExited",True)
+    unit="altnet-test-fourth-"+secrets.token_hex(6)
+    c=apps[2].c
+    def digest(n):
+        verify="""import hashlib,json,sqlite3
+db=sqlite3.connect('file:/var/lib/altnet-keeper/vault.sqlite?mode=ro',uri=True)
+[(i,m,pos,ready)]=db.execute('SELECT id,meta,pos,ready FROM objects')
+meta=json.loads(m)
+assert i==%r and pos==%d and ready and meta['lane']==1
+h=hashlib.sha256(meta['header'].encode())
+for j,(offset,data) in enumerate(db.execute('SELECT pos,data FROM blocks WHERE id=? ORDER BY pos',(i,))):
+    assert j==offset and len(data)==98312
+    h.update(data)
+assert j+1==pos and h.hexdigest()==meta['digest']
+print(h.hexdigest())
+"""%(item["id"],total)
+        return run(apps[n].c,"sudo -n -u altnet-keeper python3 -IB -c "+shlex.quote(verify))
+    def action(n,verb):
+        run(apps[n].c,"sudo -n systemctl "+verb+" altnet-keeper")
+        assert run(apps[n].c,"systemctl show -p ActiveState --value altnet-keeper")==("inactive" if verb=="stop" else "active")
+    def wait_for(check,timeout):
+        until=time.monotonic()+timeout
+        while time.monotonic()<until:
+            v=status(3)
+            if check(v):return v
+            time.sleep(2)
+        raise TimeoutError(("reserve",v))
+    cmd=("cd "+apps[2].path+"/fourth && tar -cf - tls.key tls.pem publisher vault.sqlite | "
+         "sudo -n systemd-run --quiet --collect --wait --pipe --unit="+unit+
+         " -p DynamicUser=yes -p ProtectHome=yes -p PrivateTmp=yes -p NoNewPrivileges=yes"
+         " -p CapabilityBoundingSet= -p RuntimeMaxSec=540 /usr/bin/python3 -IBu -c "+shlex.quote(FOURTH))
+    try:
+        i,o,e=c.exec_command(cmd,timeout=60)
+        i.close()
+        if o.readline().strip()!="ready":raise RuntimeError(e.read().decode()[-400:])
+        original=digest(2)
+        event("fourthServiceReady",True)
+        action(2,"stop")
+        action(3,"restart")
+        wait_for(lambda r:r["suspect"]==1,90)
+        spare()
+        action(2,"start")
+        wait_for(lambda r:r["suspect"]==0,75)
+        spare()
+        event("shortOutageNoTransfer",True)
+        t=time.monotonic()
+        action(2,"stop")
+        wait_for(lambda r:r["suspect"]==1,100)
+        event("longOutageDetected",round(time.monotonic()-t,2))
+        spare()
+        v=wait_for(lambda r:r["ready"]==1 and r["covered"]==1,180)
+        duration=round(time.monotonic()-t,2)
+        assert duration>=60 and v["reserved"]==v["waiting"]==0
+        assert original==digest(3) and len(original)==64
+        assert run(c,"systemctl show -p ActiveState --value altnet-keeper")=="inactive"
+        event("autonomousReplacement",dict(seconds=duration,blocks=total,lane=1,sources=[0,2],
+              sha256Matched=True,received=v["received"]-baseline,oldKeeperOffline=True))
+        reopen()
+        event("recipientReopened",request(2,cmd="recovered"))
+        assert request(2,cmd="finish") and apps[2].output.channel.recv_exit_status()==0
+        assert run(c,"systemctl show -p ActiveState --value altnet-keeper")=="inactive"
+        action(2,"start")
+        action(3,"restart")
+        v=status(3)
+        assert v["covered"]==v["ready"]==v["items"]==1 and original==digest(3)==digest(2)
+        event("restartAndReturn",True)
+    finally:
+        try:action(2,"start")
+        finally:run(c,"sudo -n systemctl stop "+unit+" || ! systemctl is-active --quiet "+unit)
+
+
+def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,three=False,rebalance=False):
     st=time.monotonic()
     ids=[secrets.token_hex(32) for i in range(6)]
     people=[identity() for _ in range(2)]
@@ -63,6 +186,14 @@ def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,thre
                 continue
             if 'error' in row:raise ValueError((n,row))
             return row["result"]
+    def worker(a):
+        at=a.path
+        a.input,a.output,a.error=a.c.exec_command("cd "+at+" && TMPDIR="+at+" HOME="+at+" timeout 1800 python3 -IBu worker.py",timeout=600)
+    def reopen():
+        a=apps[2]
+        worker(a)
+        assert set(request(2,**a.reader,reopen=True)["ports"])=={"7"}
+        assert request(2,cmd="link",pairs={7:pairs[7]},routes=routes)
     def start(n):
         c=ssh(n);c.get_transport().set_keepalive(10)
         at=run(c,'umask 077; mktemp -d /dev/shm/altnet-six.XXXXXXXX')
@@ -80,9 +211,12 @@ def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,thre
                 sf.put(str(tar),at+"/node.tar.xz")
                 h=hashlib.sha256(tar.read_bytes()).hexdigest()
                 assert run(c,f'cd {at} && test "$(sha256sum node.tar.xz|cut -d" " -f1)" = {h} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',timeout=120)=='v24.13.0'
-        a.input,a.output,a.error=c.exec_command("cd "+at+" && TMPDIR="+at+" HOME="+at+" timeout 1800 python3 -IBu worker.py",timeout=600)
-        info=dict(n=n,address=address,size=size,sha=sha,ids=ids,keeper=keeper,autonomous=autonomous,three=three)
+        worker(a)
+        info=dict(n=n,address=address,size=size,sha=sha,ids=ids,keeper=keeper,autonomous=autonomous,three=three,rebalance=rebalance)
         if n!=3:info['crypto']=dict(secret=people[n-1]['secret'],me=people[n-1]['endpoint'],peer=people[2-n]['endpoint'])
+        if rebalance and n==2:
+            info["mailKey"]=secrets.token_hex(32)
+            a.reader=info
         a.reply=request(n,**info)
         a.address=address
     try:
@@ -113,9 +247,13 @@ def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,thre
             event("capacity",request(1,cmd="intake",verify=False))
             item=request(1,cmd="send")
             event("encrypted",item["blocks"])
-            for k in ((2,) if three else (0,2,3)):event("clientCopy",request(hosts[k],cmd="deposit",k=k))
+            for k in ((2,0) if rebalance else (2,) if three else (0,2,3)):event("clientCopy",request(hosts[k],cmd="deposit",k=k))
             assert request(1,cmd="enroll",k=2)["ready"]==1
             event("receivedWhileClosed",request(1,cmd="intake",verify=True))
+            if rebalance:
+                rebalance_test(apps,request,event,status,item,reopen)
+                report["accepted"]=True
+                return
             assert [status(n)["ready"] for n in (1,2,3)]==[1,1,1]
             assert request(1,cmd="stop",roles=[2,6])
             assert request(2,cmd="stop",roles=[1])
@@ -238,7 +376,8 @@ print(count)
 
 if __name__=="__main__":
     if not __debug__:raise SystemExit("Требуются проверки assert")
-    three=sys.argv[-1:]==["--all-closed"]
+    rebalance=sys.argv[-1:]==["--rebalance"]
+    three=rebalance or sys.argv[-1:]==["--all-closed"]
     autonomous=three or sys.argv[-1:] in (["--autonomous"],["--autonomous-rotate"])
     rotated=sys.argv[-1:] in (["--keeper-rotate"],["--autonomous-rotate"])
     reserve=sys.argv[-1:]==["--reserve"]
@@ -251,7 +390,7 @@ if __name__=="__main__":
     assert len(set(lost))==2 and all(k in range(6) for k in lost)
     assert 8*1024**2<=size<=(30*1024**2 if reserve or keeper else 3*1024**3)
     if keeper:assert lost==([1,4] if autonomous else [0,1]) and (out/"isolated-keeper-lab").is_file()
-    name="six-"+str(size)+"-"+"".join(map(str,lost))+("-reserve" if reserve else "-closed" if three else "-autonomous" if autonomous else "-keeper" if keeper else "")
+    name="six-"+str(size)+"-"+"".join(map(str,lost))+("-reserve" if reserve else "-rebalance" if rebalance else "-closed" if three else "-autonomous" if autonomous else "-keeper" if keeper else "")
     assert not (out/(name+".json")).exists()
     tar=out/'node-v24.13.0-linux-x64.tar.xz'
     assert hashlib.sha256(tar.read_bytes()).hexdigest()=="e798599612f4bb71333a3397ab0d095fd62214e115aea45aa858a145fc72d67e"
@@ -271,4 +410,4 @@ if __name__=="__main__":
         }}]}).then(bundle=>process.stdout.write(bundle.outputFiles[0].contents));
     """],cwd=repo/'ui/altnet-ui')
     (out/"codec.cjs").write_bytes(code)
-    step(size,name,lost,reserve,keeper,rotated,autonomous,three)
+    step(size,name,lost,reserve,keeper,rotated,autonomous,three,rebalance)

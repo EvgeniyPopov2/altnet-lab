@@ -1,6 +1,6 @@
 import {describe,it,expect} from "vitest";
 import {replacement,riskMessage} from "./reserve";
-import {teamWithReserve} from "./custodians";
+import {smallTeam,teamWithReserve} from "./custodians";
 
 describe("Дежурный хранитель",()=>{
   it("подбирает до двух разрешённых резервов от разных владельцев",()=>{
@@ -13,6 +13,13 @@ describe("Дежурный хранитель",()=>{
     expect(teamWithReserve(pool.slice(0,12),1024)).toHaveLength(0);
     expect(teamWithReserve(pool.map(p=>({...p,permanent:false})),1)).toHaveLength(0);
     expect(teamWithReserve(pool.map(p=>({...p,resilient:false})),1)).toHaveLength(0);
+  });
+  it("оставляет автономную службу в резерве для обеих схем",()=>{
+    const peers=Array.from({length:8},(_,n)=>({id:String(n),device:String(n),label:"Тест",
+      latency:n,capacity:2048,permanent:true,resilient:true,autonomous:n===0||n===2}));
+    expect(smallTeam(peers,1024).at(-1)?.autonomous).toBe(true);
+    expect(smallTeam(peers.slice(0,3),1024)).toHaveLength(3);
+    expect(teamWithReserve(peers,1024).slice(6).map(p=>p.device)).toEqual(["0","2"]);
   });
   it("при любой паре отказов выбирает разные части после повторной проверки",()=>{
     for(let i=0;i<6;i++)for(let j=i+1;j<6;j++){

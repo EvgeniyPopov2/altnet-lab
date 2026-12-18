@@ -54,6 +54,152 @@ class Keeper(unittest.TestCase):
                         automatic=True,size=len(self.parts),digest=h,plan=dict(lane=5,wire=self.wire,
                         hashes=["c"*64]*5+[h],members=[k*64 for k in "01234f"]))
 
+    def assign_spare(self):
+        self.authorize()
+        self.people.append(dict(self.people[0],peer="5"*64,key="5"*64,tag="5"*43))
+        self.v.authorize(self.owner,self.until,self.people)
+        self.offer.update(plan=dict(self.offer["plan"],lane=6,members=[k*64 for k in "012345f"]),
+                          digest="c"*64)
+        self.assertEqual(self.v.admit("a"*43,self.offer),dict(assigned=True))
+        return self.v.watches()[0]
+
+    def test_spare_quota_no_data_no_early_proof(self):
+        job=self.assign_spare()
+        self.assertTrue(client.is_reserve(job))
+        self.assertEqual(self.v.usage()["reserved"],len(self.parts))
+        self.assertEqual(self.v.counts()["waiting"],1)
+        self.assertEqual(self.v.usage()["ready"],0)
+        self.assertEqual(self.v.read("a"*43,dict(mode="proof",id=self.id)),b"standby")
+        with self.assertRaises(ValueError):self.v.read("b"*43,dict(mode="proof",id=self.id))
+        self.assertEqual(self.v.read("b"*43,dict(mode="index")),b"[]")
+        self.v.sync([],reset=False)
+        self.v.admit("a"*43,self.offer)
+        self.assertEqual(self.v.usage()["used"],len(self.parts))
+        self.v.quota=len(self.parts)
+        with self.assertRaises(ValueError):self.v.admit("a"*43,dict(self.offer,id="e"*64))
+        self.assertEqual(self.v.db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0],0)
+
+    def test_spare_assignment_durable_and_verified(self):
+        job=self.assign_spare()
+        self.v.db.close()
+        self.v=keeper.Vault(self.root,30,40)
+        self.addCleanup(self.v.db.close)
+        self.assertEqual(self.v.watches(),[job])
+        with self.assertRaises(ValueError):self.v.promote(dict(job,size=10),5)
+        row=self.v.promote(job,5)
+        self.assertEqual(row["digest"],self.offer["plan"]["hashes"][5])
+        self.assertEqual(self.v.usage()["reserved"],0)
+        self.assertEqual(self.v.usage()["used"],len(self.parts))
+        self.assertEqual(self.v.counts()["covered"],0)
+        self.assertEqual(self.v.admit("a"*43,self.offer),dict(assigned=True))
+        with self.assertRaises(ValueError):self.v.promote(job,0)
+        self.v.append(self.id,0,self.parts[:8*self.width])
+        self.assertEqual(self.v.read("1"*43,dict(mode="probe",id=self.id,origin=self.origin)),b"working")
+        self.v.db.close()
+        self.v=keeper.Vault(self.root,30,40)
+        self.addCleanup(self.v.db.close)
+        self.v.authorize(self.owner,self.until,self.people)
+        self.assertEqual(self.v.gap(self.id,row)[0],8)
+        for pos in range(8,self.blocks,8):
+            self.v.append(self.id,pos,self.parts[pos*self.width:(pos+8)*self.width])
+        self.assertEqual(self.v.counts()["covered"],1)
+        self.assertEqual(self.v.read("a"*43,dict(mode="proof",id=self.id)),row["digest"].encode())
+        self.assertEqual(json.loads(self.v.read("b"*43,dict(mode="index")))[0]["lane"],5)
+        self.assertEqual(self.v.read("b"*43,dict(mode="forward",id=self.id,origin=self.origin,part=0)),self.parts[:self.width])
+        self.v.authorize(self.owner,self.until,self.people[1:])
+        self.assertEqual(self.v.usage()["items"],0)
+
+    def test_spare_rejects_replay_and_lost_trust(self):
+        job=self.assign_spare()
+        plan=job["plan"]
+        with self.assertRaises(ValueError):self.v.admit("a"*43,dict(self.offer,until=self.until+1))
+        with self.assertRaises(ValueError):self.v.admit("a"*43,dict(self.offer,plan=dict(plan,hashes=["c"*64]*6)))
+        self.v.authorize(self.owner,self.until,self.people[:-1])
+        self.assertEqual(self.v.watches(),[])
+        with self.assertRaises(ValueError):self.v.promote(job,1)
+        with self.assertRaises(ValueError):self.v.admit("a"*43,self.offer)
+        self.assertEqual(self.v.usage()["used"],0)
+
+    def test_reserve_budget_and_expiry(self):
+        job=self.assign_spare()
+        self.v.budget=len(self.parts)*4-1
+        with self.assertRaises(ValueError):self.v.promote(job,4)
+        self.assertEqual(self.v.usage()["waiting"],1)
+        with patch.object(keeper.time,"time",return_value=self.until+1):
+            with self.assertRaises(ValueError):self.v.promote(job,4)
+            self.v.prune()
+            self.assertEqual(self.v.usage()["items"],0)
+
+    def test_all_two_failure_combinations(self):
+        import itertools
+        for a,b in itertools.combinations(range(6),2):
+            for seat in (6,7):
+                w=keeper.Watch()
+                plan=dict(lane=seat,hashes=[None]*6)
+                ready=set(range(6))-{a,b}
+                self.assertIsNone(w.observe(plan,ready,False,0))
+                self.assertIsNone(w.observe(plan,ready,False,59))
+                self.assertEqual(w.observe(plan,ready,False,60),a if seat==6 else b)
+
+    def test_standby_flapping_busy_and_network_partition(self):
+        w=keeper.Watch()
+        plan=dict(lane=3,hashes=[None]*3)
+        for now,seen,busy in [(0,{0,1},False),(15,{0,1,2},False),(62,{0,1},False),
+                              (125,{0},False),(130,{1,2},False),(192,{1,2},True),
+                              (205,{1,2},False),(900,{1,2},False),(932,{0,1},False)]:
+            self.assertIsNone(w.observe(plan,seen,busy,now))
+        self.assertEqual(w.observe(plan,{0,1},False,992),2)
+        plan=dict(lane=7,hashes=[None]*6)
+        for at in (0,61,179):self.assertIsNone(w.observe(plan,set(range(5)),False,at))
+        self.assertEqual(w.observe(plan,set(range(5)),False,180),5)
+
+    def test_two_services_restore_distinct_encrypted_parts(self):
+        # Два независимых хранилища и реальные циклы опроса и ремонта.
+        # Вместо сетевого ввода передаём блоки четырёх уцелевших ролей.
+        import asyncio
+        self.authorize()
+        members=[k*64 for k in "012345ef"]
+        data=[store.split_block(os.urandom(keeper.UNIT),6) for _ in range(self.blocks)]
+        parts=[b"".join(row[j] for row in data) for j in range(6)]
+        hashes=[hashlib.sha256(self.offer["header"].encode()+p).hexdigest() for p in parts]
+        async def fetch(p,route,query,expected):
+            j=members.index(p["peer"])
+            if j not in (0,2,3,5):raise ConnectionRefusedError()
+            if query["mode"]=="probe":return str(j).encode()
+            self.assertEqual(query["mode"],"share")
+            start=query["part"]*self.width
+            return parts[j][start:start+expected]
+        async def trial():
+            servers=[]
+            for seat in (6,7):
+                root=self.root/str(seat)
+                root.mkdir()
+                (root/"publisher").write_bytes(os.urandom(32))
+                v=keeper.Vault(root,30,40)
+                self.addCleanup(v.db.close)
+                people=[dict(self.people[0],peer=k*64,key=k*64,tag=k*43,caller=members[seat])
+                        for k in "ab012345ef" if k*64!=members[seat]]
+                v.authorize(members[seat],self.until,people)
+                job=dict(self.offer,digest=hashes[seat%6],plan=dict(self.offer["plan"],
+                         lane=seat,members=members,hashes=hashes))
+                self.assertEqual(v.admit("a"*43,job),dict(assigned=True))
+                with patch.object(keeper,"fingerprint",return_value="d"*64):
+                    srv=keeper.Server(v)
+                srv.request_piece=fetch
+                await srv.patrol()
+                watch=srv.watches[self.id][1]
+                self.assertEqual(watch.lane,1 if seat==6 else 4)
+                self.assertEqual(v.usage()["ready"],0)
+                watch.first-=61
+                watch.due=0
+                servers.append(srv)
+            await asyncio.gather(*(s.patrol() for s in servers))
+            await asyncio.gather(*(s.mend(*s.vault.inspect()[0]) for s in servers))
+            for s,lane in zip(servers,(1,4)):
+                self.assertEqual(s.vault.counts()["covered"],1)
+                self.assertEqual(s.vault.read("a"*43,dict(mode="proof",id=self.id)),hashes[lane].encode())
+        asyncio.run(trial())
+
     def test_scoped_intake_and_revoke(self):
         self.authorize()
         tag="a"*43
