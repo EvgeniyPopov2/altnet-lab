@@ -162,6 +162,16 @@ def predecessor(plan):
     return plan["lane"]-width if plan["lane"]>=count+width else None
 
 
+def survey_members(plan):
+    # В одной цепочке следующий резерв не может получить блоки, пока
+    # текущий не завершил ремонт. Сохраняем исходную нумерацию частей.
+    # После второго выбора из пула порядок вступления уже произвольный.
+    members=plan["members"]
+    if plan.get("pool") and len(plan["hashes"])==3 and plan.get("parent",-1)<pool_start(plan):
+        return members[:min(plan["lane"],pool_start(plan))]
+    return members
+
+
 def secondary_slot(plan):
     return len(plan["hashes"])==6 and plan.get("slot",plan["lane"]%2)==1
 
@@ -1024,7 +1034,7 @@ class Server:
         # Медленный узел не должен задерживать весь следующий ряд опросов.
         # Для шести ролей разрешаем четыре коротких опроса, данные по-прежнему
         # читаются только парами. Отменённый цикл не меняет наблюдения.
-        limit=asyncio.Semaphore(4 if count==6 else 2)
+        limit=asyncio.Semaphore(4 if count==6 or len(members)>5 else 2)
         async def limited(peer,entry):
             async with limit:return await probe(peer,entry)
         tasks=[asyncio.create_task(limited(peer,entry)) for peer,entry in entries.items()]
@@ -1071,7 +1081,7 @@ class Server:
             return
         covered=set()
         count=len(plan["hashes"])
-        sources,working=await self.survey(job["id"],job["origin"],plan["members"],count,covered)
+        sources,working=await self.survey(job["id"],job["origin"],survey_members(plan),count,covered)
         async with self.lock:
             require(self.vault.authorized_spare(job) and self.vault.route_stamp(job)==stamp)
             require(all(self.vault.lease(p["tag"])==p for _,p,_ in sources.values()))
@@ -1094,7 +1104,7 @@ class Server:
         for job,watch in sorted(self.watches.values(),key=lambda entry:entry[1].due)[:4]:
             if watch.due>time.monotonic():break
             previous=watch.lane
-            timeout=75 if len(job["plan"]["hashes"])==6 else 35
+            timeout=75 if len(job["plan"]["hashes"])==6 or job["plan"].get("pool") else 35
             try:await asyncio.wait_for(self.check_reserve(job,watch),timeout)
             except FAILURES:
                 watch.observe(job["plan"],{},True,time.monotonic())
@@ -1183,6 +1193,12 @@ class Server:
                 FROM orders LEFT JOIN preventive USING(id) WHERE orders.id=?""",(i,)).fetchone()
             require(state)
             attempt,preventive=state
+            if row["lanes"]==3 and len(members)>5:
+                saved=self.vault.db.execute("SELECT proposal FROM promotions WHERE id=?",(i,)).fetchone()
+                if saved:
+                    plan=json.loads(saved[0])["plan"]
+                    require(plan["members"]==members)
+                    members=survey_members(plan)
         available,_=await self.survey(i,row["origin"],members,row["lanes"])
         original=available.pop(row["lane"],None)
         sources=list(available.values())
@@ -1193,7 +1209,11 @@ class Server:
         start=attempt%max(len(sources),1)
         fallback=(sources[start:]+sources[:start])[:needed]
         for _ in range(16):
-            async with self.lock:pos,span,width=self.vault.gap(i,row)
+            async with self.lock:gap=self.vault.gap(i,row)
+            pos,span,width=gap
+            # В 2 из 3 блок вдвое больше. Ограничиваем невосстановленный
+            # объём одного потока так же, как при четырёх источниках.
+            if needed==2:span=min(span,2 if attempt else 4)
             q=dict(mode="share",id=i,origin=row["origin"],part=pos,span=span,batch=1)
             if direct:
                 _,p,r=direct
@@ -1207,7 +1227,7 @@ class Server:
             selected=[direct] if direct else fallback
             async with self.lock:
                 require(all(self.vault.lease(p["tag"])==p for lane,p,r in selected))
-                require(self.vault.gap(i,row)==(pos,span,width))
+                require(self.vault.gap(i,row)==gap)
                 if (await self.commit(i,pos,data))["ready"]:return
             # Длинная передача уступает очередь другим поручениям. Сохранённая
             # порция не считается ошибкой и не включает задержку после отказа.

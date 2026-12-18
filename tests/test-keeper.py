@@ -165,6 +165,57 @@ class Keeper(unittest.TestCase):
         self.run_async=asyncio.run
         return v
 
+    def test_pool_survey_skips_only_impossible_successors(self):
+        members=list("01234567")
+        plan=dict(pool=True,hashes=["x"]*3,members=members,lane=3)
+        self.assertEqual(keeper.survey_members(plan),members[:3])
+        self.assertEqual(keeper.survey_members(dict(plan,lane=4)),members[:4])
+        self.assertEqual(keeper.survey_members(dict(plan,lane=7,parent=4)),members[:5])
+        self.assertEqual(keeper.survey_members(dict(plan,lane=5,parent=7)),members)
+        # Вторая независимая цепочка может уже получить замену из пула.
+        six=dict(plan,lane=6,hashes=["x"]*6,members=list("0123456789ab"))
+        self.assertEqual(keeper.survey_members(six),six["members"])
+        self.assertEqual(keeper.survey_members(dict(plan,pool=False,members=members[:5])),members[:5])
+
+    def test_pool_recovers_after_interrupted_batch_without_polling_idle_candidates(self):
+        import asyncio
+        self.authorize()
+        self.people.append(dict(self.people[0],peer="5"*64,key="5"*64,tag="5"*43))
+        self.v.authorize(self.owner,self.until,self.people)
+        parts=[store.split_block(os.urandom(keeper.UNIT),3) for _ in range(self.blocks)]
+        hashes=[hashlib.sha256(self.meta["header"].encode()+b"".join(row[i] for row in parts)).hexdigest() for i in range(3)]
+        self.offer.update(size=len(parts)*len(parts[0][0]),digest=hashes[0],
+                          plan=dict(lane=3,wire=self.wire,pool=True,hashes=hashes,members=[k*64 for k in "012f45"]))
+        self.v.admit("a"*43,self.offer)
+        [job]=self.v.watches()
+        self.v.promote(job,1)
+        (self.root/"publisher").write_bytes(os.urandom(32))
+        spans=[]
+        async def route(entry,dst,query,expected):
+            k=job["plan"]["members"].index(entry["peer"])
+            self.assertLess(k,3)
+            if k==1:raise ConnectionResetError()
+            if query["mode"]=="probe":return str(k).encode()
+            pos,span=query["part"],query["span"]
+            spans.append((pos,span))
+            if pos==4 and span==4:raise ConnectionResetError()
+            return b"".join(row[k] for row in parts[pos:pos+span])
+        async def trial():
+            with patch.object(keeper,"fingerprint",return_value="d"*64):
+                srv=keeper.Server(self.v)
+            srv.request_piece=route
+            task=self.v.inspect()[0]
+            with self.assertRaises(ConnectionResetError):await srv.mend(*task)
+            self.assertEqual(self.v.gap(self.id,task[1])[0],4)
+            self.v.db.execute("UPDATE orders SET attempts=1 WHERE id=?",(self.id,))
+            spans.clear()
+            await srv.mend(*task)
+            if self.id in srv.resuming:await srv.mend(*task)
+        asyncio.run(trial())
+        self.assertEqual(spans[0],(4,2))
+        self.assertTrue(all(pos>=4 and span<=(2 if pos<36 else 4) for pos,span in spans))
+        self.assertEqual(self.v.read("a"*43,dict(mode="proof",id=self.id)),hashes[1].encode())
+
     def test_pool_selects_room_without_reserving_other_members(self):
         v=self.pool_fixture(9)
         self.nodes[10].quota=3*keeper.MONTH
