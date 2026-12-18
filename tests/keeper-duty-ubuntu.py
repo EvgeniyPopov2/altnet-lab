@@ -15,6 +15,71 @@ def run(*cmd,payload=None):
     return subprocess.check_output(cmd,input=payload,text=True,timeout=60,stderr=subprocess.DEVNULL).strip()
 
 
+async def pool_role(lane,slot,command,instance,count):
+    order=await slot("take",timeout=600)
+    assert order["lane"]==lane
+    i=order["id"]
+    def sample():return command("pool",id=i)
+    expected=43*98312
+    deadline=time.monotonic()+870
+    if lane<3:
+        while time.monotonic()<deadline:
+            row=command("status",id=i,lane=lane)
+            if row["ready"]:break
+            await asyncio.sleep(2)
+        else:raise TimeoutError()
+        assert row["bytes"]==expected and row["digest"]==order["digest"] and count("rx")>=expected
+        assert await slot("shard",dict(lane=lane,bytes=expected))
+        print("AltNet QA pool primary verified",flush=True)
+        assert await slot("finish",timeout=2090)=="disconnect"
+        return
+    while time.monotonic()<deadline:
+        state=sample()
+        if state["permit"]:break
+        await asyncio.sleep(2)
+    else:raise TimeoutError()
+    assert not state["reserved"] and not state["blocks"]
+    if lane in (3,4):
+        # Временные Ubuntu GitHub после выдачи разрешения. Проверяем
+        # изменение квоты диска и остатка трафика по отдельности.
+        limits=Path("/etc/altnet-keeper/limits")
+        assert run("sudo","-n","cat",str(limits))=="QUOTA_MIB=1024\nBUDGET_MIB=4096"
+        values="QUOTA_MIB=1\nBUDGET_MIB=4096\n" if lane==3 else "QUOTA_MIB=1024\nBUDGET_MIB=4\n"
+        run("sudo","-n","tee",str(limits),payload=values)
+        run("sudo","-n","systemctl","restart",SVC)
+        assert instance()>1 and sample()["permit"]
+    pid=instance()
+    assert await slot("poolReady",True)
+    if lane==5:
+        deadline=time.monotonic()+1640
+        while time.monotonic()<deadline:
+            state=sample()
+            if state["joined"]:break
+            await asyncio.sleep(3)
+        else:raise TimeoutError()
+        assert state["reserved"]==1 and state["blocks"]==0
+        print("AltNet QA pool elected after exhaustion",flush=True)
+        assert await slot("joined",True)
+        while time.monotonic()<deadline:
+            row=command("status",id=i,lane=2)
+            if row["ready"]:break
+            await asyncio.sleep(3)
+        else:raise TimeoutError()
+        assert row["bytes"]==expected and row["digest"]==order["digest"]
+        assert row["rx"]>=expected*2
+        assert await slot("rebuilt",True)
+        assert await slot("finish",timeout=620) is True
+        assert sample()["sent"]-row["tx"]>=expected
+        print("AltNet QA pool verified and served rebuilt share",flush=True)
+    else:
+        baseline=sample()["sent"]
+        assert await slot("finish",timeout=2110) is True
+        last=sample()
+        assert last["permit"] and not last["reserved"] and not last["blocks"] and last["sent"]>baseline
+        print("AltNet QA pool declined by "+("disk" if lane==3 else "traffic"),flush=True)
+    assert instance()==pid
+
+
 async def serve(root,ip,slot,count,*,six=False,lane=None):
     assert not Path("/usr/local/lib/altnet-keeper").exists()
     assert not Path("/opt/altnet-browser").exists()
@@ -35,9 +100,14 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
         endpoint=command("hello",sha=sha)
         assert endpoint["ip"]==ip and await slot("hello",endpoint)
         link=await slot("link",timeout=700 if six else 360)
+        pool=six and link.pop("testPool",False) is True
         forecast=six and link.pop("testForecast",False) is True
         refill=six and link.pop("testRefill",False) is True
         assert command("enroll",request=link,six=six,refill=refill)
+        if pool:
+            assert await slot("ready",True)
+            await pool_role(lane,slot,command,instance,count)
+            return
         if six and lane==0 and not forecast and not refill:
             # Только в одноразовой Ubuntu. Дополнительный порт имитирует
             # потерю одного из двух согласованных путей к тому же узлу.
@@ -91,7 +161,7 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
             try:result,_=fault.communicate(timeout=10)
             finally:run("sudo","-n","systemctl","stop",SVC)
         else:run("sudo","-n","systemctl","stop",SVC)
-    assert instance()==0
+        assert instance()==0
     if fault:
         assert fault.returncode==0 and int(result.strip())>0
         print("AltNet QA interrupted authenticated share after probe",flush=True)

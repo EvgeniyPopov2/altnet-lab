@@ -96,7 +96,7 @@ def validate(row):
     require(type(size) is int and 16<size<=16384*width)
     require(size%width==0 if count!=1 else (size-1)%width>=16)
     acl=row["access"]
-    require(type(acl) is list and 1<=len(acl)<=11)
+    require(type(acl) is list and 1<=len(acl)<=13)
     roles=set()
     for entry in acl:
         require(set(entry)=={"tag","key","role"} and entry["role"] in ("read","proof","repair"))
@@ -151,14 +151,19 @@ def restore(lanes,wanted,available,blocks):
     return out.to_bytes(len(blocks[0]),"little")
 
 
+def pool_start(plan):
+    return 10 if len(plan["hashes"])==6 else 5
+
+
 def predecessor(plan):
+    if plan["lane"]>=pool_start(plan):return plan.get("parent")
     count=len(plan["hashes"])
     width=2 if count==6 else 1
     return plan["lane"]-width if plan["lane"]>=count+width else None
 
 
 def secondary_slot(plan):
-    return len(plan["hashes"])==6 and plan["lane"]%2==1
+    return len(plan["hashes"])==6 and plan.get("slot",plan["lane"]%2)==1
 
 
 def receipt(job,lane):
@@ -232,6 +237,13 @@ class Vault:
             active INTEGER NOT NULL DEFAULT 0 CHECK(active IN (0,1)));
           CREATE TABLE IF NOT EXISTS promotions(
             id TEXT PRIMARY KEY REFERENCES orders ON DELETE CASCADE,proposal TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS pool_permits(
+            id TEXT PRIMARY KEY,proposal TEXT NOT NULL,until INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS pool_holds(
+            id TEXT PRIMARY KEY REFERENCES spares ON DELETE CASCADE,deadline INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS pool_choices(
+            id TEXT PRIMARY KEY REFERENCES promotions ON DELETE CASCADE,
+            winner TEXT NOT NULL,deadline INTEGER NOT NULL,confirmed INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS observations(
             id TEXT PRIMARY KEY REFERENCES spares ON DELETE CASCADE,
             stamp BLOB NOT NULL,updated INTEGER NOT NULL,history TEXT NOT NULL);
@@ -266,7 +278,7 @@ class Vault:
         if request["mode"]=="reserveCapacity":
             # Эта же грубая шкала учитывает стоимость ремонта. Не раскрываем
             # точный остаток трафика, число файлов или параметры устройства.
-            return json.dumps(dict(room=room,permanent=bool(room and left>=4*MONTH),autonomous=True,refill=True,
+            return json.dumps(dict(room=room,permanent=bool(room and left>=4*MONTH),autonomous=True,refill=True,pool=True,
                                    spare6=bucket(min(free,(left-64)//4)),spare3=bucket(min(free,(left-64)//2)))).encode()
         return str(room).encode()
 
@@ -281,6 +293,82 @@ class Vault:
         seat=predecessor(plan)
         if seat is not None:required.append(plan["members"][seat])
         return all(peer in peers and peers[peer]["routes"] for peer in required)
+
+    def register_pool(self,job):
+        # Решение автора передано по его собственному аутентифицированному
+        # каналу. Здесь нет роли, блоков, обещания хранения или занятой квоты.
+        i=job["id"]
+        require(self.authorized_spare(job))
+        packed=json.dumps(job,sort_keys=True,separators=(",",":"))
+        saved=self.db.execute("SELECT proposal FROM pool_permits WHERE id=?",(i,)).fetchone()
+        if saved:
+            require(saved[0]==packed)
+            return dict(assigned=True)
+        require(not self.db.execute("SELECT id FROM objects WHERE id=? UNION SELECT id FROM spares WHERE id=?",(i,i)).fetchone())
+        require(self.db.execute("SELECT count(*) FROM pool_permits").fetchone()[0]<64)
+        with self.db:self.db.execute("INSERT INTO pool_permits VALUES(?,?,?)",(i,packed,job["until"]))
+        return dict(assigned=True)
+
+    def pool_request(self,tag,query):
+        # Отбор не принимает новых адресов, ключей, сроков или планов.
+        require(set(query)=={"mode","id","origin","receipt","slot"})
+        i=ident(query["id"])
+        entry=self.lease(tag)
+        saved=self.db.execute("SELECT proposal FROM pool_permits WHERE id=? AND until>?",(i,int(time.time()))).fetchone()
+        require(saved)
+        job=json.loads(saved[0])
+        plan=job["plan"]
+        start=pool_start(plan)
+        width=2 if len(plan["hashes"])==6 else 1
+        slot=query["slot"]
+        require(type(slot) is int and 0<=slot<width)
+        parent=plan["members"].index(entry["peer"])
+        require(parent==start-width+slot or parent>=start)
+        require(job["origin"]==query["origin"] and entry["routes"])
+        proof=bytes.fromhex(ident(query["receipt"]))
+        require(any(hmac.compare_digest(receipt(job,n),proof) for n in range(len(plan["hashes"]))))
+        plan.update(parent=parent,slot=slot)
+        require(self.authorized_spare(job))
+        if self.db.execute("SELECT 1 FROM objects WHERE id=? UNION SELECT 1 FROM spares WHERE id=?",(i,i)).fetchone():
+            return b"0"
+        status=self.usage()
+        cost=4 if width==2 else 2
+        traffic=self.budget-status["received"]-status["sent"]-self.spare_cost()-128
+        room=min(self.quota-status["used"],shutil.disk_usage(self.root).free-128*MONTH-status["reserved"],traffic//cost)
+        if room<job["size"] or status["items"]>=32:return b"0"
+        if query["mode"]=="poolRoom":
+            # Только число возможных ремонтов с насыщением, без точных объёмов.
+            return str(min(4,room//job["size"])).encode()
+        require(query["mode"]=="poolHold")
+        self.reserve(job)
+        return b"1"
+
+    def recruiters(self):
+        # Только готовая замена последнего поколения может выбрать сменщика.
+        now=int(time.time())
+        for i,packed,meta in self.db.execute("""SELECT id,proposal,meta FROM promotions
+                JOIN objects USING(id) LEFT JOIN pool_choices USING(id)
+                WHERE ready=1 AND objects.until>? AND (winner IS NULL OR (confirmed=0 AND deadline<=?))
+                ORDER BY coalesce(deadline,0),objects.rowid""",(now,now)):
+            job=json.loads(packed)
+            plan=job["plan"]
+            start=pool_start(plan)
+            width=2 if len(plan["hashes"])==6 else 1
+            if len(plan["members"])>start and plan["lane"]>=start-width:
+                yield i,job,json.loads(meta)["lane"]
+
+    def choose(self,i,job,lane,entry):
+        require((i,job,lane) in self.recruiters() and self.lease(entry["tag"])==entry)
+        require(entry["peer"] in job["plan"]["members"][pool_start(job["plan"]):])
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO pool_choices VALUES(?,?,?,0)",(i,entry["peer"],int(time.time())+180))
+
+    def confirm_pool(self,i,peer):
+        # Сначала фиксируем победителя, затем выдаём подтверждение. После
+        # потери ответа запрос можно повторить, в том числе после перезапуска.
+        with self.db:
+            return self.db.execute("""UPDATE pool_choices SET confirmed=1 WHERE id=? AND winner=?
+                AND (confirmed=1 OR deadline>?)""",(i,peer,int(time.time()))).rowcount==1
 
     def reserve(self,job):
         # Храним только поручение и учитываем будущую часть в квоте.
@@ -302,6 +390,8 @@ class Vault:
         require(status["received"]+status["sent"]+self.spare_cost()+need*size+64<=self.budget)
         with self.db:
             self.db.execute("INSERT INTO spares(id,proposal,until,size) VALUES(?,?,?,?)",(i,packed,job["until"],size))
+            if "parent" in job["plan"]:
+                self.db.execute("INSERT INTO pool_holds VALUES(?,?)",(i,int(time.time())+240))
             if predecessor(job["plan"]) is not None:self.db.execute("INSERT INTO refills(id) VALUES(?)",(i,))
         return dict(assigned=True)
 
@@ -326,12 +416,15 @@ class Vault:
         require(status["used"]<=self.quota and status["received"]+status["sent"]+self.spare_cost()<=self.budget)
         require(shutil.disk_usage(self.root).free>=128*MONTH+status["reserved"])
         with self.db:
+            self.db.execute("DELETE FROM pool_holds WHERE id=?",(job["id"],))
             require(self.db.execute("UPDATE refills SET active=1 WHERE id=? AND active=0",(job["id"],)).rowcount==1)
 
     def refill_counts(self):
         queued,active=self.db.execute("""SELECT count(*)-coalesce(sum(active),0),coalesce(sum(active),0)
             FROM refills JOIN spares USING(id) WHERE until>?""",(int(time.time()),)).fetchone()
-        return dict(queued=queued,replenished=active)
+        candidates=self.db.execute("""SELECT count(*) FROM pool_permits WHERE until>?
+            AND id NOT IN (SELECT id FROM spares UNION SELECT id FROM objects)""",(int(time.time()),)).fetchone()[0]
+        return dict(queued=queued,replenished=active,candidates=candidates)
 
     def watches(self):
         return [json.loads(packed) for packed, in self.db.execute(
@@ -445,6 +538,9 @@ class Vault:
             for p in peers:
                 self.db.execute("INSERT INTO leases VALUES(?,?,?,?,?)",
                     (p["peer"],p["tag"],until,owner,json.dumps(dict(p,until=until,owner=owner))))
+            for i,packed in self.db.execute("SELECT id,proposal FROM pool_permits").fetchall():
+                if not self.authorized_spare(json.loads(packed)):
+                    self.db.execute("DELETE FROM pool_permits WHERE id=?",(i,))
             for job in self.watches():
                 if not self.authorized_spare(job):
                     self.db.execute("DELETE FROM spares WHERE id=?",(job["id"],))
@@ -494,11 +590,14 @@ class Vault:
         members=[]
         plan=offer["plan"]
         if plan is not None:
-            require(type(plan) is dict and set(plan)=={"lane","wire","members","hashes"})
+            require(type(plan) is dict and set(plan)=={"lane","wire","members","hashes"}|({"pool"} if plan.get("pool") is True else set()))
             members=plan["members"]
-            require(type(members) is list and len(members) in (3,4,5,6,7,8,9,10) and all(ident(k) for k in members))
+            require(type(members) is list and 3<=len(members)<=12 and all(ident(k) for k in members))
             require(len(set(members))==len(members) and row["target"] not in members and row["origin"] not in members)
-            count=6 if len(members)>=6 else 3
+            require(type(plan["hashes"]) is list)
+            count=len(plan["hashes"])
+            require((plan.get("pool") is True)==(len(members)>pool_start(plan)))
+            require((count==3 and len(members)<=8) or (count==6 and len(members)>=6))
             lane=plan["lane"]
             require(type(lane) is int and 0<=lane<len(members) and members[lane]==source["owner"])
             require(type(plan["hashes"]) is list and len(plan["hashes"])==count and all(ident(k) for k in plan["hashes"]))
@@ -510,9 +609,12 @@ class Vault:
                 # Валидируем заголовок и размеры теми же правилами, что и у обычной части.
                 sample=dict(row,lane=lane%count,lanes=count)
                 validate(dict(sample,access=self.rules(sample,members,lane)))
+                if lane>=pool_start(plan):return self.register_pool(dict(row,plan=plan))
+                require(not self.db.execute("SELECT 1 FROM pool_permits WHERE id=?",(i,)).fetchone())
                 return self.reserve(dict(row,plan=plan))
             row.update(lane=lane,lanes=count)
         require(not self.db.execute("SELECT 1 FROM spares WHERE id=?",(i,)).fetchone())
+        require(not self.db.execute("SELECT 1 FROM pool_permits WHERE id=?",(i,)).fetchone())
         row["access"]=self.rules(row,members)
         validate(row)
         old=self.db.execute("SELECT meta,members,pos,ready FROM objects LEFT JOIN orders USING(id) WHERE id=?",(i,)).fetchone()
@@ -602,7 +704,9 @@ class Vault:
         with self.db:
             self.db.execute("DELETE FROM leases WHERE until<=?",(now,))
             self.db.execute("DELETE FROM observations WHERE updated<? OR updated>?",(now-600,now))
+            self.db.execute("DELETE FROM spares WHERE id IN (SELECT id FROM pool_holds WHERE deadline<=?)",(now,))
             self.db.execute("DELETE FROM spares WHERE until<=? OR NOT EXISTS(SELECT 1 FROM leases)",(now,))
+            self.db.execute("DELETE FROM pool_permits WHERE until<=? OR NOT EXISTS(SELECT 1 FROM leases)",(now,))
             self.db.execute("""DELETE FROM objects WHERE until<=? OR
                 (id IN (SELECT id FROM orders) AND NOT EXISTS(SELECT 1 FROM leases))""",(now,))
 
@@ -613,6 +717,7 @@ class Vault:
             if reset:
                 self.db.execute("DELETE FROM leases")
                 self.db.execute("DELETE FROM spares")
+                self.db.execute("DELETE FROM pool_permits")
             for i, in self.db.execute("SELECT id FROM objects WHERE ? OR id NOT IN (SELECT id FROM orders)",(int(reset),)).fetchall():
                 if i not in keep:self.db.execute("DELETE FROM objects WHERE id=?",(i,))
         return self.usage()
@@ -716,13 +821,20 @@ class Vault:
             return row["digest"].encode()
         require(request["origin"]==row["origin"])
         if mode=="refill":
-            require(set(request)=={"mode","id","origin"})
             promoted=self.db.execute("SELECT proposal FROM promotions WHERE id=?",(i,)).fetchone()
             require(promoted)
             job=json.loads(promoted[0])
             plan=job["plan"]
             next_seat=plan["lane"]+(2 if row["lanes"]==6 else 1)
-            require(next_seat<len(plan["members"]) and plan["members"][next_seat]==self.lease(tag)["peer"])
+            peer=self.lease(tag)["peer"]
+            if next_seat>=pool_start(plan) and peer in plan["members"][pool_start(plan):]:
+                require(set(request)=={"mode","id","origin","slot","scope"})
+                require(type(request["slot"]) is int and request["slot"]==int(secondary_slot(plan)))
+                require(request["scope"]==receipt(job,0).hex())
+                if not self.confirm_pool(i,peer):return bytes(32)
+            else:
+                require(set(request)=={"mode","id","origin"})
+                require(next_seat<min(pool_start(plan),len(plan["members"])) and plan["members"][next_seat]==peer)
             require(plan["hashes"][row["lane"]]==row["digest"])
             return receipt(job,row["lane"])
         if mode in ("probe","share"):require(row["lanes"]>1)
@@ -941,11 +1053,17 @@ class Server:
             # До подтверждения от назначенной службы не опрашиваем всю сеть.
             # Незавершённое восстановление, тайм-аут и старый ключ не подходят.
             query=dict(mode="refill",id=job["id"],origin=job["origin"])
+            if "parent" in plan:
+                query.update(slot=plan["slot"],scope=receipt(job,0).hex())
             for route in self.candidates(source):
                 try:ack=await self.request_piece(source,route,query,32)
                 except FAILURES:continue
                 async with self.lock:
                     require(self.vault.route_stamp(job)==stamp)
+                    if ack==bytes(32) and "parent" in plan:
+                        require(self.vault.refill_source(job)==source)
+                        with self.vault.db:self.vault.db.execute("DELETE FROM spares WHERE id=?",(job["id"],))
+                        return
                     self.vault.activate(job,source,ack)
                 watch.due=0
                 return
@@ -987,6 +1105,61 @@ class Server:
                 async with self.lock:
                     with self.vault.db:
                         self.vault.db.execute("UPDATE spares SET suspect=? WHERE id=?",(watch.lane,job["id"]))
+
+    async def recruit(self,i,job,lane):
+        plan=job["plan"]
+        pool=plan["members"][pool_start(plan):]
+        query=dict(id=i,origin=job["origin"],slot=int(secondary_slot(plan)),receipt=receipt(job,lane).hex())
+        async with self.lock:
+            entries={p:self.vault.lease(tag) for p,tag in self.vault.db.execute(
+                "SELECT peer,tag FROM leases WHERE until>?",(int(time.time()),)) if p in pool}
+
+        async def ask(peer,mode):
+            entry=entries[peer]
+            for route in self.candidates(entry):
+                try:
+                    async with self.lock:
+                        require(self.vault.lease(entry["tag"])==entry)
+                    result=await self.request_piece(entry,route,dict(query,mode=mode),1)
+                    if result in (b"0",b"1",b"2",b"3",b"4"):
+                        if route!=entry["routes"][0]:self.prefer(entry,route)
+                        return int(result)
+                except FAILURES:continue
+            return 0
+
+        # Не более двух запросов одновременно. При равном доступном месте
+        # сохраняем порядок, рассчитанный по наблюдениям отправителя.
+        bids=[]
+        peers=[p for p in pool if p in entries]
+        for pos in range(0,len(peers),2):
+            pair=peers[pos:pos+2]
+            rooms=await asyncio.gather(*(ask(p,"poolRoom") for p in pair))
+            bids.extend((room,p) for room,p in zip(rooms,pair) if room)
+        for _,peer in sorted(bids,key=lambda x:-x[0]):
+            async with self.lock:self.vault.choose(i,job,lane,entries[peer])
+            # Даже если ответ потерялся, до конца окна кандидат может
+            # подтвердить назначение. При явном отказе пробуем следующего.
+            try:
+                entry=entries[peer]
+                route=self.candidates(entry)[0]
+                reply=await self.request_piece(entry,route,dict(query,mode="poolHold"),1)
+            except FAILURES:return
+            if reply!=b"0":return
+            async with self.lock:
+                with self.vault.db:
+                    self.vault.db.execute("DELETE FROM pool_choices WHERE id=? AND winner=? AND confirmed=0",(i,peer))
+
+    async def replenish(self):
+        due={}
+        while True:
+            async with self.lock:jobs=list(self.vault.recruiters())
+            due={i:due.get(i,0) for i,_,_ in jobs}
+            for i,job,lane in sorted(jobs,key=lambda item:due[item[0]])[:2]:
+                if due[i]>time.monotonic():break
+                try:await asyncio.wait_for(self.recruit(i,job,lane),90)
+                except FAILURES:pass
+                due[i]=time.monotonic()+60
+            await asyncio.sleep(10)
 
     async def monitor(self):
         while True:
@@ -1099,10 +1272,14 @@ class Server:
             async with self.lock:
                 if repair:
                     base,until=repair
-                    require(mode in ("share","probe","refill") and time.time()<until)
+                    require(mode in ("share","probe","refill","poolRoom","poolHold") and time.time()<until)
                     require(hmac.compare_digest(base,bytes.fromhex(self.vault.lease(tag)["inbound"])))
                 else:require(hmac.compare_digest(key,self.vault.reader_key(tag)))
-                data=self.vault.read(tag,query)
+                if mode=="refill" and "scope" in query:require(repair)
+                if mode in ("poolRoom","poolHold"):
+                    require(repair)
+                    data=self.vault.pool_request(tag,query)
+                else:data=self.vault.read(tag,query)
                 self.vault.charge(len(data),True)
             await write_json(w,{"bytes":len(data)})
             w.write(data)
@@ -1166,8 +1343,8 @@ class Server:
             elif set(request)=={"begin"}:
                 async with self.lock:
                     row=request["begin"]
-                    if self.vault.db.execute("SELECT 1 FROM spares WHERE id=? UNION SELECT 1 FROM promotions WHERE id=?",
-                                             (ident(row["id"]),row["id"])).fetchone():
+                    if self.vault.db.execute("SELECT 1 FROM spares WHERE id=? UNION SELECT 1 FROM promotions WHERE id=? UNION SELECT 1 FROM pool_permits WHERE id=?",
+                                             (ident(row["id"]),row["id"],row["id"])).fetchone():
                         result={"managed":True}
                     else:result=self.vault.begin(row)
             elif set(request)=={"keep"}:
@@ -1212,7 +1389,7 @@ class Server:
         local=await asyncio.start_unix_server(self.accept,path,ssl=ctx,ssl_handshake_timeout=6,backlog=4)
         path.chmod(0o666)
         async with local, await asyncio.start_server(self.accept,sock=sock,ssl=ctx,ssl_handshake_timeout=6,backlog=16):
-            await asyncio.gather(self.maintain(),self.monitor())
+            await asyncio.gather(self.maintain(),self.monitor(),self.replenish())
 
 
 def main():

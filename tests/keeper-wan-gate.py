@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
 
 OUT={"config","link","take","finish","pause1","pause2","resume1","resume2"}
-IN={"hello","ready","stored","shard","closed","paused1","paused2","back1","back2"}
+IN={"poolReady","joined","rebuilt","hello","ready","stored","shard","closed","paused1","paused2","back1","back2"}
 state={}
 lock=threading.Condition()
 token=secrets.token_urlsafe(32)

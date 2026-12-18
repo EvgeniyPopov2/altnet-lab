@@ -24,7 +24,9 @@ async def main():
     assert k in (6,7)
     six=cfg.get("six") is True
     helpers=[0,1,2,3,4,5,8,9] if six else [0,2,4]
-    if cfg.get("refill"):helpers.append(10)
+    pool=cfg.get("pool") is True
+    if pool:helpers=[0,1,2,8,9,3,4,5]
+    elif cfg.get("refill"):helpers.append(10)
     a.members=[a.tags[j] for j in helpers]
     me=dict(id=a.ids[k],device=a.ids[k],certificate=a.certificate)
     c=sync.Sync(SimpleNamespace(me=me,room=False,route_current=lambda:True,bound=a.bound))
@@ -87,6 +89,7 @@ async def main():
                     cap=json.loads(data)
                     assert cap["room"]>0 and cap["autonomous"]
                     if cfg.get("refill"):assert cap["refill"]
+                    if pool:assert cap["pool"] and cap["spare3"]>=5
                     rooms[j]=cap
                     return
             await asyncio.gather(*(probe(j) for j in (helpers[:8] if six else [2,4])))
@@ -133,11 +136,12 @@ async def main():
                             assert speed["confirmedKiB"]
                             rooms[j]["localKiB"]=speed["confirmedKiB"]
                         reply(upload=j,elapsed=round(time.monotonic()-start,2),**speed)
-                await asyncio.gather(*(upload(j) for j in range(6)))
+                await asyncio.gather(*(upload(j) for j in range(3 if pool else 6)))
                 if cfg.get("anticipate"):reply(measured=balance())
                 assert json.loads(await asyncio.to_thread(sys.stdin.readline))=={"activate":True}
                 await asyncio.gather(push(8),push(9))
-                if cfg.get("refill"):reply(handoff=tasks[a.tags[10]])
+                if pool:await asyncio.gather(*(push(j) for j in (3,4,5)))
+                elif cfg.get("refill"):reply(handoff=tasks[a.tags[10]])
             else:
                 await push(0)
                 await asyncio.gather(push(2),push(4))
@@ -154,13 +158,14 @@ async def main():
                     assert j in helpers
                     [row]=json.loads(await get(7,j,mode="index"))
                     lane=row["lane"]
-                    assert row["lanes"]==6 and lane not in providers and row["id"]==cfg["order"]
-                    assert lane==(j if j<6 else cfg["lost"][j-8])
+                    assert row["lanes"]==(3 if pool else 6) and lane not in providers and row["id"]==cfg["order"]
+                    if pool:assert lane=={8:1,9:0,5:2}[j]
+                    else:assert lane==(j if j<6 else cfg["lost"][j-8])
                     if providers:assert header==row["header"]
                     else:header=row["header"]
                     providers[lane]=j
-                assert len(providers)==4
-                result=await a.download(cfg["order"],header,providers,6)
+                assert len(providers)==(2 if pool else 4)
+                result=await a.download(cfg["order"],header,providers,3 if pool else 6)
             else:result=await a.pair(cfg["offline"])
             assert c.copies.incomingBytes>=a.total*196624
             reply(download=result,dials=dials,seconds=round(time.monotonic()-before,2))

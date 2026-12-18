@@ -41,7 +41,7 @@ def command(db,msg):
     op=msg["op"]
     if op=="stats":return asyncio.run(authorize({"routeStats":True}))
     if op in ("hello","enroll"):
-        for t in ("objects","blocks","orders","spares","grants","leases"):
+        for t in ("objects","blocks","orders","spares","grants","leases","pool_permits","pool_choices","pool_holds"):
             assert db.execute("SELECT COUNT(*) FROM "+t).fetchone()==(0,)
         if op=="hello":
             assert hashlib.sha256(Path(ks.__file__).read_bytes()).hexdigest()==msg["sha"]
@@ -60,6 +60,13 @@ def command(db,msg):
         if db.execute("SELECT count(*) FROM leases").fetchone()==(0,):return True
         assert db.execute("SELECT DISTINCT actor FROM leases").fetchall()==[(ks.ident(msg["owner"]),)]
         return asyncio.run(authorize(dict(owner=msg["owner"],until=int(time.time())+600,peers=[])))==0
+    if op=="pool":
+        i=ks.ident(msg["id"])
+        def count(table):return db.execute("SELECT COUNT(*) FROM "+table+" WHERE id=?",(i,)).fetchone()[0]
+        return dict(permit=count("pool_permits"),blocks=count("blocks"),reserved=count("spares"),
+                    joined=db.execute("SELECT active FROM refills WHERE id=?",(i,)).fetchone()==(1,),
+                    chosen=db.execute("SELECT confirmed FROM pool_choices WHERE id=?",(i,)).fetchone()==(1,),
+                    sent=db.execute("SELECT tx FROM meter").fetchone()[0])
     assert op in ("status","lose","standby","sample")
     if op=="sample":
         i=ks.ident(msg["id"])

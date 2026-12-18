@@ -145,11 +145,16 @@ def stripe_size(wire,count=3):
     return ((wire+CHUNK-1)//CHUNK)*width_of(count)
 
 
-def assign(db,i,peer,helpers,size,header,data=None,automatic=False,stripe=False):
+def assign(db,i,peer,helpers,size,header,data=None,automatic=False,stripe=False,pool_lanes=None):
     check(type(helpers) is list and len(set(helpers))==len(helpers))
-    check((automatic and len(helpers) in (3,4,5,6,7,8,9,10)) if stripe else len(helpers)<=2)
+    if pool_lanes is not None:
+        check(type(pool_lanes) is int and automatic and stripe)
+        check((pool_lanes==3 and 6<=len(helpers)<=8) or (pool_lanes==6 and 11<=len(helpers)<=12))
+        count=pool_lanes
+    else:
+        check((automatic and 3<=len(helpers)<=10) if stripe else len(helpers)<=2)
+        count=6 if len(helpers)>=6 else 3
     if not helpers:return
-    count=6 if len(helpers)>=6 else 3
     lanes=[hashlib.sha256(header.encode()) for _ in range(count if stripe else 1)]
     if stripe:stripe_size(size,count)
     parts=(data[p:p+CHUNK] for p in range(0,size,CHUNK)) if data is not None else (
@@ -163,6 +168,7 @@ def assign(db,i,peer,helpers,size,header,data=None,automatic=False,stripe=False)
         db.execute("INSERT INTO places VALUES(?,?,?)",(i,h,int(automatic)))
     if stripe:
         plan=dict(wire=size,members=helpers,hashes=digests)
+        if pool_lanes is not None:plan["pool"]=True
         db.execute("INSERT INTO stripes VALUES(?,?)",(i,json.dumps(plan,separators=(",",":"))))
 
 
@@ -182,12 +188,15 @@ def offer(db,i,h,p,t,s,d,a,peer):
 
 def ticket(db,i,peer,command):
     plan=command["plan"]
-    check(isinstance(plan,dict) and set(plan)=={"lane","wire","members","hashes"})
+    check(isinstance(plan,dict) and set(plan)=={"lane","wire","members","hashes"}|({"pool"} if plan.get("pool") is True else set()))
     members=plan["members"]
     hashes=plan["hashes"]
     lane=plan["lane"]
-    check(type(members) is list and len(members) in (3,4,5,6,7,8,9,10) and len(set(members))==len(members))
-    check(type(hashes) is list and len(hashes)==(6 if len(members)>=6 else 3) and type(lane) is int and 0<=lane<len(members))
+    check(type(members) is list and 3<=len(members)<=12 and len(set(members))==len(members))
+    check(type(hashes) is list and type(lane) is int and 0<=lane<len(members))
+    check((plan.get("pool") is True)==(len(members)>(10 if len(hashes)==6 else 5)))
+    # Приглашение в пул может принять только автономная служба владельца.
+    check((len(hashes)==3 and lane<5 and len(members)<=8) or (len(hashes)==6 and lane<10 and len(members)>=6))
     check(all(ident(k) for k in members+hashes) and peer not in members and command["target"] not in members)
     check(command.get("automatic") is True and stripe_size(plan["wire"],len(hashes))==command["size"])
     check(command["digest"]==hashes[lane%len(hashes)])
@@ -240,7 +249,7 @@ def store_stream(db,command,peer,i,data,now):
     size,position,header=row
     if action=="commit":
         check(position*CHUNK>=size)
-        assign(db,i,peer,command.get("helpers",[]),size,header,automatic=command.get("automatic") is True,stripe=command.get("stripe") is True)
+        assign(db,i,peer,command.get("helpers",[]),size,header,automatic=command.get("automatic") is True,stripe=command.get("stripe") is True,pool_lanes=command.get("poolLanes"))
         db.execute("DELETE FROM drafts WHERE id=?",(i,))
         db.execute("UPDATE items SET outgoing=1,expires=? WHERE id=?",(now+TTL,i))
     else:
@@ -299,6 +308,7 @@ def database(profile, owner):
         INSERT OR IGNORE INTO duty VALUES(1,0,0,'',0,0);
         CREATE TABLE IF NOT EXISTS keeper_inbox(device TEXT PRIMARY KEY,enabled INTEGER,peers TEXT,changed INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_forecast(device TEXT PRIMARY KEY,copying INTEGER,preventive INTEGER);
+        CREATE TABLE IF NOT EXISTS keeper_pool(device TEXT PRIMARY KEY,candidates INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_refills(device TEXT PRIMARY KEY,queued INTEGER,replenished INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_spares(device TEXT PRIMARY KEY,waiting INTEGER,covered INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_report(device TEXT PRIMARY KEY,active INTEGER,ready INTEGER,total INTEGER,until INTEGER);
@@ -600,6 +610,7 @@ def custody(db, peer, command, data, now):
 
 
 def local(command, data):
+    if "poolLanes" in command:check(command["profile"]=="fast" and command["action"] in ("commit","send"))
     peer = peer_key(command["issuer"], command["device"])
     action = command["action"]
     now = int(time.time())
@@ -629,6 +640,8 @@ def local(command, data):
                 info["autonomous"]=enabled
                 ahead=db.execute("SELECT copying,preventive FROM keeper_forecast WHERE device=?",(dev,)).fetchone()
                 if info["paired"] and ahead:info.update(copying=ahead[0],preventive=ahead[1])
+                pool=db.execute("SELECT candidates FROM keeper_pool WHERE device=?",(dev,)).fetchone()
+                if info["paired"] and pool:info.update(candidates=pool[0])
                 refill=db.execute("SELECT queued,replenished FROM keeper_refills WHERE device=?",(dev,)).fetchone()
                 if info["paired"] and refill:info.update(queued=refill[0],replenished=refill[1])
                 spare=db.execute("SELECT waiting,covered FROM keeper_spares WHERE device=?",(dev,)).fetchone()
@@ -678,7 +691,7 @@ def local(command, data):
             if action == "send":
                 check(16 < len(data) <= LIMIT)
                 helpers=command.get("helpers",[command["helper"]] if "helper" in command else [])
-                assign(db,i,peer,helpers,len(data),header,data,command.get("automatic") is True,command.get("stripe") is True)
+                assign(db,i,peer,helpers,len(data),header,data,command.get("automatic") is True,command.get("stripe") is True,command.get("poolLanes"))
                 for pos, index in enumerate(range(0, len(data), CHUNK)):
                     piece = data[index:index+CHUNK]
                     check(len(piece) > 16)

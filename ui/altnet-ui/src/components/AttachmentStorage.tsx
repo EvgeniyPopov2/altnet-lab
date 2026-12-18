@@ -234,13 +234,16 @@ export function AttachmentStorage({profile}:{profile:Profile}){
             <small>До 24 доверенных устройств получат адрес службы. Она сможет принимать и восстанавливать части до 7 дней без входа в профиль. Действуют отдельные лимиты и тариф сети хранителя.</small>
             {!!keeper.active&&<small role="status">Доступ до {new Date((keeper.until??0)*1000).toLocaleString("ru-RU")} · устройств {keeper.active} · готово {keeper.stored} из {keeper.total}</small>}
             {!!keeper.active&&<small data-keeper-reserve>В резерве · {(keeper.waiting??0)-(keeper.queued??0)} · Готовых замен · {keeper.covered??0}</small>}
+            {!!keeper.active&&!!keeper.candidates&&<small data-keeper-pool>
+              В пуле · {keeper.candidates} · Место ещё не занято
+            </small>}
             {!!keeper.active&&!!(keeper.queued||keeper.replenished)&&<small data-keeper-refill>
               В очереди на пополнение · {keeper.queued??0} · Пополнили резерв · {keeper.replenished??0}
             </small>}
             {!!keeper.active&&keeper.preventive!==undefined&&<small data-keeper-forecast>
               Скопировано заранее · {keeper.preventive} · Копируется сейчас · {keeper.copying??0}
             </small>}
-            {autonomous&&<small>Место для резерва и очереди учитывается сразу. После повторных сбоев служба может заранее скопировать часть. Когда замена готова, следующее доверенное устройство из очереди вступает в резерв без участия автора.</small>}
+            {autonomous&&<small>Место для резерва и очереди учитывается сразу. После повторных сбоев служба может заранее скопировать часть. Когда замена готова, в резерв вступает сменщик. Когда очередь закончится, служба выберет доступное устройство из разрешённого автором пула и повторно проверит лимиты.</small>}
             {autonomous&&!keeper.active&&<small>Нет подтверждённых разрешений. Проверьте соединение и отметки «Доверяю».</small>}
           </>}
           {keeper.paired&&<small>Выключение отправляет запрос на отзыв при следующей связи. Для немедленной остановки выключите службу на хранителе.</small>}

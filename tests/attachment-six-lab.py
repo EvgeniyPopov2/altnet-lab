@@ -218,7 +218,8 @@ class Run:
             b=proc.stdout.read(min(self.wire-pos*store.CHUNK,8*store.CHUNK))
             assert self.local(6,7,"stage",b,id=i,part=pos)==b"ok"
         assert not proc.wait(timeout=20)
-        assert self.local(6,7,"commit",id=i,helpers=self.members,automatic=True,stripe=True)==b"ok"
+        layout={"poolLanes":3} if self.cfg.get("pool") else {}
+        assert self.local(6,7,"commit",id=i,helpers=self.members,automatic=True,stripe=True,**layout)==b"ok"
         return dict(id=i,blocks=self.total)
 
     async def deposit(self,k):

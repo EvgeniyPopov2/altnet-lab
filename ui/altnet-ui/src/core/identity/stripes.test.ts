@@ -83,5 +83,7 @@ describe("Восстановление 4/6",()=>{
     const plan={members,wire,lane:3,hashes:members};
     expect(validPlan(plan,16384*stripeWidth(6),members[3])).toBe(true);
     expect(validPlan({...plan,hashes:members.slice(0,3)},stripeSize(wire),members[0])).toBe(false);
+    expect(validPlan({...plan,pool:true,hashes:members.slice(0,3)},stripeSize(wire),members[0])).toBe(true);
+    expect(validPlan({...plan,pool:true},16384*stripeWidth(6),members[3])).toBe(false);
   });
 });

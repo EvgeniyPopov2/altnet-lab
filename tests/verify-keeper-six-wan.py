@@ -16,8 +16,70 @@ WIDTH=49156
 LANES=range(6)
 
 
-def verify(directory,delivery,*,anticipate=False,refill=False):
-    assert not (anticipate and refill)
+def exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,status,pid,instances):
+    width=98312
+    client=apps[1]
+    first,second=apps[2],apps[3]
+    assert all(v is True for v in wait_all((3,4,5),"poolReady",150).values())
+    assert local(first,"standby",id=uid)["refill"] is None
+    assert local(second,"standby",id=uid)["refill"]==0
+    event("queueAndPoolEmpty")
+    def disconnect(j):
+        offer(j,"finish","disconnect")
+        assert wait_all([j],"closed",120)[j] is True
+        closed()
+        event("lost",j)
+    def restored(host,j,lane):
+        deadline=time.monotonic()+540
+        previous=-1
+        check=time.monotonic()
+        while time.monotonic()<deadline:
+            row=local(host,"status",id=uid,lane=lane)
+            if previous!=row["blocks"]:
+                previous=row["blocks"]
+                event("progress",dict(lane=lane,blocks=previous))
+            if row["ready"]:
+                assert row["digest"]==hashes[lane] and row["blocks"]==43 and row["bytes"]==43*width
+                assert pid(host)==instances[j]
+                closed()
+                event("restored",dict(lane=lane,verified=True,sameProcess=True))
+                return
+            if time.monotonic()>check:
+                status()
+                closed()
+                check=time.monotonic()+30
+            time.sleep(3)
+        raise TimeoutError("repair")
+    disconnect(1)
+    restored(first,8,1)
+    deadline=time.monotonic()+150
+    while local(second,"standby",id=uid)["refill"]!=1:
+        if time.monotonic()>=deadline:raise TimeoutError("refill")
+        time.sleep(3)
+    event("lastStandby")
+    disconnect(0)
+    restored(second,9,0)
+    assert wait_all([5],"joined",380)[5] is True
+    assert local(second,"pool",id=uid)["chosen"]
+    closed()
+    event("selected",5)
+    disconnect(2)
+    assert wait_all([5],"rebuilt",560)[5] is True
+    closed()
+    event("poolRepaired")
+    with worker(client,directory,dict(config(2),read=[5,9],order=uid)) as (_,receive):
+        row=receive()
+    result=row["download"]
+    assert sorted(result["providers"].values())==[5,9]
+    assert result["bytes"]==8400001 and result["blocks"]==43
+    assert result["verifiedHeader"] and result["gcm"] and result["sha256"]
+    event("onlyReplacements",row)
+    for j in (3,4,5):offer(j,"finish",True)
+    assert all(x is True for x in wait_all((3,4,5),"closed",150).values())
+
+
+def verify(directory,delivery,*,anticipate=False,refill=False,pool=False):
+    assert sum((anticipate,refill,pool))<=1
     assert __debug__ and (directory/"isolated-keeper-lab").is_file()
     file=directory/"duty.json"
     assert not file.exists()
@@ -93,7 +155,7 @@ def verify(directory,delivery,*,anticipate=False,refill=False):
             until=int(time.time())+2250
             cards={k:dict(address=v["ip"],pin=v["pin"],until=until,inbox=True) for k,v in hello.items()}
             def config(n):
-                return dict(sha=package["package"],size=size,n=n,wan=True,six=True,address=address,refill=refill,
+                return dict(sha=package["package"],size=size,n=n,wan=True,six=True,address=address,refill=refill or pool,pool=pool,
                             ids=ids,pairs=pairs if n==1 else {7:pairs[7]},dest=cards,until=until,
                             crypto=dict(secret=people[n-1]["secret"],me=people[n-1]["endpoint"],peer=people[2-n]["endpoint"]))
             # На node1 запускаются последовательно два разных временных профиля.
@@ -108,10 +170,10 @@ def verify(directory,delivery,*,anticipate=False,refill=False):
                     [peer]=[p for p in req["peers"] if p["peer"]==plans["0"]["owner"]]
                     [route]=peer["routes"]
                     assert route==[cards[0]["address"],cards[0]["pin"],17923]
-                    if not anticipate and not refill:peer["routes"].insert(0,route[:2]+[17908])
+                    if not anticipate and not refill and not pool:peer["routes"].insert(0,route[:2]+[17908])
                     stack.callback(revoke,c,req["owner"])
                     assert local(c,"enroll",request=req,six=True,refill=refill)
-                for j in LANES:offer(j,"link",dict(plans[str(j)],testForecast=anticipate,testRefill=refill))
+                for j in LANES:offer(j,"link",dict(plans[str(j)],testForecast=anticipate,testRefill=refill,testPool=pool))
                 assert all(x is True for x in wait_all(LANES,"ready",450).values())
                 event("delegated")
                 send(send=True)
@@ -123,18 +185,19 @@ def verify(directory,delivery,*,anticipate=False,refill=False):
                 uid=msg["order"]
                 assert re.fullmatch("[a-f0-9]{64}",uid)
                 hashes=msg["digests"]
-                assert len(set(hashes[:6]))==6
-                for j in LANES:offer(j,"take",dict(id=uid,lane=j,digest=hashes[j]))
+                primary=range(3) if pool else LANES
+                assert len(set(hashes[:len(primary)]))==len(primary)
+                for j in LANES:offer(j,"take",dict(id=uid,lane=j,digest=hashes[j%len(primary)]))
                 times={}
-                for _ in LANES:
+                for _ in primary:
                     row=receive()
                     j=row["upload"]
-                    assert j in LANES and j not in times
+                    assert j in primary and j not in times
                     times[j]=row["elapsed"]
                     event("upload",row)
                 if anticipate:event("rebalance",receive()["measured"])
-                for j,row in wait_all(LANES,"shard",220).items():
-                    assert row==dict(lane=j,bytes=43*WIDTH)
+                for j,row in wait_all(primary,"shard",220).items():
+                    assert row==dict(lane=j,bytes=43*(98312 if pool else WIDTH))
                 send(activate=True)
                 if refill:handoff=receive()["handoff"]
                 sent=receive()["sent"]
@@ -152,6 +215,15 @@ def verify(directory,delivery,*,anticipate=False,refill=False):
                 event("queuedWithoutBlocks")
             closed()
             event("allClientsExited")
+            if pool:
+                exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,status,pid,instances)
+                stack.close()
+                event("gatesClosed")
+                closed()
+                for j,c in reserves.items():assert local(c,"hello",sha=sha)==hello[j]
+                report["accepted"]=True
+                event("cleaned")
+                return
             baseline={j:local(c,"standby",id=uid)["rx"] for j,c in reserves.items()}
             event("emptyReserves",len(baseline))
             # Два самых медленных узла, кроме контрольного порта роли 0.

@@ -133,14 +133,20 @@ function select(pool:Candidate[],size:number,count:1|2|3|6,groups:KeeperGroups,h
   const width=count===6?2:1;
   if(count>=3&&result.team.length===count+width&&result.team.every(p=>p.autonomous&&p.refill)){
     const seats=result.team.map(p=>valid.indexOf(p));
-    for(let n=0;n<width;n++){
+    // Сменщики получают место сразу. Остальным участникам доверенного
+    // пула разрешена только последующая заявка при наличии свободной квоты.
+    const extra=count===6?2:3;
+    for(let n=0;n<width+extra;n++){
+      const candidate=n>=width;
+      if(candidate&&!result.team.every(p=>p.pool))break;
       let next=-1;
       let rank:number[]=[];
       for(let i=0;i<valid.length;i++){
         const p=valid[i];
         if(!p.refill||!p.autonomous||!p.permanent||!p.resilient||(count===6?p.spare6??0:p.spare3??0)<size)continue;
+        if(candidate&&!p.pool)continue;
         if(seats.some(j=>conflicts[i][j]||(strict&&shared[i][j])))continue;
-        const score=[-Number(shared[i][seats[count+n]]),-seats.filter(j=>shared[i][j]).length,-metered[i],-costs[i],-i];
+        const score=[candidate?0:-Number(shared[i][seats[count+n]]),-seats.filter(j=>shared[i][j]).length,-metered[i],-costs[i],-i];
         if(next<0||better(score,rank)){rank=score;next=i;}
       }
       if(next<0)break;

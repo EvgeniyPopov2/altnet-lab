@@ -118,6 +118,115 @@ class Keeper(unittest.TestCase):
         self.assertEqual(self.v.admit("a"*43,self.offer),dict(assigned=True))
         return self.v.watches()[0]
 
+    def pool_fixture(self,seat=8):
+        import asyncio
+        self.authorize()
+        names="0123456789ce"
+        digest=self.offer["digest"]
+        self.nodes={}
+        for pos in (seat,10,11):
+            root=self.root/names[pos]
+            root.mkdir()
+            node=keeper.Vault(root,32,64)
+            self.addCleanup(node.db.close)
+            self.nodes[pos]=node
+            peers=[dict(self.people[0],peer=k*64,key=k*64,tag=k*43,caller=names[pos]*64)
+                   for k in names+"ab" if k!=names[pos]]
+            node.authorize(names[pos]*64,self.until,peers)
+            plan=dict(lane=pos,members=[k*64 for k in names],wire=self.wire,pool=True,hashes=["c"*64]*5+[digest])
+            offer=dict(self.offer,plan=plan,digest=plan["hashes"][pos%6])
+            node.admit("a"*43,offer)
+            if pos>=10:
+                self.assertEqual(node.usage()["used"],0)
+                self.assertEqual(node.usage()["candidates"],1)
+                self.assertFalse(node.spare_status("a"*43,self.id))
+                with self.assertRaises(ValueError):node.read("b"*43,dict(mode="forward",id=self.id,origin=self.origin,part=0))
+        v=self.nodes[seat]
+        [job]=v.watches()
+        v.activate(job,v.refill_source(job),keeper.receipt(job,1))
+        v.promote(job,5)
+        self.assertFalse(list(v.recruiters()))
+        for n in range(0,self.blocks,8):v.append(self.id,n,self.parts[n*self.width:(n+8)*self.width])
+        def server(index):
+            instance=keeper.Server.__new__(keeper.Server)
+            instance.vault=self.nodes[index]
+            instance.lock=asyncio.Lock()
+            instance.preferred={}
+            async def request(entry,route,query,size):
+                node=self.nodes[names.index(entry["peer"][0])]
+                tag=names[index]*43
+                data=node.read(tag,query) if query["mode"]=="refill" else node.pool_request(tag,query)
+                self.assertEqual(len(data),size)
+                return data
+            instance.request_piece=request
+            return instance
+        self.server=server
+        self.query=dict(id=self.id,origin=self.origin,mode="poolHold",slot=seat%2,receipt=keeper.receipt(job,5).hex())
+        self.run_async=asyncio.run
+        return v
+
+    def test_pool_selects_room_without_reserving_other_members(self):
+        v=self.pool_fixture(9)
+        self.nodes[10].quota=3*keeper.MONTH
+        self.run_async(self.server(9).recruit(*next(v.recruiters())))
+        self.assertFalse(self.nodes[10].watches())
+        [job]=self.nodes[11].watches()
+        self.assertTrue(self.nodes[11].queued(self.id))
+        self.assertTrue(keeper.secondary_slot(job["plan"]))
+        self.run_async(self.server(11).check_reserve(job,keeper.Watch()))
+        self.assertEqual(self.nodes[11].counts()["replenished"],1)
+        self.assertFalse(list(v.recruiters()))
+        self.assertEqual(self.nodes[11].usage()["used"],len(self.parts))
+
+    def test_pool_live_quota_and_budget_then_retry(self):
+        v=self.pool_fixture()
+        self.nodes[10].quota=keeper.MONTH
+        self.nodes[11].budget=keeper.MONTH
+        self.run_async(self.server(8).recruit(*next(v.recruiters())))
+        self.assertTrue(list(v.recruiters()))
+        self.nodes[11].budget=64*keeper.MONTH
+        self.run_async(self.server(8).recruit(*next(v.recruiters())))
+        self.assertEqual(self.nodes[10].usage()["used"],0)
+        self.assertTrue(self.nodes[11].queued(self.id))
+
+    def test_pool_old_receipt_wrong_branch_and_revocation(self):
+        self.pool_fixture()
+        node=self.nodes[10]
+        for tag,changes in (("2",{}),("8",dict(slot=True)),("8",dict(slot=1)),("8",dict(receipt="0"*64)),
+                            ("8",dict(origin="0"*64)),("8",dict(routes=[]))):
+            with self.assertRaises(ValueError):node.pool_request(tag*43,dict(self.query,**changes))
+        self.assertEqual(node.usage()["used"],0)
+        node.authorize("c"*64,self.until,[])
+        with self.assertRaises(ValueError):node.pool_request("8"*43,self.query)
+        self.assertEqual(node.counts()["candidates"],0)
+
+    def test_pool_lost_nomination_cannot_win_twice(self):
+        v=self.pool_fixture()
+        self.run_async(self.server(8).recruit(*next(v.recruiters())))
+        [old]=self.nodes[10].watches()
+        with patch.object(time,"time",return_value=time.time()+190):
+            self.run_async(self.server(8).recruit(*next(v.recruiters())))
+            [new]=self.nodes[11].watches()
+            self.run_async(self.server(10).check_reserve(old,keeper.Watch()))
+            self.assertEqual(self.nodes[10].usage()["used"],0)
+            self.run_async(self.server(11).check_reserve(new,keeper.Watch()))
+            self.assertFalse(list(v.recruiters()))
+            self.assertTrue(v.confirm_pool(self.id,"e"*64))
+            self.assertFalse(v.confirm_pool(self.id,"c"*64))
+
+    def test_pool_unconfirmed_hold_expires_and_can_retry(self):
+        self.pool_fixture()
+        node=self.nodes[10]
+        self.assertEqual(node.pool_request("8"*43,self.query),b"1")
+        self.assertEqual(node.pool_request("8"*43,self.query),b"0")
+        with patch.object(time,"time",return_value=time.time()+245):
+            node.prune()
+            self.assertEqual(node.usage()["used"],0)
+            self.assertEqual(node.usage()["candidates"],1)
+        with patch.object(time,"time",return_value=self.until+1):
+            node.prune()
+            self.assertEqual(node.usage()["candidates"],0)
+
     def test_refill_requires_matching_receipt_and_keeps_quota(self):
         job=self.assign_refill()
         src=self.v.refill_source(job)
@@ -139,9 +248,9 @@ class Keeper(unittest.TestCase):
         self.v.db.close()
         self.v=keeper.Vault(self.root,30,40)
         self.addCleanup(self.v.db.close)
-        self.assertEqual(self.v.refill_counts(),dict(queued=0,replenished=1))
+        self.assertEqual(self.v.refill_counts(),dict(queued=0,replenished=1,candidates=0))
         self.v.promote(job,5)
-        self.assertEqual(self.v.refill_counts(),dict(queued=0,replenished=0))
+        self.assertEqual(self.v.refill_counts(),dict(queued=0,replenished=0,candidates=0))
         self.assertEqual(self.v.usage()["used"],job["size"])
 
     def test_refill_second_slot_does_not_duplicate_first(self):

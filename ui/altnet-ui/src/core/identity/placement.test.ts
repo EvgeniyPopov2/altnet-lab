@@ -19,6 +19,16 @@ describe("Автоматическое пополнение резерва",()=>
       expect(team.slice(0,active)).toEqual(placement(ready(active),wire,group).team);
     }
   });
+  it("добавляет общий пул только для совместимых служб",()=>{
+    const peers=ready(12).map(p=>({...p,pool:true}));
+    expect(placement(peers,wire,settings([])).team).toHaveLength(12);
+    peers[0].pool=false;
+    expect(placement(peers,wire,settings([])).team).toHaveLength(10);
+    const small=ready(8).map(p=>({...p,pool:true,six:false}));
+    expect(placement(small,wire,settings([])).team).toHaveLength(8);
+    small[7].id=small[0].id;
+    expect(placement(small,wire,settings([])).team).toHaveLength(7);
+  });
   it("не расширяет план при смешанных версиях служб",()=>{
     const peers=ready(9);
     peers[0].refill=false;
