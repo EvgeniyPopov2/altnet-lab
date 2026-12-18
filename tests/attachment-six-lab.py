@@ -77,6 +77,9 @@ class Run:
         self.clients={}
         self.servers={}
         self.roles={1:[2,3,6],2:[0,1,7],3:[4,5]}[self.n]
+        self.members=self.tags[:6]+self.tags[8:]
+        if len(self.ids)==10 and self.n!=3:self.roles.append(7+self.n)
+        self.misses=[]
         self.ctx,self.certificate=cert()
 
     def bound(self,addr,port):
@@ -99,7 +102,7 @@ class Run:
     def link(self,cfg):
         self.routes=cfg["routes"]
         for k,conn in self.clients.items():
-            for j in range(8):
+            for j in range(len(self.ids)):
                 if k==j:continue
                 target=self.ids[j]
                 key=bytes.fromhex(cfg['pairs'][str(k)][str(j)])
@@ -110,7 +113,7 @@ class Run:
         return True
 
     async def get(self,k,other,**req):
-        # Восемь отдельных портов на трёх ВМ. Изолируем константу PORT
+        # Отдельные порты на трёх ВМ. Изолируем константу PORT
         # на каждый TLS-запрос, не меняя код проверки адреса и сертификата.
         c=copy(self.clients[k])
         dial=sync.Sync.open_peer
@@ -136,7 +139,7 @@ class Run:
             b=proc.stdout.read(min(self.wire-pos*store.CHUNK,8*store.CHUNK))
             assert self.local(6,7,"stage",b,id=i,part=pos)==b"ok"
         assert not proc.wait(timeout=20)
-        assert self.local(6,7,"commit",id=i,helpers=self.tags[:6],automatic=True,stripe=True)==b"ok"
+        assert self.local(6,7,"commit",id=i,helpers=self.members,automatic=True,stripe=True)==b"ok"
         return dict(id=i,blocks=self.total)
 
     async def deposit(self,k):
@@ -144,10 +147,11 @@ class Run:
         self.local(k,6,"settings",quota=1024,mode=2,paused=False)
         self.local(k,6,"held",automatic=True)
         [item]=json.loads(await self.get(k,6,mode="offers"))
-        assert item["plan"]["lane"]==k and len(item["plan"]["hashes"])==6 and item["plan"]["members"]==self.tags[:6]
+        assert item["plan"]["lane"]==k and len(item["plan"]["hashes"])==6 and item["plan"]["members"]==self.members
         assert self.local(k,6,"keep",**item)==b"0"
         size=0
         for pos in range(0,self.total,8):
+            self.local(k,6,"allow",id=item["id"],automatic=True,size=min(8,self.total-pos)*store.CHUNK//4)
             data=await self.get(k,6,mode="pick",id=item["id"],part=pos,span=min(8,self.total-pos))
             size+=len(data)
             result=self.local(k,6,"seal",data,part=pos,id=item["id"],automatic=True)
@@ -160,6 +164,8 @@ class Run:
         for k in range(6):
             digest=(await self.get(6,k,mode="proof",id=outgoing["id"])).decode()
             assert outgoing["hashes"][k]==digest
+        for k in range(8,len(self.ids)):
+            assert await self.get(6,k,mode="proof",id=outgoing["id"])==b"standby"
         return 6
 
     async def close(self,roles):
@@ -184,10 +190,68 @@ class Run:
         assert not proc.returncode and self.local(k,6,"seal",value,id=row["id"],part=13,automatic=True)==b"done"
         return dict(restored=k,block=13,verified=True)
 
+    async def standby(self,k):
+        assert k>=8 and k in self.roles
+        self.local(k,6,"settings",quota=1024,permanent=True,background=32,mode=2,paused=False)
+        self.local(k,6,"held",automatic=True)
+        [item]=json.loads(await self.get(k,6,mode="offers"))
+        assert item["plan"]["lane"]==k-2 and item["plan"]["members"]==self.members
+        assert self.local(k,6,"keep",**item)==b"standby"
+        policy=json.loads(self.local(k,6,"usage"))
+        assert policy["used"]==0 and policy["pending"]==[self.tags[6]]
+        return dict(role=k-2,bytes=0)
+
+    async def heal(self,k,resume,restart=False):
+        # Оба резерва сначала независимо проверяют доступность. Разрешаем
+        # запись после получения обеих заявок, чтобы воспроизвести гонку.
+        assert k in self.roles and k>=8
+        if resume:proc=self.healer
+        else:proc=codec(dict(action="heal",ids=self.ids,self=k,misses=self.misses))
+        while True:
+            if resume:
+                message=self.request
+                resume=False
+            else:
+                message=json.loads(await asyncio.wait_for(asyncio.to_thread(proc.stdout.readline),100))
+                if "healed" in message:
+                    assert proc.wait(timeout=15)==0
+                    self.misses=message["misses"]
+                    if not message["healed"]:
+                        assert len(self.misses)==1
+                        return dict(waiting=True)
+                    [copy]=json.loads(self.local(k,6,"held",automatic=True))
+                    assert copy["complete"] and copy["lane"]==self.request["payload"]["replacement"]
+                    policy=json.loads(self.local(k,6,"usage"))
+                    assert policy["incoming"]==copy["size"]*4 and not policy["pending"]
+                    return dict(verified=True,lane=copy["lane"],bytes=copy["size"],download=policy["incoming"])
+                if message["key"]=="keep" and not restart:
+                    self.request,self.healer=message,proc
+                    return dict(chosen=message["payload"]["replacement"])
+            action,who,payload=message["key"],message["peer"],message["payload"]
+            if action in ("probe","share"):
+                assert who!=k and who in [0,1,2,3,4,5,8,9]
+                try:data=await self.get(k,who,mode=action,**payload)
+                except (OSError,ValueError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                    if action!="probe":raise
+                    data=None
+            else:
+                assert who==6 and action in ("held","keep","allow","seal")
+                data=self.local(k,6,action,base64.b64decode(message["data"],validate=True),**payload)
+                if restart and action=="keep":assert data==b"8"
+                if action=="seal" and k==8 and not restart and self.total>8:
+                    assert payload["part"]==0 and data==b"ok"
+                    proc.terminate()
+                    proc.wait(timeout=10)
+                    self.misses=[]
+                    assert json.loads(self.local(k,6,"usage"))["pending"]==[self.tags[6]]
+                    return dict(interrupted=True,savedBlocks=8)
+            proc.stdin.write(frame(dict(ok=data is not None,data=base64.b64encode(data or b"").decode())))
+            proc.stdin.flush()
+
     async def receive(self,offline):
-        assert len(set(offline))==2 and all(k in range(6) for k in offline)
-        live=[]
-        for j in range(8):
+        assert len(set(offline))==len(self.ids)-6 and all(k in range(6) for k in offline)
+        providers={}
+        for j in range(len(self.ids)):
             if j==7:continue
             try:rows=json.loads(await self.get(7,j,mode="index"))
             except (OSError,asyncio.TimeoutError):
@@ -195,16 +259,19 @@ class Run:
                 continue
             assert j!=6 and j not in offline and len(rows)==1
             r=rows[0]
-            assert r["lanes"]==6 and r["lane"]==j
-            if live:assert r['id']==i and r['header']==h
+            lane=r["lane"]
+            assert r["lanes"]==6 and (j==lane if j<6 else lane in offline[:2])
+            assert lane not in providers
+            if providers:assert r['id']==i and r['header']==h
             else:i,h=r['id'],r['header']
-            live.append(j)
-        assert live==[j for j in range(6) if j not in offline]
+            providers[lane]=j
+        live=sorted(providers)
+        assert len(live)==4 and sorted(providers.values())==[j for j in range(6) if j not in offline]+list(range(8,len(self.ids)))
         proc=codec(dict(self.cfg['crypto'],action="receive",ids=live,id=i,header=h,size=self.size))
         self.local(7,6,"start",id=i,header=h)
         for pos in range(0,self.total,8):
             req=dict(mode="forward",id=i,origin=self.tags[6],part=pos,span=min(8,self.total-pos))
-            blocks=await asyncio.gather(*(self.get(7,k,**req) for k in live))
+            blocks=await asyncio.gather(*(self.get(7,providers[k],**req) for k in live))
             for b in blocks:
                 assert len(b)==req["span"]*store.CHUNK//4
                 proc.stdin.write(b)
@@ -215,7 +282,7 @@ class Run:
             assert self.local(7,6,"append",data,id=i,part=pos)==b"ok"
             if pos%2048==0:emit(progress=pos,lane="reader")
         assert proc.stdout.read(2)==b"OK" and not proc.wait(timeout=20)
-        return dict(bytes=self.size,blocks=self.total,receivedFrom=live,sha256=True,gcm=True,verifiedHeader=True)
+        return dict(bytes=self.size,blocks=self.total,receivedFrom=live,providers=providers,sha256=True,gcm=True,verifiedHeader=True)
 
 async def main():
     lab=Run(json.loads(sys.stdin.readline()))
@@ -228,6 +295,9 @@ async def main():
         if cmd=="link":result=lab.link(cfg)
         elif cmd=="send":result=lab.send()
         elif cmd=="deposit":result=await lab.deposit(cfg["k"])
+        elif cmd=="standby":result=await lab.standby(cfg["k"])
+        elif cmd in ("heal","finishRepair"):result=await lab.heal(cfg["k"],cmd=="finishRepair")
+        elif cmd=="restartRepair":result=await lab.heal(cfg["k"],False,True)
         elif cmd=="proofs":result=await lab.proofs()
         elif cmd=="repair":result=await lab.repair(cfg["k"])
         elif cmd=="stop":result=await lab.close(cfg["roles"])

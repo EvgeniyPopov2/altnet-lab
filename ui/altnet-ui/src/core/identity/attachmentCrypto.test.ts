@@ -43,6 +43,44 @@ describe("Вложения для одного устройства",()=>{
     a.person.devices[0].revoked=true;
     expect(()=>attachmentCrypto(b.secret,b,a,guard)).toThrow();
   });
+  it("повторная выдача меняет ключ и срок, при повреждении удаляется только новый черновик",async()=>{
+    const {sender,receiver,a,b}=await pair();
+    const ctrl=new AbortController();
+    const raw=new Uint8Array(PART*8+27).fill(17);
+    const original=await sender.encode(raw,"txt");
+    const meta=await sender.inspect(original.id,original.header,true);
+    const item={...meta,header:original.header,count:9,saved:true,paused:false,sent:true};
+    vi.spyOn(accountService,"fileContact").mockReturnValue({box:sender,check:vi.fn(),owner:a.device,signal:ctrl.signal});
+    const chunks:ArrayBuffer[]=[];
+    const deleted:string[]=[];
+    let header="",commits=0;
+    const batch=async(_s:string,[{key,value}]:{key:string;value:{id:string;header:string;part:number;span:number;bytes:ArrayBuffer}}[])=>{
+      if(key==="reread")return [original.bytes.slice(value.part*(PART+16),(value.part+value.span)*(PART+16))];
+      if(key==="begin")header=value.header;
+      else if(key==="stage")chunks.push(value.bytes);
+      else if(key==="commit")commits++;
+      else if(key==="forget")deleted.push(value.id);
+      else throw Error();
+      return [new TextEncoder().encode("ok").buffer];
+    };
+    vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+    const api=fileTransfer("anon",b.device,b.device,ctrl.signal);
+    vi.spyOn(Date,"now").mockReturnValue(Date.now()+3600000);
+    const id=await api.renew(item,()=>{});
+    expect(id).not.toBe(item.id);
+    const next=await receiver.inspect(id,header,false);
+    expect(next.expires).toBeGreaterThan(item.expires);
+    expect(next.cid).toBe(item.cid);
+    const decrypt=await receiver.reader(next);
+    expect(await decrypt(8,chunks[1])).toEqual(raw.slice(PART*8));
+    await expect(decrypt(8,original.bytes.slice((PART+16)*8))).rejects.toThrow();
+    await expect(api.renew({...item,sent:false},()=>{})).rejects.toThrow();
+    new Uint8Array(original.bytes)[0]^=1;
+    await expect(api.renew(item,()=>{})).rejects.toThrow();
+    expect(commits).toBe(1);
+    expect(deleted).toHaveLength(1);
+    expect(deleted).not.toContain(item.id);
+  });
   it("даже собрав весь шифротекст, хранитель не читает подпись и файл",async()=>{
     const {sender,receiver,a,c,guard}=await pair();
     const raw=new Uint8Array(PART).fill(91);
@@ -89,6 +127,7 @@ describe("Вложения для одного устройства",()=>{
         expect(value.replacement).toBe(2);
         return [new TextEncoder().encode("0").buffer];
       }
+      if(key==="allow")return [new TextEncoder().encode("ok").buffer];
       if(key!=="seal")throw Error("unexpected request");
       seen.push(value.part);
       expect(new Uint8Array(value.bytes).every(x=>x===3)).toBe(true);

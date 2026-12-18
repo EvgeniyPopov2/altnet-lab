@@ -43,6 +43,26 @@ def preferences(db):
     return db.execute("SELECT quota,mode,paused FROM policy WHERE singleton=1").fetchone()
 
 
+def duty(db):
+    permanent,cap,month,received,sent=db.execute("SELECT permanent,cap,month,received,sent FROM duty WHERE singleton=1").fetchone()
+    current=time.strftime("%Y-%m",time.gmtime())
+    if current>month:
+        month,received,sent=current,0,0
+    return dict(permanent=bool(permanent),background=cap,month=month,incoming=received,outgoing=sent,
+                exhausted=bool(cap and received+sent>=cap*MIB))
+
+
+def charge(db,size,upload):
+    # Резервируем объём до приёма или выдачи. Неудачная попытка тоже учитывается.
+    check(type(size) is int and 0<size<=BATCH*CHUNK)
+    state=duty(db)
+    cap=state["background"]*MIB
+    check(not cap or state["incoming"]+state["outgoing"]+size<=cap)
+    state["outgoing" if upload else "incoming"]+=size
+    db.execute("UPDATE duty SET month=?,received=?,sent=? WHERE singleton=1",
+               (state["month"],state["incoming"],state["outgoing"]))
+
+
 def availability(db):
     quota,mode,paused=preferences(db)
     count,used,done=db.execute("SELECT COUNT(*),COALESCE(SUM(size),0),COALESCE(SUM(complete),0) FROM copies").fetchone()
@@ -51,10 +71,13 @@ def availability(db):
         "SELECT COALESCE(SUM(length(payload)),0) FROM sealed").fetchone()[0]))
     # У старого плана роль 3 — запасная. В схеме 4/6 это полноправный хранитель.
     lanes=[(lane,len(json.loads(record)["plan"]["hashes"])) for lane,record in db.execute("SELECT lane,record FROM tickets")]
-    reserve=sum(lane==count for lane,count in lanes)
+    reserve=sum(lane>=count for lane,count in lanes)
     fragments=len(lanes)-reserve
-    return dict(quota=quota,mode=mode,paused=bool(paused),count=count,used=used,done=done,fragments=fragments,reserve=reserve,
-                free=remaining if count<32 else 0,enabled=not paused and environment(mode))
+    state=duty(db)
+    pending=[r[0] for r in db.execute("""SELECT DISTINCT tickets.source FROM tickets LEFT JOIN copies USING(id)
+        WHERE COALESCE(copies.complete,0)=0 ORDER BY tickets.rowid LIMIT 32""")]
+    return dict(**state,pending=pending,quota=quota,mode=mode,paused=bool(paused),count=count,used=used,done=done,fragments=fragments,reserve=reserve,
+                free=remaining if count<32 else 0,enabled=not paused and not state["exhausted"] and environment(mode))
 
 
 def store_settings(db,command):
@@ -62,10 +85,20 @@ def store_settings(db,command):
     if command["action"]=="settings":
         q,m,p=command["quota"],command["mode"],command["paused"]
         check(type(q) is int and 0<=q<=32768 and type(m) is int and m in (0,1,2) and type(p) is bool)
+        prior=duty(db)
+        cap=command.get("background",prior["background"])
+        permanent=command.get("permanent",prior["permanent"] and q>=1024 and bool(m))
+        check(type(cap) is int and 0<=cap<=8388608)
+        check(type(permanent) is bool and (not permanent or (q>=1024 and m)))
+        if not permanent:
+            # Отказ от новых замещений не удаляет уже принятые данные.
+            db.execute("DELETE FROM tickets WHERE lane>=6 AND id NOT IN (SELECT id FROM copies)")
+        db.execute("UPDATE duty SET permanent=?,cap=? WHERE singleton=1",(permanent,cap))
         db.execute("UPDATE policy SET quota=?,mode=?,paused=? WHERE singleton=1",(q,m,p))
     if command["action"]=="purge":
         db.execute("DELETE FROM tickets")
         db.execute("DELETE FROM copies")
+        db.execute("UPDATE duty SET permanent=0 WHERE singleton=1")
         db.execute("UPDATE policy SET mode=0 WHERE singleton=1")
     return json.dumps(availability(db),separators=(",",":")).encode()
 
@@ -114,9 +147,9 @@ def stripe_size(wire,count=3):
 
 def assign(db,i,peer,helpers,size,header,data=None,automatic=False,stripe=False):
     check(type(helpers) is list and len(set(helpers))==len(helpers))
-    check((automatic and len(helpers) in (3,4,6)) if stripe else len(helpers)<=2)
+    check((automatic and len(helpers) in (3,4,6,7,8)) if stripe else len(helpers)<=2)
     if not helpers:return
-    count=6 if len(helpers)==6 else 3
+    count=6 if len(helpers)>=6 else 3
     lanes=[hashlib.sha256(header.encode()) for _ in range(count if stripe else 1)]
     if stripe:stripe_size(size,count)
     parts=(data[p:p+CHUNK] for p in range(0,size,CHUNK)) if data is not None else (
@@ -153,8 +186,8 @@ def ticket(db,i,peer,command):
     members=plan["members"]
     hashes=plan["hashes"]
     lane=plan["lane"]
-    check(type(members) is list and len(members) in (3,4,6) and len(set(members))==len(members))
-    check(type(hashes) is list and len(hashes)==(6 if len(members)==6 else 3) and type(lane) is int and 0<=lane<len(members))
+    check(type(members) is list and len(members) in (3,4,6,7,8) and len(set(members))==len(members))
+    check(type(hashes) is list and len(hashes)==(6 if len(members)>=6 else 3) and type(lane) is int and 0<=lane<len(members))
     check(all(ident(k) for k in members+hashes) and peer not in members and command["target"] not in members)
     check(command.get("automatic") is True and stripe_size(plan["wire"],len(hashes))==command["size"])
     check(command["digest"]==hashes[lane%len(hashes)])
@@ -262,6 +295,8 @@ def database(profile, owner):
             size INTEGER NOT NULL,digest TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS policy(singleton INTEGER PRIMARY KEY,quota INTEGER,mode INTEGER,paused INTEGER);
         INSERT OR IGNORE INTO policy VALUES(1,128,0,0);
+        CREATE TABLE IF NOT EXISTS duty(singleton INTEGER PRIMARY KEY,permanent INTEGER,cap INTEGER,month TEXT,received INTEGER,sent INTEGER);
+        INSERT OR IGNORE INTO duty VALUES(1,0,0,'',0,0);
         CREATE TABLE IF NOT EXISTS auto_copies(id TEXT PRIMARY KEY REFERENCES copies(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS stripes(id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,plan TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY,source TEXT NOT NULL,record TEXT NOT NULL,
@@ -277,6 +312,7 @@ def database(profile, owner):
         CREATE TABLE IF NOT EXISTS copies(
             id TEXT PRIMARY KEY, source TEXT NOT NULL,target TEXT NOT NULL,header TEXT NOT NULL,
             expires INTEGER NOT NULL,size INTEGER NOT NULL,digest TEXT NOT NULL,complete INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS write_progress(id TEXT PRIMARY KEY REFERENCES copies(id) ON DELETE CASCADE,touched INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS sealed(
             id TEXT REFERENCES copies(id) ON DELETE CASCADE,
             pos INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(id,pos));
@@ -327,17 +363,20 @@ def checked_piece(db,i,pos,width=None):
 def offline_request(db, peer, request):
     now = int(time.time())
     mode = request.get("mode")
-    if mode in ("capacity","stripeCapacity","sixCapacity") and set(request)=={"mode"}:
+    if mode in ("capacity","stripeCapacity","sixCapacity","reserveCapacity") and set(request)=={"mode"}:
         if not db.execute("SELECT 1 FROM grants WHERE peer=? AND expires>?",(peer,now)).fetchone():return b"0"
         a=availability(db)
         # Не раскрывать размер диска, заряд и точный остаток.
         tiers=(1,8,32,64,96,128,256,512,1024,1536,2048,3073,4096)
-        return str(max((n for n in tiers if a["free"]>=n*MIB),default=0) if a["enabled"] else 0).encode()
+        room=max((n for n in tiers if a["free"]>=n*MIB),default=0) if a["enabled"] else 0
+        if mode=="reserveCapacity" and room:
+            return json.dumps(dict(room=room,permanent=a["permanent"]),separators=(",",":")).encode()
+        return str(room).encode()
     if mode in ("index","forward","proof","share","probe"):
         _,policy_mode,paused=preferences(db)
         check(not paused)
         # Не продолжать автоматическую раздачу при переходе на платное подключение.
-        allow_auto=not db.execute("SELECT 1 FROM auto_copies LIMIT 1").fetchone() or environment(policy_mode)
+        allow_auto=not db.execute("SELECT 1 FROM auto_copies LIMIT 1").fetchone() or (not duty(db)["exhausted"] and environment(policy_mode))
         if "id" in request and not allow_auto:
             check(not db.execute("SELECT 1 FROM auto_copies WHERE id=?",(ident(request["id"]),)).fetchone())
     if mode in ("share","probe"):
@@ -345,6 +384,11 @@ def offline_request(db, peer, request):
         i=ident(request["id"])
         row=db.execute("""SELECT record,lane FROM tickets JOIN copies USING(id) WHERE id=? AND tickets.source=?
             AND complete=1 AND copies.expires>?""",(i,ident(request["origin"]),now)).fetchone()
+        if mode=="probe" and not row:
+            pending=db.execute("""SELECT record,lane FROM tickets JOIN copies USING(id) WHERE id=? AND tickets.source=?
+                AND complete=0 AND copies.expires>? AND EXISTS(SELECT 1 FROM write_progress w WHERE w.id=copies.id AND touched>?)""",(i,request["origin"],now,now-120)).fetchone()
+            check(pending and peer in json.loads(pending[0])["plan"]["members"] and set(request)=={"mode","origin","id"})
+            return b"working"
         check(row and peer in json.loads(row[0])["plan"]["members"])
         if mode=="probe":
             check(set(request)=={"mode","origin","id"})
@@ -364,6 +408,10 @@ def offline_request(db, peer, request):
     if mode == "proof" and set(request) == {"mode","id"}:
         row=db.execute("SELECT digest FROM copies WHERE id=? AND source=? AND complete=1 AND expires>?",
                        (ident(request["id"]),peer,now)).fetchone()
+        if not row and allow_auto and duty(db)["permanent"]:
+            pending=db.execute("SELECT 1 FROM tickets WHERE id=? AND source=? AND lane>=6 AND expires>?",
+                               (request["id"],peer,now)).fetchone()
+            if pending:return b"standby"
         return (row[0] if row else "-").encode()
     if mode == "forward":
         origin=ident(request["origin"])
@@ -412,10 +460,19 @@ def serve(profile, owner, peer, request):
         def get(q):
             return offline_request(db,peer,q) if "mode" in q else query(db,peer,True,q,remote=True)
         if "span" not in request:
-            return get(request)
-        check(type(request.get("part")) is int)
-        q={k:v for k,v in request.items() if k!="span"}
-        return b"".join(get(dict(q,part=q["part"]+n)) for n in range(count))
+            data=get(request)
+        else:
+            check(type(request.get("part")) is int)
+            q={k:v for k,v in request.items() if k!="span"}
+            data=b"".join(get(dict(q,part=q["part"]+n)) for n in range(count))
+        if request.get("mode") in ("forward","share") and "part" in request:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                active=db.execute("""SELECT automatic.id FROM copies LEFT JOIN auto_copies automatic USING(id)
+                    WHERE copies.id=? AND copies.expires>? AND copies.complete=1""",(request["id"],int(time.time()))).fetchone()
+                check(active and not preferences(db)[2])
+                if active[0]:charge(db,len(data),True)
+        return data
 
 
 def custody(db, peer, command, data, now):
@@ -431,17 +488,20 @@ def custody(db, peer, command, data, now):
         items={i:dict(id=i,size=s,until=t,complete=bool(c),count=n) for i,s,t,c,n in rows}
         for i,lane,packed in db.execute("SELECT id,lane,record FROM tickets WHERE source=?",(peer,)):
             if i in items:items[i].update(lane=lane,lanes=len(json.loads(packed)["plan"]["hashes"]))
-        if announce:
-            for i,packed,lane in db.execute("SELECT id,record,lane FROM tickets WHERE source=? AND expires>?",(peer,now)):
-                if items.get(i,{}).get("complete"):continue
-                info=json.loads(packed)
-                row=items.setdefault(i,dict(id=i,size=info["size"],until=info["until"],complete=False,count=0))
-                row.update(repair=info,lane=lane,lanes=len(info["plan"]["hashes"]))
+        for i,packed,lane in db.execute("SELECT id,record,lane FROM tickets WHERE source=? AND expires>?",(peer,now)):
+            if items.get(i,{}).get("complete"):continue
+            info=json.loads(packed)
+            count=len(info["plan"]["hashes"])
+            if not announce and lane<count:continue
+            row=items.setdefault(i,dict(id=i,size=info["size"],until=info["until"],complete=False,count=0))
+            row.update(lane=lane,lanes=count)
+            if announce:row["repair"]=info
         return json.dumps(list(items.values()),separators=(",",":")).encode()
     i=ident(command["id"])
     if action=="drop":
         db.execute("""INSERT OR REPLACE INTO declined SELECT id,expires FROM copies
             WHERE id=? AND source=?""",(i,peer))
+        db.execute("INSERT OR REPLACE INTO declined SELECT id,expires FROM tickets WHERE id=? AND source=?",(i,peer))
         db.execute("DELETE FROM tickets WHERE id=? AND source=?",(i,peer))
         db.execute("DELETE FROM copies WHERE id=? AND source=?",(i,peer))
         return b"ok"
@@ -451,6 +511,12 @@ def custody(db, peer, command, data, now):
     if command.get("automatic") is True:check(environment(mode))
     stored=db.execute("SELECT source,record,lane FROM tickets WHERE id=?",(i,)).fetchone()
     if stored:check(stored[0]==peer and command.get("automatic") is True)
+    if action=="allow":
+        check(command.get("automatic") is True)
+        check(db.execute("""SELECT 1 FROM auto_copies JOIN copies USING(id)
+            WHERE id=? AND source=? AND complete=0 AND expires>?""",(i,peer,now)).fetchone())
+        charge(db,command["size"],False)
+        return b"ok"
     if action=="keep":
         size,until,header=command["size"],command["until"],command["header"]
         plan=command.get("plan")
@@ -468,11 +534,16 @@ def custody(db, peer, command, data, now):
                 check(not existing and db.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]<32)
                 db.execute("INSERT INTO tickets(id,source,record,lane,expires) VALUES(?,?,?,?,?)",(i,peer,packed,plan["lane"],until))
             lane=plan["lane"]
-            if lane!=len(plan["hashes"]):check("replacement" not in command)
+            count=len(plan["hashes"])
+            if lane<count:check("replacement" not in command)
             else:
-                if "replacement" not in command:return b"standby"
+                if count==6 and not existing:check(duty(db)["permanent"])
+                if "replacement" not in command:
+                    check(not existing)
+                    return b"standby"
+                assigned=lane
                 lane=command["replacement"]
-                check(stored and type(lane) is int and lane in (0,1,2) and stored[2] in (lane,3))
+                check(stored and type(lane) is int and 0<=lane<count and stored[2] in (lane,assigned))
                 db.execute("UPDATE tickets SET lane=? WHERE id=?",(lane,i))
                 digest=plan["hashes"][lane]
         else:check(not stored)
@@ -504,7 +575,9 @@ def custody(db, peer, command, data, now):
                 check(checked_piece(db,i,n,width)==piece)
                 continue
         db.execute("INSERT INTO sealed VALUES(?,?,?)",(i,n,piece))
-        if stored:db.execute("INSERT INTO checksums VALUES(?,?,?)",(i,n,hashlib.sha256(piece).digest()))
+        if stored:
+            db.execute("INSERT INTO checksums VALUES(?,?,?)",(i,n,hashlib.sha256(piece).digest()))
+            db.execute("INSERT OR REPLACE INTO write_progress VALUES(?,?)",(i,now))
     total=(row[0]+width-1)//width
     if stored and pos*width+len(data)<row[0] and not db.execute("SELECT 1 FROM sealed WHERE id=? AND pos=?",(i,total-1)).fetchone():
         return b"ok"
@@ -539,11 +612,11 @@ def local(command, data):
                 result=append(db,peer,req,piece)
                 if result!=b"ok":return result
             return b"ok"
-        if action=="read" and "span" in command:
+        if action=="reread" or (action=="read" and "span" in command):
             span=command["span"]
             check(type(span) is int and 1<=span<=BATCH)
-            return b"".join(query(db,peer,False,dict(id=command["id"],part=command["part"]+n)) for n in range(span))
-        if action in ("keep","held","drop","seal"):
+            return b"".join(query(db,peer,action=="reread",dict(id=command["id"],part=command["part"]+n)) for n in range(span))
+        if action in ("keep","held","drop","seal","allow"):
             return custody(db,peer,command,data,now)
         if action in ("inbox", "outbox", "read"):
             request = {"list": True} if action != "read" else {"id": command["id"], "part": command["part"]}

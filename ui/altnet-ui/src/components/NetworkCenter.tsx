@@ -64,6 +64,8 @@ function Resources(){
 }
 
 function MonthlyTraffic(){
+  const [receive,setReceive]=useState<string>();
+  const [send,setSend]=useState<string>();
   const {state:s,queue}=useDownloads();
   const [draft,setDraft]=useState<string>();
   const [saved,setSaved]=useState(false);
@@ -71,7 +73,9 @@ function MonthlyTraffic(){
   if(!s||!queue||!b)return null;
   const used=b.received+b.sent,cap=b.limitMiB*1024**2;
   const amount=draft??String(b.limitMiB);
-  const valid=/^\d{1,7}$/.test(amount)&&Number(amount)<=8388608;
+  const incoming=receive??String(b.receiveMiB??0),outgoing=send??String(b.sendMiB??0);
+  const valid=[amount,incoming,outgoing].every(n=>/^\d{1,7}$/.test(n)&&Number(n)<=8388608);
+  const unchanged=Number(amount)===b.limitMiB&&Number(incoming)===(b.receiveMiB??0)&&Number(outgoing)===(b.sendMiB??0);
   const edit=(n:string)=>{setDraft(n);setSaved(false);};
   const date=new Date(b.month+"-01T00:00:00Z");
   date.setUTCMonth(date.getUTCMonth()+1);
@@ -88,10 +92,17 @@ function MonthlyTraffic(){
     <div className="nc-presets">{[0,1,5,20,50].map(n=>
       <button key={n} type="button" aria-pressed={valid&&Number(amount)===n*1024} onClick={()=>edit(String(n*1024))}>
         {n?n+" ГиБ":"Без лимита"}</button>)}</div>
+    <label className="nc-cap">Приём, МиБ<input type="number" min={0} max={8388608} data-month-receive value={incoming}
+      onChange={e=>{setReceive(e.target.value);setSaved(false);}}/></label>
+    <label className="nc-cap">Отдача, МиБ<input type="number" min={0} max={8388608} data-month-send value={outgoing}
+      onChange={e=>{setSend(e.target.value);setSaved(false);}}/></label>
+    <small>0 отключает соответствующий лимит. Общий лимит действует в обе стороны.</small>
+    {!!b.receiveMiB&&b.received>=b.receiveMiB*1024**2&&<small role="status">Приём приостановлен по лимиту.</small>}
+    {!!b.sendMiB&&b.sent>=b.sendMiB*1024**2&&<small role="status">Отдача приостановлена по лимиту.</small>}
     {!valid&&<small role="alert">Укажите целое число от 0 до 8 388 608 МиБ.</small>}
     {valid&&Number(amount)>0&&Number(amount)*1024**2<=used&&<small>Выбранный лимит уже исчерпан. Новые передачи публикаций будут остановлены.</small>}
-    <button className="nc-apply" type="button" data-month-save disabled={s.busy||!s.online||!valid||Number(amount)===b.limitMiB}
-      onClick={async()=>{if(await queue.budget({mode:b.mode,limitMiB:Number(amount)})){setDraft(undefined);setSaved(true);}}}>
+    <button className="nc-apply" type="button" data-month-save disabled={s.busy||!s.online||!valid||unchanged}
+      onClick={async()=>{if(await queue.budget({mode:b.mode,limitMiB:Number(amount),receiveMiB:Number(incoming),sendMiB:Number(outgoing)})){setReceive(undefined);setSend(undefined);setDraft(undefined);setSaved(true);}}}>
       <Check size={15}/>Сохранить лимит</button>
     {saved&&<small role="status">Лимит сохранён</small>}
     <small>Приём и раздача публикаций в этом профиле, включая просмотр и повторы. Блоки учитываются заранее, до 256 КиБ за раз. Звонки, сообщения и служебный трафик сюда не входят. 0 отключает лимит.</small>

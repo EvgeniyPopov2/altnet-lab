@@ -3,6 +3,7 @@ import {readSync,writeSync} from "node:fs";
 import {createHash} from "node:crypto";
 import {attachmentCrypto,PART} from "../ui/altnet-ui/src/core/identity/attachmentCrypto";
 import {keypair,fingerprint} from "../ui/altnet-ui/src/core/identity/accountCrypto";
+import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
 import {assemble,recoverLane,stripeWidth} from "../ui/altnet-ui/src/core/identity/stripes";
 
 function read(n) {
@@ -29,6 +30,32 @@ async function main(){
   const {size,action,ids}=cfg;
   const unit=PART+16,w=stripeWidth(6),total=Math.ceil(size/PART);
   const fragments=(span)=>ids.map(i=>[i,read(span*w)]);
+  if(action==="heal"){
+    // Вне Firefox подменяем только хранилище тестовых контактов и IPC панели.
+    // Реальные запросы выполняет установленный клиент в worker.py на каждой ВМ.
+    const me=ids[cfg.self],source=ids[6],signal=new AbortController().signal;
+    const contacts=ids.filter(id=>id!==me).map(id=>({id,device:id,devices:[{id}]}));
+    globalThis.labAccount={
+      getSnapshot:()=>({profiles:{fast:{id:me,deviceId:me,contacts}},
+        reputation:{fast:[{kind:"person",id:source,mark:"trusted"}]}}),
+      fileContact:()=>({signal,check:()=>{}})
+    };
+    globalThis.labRecords={linuxSites:true,batch:async(_,[{key,value}])=>{
+      const {issuer,device,profile,bytes,...payload}=value;
+      if(profile!=="fast"||issuer!==device||!ids.includes(issuer))throw Error();
+      write(JSON.stringify({key,peer:ids.indexOf(issuer),payload,data:bytes?Buffer.from(bytes).toString("base64"):""})+"\n");
+      const reply=JSON.parse(read(read(4).readUInt32BE()));
+      if(!reply.ok)throw Error();
+      return [Uint8Array.from(Buffer.from(reply.data,"base64")).buffer];
+    }};
+    const transfer=fileTransfer("fast",source,source,signal);
+    const targets=new Map(await Promise.all(contacts.map(async c=>[await peerTag(c),c])));
+    const [row]=await transfer.held(true);
+    const misses=new Map(cfg.misses);
+    const healed=await transfer.heal(row,targets,misses);
+    write(JSON.stringify({healed,misses:[...misses]})+"\n");
+    return;
+  }
   if(action==="repair"){
     write(recoverLane(fragments(1),cfg.lost,6));
     return;

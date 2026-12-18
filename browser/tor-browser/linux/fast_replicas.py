@@ -703,7 +703,7 @@ class FastCopies:
         return enabled(self.owner) and store.available(cid)
 
     async def send(self,p,request,writer):
-        await self.window.require_budget()
+        await self.window.require_budget(upload=True)
         if self.sending or p.get("own") or not self.idle() or not self.window.allows(True):raise ValueError()
         if isinstance(request,dict) and set(request)=={"attachment"}:
             import attachment_store

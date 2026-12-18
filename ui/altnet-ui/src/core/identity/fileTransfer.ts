@@ -1,5 +1,6 @@
 import {STRIPE_MIN,stripeWidth,stripeSize,threshold,assemble,validPlan,collectPair,recoverLane,type Provider,type Plan} from "./stripes";
-import {choose,distinctSample,observation,trusted,type Candidate} from "./custodians";
+import {replacement} from "./reserve";
+import {choose,distinctSample,observation,teamWithReserve,trusted,type Candidate} from "./custodians";
 import {streamFile,largeFile} from "./largeTransfer";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
 import { prepareAttachment, requireCleanAttachment } from "../security/cdr";
@@ -17,7 +18,7 @@ export function helperDevices(profile:Profile,exclude:string[]):ContactDevice[]{
 }
 
 export type Offer = Descriptor & {header:string; count:number; saved:boolean; paused:boolean; sent:boolean;helpers?:string[];hashes?:string[];sources?:Provider[];helper?:string;proof?:string};
-type Action = "send"|"inbox"|"outbox"|"list"|"pull"|"append"|"start"|"resume"|"pause"|"forget"|"read"|"offers"|"proof"|"pick"|"keep"|"held"|"drop"|"seal"|"capacity"|"index"|"begin"|"stage"|"commit"|"sixCapacity"|"stripeCapacity"|"share"|"probe";
+type Action = "send"|"inbox"|"outbox"|"list"|"pull"|"append"|"start"|"resume"|"pause"|"forget"|"read"|"reread"|"offers"|"proof"|"pick"|"keep"|"held"|"drop"|"seal"|"capacity"|"index"|"begin"|"stage"|"commit"|"allow"|"reserveCapacity"|"sixCapacity"|"stripeCapacity"|"share"|"probe";
 export type Deposit={plan?:Plan;automatic?:boolean;id:string;size:number;target:string;header:string;until:number;digest:string};
 export type Held={lane?:number;lanes?:number;repair?:Deposit;id:string;size:number;until:number;complete:boolean;count:number};
 const hash=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -68,33 +69,48 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const shortlist=distinctSample(pool(),id,size>=STRIPE_MIN?12:6);
     const modern:Candidate[]=[];
     const six=size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=6;
+    const reserve=six&&new Set(shortlist.map(p=>p.id)).size>6;
     const striped=size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=3;
     for(let i=0;i<shortlist.length;i+=2){
       await Promise.all(shortlist.slice(i,i+2).map(async p=>{
         try{
           const start=performance.now();
           let capable=six;
-          let reply:ArrayBuffer;
-          try{reply=await remote(p,six?"sixCapacity":striped?"stripeCapacity":"capacity");}
+          let resilient=reserve,permanent=false;
+          let reply:ArrayBuffer|undefined;
+          if(reserve){
+            try{reply=await remote(p,"reserveCapacity");}
+            catch{guard();resilient=false;}
+          }
+          if(!reply)try{reply=await remote(p,six?"sixCapacity":striped?"stripeCapacity":"capacity");}
           catch{
             guard();
-            if(!six) return;
+            if(!six)return;
             capable=false;
             reply=await remote(p,"stripeCapacity");
           }
-          const cap=Number(decoder.decode(reply));
+          const raw=decoder.decode(reply);
+          let cap=Number(raw);
+          if(resilient){
+            const status=JSON.parse(raw);
+            if(!status||typeof status.permanent!=="boolean")return;
+            cap=status.room;permanent=status.permanent;
+          }
           history.note(p,Number.isInteger(cap)&&cap>0&&cap<=4096);
           if(Number.isInteger(cap)&&cap>0&&cap<=4096){
-            const candidate={...p,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
+            const candidate={...p,resilient,permanent,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
             candidates.push(candidate);
             if(capable)modern.push(candidate);
           }
         }catch{guard();history.note(p,false);}
       }));
-      if(six?choose(modern,stripeSize(size,6),6).length===6:striped?choose(candidates,stripeSize(size),4).length===4:choose(candidates,size).length===2)break;
+      if(reserve?teamWithReserve(modern,stripeSize(size,6)).length===8:six?choose(modern,stripeSize(size,6),6).length===6:striped?choose(candidates,stripeSize(size),4).length===4:choose(candidates,size).length===2)break;
     }
     if(six){
-      const team=choose(modern,stripeSize(size,6),6).filter(p=>trusted(profile,p));
+      const eligible=modern.filter(p=>trusted(profile,p));
+      const larger=teamWithReserve(eligible,stripeSize(size,6));
+      if(larger.length>=7)return {automatic:true,stripe:true,helpers:await Promise.all(larger.map(peerTag))};
+      const team=choose(eligible,stripeSize(size,6),6);
       if(team.length===6)return {automatic:true,stripe:true,helpers:await Promise.all(team.map(peerTag))};
     }
     if(striped){
@@ -167,7 +183,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if(!Number.isSafeInteger(count)||count<0||count>Math.ceil(meta.size/PART))continue;
         const outgoing=action==="outbox";
         const job=outgoing&&hash(row.helper)&&hash(row.digest)?{helper:row.helper,proof:row.digest,
-          helpers:Array.isArray(row.helpers)?row.helpers.filter(hash).slice(0,6):[row.helper],
+          helpers:Array.isArray(row.helpers)?row.helpers.filter(hash).slice(0,8):[row.helper],
           hashes:Array.isArray(row.hashes)&&[3,6].includes(row.hashes.length)&&row.hashes.every(hash)?row.hashes:undefined}:{};
         const sources=index.filter(r=>r.id===id&&r.header===header).map(r=>r.source);
         items.push({...meta,header,...(sources.length?{sources}:{}),saved,count,paused:saved&&row.paused===true,sent:outgoing,...job});
@@ -190,7 +206,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       if(!auto||!me||plan.members[plan.lane]!==await peerTag({id:me.id,device:me.deviceId}))throw Error();
     }
     const position=decoder.decode(await call("keep",{id,header,digest,target,until,size,automatic:auto,
-      plan,replacement:plan&&plan.lane===plan.hashes.length?repair?.lane:undefined}));
+      plan,replacement:plan&&plan.lane>=plan.hashes.length?repair?.lane:undefined}));
     if(position==="standby")return;
     const origin=await peerTag(source),width=plan?stripeWidth(plan.hashes.length):unit;
     let part=Number(position);
@@ -205,9 +221,16 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       if(repair){
         if(!plan)throw Error();
         const lanes=plan.hashes.length;
-        const {pair}=await collectPair(repair.pair,span,p=>remote(p,"share",{...req,origin}),lanes,profile==="fast"?2:1);
+        const {pair}=await collectPair(repair.pair,span,async p=>{
+          await update("allow",{id,automatic:true,size:span*width});
+          permitted();
+          return remote(p,"share",{...req,origin});
+        },lanes,profile==="fast"?2:1);
         bytes=recoverLane(pair,repair.lane,lanes).buffer;
-      }else bytes=await call("pick",req);
+      }else{
+        if(auto)await update("allow",{id,automatic:true,size:Math.min(span*width,size-part*width)});
+        bytes=await call("pick",req);
+      }
       if(bytes.byteLength!==Math.min(span*width,size-part*width))throw Error();
       if(auto)permitted();
       const saved=decoder.decode(await call("seal",{id,part,bytes,automatic:auto}));
@@ -224,24 +247,23 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const origin=await peerTag(source);
     const available=new Map<number,Provider>();
     const lanes=r.plan.hashes.length;
+    if(h.lane>=lanes&&lanes===6&&r.plan.members.slice(0,lanes).some(t=>!contacts.has(t)))return false;
+    let copying=false;
     for(const tag of r.plan.members){
       const peer=contacts.get(tag);
       if(!peer)continue;
       try{
         const result=decoder.decode(await remote(peer,"probe",{id:r.id,origin}));
-        if(/^[0-5]$/.test(result)&&Number(result)<lanes&&(lanes!==6||r.plan.members[Number(result)]===tag))available.set(Number(result),{...peer,lane:Number(result),lanes});
+        if(result==="working"){copying=true;continue;}
+        const n=Number(result),seat=r.plan.members.indexOf(tag);
+        if(/^[0-5]$/.test(result)&&n<lanes&&(seat===n||seat>=lanes)&&!available.has(n))available.set(n,{...peer,lane:n,lanes});
       }catch{permitted();}
     }
     let lane=h.lane;
-    if(lane===lanes){
-      // Не копируем данные из-за единичного тайм-аута или незаконченной раздачи.
-      const absent=[0,1,2].filter(n=>!available.has(n));
-      if(absent.length!==1){for(const n of [0,1,2])misses.delete(r.id+":"+n);return false;}
-      lane=absent[0];
-      const key=r.id+":"+lane,now=Date.now();
-      for(const n of available.keys())misses.delete(r.id+":"+n);
-      if(!misses.has(key)){misses.set(key,now);return false;}
-      if(now-misses.get(key)!<60000)return false;
+    if(lane>=lanes){
+      const chosen=replacement(r.id,lane,lanes,new Set(available.keys()),misses,Date.now(),copying);
+      if(chosen===undefined)return false;
+      lane=chosen;
     }
     available.delete(lane);
     if(available.size<threshold(lanes))return false;
@@ -269,23 +291,62 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       return JSON.parse(decoder.decode(await call("held",{automatic:announce&&trusted(profile,{id:issuer,device})})));
     },
     drop:(id:string)=>update("drop",{id}),
-    async proofs(offer:Offer){
+    async proofs(offer:Offer,onReserve?:(count:number)=>void){
       const unique=new Set<string>();
+      let reserves=0;
       for(const p of pool()){
         const tag=await peerTag(p);
         if(!offer.helpers?.includes(tag))continue;
         try{
           const proof=decoder.decode(await remote(p,"proof",{id:offer.id}));
-          if(offer.hashes?.length===6&&offer.hashes[offer.helpers.indexOf(tag)]!==proof)continue;
+          const seat=offer.helpers.indexOf(tag);
+          if(offer.hashes?.length===6&&seat>=6&&proof==="standby"){reserves++;continue;}
+          if(offer.hashes?.length===6&&seat<6&&offer.hashes[seat]!==proof)continue;
           if(offer.hashes?offer.hashes.includes(proof):proof===offer.proof)unique.add(offer.hashes?proof:tag);
         }catch{guard();}
       }
+      onReserve?.(reserves);
       return unique.size;
     },
     async confirmed(offer:Offer){
       if(!helper||!offer.sent||!offer.proof||!offer.helpers?.includes(await peerTag(helper)))return false;
       const proof=decoder.decode(await call("proof",{id:offer.id},true));
       return offer.hashes?offer.hashes.includes(proof):proof===offer.proof;
+    },
+    // Срок подписан отправителем. Повторная выдача создаёт новую передачу
+    // этому же устройству без продления прав по старому поручению.
+    async renew(offer:Offer,progress:Progress){
+      guard();
+      if(!offer.sent||scope!=="dm")throw Error();
+      const meta=await box.inspect(offer.id,offer.header,true);
+      if(meta.delivery?.note||(meta.delivery?.scope??"dm")!==scope)throw Error();
+      const decrypt=await box.reader(meta,true);
+      const total=Math.ceil(meta.size/PART),wire=meta.size+16*total;
+      const writer=await box.writer(meta.size,meta.cid,meta.kind,meta.delivery);
+      const {id,header}=writer;
+      const job=await assign(wire,id);
+      await update("begin",{id,header,size:wire});
+      let committed=false;
+      try{
+        for(let part=0;part<total;part+=8){
+          progress("encrypt",part,total);
+          const span=Math.min(8,total-part);
+          const bytes=await call("reread",{id:meta.id,part,span});
+          const raw=new Uint8Array(Math.min(span*PART,meta.size-part*PART));
+          try{
+            for(let j=0;j<span;j++){
+              const piece=await decrypt(part+j,bytes.slice(j*unit,(j+1)*unit));
+              try{raw.set(piece,j*PART);}finally{piece.fill(0);}
+            }
+            await update("stage",{id,part,bytes:await writer.encrypt(raw)});
+          }finally{raw.fill(0);}
+        }
+        await update("commit",{id,...job});
+        committed=true;
+        return id;
+      }finally{
+        if(!committed)try{await update("forget",{id});}catch{/* Черновик ограничен по времени. */}
+      }
     },
     async send(file:File|undefined,progress:Progress,caption="",prepared?:File){
       guard();

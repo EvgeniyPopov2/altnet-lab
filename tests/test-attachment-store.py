@@ -136,6 +136,50 @@ class Storage(unittest.TestCase):
             local("drop",id=self.file)
             self.assertEqual(local("held",automatic=True),b"[]")
 
+    def test_reserve_and_background_budget(self):
+        members=[store.peer_key(str(n)*64,"9"*64) for n in range(1,9)]
+        raw=b"w"*store.STRIPE_MIN
+        self.local("send",raw,helpers=members,automatic=True,stripe=True)
+        self.assertEqual(self.local("reread",part=0,span=1),raw[:store.CHUNK])
+        source=store.peer_key("c"*64,"9"*64)
+        owner="8"*64
+        def local(action,data=b"",**opt):
+            return store.local(dict(profile="fast",owner=owner,issuer="c"*64,device="9"*64,action=action,**opt),data)
+        def configure(q=1024,permanent=True):
+            return local("settings",quota=q,permanent=permanent,background=1,mode=2,paused=False)
+        [item]=json.loads(self.serve(dict(mode="offers"),members[-1]))
+        self.assertEqual(item["plan"]["lane"],7)
+        with patch.object(store,"environment",return_value=True):
+            with self.assertRaises(ValueError):configure(128)
+            configure(permanent=False)
+            with self.assertRaises(ValueError):local("keep",**item)
+            configure()
+            with self.assertRaises(ValueError):local("keep",replacement=1,**item)
+            local("held",automatic=True)
+            self.assertTrue(json.loads(store.serve("fast",owner,source,dict(mode="reserveCapacity")))["permanent"])
+            self.assertEqual(local("keep",**item),b"standby")
+            self.assertEqual(json.loads(local("usage"))["used"],0)
+            self.assertEqual(store.serve("fast",owner,source,dict(mode="proof",id=self.file)),b"standby")
+            self.assertEqual(local("keep",replacement=2,**item),b"0")
+            for n in (1,6,True):
+                with self.assertRaises(ValueError):local("keep",replacement=n,**item)
+            probe=dict(mode="probe",origin=source,id=self.file)
+            with self.assertRaises(ValueError):store.serve("fast",owner,members[1],probe)
+            piece=self.serve(dict(mode="pick",id=self.file,part=0),members[2])
+            self.assertEqual(local("seal",piece,id=self.file,part=0,automatic=True),b"ok")
+            self.assertEqual(store.serve("fast",owner,members[1],probe),b"working")
+            with patch.object(store.time,"time",return_value=store.time.time()+125):
+                with self.assertRaises(ValueError):store.serve("fast",owner,members[1],probe)
+            local("allow",id=self.file,automatic=True,size=store.MIB)
+            with self.assertRaises(ValueError):local("allow",id=self.file,automatic=True,size=1)
+            status=json.loads(local("usage"))
+            self.assertTrue(status["exhausted"])
+            self.assertEqual(status["incoming"],store.MIB)
+            self.assertEqual(status["pending"],[source])
+            self.assertFalse(status["enabled"])
+            local("drop",id=self.file)
+            with self.assertRaises(ValueError):local("keep",**item)
+
     def test_isolation(self):
         self.local("send",self.payload)
         rows=json.loads(self.serve({"list":True}))

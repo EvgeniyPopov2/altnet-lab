@@ -170,6 +170,27 @@ class ResourceLimits(unittest.IsolatedAsyncioTestCase):
         with patch.object(store.time,"strftime",return_value="2026-12"):
             self.assertEqual(status()["sent"],42)
 
+    async def test_directional_budgets_are_independent(self):
+        owner="a"*64
+        def settings(**kw):
+            with store.policy_lock():
+                return store.monthly(store.STATE,owner,change=dict(limitMiB=4,mode="auto",**kw))
+        settings(receiveMiB=1,sendMiB=2)
+        for _ in range(4):await self.window.debit(256*1024,False)
+        with self.assertRaises(ValueError):await self.window.debit(1,False)
+        with self.assertRaises(ValueError):await self.window.require_budget()
+        await self.window.require_budget(upload=True)
+        self.assertTrue(self.window.allows(False))
+        for _ in range(8):await self.window.debit(256*1024,True)
+        with self.assertRaises(ValueError):await self.window.debit(1,True)
+        self.assertTrue(self.window.allows(True))
+        with self.assertRaises(ValueError):await self.window.require_budget(upload=True)
+        self.assertFalse(settings()["blocked"])
+        for bad in (-1,True,8388609):
+            with self.assertRaises(ValueError):settings(sendMiB=bad)
+        self.assertEqual(settings(receiveMiB=0)["sendMiB"],2)
+        await self.window.debit(32,False)
+
     async def test_parallel_monthly_charges_separate_profiles(self):
         import asyncio
         token="a"*64

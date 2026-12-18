@@ -1030,7 +1030,7 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
             raise ValueError()
         import attachment_store
         async with sends:
-            if traffic.window:await traffic.window.require_budget()
+            if traffic.window:await traffic.window.require_budget(upload=True)
             data=await asyncio.to_thread(attachment_store.serve,"anon",local["scope"],attachment_peer,request["attachment"])
             if not current():raise ValueError()
             await _write(writer,{"size":len(data)})
@@ -1139,7 +1139,7 @@ async def serve_showcase(reader, writer, local, current, sends, copies=False, di
 
 
 async def serve_payload(request,writer,local,current,sends,copies,distribution,peer,standby,signer,healing,balance,neighbors,select,ask=False):
-    if traffic.window:await traffic.window.require_budget()
+    if traffic.window:await traffic.window.require_budget(upload=True)
     if not traffic.allowed(True):raise ValueError()
     if neighbors and distribution is not None and set(request) in ({"via"},{"via","offset"}) and not sends.locked():
         cid=site_cid(request["via"])

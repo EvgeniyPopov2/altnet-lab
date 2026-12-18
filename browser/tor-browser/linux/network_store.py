@@ -528,9 +528,10 @@ def monthly(directory,token,*,change=None,charge=None):
             s=os.fstat(f.fileno())
             if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_uid!=os.getuid() or s.st_size>1024:raise ValueError()
             row=json.loads(f.read(1024))
-        if not isinstance(row,dict) or set(row)!={"month","limitMiB","mode","received","sent","blocked","serial"}:
+        if not isinstance(row,dict) or set(row)-{"receiveMiB","sendMiB"}!={"month","limitMiB","mode","received","sent","blocked","serial"}:
             raise ValueError()
         budget_settings(row["limitMiB"],row["mode"])
+        for field in ("receiveMiB","sendMiB"):budget_settings(row.get(field,0),row["mode"])
         if (type(row["blocked"]) is not bool or not isinstance(row["month"],str) or
             not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])",row["month"]) or
             any(type(row[k]) is not int or not 0<=row[k]<2**53 for k in ("sent","received","serial"))):
@@ -542,15 +543,23 @@ def monthly(directory,token,*,change=None,charge=None):
     if dirty:row.update(month=month,received=0,sent=0,blocked=False)
     used=row["sent"]+row["received"]
     if change is not None:
-        if not isinstance(change,dict) or set(change)!={"limitMiB","mode"}:raise ValueError()
+        if not isinstance(change,dict) or set(change)-{"receiveMiB","sendMiB"}!={"limitMiB","mode"}:raise ValueError()
         cap,mode=change["limitMiB"],change["mode"]
         budget_settings(cap,mode)
+        for field in ("receiveMiB","sendMiB"):
+            if field in change:
+                budget_settings(change[field],mode)
+                if change[field]:row[field]=change[field]
+                else:row.pop(field,None)
         row.update(limitMiB=cap,mode=mode,blocked=bool(cap and
                    (used>=cap*MIB or (row["blocked"] and cap==row["limitMiB"]))))
         dirty=True
     if charge is not None:
         upload,size=charge
         if type(size) is not int or not 0<size<=256*1024 or type(upload) is not bool:raise ValueError()
+        direction=row.get("sendMiB" if upload else "receiveMiB",0)*MIB
+        if direction and row["sent" if upload else "received"]+size>direction:
+            raise ValueError("Исчерпан лимит передачи в этом направлении")
         cap=row["limitMiB"]*MIB
         if cap and (row["blocked"] or used+size>cap):
             if not row["blocked"]:
@@ -747,13 +756,16 @@ class TransferWindow:
             pass
         return True
 
-    async def require_budget(self):
+    async def require_budget(self,upload=False):
         # Не просим соседа начать выдачу, если остаток уже исчерпан.
         # Окончательная проверка и резерв под блокировкой идут в debit.
         import asyncio
         row=await asyncio.to_thread(window_budget,self.directory(),self.token)
         self.resources.apply_budget(row)
         if row["blocked"]:raise ValueError("Исчерпан месячный лимит")
+        cap=row.get("sendMiB" if upload else "receiveMiB",0)
+        if cap and row["sent" if upload else "received"]>=cap*MIB:
+            raise ValueError("Исчерпан лимит передачи в этом направлении")
 
     async def debit(self,size,upload):
         import asyncio
@@ -762,6 +774,8 @@ class TransferWindow:
 
     def allows(self,upload=False):
         guard=self.resources
+        # Этот метод вызывается и ПОСЛЕ резервирования. Бюджет проверяют
+        # require_budget и debit, иначе последняя оплаченная порция пропадёт.
         if guard.empty or guard.critical or guard.empty_ram or guard.overheat or (not upload and guard.full):return False
         now=time.monotonic()
         if now>=self.until:

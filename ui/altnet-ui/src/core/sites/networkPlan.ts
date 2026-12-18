@@ -1,16 +1,17 @@
 import {isRecord} from "../records";
 
 export type EcoMode="auto"|"eco"|"normal";
-export type Budget={month:string;limitMiB:number;mode:EcoMode;received:number;sent:number;blocked:boolean;serial:number};
+export type Budget={month:string;limitMiB:number;receiveMiB?:number;sendMiB?:number;mode:EcoMode;received:number;sent:number;blocked:boolean;serial:number};
 export function budgetFrom(value:unknown):Budget|null{
   if(value===undefined||value===null)return null;
   if(!isRecord(value))throw Error();
-  const {month,limitMiB,mode,received,sent,blocked,serial}=value;
+  const {month,limitMiB,receiveMiB=0,sendMiB=0,mode,received,sent,blocked,serial}=value;
   const count=(n:unknown):n is number=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
   if(typeof month!=="string"||!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)||
+    !count(receiveMiB)||receiveMiB>8388608||!count(sendMiB)||sendMiB>8388608||
     !count(limitMiB)||limitMiB>8388608||!count(received)||!count(sent)||!count(serial)||
     typeof blocked!=="boolean"||(mode!=="auto"&&mode!=="eco"&&mode!=="normal"))throw Error();
-  return {month,limitMiB,mode,received,sent,blocked,serial};
+  return {month,limitMiB,...(receiveMiB?{receiveMiB}:{}),...(sendMiB?{sendMiB}:{}),mode,received,sent,blocked,serial};
 }
 
 export type ResourceFlag="cpu"|"battery"|"disk"|"link"|"memory"|"heat"|"eco";

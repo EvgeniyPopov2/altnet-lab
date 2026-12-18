@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownToLine, FileLock2, Paperclip, Pause, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import type {Peer} from "../../core/communities/rooms";
+import {riskMessage} from "../../core/identity/reserve";
 import {trusted} from "../../core/identity/custodians";
 import {streamAccept,type LocalSave} from "../../core/identity/largeTransfer";
 import {Custody,HelperPicker} from "./FileCustody";
@@ -49,6 +50,8 @@ export default function ContactFiles({profile,contact,thread=false}:{profile:Pro
 export function TransferList({profile,issuer,device,helper,scope="dm",automatic=false,thread=false,incomingEnabled=true}:{profile:Profile;issuer:string;device:string;helper?:Peer;automatic?:boolean;scope?:string;thread?:boolean;incomingEnabled?:boolean}){
   const [draft,write]=useState(""),[picked,pick]=useState<File>();
   const [proof,confirm]=useState("");
+  const [renewal,setRenewal]=useState("");
+  const [safety,describe]=useState<Record<string,{text:string;at:number}>>({});
   const channel=scope!=="dm";
   const [rows,setRows]=useState<Offer[]>([]), [notice,inform]=useState("");
   const [offline,setOffline]=useState(false), [busy,setBusy]=useState("");
@@ -99,7 +102,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     }
     if(!c.signal.aborted&&pending&&automatic&&Date.now()>=retry.current)void run("receive",pending);
   }
-  async function run(op:"send"|"receive"|"forget"|"proof",item?:Offer,file?:File){
+  async function run(op:"send"|"receive"|"forget"|"proof"|"renew",item?:Offer,file?:File){
     if(busy||!active.current)return;
     task.current?.abort();
     const c=start();
@@ -114,11 +117,18 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
         const sent=await api.send(file,report,draft.trim());
         pick(undefined);write("");confirm("");
         inform(automatic?"Файл подготовлен. Проверьте, сколько копий принято, прежде чем отключаться.":helper?"Предложение готово. Перед отключением дождитесь копии № "+sent.slice(-8)+" у хранителя.":"Предложение готово. Для получения оставьте профиль открытым.");
+      }else if(op==="renew"&&item){
+        setRenewal("");
+        await api.renew(item,report);
+        inform("Создана новая отправка на 7 дней. У старой останется прежний срок. Проверьте копии перед отключением.");
       }else if(op==="proof"&&item){
-        const count=automatic||item.hashes?await api.proofs(item):Number(await api.confirmed(item));
+        let standby=0;
+        const count=automatic||item.hashes?await api.proofs(item,n=>{standby=n;}):Number(await api.confirmed(item));
         const required=item.hashes?.length===6?4:2;
         confirm((item.hashes?count>=required:count>0)?item.id:"");
-        inform(item.hashes?"Фрагменты · "+count+" из "+item.hashes.length+". "+(count===required+2?"Есть запас на отказ двух хранителей.":count===required+1?"Есть запас на отказ одного хранителя.":count===required?"Доступно без запаса.":"Оставьте отправителя в сети."):
+        const text=item.hashes?riskMessage(count,item.hashes.length,standby):"";
+        if(text)describe(previous=>({...previous,[item.id]:{text,at:Date.now()}}));
+        inform(item.hashes?text:
           automatic?"Подтверждено копий · "+count+" из "+(item.helpers?.length??0):
           count?"Копия подтверждена. Можно отключиться.":"Копия пока не подтверждена выбранным хранителем.");
       }else if(item&&op==="forget"){
@@ -210,8 +220,9 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       const receiving=busy===item.id&&progress?.stage==="receive";
       return <div className="cf-row" data-file-row={item.sent?"sent":"incoming"} key={item.id} data-file-count={item.count} data-file-paused={item.paused}>
         <div><strong>{item.sent?"От вас":"Для вас"}{!item.delivery?.note&&" · "+item.kind.toUpperCase()+" · "+size(item.size)}</strong>
+          {item.sent&&item.hashes&&<small data-file-safety="">{safety[item.id]?safety[item.id].text+" · "+new Date(safety[item.id].at).toLocaleTimeString("ru-RU"):"Доступность не проверена"} · до {new Date(item.expires).toLocaleString("ru-RU")}</small>}
           {item.delivery?.caption&&<p dir="auto" data-file-caption="">{item.delivery.caption}</p>}
-          <small title={item.cid}>№ {item.id.slice(-8)} · {item.sent?item.hashes?(item.hashes.length===6?(proof===item.id?"Доступны минимум четыре части":"Шесть частей"):(proof===item.id?"Доступны две или три части":"Три части"+(item.helpers?.length===4?" и резерв":""))):proof===item.id?"Копия подтверждена":automatic?item.helpers?.length?"Назначено · "+item.helpers.length:"Без копий":"Раздаётся":item.delivery?.note?"Проверено":item.paused?"Пауза":done?"Зашифровано":item.saved?size(item.count*PART):"Новое"}</small></div>
+          <small title={item.cid}>№ {item.id.slice(-8)} · {item.sent?item.hashes?(item.hashes.length===6?(proof===item.id?"Проверено · от четырёх частей":"Шесть частей"+((item.helpers?.length??0)>6?" и резерв":"")):(proof===item.id?"Доступны две или три части":"Три части"+(item.helpers?.length===4?" и резерв":""))):proof===item.id?"Копия подтверждена":automatic?item.helpers?.length?"Назначено · "+item.helpers.length:"Без копий":"Раздаётся":item.delivery?.note?"Проверено":item.paused?"Пауза":done?"Зашифровано":item.saved?size(item.count*PART):"Новое"}</small></div>
         <div className="cf-actions">
           {receiving?<button type="button" data-file-pause="" onClick={()=>void pause(item.id)}><Pause size={15}/>Пауза</button>:
            local?.id===item.id?<button type="button" data-stream-save="" onClick={async()=>{
@@ -223,6 +234,11 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
            !item.sent&&!item.delivery?.note&&<button type="button" disabled={!!busy} data-file-receive="" onClick={()=>void run("receive",item)}>
             <ArrowDownToLine size={15}/>{done?"Проверить":item.saved?"Продолжить":"Получить"}</button>}
           {item.sent&&item.helper&&(automatic||helper)&&<button type="button" data-file-proof={proof===item.id} disabled={!!busy} onClick={()=>void run("proof",item)}>{item.hashes?"Проверить части":"Проверить копию"}</button>}
+          {item.sent&&!item.delivery?.note&&<button type="button" disabled={!!busy} data-file-renew=""
+            onClick={()=>renewal===item.id?void run("renew",item):setRenewal(item.id)}>
+            {renewal===item.id?"Повторно отправить на 7 дней":"Продлить"}</button>}
+          {renewal===item.id&&<><small>Потребуются место для второй копии и трафик. Получатель увидит новую отправку.</small>
+            <button type="button" onClick={()=>setRenewal("")}>Отмена</button></>}
           {item.saved&&<button type="button" disabled={!!busy} aria-label={item.sent?"Остановить раздачу":"Удалить локальную копию"} onClick={()=>void run("forget",item)}><Trash2 size={14}/></button>}
         </div>
       </div>;

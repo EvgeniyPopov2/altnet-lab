@@ -31,17 +31,18 @@ def py(c,script):
 def identity():
     a=b'{"action":"identity"}'
     return json.loads(subprocess.check_output(['node',str(out/"codec.cjs")],input=struct.pack('>I',len(a))+a))
-def step(size,name,lost):
+def step(size,name,lost,reserve):
     st=time.monotonic()
     ids=[secrets.token_hex(32) for i in range(6)]
     people=[identity() for _ in range(2)]
     ids.extend(p['endpoint']['device'] for p in people)
+    if reserve:ids.extend(secrets.token_hex(32) for i in range(2))
     pairs=[{} for _ in ids]
-    for i in range(8):
+    for i in range(len(ids)):
         for j in range(i):
             pairs[i][j]=pairs[j][i]=secrets.token_hex(32)
     sha=json.loads((out/'manifest.json').read_text())['package']
-    hosts=[2,2,1,1,3,3,1,2]
+    hosts=[2,2,1,1,3,3,1,2]+([1,2] if reserve else [])
     apps={}
     report=dict(bytes=size,ubuntuSHA256=sha,hosts=hosts,synthetic=True,transport='Sync.fetch_copy / FastCopies.send, TLS 1.3, Yggdrasil',events=[])
     def event(kind,data):
@@ -69,7 +70,7 @@ def step(size,name,lost):
         a=apps[n]=SimpleNamespace(c=c,path=at)
         address=run(c,"ip -6 -o addr show tun0 scope global|awk '{print $4}'|cut -d/ -f1")
         ram=int(run(c,"df -B1 --output=avail /dev/shm|tail -1"))
-        assert ram>(size*3//2 if n!=3 else size//2)+450*1024**2
+        assert ram>(size*(7 if reserve else 6)//4 if n!=3 else size//2)+450*1024**2
         with c.open_sftp() as sf:
             sf.put(str(repo/"tests/attachment-six-lab.py"),at+"/worker.py")
             sf.put(str(out/"codec.cjs"),at+"/codec.cjs")
@@ -91,12 +92,38 @@ def step(size,name,lost):
         event("ready",True)
         event("encrypted",request(1,cmd="send")['blocks'])
         for k in [0,1,2,3,4,5]:event("keeper",request(hosts[k],cmd="deposit",k=k))
+        if reserve:
+            for k in (8,9):event("standby",request(hosts[k],cmd="standby",k=k))
         event("confirmed",request(1,cmd="proofs"))
         event("senderOffline",request(1,cmd="stop",roles=[6]))
         event("repair",request(1,cmd="repair",k=3))
         for host in sorted({hosts[k] for k in lost}):
             assert request(host,cmd="stop",roles=[k for k in lost if hosts[k]==host])
         event("keepersOffline",lost)
+        if reserve:
+            def check_pair():
+                with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                    return list(pool.map(lambda k:request(hosts[k],cmd="heal",k=k),(8,9)))
+            first=check_pair()
+            assert all(p["waiting"] for p in first)
+            event("firstProbe",first)
+            time.sleep(61)
+            picks=check_pair()
+            assert sorted(p["chosen"] for p in picks)==sorted(lost)
+            event("secondProbe",picks)
+            for k in (8,9):
+                result=request(hosts[k],cmd="finishRepair",k=k)
+                if k==8:
+                    assert result==dict(interrupted=True,savedBlocks=8)
+                    event("interrupted",result)
+                    result=request(hosts[k],cmd="restartRepair",k=k)
+                assert result["verified"] and result["lane"]==picks[k-8]["chosen"]
+                event("replacement",result)
+            more=[j for j in range(6) if j not in lost][:2]
+            for host in sorted({hosts[k] for k in more}):
+                assert request(host,cmd="stop",roles=[k for k in more if hosts[k]==host])
+            lost=lost+more
+            event("forceRepairedParts",lost)
         event("received",request(2,cmd="receive",offline=lost))
         for n in apps:assert request(n,cmd="finish")
         report['accepted']=True
@@ -118,13 +145,15 @@ def step(size,name,lost):
 
 if __name__=="__main__":
     if not __debug__:raise SystemExit("Требуются проверки assert")
+    reserve=sys.argv[-1:]==["--reserve"]
+    if reserve:sys.argv.pop()
     if len(sys.argv)!=5:raise SystemExit("Укажите каталог сборки, число байт и два различных номера от 0 до 5")
     out=Path(sys.argv[1]).resolve(strict=True)
     size=int(sys.argv[2])
     lost=list(map(int,sys.argv[3:]))
     assert len(set(lost))==2 and all(k in range(6) for k in lost)
-    assert 8*1024**2<=size<=3*1024**3
-    name="six-"+str(size)+"-"+"".join(map(str,lost))
+    assert 8*1024**2<=size<=(30*1024**2 if reserve else 3*1024**3)
+    name="six-"+str(size)+"-"+"".join(map(str,lost))+("-reserve" if reserve else "")
     assert not (out/(name+".json")).exists()
     tar=out/'node-v24.13.0-linux-x64.tar.xz'
     assert hashlib.sha256(tar.read_bytes()).hexdigest()=="e798599612f4bb71333a3397ab0d095fd62214e115aea45aa858a145fc72d67e"
@@ -135,9 +164,12 @@ if __name__=="__main__":
     client=runpy.run_path(str(helper['MESH']))['PinnedSSH']
     configs=json.loads(helper['CONNECTIONS'].read_text(encoding="utf-8-sig"))
     code=subprocess.check_output(["node","-e","""
-    const bundle=require('esbuild').buildSync({entryPoints:['../../tests/attachment-six-codec.mjs'],
-        bundle:true,format:'cjs',platform:'node',write:false});
-    process.stdout.write(bundle.outputFiles[0].contents);
+    require('esbuild').build({entryPoints:['../../tests/attachment-six-codec.mjs'],
+        bundle:true,format:'cjs',platform:'node',write:false,plugins:[{name:'lab',setup(build){
+          build.onResolve({filter:/(accountService|nativeWorkspaceRecords)$/},()=>({path:'bridge',namespace:'lab'}));
+          build.onLoad({filter:/.*/,namespace:'lab'},()=>({contents:
+            'export const workspaceRecords=()=>globalThis.labRecords;export const accountService={fileContact:(...a)=>globalThis.labAccount.fileContact(...a),getSnapshot:()=>globalThis.labAccount.getSnapshot()};'}));
+        }}]}).then(bundle=>process.stdout.write(bundle.outputFiles[0].contents));
     """],cwd=repo/'ui/altnet-ui')
     (out/"codec.cjs").write_bytes(code)
-    step(size,name,lost)
+    step(size,name,lost,reserve)

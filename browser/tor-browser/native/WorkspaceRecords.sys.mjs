@@ -1360,23 +1360,25 @@ let transferCount=0;
 async function contactAttachment(msg,changes){
   if(Services.appinfo.OS!=="Linux"||transferCount>=3||!Array.isArray(changes)||changes.length!==1)throw Error();
   const {op,key:action,value}=changes[0];
-  const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target,helpers,automatic,quota,mode,paused,stripe,plan,replacement}=value;
+  const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target,helpers,automatic,quota,mode,paused,permanent,background,stripe,plan,replacement}=value;
   const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
   if(op!=="attachment"||!hex(issuer)||!hex(device)||
-     !["send","outbox","inbox","start","pause","resume","forget","read","append","list","pull","held","keep","drop","seal","pick","offers","proof","capacity","index","settings","usage","purge","flow","stage","begin","commit","stripeCapacity","sixCapacity","probe","share"].includes(action))throw Error();
-  if(!["inbox","outbox","list","offers","held","capacity","index","stripeCapacity","sixCapacity","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
-  if(["pull","read","append","pick","seal","stage","share"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=16384))throw Error();
+     !["send","outbox","inbox","start","pause","resume","forget","read","reread","append","list","pull","held","keep","allow","drop","seal","pick","offers","proof","capacity","index","settings","usage","purge","flow","stage","begin","commit","stripeCapacity","sixCapacity","reserveCapacity","probe","share"].includes(action))throw Error();
+  if(!["inbox","outbox","list","offers","held","capacity","index","stripeCapacity","sixCapacity","reserveCapacity","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
+  if(["pull","read","reread","append","pick","seal","stage","share"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=16384))throw Error();
   if(helper!==undefined&&(action!=="send"||!hex(helper)))throw Error();
-  if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>(stripe===true?6:2)||!helpers.every(hex)))throw Error();
+  if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>(stripe===true?8:2)||!helpers.every(hex)))throw Error();
   if(stripe!==undefined&&(stripe!==true||!["send","commit"].includes(action)||!automatic))throw Error();
-  if(plan!==undefined&&(action!=="keep"||!automatic||!Array.isArray(plan?.members)||plan.members.length>6||
-     !plan.members.every(hex)||!Array.isArray(plan.hashes)||plan.hashes.length!==(plan.members.length===6?6:3)||!plan.hashes.every(hex)))throw Error();
-  if(replacement!==undefined&&(plan?.hashes?.length!==3||plan.lane!==3||![0,1,2].includes(replacement)))throw Error();
+  if(plan!==undefined&&(action!=="keep"||!automatic||!Array.isArray(plan?.members)||plan.members.length>8||
+     !plan.members.every(hex)||!Array.isArray(plan.hashes)||plan.hashes.length!==(plan.members.length>=6?6:3)||!plan.hashes.every(hex)))throw Error();
+  if(replacement!==undefined&&(!plan||plan.lane<plan.hashes.length||!Number.isInteger(replacement)||replacement<0||replacement>=plan.hashes.length))throw Error();
+  if(action==="allow"&&(automatic!==true||!Number.isSafeInteger(size)||size<=0||size>196624*8))throw Error();
+  if(action==="settings"&&((permanent!==undefined&&typeof permanent!=="boolean")||(background!==undefined&&!Number.isSafeInteger(background))))throw Error();
   if(["probe","share"].includes(action)&&!hex(origin))throw Error();
   if(automatic!==undefined&&typeof automatic!=="boolean")throw Error();
   if(action==="settings"&&(!Number.isSafeInteger(quota)||!Number.isSafeInteger(mode)||typeof paused!=="boolean"))throw Error();
   if(origin!==undefined&&(!["pull","list","probe","share"].includes(action)||!hex(origin)))throw Error();
-  if(span!==undefined&&(!["pull","pick","read","share"].includes(action)||!Number.isSafeInteger(span)||span<1||
+  if(span!==undefined&&(!["pull","pick","read","reread","share"].includes(action)||!Number.isSafeInteger(span)||span<1||
        span>8||part+span>16384))throw Error();
   if(action==="keep"&&(!hex(digest)||!hex(target)||!Number.isSafeInteger(size)||!Number.isSafeInteger(expiry)))throw Error();
   if(["send","start","keep","begin"].includes(action)&&(typeof header!=="string"||!/^[A-Za-z0-9._-]{64,4096}$/.test(header)))throw Error();
@@ -1399,10 +1401,10 @@ async function contactAttachment(msg,changes){
   let proc,timer;
   try{
     if(action==="flow")return await advanceFileFlow(session,owner,check,value);
-    if(["pull","list","offers","pick","proof","capacity","index","stripeCapacity","sixCapacity","probe","share"].includes(action)){
+    if(["pull","list","offers","pick","proof","capacity","index","stripeCapacity","sixCapacity","reserveCapacity","probe","share"].includes(action)){
       if(voiceBusy())throw Error();
       const query=action==="probe"?{mode:"probe",id,origin}:action==="share"?{mode:"share",id,origin,part,span}:
-        ["offers","capacity","index","stripeCapacity","sixCapacity"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
+        ["offers","capacity","index","stripeCapacity","sixCapacity","reserveCapacity"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
         action==="pick"?{mode:"pick",id,part,span}:
         origin?{mode:"forward",origin,...(action==="pull"?{id,part,span}:{})}:
         action==="list"?{list:true}:{id,part,span};
@@ -1449,8 +1451,8 @@ async function contactAttachment(msg,changes){
     watch();
     check();
     const cmd={action,owner,profile,issuer,device,id,part,header,helper,helpers,automatic,span,stripe,plan,replacement,
-      ...(action==="settings"?{quota,mode,paused}:{}),
-      ...(action==="begin"?{size}:{}),
+      ...(action==="settings"?{quota,mode,paused,permanent,background}:{}),
+      ...(["allow","begin"].includes(action)?{size}:{}),
       ...(action==="keep"?{target,digest,size,until:expiry}:{})};
     const line=JSON.stringify(cmd);
     if(line.length>7000)throw Error();

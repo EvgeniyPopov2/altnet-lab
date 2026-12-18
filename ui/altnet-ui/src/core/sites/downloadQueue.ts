@@ -170,7 +170,7 @@ export class DownloadQueue{
     }catch{ /* При закрытии сеанса счётчики не читаются. */ }
     finally{this.sampling=false;}
   }
-  budget=(budget:Pick<Budget,"limitMiB"|"mode">)=>this.change({op:"budget",key:"",value:{ticket:this.state.ticket,budget}});
+  budget=(budget:Pick<Budget,"limitMiB"|"mode"|"receiveMiB"|"sendMiB">)=>this.change({op:"budget",key:"",value:{ticket:this.state.ticket,budget}});
   schedule=(schedule:Schedule)=>this.change({op:"schedule",key:"",value:{ticket:this.state.ticket,schedule}});
   reload=async()=>{
     if(!this.running||this.state.busy)return;
@@ -264,7 +264,7 @@ export class DownloadQueue{
       ticket:this.state.ticket,
       // После сбоя дочитываем первый незавершённый том блоками. Следующий
       // том снова может идти целиком, если это разрешают текущие ограничения.
-      limited:()=>!!rate()||!!this.state.budget?.limitMiB||(!advanced&&!!this.state.retries[job.root]),
+      limited:()=>!!rate()||!!this.state.budget?.limitMiB||!!this.state.budget?.receiveMiB||(!advanced&&!!this.state.retries[job.root]),
       before:bytes=>gate.charge(bytes,c.signal),
       retryBlock:async attempt=>{
         c.signal.throwIfAborted();

@@ -3,8 +3,8 @@ import {workspaceRecords} from "../nativeWorkspaceRecords";
 import type {Peer} from "../communities/rooms";
 import type {ContactDevice} from "./fileTransfer";
 
-export type StoragePolicy={quota:number;mode:number;paused:boolean;enabled:boolean;used:number;done:number;count:number;free:number;fragments:number;reserve:number};
-export async function storagePolicy(profile:Profile,action:"settings"|"usage"|"purge"="usage",settings?:Pick<StoragePolicy,"quota"|"mode"|"paused">){
+export type StoragePolicy={permanent?:boolean;background?:number;incoming?:number;outgoing?:number;exhausted?:boolean;pending?:string[];quota:number;mode:number;paused:boolean;enabled:boolean;used:number;done:number;count:number;free:number;fragments:number;reserve:number};
+export async function storagePolicy(profile:Profile,action:"settings"|"usage"|"purge"="usage",settings?:Pick<StoragePolicy,"quota"|"mode"|"paused"|"permanent"|"background">){
   const me=accountService.getSnapshot().profiles?.[profile];
   if(!me)throw Error();
   const [data]=await workspaceRecords()!.batch("contact-attachments",[{op:"attachment",key:action,
@@ -28,10 +28,10 @@ export function sample<T extends Peer>(candidates:T[],seed:string,limit=6){
   }
   return [...candidates].sort((a,b)=>score(a.device)-score(b.device)).slice(0,limit);
 }
-export type Candidate=ContactDevice&{capacity:number;latency:number;stability?:number};
-export function choose(candidates:Candidate[],size:number,limit:2|4|6=2){
+export type Candidate=ContactDevice&{capacity:number;latency:number;stability?:number;permanent?:boolean;resilient?:boolean};
+export function choose(candidates:Candidate[],size:number,limit:2|4|6|8=2){
   const selected:Candidate[]=[];
-  for(const p of [...candidates].sort((a,b)=>(b.stability??0)-(a.stability??0)||a.latency-b.latency||b.capacity-a.capacity)){
+  for(const p of [...candidates].sort((a,b)=>(b.stability??0)-(a.stability??0)||Number(!!b.permanent)-Number(!!a.permanent)||a.latency-b.latency||b.capacity-a.capacity)){
     if(!Number.isFinite(p.latency)||p.latency<0||!Number.isSafeInteger(p.capacity)||p.capacity<size||
        selected.some(c=>c.id===p.id||c.device===p.device))continue;
     selected.push(p);
@@ -86,4 +86,14 @@ export function distinctSample<T extends Peer>(pool:T[],seed:string,limit:number
     else first.set(p.id,p);
   }
   return [...first.values(),...rest].slice(0,limit);
+}
+
+// Пригодность к роли резерва подтверждает сам узел. Первичные участники
+// должны понимать расширенный список, даже если они сами не дежурят.
+export function teamWithReserve(candidates:Candidate[],size:number){
+  const ranked=choose(candidates.filter(p=>p.resilient),size,8);
+  const standby=ranked.filter(p=>p.permanent).slice(-Math.max(1,ranked.length-6));
+  if(!standby.length||ranked.length<7)return [];
+  const first=ranked.filter(p=>!standby.includes(p)).slice(0,6);
+  return [...first,...standby];
 }

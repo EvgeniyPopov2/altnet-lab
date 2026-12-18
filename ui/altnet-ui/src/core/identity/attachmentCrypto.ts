@@ -126,8 +126,8 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
       guard();
       return meta;
     },
-    async reader(meta:Descriptor) {
-      const body=await key(false,valid(meta).id,"body");
+    async reader(meta:Descriptor,outgoing=false) {
+      const body=await key(outgoing,valid(meta).id,"body");
       return async (i:number,encrypted:ArrayBuffer) => {
         guard();
         requireValue(Number.isSafeInteger(i)&&i>=0&&i*PART<meta.size&&meta.expires>Date.now()&&
