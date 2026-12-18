@@ -30,13 +30,19 @@ def exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,s
         closed()
         event("lost",j)
     def restored(host,j,lane):
-        deadline=time.monotonic()+540
+        started=time.monotonic()
+        deadline=started+540
         previous=-1
         check=time.monotonic()
         while time.monotonic()<deadline:
             row=local(host,"status",id=uid,lane=lane)
             if previous!=row["blocks"]:
+                assert previous<row["blocks"]<=43
                 previous=row["blocks"]
+                # Дополнительное окно только за сохранённые блоки. Бездействие
+                # и повторные подключения не продлевают проверку.
+                if previous:
+                    deadline=min(started+720,max(deadline,time.monotonic()+180))
                 event("progress",dict(lane=lane,blocks=previous))
             if row["ready"]:
                 assert row["digest"]==hashes[lane] and row["blocks"]==43 and row["bytes"]==43*width

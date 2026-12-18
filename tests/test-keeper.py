@@ -216,6 +216,25 @@ class Keeper(unittest.TestCase):
         self.assertTrue(all(pos>=4 and span<=(2 if pos<36 else 4) for pos,span in spans))
         self.assertEqual(self.v.read("a"*43,dict(mode="proof",id=self.id)),hashes[1].encode())
 
+    def test_promoted_repair_retries_and_yields_to_competing_work(self):
+        job=self.assign_spare()
+        self.v.promote(job,1)
+        self.assertFalse(self.v.yield_repair(self.id,95))
+        self.assertTrue(self.v.yield_repair(self.id,300))
+        now=int(time.time())
+        for attempt,delay in [(1,15),(2,30),(3,360),(9,1800)]:
+            self.v.db.execute("UPDATE orders SET attempts=?,touched=? WHERE id=?",(attempt,now,self.id))
+            with patch.object(time,"time",return_value=now+delay-1):
+                self.assertEqual(self.v.inspect(),[])
+            if now+delay<self.until:
+                with patch.object(time,"time",return_value=now+delay):
+                    self.assertEqual(self.v.inspect()[0][0],self.id)
+        other="9"*64
+        self.v.admit("a"*43,dict(self.offer,id=other))
+        self.v.promote(self.v.watches()[0],2)
+        self.assertFalse(self.v.yield_repair(self.id,89))
+        self.assertTrue(self.v.yield_repair(self.id,90))
+
     def test_pool_selects_room_without_reserving_other_members(self):
         v=self.pool_fixture(9)
         self.nodes[10].quota=3*keeper.MONTH

@@ -666,13 +666,23 @@ class Vault:
                     self.db.execute("UPDATE orders SET cursor=? WHERE id=?",(end%last,i))
                     if bad:self.rewind(i,last)
                 if not bad:continue
-            elif i not in resuming and now-touched<min(1800,45*(2**min(6,attempts))):
-                # Назначенную резервную роль наполняет только сама служба.
-                # Не ждём тайм-аут отправителя между успешными порциями.
-                if attempts or not self.db.execute("SELECT 1 FROM promotions WHERE id=?",(i,)).fetchone():continue
+            elif i not in resuming:
+                # Только назначенная замена вправе начать без ожидания автора.
+                # Первые два повтора остаются короткими. При длительном
+                # отсутствии источников возвращаемся к редким проверкам.
+                delay=min(1800,45*(2**min(6,attempts)))
+                if now-touched<delay and attempts<3 and self.db.execute("SELECT 1 FROM promotions WHERE id=?",(i,)).fetchone():
+                    delay=15*attempts
+                if now-touched<delay:continue
             row=json.loads(meta)
             if row["lanes"]>1:jobs.append((i,row,json.loads(members)))
         return jobs
+
+    def yield_repair(self,i,elapsed):
+        if elapsed<90:return False
+        if elapsed>=300:return True
+        return bool(self.db.execute("""SELECT 1 FROM orders JOIN objects USING(id)
+            WHERE id<>? AND ready=0 AND until>? LIMIT 1""",(i,int(time.time()))).fetchone())
 
     def rewind(self,i,last):
         gap=0
@@ -1193,7 +1203,8 @@ class Server:
                 FROM orders LEFT JOIN preventive USING(id) WHERE orders.id=?""",(i,)).fetchone()
             require(state)
             attempt,preventive=state
-            if row["lanes"]==3 and len(members)>5:
+            pooled=row["lanes"]==3 and len(members)>5
+            if pooled:
                 saved=self.vault.db.execute("SELECT proposal FROM promotions WHERE id=?",(i,)).fetchone()
                 if saved:
                     plan=json.loads(saved[0])["plan"]
@@ -1208,7 +1219,7 @@ class Server:
         require(direct or len(sources)>=needed)
         start=attempt%max(len(sources),1)
         fallback=(sources[start:]+sources[:start])[:needed]
-        for _ in range(16):
+        for _ in range(32 if pooled else 16):
             async with self.lock:gap=self.vault.gap(i,row)
             pos,span,width=gap
             # В 2 из 3 блок вдвое больше. Ограничиваем невосстановленный
@@ -1229,9 +1240,11 @@ class Server:
                 require(all(self.vault.lease(p["tag"])==p for lane,p,r in selected))
                 require(self.vault.gap(i,row)==gap)
                 if (await self.commit(i,pos,data))["ready"]:return
-            # Длинная передача уступает очередь другим поручениям. Сохранённая
-            # порция не считается ошибкой и не включает задержку после отказа.
-            if time.monotonic()-started>=90:break
+                # При наличии других работ уступаем очередь как прежде.
+                # Для единственного ремонта через медленный маршрут избегаем
+                # повторной установки соединений после каждых 90 секунд.
+                elapsed=time.monotonic()-started
+                if elapsed>=90 and (not pooled or self.vault.yield_repair(i,elapsed)):break
         self.resuming.add(i)
 
     async def maintain(self):
@@ -1244,7 +1257,8 @@ class Server:
             for i,row,members in jobs[:2]:
                 self.resuming.discard(i)
                 try:
-                    await asyncio.wait_for(self.mend(i,row,members),165)
+                    timeout=375 if row["lanes"]==3 and len(members)>5 else 165
+                    await asyncio.wait_for(self.mend(i,row,members),timeout)
                 except FAILURES:
                     async with self.lock:
                         with self.vault.db:
