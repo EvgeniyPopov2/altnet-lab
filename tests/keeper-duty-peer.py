@@ -46,11 +46,11 @@ async def main():
     async def get(who,j,**q):
         assert who==k
         if "span" in q:q["batch"]=1
-        for seq in range(4):
+        for seq in range(7):
             try:return await kc.retrieve(c.copies,c.peers[a.ids[j]],q)
             except kc.ERRORS:
-                if seq==3:raise
-                await asyncio.sleep(1)
+                if seq==6:raise
+                await asyncio.sleep(2)
     a.get=get
     try:
         if k==6:
@@ -60,17 +60,32 @@ async def main():
                 plans[j],_=kc.inbox_request(proxy,cards[a.ids[j]],a.tags,cfg["until"])
             reply(enroll=plans)
             assert json.loads(await asyncio.to_thread(sys.stdin.readline))=={"send":True}
+            # Готовность канала управления ещё не означает, что есть путь к хранилищу.
+            async def probe(j):
+                deadline=time.monotonic()+210
+                while True:
+                    try:
+                        data=await kc.retrieve(c.copies,c.peers[a.ids[j]],dict(mode="reserveCapacity",target=a.tags[7]))
+                    except kc.ERRORS:
+                        if time.monotonic()>=deadline:raise
+                        await asyncio.sleep(4)
+                        continue
+                    cap=json.loads(data)
+                    assert cap["room"]>0 and cap["autonomous"]
+                    return
+            await asyncio.gather(probe(2),probe(4))
+            reply(reachable=True)
             item=a.send()
             tasks=dict(kc.scheduled(a.ids[k],set(a.members)))
             assert len(tasks)==3 and item["blocks"]==43
             reply(order=item["id"],digests=[tasks[t]["digest"] for t in a.members])
             async def push(j):
                 job=tasks[a.tags[j]]
-                for seq in range(6):
+                for seq in range(10):
                     try:
                         if await kc.push(c.copies,c.peers[a.ids[j]],cards[a.ids[j]],job):return
                     except kc.ERRORS:
-                        if seq==5:raise
+                        if seq==9:raise
                         await asyncio.sleep(2)
                 raise TimeoutError()
             await push(0)

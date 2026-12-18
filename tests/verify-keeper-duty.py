@@ -149,6 +149,8 @@ def verify(directory,delivery,compare=False):
                 for n in gates:assert wait(n,"ready") is True
                 event("delegated")
                 send(send=True)
+                assert receive()["reachable"]
+                event("routesReady")
                 msg=receive()
                 uid=msg["order"]
                 assert re.fullmatch("[a-f0-9]{64}",uid)
