@@ -40,6 +40,10 @@ def devices(files):
     files['device-fixture.js']=fixture('device-tor')
 
 def main(installed=None,nodes=nodes):
+    offline_files="--offline-files" in sys.argv[3:]
+    if offline_files:
+        sys.argv.remove("--offline-files")
+        assert installed and "--auto" in sys.argv[3:]
     communities="--communities" in sys.argv[3:]
     channels="--channels" in sys.argv[3:]
     group="--group" in sys.argv[3:]
@@ -276,11 +280,11 @@ def main(installed=None,nodes=nodes):
         if data['phase']=='listening':assert (data['transport']!='none')==bridges
         assert all(type(v) is int for k,v in data.items() if k not in ('phase','transport'))
         return data
-    def until(ok,limit=240):
+    def until(ok,limit=240,participants=nodes):
         end=time.monotonic()+limit
         last=None
         while time.monotonic()<end:
-            states=[state(n) for n in nodes]
+            states=[state(n) for n in participants]
             if states!=last:
                 log(states)
                 last=states
@@ -424,7 +428,7 @@ def main(installed=None,nodes=nodes):
             result['sameTorDuringLink']=[receive(n,'checked')['same'] for n in nodes]
             assert all(result['sameTorDuringLink'])
         log('all listeners ready')
-        if showcase or movie or attachments:
+        if showcase or movie or attachments or offline_files:
             def wait_cards(expected,limit=260):
                 end=time.monotonic()+limit
                 last=None
@@ -506,6 +510,33 @@ def main(installed=None,nodes=nodes):
                 log(dict(directReceipts=receipts))
                 assert receipts==2
             wait_cards([[k,k] for k in counts])
+            def check_files(channel):
+                count=68000
+                def transfer(n,task,other="node1"):
+                    guests[n].send(dict(op='offline-files',task=task,peer=cards[other]['issuer'],
+                        helper=cards['node3']['device'],count=count,channel=channel and task not in ("keep","held")))
+                    assert receive(n,'copy-checked')['checked']
+                    log(n+' '+task)
+                transfer('node1','send','node2')
+                transfer('node3','keep')
+                transfer('node1','proof','node2')
+                order('node1','finish')
+                receive('node1','finished')
+                guests['node1'].finish()
+                qa['assert_no_stage_processes'](clients['node1'],[guests['node1'].profile,stages['node1'].directory])
+                log('sender closed')
+                order('node3','restart')
+                receive('node3','ready')
+                transfer('node3','held')
+                live=('node2','node3')
+                until(lambda rows:all(r['phase']=='listening' for r in rows),180,live)
+                transfer('node2','receive')
+                for n in live:order(n,'finish')
+                for n in live:receive(n,'finished');guests[n].finish()
+                result.update(locked=True,retainedAfterRestart=True,sourceOffline=True,bytes=count*12+1,channel=channel)
+            if offline_files and not movie:
+                check_files(False)
+                return
             if attachments:
                 def transfer(n,other,task):
                     peer=cards[other]
@@ -594,6 +625,9 @@ def main(installed=None,nodes=nodes):
                             community('node1','grant')
                             community('node2','received')
                             community('node3','outside')
+                            if offline_files:
+                                check_files(True)
+                                return
                     order('node2','restart')
                     receive('node2','ready')
                     hub('node2','after-lock')
@@ -1463,11 +1497,11 @@ def main(installed=None,nodes=nodes):
                 clean=False
         for client in reversed(list(clients.values())):client.close()
         result['cleanup']=clean
-        scenario=(result.get('studioRestored')==list(nodes) if studio_only else
+        scenario=(result.get('sourceOffline') if offline_files else result.get('studioRestored')==list(nodes) if studio_only else
                   bool(result.get('movie')) if movie else result.get('retainedAfterRestart',False))
         result['accepted']=clean and result.get('locked',False) and scenario
         with output.open('x',encoding='utf-8') as f:json.dump(result,f,indent=2)
-        if studio_only or attachments:assert result['accepted']
+        if studio_only or attachments or offline_files:assert result['accepted']
         if showcase and result.get('locked'):
             assert result['accepted'] and result['renderedLocalAndRemote' if striped else 'localWithAllOthersOffline' if distributed else 'copyRemoved' if offline else 'cardsDisabledLocally']
     assert result['accepted']

@@ -3,6 +3,7 @@ import { ArrowLeft, Check, ChevronRight, ContactRound, Link2, ShieldCheck, UserR
 import { accountService, type ContactPreview, type ProfileView } from "../../core/identity/accountService";
 import type { PrivacyProfile } from "../../core/policy/types";
 import { airRequest, inviteToAir } from "../../core/rtc/contactAir";
+import {workspaceRecords} from "../../core/nativeWorkspaceRecords";
 import ContactFiles from "./ContactFiles";
 import ContactVoice from "../rtc/ContactVoice";
 import InvitationQr, { InvitationQrReader } from "./InvitationQr";
@@ -34,11 +35,12 @@ export function VerifiedContact({ profile, contact, back, onOpenSite }: {profile
   }
   return <section className="id-panel" ref={cardRef} tabIndex={-1} data-identity-contact={contact.id} aria-label={"Карточка контакта " + contact.displayName}>
     {back && <button className="id-back" onClick={back} type="button"><ArrowLeft size={15}/>К контактам</button>}
+    {!back&&workspaceRecords()?.linuxSites&&<ContactFiles key={profile+contact.id} profile={profile} contact={contact} thread/>}
     <ProfileCard key={contact.id+":"+contact.revision} person={contact} profile={profile} mode="contact" onOpenSite={onOpenSite}>
       <ReputationControl profile={profile} kind="person" id={contact.id} label={contact.displayName}/>
     </ProfileCard>
     <div className="id-devices">{contact.devices.map(device=><div key={device.id}><span>{device.label}</span><small>{device.revoked ? "Отозвано" : "Подписанное устройство"}</small></div>)}</div>
-    <ContactFiles key={profile+contact.id} profile={profile} contact={contact}/>
+    {back&&<ContactFiles key={profile+contact.id} profile={profile} contact={contact}/>}
     {profile==="fast" && window.altNetVoice?.air && <button data-air-invite-contact="" className="id-link" onClick={()=>inviteToAir(contact.id)}><UserRoundPlus size={16}/>Пригласить в Эфир</button>}
     {profile==="fast" && window.altNetVoice?.air && <>
       <button type="button" className="id-link" data-network-invite="" disabled={sending} onClick={()=>void inviteToNetwork()}><Link2 size={16}/>Пригласить в сеть</button>

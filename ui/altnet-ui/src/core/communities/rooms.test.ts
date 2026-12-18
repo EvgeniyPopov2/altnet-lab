@@ -1,3 +1,4 @@
+import {channelTargets} from "./channelFiles";
 import {describe,expect,it} from "vitest";
 import {createAccount,lockAccount,roomExchange} from "../identity/account";
 import {validReputationDelivery} from "../identity/reputationInbox";
@@ -19,6 +20,22 @@ function setup(role:Role){
 }
 const proposal=(epoch:number):Proposal=>({kind:"proposal",epoch,seq:123,tag,channel:1,text:"Суббота",remove:0});
 describe("Каналы по приглашению",()=>{
+  it("выдаёт доступ к файлам только в открытых каналах и разделяет повторные приглашения",()=>{
+    const root={id:owner.id,device:owner.deviceId};
+    const s=setup("reader"),h=hosted(s,tag);
+    const [target]=channelTargets(s,owner,root,tag,1);
+    expect(target).toMatchObject({...peer,canSend:true,canReceive:false});
+    expect(channelTargets(s,owner,root,tag,h.channels[1].id)).toEqual([]);
+    const participant:ProfileView={...owner,id:peer.id,deviceId:peer.device,primary:false,
+      contacts:[{...owner,devices:[{id:root.device,label:"ПК",revoked:false,key:"test"}]}]};
+    const received=mergeLetter(emptyRooms(),{...root,packet:snapshotFor(h,peer)});
+    const [back]=channelTargets(received,participant,root,tag,1);
+    expect(back).toMatchObject({scope:target.scope,canReceive:true,canSend:false});
+    const removed=applyEdit(s,owner,tag,{op:"grant",peer,role:"removed"});
+    expect(channelTargets(removed,owner,root,tag,1)).toEqual([]);
+    const restored=applyEdit(removed,owner,tag,{op:"grant",peer,role:"writer"});
+    expect(channelTargets(restored,owner,root,tag,1)[0].scope).not.toBe(target.scope);
+  });
   it("фильтрует сообщения перед подписью и проверяет минимальную роль",()=>{
     const s=setup("reader"),h=hosted(s,tag),b=snapshotFor(h,peer);
     expect(b.channels).toHaveLength(1);

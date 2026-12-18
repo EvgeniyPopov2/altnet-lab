@@ -1,3 +1,4 @@
+import RoomFiles from "./RoomFiles";
 import {useLayoutEffect,useRef,useState} from "react";
 import {Hash,LockKeyhole,Mic,Send,ShieldCheck,UsersRound} from "lucide-react";
 import {accountService,type ProfileView,type RoomDispatch} from "../core/identity/accountService";
@@ -168,6 +169,8 @@ export default function RoomChannels({hub,row,owner}:{hub:Communities;row:Commun
           </article>;
         })}
         </Conversation>
+        {channel&&(admin||letter)&&<RoomFiles key={tag+channel.id} profile={profile} owner={owner} tag={tag} state={state}
+          channel={channel.id} root={admin?{id:owner.id,device:owner.deviceId}:{id:letter!.id,device:letter!.device}}/>}
         {admin&&channel?.id!==1&&!posts.length&&<button className="an-text-action" disabled={busy} onClick={()=>edit({op:"drop",channel:channel.id})}>Удалить пустой канал</button>}
         {!admin&&chat&&canWrite&&!stream&&!pending&&<button className="cm-btn cm-primary" data-room-connect disabled={busy} onClick={()=>prepare(0,true)}>Подключиться к чату</button>}
         {channel&&canWrite&&(admin||!chat||stream)&&<form onSubmit={e=>{e.preventDefault();post();}}>

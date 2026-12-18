@@ -181,7 +181,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
         job.finish(complete);
         return;
       }
-      if(!Number.isSafeInteger(size) || size<=0 || size>72*1024*1024 || (job.attachment && size>192*1024+16) ||
+      if(!Number.isSafeInteger(size) || size<=0 || size>72*1024*1024 || (job.attachment && size>(192*1024+16)*(job.attachment.span??1)) ||
          (job.partsOnly && size>524544+262208*job.select.length) ||
          (job.mirror!==undefined && size!==job.mirror && !(job.assignment&&size===pairSize(job.mirror))) ||
          (job.repair && pairSize(size)!==job.repair.bytes) ||
@@ -1291,7 +1291,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
     // время ввода пароля закрывает его без выдачи квитанции.
     async attachment(issuer,device,query,guard){
       valid();guard();
-      if(!snapshot||!proc||phase!=="listening"||voicePriority||reads.size>=2)throw Error();
+      if(!snapshot||!proc||phase!=="listening"||voicePriority)throw Error();
       const route=snapshot.routes.find(r=>{
         const p=snapshot.peers[r.index];
         return r.showcase&&r.host&&p.cards&&p.issuer===issuer&&p.device===device;
@@ -1301,7 +1301,15 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
         guard();
         if(!snapshot?.routes.includes(route)||voicePriority||!snapshot.peers[route.index]?.cards)throw Error();
       };
-      return download(proc,route,undefined,check,Date.now()+75000,false,undefined,undefined,undefined,undefined,false,undefined,{attachment:query});
+      // Проверка копии и получение частей не должны обгонять запрос списка
+      // на том же канале. Свободный второй поток остаётся для другого адресата.
+      const child=proc,until=Date.now()+75000;
+      while(reads.size>=2||Array.from(reads.values()).some(j=>j.attachment&&j.index===route.index)){
+        await new Promise(resolve=>after(resolve,100));
+        valid();check();
+        if(child!==proc||phase!=="listening"||Date.now()>=until)throw Error();
+      }
+      return download(child,route,undefined,check,until,false,undefined,undefined,undefined,undefined,false,undefined,{attachment:query});
     },
     async channel(issuer,device,token){
       valid();

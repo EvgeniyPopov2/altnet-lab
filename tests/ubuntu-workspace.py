@@ -17,6 +17,99 @@ WINDOW = "let w=Services.wm.getMostRecentWindow('navigator:browser'), b=w.gBrows
 NS = "{73a6fe31-595d-460b-a920-fcc0f8843232}"
 
 
+def offline_attachment(browser,peer,task,helper,count,channel=False):
+    """Доступ через интерфейс. Не передаём тесту ключи или первичный файл с узла на узел."""
+    import hashlib
+    assert task in ("send","keep","proof","receive","paused","resume","held")
+    assert count in (68000,920000,5592404)
+    def see(selector,timeout=40):
+        def probe():
+            ok,notice=browser.panel("""
+              const el=win.document.querySelector(args[0]);
+              const message=win.document.querySelector('.cf-keeper p[role=status],.cf-body>p[role=status],.cf-panel>p[role=status]');
+              return [!!el,message?.textContent?.slice(0,120)];""",selector)
+            if not ok and notice and notice.startswith(("Не удалось","Проверьте доступ","Локальная","Операция","Проверка отклонила","Проверка не завершена","Выберите непустой")):
+                raise RuntimeError(notice)
+            return ok
+        wait(probe,selector,timeout)
+    def tap(selector):
+        see(selector)
+        assert browser.panel("const el=win.document.querySelector(args[0]);if(el.disabled)return false;el.click();return true;",selector)
+    if channel:
+        base='[data-channel-files] '
+        see('[data-channel-files]',60)
+        browser.panel("win.document.querySelector('[data-channel-files]').open=true;return true;")
+    else:
+        browser.panel("win.location.hash='#section/messages';return true;")
+        tap('button[data-dm-contact="'+peer.split("/")[0]+'"]')
+        base='[data-dm-thread] '
+    see(base+'.cf-body')
+    if task in ("keep","held"):
+        tap(base+"[data-custody] summary")
+        if task=="keep":
+            see(base+'[data-keep-file]',90)
+            tap(base+'[data-keep-file]')
+        see(base+'[data-held-file=true]',215)
+        assert browser.panel("return !win.document.querySelector(args[0]) && !win.document.querySelector(args[1]);",
+                             base+"[data-file-caption]",base+"a[download]")
+        return True
+    see(base+'[data-attachment-route]')
+    assert browser.panel("""
+      const el=win.document.querySelector(args[0]+'[data-attachment-route]');
+      el.value=args[1];el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+      return el.value===args[1];""",base,helper)
+    caption="Письмо из канала" if channel else "Привет из сети"
+    if task=="send":
+        assert browser.panel(r"""
+          const el=win.document.querySelector(args[0]+'input[type=file]');
+          const text='\ufeff'+'AltNet-safe-'.repeat(args[1])+'\r\n';
+          const dt=new content.DataTransfer();
+          dt.items.add(new content.File(Cu.cloneInto([text],content),'private.txt',Cu.cloneInto({type:'text/plain'},content)));
+          el.files=dt.files;
+          el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+          const field=win.document.querySelector(args[0]+args[2]);
+          Object.getOwnPropertyDescriptor(content.HTMLInputElement.prototype,'value').set.call(field,args[3]);
+          field.dispatchEvent(new content.Event('input',Cu.cloneInto({bubbles:true},content)));
+          return true;""",base,count,'[data-channel-caption]' if channel else '[data-dm-text]',caption)
+        tap(base+('[data-channel-send]' if channel else '[data-dm-send]'))
+        see(base+'[data-file-row=sent]',100)
+        see(base+'[data-file-proof=false]')
+        return True
+    if task=="proof":
+        tap(base+'[data-file-proof]')
+        see(base+'[data-file-proof=true]',85)
+        return True
+    see(base+'[data-file-row=incoming]',125)
+    cid="cidv1-sha256-"+hashlib.sha256(b"AltNet-safe-"*count+b"\n").hexdigest()
+    row=browser.panel("""
+      const el=win.document.querySelector(args[0]+'[data-file-row=incoming]');
+      return [el.querySelector('small').title,el.querySelector('[data-file-caption]').textContent,
+              el.dataset.filePaused==='true',Number(el.dataset.fileCount),!!el.querySelector('a[download]')];""",base)
+    assert row[:3]==[cid,caption,task=="resume"] and not row[4]
+    assert (row[3]>0)==(task=="resume")
+    if task=="paused":
+        browser.panel("""
+          const doc=win.document,sel=args[0];
+          const observer=new win.MutationObserver(()=>{
+            const n=Number(doc.querySelector(sel+'[data-file-stage=receive]')?.dataset.fileDone);
+            const pause=doc.querySelector(sel+'[data-file-pause]');
+            if(n>=1&&pause){observer.disconnect();pause.click();}
+          });
+          observer.observe(doc.querySelector(sel+'.cf-body'),Cu.cloneInto({subtree:true,attributes:true,childList:true},content));
+          return true;""",base)
+    tap(base+"[data-file-receive]")
+    if task=="paused":
+        see(base+"[data-file-paused=true]",125)
+        return True
+    see(base+'a[download]',225)
+    assert browser.panel(r"""
+      const el=win.document.querySelector(args[0]+'a[download]');
+      const data=await (await win.fetch(el.href)).text();
+      return /^altnet-[0-9a-f]{8}\.txt$/.test(el.download) && data==='AltNet-safe-'.repeat(args[1])+'\n';
+    """,base,count)
+    return True
+
+
 def contact_files(browser,peer,task,profile):
     """Файл выбирает только отправитель. Проверяем байты из выданной получателю ссылки."""
     import hashlib

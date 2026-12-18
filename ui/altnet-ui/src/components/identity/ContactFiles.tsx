@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownToLine, FileLock2, Paperclip, Pause, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
-import { fileTransfer, type Offer, type Progress, type Stage } from "../../core/identity/fileTransfer";
+import type {Peer} from "../../core/communities/rooms";
+import {Custody,HelperPicker} from "./FileCustody";
+import { fileTransfer,helperDevices, type Offer, type Progress, type Stage } from "../../core/identity/fileTransfer";
 import { accountService, type ContactPreview, type Profile } from "../../core/identity/accountService";
 import { PART } from "../../core/identity/attachmentCrypto";
 import { workspaceRecords } from "../../core/nativeWorkspaceRecords";
-import { attachmentAccept, attachmentHint, CdrError } from "../../core/security/cdr";
+import { attachmentAccept, CdrError } from "../../core/security/cdr";
 import "./contactFiles.css";
 
 const stages:Record<Stage,string> = {
@@ -14,7 +16,8 @@ const stages:Record<Stage,string> = {
 type ProgressState = {stage:Stage;current?:number;total?:number};
 const size=(n:number)=>n<1024?n+" Б":n<1048576?Math.ceil(n/1024)+" КиБ":(n/1048576).toFixed(1)+" МиБ";
 
-export default function ContactFiles({profile,contact}:{profile:Profile;contact:ContactPreview}) {
+export default function ContactFiles({profile,contact,thread=false}:{profile:Profile;contact:ContactPreview;thread?:boolean}) {
+  const [via,route]=useState("");
   const [picked,choose]=useState("");
   const [open,expand]=useState(false);
   const account=useSyncExternalStore(accountService.subscribe,accountService.getSnapshot,accountService.getSnapshot);
@@ -23,17 +26,28 @@ export default function ContactFiles({profile,contact}:{profile:Profile;contact:
   if(!workspaceRecords()?.linuxSites||!device)return null;
   if(account.reputation?.[profile].some(m=>m.kind==="person"&&m.id===contact.id&&m.mark==="blocked"))
     return <p data-files-blocked="">Обмен вложениями отключён отметкой «Избегать».</p>;
-  return <details className="cf" data-contact-files="" onToggle={e=>expand(e.currentTarget.open)}>
-    <summary><FileLock2 size={18}/>Защищённые вложения <span>{profile==="anon"?"Tor":"Yggdrasil"}</span></summary>
-    {open&&<>
+  const helpers=helperDevices(profile,[contact.id]);
+  const helper=helpers.find(p=>p.device===via);
+  const panel=<>
       {devices.length>1&&<label>Устройство контакта <select value={device.id} onChange={e=>choose(e.target.value)}>
         {devices.map(d=><option key={d.id} value={d.id}>{d.label} · {d.id.slice(0,8)}</option>)}</select></label>}
-      <TransferList key={profile+contact.id+device.id} profile={profile} issuer={contact.id} device={device.id}/>
-    </>}
+      <HelperPicker options={helpers} value={via} change={route}/>
+      {via&&!helper?<p>Хранитель недоступен. Выберите способ доставки.</p>:
+        <TransferList key={profile+contact.id+device.id+via} profile={profile} issuer={contact.id} device={device.id} helper={helper} thread={thread}/>}
+      <Custody key={device.id} profile={profile} peer={{id:contact.id,device:device.id}}/>
+    </>;
+  if(thread)return <section className="cf cf-thread" data-dm-thread=""><h2><FileLock2 size={18}/> {contact.callsign}
+    <small>{profile==="anon"?"Tor":"Yggdrasil"}</small></h2>{panel}</section>;
+  return <details className="cf" data-contact-files="" onToggle={e=>expand(e.currentTarget.open)}>
+    <summary><FileLock2 size={18}/>Защищённые вложения <span>{profile==="anon"?"Tor":"Yggdrasil"}</span></summary>
+    {open&&panel}
   </details>;
 }
 
-function TransferList({profile,issuer,device}:{profile:Profile;issuer:string;device:string}){
+export function TransferList({profile,issuer,device,helper,scope="dm",thread=false,incomingEnabled=true}:{profile:Profile;issuer:string;device:string;helper?:Peer;scope?:string;thread?:boolean;incomingEnabled?:boolean}){
+  const [draft,write]=useState(""),[picked,pick]=useState<File>();
+  const [proof,confirm]=useState("");
+  const channel=scope!=="dm";
   const [rows,setRows]=useState<Offer[]>([]), [notice,inform]=useState("");
   const [offline,setOffline]=useState(false), [busy,setBusy]=useState("");
   const [progress,setProgress]=useState<ProgressState>();
@@ -52,20 +66,24 @@ function TransferList({profile,issuer,device}:{profile:Profile;issuer:string;dev
     task.current=controller;
     return controller;
   }
-  const transfer=(signal:AbortSignal)=>fileTransfer(profile,issuer,device,signal);
+  const transfer=(signal:AbortSignal)=>fileTransfer(profile,issuer,device,signal,scope,helper);
   async function refresh(remote=true,automatic=false){
     if(task.current||!active.current)return;
     const c=start();
     let pending:Offer|undefined;
     try{
       const api=transfer(c.signal);
-      const incoming=await api.list("inbox"),outgoing=await api.list("outbox");
+      const incoming=incomingEnabled?await api.list("inbox"):[],outgoing=await api.list("outbox");
       if(c.signal.aborted)return;
       const saved=new Set(incoming.map(x=>x.id));
-      pending=incoming.find(x=>!x.paused&&x.count*PART<x.size);
+      pending=incoming.find(x=>!x.delivery?.note&&!x.paused&&x.count*PART<x.size);
       setRows(old=>[...incoming,...old.filter(x=>!x.saved&&!saved.has(x.id)),...outgoing]);
-      if(remote&&!pending){
+      if(remote&&!pending&&incomingEnabled){
         const offers=await api.list("list");
+        for(const x of offers)if(x.delivery?.note&&!saved.has(x.id)){
+          await api.remember(x);
+          x.saved=true;
+        }
         if(!c.signal.aborted){
           setRows([...incoming,...offers.filter(x=>!saved.has(x.id)),...outgoing]);
           setOffline(false);
@@ -77,7 +95,7 @@ function TransferList({profile,issuer,device}:{profile:Profile;issuer:string;dev
     }
     if(!c.signal.aborted&&pending&&automatic&&Date.now()>=retry.current)void run("receive",pending);
   }
-  async function run(op:"send"|"receive"|"forget",item?:Offer,file?:File){
+  async function run(op:"send"|"receive"|"forget"|"proof",item?:Offer,file?:File){
     if(busy||!active.current)return;
     task.current?.abort();
     const c=start();
@@ -88,12 +106,17 @@ function TransferList({profile,issuer,device}:{profile:Profile;issuer:string;dev
     };
     try{
       const api=transfer(c.signal);
-      if(op==="send"&&file){
-        await api.send(file,report);
-        inform("Предложение готово. Для получения файла оставьте профиль открытым.");
+      if(op==="send"){
+        const sent=await api.send(file,report,draft.trim());
+        pick(undefined);write("");confirm("");
+        inform(helper?"Предложение готово. Перед отключением дождитесь копии № "+sent.slice(-8)+" у хранителя.":"Предложение готово. Для получения оставьте профиль открытым.");
+      }else if(op==="proof"&&item){
+        const valid=await api.confirmed(item);
+        confirm(valid?item.id:"");
+        inform(valid?"Копия подтверждена. Можно отключиться.":"Копия пока не подтверждена выбранным хранителем.");
       }else if(item&&op==="forget"){
         await api.forget(item.id);
-        inform(item.sent?"Раздача остановлена. Уже полученные части останутся у контакта.":"Локальная копия удалена.");
+        inform(item.sent?"Раздача остановлена. Переданные копии могут остаться у хранителя и получателя.":"Локальная копия удалена.");
       }else if(item){
         const copy=await api.receive(item,report);
         if(c.signal.aborted)return;
@@ -135,28 +158,37 @@ function TransferList({profile,issuer,device}:{profile:Profile;issuer:string;dev
   useEffect(()=>{
     active.current=true;
     const poll=()=>{if(!document.hidden)void refresh(true,true);};
-    poll();
+    // Сразу показать локальные файлы и дать выбрать хранителя до первого
+    // сетевого запроса к потенциально недоступному отправителю.
+    void refresh(false);
+    const first=window.setTimeout(poll,850);
     const clock=window.setInterval(poll,15000);
     const off=accountService.subscribe(()=>{
-      try{accountService.fileContact(profile,issuer,device);}catch{
+      try{accountService.fileContact(profile,issuer,device);if(helper)accountService.fileContact(profile,helper.id,helper.device);}catch{
         task.current?.abort();task.current=null;
         setReady(undefined);setRows([]);setBusy("");setProgress(undefined);setOffline(true);
       }
     });
-    return ()=>{active.current=false;task.current?.abort();task.current=null;clearInterval(clock);off();};
+    return ()=>{active.current=false;task.current?.abort();task.current=null;clearTimeout(first);clearInterval(clock);off();};
     // Компонент перемонтируется при изменении профиля, контакта или устройства.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[profile,issuer,device]);
   return <div className="cf-body" data-file-state={busy?"busy":offline?"offline":"idle"}>
-    <p>Только для выбранного устройства. Файлы до 10 МиБ доступны 7 дней, пока отправитель в сети.</p>
+    {!channel&&<p>{helper?"Хранитель должен подтвердить копию. Он видит объём и отпечаток адресата.":"Напрямую, пока отправитель в сети."} Срок — 7 дней. Документы и ZIP до 64 МиБ, изображения до 10 МиБ.</p>}
     <div className="cf-actions">
       <input hidden ref={input} type="file" accept={attachmentAccept()} onChange={e=>{
         const file=e.target.files?.[0];e.target.value="";
-        if(file)void run("send",undefined,file);
+        if(file&&!channel){if(thread)pick(file);else void run("send",undefined,file);}
       }}/>
-      <button type="button" disabled={!!busy} data-file-send="" title={attachmentHint()} onClick={()=>input.current?.click()}><Paperclip size={15}/>Предложить файл</button>
+      {!channel&&<button type="button" disabled={!!busy} data-file-send="" title="Выбрать файл" onClick={()=>input.current?.click()}><Paperclip size={15}/>{thread?"Прикрепить":"Предложить файл"}</button>}
       <button type="button" disabled={!!busy} onClick={()=>void refresh()}><RefreshCw size={14}/>Обновить</button>
     </div>
+    {thread&&<form className="cf-compose" onSubmit={e=>{e.preventDefault();if(!busy&&(picked||draft.trim()))void run("send",undefined,picked);}}>
+      {picked&&<button disabled={!!busy} type="button" onClick={()=>pick(undefined)}>{size(picked.size)} · убрать</button>}
+      <input data-dm-text="" aria-label="Сообщение" disabled={!!busy} maxLength={280} value={draft} onChange={e=>write(e.target.value)}
+        placeholder={picked?"Подпись к файлу":"Сообщение"}/>
+      <button type="submit" data-dm-send="" disabled={!!busy||(!picked&&!draft.trim())}>Отправить</button>
+    </form>}
     {offline&&<small>Ожидание {route}. {profile==="anon"?"Проверьте парное соединение Tor и обмен карточками.":"Проверьте быстрый маршрут контакта."}</small>}
     {progress&&<div className="cf-progress" role="status" data-file-stage={progress.stage} data-file-done={progress.current}>
       {stages[progress.stage]} {progress.total&&progress.stage!=="check"&&<span>{progress.current} / {progress.total}</span>}
@@ -164,20 +196,22 @@ function TransferList({profile,issuer,device}:{profile:Profile;issuer:string;dev
     </div>}
     {notice&&<p role="status">{notice}</p>}
     {!rows.length&&!busy&&!offline&&<small>Вложений пока нет</small>}
-    {rows.map(item=>{
+    <div className="cf-history">{[...rows].sort((a,b)=>a.expires-b.expires).map(item=>{
       const done=item.count*PART>=item.size;
       const receiving=busy===item.id&&progress?.stage==="receive";
       return <div className="cf-row" data-file-row={item.sent?"sent":"incoming"} key={item.id} data-file-count={item.count} data-file-paused={item.paused}>
-        <div><strong>{item.sent?"От вас":"Для вас"} · {item.kind.toUpperCase()} · {size(item.size)}</strong>
-          <small title={item.cid}>{item.cid.slice(-10)} · {item.sent?"Раздаётся":item.paused?"Пауза":done?"Зашифровано":item.saved?size(item.count*PART):"Новое"}</small></div>
+        <div><strong>{item.sent?"От вас":"Для вас"}{!item.delivery?.note&&" · "+item.kind.toUpperCase()+" · "+size(item.size)}</strong>
+          {item.delivery?.caption&&<p dir="auto" data-file-caption="">{item.delivery.caption}</p>}
+          <small title={item.cid}>№ {item.id.slice(-8)} · {item.sent?proof===item.id?"Копия подтверждена":"Раздаётся":item.delivery?.note?"Проверено":item.paused?"Пауза":done?"Зашифровано":item.saved?size(item.count*PART):"Новое"}</small></div>
         <div className="cf-actions">
           {receiving?<button type="button" data-file-pause="" onClick={()=>void pause(item.id)}><Pause size={15}/>Пауза</button>:
            ready?.id===item.id?<a download={ready.file.name} href={ready.url}><ShieldCheck size={15}/>Сохранить</a>:
-           !item.sent&&<button type="button" disabled={!!busy} data-file-receive="" onClick={()=>void run("receive",item)}>
+           !item.sent&&!item.delivery?.note&&<button type="button" disabled={!!busy} data-file-receive="" onClick={()=>void run("receive",item)}>
             <ArrowDownToLine size={15}/>{done?"Проверить":item.saved?"Продолжить":"Получить"}</button>}
+          {item.sent&&item.helper&&helper&&<button type="button" data-file-proof={proof===item.id} disabled={!!busy} onClick={()=>void run("proof",item)}>Проверить копию</button>}
           {item.saved&&<button type="button" disabled={!!busy} aria-label={item.sent?"Остановить раздачу":"Удалить локальную копию"} onClick={()=>void run("forget",item)}><Trash2 size={14}/></button>}
         </div>
       </div>;
-    })}
+    })}</div>
   </div>;
 }

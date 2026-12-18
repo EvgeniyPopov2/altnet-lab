@@ -124,6 +124,7 @@ const ListItem = ({
     type="button"
     onClick={onClick}
     aria-current={active || undefined}
+    data-dm-contact={person?.id}
     className={`altnet-room-row w-full text-left p-2 rounded-lg transition text-white/90
       ${active ? "bg-white/15" : "bg-white/5 hover:bg-white/10"}`}
   >

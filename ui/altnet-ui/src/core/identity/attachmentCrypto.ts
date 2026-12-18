@@ -6,11 +6,12 @@ import type { Persona } from "./accountRoster";
 const SIGN = "altnet-attachment-v1+jws";
 const BOX = "altnet-attachment-v1+jwe";
 export const PART = 192 * 1024;
-export const MAX_FILE = 10 * 1024 * 1024;
+export const MAX_FILE = 64 * 1024 * 1024;
 export const kinds = {png:"image/png", pdf:"application/pdf", txt:"text/plain", zip:"application/zip"} as const;
 export type FileKind = keyof typeof kinds;
 type Endpoint = { person: Persona; device: string };
-export type Descriptor = { id: string; cid: string; size: number; kind: FileKind; expires: number };
+export type Delivery = {scope:string; caption:string; note:boolean};
+export type Descriptor = { id: string; cid: string; size: number; kind: FileKind; expires: number; delivery?:Delivery };
 
 function publicKey(p: Endpoint) {
   const d = p.person.devices.find(row => !row.revoked && row.id === p.device);
@@ -27,7 +28,15 @@ export async function fileDigest(data: Uint8Array<ArrayBuffer>) {
 }
 
 function valid(meta: Descriptor) {
-  fields(meta, ["id","cid","size","kind","expires"]);
+  fields(meta, ["id","cid","size","kind","expires",...(meta.delivery?["delivery"]:[])]);
+  if(meta.delivery){
+    fields(meta.delivery,["scope","caption","note"]);
+    const {scope,caption,note}=meta.delivery;
+    requireValue(typeof scope==="string" && (scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
+    requireValue(typeof caption==="string" && bytes(JSON.stringify(caption)).length<=600 &&
+      !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(caption) && typeof note==="boolean" &&
+      (!note||(scope==="dm"&&caption.trim()&&meta.kind==="txt"&&meta.size===1)), "Сократите сообщение до 600 байт.");
+  }
   const now = Date.now();
   requireValue(typeof meta.id==="string" && /^[a-f0-9]{64}$/.test(meta.id) &&
     typeof meta.cid==="string" && /^cidv1-sha256-[a-f0-9]{64}$/.test(meta.cid) &&
@@ -67,10 +76,10 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
     return {name:"AES-GCM",iv,additionalData:bytes([meta.id,meta.cid,meta.size,meta.kind,index].join("|")),tagLength:128};
   }
   return {
-    async encode(data:Uint8Array<ArrayBuffer>,kind:FileKind) {
+    async encode(data:Uint8Array<ArrayBuffer>,kind:FileKind,delivery?:Delivery) {
       guard();
       const id=hex(crypto.getRandomValues(new Uint8Array(32)));
-      const meta=valid({id,kind,size:data.length,cid:await fileDigest(data),expires:Date.now()+7*86400000});
+      const meta=valid({id,kind,...(delivery?{delivery}:{}),size:data.length,cid:await fileDigest(data),expires:Date.now()+7*86400000});
       const signature=await sign(SIGN,{context:binding(true),meta},secret);
       const header=await seal(BOX,signature,await key(true,id,"meta"));
       const body=await key(true,id,"body");
@@ -80,6 +89,7 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
         out.set(new Uint8Array(await crypto.subtle.encrypt(params(meta,i),body,data.subarray(pos,pos+PART))),i*(PART+16));
       }
       guard();
+      requireValue(header.length<=4096);
       return {id,header,bytes:out.buffer};
     },
     async inspect(id:string,header:string,outgoing:boolean) {

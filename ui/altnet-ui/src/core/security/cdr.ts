@@ -144,12 +144,13 @@ export function attachmentHint() {
     : "Изображения до 10 МиБ. Документы и ZIP требуют локальной проверки в клиенте Ubuntu.";
 }
 
-export async function prepareAttachment(file: File): Promise<CdrResult> {
+export async function prepareAttachment(file: File, transfer=false): Promise<CdrResult> {
+  const maxBytes=transfer?64*1024*1024:DEFAULT_MAX_UPLOAD_BYTES;
   const mime = file.type.toLowerCase();
   if (ALLOWED_IMAGE_MIME.has(mime)) return cdrSanitizeUpload(file);
   const kind = /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase() ?? "";
-  if (!file.size || file.size > DEFAULT_MAX_UPLOAD_BYTES)
-    throw new CdrError("TOO_LARGE", "Выберите непустой файл до 10 МиБ.");
+  if (!file.size || file.size > maxBytes)
+    throw new CdrError("TOO_LARGE", "Выберите непустой файл до "+maxBytes/1048576+" МиБ.");
   if (!documentTypes.has(kind) || (mime !== documentTypes.get(kind) &&
       !(kind === "zip" && mime === "application/x-zip-compressed")))
     throw new CdrError("UNSUPPORTED_TYPE", "Неизвестный формат или тип файла не соответствует расширению.");
@@ -162,14 +163,14 @@ export async function prepareAttachment(file: File): Promise<CdrResult> {
     session = accountService.uploadSignal();
     const value = await file.arrayBuffer();
     session.throwIfAborted();
-    [output] = await bridge.batch("document-cdr", [{op: "sanitize", key: kind, value}]);
+    [output] = await bridge.batch("document-cdr", [{op: transfer?"sanitize-transfer":"sanitize", key: kind, value}]);
     session.throwIfAborted();
   } catch {
     throw new CdrError("SCAN_UNAVAILABLE", "Локальная проверка прервана. Откройте профиль и повторите попытку.");
   }
   if (output === "blocked")
     throw new CdrError("BLOCKED", "Проверка отклонила файл. Возможна угроза, защита паролем, повреждение или превышение лимита.");
-  if (!(output instanceof ArrayBuffer) || !output.byteLength || output.byteLength > DEFAULT_MAX_UPLOAD_BYTES)
+  if (!(output instanceof ArrayBuffer) || !output.byteLength || output.byteLength > maxBytes)
     throw new CdrError("SCAN_UNAVAILABLE", "Проверка не завершена. Проверьте установку ClamAV и обновление баз сигнатур.");
   const ext = kind === "zip" || kind === "txt" ? kind : "pdf";
   const bytes = new Uint8Array(output);

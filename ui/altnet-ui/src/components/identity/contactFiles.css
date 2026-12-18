@@ -14,4 +14,21 @@
 .cf .cf-progress{font-size:13px;margin:12px 0}
 .cf label{font-size:13px}
 .cf select{max-width:100%;background:var(--an-panel)}
+.cf .cf-compose,.cf .cf-route,.cf-thread h2,.cf-keeper summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cf .cf-compose,.cf-thread h2,.cf-keeper,.cf-panel,.cf-route,.cf>label{padding:10px 12px}
+.cf-thread h2{color:var(--an-ink);font-weight:650;font-size:16px}
+.cf h2 small,.cf-keeper p,.cf-body>p,.cf-panel p{font-size:13px;color:var(--an-muted)}
+.cf h2 small{margin-left:auto;color:var(--an-accent)}
+.cf-keeper{border-top:1px solid var(--an-line)}
+.cf .cf-compose input:not([type=file]){min-width:100px;flex:1}
+.cf :is(.cf-compose,.cf-keeper) button,.cf select,.cf .cf-compose input:not([type=file]){padding:8px 10px;border:1px solid var(--an-line);border-radius:8px;color:inherit;font-size:13px;min-height:36px;background:var(--an-panel)}
+.cf [type=submit],.cf [data-channel-send]{border-color:var(--an-accent);color:var(--an-accent)}
+.cf button:disabled{opacity:.55}
+.cf-history{max-height:46vh;overflow:auto;scrollbar-width:thin}
+.cf-thread .cf-row[data-file-row]{margin-block:8px;padding:12px;border:1px solid var(--an-line);border-radius:12px;width:fit-content;max-width:95%}
+.cf-thread [data-file-row=sent]{margin-left:auto;background:color-mix(in srgb,var(--an-accent) 9%,transparent)}
+.cf [data-file-caption]{font-size:15px;line-height:1.45;color:var(--an-ink);margin:4px 0}
+.cf .cf-compose{padding-inline:0}
+.cf :is(select,button){cursor:pointer;max-width:100%}
+.cf fieldset,.cf-panel{min-width:0}
 @media(max-width:600px){.cf-actions :is(a,button){min-height:44px}.cf summary{font-size:13px}}

@@ -37,6 +37,32 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         store.configure(self.root,store.GIB,0)
         self.plan={"site":self.cid,"bytes":len(self.data)}
 
+    async def test_attachment_refresh_does_not_consume_proof_or_block_other_device(self):
+        started=asyncio.Event()
+        async def fetch(peer,*args,attachment):
+            if attachment=="list":
+                started.set()
+                await release.wait()
+            return attachment.encode()
+        release=asyncio.Event()
+        self.sync.fetch_copy=fetch
+        cmd=self.manager.command
+        def ask(n,**arg):
+            return cmd(dict(op="attachment",issuer=self.peers[n]["id"],device=self.peers[n]["dev"],**arg))
+        first=await ask(0,query="list")
+        await asyncio.wait_for(started.wait(),1)
+        second=await ask(0,query="proof")
+        other=await ask(1,query="other")
+        self.assertEqual(await ask(1,**first),{})
+        self.assertEqual(await ask(2,query="busy"),{})
+        await asyncio.wait_for(self.manager.file_jobs[other["ticket"]][0],1)
+        self.assertEqual(await ask(0,**second),{"waiting":True})
+        release.set()
+        for i,ticket,payload in [(0,second,b"proof"),(0,first,b"list"),(1,other,b"other")]:
+            await asyncio.wait_for(self.manager.file_jobs[ticket["ticket"]][0],1)
+            self.assertEqual((await ask(i,**ticket))["chunk"],base64.urlsafe_b64encode(payload).decode().rstrip("="))
+            self.assertEqual(await ask(i,**ticket),{})
+
     def two_blocks(self,count=2):
         def cid(key):
             return "b"+base64.b32encode(key).decode().lower().rstrip("=")

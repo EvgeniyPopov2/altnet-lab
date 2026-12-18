@@ -1420,7 +1420,7 @@ class Showcase:
 
     async def attachment(self,lookup,query):
         if not self.route.get("attachmentPeer") or not traffic.allowed():raise ValueError()
-        async with self.request({"attachment":query},192*1024+16) as (reader,size,_,_seed):
+        async with self.request({"attachment":query},(192*1024+16)*8) as (reader,size,_,_seed):
             left=size
             while left:
                 if not traffic.allowed() or not self.current():raise ValueError()

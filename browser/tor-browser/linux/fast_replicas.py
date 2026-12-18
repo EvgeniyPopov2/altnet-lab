@@ -144,7 +144,7 @@ class FastCopies:
         self.outgoingBytes=0
         self.window=store.TransferWindow(self.owner)
         self.priority=False
-        self.file_job=None
+        self.file_jobs={}
         self.last_read={}
         self.closed=False
         self.route_ok=True
@@ -615,24 +615,33 @@ class FastCopies:
             if not self.idle() or not self.window.allows():return {}
             peer=self.sync.peers.get(arg["device"])
             if not peer or peer.get("own") or peer["id"]!=arg["issuer"] or not peer.get("route"):return {}
-            job=self.file_job
-            if job and job[2]<time.monotonic():
-                job[1].cancel()
-                job=self.file_job=None
+            # Обновление списка не должно блокировать подтверждение или скачивание.
+            # На одном устройстве запросы идут по очереди, чужой билет не принимается.
+            for ticket,(task,deadline,dev,_) in list(self.file_jobs.items()):
+                if deadline<time.monotonic():
+                    task.cancel()
+                    del self.file_jobs[ticket]
             if "ticket" in arg:
-                if not job or job[0]!=arg["ticket"] or job[3]!=peer["dev"]:return {}
-                if not job[1].done():return {"waiting":True}
-                self.file_job=None
-                data=job[1].result()
+                ticket=arg["ticket"]
+                job=self.file_jobs.get(ticket)
+                if not job or job[2]!=peer["dev"]:return {}
+                if not job[0].done():return {"waiting":True}
+                del self.file_jobs[ticket]
+                data=job[0].result()
                 return {"chunk":base64.urlsafe_b64encode(data).decode().rstrip("=")} if data else {}
-            if job:return {}
+            if len(self.file_jobs)>=3:return {}
+            lock=next((v[3] for v in self.file_jobs.values() if v[2]==peer["dev"]),None) or asyncio.Lock()
+            async def fetch():
+                async with lock:
+                    if not self.idle() or not self.window.allows() or self.sync.peers.get(peer["dev"]) is not peer:return None
+                    return await self.sync.fetch_copy(peer,None,None,attachment=arg["query"])
             async def pull():
                 try:
-                    return await asyncio.wait_for(self.sync.fetch_copy(peer,None,None,attachment=arg["query"]),45)
+                    return await asyncio.wait_for(fetch(),45)
                 except Exception:
                     return None
             ticket=secrets.token_hex(16)
-            self.file_job=(ticket,asyncio.create_task(pull()),time.monotonic()+55,peer["dev"])
+            self.file_jobs[ticket]=(asyncio.create_task(pull()),time.monotonic()+55,peer["dev"],lock)
             return {"ticket":ticket}
         if op=="priority":
             if type(arg.get("busy")) is not bool:raise ValueError()
@@ -750,11 +759,10 @@ class FastCopies:
 
     async def close(self):
         self.closed=True
-        if self.file_job:
-            task=self.file_job[1]
-            self.file_job=None
-            task.cancel()
-            await asyncio.gather(task,return_exceptions=True)
+        jobs=[v[0] for v in self.file_jobs.values()]
+        self.file_jobs.clear()
+        for task in jobs:task.cancel()
+        if jobs:await asyncio.gather(*jobs,return_exceptions=True)
         self.rates.clear()
         if self.download:
             job=self.download

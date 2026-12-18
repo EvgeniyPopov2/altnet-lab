@@ -112,6 +112,17 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(proc.stdout)
         return proc.stdout
 
+    def test_large_transfer_does_not_raise_publication_limit(self):
+        raw = b"\xef\xbb\xbf"+b"AltNet-safe-"*920000+b"\r\n"
+        self.assertLess(cdr.LIMIT, len(raw))
+        self.assertEqual(cdr.TRANSFER_LIMIT, 64*1024*1024)
+        cmd = [sys.executable, "-IB", str(module)]
+        rejected = subprocess.run(cmd+["txt"], input=raw, capture_output=True, timeout=30)
+        self.assertEqual((rejected.returncode, rejected.stdout), (10, b""))
+        sent = subprocess.run(cmd+["--transfer","txt"], input=raw, capture_output=True, timeout=235)
+        self.assertEqual(sent.returncode, 0)
+        self.assertTrue(sent.stdout == raw[3:-2]+b"\n")
+
     def test_received_png_is_rebuilt(self):
         from PIL import Image, PngImagePlugin
         original=Image.new("RGBA",(17,15),(71,63,211,154))

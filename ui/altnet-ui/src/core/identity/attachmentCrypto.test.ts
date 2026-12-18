@@ -55,6 +55,24 @@ describe("Вложения для одного устройства",()=>{
     guard.mockImplementation(()=>{throw Error("locked");});
     await expect(decrypt(1,bytes.slice(PART+16))).rejects.toThrow("locked");
   });
+  it("восстанавливает все 342 части файла предельного размера, включая неполную последнюю",async()=>{
+    const {sender,receiver}=await pair();
+    const raw=new Uint8Array(MAX_FILE);
+    for(let i=0;i<raw.length;i+=PART)raw[i]=(i/PART)%251;
+    raw[raw.length-1]=211;
+    const {id,header,bytes}=await sender.encode(raw,"txt");
+    const meta=await receiver.inspect(id,header,false);
+    const decrypt=await receiver.reader(meta);
+    const count=Math.ceil(MAX_FILE/PART);
+    expect(count).toBe(342);
+    expect(bytes.byteLength).toBe(MAX_FILE+count*16);
+    raw.fill(0);
+    for(let i=0;i<count;i++){
+      const part=await decrypt(i,bytes.slice(i*(PART+16),(i+1)*(PART+16)));
+      raw.set(part,i*PART);
+    }
+    expect(await fileDigest(raw)).toBe(meta.cid);
+  },30000);
   it("отвергает неверный размер и просроченную отправку",async()=>{
     const {sender,receiver}=await pair();
     await expect(sender.encode(new Uint8Array(),"png")).rejects.toThrow();
@@ -62,6 +80,22 @@ describe("Вложения для одного устройства",()=>{
     const {id,header}=await sender.encode(new Uint8Array(1),"zip");
     vi.spyOn(Date,"now").mockReturnValue(Date.now()+8*86400000);
     await expect(receiver.inspect(id,header,false)).rejects.toThrow();
+  });
+  it("оставляет подпись к файлу внутри конверта и не смешивает канал с личным диалогом",async()=>{
+    const {a,sender,receiver}=await pair();
+    const scope=["c123456789012345",a.person.id,a.device,1,1,2].join(":");
+    const delivery={caption:"Тестовый текст",note:false,scope};
+    const {id,header}=await sender.encode(new Uint8Array([33]),"txt",delivery);
+    expect(header).not.toContain(delivery.caption);
+    expect((await receiver.inspect(id,header,false)).delivery).toEqual(delivery);
+    await expect(sender.encode(new Uint8Array(1),"txt",{...delivery,note:true})).rejects.toThrow();
+    await expect(sender.encode(new Uint8Array(1),"txt",{...delivery,scope:"public"})).rejects.toThrow();
+    const c=new AbortController();
+    vi.spyOn(accountService,"fileContact").mockReturnValue({box:receiver,check:vi.fn(),owner:"",signal:c.signal});
+    const batch=async()=>[new TextEncoder().encode(JSON.stringify([{id,header}])).buffer];
+    vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+    expect(await fileTransfer("fast",a.person.id,a.device,c.signal).list("list")).toEqual([]);
+    expect(await fileTransfer("fast",a.person.id,a.device,c.signal,scope).list("list")).toHaveLength(1);
   });
   it.each(["blocked","unavailable","clean","tamper","lock"])("докачка и локальная выдача, сценарий %s",async(mode)=>{
     const {a,b,receiver,sender}=await pair();

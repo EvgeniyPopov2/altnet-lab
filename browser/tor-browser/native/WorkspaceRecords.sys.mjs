@@ -1221,11 +1221,23 @@ async function movieReply(proc,binary){
 // The page never supplies a path, command, MIME result or scanner option.
 const documentTypes=new Set(["png","pdf","txt","docx","xlsx","pptx","odt","ods","odp","zip"]);
 let checkingDocument=false, documentEpoch=0;
+// Большие записи в один вызов Subprocess могут занять десятки секунд.
+// Отсоединяется только текущий буфер. Между блоками снова проверяем сеанс.
+async function writeTransferInput(proc,buffer,check){
+  const step=512*1024;
+  if(buffer.byteLength<=step){check();await proc.stdin.write(buffer);return;}
+  for(let offset=0;offset<buffer.byteLength;offset+=step){
+    check();
+    await proc.stdin.write(buffer.slice(offset,offset+step));
+  }
+}
+
 async function documentCdr(msg,changes){
-  const limit=10*1024*1024;
+  const large=changes?.[0]?.op==="sanitize-transfer";
+  const limit=(large?64:10)*1024*1024;
   if(Services.appinfo.OS!=="Linux" || checkingDocument || !Array.isArray(changes) || changes.length!==1)throw Error();
   const {op,key,value}=changes[0];
-  if(op!=="sanitize" || !documentTypes.has(key) || !(value instanceof ArrayBuffer) ||
+  if((!large && op!=="sanitize") || !documentTypes.has(key) || !(value instanceof ArrayBuffer) ||
      !value.byteLength || value.byteLength>limit)throw Error();
   const panel=msg.target,inner=msg.data.inner,profile=selectedProfile(),epoch=securityEpoch;
   // A local account need not have provisioned Tor keys or started the voice transport.
@@ -1247,7 +1259,7 @@ async function documentCdr(msg,changes){
   try{
     const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
     const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","document_cdr.py");
-    proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path,key]});
+    proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path,...(large?["--transfer"]:[]),key]});
     transports.add(proc);
     check();
     const watch=()=>{
@@ -1255,7 +1267,7 @@ async function documentCdr(msg,changes){
       catch{void proc.kill();}
     };
     watch();
-    await proc.stdin.write(value);
+    await writeTransferInput(proc,value,check);
     await proc.stdin.close();
     const parts=[];
     let size=0;
@@ -1287,16 +1299,21 @@ let transferCount=0;
 async function contactAttachment(msg,changes){
   if(Services.appinfo.OS!=="Linux"||transferCount>=3||!Array.isArray(changes)||changes.length!==1)throw Error();
   const {op,key:action,value}=changes[0];
-  const {issuer,device,id,header,part,bytes}=value;
+  const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target}=value;
   const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
   if(op!=="attachment"||!hex(issuer)||!hex(device)||
-     !["send","outbox","inbox","start","pause","resume","forget","read","append","list","pull"].includes(action))throw Error();
-  if(!["inbox","outbox","list"].includes(action)&&!hex(id))throw Error();
-  if(["pull","read","append"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=54))throw Error();
-  if(["send","start"].includes(action)&&(typeof header!=="string"||!/^[A-Za-z0-9._-]{64,4096}$/.test(header)))throw Error();
-  if(["send","append"].includes(action)){
+     !["send","outbox","inbox","start","pause","resume","forget","read","append","list","pull","held","keep","drop","seal","pick","offers","proof"].includes(action))throw Error();
+  if(!["inbox","outbox","list","offers","held"].includes(action)&&!hex(id))throw Error();
+  if(["pull","read","append","pick","seal"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=342))throw Error();
+  if(helper!==undefined&&(action!=="send"||!hex(helper)))throw Error();
+  if(origin!==undefined&&(!["pull","list"].includes(action)||!hex(origin)))throw Error();
+  if(span!==undefined&&(!["pull","pick"].includes(action)||!Number.isSafeInteger(span)||span<1||
+       span>(value.profile==="anon"?8:1)||part+span>342))throw Error();
+  if(action==="keep"&&(!hex(digest)||!hex(target)||!Number.isSafeInteger(size)||!Number.isSafeInteger(expiry)))throw Error();
+  if(["send","start","keep"].includes(action)&&(typeof header!=="string"||!/^[A-Za-z0-9._-]{64,4096}$/.test(header)))throw Error();
+  if(["send","append","seal"].includes(action)){
     if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<=16||
-       bytes.byteLength>(action==="send"?10485760+54*16:196624))throw Error();
+       bytes.byteLength>(action==="send"?67108864+342*16:196624))throw Error();
   }else if(bytes!==undefined)throw Error();
   const panel=msg.target,inner=msg.data.inner,profile=selectedProfile(),epoch=securityEpoch,generation=documentEpoch;
   const session=profile==="anon"?privateSession:air;
@@ -1312,13 +1329,16 @@ async function contactAttachment(msg,changes){
   transferCount++;
   let proc,timer;
   try{
-    if(action==="pull"||action==="list"){
+    if(["pull","list","offers","pick","proof"].includes(action)){
       if(voiceBusy())throw Error();
-      const query=action==="list"?{list:true}:{id,part};
+      const query=action==="offers"?{mode:"offers"}:action==="proof"?{mode:"proof",id}:
+        action==="pick"?{mode:"pick",id,part,span}:
+        origin?{mode:"forward",origin,...(action==="pull"?{id,part,span}:{})}:
+        action==="list"?{list:true}:{id,part,span};
       if(profile==="anon"){
         const data=await session.worker.attachment(issuer,device,query,check);
         check();
-        if(!(data instanceof ArrayBuffer)||!data.byteLength||data.byteLength>196624)throw Error();
+        if(!(data instanceof ArrayBuffer)||!data.byteLength||data.byteLength>196624*(span??1))throw Error();
         return [data];
       }
       const {ticket}=await fastReplica(session,"attachment",{issuer,device,query});
@@ -1342,14 +1362,23 @@ async function contactAttachment(msg,changes){
     const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","attachment_store.py");
     proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path]});
     transports.add(proc);
-    timer=setTimeout(()=>proc.kill(),18000);
+    const deadline=Date.now()+115000;
+    const watch=()=>{
+      if(timer)clearTimeout(timer);
+      check();
+      if(Date.now()>=deadline)throw Error();
+      // Ограничиваем зависание без прогресса отдельно от общего времени передачи.
+      timer=setTimeout(()=>proc.kill(),Math.min(18000,deadline-Date.now()));
+    };
+    watch();
     check();
-    const cmd={action,owner,profile,issuer,device,id,part,header};
+    const cmd={action,owner,profile,issuer,device,id,part,header,helper,
+      ...(action==="keep"?{target,digest,size,until:expiry}:{})};
     const line=JSON.stringify(cmd);
     if(line.length>7000)throw Error();
     await proc.stdin.write(line+"\n");
-    if(bytes)await proc.stdin.write(bytes);
-    check();
+    if(bytes)await writeTransferInput(proc,bytes,watch);
+    watch();
     await proc.stdin.close();
     const out=new Uint8Array(196624);
     let offset=0;

@@ -14,6 +14,7 @@ import zipfile
 
 MIB = 1024**2
 LIMIT = 10*MIB
+TRANSFER_LIMIT = 64*MIB
 OFFICE = {"docx": "word/document.xml", "xlsx": "xl/workbook.xml", "pptx": "ppt/presentation.xml",
           "odt": "text", "ods": "spreadsheet", "odp": "presentation"}
 FORMATS = {"pdf", "zip", "txt", "png", *OFFICE}
@@ -35,8 +36,10 @@ def bounded(data):
     return data
 
 
-def limits():
-    for kind, size in ((resource.RLIMIT_CORE, 0), (resource.RLIMIT_FSIZE, 48*MIB),
+def limits(scan_job=False):
+    # ClamAV сверяет предел процесса с max-scansize до чтения файла.
+    file_limit = (160 if scan_job else 80)*MIB
+    for kind, size in ((resource.RLIMIT_CORE, 0), (resource.RLIMIT_FSIZE, file_limit),
                        (resource.RLIMIT_AS, 2048*MIB), (resource.RLIMIT_CPU, 60),
                        (resource.RLIMIT_NOFILE, 256)):
         resource.setrlimit(kind, (size, size))
@@ -69,9 +72,9 @@ def scan(data):
         raise RuntimeError()
     cmd = isolate(True)+["/usr/bin/clamscan", "--stdout", "--no-summary", "--official-db-only=yes",
                          "--fail-if-cvd-older-than=7", "--alert-exceeds-max=yes", "--alert-encrypted=yes",
-                         "--max-filesize=32M", "--max-scansize=48M", "--max-files=2048",
+                         "--max-filesize=65M", "--max-scansize=160M", "--max-files=2048",
                          "--max-recursion=8", "--max-scantime=30000", "-"]
-    result = subprocess.run(cmd, input=data, capture_output=True, timeout=72, preexec_fn=limits)
+    result = subprocess.run(cmd, input=data, capture_output=True, timeout=72, preexec_fn=lambda: limits(True))
     if result.returncode == 1:
         raise Blocked()
     if result.returncode or result.stdout.strip() != b"stdin: OK" or result.stderr.strip():
@@ -81,7 +84,9 @@ def scan(data):
 def checked(kind, data):
     require(kind in FORMATS)
     scan(bounded(data))
-    cmd = isolate(False)+["/usr/bin/python3", "-IB", "/worker.py", "--worker", kind]
+    cmd = isolate(False)+["/usr/bin/python3", "-IB", "/worker.py"]
+    if LIMIT==TRANSFER_LIMIT:cmd.append("--transfer")
+    cmd+=["--worker",kind]
     # The worker's file-size limit also bounds a misbehaving parser's output.
     with os.fdopen(os.memfd_create("cdr"), "w+b") as result:
         job = subprocess.run(cmd, input=data, timeout=80, stdout=result, stderr=subprocess.DEVNULL,
@@ -97,7 +102,7 @@ def checked(kind, data):
 
 class Budget:
     def __init__(self):
-        self.expanded = 32*MIB
+        self.expanded = max(LIMIT,32*MIB)
         self.entries = 512
         self.files = 24
         self.pages = 32
@@ -322,6 +327,10 @@ def sanitize(kind, data, budget, depth=0):
 
 
 def main(args):
+    global LIMIT
+    if args and args[0]=="--transfer":
+        LIMIT=TRANSFER_LIMIT
+        args=args[1:]
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     data = bounded(sys.stdin.buffer.read(LIMIT+1))

@@ -687,6 +687,11 @@ class Panel:
             self.wait("[data-fast-report]" if publish else "[data-fast-traffic]")
             self.b.panel("win.document.querySelector('[data-fast-store]').open=false;return true;")
             return True
+        if op=="offline_files":
+            if not data["channel"]:
+                self.home()
+                self.fast()
+            return native["offline_attachment"](self.b,data["peer"],data["task"],data["helper"],data["count"],data["channel"])
         if op=="attachments":
             self.home()
             self.fast()

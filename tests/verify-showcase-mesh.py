@@ -64,6 +64,34 @@ def main(args):
             passed('initialFingerprintExchange')
             for ep in (a,c):
                 wait(lambda:ep.cmd("reputation_network_ready",contact=ids[1]),bool,"ready")
+            def check_files(channel):
+                count=5592404 if args.large_attachment else 68000 if channel else 920000
+                def transfer(ep,task,index=0):
+                    assert ep.cmd("offline_files",task=task,peer=ids[index],helper=devices[2],count=count,channel=channel and task not in ("keep","held"))
+                    passed(ep.name+"-"+task)
+                transfer(a,"send",1)
+                transfer(c,"keep")
+                transfer(a,"proof",1)
+                a.cmd("offline")
+                passed("senderClosed")
+                c.cmd("restart")
+                assert c.cmd("unlock",password=passwords[2])==ids[2]
+                wait(lambda:c.cmd("reputation_network_ready",contact=ids[1]),bool,"хранитель")
+                transfer(c,"held")
+                if channel:
+                    transfer(b,"receive")
+                else:
+                    transfer(b,"paused")
+                    b.cmd("restart")
+                    assert b.cmd("unlock",password=passwords[1])==ids[1]
+                    wait(lambda:b.cmd("reputation_network_ready",contact=ids[2]),bool,"получатель")
+                    transfer(b,"resume")
+                report.update(accepted=True,bytes=count*12+1,sourceOffline=True,channel=channel)
+            if args.offline_files:
+                devices=[next(d["id"] for d in ep.cmd("devices") if d["own"] and not d["revoked"]) for ep in nodes]
+                if not args.channels:
+                    check_files(False)
+                    return
             if args.attachments:
                 devices=[next(d["id"] for d in ep.cmd("devices") if d["own"] and not d["revoked"]) for ep in nodes]
                 def transfer(endpoint,task,index=0):
@@ -272,6 +300,9 @@ def main(args):
                         assert b.cmd("community",cid=args.cid,task="received")
                         assert c.cmd("community",cid=args.cid,task="outside")
                         passed("writerFilteredAndThirdExcluded")
+                        if args.offline_files:
+                            check_files(True)
+                            return
                 b.cmd("restart")
                 assert b.cmd("unlock",password=passwords[1])==ids[1]
                 report["resumed"]=b.cmd("video_hub",cid=args.cid,task="resume")
@@ -740,8 +771,11 @@ if __name__=="__main__":
     parser.add_argument("--group",action="store_true",help="Автоматический групповой чат, очередь и отзыв")
     parser.add_argument("--channels",action="store_true",help="Именной доступ и модерация каналов")
     parser.add_argument("--communities",action="store_true",help="Объявление сервера через карточку и вступление")
+    parser.add_argument("--large-attachment",action="store_true",help="Вложение на 342 части, чуть меньше 64 МиБ")
+    parser.add_argument("--offline-files",action="store_true",help="Вложения от отключённого отправителя")
     parser.add_argument("--attachments",action="store_true",help="Вложения, пауза, перезапуск, сторонний контакт")
     args=parser.parse_args()
+    if args.large_attachment and not args.offline_files:parser.error("--large-attachment requires --offline-files")
     if args.keepers and not args.group:parser.error("--keepers requires --group")
     if args.group and not args.channels:parser.error("--group requires --channels")
     if args.channels and not args.communities:parser.error("--channels requires --communities")

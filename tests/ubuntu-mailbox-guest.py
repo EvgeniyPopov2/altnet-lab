@@ -1317,6 +1317,10 @@ def run():
                         current=state()
                         startup=mailbox_sample() if managed and current['phase']=='bridge' else None
                         send(status='state',state=current,bridge=bridge_sample(),mailboxBootstrap=startup)
+                    elif op=='offline-files':
+                        phase='copy-'+msg['task']
+                        checked=ws['offline_attachment'](browser,msg['peer'],msg['task'],msg['helper'],msg['count'],msg['channel'])
+                        send(status='copy-checked',checked=checked)
                     elif op=='attachments':
                         phase='file-'+msg['task']
                         checked=ws['contact_files'](browser,msg['peer'],msg['task'],'anon')
