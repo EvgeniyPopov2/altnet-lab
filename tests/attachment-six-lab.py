@@ -202,13 +202,12 @@ class Run:
         assert not bad["complete"] and self.local(k,6,"keep",**bad["repair"])==b"13"
         peers=[self.tags.index(t) for t in self.members if t!=self.tags[k]]
         assert sorted(j//2 for j in peers)==[1,2]
-        a,b=await asyncio.gather(*(self.get(k,j,mode="share",origin=self.tags[6],id=row["id"],part=13) for j in peers))
-        assert len(a)==len(b)==store.width_of(3)
-        chunk=bytes(x^y for x,y in zip(a,b))
-        assert self.local(k,6,"seal",chunk,id=row["id"],part=13,automatic=True)==b"done"
+        # Восстановление выполняет fileTransfer.heal с тем же лимитом трафика, что в приложении.
+        result=await self.heal(k,False)
+        assert result["verified"] and result["lane"]==row["lane"] and result["bytes"]==row["size"]
         self.servers[k]=await asyncio.start_server(self.clients[k].receive,self.address,self.routes[k][2],
             ssl=self.ctx,ssl_handshake_timeout=5)
-        return dict(block=13,fromRunners=len(peers),complete=True)
+        return dict(block=13,fromRunners=len(peers),complete=True,clientRepair=result)
 
     def send(self):
         proc=codec(dict(self.cfg["crypto"],action="send",size=self.size))
@@ -285,7 +284,9 @@ class Run:
     async def heal(self,k,resume,restart=False):
         # Оба резерва сначала независимо проверяют доступность. Разрешаем
         # запись после получения обеих заявок, чтобы воспроизвести гонку.
-        assert k in self.roles and k>=8
+        wan=self.cfg.get("wan")
+        assert k in self.roles and (k>=8 or (wan and k<2))
+        providers=set()
         if resume:proc=self.healer
         else:proc=codec(dict(action="heal",ids=self.ids,self=k,misses=self.misses))
         while True:
@@ -298,19 +299,25 @@ class Run:
                     assert proc.wait(timeout=15)==0
                     self.misses=message["misses"]
                     if not message["healed"]:
-                        assert len(self.misses)==1
+                        assert not wan and len(self.misses)==1
                         return dict(waiting=True)
                     [copy]=json.loads(self.local(k,6,"held",automatic=True))
+                    if wan:
+                        assert copy["complete"] and sorted(j//2 for j in providers)==[1,2]
+                        return dict(verified=True,lane=copy["lane"],bytes=copy["size"],sources=sorted(providers))
                     assert copy["complete"] and copy["lane"]==self.request["payload"]["replacement"]
                     policy=json.loads(self.local(k,6,"usage"))
                     assert policy["incoming"]==copy["size"]*4 and not policy["pending"]
                     return dict(verified=True,lane=copy["lane"],bytes=copy["size"],download=policy["incoming"])
-                if message["key"]=="keep" and not restart:
+                if message["key"]=="keep" and not restart and not wan:
                     self.request,self.healer=message,proc
                     return dict(chosen=message["payload"]["replacement"])
             action,who,payload=message["key"],message["peer"],message["payload"]
             if action in ("probe","share"):
                 assert who!=k and who in [0,1,2,3,4,5,8,9]
+                if wan and action=="share":
+                    assert payload["part"]==13
+                    providers.add(who)
                 try:data=await self.get(k,who,mode=action,**payload)
                 except (OSError,ValueError,asyncio.IncompleteReadError,asyncio.TimeoutError):
                     if action!="probe":raise

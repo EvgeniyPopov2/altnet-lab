@@ -54,10 +54,14 @@ async def run(cfg,root,stack):
         try:tor.wait(timeout=10)
         except subprocess.TimeoutExpired:tor.kill();tor.wait()
     stack.callback(end)
-    cfg["control_port"]=19050
-    async def slot(name,value=None,timeout=240):
-        assert tor.poll() is None
-        return await asyncio.to_thread(exchange,cfg,name,value,timeout)
+    paths=[dict(entry,control_port=19050) for entry in (cfg,cfg["backup"])]
+    async def slot(name,value=None,timeout=360):
+        deadline=asyncio.get_running_loop().time()+timeout
+        while (left:=deadline-asyncio.get_running_loop().time())>0:
+            assert tor.poll() is None
+            try:return await asyncio.to_thread(exchange,paths[0],name,value,min(left,35))
+            except RuntimeError:paths.reverse()
+        raise TimeoutError()
     await asyncio.sleep(2)
     if tor.poll() is not None:raise RuntimeError()
     job=await slot("config")

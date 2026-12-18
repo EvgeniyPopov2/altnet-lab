@@ -258,7 +258,7 @@ def step(size,name,lost,reserve,keeper=False,rotated=False,autonomous=False,thre
             sf.put(str(repo/"tests/attachment-six-lab.py"),at+"/worker.py")
             if keeper:sf.put(str(repo/"tests/keeper-live.py"),at+"/offline.py")
             sf.put(str(out/"codec.cjs"),at+"/codec.cjs")
-            if n!=3:
+            if n!=3 or wan:
                 tar=out/'node-v24.13.0-linux-x64.tar.xz'
                 sf.put(str(tar),at+"/node.tar.xz")
                 h=hashlib.sha256(tar.read_bytes()).hexdigest()

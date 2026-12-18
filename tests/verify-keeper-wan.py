@@ -42,26 +42,31 @@ def verify(directory,delivery,size=8400001):
     code=runpy.run_path(str(HERE/"keeper-wan-ubuntu.py"))["modules"]()
     def trial(apps,request,event,ids,pairs,hosts,size):
         with ExitStack() as stack:
-            gates={n:Gate(stack,apps[vm].c,n,code) for n,vm in ((4,2),(5,3))}
+            gates={n:Gate(stack,apps[vm].c,n,code) for n,vm in ((4,1),(5,3))}
+            spares={n:Gate(stack,apps[3 if n==4 else 1].c,n,code) for n in gates}
+            def offer(n,slot,data):
+                for gate in (gates[n],spares[n]):gate.exchange(slot,value=data)
             for n,g in gates.items():
-                spare=Gate(stack,apps[3 if n==4 else 2].c,n,code)
                 # Второй путь к той же группе не является ещё одним хранилищем.
-                g.invite["backup"]={k:spare.invite[k] for k in ("onion","key","auth")}
-                g.exchange("config",value=dict(ids=ids,size=size))
+                g.invite["backup"]=spares[n].invite
+                offer(n,"config",dict(ids=ids,size=size))
             status=stack.enter_context(delivery({k:g.invite for k,g in gates.items()}))
             event("started",True)
             def wait(n,slot,limit=300):
                 deadline=time.monotonic()+limit
                 check=time.monotonic()
                 while time.monotonic()<deadline:
-                    value=gates[n].exchange(slot)
+                    value=gates[n].exchange(slot) or spares[n].exchange(slot)
                     if value is not None:return value
                     if time.monotonic()>=check:
                         status()
                         check=time.monotonic()+12
                     time.sleep(2)
                 raise TimeoutError((n,slot))
-            hello={n:wait(n,"hello",480) for n in gates}
+            hello={}
+            for n in gates:
+                hello[n]=wait(n,"hello",480)
+                event("runnerJoined",n)
             assert len({r["ip"] for r in hello.values()}|{a.address for a in apps.values()})==5
             assert len({r["pin"] for r in hello.values()}|{a.reply["pin"] for a in apps.values()})==5
             event("distinctEndpoints",5)
@@ -70,7 +75,7 @@ def verify(directory,delivery,size=8400001):
             for n in (*apps,*gates):
                 link=dict(pairs={k:pairs[k] for k,h in enumerate(hosts) if h==n},routes=routes)
                 if n in apps:assert request(n,cmd="link",**link)
-                else:gates[n].exchange("link",value=link)
+                else:offer(n,"link",link)
             for n in gates:
                 assert wait(n,"ready") is True
                 event("runnerReady",n)
@@ -86,9 +91,9 @@ def verify(directory,delivery,size=8400001):
             event("encrypted",blocks)
             [local]=[k for k in picks if k<2]
             parts={3:request(3,cmd="deposit",k=local)}
-            for n,g in gates.items():
+            for n in gates:
                 # Отправитель обслуживает одну выдачу, без взаимного вытеснения запросов.
-                g.exchange("take",value=picks)
+                offer(n,"take",picks)
                 parts[n]=wait(n,"stored",290)
                 event("runnerStored",dict(node=n,**parts[n]))
             assert all(p["bytes"]==blocks*98312 and hosts[picks[p["lane"]]]==n for n,p in parts.items())
@@ -103,11 +108,11 @@ def verify(directory,delivery,size=8400001):
                 return row
             event("cloudOnly",recover([0,1],[4,5]))
             event("repair",request(3,cmd="restore-wan",k=local))
-            gates[4].exchange("finish",value=True)
+            offer(4,"finish",True)
             assert wait(4,"closed",90) is True
             event("firstCloudOffline",True)
             event("localAndCloud",recover([2,3],[3,5]))
-            gates[5].exchange("finish",value=True)
+            offer(5,"finish",True)
             assert wait(5,"closed",90) is True
             for n in (2,3):assert request(n,cmd="finish")
             event("runnersDetached",True)
