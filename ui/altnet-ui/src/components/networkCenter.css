@@ -93,3 +93,7 @@
 .an-network .nc-duty label:has([data-custody-duty]){border:0;padding:0;font-weight:650;font-size:13px}
 .an-network .nc-duty:has([data-custody-duty]:checked){background:var(--an-soft);border-color:color-mix(in srgb,var(--q-glow) 45%,transparent)}
 .an-network .nc-duty:has([data-custody-duty]:checked) label:first-child{color:var(--q-glow)}
+
+.nc-keeper {display:grid;gap:7px;min-width:0;border-block:1px solid var(--an-border);padding:10px 0}
+.nc-keeper code {display:block;overflow-wrap:anywhere;user-select:all;font-size:12px;padding:6px 0}
+.nc-keeper summary {cursor:pointer;font-size:13px}

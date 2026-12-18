@@ -1,0 +1,100 @@
+"""Дополнение к проверке шести ролей. Только для выделенных тестовых ВМ."""
+import asyncio
+import json
+import os
+from pathlib import Path
+from types import FunctionType,MethodType
+
+import contact_sync as sync
+import keeper_client as keeper
+
+
+class Offline:
+    def link(self,cfg):
+        super().link(cfg)
+        for k,c in self.clients.items():
+            c.mail=sync.Mailbox(Path.cwd()/("test-"+str(k)+".sqlite"),os.urandom(32))
+            c.lobby.wake_delivery=lambda who:None
+            c.in_tags={}
+            c.tokens={}
+            c.own_hash=""
+            for tag,p in c.auth.items():
+                p.update(auth=tag,tx=tag,rx=tag,next=0)
+                c.tokens[p["dev"]]=""
+            c.network=sync.NetworkInvitations(c)
+            c.meeting=sync.Meeting(c)
+        return True
+
+    async def publish(self,k,grant):
+        assert self.n==1 and k in (2,3)
+        c=self.clients[k]
+        path=Path.cwd()/("link-"+str(k))
+        path.write_text(json.dumps(grant))
+        keeper.link(path,self.tags[k],k==3)
+        path.unlink()
+        self.local(k,6,"settings",quota=1024,permanent=True,mode=2,paused=False,background=100)
+        before=c.copies.outgoingBytes
+        status=json.loads(self.local(k,k,"usage"))
+        assert status["keeper"]["paired"]
+        await c.copies.keeper.update()
+        status=json.loads(self.local(k,k,"usage"))
+        assert status["keeper"]["ready"]==1
+        assert c.copies.keeper.notice(c.peers[self.ids[7]])
+        assert c.copies.outgoingBytes-before==self.total*49156
+        await c.copies.keeper.update()
+        assert c.copies.outgoingBytes-before==self.total*49156
+        return dict(role=k,bytes=c.copies.outgoingBytes-before,deduplicated=True,local=k==3)
+
+    async def announce(self):
+        c=self.clients[7]
+        for j in (2,3):
+            p=c.peers[self.ids[j]]
+            original=c.open_peer
+            dial=sync.Sync.open_peer
+            c.open_peer=MethodType(FunctionType(dial.__code__,dict(dial.__globals__,PORT=self.routes[j][2])),c)
+            try:await c.exchange(p)
+            finally:c.open_peer=original
+            assert c.mail.get(keeper.SLOT,p["dev"])
+        # Читаем маршруты после повторного открытия зашифрованного журнала.
+        key=c.mail.key
+        c.mail.db.close()
+        c.mail=sync.Mailbox(Path.cwd()/"test-7.sqlite",key)
+        for j in (2,3):
+            p=c.peers[self.ids[j]]
+            assert c.mail.get(keeper.SLOT,p["dev"])
+            p["route"]=None
+        return True
+
+    async def denied(self):
+        c=self.clients[7]
+        p=c.peers[self.ids[2]]
+        notice=c.mail.get(keeper.SLOT,p["dev"])
+        for bad in ("auth","pin"):
+            try:
+                addr=keeper.address(notice)
+                key=keeper.scoped(p["key"],addr[1],p["dev"],c.self_device)
+                if bad=="auth":key=os.urandom(32)
+                else:addr=(addr[0],"0"*64,addr[2])
+                await c.fetch_copy(dict(p,route=addr,key=key),None,None,attachment={"mode":"index"})
+            except (ValueError,OSError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                continue
+            raise AssertionError("Постороннее устройство получило доступ")
+        return True
+
+    async def get(self,k,other,**req):
+        if k!=7 or other not in (2,3):return await super().get(k,other,**req)
+        c=self.clients[7]
+        assert c.peers[self.ids[other]]["route"] is None
+        api=c.copies
+        command=dict(op="attachment",issuer=self.ids[other],device=self.ids[other])
+        if "span" in req:req["batch"]=1
+        reply=await api.command(dict(command,query=req))
+        result=bytearray()
+        for _ in range(500):
+            item=await api.command(dict(command,ticket=reply["ticket"],offset=len(result)))
+            if item.get("waiting"):
+                await asyncio.sleep(.025)
+                continue
+            result.extend(sync.binary(item["chunk"]))
+            if not item["more"]:return bytes(result)
+        raise TimeoutError()

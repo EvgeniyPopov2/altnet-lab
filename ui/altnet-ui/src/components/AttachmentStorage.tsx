@@ -83,6 +83,7 @@ export function AttachmentStorage({profile}:{profile:Profile}){
   },[profile]);
   if(!workspaceRecords()?.linuxSites)return null;
   const settings=draft??value;
+  const keeper=profile==="fast"?value?.keeper:undefined;
   const tiered=!!settings?.mode&&settings.quota>=1024;
   const extra=tiered?settings!.quota-1024:0;
   async function save(purge=false){
@@ -130,7 +131,17 @@ export function AttachmentStorage({profile}:{profile:Profile}){
       <div className="nc-duty">
         <label><input type="checkbox" data-custody-duty disabled={!tiered} checked={tiered&&!!settings.permanent}
           onChange={e=>setDraft({...settings,permanent:e.target.checked})}/>Дежурный хранитель</label>
-        <small>{tiered?"Оставляйте профиль открытым. Резерв сможет заменить до двух выбывших участников. Содержимое остаётся зашифрованным.":"Включите автоматическую помощь и выделите от 1 ГиБ. Дежурство работает при открытом профиле."}</small>
+        <small>{tiered?"Для приёма новых копий и ремонта держите профиль открытым. Резерв может заменить до двух хранителей.":"Включите автоматическую помощь и выделите от 1 ГиБ. Дежурство работает при открытом профиле."}</small>
+        {keeper&&<div className="nc-keeper" data-keeper-paired={keeper.paired}>
+          <div className="nc-effective"><b>ПК или NAS</b><span>{keeper.paired?"Привязан":"Не привязан"}</span></div>
+          {keeper.paired?<small role="status">{keeper.checked?
+            (keeper.ready===-1?"Нет подтверждения от службы":"Подтверждено копий · "+keeper.ready)+" · "+new Date(keeper.checked*1000).toLocaleString("ru-RU"):
+            "Ожидаем первую проверку службы."}</small>:
+            <details><summary>Как подключить</summary><small>Установите службу AltNet Keeper. Для привязки используйте личный файл службы и этот код быстрого профиля.</small>
+              <code>{keeper.scope}</code></details>}
+          <small>Дежурство передаёт привязанной службе готовые зашифрованные автокопии. Их можно получить после закрытия приложения. У службы отдельные лимиты.</small>
+          {keeper.paired&&<small>Выключение отправляет запрос на отзыв при следующей связи. Для немедленной остановки выключите службу на хранителе.</small>}
+        </div>}
         <div className="nc-effective"><b>Помощь за месяц</b><span>{fmt((value.incoming??0)+(value.outgoing??0))} / {value.background?fmt(value.background*1048576):"без лимита"}</span></div>
         <small>Приём · {fmt(value.incoming??0)}&#x3000;Отдача · {fmt(value.outgoing??0)}</small>
         <label className="nc-cap">Фоновый лимит, МиБ<input type="number" min={0} max={8388608} data-custody-background

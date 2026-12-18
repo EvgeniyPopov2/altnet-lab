@@ -144,6 +144,8 @@ class FastCopies:
         self.outgoingBytes=0
         self.window=store.TransferWindow(self.owner)
         self.priority=False
+        from keeper_client import Publisher
+        self.keeper=Publisher(self)
         self.file_jobs={}
         self.last_read={}
         self.closed=False
@@ -349,6 +351,7 @@ class FastCopies:
 
     async def tick(self):
         await self.window.probe()
+        self.keeper.tick()
         if self.refresh_at<=time.monotonic():await self.refresh()
         now=time.monotonic()
         job=self.download
@@ -614,7 +617,7 @@ class FastCopies:
             # Личный запрос использует уже проверенную пару, не поиск копий по сети.
             if not self.idle() or not self.window.allows():return {}
             peer=self.sync.peers.get(arg["device"])
-            if not peer or peer.get("own") or peer["id"]!=arg["issuer"] or not peer.get("route"):return {}
+            if not peer or peer.get("own") or peer["id"]!=arg["issuer"]:return {}
             # Обновление списка не должно блокировать подтверждение или скачивание.
             # На одном устройстве запросы идут по очереди, чужой билет не принимается.
             for ticket,(task,deadline,dev,_) in list(self.file_jobs.items()):
@@ -640,7 +643,8 @@ class FastCopies:
             async def fetch():
                 async with lock:
                     if not self.idle() or not self.window.allows() or self.sync.peers.get(peer["dev"]) is not peer:return None
-                    return await self.sync.fetch_copy(peer,None,None,attachment=arg["query"])
+                    from keeper_client import retrieve
+                    return await retrieve(self,peer,arg["query"])
             async def pull():
                 try:
                     return await asyncio.wait_for(fetch(),45)
@@ -765,6 +769,7 @@ class FastCopies:
 
     async def close(self):
         self.closed=True
+        await self.keeper.close()
         jobs=[v[0] for v in self.file_jobs.values()]
         self.file_jobs.clear()
         for task in jobs:task.cancel()

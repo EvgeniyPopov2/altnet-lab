@@ -285,7 +285,13 @@ class Run:
         return dict(bytes=self.size,blocks=self.total,receivedFrom=live,providers=providers,sha256=True,gcm=True,verifiedHeader=True)
 
 async def main():
-    lab=Run(json.loads(sys.stdin.readline()))
+    settings=json.loads(sys.stdin.readline())
+    if settings.get("keeper"):
+        sys.path.append(str(root))
+        from offline import Offline
+        class KeeperRun(Offline,Run):pass
+        lab=KeeperRun(settings)
+    else:lab=Run(settings)
     emit(result=await lab.start())
     while True:
         line=await asyncio.to_thread(sys.stdin.readline)
@@ -298,6 +304,9 @@ async def main():
         elif cmd=="standby":result=await lab.standby(cfg["k"])
         elif cmd in ("heal","finishRepair"):result=await lab.heal(cfg["k"],cmd=="finishRepair")
         elif cmd=="restartRepair":result=await lab.heal(cfg["k"],False,True)
+        elif cmd=="publish":result=await lab.publish(cfg["k"],cfg["grant"])
+        elif cmd=="announce":result=await lab.announce()
+        elif cmd=="denied":result=await lab.denied()
         elif cmd=="proofs":result=await lab.proofs()
         elif cmd=="repair":result=await lab.repair(cfg["k"])
         elif cmd=="stop":result=await lab.close(cfg["roles"])

@@ -1,0 +1,60 @@
+[Unit]
+Description=AltNet encrypted attachment keeper
+Wants=network-online.target yggdrasil.service
+After=network-online.target yggdrasil.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=altnet-keeper
+Group=altnet-keeper
+StateDirectory=altnet-keeper
+StateDirectoryMode=0700
+RuntimeDirectory=altnet-keeper
+RuntimeDirectoryMode=0755
+WorkingDirectory=/var/lib/altnet-keeper
+Environment=QUOTA_MIB=1024 BUDGET_MIB=4096
+EnvironmentFile=-/etc/altnet-keeper/limits
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/altnet-keeper/keeper_service.py serve --quota ${QUOTA_MIB} --budget ${BUDGET_MIB}
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+ProcSubset=pid
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateMounts=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET6 AF_NETLINK AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=200::/8
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount
+# iproute2 сбрасывает права через capset. Набор разрешённых привилегий пуст.
+SystemCallFilter=capset
+LimitCORE=0
+LimitNOFILE=128
+TasksMax=16
+MemoryMax=192M
+CPUQuota=50%
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

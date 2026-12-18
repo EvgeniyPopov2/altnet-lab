@@ -297,6 +297,7 @@ def database(profile, owner):
         INSERT OR IGNORE INTO policy VALUES(1,128,0,0);
         CREATE TABLE IF NOT EXISTS duty(singleton INTEGER PRIMARY KEY,permanent INTEGER,cap INTEGER,month TEXT,received INTEGER,sent INTEGER);
         INSERT OR IGNORE INTO duty VALUES(1,0,0,'',0,0);
+        CREATE TABLE IF NOT EXISTS keeper_status(device TEXT PRIMARY KEY,ready INTEGER,checked INTEGER);
         CREATE TABLE IF NOT EXISTS auto_copies(id TEXT PRIMARY KEY REFERENCES copies(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS stripes(id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,plan TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY,source TEXT NOT NULL,record TEXT NOT NULL,
@@ -603,7 +604,14 @@ def local(command, data):
         db.execute("DELETE FROM copies WHERE expires<=?",(now,))
         db.execute("DELETE FROM declined WHERE expires<=?",(now,))
         db.execute("DELETE FROM tickets WHERE expires<=?",(now,))
-        if action in ("usage","settings","purge"):return store_settings(db,command)
+        if action in ("usage","settings","purge"):
+            state=store_settings(db,command)
+            if command["profile"]=="fast" and command["issuer"]==command["owner"]:
+                info=dict(scope=peer,paired=(Path.home()/".config/altnet-keeper"/(peer+".json")).is_file())
+                row=db.execute("SELECT ready,checked FROM keeper_status WHERE device=?",(command["device"],)).fetchone()
+                if info["paired"] and row:info.update(ready=row[0],checked=row[1])
+                state=json.dumps(dict(json.loads(state),keeper=info),separators=(",",":")).encode()
+            return state
         if action=="append" and len(data)>CHUNK:
             check(len(data)<=CHUNK*BATCH and type(command["part"]) is int)
             for n,pos in enumerate(range(0,len(data),CHUNK)):

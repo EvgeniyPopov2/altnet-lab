@@ -692,7 +692,8 @@ class Sync:
             with suppress(ValueError,TypeError,KeyError,OSError):
                 offer=self.copies.announce()
                 neighbor=self.copies.neighbor_payload(p,offer)
-        return {**({"copies1":offer} if offer else {}),**({"neighbor1":neighbor} if neighbor else {}),
+        keeper=getattr(self.copies,"keeper",None)
+        return {**(keeper.notice(p) if keeper else {}),**({"copies1":offer} if offer else {}),**({"neighbor1":neighbor} if neighbor else {}),
                 "card":self.own if seen!=self.own_hash else None,"items":self.collect(wanted),
                 **self.network.outgoing(p),**self.reputation.outgoing(p)}
 
@@ -702,6 +703,9 @@ class Sync:
             p["last"]=time.monotonic()
             return
         self.ingest(p,data["items"])
+        if self.copies and "keeper1" in data:
+            from keeper_client import remember
+            with suppress(ValueError,TypeError,KeyError,OSError,sqlite3.Error):remember(self,p,data["keeper1"])
         if self.copies:self.copies.observe(p,data.get("copies1"),data.get("neighbor1"))
         self.reputation.receive(p,data)
         with suppress(*self.network.api["ERRORS"]):
@@ -740,7 +744,7 @@ class Sync:
         # На первом обмене с большой карточкой объявления копий могут подождать.
         if len(data)>LIMIT and isinstance(obj,dict):
             lean=json.loads(data)
-            for field in ("copies1","neighbor1"):lean.get("payload",lean).pop(field,None)
+            for field in ("copies1","neighbor1","keeper1"):lean.get("payload",lean).pop(field,None)
             data=encode(lean)
         check(len(data)<=LIMIT)
         w.write(struct.pack(">I",len(data))+data)
@@ -796,15 +800,20 @@ class Sync:
             w.close()
 
     async def open_peer(self,chosen):
-        addr,digest=chosen
-        sock=self.lobby.bound(addr,PORT)
+        addr,digest=chosen[:2]
+        port=PORT
+        if len(chosen)!=2:
+            from keeper_client import PORT as keeper_port
+            check(len(chosen)==3 and chosen[2]==keeper_port and route(addr,digest)==(addr,digest))
+            port=keeper_port
+        sock=self.lobby.bound(addr,port)
         writer=None
         try:
             ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
             ctx.check_hostname=False
             ctx.verify_mode=ssl.CERT_NONE  # До обмена сверяем точный отпечаток карточки.
-            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,PORT)),4)
+            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,port)),4)
             reader,writer=await asyncio.open_connection(sock=sock,ssl=ctx,server_hostname="",ssl_handshake_timeout=4)
             check(hmac.compare_digest(hashlib.sha256(writer.get_extra_info("ssl_object").getpeercert(True)).hexdigest(),digest))
             return reader,writer

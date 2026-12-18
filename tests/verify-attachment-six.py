@@ -31,7 +31,7 @@ def py(c,script):
 def identity():
     a=b'{"action":"identity"}'
     return json.loads(subprocess.check_output(['node',str(out/"codec.cjs")],input=struct.pack('>I',len(a))+a))
-def step(size,name,lost,reserve):
+def step(size,name,lost,reserve,keeper=False,rotated=False):
     st=time.monotonic()
     ids=[secrets.token_hex(32) for i in range(6)]
     people=[identity() for _ in range(2)]
@@ -44,7 +44,7 @@ def step(size,name,lost,reserve):
     sha=json.loads((out/'manifest.json').read_text())['package']
     hosts=[2,2,1,1,3,3,1,2]+([1,2] if reserve else [])
     apps={}
-    report=dict(bytes=size,ubuntuSHA256=sha,hosts=hosts,synthetic=True,transport='Sync.fetch_copy / FastCopies.send, TLS 1.3, Yggdrasil',events=[])
+    report=dict(bytes=size,ubuntuSHA256=sha,hosts=hosts,physicalNodes=[2,3,1] if rotated else [1,2,3],synthetic=True,transport='Sync.fetch_copy / FastCopies.send, TLS 1.3, Yggdrasil',events=[])
     def event(kind,data):
         row=dict(event=kind,seconds=round(time.monotonic()-st,2),data=data)
         report['events'].append(row)
@@ -73,6 +73,7 @@ def step(size,name,lost,reserve):
         assert ram>(size*(7 if reserve else 6)//4 if n!=3 else size//2)+450*1024**2
         with c.open_sftp() as sf:
             sf.put(str(repo/"tests/attachment-six-lab.py"),at+"/worker.py")
+            if keeper:sf.put(str(repo/"tests/keeper-live.py"),at+"/offline.py")
             sf.put(str(out/"codec.cjs"),at+"/codec.cjs")
             if n!=3:
                 tar=out/'node-v24.13.0-linux-x64.tar.xz'
@@ -80,7 +81,7 @@ def step(size,name,lost,reserve):
                 h=hashlib.sha256(tar.read_bytes()).hexdigest()
                 assert run(c,f'cd {at} && test "$(sha256sum node.tar.xz|cut -d" " -f1)" = {h} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',timeout=120)=='v24.13.0'
         a.input,a.output,a.error=c.exec_command("cd "+at+" && TMPDIR="+at+" HOME="+at+" timeout 1800 python3 -IBu worker.py",timeout=600)
-        info=dict(n=n,address=address,size=size,sha=sha,ids=ids)
+        info=dict(n=n,address=address,size=size,sha=sha,ids=ids,keeper=keeper)
         if n!=3:info['crypto']=dict(secret=people[n-1]['secret'],me=people[n-1]['endpoint'],peer=people[2-n]['endpoint'])
         a.reply=request(n,**info)
         a.address=address
@@ -100,6 +101,25 @@ def step(size,name,lost,reserve):
         for host in sorted({hosts[k] for k in lost}):
             assert request(host,cmd="stop",roles=[k for k in lost if hosts[k]==host])
         event("keepersOffline",lost)
+        if keeper:
+            # Привязка только на стенде с отдельными пустыми службами.
+            # Секреты остаются в приватном tmpfs и памяти контроллера.
+            for k,host in [(2,3),(3,1)]:
+                app=apps[host]
+                ctl="sudo -n -u altnet-keeper python3 -IB /usr/local/lib/altnet-keeper/keeper_service.py "
+                assert json.loads(run(app.c,ctl+"status"))["items"]==0
+                cfg=app.path+"/link"
+                grant=json.loads(run(app.c,"umask 077; set -C; "+ctl+"export >"+cfg+" && cat "+cfg))
+                with app.c.open_sftp() as sf:sf.remove(cfg)
+                event("standalone",request(1,cmd="publish",k=k,grant=grant))
+            event("pinnedRoutes",request(2,cmd="announce"))
+            assert request(1,cmd="finish")
+            assert apps[1].output.channel.recv_exit_status()==0
+            event("publisherExited",True)
+            for n in (1,3):
+                assert run(apps[n].c,"sudo -n systemctl restart altnet-keeper && sleep 2 && systemctl is-active altnet-keeper")=="active"
+            event("servicesRestarted",True)
+            event("badPinAndKeyDenied",request(2,cmd="denied"))
         if reserve:
             def check_pair():
                 with concurrent.futures.ThreadPoolExecutor(2) as pool:
@@ -125,7 +145,8 @@ def step(size,name,lost,reserve):
             lost=lost+more
             event("forceRepairedParts",lost)
         event("received",request(2,cmd="receive",offline=lost))
-        for n in apps:assert request(n,cmd="finish")
+        for n in apps:
+            if not (keeper and n==1):assert request(n,cmd="finish")
         report['accepted']=True
     finally:
         failures=[]
@@ -145,15 +166,18 @@ def step(size,name,lost,reserve):
 
 if __name__=="__main__":
     if not __debug__:raise SystemExit("Требуются проверки assert")
+    rotated=sys.argv[-1:]==["--keeper-rotate"]
     reserve=sys.argv[-1:]==["--reserve"]
-    if reserve:sys.argv.pop()
+    keeper=rotated or sys.argv[-1:]==["--keeper"]
+    if reserve or keeper:sys.argv.pop()
     if len(sys.argv)!=5:raise SystemExit("Укажите каталог сборки, число байт и два различных номера от 0 до 5")
     out=Path(sys.argv[1]).resolve(strict=True)
     size=int(sys.argv[2])
     lost=list(map(int,sys.argv[3:]))
     assert len(set(lost))==2 and all(k in range(6) for k in lost)
-    assert 8*1024**2<=size<=(30*1024**2 if reserve else 3*1024**3)
-    name="six-"+str(size)+"-"+"".join(map(str,lost))+("-reserve" if reserve else "")
+    assert 8*1024**2<=size<=(30*1024**2 if reserve or keeper else 3*1024**3)
+    if keeper:assert lost==[0,1] and (out/"isolated-keeper-lab").is_file()
+    name="six-"+str(size)+"-"+"".join(map(str,lost))+("-reserve" if reserve else "-keeper" if keeper else "")
     assert not (out/(name+".json")).exists()
     tar=out/'node-v24.13.0-linux-x64.tar.xz'
     assert hashlib.sha256(tar.read_bytes()).hexdigest()=="e798599612f4bb71333a3397ab0d095fd62214e115aea45aa858a145fc72d67e"
@@ -163,6 +187,7 @@ if __name__=="__main__":
     assert qa['sha'](helper["MESH"])==helper["MESH_SHA"]
     client=runpy.run_path(str(helper['MESH']))['PinnedSSH']
     configs=json.loads(helper['CONNECTIONS'].read_text(encoding="utf-8-sig"))
+    if rotated:configs={f"node{i}":configs[f"node{i%3+1}"] for i in (1,2,3)}
     code=subprocess.check_output(["node","-e","""
     require('esbuild').build({entryPoints:['../../tests/attachment-six-codec.mjs'],
         bundle:true,format:'cjs',platform:'node',write:false,plugins:[{name:'lab',setup(build){
@@ -172,4 +197,4 @@ if __name__=="__main__":
         }}]}).then(bundle=>process.stdout.write(bundle.outputFiles[0].contents));
     """],cwd=repo/'ui/altnet-ui')
     (out/"codec.cjs").write_bytes(code)
-    step(size,name,lost,reserve)
+    step(size,name,lost,reserve,keeper,rotated)
