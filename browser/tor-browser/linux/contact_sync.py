@@ -761,6 +761,9 @@ class Sync:
             challenge=secrets.token_hex(32)
             await self.write(w,{"challenge":challenge})
             hello=await self.read(reader)
+            if hello.get("mend1") is True:
+                from keeper_client import repair_request
+                return await repair_request(self,hello,challenge,reader,w)
             p=self.auth[hello["tag"]]
             check(not p.get("own") or "meet1" not in hello)
             if hello.get("copy1") is True:

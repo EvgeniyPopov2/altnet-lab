@@ -68,7 +68,7 @@ def scoped(key,pin,custodian,reader):
 
 
 def address(data):
-    check(type(data) is dict and set(data)=={"address","pin","until"})
+    check(type(data) is dict and (set(data)=={"address","pin","until"} or (set(data)=={"address","pin","until","inbox"} and data["inbox"] is True)))
     check(isinstance(data["address"],str) and type(data["until"]) is int and
           time.time()<data["until"]<=time.time()+store.TTL+90)
     return route(data["address"],data["pin"])+(PORT,)
@@ -85,9 +85,10 @@ def remember(sync,p,value):
 async def retrieve(copies,p,query):
     sync=copies.sync
     check(not p["own"] and copies.idle())
-    eligible=query.get("mode") in ("forward","proof","index","probe","share")
+    capacity=query.get("mode") in ("capacity","stripeCapacity","sixCapacity","reserveCapacity")
+    eligible=capacity or query.get("mode") in ("forward","proof","index","probe","share")
     entry=sync.mail.get(SLOT,p["dev"]) if eligible and getattr(sync,"mail",None) else None
-    if entry:
+    if entry and (not capacity or (entry.get("inbox") and "target" in query)):
         try:
             chosen=address(entry)
             peer=dict(p,route=chosen,key=scoped(p["key"],chosen[1],p["dev"],sync.self_device))
@@ -98,7 +99,7 @@ async def retrieve(copies,p,query):
         except ERRORS:
             pass
     check(p.get("route") and sync.peers.get(p["dev"]) is p and copies.idle())
-    return await sync.fetch_copy(p,None,None,attachment=query)
+    return await sync.fetch_copy(p,None,None,attachment={"mode":query["mode"]} if capacity else query)
 
 
 def snapshot(owner):
@@ -161,11 +162,141 @@ def report(owner,device,ready):
         db.execute("INSERT OR REPLACE INTO keeper_status VALUES(?,?,?)",(device,ready,int(time.time())))
 
 
+def repair_base(key,source,destination):
+    return mac(key,"altnet-keeper-repair-v1:"+source+":"+destination)
+
+
+async def repair_request(sync,hello,challenge,r,w):
+    # Отдельная область полномочий. Этот вход не участвует в обмене
+    # сообщениями, изменении адресов, встречах или запросах личных файлов.
+    check(set(hello)=={"mend1","tag","until","nonce","proof"} and valid_id(hello["tag"]) and valid_id(hello["nonce"]))
+    check(type(hello["until"]) is int and time.time()<hello["until"]<=time.time()+store.TTL+90)
+    p=next((v for v in sync.peers.values() if not v["own"] and store.peer_key(v["id"],v["dev"])==hello["tag"]),None)
+    check(p and sync.copies)
+    key=mac(repair_base(p["key"],p["dev"],sync.self_device),str(hello["until"]))
+    check(hmac.compare_digest(b64(mac(key,"mend-login:"+challenge+sync.local_pin)),hello["proof"]))
+    await sync.write(w,{"proof":b64(mac(key,"mend-server:"+hello["nonce"]+challenge+sync.local_pin))})
+    request=await sync.read(r)
+    check(set(request)=={"attachment"} and request["attachment"]["mode"] in ("share","probe"))
+    check(sync.peers.get(p["dev"]) is p and time.time()<hello["until"])
+    await sync.copies.send(p,request,w)
+    await asyncio.wait_for(r.read(1),8)
+
+
+def delegated(owner,device):
+    with closing(store.database("fast",owner)) as db:
+        cfg=db.execute("SELECT peers,changed FROM keeper_inbox WHERE device=? AND enabled=1",(device,)).fetchone()
+        quota,mode,paused=store.preferences(db)
+        if not cfg or paused or not mode or quota<1024 or not store.duty(db)["permanent"]:return [],0
+        # Срок нельзя продлевать без свежего решения интерфейса о доверии.
+        deadline=cfg[1]//3600*3600+store.TTL
+        return (json.loads(cfg[0]),deadline) if deadline>time.time()+30 else ([],0)
+
+
+def inbox_request(c,cfg,allowed,deadline):
+    sync=c.sync
+    owner=store.peer_key(c.owner,sync.self_device)
+    records=[]
+    notices={}
+    for p in sync.peers.values():
+        peer=store.peer_key(p["id"],p["dev"])
+        if p["own"] or peer not in allowed:continue
+        routes=[]
+        if getattr(sync,"mail",None):
+            dst=sync.mail.get(SLOT,p["dev"])
+            if dst and dst.get("inbox") is True:routes.append(address(dst))
+        if p.get("route"):routes.append(route(*p["route"])+(17908,))
+        key=scoped(p["key"],cfg["pin"],sync.self_device,p["dev"])
+        records.append(dict(peer=peer,tag=b64(mac(key,"peer:"+p["dev"])),key=key.hex(),
+            inbound=repair_base(p["key"],p["dev"],sync.self_device).hex(),caller=owner,
+            outbound=mac(repair_base(p["key"],sync.self_device,p["dev"]),str(deadline)).hex(),routes=routes))
+        notices[p["dev"]]=dict(address=cfg["address"],pin=cfg["pin"],until=deadline,inbox=True)
+    return dict(owner=owner,until=deadline or int(time.time())+600,peers=records),notices
+
+
+def incoming_report(owner,device,stats,until):
+    check(all(type(stats[k]) is int and 0<=stats[k]<=32 for k in ("peers","ready","total")))
+    with closing(store.database("fast",owner)) as db,db:
+        db.execute("INSERT OR REPLACE INTO keeper_report VALUES(?,?,?,?,?)",
+                   (device,stats["peers"],stats["ready"],stats["total"],until))
+
+
+def scheduled(owner,permitted):
+    with closing(store.database("fast",owner)) as db:
+        jobs=[]
+        for i,h,t,until,size,d,peer in db.execute("""SELECT id,header,peer,expires,size,digest,places.helper
+            FROM items JOIN tasks USING(id) JOIN places USING(id)
+            WHERE outgoing=1 AND automatic=1 AND paused=0 AND expires>? ORDER BY items.rowid DESC""",(int(time.time()),)):
+            if peer not in permitted:continue
+            job=store.offer(db,i,h,t,until,size,d,1,peer)
+            plan=job.setdefault("plan",None)
+            if plan and plan["lane"]>=len(plan["hashes"]):continue
+            jobs.append((peer,job))
+            if len(jobs)>=256:break
+        return jobs
+
+
+def read_outgoing(owner,peer,job,pos,span):
+    with closing(store.database("fast",owner)) as db:
+        db.execute("BEGIN")
+        i=job["id"]
+        check(db.execute("""SELECT 1 FROM items JOIN places USING(id)
+            WHERE id=? AND helper=? AND automatic=1 AND outgoing=1 AND paused=0 AND expires>?""",
+            (i,peer,int(time.time()))).fetchone())
+        return b"".join(store.offline_request(db,peer,dict(mode="pick",id=i,part=j)) for j in range(pos,pos+span))
+
+
+async def push(c,p,dst,job):
+    sync=c.sync
+    chosen=address(dst)
+    key=scoped(p["key"],chosen[1],p["dev"],sync.self_device)
+    def allowed():
+        check(c.idle() and c.window.allows(True) and sync.peers.get(p["dev"]) is p)
+        check(sync.mail.get(SLOT,p["dev"])==dst and time.time()<dst["until"])
+    allowed()
+    await c.window.require_budget(upload=True)
+    r,w=await sync.open_peer(chosen)
+    try:
+        challenge=(await sync.read(r))["challenge"]
+        check(valid_id(challenge))
+        nonce=secrets.token_hex(32)
+        await sync.write(w,dict(copy1=True,nonce=nonce,tag=b64(mac(key,"peer:"+sync.self_device)),
+            proof=b64(mac(key,"copy-login:"+challenge+chosen[1]))))
+        check(hmac.compare_digest((await sync.read(r))["proof"],b64(mac(key,"copy-server:"+nonce+challenge+chosen[1]))))
+        allowed()
+        await sync.write(w,dict(offer=job))
+        state=await sync.read(r)
+        count=len(job["plan"]["hashes"]) if job["plan"] else 1
+        width=store.CHUNK if count==1 else store.width_of(count)
+        total=(job["size"]+width-1)//width
+        for _ in range(128):
+            if state["ready"]:return True
+            pos=state["pos"]
+            check(type(pos) is int and 0<=pos<total<=store.MAX_PARTS)
+            span=min(8,total-pos)
+            allowed()
+            payload=await asyncio.to_thread(read_outgoing,c.owner,store.peer_key(p["id"],p["dev"]),job,pos,span)
+            for off in range(0,len(payload),store.CHUNK):
+                n=min(store.CHUNK,len(payload)-off)
+                await c.window.resources.pace(n,True)
+                await c.window.debit(n,True)
+            allowed()
+            await sync.write(w,dict(pos=pos,length=len(payload)))
+            w.write(payload)
+            await asyncio.wait_for(w.drain(),15)
+            c.outgoingBytes+=len(payload)
+            state=await sync.read(r)
+            check(type(state["pos"]) is int and pos<state["pos"]<=total)
+        return state["ready"]
+    finally:w.close()
+
+
 class Publisher:
     def __init__(self,copies):
         self.copies=copies
         self.task=None
         self.due=0
+        self.sent={}
         self.routes={}
 
     def notice(self,peer):
@@ -182,13 +313,41 @@ class Publisher:
         c=self.copies
         try:
             cfg=configuration(c.owner,c.sync.self_device)
-            if not cfg:
-                self.routes={}
-                return
-            await asyncio.wait_for(self.publish(cfg),150)
+            if not cfg:self.routes={}
+            else:await asyncio.wait_for(self.publish(cfg),150)
         except ERRORS:
             with suppress(*ERRORS):await asyncio.to_thread(report,c.owner,c.sync.self_device,-1)
             self.due=time.monotonic()+30
+        if c.idle():
+            with suppress(*ERRORS):await self.deliver()
+
+    async def deliver(self):
+        c=self.copies
+        sync=c.sync
+        if not getattr(sync,"mail",None) or not c.window.allows(True):return
+        peers={}
+        for p in sync.peers.values():
+            if p["own"]:continue
+            dst=sync.mail.get(SLOT,p["dev"])
+            if dst and dst.get("inbox") is True:peers[store.peer_key(p["id"],p["dev"])]=(p,dst)
+        if not peers:return
+        jobs=await asyncio.to_thread(scheduled,c.owner,peers)
+        now=time.monotonic()
+        self.sent={k:v for k,v in self.sent.items() if v>now}
+        for peer,job in jobs:
+            p,dst=peers[peer]
+            token=(peer,job["id"],dst["pin"])
+            if token in self.sent:continue
+            self.sent[token]=now+60
+            try:
+                if await asyncio.wait_for(push(c,p,dst,job),120):
+                    self.sent[token]=now+900
+                else:self.sent.pop(token,None)
+                self.due=time.monotonic()+1
+                break
+            except ERRORS:
+                self.due=time.monotonic()+5
+                break
 
     async def close(self):
         if self.task:
@@ -218,11 +377,17 @@ class Publisher:
         check(c.idle())
         # При неопределённом тарифе сохраняем прежние поручения, новые байты
         # не отправляем. Отзыв остаётся возможным через управляющий запрос.
-        if jobs and not enabled:return
-        if jobs:check(c.window.allows(True))
+        allowed,deadline=await asyncio.to_thread(delegated,c.owner,sync.self_device)
+        if (jobs or allowed) and not c.window.allows(True):return
+        request,notices=inbox_request(c,cfg,allowed,deadline)
         r,w=await publisher(sync,cfg)
-        notices={}
         try:
+            await sync.write(w,request)
+            stats=await sync.read(r)
+            await asyncio.to_thread(incoming_report,c.owner,sync.self_device,stats,deadline)
+            if jobs and not enabled:
+                self.routes=notices
+                return
             await sync.write(w,{"keep":[job["id"] for job,_ in jobs]})
             await sync.read(r)
             calls=0
@@ -252,6 +417,7 @@ class Publisher:
                     calls+=1
                 for peer in readers:
                     dev=peer["dev"]
+                    if notices.get(dev,{}).get("inbox"):continue
                     notices[dev]=dict(address=cfg["address"],pin=cfg["pin"],
                                       until=max(job["until"],notices.get(dev,{}).get("until",0)))
             if self.routes!=notices:

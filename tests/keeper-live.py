@@ -19,11 +19,88 @@ class Offline:
             c.tokens={}
             c.own_hash=""
             for tag,p in c.auth.items():
-                p.update(auth=tag,tx=tag,rx=tag,next=0)
+                p.update(auth=tag,tx=tag,rx=tag,next=0,last=0,delay=2)
                 c.tokens[p["dev"]]=""
             c.network=sync.NetworkInvitations(c)
             c.meeting=sync.Meeting(c)
         return True
+
+    async def enroll(self,k,grant):
+        assert k in (1,2,5)
+        c=self.clients[k]
+        if grant:
+            path=Path.cwd()/("setup-"+str(k))
+            path.write_text(json.dumps(grant))
+            keeper.link(path,self.tags[k],True)
+            path.unlink()
+        delegates=[tag for j,tag in enumerate(self.tags) if j!=k]
+        self.local(k,k,"settings",quota=1024,permanent=True,mode=2,paused=False,
+                   background=100,autonomous=True,delegates=delegates)
+        await c.copies.keeper.update()
+        info=json.loads(self.local(k,k,"usage"))["keeper"]
+        assert info["paired"] and info["autonomous"] and info["active"]==7 and info["ready"]>=0
+        return dict(role=k,active=info["active"],ready=info["ready"])
+
+    async def learn(self,k,other):
+        c=self.clients[k]
+        for j in other:
+            p=c.peers[self.ids[j]]
+            original=c.open_peer
+            dial=sync.Sync.open_peer
+            c.open_peer=MethodType(FunctionType(dial.__code__,dict(dial.__globals__,PORT=self.routes[j][2])),c)
+            try:await c.exchange(p)
+            finally:c.open_peer=original
+            assert c.mail.get(keeper.SLOT,p["dev"])["inbox"]
+        if k in (6,7):
+            for j in other:c.peers[self.ids[j]]["route"]=None
+        return True
+
+    async def intake(self,verify):
+        c=self.clients[6]
+        if not verify:
+            for j in (1,5):
+                p=c.peers[self.ids[j]]
+                assert p["route"] is None
+                capacity=await keeper.retrieve(c.copies,p,dict(mode="sixCapacity",target=self.tags[7]))
+                assert int(capacity)>0
+            return True
+        [offer]=json.loads(self.local(6,7,"outbox"))
+        sent=c.copies.outgoingBytes
+        expected=2*self.total*(98312 if self.cfg.get("three") else 49156)
+        # Теряем подтверждение первых восьми блоков. Повторный запуск
+        # штатного планировщика должен запросить именно следующую позицию.
+        tag=self.tags[5]
+        peer=c.peers[self.ids[5]]
+        dst=c.mail.get(keeper.SLOT,peer["dev"])
+        [(target,job)]=keeper.scheduled(c.copies.owner,{tag})
+        assert target==tag
+        original=c.read
+        interrupted=False
+        async def disconnect(reader):
+            nonlocal interrupted
+            reply=await original(reader)
+            if reply.get("pos")==8:
+                interrupted=True
+                raise ConnectionResetError()
+            return reply
+        c.read=disconnect
+        try:
+            await keeper.push(c.copies,peer,dst,job)
+        except ConnectionResetError:
+            assert interrupted
+        finally:c.read=original
+        assert interrupted
+        for _ in range(4):
+            task=c.copies.keeper
+            task.due=0
+            task.tick()
+            await task.task
+            if c.copies.outgoingBytes-sent>=expected:break
+        assert c.copies.outgoingBytes-sent==expected
+        for j in (1,5):
+            data=await keeper.retrieve(c.copies,c.peers[self.ids[j]],dict(mode="proof",id=offer["id"]))
+            assert data.decode()==offer["hashes"][self.members.index(self.tags[j])]
+        return dict(confirmed=[1,5],bytes=c.copies.outgoingBytes-sent,lostAckAt=8,noRetransmit=True)
 
     async def publish(self,k,grant):
         assert self.n==1 and k in (2,3)
@@ -82,7 +159,8 @@ class Offline:
         return True
 
     async def get(self,k,other,**req):
-        if k!=7 or other not in (2,3):return await super().get(k,other,**req)
+        selected=(2,5) if self.cfg.get("autonomous") else (2,3)
+        if k!=7 or other not in selected:return await super().get(k,other,**req)
         c=self.clients[7]
         assert c.peers[self.ids[other]]["route"] is None
         api=c.copies

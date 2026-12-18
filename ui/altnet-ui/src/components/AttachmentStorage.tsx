@@ -8,6 +8,12 @@ import {fmt} from "./storageFormat";
 
 const changed="altnet-custody-settings";
 
+async function trustedDevices(){
+  const peers=helperDevices("fast",[]).filter(p=>trusted("fast",p))
+    .sort((a,b)=>a.device.localeCompare(b.device)).slice(0,24);
+  return Promise.all(peers.map(peerTag));
+}
+
 // В фоне работает только один приём. Источник должен быть явно отмечен,
 // а устройство получателя уже знакомо хранителю. Опрос не обходит расписание сети.
 export function CustodyAgent({profile}:{profile:Profile}){
@@ -23,6 +29,11 @@ export function CustodyAgent({profile}:{profile:Profile}){
       let delay=document.hidden?120000:30000;
       try{
         const policy=await storagePolicy(profile);
+        if(profile==="fast"&&policy.keeper?.paired&&policy.keeper.autonomous){
+          const delegates=await trustedDevices();
+          if(c.signal.aborted)return;
+          await storagePolicy(profile,"usage",{delegates});
+        }
         if(!policy.mode||policy.paused){delay=180000;return;}
         if(!policy.enabled){delay=120000;return;}
         const contacts=helperDevices(profile,[]);
@@ -71,7 +82,7 @@ export function CustodyAgent({profile}:{profile:Profile}){
 
 export function AttachmentStorage({profile}:{profile:Profile}){
   const [value,setValue]=useState<StoragePolicy>();
-  const [draft,setDraft]=useState<Pick<StoragePolicy,"mode"|"quota"|"paused"|"background"|"permanent">>();
+  const [draft,setDraft]=useState<Pick<StoragePolicy,"mode"|"quota"|"paused"|"background"|"permanent"|"autonomous">>();
   const [busy,wait]=useState(false),[notice,say]=useState(""),[confirm,ask]=useState(false);
   useEffect(()=>{
     let live=true;
@@ -84,6 +95,7 @@ export function AttachmentStorage({profile}:{profile:Profile}){
   if(!workspaceRecords()?.linuxSites)return null;
   const settings=draft??value;
   const keeper=profile==="fast"?value?.keeper:undefined;
+  const autonomous=!!(draft?.autonomous??keeper?.autonomous);
   const tiered=!!settings?.mode&&settings.quota>=1024;
   const extra=tiered?settings!.quota-1024:0;
   async function save(purge=false){
@@ -91,7 +103,8 @@ export function AttachmentStorage({profile}:{profile:Profile}){
     wait(true);say("");
     try{
       const {mode,quota,paused}=settings;
-      setValue(await storagePolicy(profile,purge?"purge":"settings",{mode,quota,paused,background:settings.background??0,permanent:tiered&&!!settings.permanent}));
+      setValue(await storagePolicy(profile,purge?"purge":"settings",{mode,quota,paused,background:settings.background??0,permanent:tiered&&!!settings.permanent,
+        ...(keeper?.paired?{autonomous:tiered&&!!settings.permanent&&autonomous,delegates:autonomous?await trustedDevices():[]}:{})}));
       setDraft(undefined);ask(false);
       say(purge?"Зашифрованные копии удалены.":"Настройки сохранены");
       window.dispatchEvent(new Event(changed));
@@ -131,7 +144,7 @@ export function AttachmentStorage({profile}:{profile:Profile}){
       <div className="nc-duty">
         <label><input type="checkbox" data-custody-duty disabled={!tiered} checked={tiered&&!!settings.permanent}
           onChange={e=>setDraft({...settings,permanent:e.target.checked})}/>Дежурный хранитель</label>
-        <small>{tiered?"Для приёма новых копий и ремонта держите профиль открытым. Резерв может заменить до двух хранителей.":"Включите автоматическую помощь и выделите от 1 ГиБ. Дежурство работает при открытом профиле."}</small>
+        <small>{tiered?"Резерв может заменить до двух хранителей. Для работы без открытого профиля подключите ПК или NAS.":"Включите автоматическую помощь и выделите от 1 ГиБ. Дежурство работает при открытом профиле."}</small>
         {keeper&&<div className="nc-keeper" data-keeper-paired={keeper.paired}>
           <div className="nc-effective"><b>ПК или NAS</b><span>{keeper.paired?"Привязан":"Не привязан"}</span></div>
           {keeper.paired?<small role="status">{keeper.checked?
@@ -140,6 +153,14 @@ export function AttachmentStorage({profile}:{profile:Profile}){
             <details><summary>Как подключить</summary><small>Установите службу AltNet Keeper. Для привязки используйте личный файл службы и этот код быстрого профиля.</small>
               <code>{keeper.scope}</code></details>}
           <small>Дежурство передаёт привязанной службе готовые зашифрованные автокопии. Их можно получить после закрытия приложения. У службы отдельные лимиты.</small>
+          {keeper.paired&&<>
+            <label><input type="checkbox" data-keeper-inbox disabled={!tiered||!settings.permanent}
+              checked={tiered&&!!settings.permanent&&autonomous}
+              onChange={e=>setDraft({...settings,autonomous:e.target.checked})}/>Автономный приём и ремонт</label>
+            <small>До 24 доверенных устройств получат адрес службы. Она сможет принимать и восстанавливать части до 7 дней без входа в профиль. Действуют отдельные лимиты и тариф сети хранителя.</small>
+            {!!keeper.active&&<small role="status">Доступ до {new Date((keeper.until??0)*1000).toLocaleString("ru-RU")} · устройств {keeper.active} · готово {keeper.stored} из {keeper.total}</small>}
+            {autonomous&&!keeper.active&&<small>Нет подтверждённых разрешений. Проверьте соединение и отметки «Доверяю».</small>}
+          </>}
           {keeper.paired&&<small>Выключение отправляет запрос на отзыв при следующей связи. Для немедленной остановки выключите службу на хранителе.</small>}
         </div>}
         <div className="nc-effective"><b>Помощь за месяц</b><span>{fmt((value.incoming??0)+(value.outgoing??0))} / {value.background?fmt(value.background*1048576):"без лимита"}</span></div>

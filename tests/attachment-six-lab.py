@@ -77,7 +77,7 @@ class Run:
         self.clients={}
         self.servers={}
         self.roles={1:[2,3,6],2:[0,1,7],3:[4,5]}[self.n]
-        self.members=self.tags[:6]+self.tags[8:]
+        self.members=[self.tags[i] for i in (2,1,5)] if cfg.get("three") else self.tags[:6]+self.tags[8:]
         if len(self.ids)==10 and self.n!=3:self.roles.append(7+self.n)
         self.misses=[]
         self.ctx,self.certificate=cert()
@@ -96,7 +96,7 @@ class Run:
             conn.copies=FastCopies(conn,{})
             conn.auth={}
             self.clients[k]=conn
-            self.servers[k]=await asyncio.start_server(conn.receive,self.address,17908+k,ssl=self.ctx,ssl_handshake_timeout=5)
+            self.servers[k]=await asyncio.start_server(conn.receive,self.address,17908 if self.cfg.get("autonomous") and k==3 else 17908+k,ssl=self.ctx,ssl_handshake_timeout=5)
         return dict(ports={k:s.sockets[0].getsockname()[1] for k,s in self.servers.items()},pin=sync.pin(self.certificate))
 
     def link(self,cfg):
@@ -147,17 +147,18 @@ class Run:
         self.local(k,6,"settings",quota=1024,mode=2,paused=False)
         self.local(k,6,"held",automatic=True)
         [item]=json.loads(await self.get(k,6,mode="offers"))
-        assert item["plan"]["lane"]==k and len(item["plan"]["hashes"])==6 and item["plan"]["members"]==self.members
+        count=3 if self.cfg.get("three") else 6
+        assert item["plan"]["lane"]==self.members.index(self.tags[k]) and len(item["plan"]["hashes"])==count and item["plan"]["members"]==self.members
         assert self.local(k,6,"keep",**item)==b"0"
         size=0
         for pos in range(0,self.total,8):
-            self.local(k,6,"allow",id=item["id"],automatic=True,size=min(8,self.total-pos)*store.CHUNK//4)
+            self.local(k,6,"allow",id=item["id"],automatic=True,size=min(8,self.total-pos)*store.width_of(count))
             data=await self.get(k,6,mode="pick",id=item["id"],part=pos,span=min(8,self.total-pos))
             size+=len(data)
             result=self.local(k,6,"seal",data,part=pos,id=item["id"],automatic=True)
             if pos%2048==0:emit(progress=pos,lane=k)
         assert result==b"done" and size==item["size"]
-        return dict(lane=k,bytes=size)
+        return dict(lane=item["plan"]["lane"],bytes=size)
 
     async def proofs(self):
         [outgoing]=json.loads(self.local(6,7,"outbox"))
@@ -304,6 +305,9 @@ async def main():
         elif cmd=="standby":result=await lab.standby(cfg["k"])
         elif cmd in ("heal","finishRepair"):result=await lab.heal(cfg["k"],cmd=="finishRepair")
         elif cmd=="restartRepair":result=await lab.heal(cfg["k"],False,True)
+        elif cmd=="enroll":result=await lab.enroll(cfg["k"],cfg.get("grant"))
+        elif cmd=="learn":result=await lab.learn(cfg["k"],cfg["other"])
+        elif cmd=="intake":result=await lab.intake(cfg["verify"])
         elif cmd=="publish":result=await lab.publish(cfg["k"],cfg["grant"])
         elif cmd=="announce":result=await lab.announce()
         elif cmd=="denied":result=await lab.denied()

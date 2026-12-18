@@ -56,6 +56,9 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const auth=accountService.fileContact(profile,peer.id,peer.device);
     const valid=()=>{guard();auth.check();if(!trusted(profile,peer)&&action!=="share"&&action!=="probe")throw Error();};
     valid();
+    if(profile==="fast"&&["capacity","stripeCapacity","sixCapacity","reserveCapacity"].includes(action)){
+      details={...details,target:await peerTag({id:issuer,device})};valid();
+    }
     const [result]=await api!.batch("contact-attachments",[{op:"attachment",key:action,
       value:{...details,profile,issuer:peer.id,device:peer.device}}]);
     valid();

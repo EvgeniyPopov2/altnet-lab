@@ -37,6 +37,103 @@ class Keeper(unittest.TestCase):
         self.v.begin(self.meta)
         self.v.append(self.id,0,self.data)
 
+    def authorize(self):
+        self.v.quota=30*keeper.MONTH
+        self.v.budget=40*keeper.MONTH
+        self.owner="f"*64
+        self.until=int(time.time())+400
+        self.people=[dict(peer=key*64,tag=key*43,key=key*64,caller=self.owner,
+                          inbound="e"*64,outbound="d"*64,routes=[["201::2","9"*64,17908]])
+                     for key in "ab01234"]
+        self.v.authorize(self.owner,self.until,self.people)
+        self.wire=8*keeper.MONTH+173
+        self.blocks=(self.wire+keeper.UNIT-1)//keeper.UNIT
+        self.parts=os.urandom(self.width*self.blocks)
+        h=hashlib.sha256(self.meta["header"].encode()+self.parts).hexdigest()
+        self.offer=dict(id=self.id,target="b"*64,header=self.meta["header"],until=self.until,
+                        automatic=True,size=len(self.parts),digest=h,plan=dict(lane=5,wire=self.wire,
+                        hashes=["c"*64]*5+[h],members=[k*64 for k in "01234f"]))
+
+    def test_scoped_intake_and_revoke(self):
+        self.authorize()
+        tag="a"*43
+        self.assertGreater(int(self.v.read(tag,dict(mode="sixCapacity",target="b"*64))),0)
+        self.assertEqual(self.v.admit(tag,self.offer),dict(pos=0,ready=False))
+        self.v.pending(tag,self.id,0,self.width)
+        self.v.append(self.id,0,self.parts[:self.width])
+        self.assertEqual(self.v.admit(tag,self.offer)["pos"],1)
+        with self.assertRaises(ValueError):self.v.pending("b"*43,self.id,1,self.width)
+        self.v.sync([],reset=False)
+        self.assertEqual(self.v.counts()["total"],1)
+        self.v.authorize(self.owner,self.until,self.people[1:])
+        self.assertEqual(self.v.counts()["total"],0)
+        with self.assertRaises(ValueError):self.v.pending(tag,self.id,1,self.width)
+        with self.assertRaises(ValueError):self.v.admit(tag,self.offer)
+        with self.assertRaises(ValueError):self.v.reader_key(tag)
+
+    def test_expired_role_closed_before_prune(self):
+        self.authorize()
+        data=b"a"*75
+        offer=dict(self.offer,plan=None,size=len(data),until=self.until+80,
+                   digest=hashlib.sha256(self.offer["header"].encode()+data).hexdigest())
+        self.v.admit("a"*43,offer)
+        self.v.append(self.id,0,data)
+        self.assertEqual(self.v.read("a"*43,dict(mode="proof",id=self.id)),offer["digest"].encode())
+        with patch.object(keeper.time,"time",return_value=self.until+1):
+            with self.assertRaises(ValueError):self.v.reader_key("b"*43)
+            self.assertEqual(self.v.read("b"*43,dict(mode="index")),b"[]")
+            self.v.prune()
+            self.assertEqual(self.v.counts()["total"],0)
+
+    def test_unknown_sender_wrong_role_or_recipient(self):
+        self.authorize()
+        for bad in (dict(target="8"*64),dict(origin="8"*64),dict(automatic=False),
+                    dict(access=self.meta["access"]),dict(plan=dict(self.offer["plan"],lane=0)),
+                    dict(plan=dict(self.offer["plan"],members=["c"*64]*6)),dict(size=self.width)):
+            with self.assertRaises(ValueError):self.v.admit("a"*43,dict(self.offer,**bad))
+        with self.assertRaises(ValueError):self.v.admit("9"*43,self.offer)
+        with self.assertRaises(ValueError):self.v.admit("b"*43,self.offer)
+        self.assertEqual(self.v.counts()["total"],0)
+
+    def test_damage_only_requests_gaps(self):
+        self.authorize()
+        self.v.admit("a"*43,self.offer)
+        for pos in range(0,self.blocks,8):
+            self.v.append(self.id,pos,self.parts[pos*self.width:(pos+8)*self.width])
+        with self.v.db:
+            self.v.db.execute("DELETE FROM blocks WHERE pos IN (0,1,39)")
+            self.v.db.execute("UPDATE blocks SET data=? WHERE pos=20",(b"?"*self.width,))
+        [(i,row,members)]=self.v.inspect()
+        self.assertEqual(self.v.counts()["ready"],0)
+        for pos,n in [(0,2),(20,1),(39,1)]:
+            self.assertEqual(self.v.gap(i,row),(pos,n,self.width))
+            self.v.append(i,pos,self.parts[pos*self.width:(pos+n)*self.width])
+        self.assertEqual(self.v.counts()["ready"],1)
+        self.assertEqual(self.v.read("0"*43,dict(mode="probe",origin=self.origin,id=i)),b"5")
+        with self.assertRaises(ValueError):self.v.read("0"*43,dict(mode="forward",origin=self.origin,id=i,part=0))
+
+    def test_repair_all_missing_lanes(self):
+        import itertools
+        for n,k in [(6,4),(3,2)]:
+            parts=store.split_block(os.urandom(keeper.UNIT),n)
+            for picked in itertools.combinations(range(n),k):
+                for lost in set(range(n))-set(picked):
+                    self.assertEqual(keeper.restore(n,lost,picked,[parts[j] for j in picked]),parts[lost])
+            with self.assertRaises(ValueError):keeper.restore(n,n-1,[0]*k,[parts[0]]*k)
+
+    def test_only_mesh_fixed_ports_and_separate_auth(self):
+        self.authorize()
+        for addr,port in (("::1",17908),("127.0.0.1",17923),("201::2%eth0",17923),("2001::1",17908),("202::1",22)):
+            with self.assertRaises(ValueError):
+                self.v.authorize(self.owner,self.until,[dict(self.people[0],routes=[[addr,"d"*64,port]])])
+        self.assertEqual(self.v.counts()["peers"],7)
+        raw=os.urandom(32)
+        a,b="a"*64,"b"*64
+        derived=client.repair_base(raw,a,b)
+        self.assertNotEqual(derived,client.repair_base(raw,b,a))
+        self.assertNotEqual(derived,client.scoped(raw,"d"*64,a,b))
+        self.assertNotEqual(contacts.mac(derived,str(self.until)),contacts.mac(derived,str(self.until+1)))
+
     def test_partial_restart_and_expiry(self):
         self.v.begin(self.meta)
         self.v.append(self.id,0,self.data[:self.width])

@@ -29,7 +29,7 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         head=b"\xa2\x65roots\x81\xd8\x2a\x58\x25\x00"+raw+b"\x67version\x01"
         self.data=bytes([len(head)])+head+bytes([len(raw)+1])+raw+block
         self.id="a"*64
-        self.peers=[dict(id=str(n)*64,dev=str(n)*64,route=True) for n in range(1,5)]
+        self.peers=[dict(id=str(n)*64,dev=str(n)*64,route=True,own=False) for n in range(1,5)]
         self.sync=SimpleNamespace(me=dict(id=self.id),peers={p["dev"]:p for p in self.peers},
             lobby=SimpleNamespace(room=False,route_current=lambda:True),fetch_copy=AsyncMock(return_value=self.data))
         self.manager=fast.FastCopies(self.sync,{i:[self.cid] for i in [*self.sync.peers,self.id]})
@@ -40,25 +40,25 @@ class Fast(unittest.IsolatedAsyncioTestCase):
     async def test_attachment_refresh_does_not_consume_proof_or_block_other_device(self):
         started=asyncio.Event()
         async def fetch(peer,*args,attachment):
-            if attachment=="list":
+            if attachment.get("list"):
                 started.set()
                 await release.wait()
-            return attachment.encode()
+            return ("list" if attachment.get("list") else attachment["mode"]).encode()
         release=asyncio.Event()
         self.sync.fetch_copy=fetch
         cmd=self.manager.command
         def ask(n,**arg):
             return cmd(dict(op="attachment",issuer=self.peers[n]["id"],device=self.peers[n]["dev"],**arg))
-        first=await ask(0,query="list")
+        first=await ask(0,query={"list":True})
         await asyncio.wait_for(started.wait(),1)
-        second=await ask(0,query="proof")
-        other=await ask(1,query="other")
+        second=await ask(0,query={"mode":"proof","id":"c"*64})
+        other=await ask(1,query={"mode":"index"})
         self.assertEqual(await ask(1,**first),{})
-        self.assertEqual(await ask(2,query="busy"),{})
+        self.assertEqual(await ask(2,query={"mode":"index"}),{})
         await asyncio.wait_for(self.manager.file_jobs[other["ticket"]][0],1)
         self.assertEqual(await ask(0,**second),{"waiting":True})
         release.set()
-        for i,ticket,payload in [(0,second,b"proof"),(0,first,b"list"),(1,other,b"other")]:
+        for i,ticket,payload in [(0,second,b"proof"),(0,first,b"list"),(1,other,b"index")]:
             await asyncio.wait_for(self.manager.file_jobs[ticket["ticket"]][0],1)
             self.assertEqual((await ask(i,**ticket))["chunk"],base64.urlsafe_b64encode(payload).decode().rstrip("="))
             self.assertEqual(await ask(i,**ticket),{})

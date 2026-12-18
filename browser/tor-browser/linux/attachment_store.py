@@ -297,6 +297,8 @@ def database(profile, owner):
         INSERT OR IGNORE INTO policy VALUES(1,128,0,0);
         CREATE TABLE IF NOT EXISTS duty(singleton INTEGER PRIMARY KEY,permanent INTEGER,cap INTEGER,month TEXT,received INTEGER,sent INTEGER);
         INSERT OR IGNORE INTO duty VALUES(1,0,0,'',0,0);
+        CREATE TABLE IF NOT EXISTS keeper_inbox(device TEXT PRIMARY KEY,enabled INTEGER,peers TEXT,changed INTEGER);
+        CREATE TABLE IF NOT EXISTS keeper_report(device TEXT PRIMARY KEY,active INTEGER,ready INTEGER,total INTEGER,until INTEGER);
         CREATE TABLE IF NOT EXISTS keeper_status(device TEXT PRIMARY KEY,ready INTEGER,checked INTEGER);
         CREATE TABLE IF NOT EXISTS auto_copies(id TEXT PRIMARY KEY REFERENCES copies(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS stripes(id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,plan TEXT NOT NULL);
@@ -608,7 +610,23 @@ def local(command, data):
             state=store_settings(db,command)
             if command["profile"]=="fast" and command["issuer"]==command["owner"]:
                 info=dict(scope=peer,paired=(Path.home()/".config/altnet-keeper"/(peer+".json")).is_file())
-                row=db.execute("SELECT ready,checked FROM keeper_status WHERE device=?",(command["device"],)).fetchone()
+                dev=command["device"]
+                if action=="purge":db.execute("DELETE FROM keeper_inbox")
+                prior=db.execute("SELECT enabled,peers FROM keeper_inbox WHERE device=?",(dev,)).fetchone()
+                enabled=bool(prior and prior[0])
+                if action=="settings":
+                    enabled=command.get("autonomous",enabled) and duty(db)["permanent"]
+                    check(type(enabled) is bool and (not enabled or info["paired"]))
+                peers=command.get("delegates")
+                if peers is not None or action=="settings":
+                    if peers is None:peers=json.loads(prior[1]) if prior else []
+                    check(type(peers) is list and len(peers)<=24 and all(ident(k)!=peer for k in peers))
+                    if not enabled:peers=[]
+                    db.execute("INSERT OR REPLACE INTO keeper_inbox VALUES(?,?,?,?)",(dev,int(enabled),json.dumps(sorted(set(peers))),now))
+                info["autonomous"]=enabled
+                stats=db.execute("SELECT active,ready,total,until FROM keeper_report WHERE device=?",(dev,)).fetchone()
+                if info["paired"] and stats:info.update(active=stats[0],stored=stats[1],total=stats[2],until=stats[3])
+                row=db.execute("SELECT ready,checked FROM keeper_status WHERE device=?",(dev,)).fetchone()
                 if info["paired"] and row:info.update(ready=row[0],checked=row[1])
                 state=json.dumps(dict(json.loads(state),keeper=info),separators=(",",":")).encode()
             return state

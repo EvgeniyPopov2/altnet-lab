@@ -1,5 +1,6 @@
 """Автономная выдача заранее порученных шифротекстов. Без импорта клиента."""
 import argparse
+from contextlib import nullcontext
 import asyncio
 import base64
 import datetime
@@ -25,6 +26,8 @@ MESH = ipaddress.IPv6Network("200::/8")
 UNIT = 192*1024+16
 MONTH = 1024**2
 WEEK = 7*86400
+FAILURES=(ValueError,TypeError,KeyError,IndexError,OverflowError,RecursionError,sqlite3.Error,
+          asyncio.IncompleteReadError,asyncio.TimeoutError,OSError)
 HOME = Path("/var/lib/altnet-keeper")
 
 
@@ -105,6 +108,49 @@ def validate(row):
     return width
 
 
+def checked_destination(dst):
+    require(type(dst) is list and len(dst)==3)
+    ip,pin,port=dst
+    require(type(ip) is str and "%" not in ip and ipaddress.IPv6Address(ip) in MESH)
+    require(ident(pin) and type(port) is int and port in (17908,PORT))
+    return ip,pin,port
+
+
+# Те же полосы P и Q, что у клиента AltNet. Коэффициенты получаем
+# исключением Гаусса над GF(256). Расшифровка файла здесь не нужна.
+def multiply(a,b):
+    v=0
+    while b:
+        if b&1:v^=a
+        a=(a<<1) ^ (0x11d if a&128 else 0)
+        b>>=1
+    return v
+
+
+def restore(lanes,wanted,available,blocks):
+    require(lanes in (3,6))
+    k=4 if lanes==6 else 2
+    require(type(wanted) is int and 0<=wanted<lanes and len(available)==len(set(available))==len(blocks)==k)
+    require(all(type(j) is int and 0<=j<lanes and j!=wanted for j in available))
+    require(len({len(x) for x in blocks})==1 and 0<len(blocks[0])<=8*UNIT//k)
+    unit=[[int(i==j) for j in range(k)] for i in range(k)]
+    rows=unit+[[1]*k,[1,2,4,8]]
+    matrix=[rows[j]+unit[i] for i,j in enumerate(available)]+[rows[wanted]+[0]*k]
+    for j in range(k):
+        pick=next(i for i in range(j,k) if matrix[i][j])
+        matrix[j],matrix[pick]=matrix[pick],matrix[j]
+        inv=next(x for x in range(1,256) if multiply(x,matrix[j][j])==1)
+        matrix[j]=[multiply(inv,x) for x in matrix[j]]
+        for i in range(j+1,k+1):
+            factor=matrix[i][j]
+            matrix[i]=[x^multiply(factor,y) for x,y in zip(matrix[i],matrix[j])]
+    out=0
+    for coefficient,data in zip(matrix[-1][k:],blocks):
+        if coefficient!=1:data=data.translate(bytes(multiply(x,coefficient) for x in range(256)))
+        out^=int.from_bytes(data,"little")
+    return out.to_bytes(len(blocks[0]),"little")
+
+
 class Vault:
     def __init__(self,root,quota,budget):
         require(1<=quota<=1048576 and 1<=budget<=8388608)
@@ -123,9 +169,165 @@ class Vault:
             id TEXT REFERENCES objects ON DELETE CASCADE,tag TEXT, secret TEXT, role TEXT,PRIMARY KEY(id,tag));
           CREATE TABLE IF NOT EXISTS blocks(
             id TEXT REFERENCES objects ON DELETE CASCADE, pos INTEGER, data BLOB, digest BLOB,PRIMARY KEY(id,pos));
+          CREATE TABLE IF NOT EXISTS leases(
+            peer TEXT PRIMARY KEY,tag TEXT UNIQUE,until INTEGER,actor TEXT,record TEXT);
+          CREATE TABLE IF NOT EXISTS orders(
+            id TEXT PRIMARY KEY REFERENCES objects ON DELETE CASCADE,members TEXT,
+            touched INTEGER,cursor INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0);
           CREATE TABLE IF NOT EXISTS meter(id INTEGER PRIMARY KEY,month TEXT,rx INTEGER,tx INTEGER);
           INSERT OR IGNORE INTO meter VALUES(1,'',0,0);
         """)
+
+    def lease(self,tag):
+        row=self.db.execute("SELECT record FROM leases WHERE tag=? AND until>?",(tag,int(time.time()))).fetchone()
+        require(row)
+        return json.loads(row[0])
+
+    def capacity(self,tag,request):
+        self.lease(tag)
+        require(set(request)=={"mode","target"} and self.db.execute(
+            "SELECT 1 FROM leases WHERE peer=? AND tag!=? AND until>?",(ident(request["target"]),tag,int(time.time()))).fetchone())
+        s=self.usage()
+        free=min(s["capacity"]-s["used"],s["budget"]-s["received"]-s["sent"],
+                 shutil.disk_usage(self.root).free-128*MONTH)
+        room=max((n for n in (1,8,32,64,96,128,256,512,1024,1536,2048,3073,4096)
+                  if n*MONTH<=free and s["items"]<32),default=0)
+        # Не занимать запасные места, для которых пока нет назначенной части.
+        if request["mode"]=="reserveCapacity":
+            return json.dumps(dict(room=room,permanent=False)).encode()
+        return str(room).encode()
+
+    def authorize(self,owner,until,peers):
+        ident(owner)
+        require(type(peers) is list and len(peers)<=24 and type(until) is int)
+        require(time.time()<until<=time.time()+WEEK+90)
+        for p in peers:
+            require(type(p) is dict and set(p)=={"peer","tag","key","inbound","outbound","caller","routes"})
+            require(ident(p["peer"])!=owner)
+            for k in ("key","inbound","outbound"):ident(p[k])
+            require(p["caller"]==owner)
+            require(isinstance(p["tag"],str) and re.fullmatch("[a-zA-Z0-9_-]{43}",p["tag"]))
+            require(type(p["routes"]) is list and len(p["routes"])<=2)
+            for dst in p["routes"]:checked_destination(dst)
+        with self.db:
+            self.db.execute("DELETE FROM leases")
+            for p in peers:
+                self.db.execute("INSERT INTO leases VALUES(?,?,?,?,?)",
+                    (p["peer"],p["tag"],until,owner,json.dumps(dict(p,until=until,owner=owner))))
+            for i,packed,members in self.db.execute(
+                    "SELECT id,meta,members FROM objects JOIN orders USING(id)").fetchall():
+                row=json.loads(packed)
+                try:rules=self.rules(row,json.loads(members))
+                except ValueError:
+                    self.db.execute("DELETE FROM objects WHERE id=?",(i,))
+                    continue
+                self.db.execute("DELETE FROM grants WHERE id=?",(i,))
+                for item in rules:
+                    self.db.execute("INSERT INTO grants VALUES(?,?,?,?)",(i,item["tag"],item["key"],item["role"]))
+        return self.counts()
+
+    def counts(self):
+        n,ready=self.db.execute("SELECT count(*),coalesce(sum(ready),0) FROM orders JOIN objects USING(id)").fetchone()
+        return dict(total=n,ready=ready,peers=self.db.execute("SELECT count(*) FROM leases WHERE until>?",(int(time.time()),)).fetchone()[0])
+
+    def rules(self,row,members):
+        now=int(time.time())
+        peers={k:json.loads(v) for k,v in self.db.execute("SELECT peer,record FROM leases WHERE until>?",(now,))}
+        require(row["origin"] in peers and row["target"] in peers)
+        owner=peers[row["origin"]]["owner"]
+        if members:require(members[row["lane"]]==owner)
+        def grant(peer,role):
+            return dict(tag=peers[peer]["tag"],key=peers[peer]["key"],role=role)
+        return [grant(row["origin"],"proof"),grant(row["target"],"read")]+[
+            grant(peer,"repair") for peer in members if peer in peers]
+
+    def admit(self,tag,offer):
+        # Источник определяется соединением. Владелец не делегирует отправителю
+        # ни выбор ключей, ни права на чтение чужих поручений.
+        source=self.lease(tag)
+        require(type(offer) is dict and set(offer)=={"id","target","until","size","header","digest","automatic","plan"})
+        require(offer["automatic"] is True)
+        row={k:offer[k] for k in ("id","target","until","size","header","digest")}
+        i=ident(row["id"])
+        row.update(origin=source["peer"],lane=0,lanes=1)
+        ident(row["target"])
+        members=[]
+        plan=offer["plan"]
+        if plan is not None:
+            require(type(plan) is dict and set(plan)=={"lane","wire","members","hashes"})
+            members=plan["members"]
+            require(type(members) is list and len(members) in (3,4,6,7,8) and all(ident(k) for k in members))
+            require(len(set(members))==len(members) and row["target"] not in members and row["origin"] not in members)
+            count=6 if len(members)>=6 else 3
+            lane=plan["lane"]
+            require(type(lane) is int and 0<=lane<count and members[lane]==source["owner"])
+            require(type(plan["hashes"]) is list and len(plan["hashes"])==count and all(ident(k) for k in plan["hashes"]))
+            require(plan["hashes"][lane]==row["digest"])
+            wire=plan["wire"]
+            require(type(wire) is int and 8*MONTH<=wire<=16384*UNIT and (wire-1)%UNIT>=16)
+            require(row["size"]==((wire+UNIT-1)//UNIT)*(UNIT//(4 if count==6 else 2)))
+            row.update(lane=lane,lanes=count)
+        row["access"]=self.rules(row,members)
+        validate(row)
+        old=self.db.execute("SELECT meta,members,pos,ready FROM objects LEFT JOIN orders USING(id) WHERE id=?",(i,)).fetchone()
+        if old:
+            require(json.loads(old[0])=={k:v for k,v in row.items() if k!="access"})
+            require(old[1] is None or json.loads(old[1])==members)
+            require(old[1] is not None or old[3])
+            return dict(pos=old[2],ready=bool(old[3]))
+        with self.db:
+            status=self.begin(row,delegated=True)
+            self.db.execute("INSERT INTO orders(id,members,touched) VALUES(?,?,?)",
+                            (i,json.dumps(members),int(time.time())))
+        return status
+
+    def pending(self,tag,i,pos,size):
+        source=self.lease(tag)
+        entry=self.db.execute("""SELECT meta,width,size FROM orders JOIN objects USING(id)
+            WHERE id=? AND ready=0 AND pos=? AND until>?""",(ident(i),pos,int(time.time()))).fetchone()
+        require(entry and json.loads(entry[0])["origin"]==source["peer"] and type(pos) is int)
+        require(type(size) is int and 0<size<=8*entry[1] and size+pos*entry[1]<=entry[2])
+
+    def inspect(self):
+        # Короткая фоновая проверка и немедленное обнаружение пропавших блоков.
+        now=int(time.time())
+        jobs=[]
+        for i,ready,size,width,meta,members,cursor,touched,attempts in self.db.execute("""
+                SELECT id,ready,size,width,meta,members,cursor,touched,attempts
+                FROM orders JOIN objects USING(id) WHERE until>? ORDER BY touched""",(now,)).fetchall():
+            last=(size+width-1)//width
+            if ready:
+                bad=self.db.execute("SELECT count(*) FROM blocks WHERE id=?",(i,)).fetchone()[0]!=last
+                with self.db:
+                    end=min(cursor+32,last)
+                    for pos,b,digest in self.db.execute("SELECT pos,data,digest FROM blocks WHERE id=? AND pos>=? AND pos<?",
+                                                       (i,cursor,end)).fetchall():
+                        if hashlib.sha256(b).digest()!=digest:
+                            self.db.execute("DELETE FROM blocks WHERE id=? AND pos=?",(i,pos))
+                            bad=True
+                    self.db.execute("UPDATE orders SET cursor=? WHERE id=?",(end%last,i))
+                    if bad:self.rewind(i,last)
+                if not bad:continue
+            elif now-touched<min(1800,45*(2**min(6,attempts))):continue
+            row=json.loads(meta)
+            if row["lanes"]>1:jobs.append((i,row,json.loads(members)))
+        return jobs
+
+    def rewind(self,i,last):
+        gap=0
+        for pos, in self.db.execute("SELECT pos FROM blocks WHERE id=? ORDER BY pos",(i,)):
+            if gap!=pos:break
+            gap+=1
+        require(gap<last)
+        self.db.execute("UPDATE objects SET ready=0,pos=? WHERE id=?",(gap,i))
+
+    def gap(self,i,meta):
+        entry=self.db.execute("""SELECT pos,width,size,meta FROM orders JOIN objects USING(id)
+            WHERE id=? AND ready=0 AND until>?""",(i,int(time.time()))).fetchone()
+        require(entry and json.loads(entry[3])==meta)
+        pos,width,size,_=entry
+        nextpos=self.db.execute("SELECT min(pos) FROM blocks WHERE id=? AND pos>?",(i,pos)).fetchone()[0]
+        return pos,min(8,(nextpos or size//width)-pos),width
 
     def usage(self):
         month=time.strftime("%Y-%m",time.gmtime())
@@ -143,24 +345,31 @@ class Vault:
             (state["month"],state["received"],state["sent"]))
 
     def prune(self):
-        with self.db:self.db.execute("DELETE FROM objects WHERE until<=?",(int(time.time()),))
+        now=int(time.time())
+        with self.db:
+            self.db.execute("DELETE FROM leases WHERE until<=?",(now,))
+            self.db.execute("""DELETE FROM objects WHERE until<=? OR
+                (id IN (SELECT id FROM orders) AND NOT EXISTS(SELECT 1 FROM leases))""",(now,))
 
-    def sync(self,ids):
+    def sync(self,ids,*,reset=True):
         require(type(ids) is list and len(ids)<=32)
         keep={ident(i) for i in ids}
         with self.db:
-            for i, in self.db.execute("SELECT id FROM objects").fetchall():
+            if reset:self.db.execute("DELETE FROM leases")
+            for i, in self.db.execute("SELECT id FROM objects WHERE ? OR id NOT IN (SELECT id FROM orders)",(int(reset),)).fetchall():
                 if i not in keep:self.db.execute("DELETE FROM objects WHERE id=?",(i,))
         return self.usage()
 
-    def begin(self,row):
+    def begin(self,row,delegated=False):
         width=validate(row)
         meta=json.dumps({k:v for k,v in row.items() if k!="access"},sort_keys=True)
         i=row["id"]
-        with self.db:
+        with (nullcontext() if delegated else self.db):
             old=self.db.execute("SELECT meta,pos,ready FROM objects WHERE id=?",(i,)).fetchone()
             if old:
                 require(old[0]==meta)
+                if self.db.execute("SELECT 1 FROM orders WHERE id=?",(i,)).fetchone():
+                    return dict(pos=old[1],ready=bool(old[2]))
             else:
                 status=self.usage()
                 require(status["items"]<32 and status["used"]+row["size"]<=self.quota)
@@ -184,8 +393,15 @@ class Vault:
         with self.db:
             for start in range(0,len(data),width):
                 block=data[start:start+width]
-                self.db.execute("INSERT INTO blocks VALUES(?,?,?,?)",(i,pos,block,hashlib.sha256(block).digest()))
+                self.db.execute("INSERT OR REPLACE INTO blocks VALUES(?,?,?,?)",(i,pos,block,hashlib.sha256(block).digest()))
                 pos+=1
+            managed=self.db.execute("SELECT 1 FROM orders WHERE id=?",(i,)).fetchone()
+            if managed:
+                self.db.execute("UPDATE orders SET touched=?,attempts=0 WHERE id=?",(int(time.time()),i))
+                for n, in self.db.execute("SELECT pos FROM blocks WHERE id=? AND pos>=? ORDER BY pos",(i,pos)):
+                    if pos!=n:break
+                    pos+=1
+                final=pos*width>=size
             if final:
                 info=json.loads(meta)
                 proof=hashlib.sha256(info["header"].encode())
@@ -193,6 +409,10 @@ class Vault:
                     proof.update(b)
                 valid=proof.hexdigest()==info["digest"]
             if valid:self.db.execute("UPDATE objects SET pos=?,ready=? WHERE id=?",(pos,int(final),i))
+            elif managed:
+                self.db.execute("DELETE FROM blocks WHERE id=?",(i,))
+                self.db.execute("UPDATE objects SET ready=0,pos=0 WHERE id=?",(i,))
+                self.db.execute("UPDATE orders SET attempts=attempts+1 WHERE id=?",(i,))
             else:self.db.execute("DELETE FROM objects WHERE id=?",(i,))
         require(valid)
         return dict(pos=pos,ready=final)
@@ -200,16 +420,20 @@ class Vault:
     def reader_key(self,tag):
         require(isinstance(tag,str) and len(tag)==43)
         row=self.db.execute("""SELECT secret FROM grants JOIN objects USING(id)
-            WHERE tag=? AND ready=1 AND until>? LIMIT 1""",(tag,int(time.time()))).fetchone()
-        require(row)
-        return bytes.fromhex(row[0])
+            WHERE tag=? AND ready=1 AND until>? AND (id NOT IN (SELECT id FROM orders) OR
+            EXISTS(SELECT 1 FROM leases WHERE tag=grants.tag AND until>?)) LIMIT 1""",
+            (tag,int(time.time()),int(time.time()))).fetchone()
+        return bytes.fromhex(row[0] if row else self.lease(tag)["key"])
 
     def read(self,tag,request):
         mode=request["mode"]
+        if mode in ("capacity","stripeCapacity","sixCapacity","reserveCapacity"):
+            return self.capacity(tag,request)
         role={"index":"read","forward":"read","proof":"proof","share":"repair","probe":"repair"}[mode]
         rows=self.db.execute("""SELECT meta FROM objects JOIN grants USING(id)
-          WHERE ready=1 AND until>? AND tag=? AND role=? ORDER BY objects.rowid DESC""",
-          (int(time.time()),tag,role))
+          WHERE ready=1 AND until>? AND tag=? AND role=? AND (id NOT IN (SELECT id FROM orders) OR
+            EXISTS(SELECT 1 FROM leases WHERE tag=grants.tag AND until>?)) ORDER BY objects.rowid DESC""",
+          (int(time.time()),tag,role,int(time.time())))
         allowed=[json.loads(r[0]) for r in rows]
         if mode=="index" or (mode=="forward" and "id" not in request):
             require(set(request)==({"mode"} if mode=="index" else {"mode","origin"}))
@@ -263,6 +487,109 @@ class Server:
         self.clients=0
         self.lock=asyncio.Lock()
 
+    async def request_piece(self,source,dst,query,expected):
+        addr,pin,port=checked_destination(dst)
+        iface,own=self.endpoint
+        require(addr!=own)
+        sock=socket.socket(socket.AF_INET6,socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,iface.encode()+b"\x00")
+        sock.bind((own,0))
+        sock.setblocking(False)
+        writer=None
+        try:
+            await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock,(addr,port)),4)
+            r,writer=await asyncio.open_connection(sock=sock,ssl=self.outgoing,server_hostname="",ssl_handshake_timeout=5)
+            require(hmac.compare_digest(hashlib.sha256(writer.get_extra_info("ssl_object").getpeercert(True)).hexdigest(),pin))
+            challenge=ident((await read_json(r))["challenge"])
+            key=bytes.fromhex(source["outbound"])
+            nonce=secrets.token_hex(32)
+            await write_json(writer,dict(mend1=True,tag=source["caller"],nonce=nonce,until=source["until"],
+                proof=proof(key,"mend-login:"+challenge+pin)))
+            require(hmac.compare_digest((await read_json(r))["proof"],proof(key,"mend-server:"+nonce+challenge+pin)))
+            async with self.lock:
+                require(self.vault.lease(source["tag"])==source)
+                self.vault.charge(expected,False)
+            await write_json(writer,{"attachment":query})
+            require((await read_json(r))["bytes"]==expected)
+            return await asyncio.wait_for(r.readexactly(expected),18)
+        finally:
+            if writer:writer.close()
+            else:sock.close()
+
+    async def mend(self,i,row,members):
+        needed=4 if row["lanes"]==6 else 2
+        async with self.lock:
+            entries={p:self.vault.lease(tag) for p,tag in self.vault.db.execute(
+                "SELECT peer,tag FROM leases WHERE until>?",(int(time.time()),)) if p in members}
+            attempt=self.vault.db.execute("SELECT attempts FROM orders WHERE id=?",(i,)).fetchone()[0]
+        sources=[]
+        for peer,entry in entries.items():
+            for route in entry["routes"]:
+                try:
+                    q=dict(mode="probe",id=i,origin=row["origin"])
+                    result=await self.request_piece(entry,route,q,1)
+                    require(result in [str(j).encode() for j in range(row["lanes"])])
+                    lane=int(result)
+                    require(lane!=row["lane"] and (members.index(peer)==lane or members.index(peer)>=row["lanes"]))
+                    if lane not in [s[0] for s in sources]:sources.append((lane,entry,route))
+                    break
+                except FAILURES:continue
+        require(len(sources)>=needed)
+        start=attempt%len(sources)
+        selected=(sources[start:]+sources[:start])[:needed]
+        for _ in range(16):
+            async with self.lock:pos,span,width=self.vault.gap(i,row)
+            q=dict(mode="share",id=i,origin=row["origin"],part=pos,span=span,batch=1)
+            blocks=[await self.request_piece(p,r,q,width*span) for lane,p,r in selected]
+            data=restore(row["lanes"],row["lane"],[lane for lane,p,r in selected],blocks)
+            async with self.lock:
+                require(all(self.vault.lease(p["tag"])==p for lane,p,r in selected))
+                require(self.vault.gap(i,row)==(pos,span,width))
+                if (await self.commit(i,pos,data))["ready"]:return
+
+    async def maintain(self):
+        while True:
+            require(mesh()==self.endpoint)
+            async with self.lock:
+                self.vault.prune()
+                jobs=self.vault.inspect()
+            for i,row,members in jobs[:2]:
+                try:
+                    await asyncio.wait_for(self.mend(i,row,members),90)
+                except FAILURES:
+                    async with self.lock:
+                        with self.vault.db:
+                            self.vault.db.execute("UPDATE orders SET attempts=attempts+1,touched=? WHERE id=?",
+                                                  (int(time.time()),i))
+            await asyncio.sleep(15)
+
+    async def commit(self,i,pos,data):
+        job=asyncio.create_task(asyncio.to_thread(self.vault.append,i,pos,data))
+        try:return await asyncio.shield(job)
+        except asyncio.CancelledError:
+            await job
+            raise
+
+    async def incoming(self,r,w,tag,key,offer):
+        async with self.lock:
+            require(hmac.compare_digest(key,self.vault.reader_key(tag)))
+            state=self.vault.admit(tag,offer)
+        await write_json(w,state)
+        for _ in range(128):
+            if state["ready"]:return
+            req=await read_json(r)
+            require(set(req)=={"pos","length"})
+            pos,size=req["pos"],req["length"]
+            async with self.lock:
+                self.vault.pending(tag,offer["id"],pos,size)
+                self.vault.charge(size,False)
+            data=await asyncio.wait_for(r.readexactly(size),30)
+            async with self.lock:
+                require(hmac.compare_digest(key,self.vault.reader_key(tag)))
+                self.vault.pending(tag,offer["id"],pos,size)
+                state=await self.commit(offer["id"],pos,data)
+            await write_json(w,state)
+
     async def session(self,r,w):
         # Обычный обмен copy1 поверх TLS 1.3. Для управляющего доступа
         # используется отдельный случайный секрет, ни один ключ чата сюда не попадает.
@@ -271,20 +598,36 @@ class Server:
         challenge=secrets.token_hex(32)
         await write_json(w,dict(challenge=challenge))
         msg=await read_json(r)
-        require(set(msg)=={"tag","nonce","proof","copy1"} and msg["copy1"] is True)
+        mend=msg.get("mend1") is True
+        if mend:
+            require(not local and set(msg)=={"tag","nonce","proof","until","mend1"})
+            require(type(msg["until"]) is int and time.time()<msg["until"]<=time.time()+WEEK+90)
+        else:require(set(msg)=={"tag","nonce","proof","copy1"} and msg["copy1"] is True)
         tag=msg["tag"]
         nonce=ident(msg["nonce"])
         control=tag=="publisher"
         require(control or not local)
         async with self.lock:
-            key=self.secret if control else self.vault.reader_key(tag)
-        require(hmac.compare_digest(msg["proof"],proof(key,"copy-login:"+challenge+self.pin)))
-        await write_json(w,dict(proof=proof(key,"copy-server:"+nonce+challenge+self.pin)))
+            if mend:
+                who=self.vault.db.execute("SELECT tag FROM leases WHERE peer=? AND until>?",(ident(tag),int(time.time()))).fetchone()
+                require(who)
+                tag=who[0]
+                base=bytes.fromhex(self.vault.lease(tag)["inbound"])
+                key=hmac.digest(base,str(msg["until"]).encode(),"sha256")
+            else:key=self.secret if control else self.vault.reader_key(tag)
+        prefix="mend" if mend else "copy"
+        require(hmac.compare_digest(msg["proof"],proof(key,prefix+"-login:"+challenge+self.pin)))
+        await write_json(w,dict(proof=proof(key,prefix+"-server:"+nonce+challenge+self.pin)))
         if not control:
             request=await read_json(r)
+            if not mend and set(request)=={"offer"}:
+                return await self.incoming(r,w,tag,key,request["offer"])
             require(set(request)=={"attachment"})
             async with self.lock:
-                require(hmac.compare_digest(key,self.vault.reader_key(tag)))
+                if mend:
+                    require(request["attachment"]["mode"] in ("share","probe") and time.time()<msg["until"])
+                    require(hmac.compare_digest(base,bytes.fromhex(self.vault.lease(tag)["inbound"])))
+                else:require(hmac.compare_digest(key,self.vault.reader_key(tag)))
                 data=self.vault.read(tag,request["attachment"])
                 self.vault.charge(len(data),True)
             await write_json(w,{"bytes":len(data)})
@@ -299,15 +642,13 @@ class Server:
                 async with self.lock:self.vault.charge(size,False)
                 data=await asyncio.wait_for(r.readexactly(size),30)
                 async with self.lock:
-                    job=asyncio.create_task(asyncio.to_thread(self.vault.append,request["block"],request["pos"],data))
-                    try:result=await asyncio.shield(job)
-                    except asyncio.CancelledError:
-                        await job
-                        raise
+                    result=await self.commit(request["block"],request["pos"],data)
+            elif set(request)=={"owner","until","peers"}:
+                async with self.lock:result=self.vault.authorize(**request)
             elif set(request)=={"begin"}:
                 async with self.lock:result=self.vault.begin(request["begin"])
             elif set(request)=={"keep"}:
-                async with self.lock:result=self.vault.sync(request["keep"])
+                async with self.lock:result=self.vault.sync(request["keep"],reset=False)
             else:raise ValueError()
             await write_json(w,result)
 
@@ -326,7 +667,11 @@ class Server:
             w.close()
 
     async def run(self):
-        iface,addr=mesh()
+        self.endpoint=iface,addr=mesh()
+        self.outgoing=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.outgoing.minimum_version=self.outgoing.maximum_version=ssl.TLSVersion.TLSv1_3
+        self.outgoing.check_hostname=False
+        self.outgoing.verify_mode=ssl.CERT_NONE  # Сверяем DER-отпечаток до аутентификации.
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
         ctx.load_cert_chain(self.vault.root/"tls.pem",self.vault.root/"tls.key")
@@ -344,10 +689,7 @@ class Server:
         local=await asyncio.start_unix_server(self.accept,path,ssl=ctx,ssl_handshake_timeout=6,backlog=4)
         path.chmod(0o666)
         async with local, await asyncio.start_server(self.accept,sock=sock,ssl=ctx,ssl_handshake_timeout=6,backlog=16):
-            while True:
-                await asyncio.sleep(30)
-                require(mesh()==(iface,addr))
-                async with self.lock:self.vault.prune()
+            await self.maintain()
 
 
 def main():

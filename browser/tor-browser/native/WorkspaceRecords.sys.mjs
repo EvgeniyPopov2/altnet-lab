@@ -1373,6 +1373,10 @@ async function contactAttachment(msg,changes){
      !plan.members.every(hex)||!Array.isArray(plan.hashes)||plan.hashes.length!==(plan.members.length>=6?6:3)||!plan.hashes.every(hex)))throw Error();
   if(replacement!==undefined&&(!plan||plan.lane<plan.hashes.length||!Number.isInteger(replacement)||replacement<0||replacement>=plan.hashes.length))throw Error();
   if(action==="allow"&&(automatic!==true||!Number.isSafeInteger(size)||size<=0||size>196624*8))throw Error();
+  const {autonomous,delegates}=value;
+  if(autonomous!==undefined&&(action!=="settings"||value.profile!=="fast"||typeof autonomous!=="boolean"))throw Error();
+  if(delegates!==undefined&&(!["settings","usage"].includes(action)||value.profile!=="fast"||
+     !Array.isArray(delegates)||delegates.length>24||!delegates.every(hex)))throw Error();
   if(action==="settings"&&((permanent!==undefined&&typeof permanent!=="boolean")||(background!==undefined&&!Number.isSafeInteger(background))))throw Error();
   if(["probe","share"].includes(action)&&!hex(origin))throw Error();
   if(automatic!==undefined&&typeof automatic!=="boolean")throw Error();
@@ -1414,6 +1418,10 @@ async function contactAttachment(msg,changes){
         if(!(data instanceof ArrayBuffer)||!data.byteLength||data.byteLength>196624*(span??1))throw Error();
         return [data];
       }
+      if(["capacity","stripeCapacity","sixCapacity","reserveCapacity"].includes(action)&&target!==undefined){
+        if(!hex(target))throw Error();
+        query.target=target;
+      }
       if(span)query.batch=1;
       const {ticket}=await fastReplica(session,"attachment",{issuer,device,query});
       if(!/^[a-f0-9]{32}$/.test(ticket))throw Error();
@@ -1451,7 +1459,7 @@ async function contactAttachment(msg,changes){
     watch();
     check();
     const cmd={action,owner,profile,issuer,device,id,part,header,helper,helpers,automatic,span,stripe,plan,replacement,
-      ...(action==="settings"?{quota,mode,paused,permanent,background}:{}),
+      ...(action==="settings"?{quota,mode,paused,permanent,background,autonomous}:{}),...(delegates?{delegates}:{}),
       ...(["allow","begin"].includes(action)?{size}:{}),
       ...(action==="keep"?{target,digest,size,until:expiry}:{})};
     const line=JSON.stringify(cmd);

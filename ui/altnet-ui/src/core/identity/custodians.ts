@@ -3,8 +3,8 @@ import {workspaceRecords} from "../nativeWorkspaceRecords";
 import type {Peer} from "../communities/rooms";
 import type {ContactDevice} from "./fileTransfer";
 
-export type StoragePolicy={keeper?:{scope:string;paired:boolean;ready?:number;checked?:number};permanent?:boolean;background?:number;incoming?:number;outgoing?:number;exhausted?:boolean;pending?:string[];quota:number;mode:number;paused:boolean;enabled:boolean;used:number;done:number;count:number;free:number;fragments:number;reserve:number};
-export async function storagePolicy(profile:Profile,action:"settings"|"usage"|"purge"="usage",settings?:Pick<StoragePolicy,"quota"|"mode"|"paused"|"permanent"|"background">){
+export type StoragePolicy={autonomous?:boolean;delegates?:string[];keeper?:{autonomous?:boolean;active?:number;stored?:number;total?:number;until?:number;scope:string;paired:boolean;ready?:number;checked?:number};permanent?:boolean;background?:number;incoming?:number;outgoing?:number;exhausted?:boolean;pending?:string[];quota:number;mode:number;paused:boolean;enabled:boolean;used:number;done:number;count:number;free:number;fragments:number;reserve:number};
+export async function storagePolicy(profile:Profile,action:"settings"|"usage"|"purge"="usage",settings?:Pick<StoragePolicy,"quota"|"mode"|"paused"|"permanent"|"background"|"autonomous"|"delegates">|{delegates:string[]}){
   const me=accountService.getSnapshot().profiles?.[profile];
   if(!me)throw Error();
   const [data]=await workspaceRecords()!.batch("contact-attachments",[{op:"attachment",key:action,
