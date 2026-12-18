@@ -89,6 +89,53 @@ class Storage(unittest.TestCase):
             with self.assertRaises(ValueError):local(3,"keep",**offers[3])
             self.assertEqual(local(3,"held",automatic=True),b"[]")
 
+    def test_six_lanes_permissions_and_storage(self):
+        members=[store.peer_key(str(n)*64,"9"*64) for n in range(1,7)]
+        raw=bytes((17*i+i//257)%256 for i in range(509))
+        raw=(raw*(store.STRIPE_MIN//len(raw)+1))[:store.STRIPE_MIN+3]
+        with self.assertRaises(ValueError):
+            self.local("send",raw,helpers=members[:5],automatic=True,stripe=True)
+        with self.assertRaises(ValueError):
+            self.local("send",raw,helpers=members[:-1]+members[:1],automatic=True,stripe=True)
+        self.local("send",raw,helpers=members,automatic=True,stripe=True)
+        offers=[json.loads(self.serve(dict(mode="offers"),m))[0] for m in members]
+        self.assertEqual(len(set(x["digest"] for x in offers)),6)
+        for n,m in enumerate(members):
+            self.assertEqual(offers[n]["plan"]["lane"],n)
+            self.assertEqual(offers[n]["size"],43*store.CHUNK//4)
+            last=self.serve(dict(mode="pick",id=self.file,part=42),m)
+            self.assertEqual(last,store.split_block(raw[42*store.CHUNK:],6)[n])
+        with self.assertRaises(ValueError):
+            self.serve(dict(mode="pick",id=self.file,part=1),"8"*64)
+        def local(action,data=b"",**opt):
+            return store.local(dict(profile="fast",owner="4"*64,issuer="c"*64,device="9"*64,action=action,**opt),data)
+        source=store.peer_key("c"*64,"9"*64)
+        offer=offers[3]
+        with patch.object(store,"environment",side_effect=lambda mode:mode==2):
+            local("settings",quota=1024,mode=2,paused=False)
+            check=lambda:store.serve("fast","4"*64,source,{"mode":"sixCapacity"})
+            self.assertEqual(check(),b"0")
+            local("held",automatic=True)
+            self.assertGreater(int(check()),0)
+            for broken in (dict(offer,replacement=0),dict(offer,size=offer["size"]*2),
+                           dict(offer,digest=offers[0]["digest"]),dict(offer,plan=dict(offer["plan"],hashes=offer["plan"]["hashes"][:3]))):
+                with self.assertRaises(ValueError):local("keep",**broken)
+            self.assertEqual(local("keep",**offer),b"0")
+            for pos in range(0,43,8):
+                payload=self.serve(dict(mode="pick",id=self.file,part=pos,span=min(8,43-pos),batch=1),members[3])
+                result=local("seal",payload,id=self.file,automatic=True,part=pos)
+            self.assertEqual(result,b"done")
+            status=json.loads(local("usage"))
+            self.assertEqual((status["fragments"],status["reserve"],status["used"]),(1,0,offer["size"]))
+            [entry]=json.loads(store.serve("fast","4"*64,self.peer,dict(mode="index")))
+            self.assertEqual((entry["lane"],entry["lanes"]),(3,6))
+            self.assertEqual(store.serve("fast","4"*64,members[2],dict(mode="probe",id=self.file,origin=source)),b"3")
+            local("settings",quota=0,mode=2,paused=True)
+            with self.assertRaises(ValueError):
+                store.serve("fast","4"*64,members[2],dict(mode="share",id=self.file,origin=source,part=0))
+            local("drop",id=self.file)
+            self.assertEqual(local("held",automatic=True),b"[]")
+
     def test_isolation(self):
         self.local("send",self.payload)
         rows=json.loads(self.serve({"list":True}))

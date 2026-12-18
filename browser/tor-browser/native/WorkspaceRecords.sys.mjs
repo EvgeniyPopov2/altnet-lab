@@ -1363,15 +1363,15 @@ async function contactAttachment(msg,changes){
   const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target,helpers,automatic,quota,mode,paused,stripe,plan,replacement}=value;
   const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
   if(op!=="attachment"||!hex(issuer)||!hex(device)||
-     !["send","outbox","inbox","start","pause","resume","forget","read","append","list","pull","held","keep","drop","seal","pick","offers","proof","capacity","index","settings","usage","purge","flow","stage","begin","commit","stripeCapacity","probe","share"].includes(action))throw Error();
-  if(!["inbox","outbox","list","offers","held","capacity","index","stripeCapacity","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
+     !["send","outbox","inbox","start","pause","resume","forget","read","append","list","pull","held","keep","drop","seal","pick","offers","proof","capacity","index","settings","usage","purge","flow","stage","begin","commit","stripeCapacity","sixCapacity","probe","share"].includes(action))throw Error();
+  if(!["inbox","outbox","list","offers","held","capacity","index","stripeCapacity","sixCapacity","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
   if(["pull","read","append","pick","seal","stage","share"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=16384))throw Error();
   if(helper!==undefined&&(action!=="send"||!hex(helper)))throw Error();
-  if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>(stripe===true?4:2)||!helpers.every(hex)))throw Error();
+  if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>(stripe===true?6:2)||!helpers.every(hex)))throw Error();
   if(stripe!==undefined&&(stripe!==true||!["send","commit"].includes(action)||!automatic))throw Error();
-  if(plan!==undefined&&(action!=="keep"||!automatic||!Array.isArray(plan?.members)||plan.members.length>4||
-     !plan.members.every(hex)||!Array.isArray(plan.hashes)||plan.hashes.length!==3||!plan.hashes.every(hex)))throw Error();
-  if(replacement!==undefined&&(plan?.lane!==3||![0,1,2].includes(replacement)))throw Error();
+  if(plan!==undefined&&(action!=="keep"||!automatic||!Array.isArray(plan?.members)||plan.members.length>6||
+     !plan.members.every(hex)||!Array.isArray(plan.hashes)||plan.hashes.length!==(plan.members.length===6?6:3)||!plan.hashes.every(hex)))throw Error();
+  if(replacement!==undefined&&(plan?.hashes?.length!==3||plan.lane!==3||![0,1,2].includes(replacement)))throw Error();
   if(["probe","share"].includes(action)&&!hex(origin))throw Error();
   if(automatic!==undefined&&typeof automatic!=="boolean")throw Error();
   if(action==="settings"&&(!Number.isSafeInteger(quota)||!Number.isSafeInteger(mode)||typeof paused!=="boolean"))throw Error();
@@ -1399,10 +1399,10 @@ async function contactAttachment(msg,changes){
   let proc,timer;
   try{
     if(action==="flow")return await advanceFileFlow(session,owner,check,value);
-    if(["pull","list","offers","pick","proof","capacity","index","stripeCapacity","probe","share"].includes(action)){
+    if(["pull","list","offers","pick","proof","capacity","index","stripeCapacity","sixCapacity","probe","share"].includes(action)){
       if(voiceBusy())throw Error();
       const query=action==="probe"?{mode:"probe",id,origin}:action==="share"?{mode:"share",id,origin,part,span}:
-        ["offers","capacity","index","stripeCapacity"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
+        ["offers","capacity","index","stripeCapacity","sixCapacity"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
         action==="pick"?{mode:"pick",id,part,span}:
         origin?{mode:"forward",origin,...(action==="pull"?{id,part,span}:{})}:
         action==="list"?{list:true}:{id,part,span};

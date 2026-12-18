@@ -28,14 +28,62 @@ export function sample<T extends Peer>(candidates:T[],seed:string,limit=6){
   }
   return [...candidates].sort((a,b)=>score(a.device)-score(b.device)).slice(0,limit);
 }
-export type Candidate=ContactDevice&{capacity:number;latency:number};
-export function choose(candidates:Candidate[],size:number,limit:2|4=2){
+export type Candidate=ContactDevice&{capacity:number;latency:number;stability?:number};
+export function choose(candidates:Candidate[],size:number,limit:2|4|6=2){
   const selected:Candidate[]=[];
-  for(const p of [...candidates].sort((a,b)=>a.latency-b.latency||b.capacity-a.capacity)){
+  for(const p of [...candidates].sort((a,b)=>(b.stability??0)-(a.stability??0)||a.latency-b.latency||b.capacity-a.capacity)){
     if(!Number.isFinite(p.latency)||p.latency<0||!Number.isSafeInteger(p.capacity)||p.capacity<size||
        selected.some(c=>c.id===p.id||c.device===p.device))continue;
     selected.push(p);
     if(selected.length===limit)break;
   }
   return selected;
+}
+
+// История ограничена текущим открытым профилем. Она не попадает в карточки,
+// рейтинг и журнал. За один интервал учитываем максимум один успешный ответ.
+type Sample={seen:number;last:number;score:number;hasParts:boolean};
+const sessions=new WeakMap<AbortSignal,Map<string,Sample>>();
+export function observation(signal:AbortSignal,profile:Profile){
+  let history=sessions.get(signal);
+  if(!history){
+    const map=new Map<string,Sample>();
+    history=map;
+    if(!signal.aborted){
+      sessions.set(signal,map);
+      signal.addEventListener("abort",()=>map.clear(),{once:true});
+    }
+  }
+  const key=(p:Peer)=>[profile,p.id,p.device].join("|");
+  const current=(p:Peer)=>{
+    const row=history.get(key(p));
+    if(row&&performance.now()-row.last<15*60000)return row;
+  };
+  return {
+    note(p:Peer,ok:boolean,hasParts?:boolean){
+      if(signal.aborted)return;
+      const row=current(p);
+      const now=performance.now();
+      const elapsed=!row||now-row.seen>=30000;
+      const score=ok?Math.min(3,(row?.score??0)+Number(elapsed)):Math.max(-3,(row?.score??0)-2);
+      history.delete(key(p));
+      history.set(key(p),{last:now,seen:elapsed?now:row!.seen,score,hasParts:hasParts??row?.hasParts??false});
+      if(history.size>512)history.delete(history.keys().next().value!);
+    },
+    score(p:Peer){return current(p)?.score??0;},
+    lookup<T extends Peer>(pool:T[],seed:string){
+      const known=pool.filter(p=>current(p)?.hasParts).sort((a,b)=>(current(b)?.last??0)-(current(a)?.last??0)).slice(0,6);
+      return [...known,...sample(pool.filter(p=>!known.includes(p)),seed,12-known.length)];
+    }
+  };
+}
+
+// Сначала даём шанс разным владельцам. Второе устройство — запасной вариант.
+export function distinctSample<T extends Peer>(pool:T[],seed:string,limit:number){
+  const first=new Map<string,T>(),rest:T[]=[];
+  for(const p of sample(pool,seed,pool.length)){
+    if(first.has(p.id))rest.push(p);
+    else first.set(p.id,p);
+  }
+  return [...first.values(),...rest].slice(0,limit);
 }

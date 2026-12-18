@@ -20,15 +20,15 @@ export function CustodyAgent({profile}:{profile:Profile}){
       if(c.signal.aborted||running)return;
       running=true;
       window.clearTimeout(timer);
-      let delay=30000;
+      let delay=document.hidden?120000:30000;
       try{
         const policy=await storagePolicy(profile);
-        if(!policy.mode||policy.paused)return;
-        if(!policy.enabled)return;
+        if(!policy.mode||policy.paused){delay=180000;return;}
+        if(!policy.enabled){delay=120000;return;}
         const contacts=helperDevices(profile,[]);
         const sources=sample(contacts.filter(p=>trusted(profile,p)),String(++round),3);
         if(!sources.length)return;
-        delay=15000;
+        delay=document.hidden?60000:15000;
         const targets=new Map(await Promise.all(contacts.map(async p=>[await peerTag(p),p] as const)));
         for(const [key,at] of misses)if(Date.now()-at>600000)misses.delete(key);
         for(const peer of sources){
@@ -41,7 +41,7 @@ export function CustodyAgent({profile}:{profile:Profile}){
             const rows=await api.offers();
             for(const r of rows){
               const stored=held.find(h=>h.id===r.id);
-              if(!r.automatic||stored?.complete||stored?.lane===3||(!stored&&r.size>policy.free)||!targets.has(r.target)||!trusted(profile,peer))continue;
+              if(!r.automatic||stored?.complete||(stored?.lane===3&&stored.lanes!==6)||(!stored&&r.size>policy.free)||!targets.has(r.target)||!trusted(profile,peer))continue;
               await api.keep(r,()=>{},true);
               delay=2500;
               return;
@@ -56,8 +56,9 @@ export function CustodyAgent({profile}:{profile:Profile}){
     }
     const start=()=>{void run();};
     window.addEventListener(changed,start);
+    window.addEventListener("online",start);
     timer=window.setTimeout(start,5000);
-    return ()=>{c.abort();window.clearTimeout(timer);window.removeEventListener(changed,start);};
+    return ()=>{c.abort();window.clearTimeout(timer);window.removeEventListener(changed,start);window.removeEventListener("online",start);};
   },[profile]);
   return null;
 }
@@ -76,6 +77,8 @@ export function AttachmentStorage({profile}:{profile:Profile}){
   },[profile]);
   if(!workspaceRecords()?.linuxSites)return null;
   const settings=draft??value;
+  const tiered=!!settings?.mode&&settings.quota>=1024;
+  const extra=tiered?settings!.quota-1024:0;
   async function save(purge=false){
     if(!settings||busy)return;
     wait(true);say("");
@@ -92,22 +95,33 @@ export function AttachmentStorage({profile}:{profile:Profile}){
     <summary><HardDrive size={16}/><b>Помощь друзьям</b>
       <span>{!value?"Нет связи":value.paused?"Пауза":value.enabled?"Автоматически":value.mode?"Ожидание сети":"Вручную"}</span><ChevronDown size={15}/></summary>
     {value&&settings?<><p>Хранить зашифрованные вложения до 7 дней, чтобы друзья могли забрать их, пока отправитель офлайн.</p>
-      <small>От 8 МиБ файл можно распределить между тремя хранителями. Для получения нужны любые два фрагмента. При потере части клиент может восстановить её у назначенных участников. Содержимое и подпись им недоступны.</small>
+      <small>От 8 МиБ · любые 4 из 6 частей. При меньшем числе хранителей достаточно 2 из 3. Восстановление возможно, пока доступны нужные части. Хранители не видят содержимое и подпись.</small>
       <div className="nc-effective"><span>Готово {value.done} из {value.count}</span><b>{fmt(value.used)} / {fmt(value.quota*1048576)}</b></div>
       {!!(value.fragments||value.reserve)&&<small>Распределённых частей · {value.fragments}&#x3000;В резерве · {value.reserve}</small>}
       <progress max={Math.max(1,value.quota*1048576)} value={value.used} aria-label="Зарезервировано под вложения"/>
-      <label className="nc-cap">Место, МиБ<input type="number" min={0} max={32768} data-custody-quota value={settings.quota}
+      <div className="nc-presets">
+        <button type="button" aria-pressed={tiered&&!extra}
+          onClick={()=>setDraft({mode:1,quota:1024,paused:false})}>Базовый · 1 ГиБ</button>
+        <button type="button" aria-pressed={extra>0}
+          onClick={()=>setDraft({mode:1,quota:Math.max(settings.quota,4096),paused:false})}>Помощь друзьям · свой лимит</button>
+      </div>
+      <small>Базовый вклад участника · до 1 ГиБ. Остальное вы выделяете дополнительно. Место заранее не занято. Спящее устройство может быть недоступно.</small>
+      {tiered&&<div className="nc-effective"><span>База · 1 ГиБ</span><b>Дополнительно · {fmt(extra*1048576)}</b></div>}
+      {tiered&&<label className="nc-cap">Сверх базы, МиБ<input type="number" min={0} max={31744} value={extra}
+        onChange={e=>setDraft({...settings,quota:1024+Math.max(0,Number(e.target.value))})}/></label>}
+      <label className="nc-cap">Всего, МиБ<input type="number" min={0} max={32768} data-custody-quota value={settings.quota}
         onChange={e=>setDraft({...settings,quota:Number(e.target.value)})}/></label>
       <div className="nc-presets">{[0,128,512,1024,4096,8192].map(n=><button type="button" key={n}
         aria-pressed={settings.quota===n} onClick={()=>setDraft({...settings,quota:n})}>{n?fmt(n*1048576):"0"}</button>)}</div>
-      <label>Когда принимать новые копии
+      <label>Когда принимать и выдавать автокопии
         <select data-custody-mode value={settings.mode} onChange={e=>setDraft({...settings,mode:Number(e.target.value)})}>
           <option value="0">Только по моему выбору</option>
-          <option value="1">Авто · только безлимитная сеть</option>
+          <option value="1">Авто · сеть отмечена как безлимитная</option>
           <option value="2">Авто · разрешаю трафик в любой сети</option>
         </select>
       </label>
-      <small>Автоматически принимаем только от людей с отметкой «Доверяю», при питании от сети. Приём и раздача расходуют общий месячный лимит. При уменьшении квоты уже принятые копии останутся до истечения срока.</small>
+      <small>Только от контактов с отметкой «Доверяю» и при внешнем питании. Уменьшение лимита не удаляет принятые копии.</small>
+      <small>Приём и раздача входят в месячный бюджет приложения. Оператор может отдельно учитывать зарубежный трафик. При сомнениях включите паузу.</small>
       <label><input type="checkbox" checked={settings.paused} onChange={e=>setDraft({...settings,paused:e.target.checked})}/> Приостановить хранение и выдачу копий</label>
       <button type="button" data-custody-apply className="nc-apply" disabled={busy||!Number.isInteger(settings.quota)||settings.quota<0||settings.quota>32768}
         onClick={()=>void save()}>Сохранить</button>

@@ -116,8 +116,9 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
         inform(automatic?"Файл подготовлен. Проверьте, сколько копий принято, прежде чем отключаться.":helper?"Предложение готово. Перед отключением дождитесь копии № "+sent.slice(-8)+" у хранителя.":"Предложение готово. Для получения оставьте профиль открытым.");
       }else if(op==="proof"&&item){
         const count=automatic||item.hashes?await api.proofs(item):Number(await api.confirmed(item));
-        confirm((item.hashes?count>=2:count>0)?item.id:"");
-        inform(item.hashes?"Фрагменты · "+count+" из 3. "+(count===3?"Есть запас на отказ одного хранителя.":count===2?"Доступно без запаса.":"Оставьте отправителя в сети."):
+        const required=item.hashes?.length===6?4:2;
+        confirm((item.hashes?count>=required:count>0)?item.id:"");
+        inform(item.hashes?"Фрагменты · "+count+" из "+item.hashes.length+". "+(count===required+2?"Есть запас на отказ двух хранителей.":count===required+1?"Есть запас на отказ одного хранителя.":count===required?"Доступно без запаса.":"Оставьте отправителя в сети."):
           automatic?"Подтверждено копий · "+count+" из "+(item.helpers?.length??0):
           count?"Копия подтверждена. Можно отключиться.":"Копия пока не подтверждена выбранным хранителем.");
       }else if(item&&op==="forget"){
@@ -181,7 +182,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[profile,issuer,device]);
   return <div className="cf-body" data-file-state={busy?"busy":offline?"offline":"idle"}>
-    {automatic&&<p>Автодоставка между доверенными контактами. Для распределённого файла нужны две из трёх частей. Перед отключением проверьте доступность.</p>}
+    {automatic&&<p>Автодоставка между доверенными контактами. Для получения нужны четыре из шести частей или две из трёх в малой группе. Перед отключением проверьте доступность.</p>}
     {!channel&&<p>{automatic?"":helper?"Хранитель должен подтвердить копию. Он видит объём и отпечаток адресата.":"Напрямую, пока отправитель в сети."} Срок — 7 дней. Текст и видео MP4/WebM до 3 ГиБ, документы и ZIP до 64 МиБ, изображения до 10 МиБ. Большие файлы временно обрабатываются на диске. Видео пересобирается в WebM.</p>}
     <div className="cf-actions">
       <input hidden ref={input} type="file" accept={attachmentAccept()+streamAccept} onChange={e=>{
@@ -210,7 +211,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       return <div className="cf-row" data-file-row={item.sent?"sent":"incoming"} key={item.id} data-file-count={item.count} data-file-paused={item.paused}>
         <div><strong>{item.sent?"От вас":"Для вас"}{!item.delivery?.note&&" · "+item.kind.toUpperCase()+" · "+size(item.size)}</strong>
           {item.delivery?.caption&&<p dir="auto" data-file-caption="">{item.delivery.caption}</p>}
-          <small title={item.cid}>№ {item.id.slice(-8)} · {item.sent?item.hashes?(proof===item.id?"Доступны две или три части":"Три части"+(item.helpers?.length===4?" и резерв":"")):proof===item.id?"Копия подтверждена":automatic?item.helpers?.length?"Назначено · "+item.helpers.length:"Без копий":"Раздаётся":item.delivery?.note?"Проверено":item.paused?"Пауза":done?"Зашифровано":item.saved?size(item.count*PART):"Новое"}</small></div>
+          <small title={item.cid}>№ {item.id.slice(-8)} · {item.sent?item.hashes?(item.hashes.length===6?(proof===item.id?"Доступны минимум четыре части":"Шесть частей"):(proof===item.id?"Доступны две или три части":"Три части"+(item.helpers?.length===4?" и резерв":""))):proof===item.id?"Копия подтверждена":automatic?item.helpers?.length?"Назначено · "+item.helpers.length:"Без копий":"Раздаётся":item.delivery?.note?"Проверено":item.paused?"Пауза":done?"Зашифровано":item.saved?size(item.count*PART):"Новое"}</small></div>
         <div className="cf-actions">
           {receiving?<button type="button" data-file-pause="" onClick={()=>void pause(item.id)}><Pause size={15}/>Пауза</button>:
            local?.id===item.id?<button type="button" data-stream-save="" onClick={async()=>{

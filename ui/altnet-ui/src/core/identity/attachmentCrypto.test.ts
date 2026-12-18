@@ -103,6 +103,46 @@ describe("Вложения для одного устройства",()=>{
     expect(await api.heal(held,contacts,misses)).toBe(true);
     expect(seen).toEqual([0,8,16,24,32,40]);
   });
+  it("выбирает шесть независимых владельцев и считает только их собственные подтверждения",async()=>{
+    const {sender,b}=await pair();
+    const c=new AbortController();
+    const helpers=["1","2","3","4","5","6"].map(k=>({id:k.repeat(64),device:k.repeat(64)}));
+    const tags=await Promise.all(helpers.map(peerTag));
+    vi.spyOn(accountService,"fileContact").mockReturnValue({box:sender,check:vi.fn(),owner:"",signal:c.signal});
+    vi.spyOn(accountService,"getSnapshot").mockReturnValue({
+      profiles:{anon:{contacts:helpers.map(p=>({id:p.id,devices:[{id:p.device}]}))}},
+      reputation:{anon:helpers.map(p=>({id:p.id,kind:"person",mark:"trusted"}))}
+    } as unknown as ReturnType<typeof accountService.getSnapshot>);
+    const content=new Uint8Array(8*1024**2+1);
+    const cid=await fileDigest(content);
+    const replies=helpers.map(p=>p.id);
+    let offset=0,job:string[]=[];
+    const reply=(s:string)=>[new TextEncoder().encode(s).buffer];
+    const batch=async(_store:string,[{key,value}]:{key:string;value:{issuer:string;phase:string;helpers:string[];stripe:boolean}}[])=>{
+      if(key==="sixCapacity")return reply("4");
+      if(key==="flow"){
+        if(value.phase==="poll")return [{size:content.length,cid,kind:"webm"}];
+        if(value.phase==="read"){
+          const r=content.slice(offset,offset+PART*8);
+          offset+=r.length;
+          return [r.buffer];
+        }
+        return [true];
+      }
+      if(key==="commit"){expect(value.stripe).toBe(true);job=value.helpers;}
+      if(key==="proof")return reply(replies[helpers.findIndex(h=>h.id===value.issuer)]);
+      return reply("ok");
+    };
+    vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+    const api=fileTransfer("anon",b.person.id,b.device,c.signal,"dm",undefined,true);
+    const id=await api.send(new File([content],"test.webm",{type:"video/webm"}),()=>{});
+    expect([...job].sort()).toEqual([...tags].sort());
+    const offer={id,header:"",kind:"webm" as const,cid,expires:Date.now()+1000,size:content.length,count:0,
+      saved:true,sent:true,paused:false,helpers:job,hashes:job.map(t=>replies[tags.indexOf(t)])};
+    expect(await api.proofs(offer)).toBe(6);
+    [replies[0],replies[1]]=[replies[1],replies[0]];
+    expect(await api.proofs(offer)).toBe(4);
+  });
   it("отвергает порчу, подмену позиции, усечение и блокировку профиля",async()=>{
     const {sender,receiver,guard}=await pair();
     const {id,header,bytes}=await sender.encode(new Uint8Array(2*PART),"pdf");

@@ -51,7 +51,7 @@ export function Custody({profile,peer}:{profile:Profile;peer:Peer}){
       <button type="button" disabled={busy} data-keep-file="" onClick={()=>void run("keep",x)}>
         {held.some(h=>h.id===x.id)?"Продолжить":"Сохранить копию"}</button></div>)}
     {held.map(h=><div key={h.id} className="cf-row" data-held-file={h.complete}>
-      <span><ShieldCheck size={14}/> {h.complete?h.lane!==undefined?"Фрагмент "+(h.lane+1)+" из 3":"Храню":"Частично"} · {h.id.slice(-8)} · до {new Date(h.until*1000).toLocaleDateString("ru-RU")}</span>
+      <span><ShieldCheck size={14}/> {h.complete?h.lane!==undefined?"Фрагмент "+(h.lane+1)+" из "+(h.lanes??3):"Храню":"Частично"} · {h.id.slice(-8)} · до {new Date(h.until*1000).toLocaleDateString("ru-RU")}</span>
       <button disabled={busy} type="button" aria-label="Удалить копию" onClick={()=>void run("drop",h)}><Trash2 size={14}/></button>
     </div>)}
     {busy&&<progress/>}

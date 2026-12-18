@@ -1,5 +1,5 @@
-import {STRIPE_MIN,WIDTH,stripeSize,joinLanes,validPlan,collectPair,xorLanes,type Provider,type Plan} from "./stripes";
-import {choose,sample,trusted,type Candidate} from "./custodians";
+import {STRIPE_MIN,stripeWidth,stripeSize,threshold,assemble,validPlan,collectPair,recoverLane,type Provider,type Plan} from "./stripes";
+import {choose,distinctSample,observation,trusted,type Candidate} from "./custodians";
 import {streamFile,largeFile} from "./largeTransfer";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
 import { prepareAttachment, requireCleanAttachment } from "../security/cdr";
@@ -17,9 +17,9 @@ export function helperDevices(profile:Profile,exclude:string[]):ContactDevice[]{
 }
 
 export type Offer = Descriptor & {header:string; count:number; saved:boolean; paused:boolean; sent:boolean;helpers?:string[];hashes?:string[];sources?:Provider[];helper?:string;proof?:string};
-type Action = "send"|"inbox"|"outbox"|"list"|"pull"|"append"|"start"|"resume"|"pause"|"forget"|"read"|"offers"|"proof"|"pick"|"keep"|"held"|"drop"|"seal"|"capacity"|"index"|"begin"|"stage"|"commit"|"stripeCapacity"|"share"|"probe";
+type Action = "send"|"inbox"|"outbox"|"list"|"pull"|"append"|"start"|"resume"|"pause"|"forget"|"read"|"offers"|"proof"|"pick"|"keep"|"held"|"drop"|"seal"|"capacity"|"index"|"begin"|"stage"|"commit"|"sixCapacity"|"stripeCapacity"|"share"|"probe";
 export type Deposit={plan?:Plan;automatic?:boolean;id:string;size:number;target:string;header:string;until:number;digest:string};
-export type Held={lane?:number;repair?:Deposit;id:string;size:number;until:number;complete:boolean;count:number};
+export type Held={lane?:number;lanes?:number;repair?:Deposit;id:string;size:number;until:number;complete:boolean;count:number};
 const hash=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 export const peerTag=(p:Peer)=>digest("AltNet attachment peer v1:"+p.id+":"+p.device);
 const unit=PART+16;
@@ -29,7 +29,8 @@ const kindsByType = (type:string) => (Object.keys(kinds) as FileKind[]).find(k=>
 const decoder=new TextDecoder("utf-8",{fatal:true});
 
 export function fileTransfer(profile:Profile,issuer:string,device:string,signal:AbortSignal,scope="dm",helper?:Peer,automatic=false) {
-  const {check,box}=accountService.fileContact(profile,issuer,device);
+  const {check,box,signal:session}=accountService.fileContact(profile,issuer,device);
+  const history=observation(session,profile);
   if(helper?.id===issuer)throw Error("Хранитель должен быть другим участником.");
   const backup=helper&&accountService.fileContact(profile,helper.id,helper.device);
   const api=workspaceRecords();
@@ -64,17 +65,37 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     if(helper)return {helpers:[await peerTag(helper)]};
     if(!automatic)return {};
     const candidates:Candidate[]=[];
-    const shortlist=sample(pool(),id);
+    const shortlist=distinctSample(pool(),id,size>=STRIPE_MIN?12:6);
+    const modern:Candidate[]=[];
+    const six=size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=6;
     const striped=size>=STRIPE_MIN&&new Set(shortlist.map(p=>p.id)).size>=3;
     for(let i=0;i<shortlist.length;i+=2){
       await Promise.all(shortlist.slice(i,i+2).map(async p=>{
         try{
           const start=performance.now();
-          const cap=Number(decoder.decode(await remote(p,striped?"stripeCapacity":"capacity")));
-          if(cap>0&&cap<=4096)candidates.push({...p,capacity:cap*1048576,latency:performance.now()-start});
-        }catch{guard();}
+          let capable=six;
+          let reply:ArrayBuffer;
+          try{reply=await remote(p,six?"sixCapacity":striped?"stripeCapacity":"capacity");}
+          catch{
+            guard();
+            if(!six) return;
+            capable=false;
+            reply=await remote(p,"stripeCapacity");
+          }
+          const cap=Number(decoder.decode(reply));
+          history.note(p,Number.isInteger(cap)&&cap>0&&cap<=4096);
+          if(Number.isInteger(cap)&&cap>0&&cap<=4096){
+            const candidate={...p,stability:history.score(p),capacity:cap*1048576,latency:performance.now()-start};
+            candidates.push(candidate);
+            if(capable)modern.push(candidate);
+          }
+        }catch{guard();history.note(p,false);}
       }));
-      if(striped?choose(candidates,stripeSize(size),4).length===4:choose(candidates,size).length===2)break;
+      if(six?choose(modern,stripeSize(size,6),6).length===6:striped?choose(candidates,stripeSize(size),4).length===4:choose(candidates,size).length===2)break;
+    }
+    if(six){
+      const team=choose(modern,stripeSize(size,6),6).filter(p=>trusted(profile,p));
+      if(team.length===6)return {automatic:true,stripe:true,helpers:await Promise.all(team.map(peerTag))};
     }
     if(striped){
       const team=choose(candidates,stripeSize(size),4).filter(p=>trusted(profile,p));
@@ -85,14 +106,20 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   }
   async function directory(){
     const rows:{id:string;header:string;source:Provider}[]=[];
-    for(const p of sample(pool(),issuer+device+Math.floor(Date.now()/60000))){
+    for(const p of history.lookup(pool(),issuer+device+Math.floor(Date.now()/60000))){
       try{
         const items=JSON.parse(decoder.decode(await remote(p,"index")));
-        if(Array.isArray(items)&&items.length<=32)for(const item of items){
+        if(!Array.isArray(items)||items.length>32)continue;
+        history.note(p,true,items.length>0);
+        for(const item of items){
           if(typeof item?.id==="string"&&hash(item.id)&&typeof item.header==="string"&&item.header.length<=4096)
-            rows.push({id:item.id,header:item.header,source:{...p,lane:[0,1,2].includes(item.lane)?item.lane:undefined}});
+          {
+            const lanes=item.lanes??3;
+            if(item.lane!==undefined&&(![3,6].includes(lanes)||!Number.isInteger(item.lane)||item.lane<0||item.lane>=lanes))continue;
+            rows.push({id:item.id,header:item.header,source:{...p,lane:item.lane,lanes}});
+          }
         }
-      }catch{guard();}
+      }catch{guard();history.note(p,false,false);}
     }
     return rows;
   }
@@ -104,14 +131,16 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       const req={id,part,...(span>1?{span}:{})};
       let data:ArrayBuffer;
       if(automatic&&options.some(p=>p.lane!==undefined)){
-        const {pair,failed}=await collectPair(options,span,p=>remote(p,"pull",{...req,origin}));
+        const lanes=options.some(p=>p.lane!==undefined&&p.lanes===6)?6:3;
+        const {pair,failed}=await collectPair(options,span,p=>remote(p,"pull",{...req,origin}),lanes,profile==="fast"?2:1);
         guard();
+        for(const p of failed)history.note(p,false,false);
         options=options.filter(p=>!failed.has(p));
-        if(pair.length!==2){
+        if(pair.length!==threshold(lanes)){
           options=options.filter(p=>p.lane===undefined);
           continue;
         }
-        data=joinLanes(pair[0][0],pair[0][1],pair[1][0],pair[1][1],Math.min(span*unit,wire-part*unit));
+        data=assemble(pair,Math.min(span*unit,wire-part*unit),lanes);
       }else if(automatic&&options.length){
         try{data=await remote(options[0],"pull",{...req,origin});}
         catch{guard();options.shift();continue;}
@@ -126,7 +155,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const via=action==="list"&&!!helper;
     const index=!direct&&automatic&&action==="list"?await directory():[];
     const rows:unknown=index.length?index:JSON.parse(decoder.decode(await call(action,via?{origin:await peerTag({id:issuer,device})}:{},via)));
-    if(!Array.isArray(rows)||rows.length>(index.length?192:16))throw Error("Неверный список.");
+    if(!Array.isArray(rows)||rows.length>(index.length?384:16))throw Error("Неверный список.");
     const items:Offer[]=[];
     for(const row of rows){
       try{
@@ -138,8 +167,8 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if(!Number.isSafeInteger(count)||count<0||count>Math.ceil(meta.size/PART))continue;
         const outgoing=action==="outbox";
         const job=outgoing&&hash(row.helper)&&hash(row.digest)?{helper:row.helper,proof:row.digest,
-          helpers:Array.isArray(row.helpers)?row.helpers.filter(hash).slice(0,4):[row.helper],
-          hashes:Array.isArray(row.hashes)&&row.hashes.length===3&&row.hashes.every(hash)?row.hashes:undefined}:{};
+          helpers:Array.isArray(row.helpers)?row.helpers.filter(hash).slice(0,6):[row.helper],
+          hashes:Array.isArray(row.hashes)&&[3,6].includes(row.hashes.length)&&row.hashes.every(hash)?row.hashes:undefined}:{};
         const sources=index.filter(r=>r.id===id&&r.header===header).map(r=>r.source);
         items.push({...meta,header,...(sources.length?{sources}:{}),saved,count,paused:saved&&row.paused===true,sent:outgoing,...job});
       }catch{guard();} // Просроченный или поддельный конверт не скрывает остальные.
@@ -161,9 +190,9 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       if(!auto||!me||plan.members[plan.lane]!==await peerTag({id:me.id,device:me.deviceId}))throw Error();
     }
     const position=decoder.decode(await call("keep",{id,header,digest,target,until,size,automatic:auto,
-      plan,replacement:plan?.lane===3?repair?.lane:undefined}));
+      plan,replacement:plan&&plan.lane===plan.hashes.length?repair?.lane:undefined}));
     if(position==="standby")return;
-    const origin=await peerTag(source),width=plan?WIDTH:unit;
+    const origin=await peerTag(source),width=plan?stripeWidth(plan.hashes.length):unit;
     let part=Number(position);
     const total=Math.ceil(size/width);
     if(!Number.isInteger(part)||part<0||part>total)throw Error("Неверное смещение.");
@@ -174,9 +203,10 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       const req={id,part,...(span>1?{span}:{})};
       let bytes:ArrayBuffer;
       if(repair){
-        const {pair}=await collectPair(repair.pair,span,p=>remote(p,"share",{...req,origin}));
-        if(pair.length!==2||pair[0][0]+pair[1][0]+repair.lane!==3)throw Error();
-        bytes=xorLanes(pair[0][1],pair[1][1]).buffer;
+        if(!plan)throw Error();
+        const lanes=plan.hashes.length;
+        const {pair}=await collectPair(repair.pair,span,p=>remote(p,"share",{...req,origin}),lanes,profile==="fast"?2:1);
+        bytes=recoverLane(pair,repair.lane,lanes).buffer;
       }else bytes=await call("pick",req);
       if(bytes.byteLength!==Math.min(span*width,size-part*width))throw Error();
       if(auto)permitted();
@@ -193,16 +223,17 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     permitted();
     const origin=await peerTag(source);
     const available=new Map<number,Provider>();
+    const lanes=r.plan.hashes.length;
     for(const tag of r.plan.members){
       const peer=contacts.get(tag);
       if(!peer)continue;
       try{
         const result=decoder.decode(await remote(peer,"probe",{id:r.id,origin}));
-        if(/^[012]$/.test(result))available.set(Number(result),{...peer,lane:Number(result)});
+        if(/^[0-5]$/.test(result)&&Number(result)<lanes&&(lanes!==6||r.plan.members[Number(result)]===tag))available.set(Number(result),{...peer,lane:Number(result),lanes});
       }catch{permitted();}
     }
     let lane=h.lane;
-    if(lane===3){
+    if(lane===lanes){
       // Не копируем данные из-за единичного тайм-аута или незаконченной раздачи.
       const absent=[0,1,2].filter(n=>!available.has(n));
       if(absent.length!==1){for(const n of [0,1,2])misses.delete(r.id+":"+n);return false;}
@@ -213,7 +244,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       if(now-misses.get(key)!<60000)return false;
     }
     available.delete(lane);
-    if(available.size!==2)return false;
+    if(available.size<threshold(lanes))return false;
     await keep(r,()=>{},true,{pair:Array.from(available.values()),lane});
     return true;
   }
@@ -245,6 +276,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if(!offer.helpers?.includes(tag))continue;
         try{
           const proof=decoder.decode(await remote(p,"proof",{id:offer.id}));
+          if(offer.hashes?.length===6&&offer.hashes[offer.helpers.indexOf(tag)]!==proof)continue;
           if(offer.hashes?offer.hashes.includes(proof):proof===offer.proof)unique.add(offer.hashes?proof:tag);
         }catch{guard();}
       }

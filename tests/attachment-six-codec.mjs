@@ -1,0 +1,67 @@
+// Служебный процесс для tests/attachment-six-lab.py. Синтетические данные в памяти.
+import {readSync,writeSync} from "node:fs";
+import {createHash} from "node:crypto";
+import {attachmentCrypto,PART} from "../ui/altnet-ui/src/core/identity/attachmentCrypto";
+import {keypair,fingerprint} from "../ui/altnet-ui/src/core/identity/accountCrypto";
+import {assemble,recoverLane,stripeWidth} from "../ui/altnet-ui/src/core/identity/stripes";
+
+function read(n) {
+  const b=Buffer.alloc(n);
+  for(let i=0;i<n;){
+    const len=readSync(0,b,i,n-i);
+    if(!len)throw Error("Конец входных данных");
+    i+=len;
+  }
+  return b;
+}
+function write(b) {
+  const bytes=Buffer.from(b);
+  for(let i=0;i<bytes.length;)i+=writeSync(1,bytes,i,bytes.length-i);
+}
+async function main(){
+  const cfg=JSON.parse(read(read(4).readUInt32BE()).toString());
+  if(cfg.action==="identity"){
+    const secret=await keypair();
+    const id=await fingerprint(secret.x);
+    write(JSON.stringify({secret,endpoint:{device:id,person:{id,profile:"fast",devices:[{id,key:secret.x}]}}}));
+    return;
+  }
+  const {size,action,ids}=cfg;
+  const unit=PART+16,w=stripeWidth(6),total=Math.ceil(size/PART);
+  const fragments=(span)=>ids.map(i=>[i,read(span*w)]);
+  if(action==="repair"){
+    write(recoverLane(fragments(1),cfg.lost,6));
+    return;
+  }
+  const box=attachmentCrypto(cfg.secret,cfg.me,cfg.peer,()=>{});
+  const digest=createHash("sha256");
+  if(action==="send"){
+    const raw=Buffer.alloc(PART*8);
+    for(let i=0;i<raw.length;i++)raw[i]=32+(i*17+(i>>10))%95;
+    for(let pos=0;pos<size;pos+=raw.length)digest.update(raw.subarray(0,Math.min(raw.length,size-pos)));
+    const cid="cidv1-sha256-"+digest.digest("hex");
+    const writer=await box.writer(size,cid,"txt",{scope:"dm",caption:"Тест передачи",note:false});
+    write(JSON.stringify({id:writer.id,header:writer.header})+"\n");
+    for(let pos=0;pos<size;pos+=raw.length)write(await writer.encrypt(raw.subarray(0,Math.min(raw.length,size-pos))));
+    raw.fill(0);
+    return;
+  }
+  if(action!=="receive")throw Error();
+  const meta=await box.inspect(cfg.id,cfg.header,false);
+  if(meta.size!==size||meta.delivery?.caption!=="Тест передачи")throw Error();
+  const decrypt=await box.reader(meta);
+  for(let pos=0;pos<total;pos+=8){
+    const span=Math.min(8,total-pos);
+    const length=Math.min(span*PART,size-pos*PART)+16*span;
+    const batch=assemble(fragments(span),length,6);
+    for(let j=0;j<span;j++){
+      const plain=await decrypt(pos+j,batch.slice(j*unit,(j+1)*unit));
+      digest.update(plain);
+      plain.fill(0);
+    }
+    write(batch);
+  }
+  if("cidv1-sha256-"+digest.digest("hex")!==meta.cid)throw Error("Содержимое не совпало");
+  write("OK");
+}
+main().catch(e=>{console.error(e.name);process.exitCode=1;});

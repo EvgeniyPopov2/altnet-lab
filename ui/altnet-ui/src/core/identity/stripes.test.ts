@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {collectPair,joinLanes,stripeSize,validPlan,WIDTH,xorLanes} from "./stripes";
+import {assemble,recoverLane,stripeWidth,collectPair,joinLanes,stripeSize,validPlan,WIDTH,xorLanes} from "./stripes";
 import {choose} from "./custodians";
 
 describe("Зашифрованные фрагменты вложений",()=>{
@@ -42,5 +42,46 @@ describe("Зашифрованные фрагменты вложений",()=>{
     const candidates=[0,0,1,2,3,4].map((id,i)=>({id:String(id),device:String(i),label:"",capacity:size,latency:i}));
     expect(choose(candidates,size,4).map(x=>x.id)).toEqual(["0","1","2","3"]);
     expect(choose(candidates,size+1,4)).toHaveLength(0);
+  });
+});
+
+describe("Восстановление 4/6",()=>{
+  it("читает все пятнадцать четвёрок и восстанавливает обе пропавшие части",()=>{
+    const w=stripeWidth(6),len=5*w+41;
+    const raw=Uint8Array.from({length:len},(_,i)=>(i*31+(i>>7)+17)&255);
+    const x2=(x:number)=>(x<<1)^(x&128?0x11d:0);
+    const fragments=Array.from({length:6},()=>new Uint8Array(2*w));
+    for(let i=0;i<raw.length;i++){
+      const n=Math.floor(i/w)%4,j=Math.floor(i/(w*4))*w+i%w;
+      fragments[n][j]=raw[i];
+      fragments[4][j]^=raw[i];
+      let v=raw[i];for(let k=0;k<n;k++)v=x2(v);
+      fragments[5][j]^=v;
+    }
+    const parts=Array.from(fragments.entries()).reverse();
+    for(let a=0;a<6;a++)for(let b=0;b<a;b++){
+      const live=parts.filter(([i])=>i!==a&&i!==b);
+      const full=new Uint8Array(assemble(live,len,6));
+      expect(full.length).toBe(len);
+      expect(full.every((v,n)=>raw[n]===v)).toBe(true);
+      for(const lost of [a,b])expect(recoverLane(live,lost,6).every((v,n)=>v===fragments[lost][n])).toBe(true);
+    }
+    expect(()=>assemble(parts.slice(0,3),len,6)).toThrow();
+    expect(()=>assemble([...parts.slice(0,3),parts[0]],len,6)).toThrow();
+    expect(()=>assemble(parts.slice(0,4),len,3)).toThrow();
+    expect(()=>recoverLane(parts.slice(0,4),4,6)).toThrow();
+  });
+  it("переживает два недоступных узла, отбрасывает дубликаты и старый формат",async()=>{
+    const peers=[0,1,1,2,3,4,5].map((lane,i)=>({lane,id:String(i),device:String(i),lanes:6}));
+    const {pair,failed}=await collectPair([{...peers[0],lanes:3},...peers],8,async p=>{
+      if(p.lane===0)throw Error();
+      return new ArrayBuffer(p.lane===2?12:stripeWidth(6)*8);
+    },6);
+    expect(pair.map(([n])=>n)).toEqual([1,3,4,5]);
+    expect(failed.size).toBe(2);
+    const members=peers.slice(1).map(p=>p.device.repeat(64)),wire=3*1024**3+16*16384;
+    const plan={members,wire,lane:3,hashes:members};
+    expect(validPlan(plan,16384*stripeWidth(6),members[3])).toBe(true);
+    expect(validPlan({...plan,hashes:members.slice(0,3)},stripeSize(wire),members[0])).toBe(false);
   });
 });

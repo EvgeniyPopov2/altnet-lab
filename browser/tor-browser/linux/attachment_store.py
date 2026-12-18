@@ -49,7 +49,10 @@ def availability(db):
     reserve=128*MIB
     remaining=max(0,min(quota*MIB-used,shutil.disk_usage(ROOT).free-reserve-used+db.execute(
         "SELECT COALESCE(SUM(length(payload)),0) FROM sealed").fetchone()[0]))
-    fragments,reserve=db.execute("SELECT COUNT(CASE WHEN lane<3 THEN 1 END),COUNT(CASE WHEN lane=3 THEN 1 END) FROM tickets").fetchone()
+    # У старого плана роль 3 — запасная. В схеме 4/6 это полноправный хранитель.
+    lanes=[(lane,len(json.loads(record)["plan"]["hashes"])) for lane,record in db.execute("SELECT lane,record FROM tickets")]
+    reserve=sum(lane==count for lane,count in lanes)
+    fragments=len(lanes)-reserve
     return dict(quota=quota,mode=mode,paused=bool(paused),count=count,used=used,done=done,fragments=fragments,reserve=reserve,
                 free=remaining if count<32 else 0,enabled=not paused and environment(mode))
 
@@ -67,35 +70,59 @@ def store_settings(db,command):
     return json.dumps(availability(db),separators=(",",":")).encode()
 
 
-# Каждый шифротекст, включая тег GCM, делится на две равные полосы.
+# Старые планы 2/3 и новые 4/6 работают параллельно, не меняя шифротекст.
 # Фиксированный размер позволяет получать и восстанавливать произвольную часть.
 WIDTH=CHUNK//2
 STRIPE_MIN=8*MIB
 
 
-def split_block(block):
+# Те же строки P и Q, что в replica_car. Процесс хранилища запускается
+# изолированно (-I) и не загружает зависимости сайтов. Умножение в GF(256).
+def _double(x):
+    return (x<<1) ^ (0x11d if x&128 else 0)
+
+
+_TABLES=tuple(bytes(fn(x) for x in range(256)) for fn in
+              (_double,lambda x:_double(_double(x)),lambda x:_double(_double(_double(x)))))
+
+
+def width_of(count):
+    check(count in (3,6))
+    return CHUNK//(4 if count==6 else 2)
+
+
+def split_block(block,count=3,only=None):
     check(16<len(block)<=CHUNK)
     block=block.ljust(CHUNK,b"\0")
-    left,right=block[:WIDTH],block[WIDTH:]
-    parity=(int.from_bytes(left,"little")^int.from_bytes(right,"little")).to_bytes(WIDTH,"little")
-    return left,right,parity
+    width=width_of(count)
+    pieces=tuple(block[i:i+width] for i in range(0,CHUNK,width))
+    if only is not None and only<len(pieces):return pieces[only]
+    def parity(weighted):
+        value=0
+        for n,piece in enumerate(pieces):
+            if weighted and n:piece=piece.translate(_TABLES[n-1])
+            value^=int.from_bytes(piece,"little")
+        return value.to_bytes(width,"little")
+    if only is not None:return parity(only==5)
+    return pieces+(parity(False),)+((parity(True),) if count==6 else ())
 
 
-def stripe_size(wire):
+def stripe_size(wire,count=3):
     check(type(wire) is int and STRIPE_MIN<=wire<=LIMIT and (wire-1)%CHUNK>=16)
-    return ((wire+CHUNK-1)//CHUNK)*WIDTH
+    return ((wire+CHUNK-1)//CHUNK)*width_of(count)
 
 
 def assign(db,i,peer,helpers,size,header,data=None,automatic=False,stripe=False):
     check(type(helpers) is list and len(set(helpers))==len(helpers))
-    check((automatic and 3<=len(helpers)<=4) if stripe else len(helpers)<=2)
+    check((automatic and len(helpers) in (3,4,6)) if stripe else len(helpers)<=2)
     if not helpers:return
-    lanes=[hashlib.sha256(header.encode()) for _ in range(3 if stripe else 1)]
-    if stripe:stripe_size(size)
+    count=6 if len(helpers)==6 else 3
+    lanes=[hashlib.sha256(header.encode()) for _ in range(count if stripe else 1)]
+    if stripe:stripe_size(size,count)
     parts=(data[p:p+CHUNK] for p in range(0,size,CHUNK)) if data is not None else (
         b for b, in db.execute("SELECT payload FROM parts WHERE id=? ORDER BY pos",(i,)))
     for piece in parts:
-        for h,b in zip(lanes,split_block(piece) if stripe else (piece,)):h.update(b)
+        for h,b in zip(lanes,split_block(piece,count) if stripe else (piece,)):h.update(b)
     digests=[h.hexdigest() for h in lanes]
     db.execute("INSERT INTO tasks VALUES(?,?,?,?)",(i,ident(helpers[0]),size,digests[0]))
     for h in helpers:
@@ -115,8 +142,8 @@ def offer(db,i,h,p,t,s,d,a,peer):
     plan=layout(db,i)
     if plan:
         plan["lane"]=plan["members"].index(peer)
-        d=plan["hashes"][plan["lane"]%3]
-        s=stripe_size(s)
+        d=plan["hashes"][plan["lane"]%len(plan["hashes"])]
+        s=stripe_size(s,len(plan["hashes"]))
     return dict(id=i,header=h,target=p,until=t,size=s,digest=d,automatic=bool(a),**({"plan":plan} if plan else {}))
 
 
@@ -126,11 +153,11 @@ def ticket(db,i,peer,command):
     members=plan["members"]
     hashes=plan["hashes"]
     lane=plan["lane"]
-    check(type(members) is list and 3<=len(members)<=4 and len(set(members))==len(members))
-    check(type(hashes) is list and len(hashes)==3 and type(lane) is int and 0<=lane<len(members))
+    check(type(members) is list and len(members) in (3,4,6) and len(set(members))==len(members))
+    check(type(hashes) is list and len(hashes)==(6 if len(members)==6 else 3) and type(lane) is int and 0<=lane<len(members))
     check(all(ident(k) for k in members+hashes) and peer not in members and command["target"] not in members)
-    check(command.get("automatic") is True and stripe_size(plan["wire"])==command["size"])
-    check(command["digest"]==hashes[lane%3])
+    check(command.get("automatic") is True and stripe_size(plan["wire"],len(hashes))==command["size"])
+    check(command["digest"]==hashes[lane%len(hashes)])
     return json.dumps(dict(id=i,automatic=True,**{k:command[k] for k in ("size","until","target","header","digest","plan")}),
                       separators=(",",":"),sort_keys=True)
 
@@ -143,7 +170,7 @@ def inspect_tickets(db,peer,now):
         if info["until"]<=now:continue
         row=db.execute("SELECT complete FROM copies WHERE id=?",(i,)).fetchone()
         if not row or not row[0]:continue
-        total=info["size"]//WIDTH
+        total=info["size"]//width_of(len(info["plan"]["hashes"]))
         pos=cursor%total
         stored=db.execute("SELECT count(*) FROM sealed WHERE id=?",(i,)).fetchone()[0]
         piece=db.execute("SELECT payload,checksum FROM sealed JOIN checksums USING(id,pos) WHERE id=? AND pos=?",(i,pos)).fetchone()
@@ -284,20 +311,23 @@ def query(db, peer, outgoing, request, remote=False):
 
 
 def indexed(db,i,h):
-    row=db.execute("SELECT lane FROM tickets WHERE id=?",(i,)).fetchone()
-    return dict(id=i,header=h,**({"lane":row[0]} if row else {}))
+    row=db.execute("SELECT lane,record FROM tickets WHERE id=?",(i,)).fetchone()
+    return dict(id=i,header=h,**({"lane":row[0],"lanes":len(json.loads(row[1])["plan"]["hashes"])} if row else {}))
 
 
-def checked_piece(db,i,pos):
+def checked_piece(db,i,pos,width=None):
+    if width is None:
+        record=db.execute("SELECT record FROM tickets WHERE id=?",(i,)).fetchone()[0]
+        width=width_of(len(json.loads(record)["plan"]["hashes"]))
     row=db.execute("SELECT payload,checksum FROM sealed JOIN checksums USING(id,pos) WHERE id=? AND pos=?",(i,pos)).fetchone()
-    check(row and len(row[0])==WIDTH and hashlib.sha256(row[0]).digest()==row[1])
+    check(row and len(row[0])==width and hashlib.sha256(row[0]).digest()==row[1])
     return row[0]
 
 
 def offline_request(db, peer, request):
     now = int(time.time())
     mode = request.get("mode")
-    if mode in ("capacity","stripeCapacity") and set(request)=={"mode"}:
+    if mode in ("capacity","stripeCapacity","sixCapacity") and set(request)=={"mode"}:
         if not db.execute("SELECT 1 FROM grants WHERE peer=? AND expires>?",(peer,now)).fetchone():return b"0"
         a=availability(db)
         # Не раскрывать размер диска, заряд и точный остаток.
@@ -360,8 +390,9 @@ def offline_request(db, peer, request):
         plan=layout(db,request["id"])
         if plan:
             lane=plan["members"].index(peer)
-            check(lane<3)
-            return split_block(row[0])[lane]
+            count=len(plan["hashes"])
+            check(lane<count)
+            return split_block(row[0],count,lane)
     elif db.execute("SELECT 1 FROM tickets WHERE id=?",(request["id"],)).fetchone():
         return checked_piece(db,request["id"],pos)
     return row[0]
@@ -398,14 +429,14 @@ def custody(db, peer, command, data, now):
         rows=db.execute("""SELECT id,size,expires,complete,(SELECT COUNT(*) FROM sealed WHERE id=copies.id)
                        FROM copies WHERE source=? ORDER BY rowid DESC""",(peer,))
         items={i:dict(id=i,size=s,until=t,complete=bool(c),count=n) for i,s,t,c,n in rows}
-        for i,lane in db.execute("SELECT id,lane FROM tickets WHERE source=?",(peer,)):
-            if i in items:items[i]["lane"]=lane
+        for i,lane,packed in db.execute("SELECT id,lane,record FROM tickets WHERE source=?",(peer,)):
+            if i in items:items[i].update(lane=lane,lanes=len(json.loads(packed)["plan"]["hashes"]))
         if announce:
             for i,packed,lane in db.execute("SELECT id,record,lane FROM tickets WHERE source=? AND expires>?",(peer,now)):
                 if items.get(i,{}).get("complete"):continue
                 info=json.loads(packed)
                 row=items.setdefault(i,dict(id=i,size=info["size"],until=info["until"],complete=False,count=0))
-                row.update(repair=info,lane=lane)
+                row.update(repair=info,lane=lane,lanes=len(info["plan"]["hashes"]))
         return json.dumps(list(items.values()),separators=(",",":")).encode()
     i=ident(command["id"])
     if action=="drop":
@@ -437,7 +468,8 @@ def custody(db, peer, command, data, now):
                 check(not existing and db.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]<32)
                 db.execute("INSERT INTO tickets(id,source,record,lane,expires) VALUES(?,?,?,?,?)",(i,peer,packed,plan["lane"],until))
             lane=plan["lane"]
-            if lane==3:
+            if lane!=len(plan["hashes"]):check("replacement" not in command)
+            else:
                 if "replacement" not in command:return b"standby"
                 lane=command["replacement"]
                 check(stored and type(lane) is int and lane in (0,1,2) and stored[2] in (lane,3))
@@ -455,7 +487,7 @@ def custody(db, peer, command, data, now):
     check(action=="seal")
     pos=command["part"]
     check(type(pos) is int and 0<=pos<MAX_PARTS)
-    width=WIDTH if stored else CHUNK
+    width=width_of(len(json.loads(stored[1])["plan"]["hashes"])) if stored else CHUNK
     row=db.execute("SELECT size,digest,header FROM copies WHERE source=? AND id=? AND complete=0",(peer,i)).fetchone()
     check(row and pos*width<row[0] and 16<len(data)<=BATCH*width)
     check(len(data)%width==0 or pos*width+len(data)==row[0])
@@ -469,7 +501,7 @@ def custody(db, peer, command, data, now):
         if stored:
             if n>0:check(db.execute("SELECT 1 FROM sealed WHERE id=? AND pos=?",(i,n-1)).fetchone())
             if db.execute("SELECT 1 FROM sealed WHERE id=? AND pos=?",(i,n)).fetchone():
-                check(checked_piece(db,i,n)==piece)
+                check(checked_piece(db,i,n,width)==piece)
                 continue
         db.execute("INSERT INTO sealed VALUES(?,?,?)",(i,n,piece))
         if stored:db.execute("INSERT INTO checksums VALUES(?,?,?)",(i,n,hashlib.sha256(piece).digest()))

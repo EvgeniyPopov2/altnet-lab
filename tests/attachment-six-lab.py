@@ -1,0 +1,246 @@
+"""Только для изолированных профилей испытательного стенда. Команды поступают через SSH."""
+import asyncio
+import base64
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import time
+from types import SimpleNamespace, FunctionType, MethodType
+from copy import copy
+import traceback
+
+root=Path.cwd()
+assert root.parent==Path('/dev/shm') and root.name.startswith("altnet-six.") and root.stat().st_uid==os.getuid()
+assert not root.stat().st_mode&0o077
+os.umask(0o077)
+app=Path("/opt/altnet-browser")
+sys.path.insert(0,str(app/"Browser/altnet-linux"))
+import contact_sync as sync
+import attachment_store as store
+import network_store
+from fast_replicas import FastCopies
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import hashes
+from datetime import datetime,timedelta
+
+def emit(**row):
+    print(json.dumps(row),flush=True)
+
+def frame(info):
+    body=json.dumps(info).encode()
+    return struct.pack('>I',len(body))+body
+
+def codec(cfg):
+    proc=subprocess.Popen(["./node","codec.cjs"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    proc.stdin.write(frame(cfg))
+    proc.stdin.flush()
+    return proc
+
+def cert():
+    key=ec.generate_private_key(ec.SECP256R1())
+    name=x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,"AltNet QA")])
+    now=datetime.utcnow()
+    obj=(x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(now-timedelta(days=1))
+        .not_valid_after(now+timedelta(days=1)).sign(key,hashes.SHA256()))
+    (root/"tls.key").write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+    (root/"tls.pem").write_bytes(obj.public_bytes(serialization.Encoding.PEM))
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version=ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(root/"tls.pem",root/"tls.key")
+    return ctx,base64.b64encode(obj.public_bytes(serialization.Encoding.DER)).decode()
+
+class Run:
+    def __init__(self,cfg):
+        self.cfg=cfg
+        self.n=cfg['n']
+        self.ids=cfg['ids']
+        self.tags=[store.peer_key(k,k) for k in self.ids]
+        self.size=cfg["size"]
+        self.total=(self.size+store.CHUNK-17)//(store.CHUNK-16)
+        self.wire=self.size+16*self.total
+        self.address=cfg["address"]
+        assert ipaddress.ip_address(self.address) in sync.MESH
+        assert (app/'BUILD-SHA256').read_text().strip()==cfg['sha']
+        store.ROOT=root/"attachments"
+        network_store.STATE=root/"policy"
+        network_store.STATE.mkdir(mode=0o700)
+        self.clients={}
+        self.servers={}
+        self.roles={1:[2,3,6],2:[0,1,7],3:[4,5]}[self.n]
+        self.ctx,self.certificate=cert()
+
+    def bound(self,addr,port):
+        assert ipaddress.ip_address(addr) in sync.MESH
+        sock=socket.socket(socket.AF_INET6,socket.SOCK_STREAM)
+        sock.setblocking(False)
+        sock.bind((self.address,0))
+        return sock
+
+    async def start(self):
+        for k in self.roles:
+            me=dict(id=self.ids[k],device=self.ids[k],certificate=self.certificate)
+            conn=sync.Sync(SimpleNamespace(me=me,room=False,route_current=lambda:True,bound=self.bound))
+            conn.copies=FastCopies(conn,{})
+            conn.auth={}
+            self.clients[k]=conn
+            self.servers[k]=await asyncio.start_server(conn.receive,self.address,17908+k,ssl=self.ctx,ssl_handshake_timeout=5)
+        return dict(ports={k:s.sockets[0].getsockname()[1] for k,s in self.servers.items()},pin=sync.pin(self.certificate))
+
+    def link(self,cfg):
+        self.routes=cfg["routes"]
+        for k,conn in self.clients.items():
+            for j in range(8):
+                if k==j:continue
+                target=self.ids[j]
+                key=bytes.fromhex(cfg['pairs'][str(k)][str(j)])
+                address,pin,_=self.routes[j]
+                peer=dict(id=target,dev=target,key=key,own=False,route=(address,pin))
+                conn.peers[target]=peer
+                conn.auth[sync.b64(sync.mac(key,"peer:"+target))]=peer
+        return True
+
+    async def get(self,k,other,**req):
+        # Восемь отдельных портов на трёх ВМ. Изолируем константу PORT
+        # на каждый TLS-запрос, не меняя код проверки адреса и сертификата.
+        c=copy(self.clients[k])
+        dial=sync.Sync.open_peer
+        c.open_peer=MethodType(FunctionType(dial.__code__,dict(dial.__globals__,PORT=self.routes[other][2])),c)
+        peer=c.peers[self.ids[other]]
+        if "span" in req:req["batch"]=1
+        for attempt in range(4):
+            try:
+                return await c.fetch_copy(peer,None,None,attachment=req)
+            except Exception:
+                if attempt==3:raise
+                await asyncio.sleep(.2*(attempt+1))
+
+    def local(self,k,other,action,payload=b"",**kw):
+        return store.local(dict(profile="fast",owner=self.ids[k],issuer=self.ids[other],device=self.ids[other],action=action,**kw),payload)
+
+    def send(self):
+        proc=codec(dict(self.cfg["crypto"],action="send",size=self.size))
+        info=json.loads(proc.stdout.readline())
+        i=info["id"]
+        assert self.local(6,7,"begin",size=self.wire,**info)==b"ok"
+        for pos in range(0,self.total,8):
+            b=proc.stdout.read(min(self.wire-pos*store.CHUNK,8*store.CHUNK))
+            assert self.local(6,7,"stage",b,id=i,part=pos)==b"ok"
+        assert not proc.wait(timeout=20)
+        assert self.local(6,7,"commit",id=i,helpers=self.tags[:6],automatic=True,stripe=True)==b"ok"
+        return dict(id=i,blocks=self.total)
+
+    async def deposit(self,k):
+        assert self.n in (1,2,3) and k in self.roles and k<6
+        self.local(k,6,"settings",quota=1024,mode=2,paused=False)
+        self.local(k,6,"held",automatic=True)
+        [item]=json.loads(await self.get(k,6,mode="offers"))
+        assert item["plan"]["lane"]==k and len(item["plan"]["hashes"])==6 and item["plan"]["members"]==self.tags[:6]
+        assert self.local(k,6,"keep",**item)==b"0"
+        size=0
+        for pos in range(0,self.total,8):
+            data=await self.get(k,6,mode="pick",id=item["id"],part=pos,span=min(8,self.total-pos))
+            size+=len(data)
+            result=self.local(k,6,"seal",data,part=pos,id=item["id"],automatic=True)
+            if pos%2048==0:emit(progress=pos,lane=k)
+        assert result==b"done" and size==item["size"]
+        return dict(lane=k,bytes=size)
+
+    async def proofs(self):
+        [outgoing]=json.loads(self.local(6,7,"outbox"))
+        for k in range(6):
+            digest=(await self.get(6,k,mode="proof",id=outgoing["id"])).decode()
+            assert outgoing["hashes"][k]==digest
+        return 6
+
+    async def close(self,roles):
+        for k in roles:
+            server=self.servers.pop(k)
+            server.close()
+            await server.wait_closed()
+        return roles
+
+    async def repair(self,k):
+        [row]=json.loads(self.local(k,6,"held",automatic=True))
+        assert row['complete'] and row['lanes']==6
+        with store.database("fast",self.ids[k]) as db:
+            assert db.execute("DELETE FROM sealed WHERE id=? AND pos=13",(row['id'],)).rowcount==1
+        [bad]=json.loads(self.local(k,6,"held",automatic=True))
+        assert not bad['complete'] and self.local(k,6,"keep",**bad["repair"])==b"13"
+        ids=[j for j in range(6) if j!=k][:4]
+        req=dict(mode="share",origin=self.tags[6],id=row['id'],part=13)
+        data=b''.join([await self.get(k,j,**req) for j in ids])
+        proc=codec(dict(action="repair",lost=k,ids=ids))
+        value=proc.communicate(data,timeout=12)[0]
+        assert not proc.returncode and self.local(k,6,"seal",value,id=row["id"],part=13,automatic=True)==b"done"
+        return dict(restored=k,block=13,verified=True)
+
+    async def receive(self,offline):
+        assert len(set(offline))==2 and all(k in range(6) for k in offline)
+        live=[]
+        for j in range(8):
+            if j==7:continue
+            try:rows=json.loads(await self.get(7,j,mode="index"))
+            except (OSError,asyncio.TimeoutError):
+                assert j==6 or j in offline
+                continue
+            assert j!=6 and j not in offline and len(rows)==1
+            r=rows[0]
+            assert r["lanes"]==6 and r["lane"]==j
+            if live:assert r['id']==i and r['header']==h
+            else:i,h=r['id'],r['header']
+            live.append(j)
+        assert live==[j for j in range(6) if j not in offline]
+        proc=codec(dict(self.cfg['crypto'],action="receive",ids=live,id=i,header=h,size=self.size))
+        self.local(7,6,"start",id=i,header=h)
+        for pos in range(0,self.total,8):
+            req=dict(mode="forward",id=i,origin=self.tags[6],part=pos,span=min(8,self.total-pos))
+            blocks=await asyncio.gather(*(self.get(7,k,**req) for k in live))
+            for b in blocks:
+                assert len(b)==req["span"]*store.CHUNK//4
+                proc.stdin.write(b)
+            proc.stdin.flush()
+            size=min(self.wire-pos*store.CHUNK,8*store.CHUNK)
+            data=proc.stdout.read(size)
+            assert len(data)==size
+            assert self.local(7,6,"append",data,id=i,part=pos)==b"ok"
+            if pos%2048==0:emit(progress=pos,lane="reader")
+        assert proc.stdout.read(2)==b"OK" and not proc.wait(timeout=20)
+        return dict(bytes=self.size,blocks=self.total,receivedFrom=live,sha256=True,gcm=True,verifiedHeader=True)
+
+async def main():
+    lab=Run(json.loads(sys.stdin.readline()))
+    emit(result=await lab.start())
+    while True:
+        line=await asyncio.to_thread(sys.stdin.readline)
+        if not line:break
+        cfg=json.loads(line)
+        cmd=cfg["cmd"]
+        if cmd=="link":result=lab.link(cfg)
+        elif cmd=="send":result=lab.send()
+        elif cmd=="deposit":result=await lab.deposit(cfg["k"])
+        elif cmd=="proofs":result=await lab.proofs()
+        elif cmd=="repair":result=await lab.repair(cfg["k"])
+        elif cmd=="stop":result=await lab.close(cfg["roles"])
+        elif cmd=="receive":result=await lab.receive(cfg["offline"])
+        elif cmd=="finish":
+            await lab.close(list(lab.servers))
+            emit(result=True)
+            return
+        else:raise ValueError()
+        emit(result=result)
+
+if __name__=="__main__":
+    try:asyncio.run(main())
+    except Exception as e:
+        emit(error=type(e).__name__,where=[[Path(r.filename).name,r.lineno] for r in traceback.extract_tb(e.__traceback__)[-6:]])
+        sys.exit(1)
