@@ -42,8 +42,12 @@ def verify(directory,delivery,size=8400001):
     code=runpy.run_path(str(HERE/"keeper-wan-ubuntu.py"))["modules"]()
     def trial(apps,request,event,ids,pairs,hosts,size):
         with ExitStack() as stack:
-            gates={n:Gate(stack,apps[vm].c,n,code) for n,vm in ((4,1),(5,3))}
-            for g in gates.values():g.exchange("config",value=dict(ids=ids,size=size))
+            gates={n:Gate(stack,apps[vm].c,n,code) for n,vm in ((4,2),(5,3))}
+            for n,g in gates.items():
+                spare=Gate(stack,apps[3 if n==4 else 2].c,n,code)
+                # Второй путь к той же группе не является ещё одним хранилищем.
+                g.invite["backup"]={k:spare.invite[k] for k in ("onion","key","auth")}
+                g.exchange("config",value=dict(ids=ids,size=size))
             status=stack.enter_context(delivery({k:g.invite for k,g in gates.items()}))
             event("started",True)
             def wait(n,slot,limit=300):
@@ -67,7 +71,9 @@ def verify(directory,delivery,size=8400001):
                 link=dict(pairs={k:pairs[k] for k,h in enumerate(hosts) if h==n},routes=routes)
                 if n in apps:assert request(n,cmd="link",**link)
                 else:gates[n].exchange("link",value=link)
-            for n in gates:assert wait(n,"ready") is True
+            for n in gates:
+                assert wait(n,"ready") is True
+                event("runnerReady",n)
             event("authenticated",True)
             assert request(3,cmd="permit")
             choice=request(1,cmd="place")
@@ -78,10 +84,13 @@ def verify(directory,delivery,size=8400001):
             for n in apps:assert request(n,cmd="members",picks=picks)
             blocks=request(1,cmd="send")["blocks"]
             event("encrypted",blocks)
-            for g in gates.values():g.exchange("take",value=picks)
             [local]=[k for k in picks if k<2]
             parts={3:request(3,cmd="deposit",k=local)}
-            for n in gates:parts[n]=wait(n,"stored",400)
+            for n,g in gates.items():
+                # Отправитель обслуживает одну выдачу, без взаимного вытеснения запросов.
+                g.exchange("take",value=picks)
+                parts[n]=wait(n,"stored",290)
+                event("runnerStored",dict(node=n,**parts[n]))
             assert all(p["bytes"]==blocks*98312 and hosts[picks[p["lane"]]]==n for n,p in parts.items())
             event("stored",parts)
             assert request(1,cmd="finish") and apps[1].output.channel.recv_exit_status()==0

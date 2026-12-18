@@ -34,11 +34,15 @@ def modules():
 
 async def run(cfg,root,stack):
     assert cfg["code"]==modules() and cfg["n"] in (4,5)
-    assert re.fullmatch("[A-Z2-7]{52}",cfg["auth"]) and re.fullmatch("[a-f0-9]{64}",cfg["key"])
-    assert re.fullmatch(r"[a-z2-7]{56}\.onion",cfg["onion"])
     auth=root/"auth"
     auth.mkdir(mode=0o700)
-    (auth/"qa.auth_private").write_text(cfg["onion"][:-6]+":descriptor:x25519:"+cfg["auth"]+"\n")
+    routes=[]
+    for i,entry in enumerate((cfg,cfg["backup"])):
+        assert re.fullmatch("[A-Z2-7]{52}",entry["auth"]) and re.fullmatch("[a-f0-9]{64}",entry["key"])
+        assert re.fullmatch(r"[a-z2-7]{56}\.onion",entry["onion"])
+        (auth/f"qa{i}.auth_private").write_text(entry["onion"][:-6]+":descriptor:x25519:"+entry["auth"]+"\n")
+        routes.append("socks://127.0.0.1:19050/"+entry["onion"]+":17907?key="+entry["key"])
+    assert cfg["backup"]["key"]!=cfg["key"]
     binary=Path(os.environ["RUNNER_TEMP"])/"keeper-deps/usr/sbin"
     stage("starting isolated Tor")
     (root/"torrc").write_text("ClientOnly 1\n")
@@ -64,7 +68,7 @@ async def run(cfg,root,stack):
     ygg=str(binary/"yggdrasil")
     conf=json.loads(subprocess.check_output([ygg,"-genconf","-json"],stderr=subprocess.DEVNULL))
     conf.update(IfName="tun0",AdminListen="none",Listen=[],MulticastInterfaces=[],InterfacePeers={},
-        NodeInfoPrivacy=True,Peers=["socks://127.0.0.1:19050/"+cfg["onion"]+":17907?key="+cfg["key"]])
+        NodeInfoPrivacy=True,IfMTU=1400,Peers=routes)
     # Временный процесс, без установки службы и без открытых входящих портов.
     unit="altnet-keeper-qa-"+str(os.getpid())
     proc=subprocess.Popen(["sudo","-n","systemd-run","--unit="+unit,"--quiet","--pipe","--collect",
@@ -98,6 +102,7 @@ async def run(cfg,root,stack):
         link=await slot("link")
         assert lab.link(link)
         # Проверяем именно аутентифицированный ответ отправителя по Yggdrasil.
+        stage("contact routes loaded")
         for _ in range(12):
             try:
                 assert json.loads(await lab.get(lab.roles[0],6,mode="offers"))==[]
@@ -107,7 +112,12 @@ async def run(cfg,root,stack):
         else:raise TimeoutError()
         assert lab.permit() and await slot("ready",True)
         stage("Yggdrasil verified, TLS peer confirmed")
-        picks=await slot("take")
+        # Как и открытый клиент, продлеваем согласие только на время ожидания.
+        pending=asyncio.create_task(slot("take",timeout=550))
+        while not pending.done():
+            await asyncio.wait([pending],timeout=45)
+            if not pending.done():assert lab.permit()
+        picks=await pending
         assert sorted(k//2 for k in picks)==[0,1,2]
         lab.members=[lab.tags[k] for k in picks]
         [mine]=[k for k in picks if k in lab.roles]
