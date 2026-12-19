@@ -516,7 +516,12 @@ class Keeper(unittest.TestCase):
         # Вместо сетевого ввода передаём блоки четырёх уцелевших ролей.
         import asyncio
         self.authorize()
+        # Переход через границу 16 порций и неполная последняя порция.
+        self.blocks=129
+        self.offer["plan"]["wire"]=self.blocks*keeper.UNIT
+        self.offer["size"]=self.blocks*self.width
         members=[k*64 for k in "012345ef"]
+        first={members[seat]:[] for seat in (6,7)}
         data=[store.split_block(os.urandom(keeper.UNIT),6) for _ in range(self.blocks)]
         parts=[b"".join(row[j] for row in data) for j in range(6)]
         hashes=[hashlib.sha256(self.offer["header"].encode()+p).hexdigest() for p in parts]
@@ -526,6 +531,7 @@ class Keeper(unittest.TestCase):
             if query["mode"]=="probe":return str(j).encode()
             self.assertEqual(query["mode"],"share")
             start=query["part"]*self.width
+            if not start:first[p["caller"]].append(j)
             return parts[j][start:start+expected]
         async def trial():
             servers=[]
@@ -558,7 +564,18 @@ class Keeper(unittest.TestCase):
                 # Опрос уже успешно завершён. Начать чтение можно сразу.
                 async def unnecessary(*args):raise AssertionError("Лишний повторный опрос")
                 s.survey=unnecessary
+            for s in servers:s.repair_due.clear()
             await asyncio.gather(*(s.mend(*s.vault.inspect()[0]) for s in servers))
+            self.assertEqual(first[members[6]],[0,2,3,5])
+            self.assertEqual(first[members[7]],[3,5,0,2])
+            for s in servers:
+                self.assertTrue(s.repair_due.is_set())
+                self.assertIn(self.id,s.resuming)
+                self.assertIn(self.id,s.confirmed)
+                self.assertFalse(s.repairs)
+                task=s.vault.inspect(s.resuming)[0]
+                self.assertEqual(s.vault.gap(self.id,task[1])[:2],(128,1))
+                await s.mend(*task)
             for s,lane in zip(servers,(1,4)):
                 self.assertEqual(s.vault.counts()["covered"],1)
                 self.assertEqual(s.vault.read("a"*43,dict(mode="proof",id=self.id)),hashes[lane].encode())

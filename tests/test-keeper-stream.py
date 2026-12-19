@@ -209,6 +209,81 @@ class Streams(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(busy)
         self.assertEqual((peak,active),(4,0))
 
+    async def test_next_lane_does_not_wait_for_slow_partner(self):
+        started=[]
+        free=asyncio.Event()
+        async def fetch(lane,p,r,q,size):
+            started.append(lane)
+            if lane==0:await free.wait()
+            if lane==2:free.set()
+            return lane
+        self.srv.routed_piece=fetch
+        actual=await asyncio.wait_for(self.srv.collect([(i,i,None) for i in range(4)],{},1),1)
+        self.assertEqual(actual,[0,1,2,3])
+        self.assertEqual(started,[0,1,2,3])
+
+    def four(self):
+        entries={str(i):dict(tag=str(i),lane=i,routes=[["201::1","5"*64,ks.PORT]]) for i in range(4)}
+        self.v.lease=entries.__getitem__
+        return [(p["lane"],p,p["routes"][0]) for p in entries.values()]
+
+    async def partial(self,budget):
+        self.v.budget=budget
+        self.calls=[0]*4
+        async def connect(p,d):
+            n=p["lane"]
+            self.calls[n]+=1
+            r=asyncio.StreamReader()
+            header=json.dumps({"bytes":3}).encode()
+            r.feed_data(len(header).to_bytes(4,"big")+header)
+            r.feed_data(bytes([n])*(1 if n==1 and self.calls[n]==1 else 3))
+            r.feed_eof()
+            return r,Writer(),False
+        self.srv.connect=connect
+        return await self.srv.collect(self.four(),dict(self.q,mode="share",batch=1),3)
+
+    async def test_one_truncated_lane_reuses_three_complete_answers(self):
+        self.assertEqual(await self.partial(15),[bytes([n])*3 for n in range(4)])
+        self.assertEqual(self.calls,[1,2,1,1])
+        self.assertEqual(self.v.usage()["received"],15)
+
+    async def test_truncated_lane_cannot_bypass_remaining_budget(self):
+        with self.assertRaises(ValueError):await self.partial(14)
+        self.assertEqual(self.v.usage()["received"],12)
+
+    async def test_four_reads_abort_on_denial_revocation_or_second_loss(self):
+        for failure in ("denial","revocation","two","persistent"):
+            calls=[0]*4
+            async def fetch(lane,p,r,q,size):
+                calls[lane]+=1
+                if lane==0:
+                    if failure=="denial":raise ValueError()
+                    if failure=="revocation":self.v.lease=lambda tag:None
+                    raise ConnectionResetError()
+                if lane==3 and failure=="two":raise asyncio.TimeoutError()
+                return b"x"
+            self.srv.routed_piece=fetch
+            error=ValueError if failure in ("denial","revocation") else (asyncio.TimeoutError,ConnectionError)
+            with self.assertRaises(error):await self.srv.collect(self.four(),{},1)
+            self.assertEqual(calls[0],2 if failure=="persistent" else 1)
+            self.assertLessEqual(max(calls[1:]),1)
+
+    async def test_cancel_drains_both_workers_before_return(self):
+        started=asyncio.Event()
+        active=set()
+        async def fetch(lane,p,r,q,size):
+            active.add(lane)
+            if len(active)==2:started.set()
+            try:await asyncio.sleep(10)
+            finally:active.remove(lane)
+        self.srv.routed_piece=fetch
+        task=asyncio.create_task(self.srv.collect(self.four(),{},1))
+        await asyncio.wait_for(started.wait(),1)
+        self.assertEqual(active,{0,1})
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):await task
+        self.assertFalse(active)
+
     async def test_parallel_pairs_preserve_order(self):
         live=peak=0
         async def fetch(lane,p,r,q,size):

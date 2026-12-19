@@ -1027,16 +1027,34 @@ class Server:
         return data
 
     async def collect(self,sources,query,expected):
-        # Максимум два чтения одновременно, включая схему 4 из 6.
-        # При ошибке дожидаемся отмены второго запроса до закрытия каналов.
-        result=[]
-        for start in range(0,len(sources),2):
-            tasks=[asyncio.create_task(self.routed_piece(lane,p,r,query,expected))
-                   for lane,p,r in sources[start:start+2]]
-            try:result.extend(await asyncio.gather(*tasks))
-            finally:
-                for task in tasks:task.cancel()
-                await asyncio.gather(*tasks,return_exceptions=True)
+        # Два независимых чтения. Освободившееся место сразу получает
+        # следующий источник. Номер в результате соответствует входной роли.
+        require(1<=len(sources)<=4)
+        result=[None]*len(sources)
+        pending=iter(enumerate(sources))
+        missing=[]
+        async def worker():
+            for index,(lane,p,r) in pending:
+                try:
+                    result[index]=await self.routed_piece(lane,p,r,query,expected)
+                except (asyncio.TimeoutError,asyncio.IncompleteReadError,ConnectionError):
+                    # Для 4 из 6 сохраняем три успешных ответа только в этой
+                    # порции. Две ошибки возвращают обычный режим ожидания.
+                    if len(sources)!=4 or missing:raise
+                    missing.append(index)
+        tasks=[asyncio.create_task(worker()) for _ in range(min(2,len(sources)))]
+        try:await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+        if missing:
+            [index]=missing
+            # Никаких повторов при отзыве, несовпадении роли или нехватке
+            # бюджета. Сам запрос проходит обычную проверку и тарификацию.
+            async with self.lock:
+                require(all(self.vault.lease(p["tag"])==p for _,p,_ in sources))
+            lane,p,r=sources[index]
+            result[index]=await self.routed_piece(lane,p,r,query,expected)
         return result
 
     async def survey(self,i,origin,members,count,covered=None):
@@ -1276,12 +1294,12 @@ class Server:
             require(state)
             attempt,preventive=state
             pooled=row["lanes"]==3 and len(members)>5
-            if pooled:
-                saved=self.vault.db.execute("SELECT proposal FROM promotions WHERE id=?",(i,)).fetchone()
-                if saved:
-                    plan=json.loads(saved[0])["plan"]
-                    require(plan["members"]==members)
-                    members=survey_members(plan)
+            saved=self.vault.db.execute("SELECT proposal FROM promotions WHERE id=?",(i,)).fetchone()
+            job=json.loads(saved[0]) if saved else None
+            if job:
+                plan=job["plan"]
+                require(plan["members"]==members)
+                if pooled:members=survey_members(plan)
             available=self.take_sources(i,row) if not attempt else None
         if not available:
             available,_=await self.survey(i,row["origin"],members,row["lanes"])
@@ -1293,12 +1311,18 @@ class Server:
         require(direct or len(sources)>=needed)
         start=attempt%max(len(sources),1)
         fallback=(sources[start:]+sources[:start])[:needed]
+        # Два резерва начинают с разных пар, даже если локальный порядок
+        # контактов различается. Это не меняет выбранные роли и пути.
+        if needed==4 and job and len(fallback)==4:
+            fallback.sort(key=lambda item:item[0])
+            if secondary_slot(plan):fallback=fallback[2:]+fallback[:2]
         for _ in range(32 if pooled else 16):
             async with self.lock:gap=self.vault.gap(i,row)
             pos,span,width=gap
             # В 2 из 3 блок вдвое больше. Ограничиваем невосстановленный
             # объём одного потока так же, как при четырёх источниках.
             if needed==2:span=min(span,2 if attempt else 4)
+            elif attempt:span=min(span,4)
             q=dict(mode="share",id=i,origin=row["origin"],part=pos,span=span,batch=1)
             if direct:
                 _,p,r=direct
@@ -1314,12 +1338,20 @@ class Server:
                 require(all(self.vault.lease(p["tag"])==p for lane,p,r in selected))
                 require(self.vault.gap(i,row)==gap)
                 if (await self.commit(i,pos,data))["ready"]:return
-                # При наличии других работ уступаем очередь как прежде.
-                # Для единственного ремонта через медленный маршрут избегаем
-                # повторной установки соединений после каждых 90 секунд.
+                if needed==4:attempt=0
+                # Через 90 секунд уступаем другим заданиям на границе порций.
+                # Один ремонт 4 из 6 может продолжать работу как ремонт с пулом.
                 elapsed=time.monotonic()-started
-                if elapsed>=90 and (not pooled or self.vault.yield_repair(i,elapsed)):break
+                if elapsed>=90 and (not (pooled or needed==4) or self.vault.yield_repair(i,elapsed)):break
         self.resuming.add(i)
+        if needed==4 and job and not direct:
+            # Продолжение только после успешной записи. Оставляем на 30 с
+            # индексы сработавших путей, а не соединения или ключи. Следующий
+            # цикл заново проверит очередь, разрешения и подпись поручения.
+            paths=self.active_paths[i]
+            recent={k:(k,p,paths.get(p["tag"],r)) for k,p,r in fallback}
+            self.remember_sources(job,row["lane"],recent)
+            self.repair_due.set()
 
     async def maintain(self):
         while True:
@@ -1332,7 +1364,7 @@ class Server:
             for i,row,members in jobs[:2]:
                 self.resuming.discard(i)
                 try:
-                    timeout=375 if row["lanes"]==3 and len(members)>5 else 165
+                    timeout=375 if row["lanes"]==6 or (row["lanes"]==3 and len(members)>5) else 165
                     await asyncio.wait_for(self.mend(i,row,members),timeout)
                 except FAILURES:
                     async with self.lock:
