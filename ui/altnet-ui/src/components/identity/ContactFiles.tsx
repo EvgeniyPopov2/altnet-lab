@@ -246,7 +246,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     </div>
     {!channel&&<label className="cf-view-option"><input type="checkbox" checked={vod} disabled={!!busy}
       onChange={e=>enableVod(e.currentTarget.checked)} data-film-send=""/> Добавить потоковый просмотр видео
-      {vod&&<small>Создаём короткие версии до 180p и 540p. Нужны дополнительное время и место. Получателю нужен обновлённый клиент. Общий предел с копиями — 3 ГиБ.</small>}</label>}
+      {vod&&<small>Для медленной сети добавим 120p. Остальные версии — до 180p и 540p. Нужны дополнительное время и место. Получателю нужен обновлённый клиент. Общий предел с копиями — 3 ГиБ.</small>}</label>}
     {movie&&<section aria-label="Защищённое видео" className="cf-screen">
       <div className="cf-actions"><strong>Видео · {route}</strong><button type="button" onClick={stopMovie}>Закрыть просмотр</button></div>
       <LocalSiteFrame frameRef={frame} title="Защищённый просмотр" fragment="" paths={[]} assetCount={1} loadMedia={movie}

@@ -477,7 +477,7 @@ class Run:
                 if op==253:
                     assert not active and not proc.wait(timeout=10)
                     assert [f["start"] for f in frames]==[0,8,16,32,8,16]
-                    assert [f["height"] for f in frames[-2:]]==[240,180]
+                    assert [f["height"] for f in frames[-2:]]==[240,120]
                     assert frames[0]["blocks"]<=3 and len(fetched)<self.total
                     return dict(frames=frames,verifiedHeader=True,gcm=True,verifiedClips=True,
                                 total=self.total,read=len(fetched),positions=sorted(fetched))

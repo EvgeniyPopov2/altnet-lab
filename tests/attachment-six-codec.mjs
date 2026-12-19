@@ -184,7 +184,7 @@ async function main(){
     const transfer=fileTransfer("fast",cfg.peer.person.id,cfg.peer.device,signal,"dm",undefined,true);
     const movie=await transfer.watch({...meta,sources,header:cfg.header,count:0,saved:false,sent:false});
     for(const [at,reserve,quality,stalled] of [[0,0,-1,false],[8.001,7,-1,false],[16.001,14,-1,false],
-        [32.5,0,-1,false],[8.25,0,1,false],[16.001,1,-1,true]]){
+        [32.5,0,-1,false],[8.25,0,2,false],[16.001,1,-1,true]]){
       const answer=movie.part(at,quality,{reserve,rate:1,stalled});
       let finished=false;
       answer.then(()=>{finished=true},()=>{finished=true});

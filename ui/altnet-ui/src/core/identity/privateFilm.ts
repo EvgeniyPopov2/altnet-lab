@@ -18,7 +18,7 @@ export function movieIndex(bytes:Uint8Array,size:number){
   if(!length||length>65536||offset>bytes.length)invalid();
   const info=JSON.parse(header.decode(bytes.subarray(12,offset)));
   if(!info||Object.keys(info).sort().join()!=="levels,ms"||!Number.isSafeInteger(info.ms)||
-    info.ms<2000||info.ms>14400000||!Array.isArray(info.levels)||!info.levels.length||info.levels.length>2)invalid();
+    info.ms<2000||info.ms>14400000||!Array.isArray(info.levels)||!info.levels.length||info.levels.length>3)invalid();
   const levels:Level[]=[];
   for(const row of info.levels){
     if(!row||Object.keys(row).sort().join()!=="height,sizes"||!Number.isSafeInteger(row.height)||
@@ -111,6 +111,9 @@ export function privateFilm(size:number,fetch:Fetch,screen:Screen,check:()=>void
       if(seeking||state.stalled)stable=0;
       let use=current;
       if(Number.isInteger(quality)&&quality>=0&&quality<levels.length)use=quality;
+      // В первом блоке уже есть начало экономичной дорожки. При быстрой
+      // выдаче оглавления начинаем с обычной, при задержке не ждём второй запрос.
+      else if(lastEnd<0&&!state.stalled&&levels.length===3&&cost(1)<1.6/state.rate)use=1;
       else if(seeking||state.stalled||cost(use)>Math.min(reserve+1,8/state.rate)*.9)use=0;
       else if(stable>=2&&use+1<levels.length&&cost(use+1)*1.35<Math.min(reserve,8/state.rate))use++;
       const data=await bytes(levels[use].clips[position]);

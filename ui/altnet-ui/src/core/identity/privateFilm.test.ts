@@ -54,6 +54,39 @@ describe("Защищённое видео",()=>{
     expect(closed).toHaveBeenCalledOnce();
     await expect(player.part(0)).rejects.toThrow();
   });
+  it("оставляет низкое качество при медленной сети, повышает его после ускорения и учитывает запас",async()=>{
+    const raw=fixture();
+    let now=0,delay=6000;
+    const clock=vi.spyOn(performance,"now").mockImplementation(()=>now);
+    const player=privateFilm(raw.length,async(i,n)=>{
+      now+=(n-i)*delay;
+      return raw.slice(i*PART,n*PART).buffer;
+    },async x=>x.slice(),()=>{},()=>{});
+    const auto={reserve:14,rate:1,stalled:false};
+    try{
+      // При шести секундах на блок даже полный буфер не оправдывает переход.
+      for(const at of [0,8,16])expect((await player.part(at,-1,auto)).quality).toBe(0);
+      delay=1000;
+      expect((await player.part(24,-1,auto)).quality).toBe(0);
+      expect((await player.part(32,-1,auto)).quality).toBe(1);
+      expect((await player.part(40,-1,{...auto,reserve:1})).quality).toBe(0);
+    }finally{
+      clock.mockRestore();
+      player.dispose();
+    }
+  });
+  it("игнорирует опоздавшие блоки после закрытия и не отправляет их декодеру",async()=>{
+    const raw=fixture().slice(0,PART);
+    let resolve!:(bytes:ArrayBuffer)=>void;
+    const screen=vi.fn();
+    const player=privateFilm(20*PART,()=>new Promise(r=>{resolve=r;}),screen,()=>{},()=>{});
+    const pending=player.part(0);
+    player.dispose();
+    resolve(raw.buffer);
+    await expect(pending).rejects.toThrow("закрыт");
+    expect(screen).not.toHaveBeenCalled();
+    expect(raw.every(x=>x===0)).toBe(true);
+  });
   it("не отдаёт кадры после снятия доступа или отказа сканера",async()=>{
     const raw=fixture();
     for(const revoke of [true,false]){

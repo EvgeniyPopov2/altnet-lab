@@ -403,7 +403,11 @@ def vod_preview(source,kind,out,root,*,limit=STREAM_LIMIT):
     # Кодировщику доступен только пустой временный каталог текущего уровня.
     # Предел числа кадров, частоты, битрейта и оценка места действуют до запуска.
     with tempfile.TemporaryFile(dir=root) as clips:
-        for target,rate in ((180,135),(540,780)):
+        # На медленном пути у запроса четырёх долей большая фиксированная
+        # задержка. Стараемся уместить первые 24 с в один блок (192 КиБ).
+        for target,rate in ((120,34),(180,135),(540,780)):
+            frame_rate=min(fps,15) if target==120 else fps
+            audio=["-ac","1","-b:a","20k"] if target==120 else ["-b:a","48k"]
             height=min(target,h)//2*2
             width=min(1920,max(2,round(w*height/h/2)*2))
             if levels and height<=levels[-1]["height"]:continue
@@ -416,11 +420,11 @@ def vod_preview(source,kind,out,root,*,limit=STREAM_LIMIT):
                 cmd+=["-nostdin","-xerror","-threads","2"]+media.input_args(kind)+[
                     "-t",str(duration),"-map","0:v:0","-map","0:a:0?","-sn","-dn",
                     "-map_metadata","-1","-map_metadata:s","-1","-map_chapters","-1",
-                    "-vf",f"fps={fps},scale={width}:{height},setsar=1","-pix_fmt","yuv420p",
+                    "-vf",f"fps={frame_rate},scale={width}:{height},setsar=1","-pix_fmt","yuv420p",
                     "-c:v","libvpx-vp9","-deadline","realtime","-cpu-used","6","-threads","2",
                     "-b:v",f"{rate}k","-maxrate",f"{rate*2}k","-bufsize",f"{rate*2}k",
-                    "-g",str(fps*VOD_SECONDS),"-force_key_frames",f"expr:gte(t,n_forced*{VOD_SECONDS})",
-                    "-c:a","libopus","-b:a","48k","-f","segment","-segment_format","webm",
+                    "-g",str(frame_rate*VOD_SECONDS),"-force_key_frames",f"expr:gte(t,n_forced*{VOD_SECONDS})",
+                    "-c:a","libopus",*audio,"-f","segment","-segment_format","webm",
                     "-segment_time",str(VOD_SECONDS),"-reset_timestamps","1","/clips/%05d.webm"]
                 ret=subprocess.run(cmd,stdin=source,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                                    timeout=7100,preexec_fn=lambda:media.limits(VOD_MAX))
@@ -454,7 +458,7 @@ def vod_original(raw,original):
     require(0<n<=65536)
     info=json.loads(raw.read(n))
     require(type(info) is dict and set(info)=={"ms","levels"} and type(info["ms"]) is int and
-            2000<=info["ms"]<=14400000 and type(info["levels"]) is list and 1<=len(info["levels"])<=2)
+            2000<=info["ms"]<=14400000 and type(info["levels"]) is list and 1<=len(info["levels"])<=3)
     end=raw.tell()
     h=0
     for row in info["levels"]:

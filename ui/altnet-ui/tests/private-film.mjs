@@ -1,0 +1,107 @@
+// Только синтетическая 48-секундная ALTVOD1-фикстура film из attachment-six-lab.py.
+// Интерфейс, разбор, кэш и декодирование настоящие. Вместо сети и ClamAV здесь тестовые блоки.
+import {build} from "esbuild";
+import {readFile} from "node:fs/promises";
+import {chromium,firefox} from "playwright";
+import assert from "node:assert/strict";
+const fixture=await readFile(process.env.ALTNET_TEST_FILM);
+assert.equal(fixture.length,8400001);
+assert.equal(fixture.toString("ascii",0,8),"ALTVOD1\n");
+const bundle=await build({stdin:{contents:`
+import {createRoot} from "react-dom/client";
+import {TransferList} from "./src/components/identity/ContactFiles";
+import {privateFilm} from "./src/core/identity/privateFilm";
+import {PART} from "./src/core/identity/attachmentCrypto";
+window.startFixture=(b64)=>{
+  const raw=Uint8Array.from(atob(b64),s=>s.charCodeAt(0));
+  window.reads=[]; window.parts=[]; window.stops=0;
+  window.stub=()=>({
+    list:async kind=>kind==="list"?[{id:"fixture",size:raw.length,kind:"film",count:0}]:[],
+    watch:async()=>{
+      const reader=privateFilm(raw.length,async(i,n)=>{
+        window.reads.push([i,n]);
+        await new Promise(resolve=>setTimeout(resolve,80));
+        return raw.slice(i*PART,n*PART).buffer;
+      },async x=>x.slice(),()=>{},()=>{window.stops++});
+      return {...reader,part:async(...a)=>{
+        const part=await reader.part(...a);
+        window.parts.push([part.start,part.quality]);
+        return part;
+      }};
+    }
+  });
+  createRoot(document.querySelector("#root")).render(
+    <div className="cf cf-thread"><TransferList profile="fast" issuer="author" device="client" automatic thread /></div>);
+};`,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",platform:"browser",bundle:true,format:"iife",write:false,
+  outdir:"test-output",plugins:[{name:"isolated-transfer",setup(b){
+    b.onLoad({filter:/.*/},async a=>a.suffix==="?raw"?{loader:"text",contents:await readFile(a.path,"utf8")}:undefined);
+    b.onResolve({filter:/\/fileTransfer$/},args=>args.importer.endsWith("ContactFiles.tsx")?{path:"stub",namespace:"fixture"}:undefined);
+    b.onLoad({filter:/.*/,namespace:"fixture"},()=>({contents:"export const fileTransfer=(...a)=>window.stub(...a),helperDevices=()=>[];"}));
+  }}]});
+const engine=process.argv.includes("--firefox")?firefox:chromium;
+const browser=await engine.launch({args:engine===chromium?["--autoplay-policy=no-user-gesture-required"]:[],
+  ...(engine===firefox?{firefoxUserPrefs:{"media.autoplay.default":0}}:{})});
+try{
+  for(const [width,height] of [[390,844],[1280,800]]){
+    const page=await browser.newPage({viewport:{width,height}});
+    const errors=[],requests=[];
+    page.on("pageerror",e=>errors.push(e.message));
+    await page.route("**/*",route=>{
+      if(route.request().url()==="http://127.0.0.1/")return route.fulfill({contentType:"text/html",body:
+        '<!doctype html><meta charset="utf-8"><style>body{background:#12181e;color:#eef;font:14px system-ui;--an-ink:white;--an-line:#3d4d59;--an-accent:#caf87b}</style><div id="root"></div>'});
+      requests.push(route.request().url().slice(0,40));return route.abort();
+    });
+    try{
+      await page.goto("http://127.0.0.1/");
+      for(const file of bundle.outputFiles){
+        if(file.path.endsWith(".css"))await page.addStyleTag({content:file.text});
+        else await page.addScriptTag({content:file.text});
+      }
+      await page.evaluate(b=>window.startFixture(b),fixture.toString("base64"));
+      const watch=page.locator("[data-film-watch]");
+      await watch.waitFor({timeout:8000});
+      assert.deepEqual(await page.evaluate(()=>window.reads),[]);
+      await watch.click();
+      const f=page.frameLocator(".cf-movie"),video=f.locator("video"),menu=f.locator("select");
+      await video.waitFor({timeout:5000});
+      const wait=async test=>{
+        const until=Date.now()+26000;
+        while(Date.now()<until){
+          const state=await video.evaluate(v=>({time:v.currentTime,decoded:v.getVideoPlaybackQuality().totalVideoFrames,
+            ranges:Array.from({length:v.buffered.length},(_,i)=>[v.buffered.start(i),v.buffered.end(i)]),
+            height:v.videoHeight,error:v.error?.message,paused:v.paused,seeking:v.seeking}));
+          assert.equal(state.error,undefined);
+          if(test(state))return state;
+          await page.waitForTimeout(100);
+        }
+        throw Error("Нет ожидаемого воспроизведения");
+      };
+      const first=await wait(s=>s.time>.2&&s.decoded>0&&s.ranges[0]?.[1]>15);
+      assert(first.time<8&&first.height===180);
+      // На широком экране проходим две границы непрерывно, в режиме «Авто».
+      const auto=width>800?await wait(s=>s.time>16.5&&s.time<23&&s.height===240&&s.decoded>first.decoded):null;
+      assert.deepEqual(await menu.locator("option").allTextContents().then(x=>x.slice(1)),["120p","180p","240p"]);
+      await menu.selectOption("2");
+      const at=auto?41:33;
+      await video.evaluate((v,t)=>{v.currentTime=t;},at);
+      const forward=await wait(s=>s.time>at+.2&&!s.seeking&&s.height===240&&s.decoded>(auto||first).decoded);
+      await menu.selectOption("-1");
+      await video.evaluate(v=>{v.currentTime=4;});
+      const back=await wait(s=>s.time>=4.2&&s.time<8&&!s.seeking&&s.height===180&&s.decoded>forward.decoded);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.getByText("Закрыть просмотр").click();
+      await page.waitForFunction(()=>window.stops===1);
+      const stats=await page.evaluate(()=>({reads:window.reads,parts:window.parts}));
+      assert(stats.parts.some(([at,q])=>at===(auto?40:32)&&q===2));
+      assert(stats.reads.every(([a,b])=>a>=0&&b<43));
+      assert.equal(await page.locator("iframe").count(),0);
+      assert.deepEqual(errors,[]);
+      assert.deepEqual(requests,[]);
+      console.log(JSON.stringify({engine:engine.name(),width,first,auto,forward,back,...stats,closed:true}));
+    }catch(e){
+      console.error(errors,requests,await page.evaluate(()=>[window.reads,window.parts,document.body.innerText.slice(-280)]));
+      for(const f of page.frames().slice(1)) console.error(await f.evaluate(()=>{const v=document.querySelector("video");return [document.body.innerText,v?.currentTime,v?.videoHeight,v?.paused,v?.error?.message];}));
+      throw e;
+    }finally{await page.close();}
+  }
+}finally{await browser.close();}
