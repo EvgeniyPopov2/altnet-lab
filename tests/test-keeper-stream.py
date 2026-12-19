@@ -234,6 +234,75 @@ class Streams(unittest.IsolatedAsyncioTestCase):
             await self.srv.collect([(0,0,None),(1,1,None)],{},1)
         self.assertTrue(stopped.is_set())
 
+    async def test_repair_closes_at_negotiated_frame_limit(self):
+        self.srv.repairs[self.i]={}
+        source={"tag":self.tag}
+        self.v.lease=lambda tag:source
+        writers=[]
+        async def connect(p,d):
+            writer=Writer()
+            writers.append(writer)
+            reader=asyncio.StreamReader()
+            msg=json.dumps({"bytes":3}).encode()
+            reader.feed_data((len(msg).to_bytes(4,"big")+msg+b"abc")*16)
+            return reader,writer,True
+        self.srv.connect=connect
+        for j in range(17):
+            data=await self.srv.request_piece(source,["201::1"],dict(self.q,mode="share",part=j),3)
+            self.assertEqual(data,b"abc")
+        self.assertEqual(len(writers),2)
+        self.assertTrue(writers[0].closed)
+        self.assertEqual(self.v.usage()["received"],51)
+
+    def mesh_entries(self):
+        members=[str(i)*64 for i in range(3)]
+        entries={}
+        for i,peer in enumerate(members):
+            tag=str(i)*43
+            entries[tag]=dict(tag=tag,peer=peer,lane=i,routes=[["201::1","5"*64,ks.PORT]])
+            self.v.db.execute("INSERT INTO leases VALUES(?,?,?,?,?)",(peer,tag,2**32,"actor","{}"))
+        self.v.lease=entries.__getitem__
+        return members,entries
+
+    async def test_partial_survey_retries_only_temporary_failures(self):
+        members,entries=self.mesh_entries()
+        calls=[0,0,0]
+        async def fetch(p,r,msg,n):
+            k=p["lane"]
+            calls[k]+=1
+            if k==1:raise ValueError()
+            if k==2 and calls[k]==1:raise asyncio.TimeoutError()
+            return str(k).encode()
+        self.srv.request_piece=fetch
+        sources,working=await self.srv.survey(self.i,self.origin,members,3)
+        self.assertFalse(working)
+        self.assertEqual(set(sources),{0,2})
+        self.assertEqual(calls,[1,1,2])
+
+    async def test_survey_does_not_double_traffic_during_total_outage(self):
+        members,entries=self.mesh_entries()
+        calls=[]
+        async def fetch(p,r,msg,n):
+            calls.append(p["lane"])
+            raise asyncio.TimeoutError()
+        self.srv.request_piece=fetch
+        self.assertEqual(await self.srv.survey(self.i,self.origin,members,3),({},False))
+        self.assertEqual(sorted(calls),[0,1,2])
+
+    async def test_four_control_slots_allow_two_live_lanes_to_answer(self):
+        members,entries=self.mesh_entries()
+        ready=asyncio.Event()
+        async def fetch(p,r,msg,n):
+            if p["lane"]==2:
+                ready.set()
+                return b"2"
+            await ready.wait()
+            if p["lane"]==1:raise ValueError()
+            return b"0"
+        self.srv.request_piece=fetch
+        sources,_=await asyncio.wait_for(self.srv.survey(self.i,self.origin,members,3),2)
+        self.assertEqual(set(sources),{0,2})
+
     async def test_repair_uses_negotiated_stream_only(self):
         self.srv.repairs[self.i]={}
         source={"tag":self.tag}

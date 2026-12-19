@@ -201,16 +201,27 @@ class Watch:
         self.last=None
         self.lane=None
         self.due=0
+        self.partial=0
+        self.stamp=None
 
     def observe(self,plan,available,working,now):
         candidate=None if working else missing_lane(plan,available)
         if candidate is None:
-            self.first=self.last=self.lane=None
+            incomplete=not working and len(available)<len(plan["hashes"])
+            # Один неполный опрос ничего не подтверждает. Если часть
+            # вернулась, идёт ремонт или истекло окно, начинаем заново.
+            if (not incomplete or self.lane in available or self.last is None
+                    or not 0<=now-self.last<=100):
+                self.first=self.last=self.lane=None
+            self.partial=min(4,self.partial+1) if incomplete else 0
             self.due=now+(30 if working else 60)
+            if incomplete:self.due=now+(10,20,40,60)[self.partial-1]
             return
+        max_gap=100 if self.partial else 600
+        self.partial=0
         lane,delay=candidate
-        self.due=now+30
-        if lane!=self.lane or self.last is None or now<self.last or now-self.last>600:
+        self.due=now+20
+        if lane!=self.lane or self.last is None or now<self.last or now-self.last>max_gap:
             self.lane=lane
             self.first=now
         self.last=now
@@ -902,6 +913,8 @@ class Server:
         self.switches=0
         self.alternate_probes=0
         self.resuming=set()
+        self.confirmed={}
+        self.repair_due=asyncio.Event()
         with vault.db:vault.db.execute("UPDATE spares SET suspect=NULL WHERE suspect IS NOT NULL")
         self.lock=asyncio.Lock()
 
@@ -940,7 +953,11 @@ class Server:
         if saved and (saved[0].at_eof() or saved[1].is_closing()):
             saved[1].close()
             saved=None
-        r,writer,again=saved or await self.connect(source,dst)
+        if saved:
+            r,writer,left=saved
+        else:
+            r,writer,again=await self.connect(source,dst)
+            left=16 if again else 1
         try:
             async with self.lock:
                 require(self.vault.lease(source["tag"])==source)
@@ -952,8 +969,10 @@ class Server:
                 async with self.lock:self.vault.charge(size-expected,False)
             else:require(size==expected)
             data=await asyncio.wait_for(r.readexactly(size),45)
-            if again and streams is not None:
-                streams[slot]=(r,writer,again)
+            # После 16 ответов другая сторона ждёт закрытия. Не посылаем
+            # 17-й запрос в завершённый поток и не списываем его дважды.
+            if left>1 and streams is not None:
+                streams[slot]=(r,writer,left-1)
                 writer=None
             return data
         finally:
@@ -964,13 +983,13 @@ class Server:
         # отзыве она бесполезна. Адресов вне утверждённого списка здесь нет.
         routes=entry["routes"]
         if len(routes)<2:return routes
-        stamp=hashlib.sha256(json.dumps(entry,sort_keys=True).encode()).digest()
+        stamp=self.source_stamp(entry)
         if self.preferred.get(stamp,0)>time.monotonic():return routes[::-1]
         return routes
 
     def prefer(self,entry,dst):
         if len(entry["routes"])<2:return
-        stamp=hashlib.sha256(json.dumps(entry,sort_keys=True).encode()).digest()
+        stamp=self.source_stamp(entry)
         if dst==entry["routes"][0]:
             self.preferred.pop(stamp,None)
         else:
@@ -1024,6 +1043,7 @@ class Server:
         async with self.lock:
             entries={p:self.vault.lease(tag) for p,tag in self.vault.db.execute(
                 "SELECT peer,tag FROM leases WHERE until>?",(int(time.time()),)) if p in members}
+        retryable=set()
         async def probe(peer,entry):
             for index,route in enumerate(self.candidates(entry)):
                 try:
@@ -1039,19 +1059,33 @@ class Server:
                         self.prefer(entry,route)
                         self.alternate_probes+=1
                     return lane,entry,route
+                except (asyncio.TimeoutError,asyncio.IncompleteReadError,ConnectionError):
+                    retryable.add(peer)
                 except FAILURES:continue
             return None
-        # Медленный узел не должен задерживать весь следующий ряд опросов.
-        # Для шести ролей разрешаем четыре коротких опроса, данные по-прежнему
-        # читаются только парами. Отменённый цикл не меняет наблюдения.
-        limit=asyncio.Semaphore(4 if count==6 or len(members)>5 else 2)
+        # До четырёх коротких опросов одновременно, чтобы отключённые
+        # хранители не задерживали ответы живых. Блоки читаем только парами.
+        limit=asyncio.Semaphore(4)
         async def limited(peer,entry):
             async with limit:return await probe(peer,entry)
-        tasks=[asyncio.create_task(limited(peer,entry)) for peer,entry in entries.items()]
-        try:results=await asyncio.gather(*tasks)
-        finally:
-            for task in tasks:task.cancel()
-            await asyncio.gather(*tasks,return_exceptions=True)
+        async def poll(peers):
+            tasks=[asyncio.create_task(limited(peer,entries[peer])) for peer in peers]
+            try:return await asyncio.gather(*tasks)
+            finally:
+                for task in tasks:task.cancel()
+                await asyncio.gather(*tasks,return_exceptions=True)
+        started=time.monotonic()
+        results=await poll(entries)
+        # Сохраняем удачные ответы внутри одного опроса. При частичном
+        # обрыве повторяем только недостающие запросы, один раз. Полный
+        # отказ связи не порождает дополнительную волну подключений.
+        distinct={r[0] for r in results if r and r!="working"}
+        if (0<len(distinct)<(4 if count==6 else 2) and "working" not in results
+                and time.monotonic()-started<18):
+            failed=[p for p,r in zip(entries,results) if r is None and p in retryable]
+            if failed:
+                try:results.extend(await asyncio.wait_for(poll(failed),14))
+                except asyncio.TimeoutError:pass
         sources={}
         for result in results:
             if result and result!="working":
@@ -1095,14 +1129,52 @@ class Server:
         async with self.lock:
             require(self.vault.authorized_spare(job) and self.vault.route_stamp(job)==stamp)
             require(all(self.vault.lease(p["tag"])==p for _,p,_ in sources.values()))
+            if watch.stamp!=stamp:
+                watch.first=watch.last=watch.lane=None
+                watch.partial=0
+                watch.stamp=stamp
             lane=watch.observe(plan,sources,working,time.monotonic())
             if lane is not None:
                 self.vault.promote(job,lane)
+                self.remember_sources(job,lane,sources)
+                self.repair_due.set()
                 return
             # Наличие всех оригиналов разрешает соседу параллельно готовить
             # вторую роль. Отсутствие хотя бы одного сохраняет приоритет ремонта.
             risk=self.vault.forecast(job,sources,working and len(sources)<count,stamp,int(time.time()),covered)
-            if risk is not None:self.vault.promote(job,risk,preventive=True)
+            if risk is not None:
+                self.vault.promote(job,risk,preventive=True)
+                self.remember_sources(job,risk,sources)
+                self.repair_due.set()
+
+    def remember_sources(self,job,lane,sources):
+        # Одноразовая подсказка для первого чтения. Ключи и соединения
+        # опроса не сохраняем. Для передачи нужна новая аутентификация.
+        now=time.monotonic()
+        self.confirmed={i:v for i,v in self.confirmed.items() if v[0]>now}
+        if len(self.confirmed)>=32:return
+        points=[(n,p["tag"],self.source_stamp(p),p["routes"].index(route))
+                for n,p,route in sources.values()]
+        self.confirmed[job["id"]]=(now+30,receipt(job,lane),points)
+
+    @staticmethod
+    def source_stamp(entry):
+        return hashlib.sha256(json.dumps(entry,sort_keys=True).encode()).digest()
+
+    def take_sources(self,i,row):
+        hint=self.confirmed.pop(i,None)
+        if not hint or hint[0]<=time.monotonic():return
+        saved=self.vault.db.execute("SELECT proposal FROM promotions WHERE id=?",(i,)).fetchone()
+        if not saved:return
+        job=json.loads(saved[0])
+        if receipt(job,row["lane"])!=hint[1]:return
+        result={}
+        for lane,tag,stamp,index in hint[2]:
+            try:entry=self.vault.lease(tag)
+            except ValueError:return
+            if self.source_stamp(entry)!=stamp:return
+            result[lane]=(lane,entry,entry["routes"][index])
+        return result
 
     async def patrol(self):
         async with self.lock:pending={j["id"]:j for j in self.vault.watches()}
@@ -1210,7 +1282,9 @@ class Server:
                     plan=json.loads(saved[0])["plan"]
                     require(plan["members"]==members)
                     members=survey_members(plan)
-        available,_=await self.survey(i,row["origin"],members,row["lanes"])
+            available=self.take_sources(i,row) if not attempt else None
+        if not available:
+            available,_=await self.survey(i,row["origin"],members,row["lanes"])
         original=available.pop(row["lane"],None)
         sources=list(available.values())
         # При раннем копировании нужен всего один поток. При пропаже
@@ -1249,6 +1323,7 @@ class Server:
 
     async def maintain(self):
         while True:
+            self.repair_due.clear()
             require(mesh()==self.endpoint)
             async with self.lock:
                 self.vault.prune()
@@ -1264,7 +1339,8 @@ class Server:
                         with self.vault.db:
                             self.vault.db.execute("UPDATE orders SET attempts=attempts+1,touched=? WHERE id=?",
                                                   (int(time.time()),i))
-            await asyncio.sleep(15)
+            try:await asyncio.wait_for(self.repair_due.wait(),15)
+            except asyncio.TimeoutError:pass
 
     async def commit(self,i,pos,data):
         job=asyncio.create_task(asyncio.to_thread(self.vault.append,i,pos,data))

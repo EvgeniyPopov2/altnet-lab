@@ -83,7 +83,8 @@ def command(db,msg):
     rows=db.execute("SELECT id,meta,pos,ready FROM objects").fetchall()
     if not rows:
         assert op=="status"
-        return dict(ready=False,blocks=0)
+        state=db.execute("SELECT suspect FROM spares WHERE id=?",(ks.ident(msg["id"]),)).fetchone()
+        return dict(ready=False,blocks=0,suspect=state[0] if state else None)
     [(i,packed,pos,ready)]=rows
     meta=json.loads(packed)
     lanes=6 if msg.get("six") else 3
@@ -93,7 +94,7 @@ def command(db,msg):
     rx,tx=db.execute("SELECT rx,tx FROM meter WHERE id=1").fetchone()
     if not ready or blocks*width!=meta["size"]:
         assert op=="status"
-        return dict(ready=False,blocks=blocks)
+        return dict(ready=False,blocks=blocks,repairing=True)
     h=hashlib.sha256(meta["header"].encode())
     for n,(index,data) in enumerate(db.execute("SELECT pos,data FROM blocks WHERE id=? ORDER BY pos",(i,))):
         assert n==index and len(data)==width

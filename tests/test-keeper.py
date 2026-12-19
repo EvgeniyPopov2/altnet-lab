@@ -456,6 +456,49 @@ class Keeper(unittest.TestCase):
                 self.assertIsNone(w.observe(plan,ready,False,59))
                 self.assertEqual(w.observe(plan,ready,False,60),a if seat==6 else b)
 
+    def test_partial_watch_needs_two_complete_surveys_and_expires(self):
+        plan=dict(lane=3,hashes=[None]*3)
+        w=keeper.Watch()
+        self.assertIsNone(w.observe(plan,{0,1},False,0))
+        self.assertIsNone(w.observe(plan,{1},False,35))
+        self.assertEqual((w.first,w.lane,w.due),(0,2,45))
+        self.assertIsNone(w.observe(plan,{1},False,62))
+        self.assertEqual(w.observe(plan,{0,1},False,78),2)
+        for seen,busy,at in [({2},False,40),({0},True,40),({0},False,110)]:
+            w=keeper.Watch()
+            w.observe(plan,{0,1},False,0)
+            self.assertIsNone(w.observe(plan,seen,busy,at))
+            self.assertIsNone(w.lane)
+            self.assertIsNone(w.observe(plan,{0,1},False,at+30))
+        w=keeper.Watch()
+        for at,delay in enumerate((10,20,40,60,60)):
+            self.assertIsNone(w.observe(plan,set(),False,at))
+            self.assertEqual(w.due,at+delay)
+
+    def test_source_hint_used_once_and_invalidated_by_lease_or_timeout(self):
+        job=self.assign_spare()
+        (self.root/"publisher").write_bytes(os.urandom(32))
+        with patch.object(keeper,"fingerprint",return_value="d"*64):
+            srv=keeper.Server(self.v)
+        src=self.v.lease("0"*43)
+        sources={0:(0,src,src["routes"][0])}
+        meta=self.v.promote(job,5)
+        def hint():srv.remember_sources(job,5,sources)
+        hint()
+        self.assertEqual(srv.take_sources(self.id,meta),sources)
+        self.assertIsNone(srv.take_sources(self.id,meta))
+        hint()
+        with patch.object(time,"monotonic",return_value=time.monotonic()+31):
+            self.assertIsNone(srv.take_sources(self.id,meta))
+        hint()
+        with patch.object(self.v,"lease",return_value=dict(src,inbound="7"*64)):
+            self.assertIsNone(srv.take_sources(self.id,meta))
+        hint()
+        with patch.object(self.v,"lease",side_effect=ValueError):
+            self.assertIsNone(srv.take_sources(self.id,meta))
+        hint()
+        self.assertIsNone(srv.take_sources(self.id,dict(meta,lane=4)))
+
     def test_standby_flapping_busy_and_network_partition(self):
         w=keeper.Watch()
         plan=dict(lane=3,hashes=[None]*3)
@@ -509,6 +552,12 @@ class Keeper(unittest.TestCase):
                 watch.due=0
                 servers.append(srv)
             await asyncio.gather(*(s.patrol() for s in servers))
+            for s in servers:
+                self.assertTrue(s.repair_due.is_set())
+                self.assertIn(self.id,s.confirmed)
+                # Опрос уже успешно завершён. Начать чтение можно сразу.
+                async def unnecessary(*args):raise AssertionError("Лишний повторный опрос")
+                s.survey=unnecessary
             await asyncio.gather(*(s.mend(*s.vault.inspect()[0]) for s in servers))
             for s,lane in zip(servers,(1,4)):
                 self.assertEqual(s.vault.counts()["covered"],1)

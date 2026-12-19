@@ -33,9 +33,16 @@ def exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,s
         started=time.monotonic()
         deadline=started+540
         previous=-1
+        noticed=started_repair=False
         check=time.monotonic()
         while time.monotonic()<deadline:
             row=local(host,"status",id=uid,lane=lane)
+            if not noticed and row.get("suspect")==lane:
+                event("suspected",lane)
+                noticed=True
+            if not started_repair and (row.get("repairing") or row["ready"]):
+                event("repairStarted",lane)
+                started_repair=True
             if previous!=row["blocks"]:
                 assert previous<row["blocks"]<=43
                 previous=row["blocks"]
