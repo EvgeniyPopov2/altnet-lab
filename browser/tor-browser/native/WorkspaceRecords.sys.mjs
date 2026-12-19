@@ -1358,9 +1358,9 @@ async function advanceFileFlow(session,owner,check,value){
   finally{job.busy=false;}
 }
 
-let transferCount=0;
+const attachmentRequests=new Set();
 async function contactAttachment(msg,changes){
-  if(Services.appinfo.OS!=="Linux"||transferCount>=3||!Array.isArray(changes)||changes.length!==1)throw Error();
+  if(Services.appinfo.OS!=="Linux"||attachmentRequests.size>=4||!Array.isArray(changes)||changes.length!==1)throw Error();
   const {op,key:action,value}=changes[0];
   const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target,helpers,automatic,quota,mode,paused,permanent,background,stripe,plan,replacement}=value;
   const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -1407,7 +1407,17 @@ async function contactAttachment(msg,changes){
             session.inner!==inner||session.panel!==panel)throw Error();
   }
   check();
-  transferCount++;
+  // Четыре места только для короткого поиска у разных владельцев
+  // в одной разблокированной сессии. Данные и смешанные запросы как прежде.
+  const index=action==="index"&&profile==="fast";
+  if(attachmentRequests.size===3){
+    const peers=[...attachmentRequests];
+    if(!index||peers.some(p=>!p.index||p.session!==session)||
+       new Set([...peers.map(p=>p.issuer),issuer]).size!==4||
+       new Set([...peers.map(p=>p.device),device]).size!==4)throw Error();
+  }
+  const transfer={session,issuer,device,index};
+  attachmentRequests.add(transfer);
   let proc,timer;
   try{
     if(action==="flow")return await advanceFileFlow(session,owner,check,value);
@@ -1488,7 +1498,7 @@ async function contactAttachment(msg,changes){
     check();
     return [out.slice(0,offset).buffer];
   }finally{
-    --transferCount;
+    attachmentRequests.delete(transfer);
     if(timer)clearTimeout(timer);
     if(proc){transports.delete(proc);await proc.kill();}
   }

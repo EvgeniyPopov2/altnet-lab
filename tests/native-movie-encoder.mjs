@@ -52,6 +52,49 @@ function host(){
 }
 
 
+test("четыре запроса оглавления допустимы только в одном сеансе для разных владельцев",async()=>{
+  const h=host();
+  h.run('securityPanels.add(panel);air.owner="a".repeat(64);hasAccountRecord=()=>true;readPolicy=()=>({panic:false})');
+  const pending=[];
+  h.ctx.wait=()=>new Promise(resolve=>pending.push(resolve));
+  h.run("fastReplica=()=>wait()");
+  const start=(n,key="index",issuer=n)=>h.send({op:"attachment",key,
+    value:{profile:"fast",device:String(n).repeat(64),issuer:String(issuer).repeat(64)}},h.panel,{bucket:"contact-attachments"});
+  async function finish(tasks){
+    assert.equal(pending.length,tasks.length);
+    for(const release of pending.splice(0))release({});
+    for(const reply of await Promise.all(tasks))assert.equal(reply.ok,false);
+    assert.equal(h.run("attachmentRequests.size"),0);
+  }
+  const queries=[start(1),start(2),start(3)];
+  assert.equal(pending.length,3);
+  assert.equal((await start(1)).ok,false);
+  assert.equal((await start(4,"index",1)).ok,false);
+  assert.equal((await start(4,"primeIndex")).ok,false);
+  assert.equal((await start(4,"list")).ok,false);
+  h.run("air.active=true");
+  assert.equal((await start(4)).ok,false);
+  h.run("air.active=false");
+  queries.push(start(4));
+  assert.equal(pending.length,4);
+  assert.equal((await start(5)).ok,false);
+  await finish(queries);
+  const mixed=[start(1,"list"),start(2),start(3)];
+  assert.equal((await start(4)).ok,false);
+  await finish(mixed);
+  const old=[start(1),start(2),start(3)];
+  h.run("air={...air}");
+  assert.equal((await start(4)).ok,false);
+  await finish(old);
+  // Один ответ на каждый билет, прежние проверки области действия и длины.
+  h.ctx.setTimeout=fn=>queueMicrotask(fn);
+  h.ctx.ChromeUtils.base64URLDecode=()=>new Uint8Array([91,93]).buffer;
+  h.run(`fastReplica=async(_session,_op,q)=>q.ticket?{chunk:"W10",more:false}:{ticket:q.device.slice(0,32)}`);
+  const result=await Promise.all([start(1),start(2),start(3),start(4)]);
+  assert.ok(result.every(x=>x.ok&&x.value[0].byteLength===2));
+  assert.equal(h.run("attachmentRequests.size"),0);
+});
+
 test("documents require an unlocked owner and a fixed input type, with no arbitrary paths",async()=>{
   const h=host(),bucket="document-cdr",change={op:"sanitize",key:"docx",value:new ArrayBuffer(4)};
   const call=(item=change,target=h.panel)=>h.send(item,target,{bucket});

@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
+      - name: Verify native attachment concurrency and profile isolation
+        run: node --test tests/native-movie-encoder.mjs
       - name: Verify background discovery and private playback
         working-directory: ui/altnet-ui
         run: |
