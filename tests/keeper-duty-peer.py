@@ -270,6 +270,17 @@ async def main():
                     else:assert not overlap
                     stats.update(overlapCount=len(overlap),overlapSeconds=round(sum(overlap),3))
                     assert len(complete)==4*len(result["spans"])
+                    # У каждой порции ровно четыре разные роли. После
+                    # обрыва состав следующей четвёрки может измениться.
+                    segments={}
+                    for lane,part,span in complete:
+                        assert lane in cfg["read"]
+                        segments.setdefault((part,span),set()).add(lane)
+                    pos=0
+                    for span in result["spans"]:
+                        assert len(segments.pop((pos,span)))==4
+                        pos+=span
+                    assert pos==a.total and not segments
                     assert requests==6+len(complete)+len(failures)
                     stats["failures"]=len(failures)
                 elif schedule=="adaptive":

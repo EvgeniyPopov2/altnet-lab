@@ -267,13 +267,17 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                     else:assert row["requests"]==6+4*len(spans)+row["failures"]
                     parts={int(k):v for k,v in row["blocksByRole"].items()}
                     assert sorted(parts)==roles and sum(parts.values())==blocks*4
+                    # В отдельном чтении резерв может не понадобиться.
+                    # Каждый из шести должен отдать данные за весь прогон.
+                    assert sum(n>0 for n in parts.values())>=4
                     for j,n in parts.items():
-                        assert 0<n<=blocks
+                        assert type(n) is int and 0<=n<=blocks
                         totals[j]+=n
                     if pipeline:
                         assert (row["overlapSeconds"]>0)==(schedule=="pipeline")
                         assert (row["overlapCount"]>0)==(schedule=="pipeline")
                     event("received"+str(host)+(schedule if pipeline else ""),row)
+                assert min(totals.values())>0 and sum(totals.values())==len(cases)*4*blocks
                 for j in LANES:offer(j,"finish",dict(readBlocks=totals[j]))
                 assert all(x is True for x in wait_all(LANES,"closed",420).values())
                 stack.close()
