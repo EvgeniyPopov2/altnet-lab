@@ -23,6 +23,7 @@ async def main():
     [k]=a.roles
     assert k in (6,7)
     six=cfg.get("six") is True
+    resilient=cfg.get("refill") or cfg.get("large")
     helpers=[0,1,2,3,4,5,8,9] if six else [0,2,4]
     pool=cfg.get("pool") is True
     if pool:helpers=[0,1,2,8,9,3,4,5]
@@ -51,13 +52,13 @@ async def main():
     async def get(who,j,**q):
         assert who==k
         if "span" in q:q["batch"]=1
-        attempts=24 if cfg.get("refill") else 7
+        attempts=24 if resilient else 7
         deadline=time.monotonic()+180
         for seq in range(attempts):
             try:return await kc.retrieve(c.copies,c.peers[a.ids[j]],q)
             except kc.ERRORS:
-                if seq+1==attempts or (cfg.get("refill") and time.monotonic()>=deadline):raise
-                await asyncio.sleep(min(6,seq+2) if cfg.get("refill") else 2)
+                if seq+1==attempts or (resilient and time.monotonic()>=deadline):raise
+                await asyncio.sleep(min(6,seq+2) if resilient else 2)
     a.get=get
     try:
         if cfg.get("handoff"):
@@ -107,20 +108,20 @@ async def main():
             else:reply(reachable=True)
             item=a.send()
             tasks=dict(kc.scheduled(a.ids[k],set(a.members)))
-            assert len(tasks)==len(helpers) and item["blocks"]==43
+            assert len(tasks)==len(helpers) and item["blocks"]==a.total
             reply(order=item["id"],digests=[tasks[t]["digest"] for t in a.members])
             async def push(j):
                 job=tasks[a.tags[j]]
                 # При смене пути Tor повторяем вход по тому же поручению.
                 # Получатель возвращает позицию последнего принятого блока.
-                attempts=36 if cfg.get("refill") else 10
-                deadline=time.monotonic()+460
+                attempts=36 if resilient else 10
+                deadline=time.monotonic()+(1150 if cfg.get("large") else 460)
                 for seq in range(attempts):
                     try:
                         if await kc.push(c.copies,c.peers[a.ids[j]],cards[a.ids[j]],job):return
                     except kc.ERRORS:
-                        if seq+1==attempts or (cfg.get("refill") and time.monotonic()>=deadline):raise
-                        await asyncio.sleep(min(8,seq+2) if cfg.get("refill") else 2)
+                        if seq+1==attempts or (resilient and time.monotonic()>=deadline):raise
+                        await asyncio.sleep(min(8,seq+2) if resilient else 2)
                 raise TimeoutError()
             if six:
                 # Поручения выдаются только после подтверждения всех шести

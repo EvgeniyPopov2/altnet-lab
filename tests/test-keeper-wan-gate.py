@@ -54,6 +54,14 @@ class GateTest(unittest.TestCase):
         self.request("shard",409,{"lane":1,"bytes":42})
         self.request("stored",400,{"lane":5,"bytes":42})
 
+    def test_stop_delay_is_an_authenticated_bounded_integer(self):
+        self.request("stopped",404,42,auth="bad")
+        for value in (True,False,-1,5001,0.5,"42",{"delay":42}):
+            self.request("stopped",400,value)
+        self.request("stopped",200,0)
+        self.request("stopped",200,0)
+        self.request("stopped",409,1)
+
     def test_pause_is_controller_only(self):
         for i in ("1","2"):
             for name in ("pause","resume"):

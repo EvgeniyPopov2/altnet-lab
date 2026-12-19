@@ -91,17 +91,19 @@ def exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,s
     assert all(x is True for x in wait_all((3,4,5),"closed",150).values())
 
 
-def verify(directory,delivery,*,anticipate=False,refill=False,pool=False):
-    assert sum((anticipate,refill,pool))<=1
+def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False):
+    assert sum((anticipate,refill,pool,large))<=1
     assert __debug__ and (directory/"isolated-keeper-lab").is_file()
     file=directory/"duty.json"
     assert not file.exists()
     six.prepare(directory)
-    size=8400001
+    size=32*1024**2+1 if large else 8400001
+    blocks=1+(size-1)//(4*WIDTH-16)
+    if large:assert blocks==171
     package=json.loads((directory/"manifest.json").read_text("utf-8"))
     sha=package["entries"]["Browser/altnet-linux/keeper_service.py"]
     assert hashlib.sha256((HERE.parent/"browser/tor-browser/linux/keeper_service.py").read_bytes().replace(b"\r\n",b"\n")).hexdigest()==sha
-    report=dict(bytes=size,ubuntu=package["package"],service=sha,events=[],synthetic=True)
+    report=dict(bytes=size,blocks=blocks,large=large,ubuntu=package["package"],service=sha,events=[],synthetic=True)
     start=time.monotonic()
     def event(key,value=True):
         row=dict(event=key,seconds=round(time.monotonic()-start,2),data=value)
@@ -126,13 +128,14 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False):
         for c in apps.values():
             c.get_transport().set_keepalive(10)
             assert six.run(c,"cat /opt/altnet-browser/BUILD-SHA256")==package["package"]
+            if large:assert int(six.run(c,"df -PB1 /dev/shm|tail -1").split()[3])>size*4+450*1024**2
         closed()
         instances={j:pid(c) for j,c in reserves.items()}
         assert min(instances.values())>1
         hello={j:local(c,"hello",sha=sha) for j,c in reserves.items()}
         initial={j:local(c,"stats") for j,c in reserves.items()}
         with ExitStack() as stack:
-            gates={j:[wan["Gate"](stack,apps[n],j+4,guest["modules"](),extended=True) for n in ((1,2) if j%2==0 else (2,1))]
+            gates={j:[wan["Gate"](stack,apps[n],j+4,guest["modules"](),extended=True,large=large) for n in ((1,2) if j%2==0 else (2,1))]
                    for j in LANES}
             def offer(j,slot,value):
                 for gate in gates[j]:gate.exchange(slot,value=value)
@@ -165,10 +168,10 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False):
             assert len({v["ip"] for v in hello.values()}|{address})==9
             assert len({v["pin"] for v in hello.values()})==len(hello)
             if refill:assert hello[10]["ip"]==address
-            until=int(time.time())+2250
+            until=int(time.time())+(5200 if large else 2250)
             cards={k:dict(address=v["ip"],pin=v["pin"],until=until,inbox=True) for k,v in hello.items()}
             def config(n):
-                return dict(sha=package["package"],size=size,n=n,wan=True,six=True,address=address,refill=refill or pool,pool=pool,
+                return dict(sha=package["package"],size=size,n=n,wan=True,six=True,large=large,address=address,refill=refill or pool,pool=pool,
                             ids=ids,pairs=pairs if n==1 else {7:pairs[7]},dest=cards,until=until,
                             crypto=dict(secret=people[n-1]["secret"],me=people[n-1]["endpoint"],peer=people[2-n]["endpoint"]))
             # На node1 запускаются последовательно два разных временных профиля.
@@ -210,11 +213,11 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False):
                     event("upload",row)
                 if anticipate:event("rebalance",receive()["measured"])
                 for j,row in wait_all(primary,"shard",220).items():
-                    assert row==dict(lane=j,bytes=43*(98312 if pool else WIDTH))
+                    assert row==dict(lane=j,bytes=blocks*(98312 if pool else WIDTH))
                 send(activate=True)
                 if refill:handoff=receive()["handoff"]
                 sent=receive()["sent"]
-                assert sent>=6*43*WIDTH
+                assert sent>=6*blocks*WIDTH
                 event("stored",sent)
             if refill:
                 # У службы приём привязан к tun0. Для последнего поручения
@@ -243,7 +246,17 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False):
             lost=[1,5] if anticipate or refill else sorted(sorted(range(1,6),key=times.get)[-2:])
             live=sorted(set(LANES)-set(lost))
             def disconnect(roles,failed=False):
-                for j in roles:offer(j,"finish","disconnect" if failed else True)
+                if failed and large:
+                    assert len(roles)==2 and len(set(roles))==2 and 0 not in roles
+                    target=time.time_ns()//1_000_000+45000
+                    for j in roles:offer(j,"finish",target)
+                    delays=wait_all(roles,"stopped",130)
+                    assert all(type(v) is int and 0<=v<=5000 for v in delays.values())
+                    skew=max(delays.values())-min(delays.values())
+                    event("stopOffsetsMs",dict(byLane=delays,skew=skew))
+                    assert skew<=2000
+                else:
+                    for j in roles:offer(j,"finish","disconnect" if failed else True)
                 assert all(x is True for x in wait_all(roles,"closed",150).values())
             if anticipate:
                 def observe(expected,timeout):
@@ -274,7 +287,9 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False):
                 event("twoOffline",lost)
             previous={}
             ready={}
-            deadline=time.monotonic()+1120
+            noticed=set()
+            repairing=set()
+            deadline=time.monotonic()+(2300 if large else 1120)
             check=time.monotonic()
             while time.monotonic()<deadline:
                 for j,c in reserves.items():
@@ -282,16 +297,24 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False):
                     if j in ready:continue
                     lane=lost[j-8]
                     row=local(c,"status",id=uid,lane=lane,six=True)
+                    if large:
+                        if j not in noticed and row.get("suspect")==lane:
+                            event("suspected",lane)
+                            noticed.add(j)
+                        if j not in repairing and (row.get("repairing") or row["ready"]):
+                            event("repairStarted",lane)
+                            repairing.add(j)
+                        assert previous.get(j,0)<=row["blocks"]<=blocks
                     if previous.get(j)!=row["blocks"]:
                         previous[j]=row["blocks"]
                         event("blocks",dict(reserve=j,lane=lane,blocks=row["blocks"]))
                     if not row["ready"]:continue
-                    assert row["digest"]==hashes[lane] and row["blocks"]==43
+                    assert row["digest"]==hashes[lane] and row["blocks"]==blocks and row["bytes"]==blocks*WIDTH
                     assert pid(c)==instances[j]
                     if anticipate:
                         assert local(c,"sample",id=uid)["preventive"]
-                        assert 43*WIDTH<=row["rx"]-baseline[j]<4*43*WIDTH
-                    else:assert row["rx"]-baseline[j]>=4*43*WIDTH
+                        assert blocks*WIDTH<=row["rx"]-baseline[j]<4*blocks*WIDTH
+                    else:assert row["rx"]-baseline[j]>=4*blocks*WIDTH
                     stats=local(c,"stats")
                     switches=stats["switches"]-initial[j]["switches"]
                     ready[j]=dict(lane=lane,sameProcess=True,digest=True,received=row["rx"]-baseline[j],
@@ -330,7 +353,7 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False):
                     row=receive()
                 result=row["download"]
                 assert sorted(result["providers"].values())==sorted(roles) and len(roles)==4
-                assert result["bytes"]==size and result["blocks"]==43
+                assert result["bytes"]==size and result["blocks"]==blocks
                 assert result["verifiedHeader"] and result["gcm"] and result["sha256"]
                 event(name,row)
             if refill:

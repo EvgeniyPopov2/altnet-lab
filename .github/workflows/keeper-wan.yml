@@ -7,7 +7,7 @@ permissions:
 jobs:
   keeper:
     runs-on: ubuntu-22.04
-    timeout-minutes: ${{ startsWith(github.ref_name, 'qa/keeper-six-') && 42 || 30 }}
+    timeout-minutes: ${{ startsWith(github.ref_name, 'qa/keeper-six-20261218-large-') && 90 || startsWith(github.ref_name, 'qa/keeper-six-') && 42 || 30 }}
     strategy:
       fail-fast: true
       matrix:

@@ -15,13 +15,15 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,PublicFormat,NoEncryption
 
 OUT={"config","link","take","finish","pause1","pause2","resume1","resume2"}
-IN={"poolReady","joined","rebuilt","hello","ready","stored","shard","closed","paused1","paused2","back1","back2"}
+IN={"stopped","poolReady","joined","rebuilt","hello","ready","stored","shard","closed","paused1","paused2","back1","back2"}
 state={}
 lock=threading.Condition()
 token=secrets.token_urlsafe(32)
 
 
 def valid(slot,value):
+    if slot=="stopped":
+        return type(value) is int and 0<=value<=5000
     if slot=="hello":
         return (set(value)=={"ip","pin"} and "%" not in value["ip"] and
                 ipaddress.IPv6Address(value["ip"]) in ipaddress.IPv6Network("200::/8")

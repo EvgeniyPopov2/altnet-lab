@@ -80,7 +80,7 @@ async def pool_role(lane,slot,command,instance,count):
     assert instance()==pid
 
 
-async def serve(root,ip,slot,count,*,six=False,lane=None):
+async def serve(root,ip,slot,count,*,six=False,lane=None,large=False):
     assert not Path("/usr/local/lib/altnet-keeper").exists()
     assert not Path("/opt/altnet-browser").exists()
     package=root/"keeper.tar.gz"
@@ -103,6 +103,7 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
         pool=six and link.pop("testPool",False) is True
         forecast=six and link.pop("testForecast",False) is True
         refill=six and link.pop("testRefill",False) is True
+        if large:assert six and not (pool or forecast or refill)
         assert command("enroll",request=link,six=six,refill=refill)
         if pool:
             assert await slot("ready",True)
@@ -119,7 +120,7 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
         print("AltNet QA standalone service ready without a client",flush=True)
         order=await slot("take",timeout=600)
         if six:assert order["lane"]==lane
-        deadline=time.monotonic()+(880 if six else 600)
+        deadline=time.monotonic()+(2160 if large else 880 if six else 600)
         while time.monotonic()<deadline:
             row=command("status",id=order["id"],lane=order["lane"],six=six)
             if row["ready"]:break
@@ -142,7 +143,15 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
                 assert pid>1 and command("status",id=order["id"],lane=lane,six=True)["digest"]==row["digest"]
                 assert await slot("back"+index,True)
                 print("AltNet QA storage pause and return",index,flush=True)
-        finish=await slot("finish",timeout=2110 if six else 1050)
+        finish=await slot("finish",timeout=5080 if large else 2110 if six else 1050)
+        # Общий момент остановки для двух независимых машин. В протоколе
+        # остаётся лишь отклонение от заданного времени в миллисекундах.
+        scheduled=None
+        if large and type(finish) is int:
+            assert lane!=0 and 0<finish-time.time_ns()//1_000_000<=60000
+            scheduled=finish
+            finish="disconnect"
+        elif large:assert finish is True
         assert finish is True or (six and finish=="disconnect" and lane!=0)
         final=command("status",id=order["id"],lane=order["lane"],six=six)
         assert instance()==pid and final["ready"] and final["digest"]==row["digest"]
@@ -155,6 +164,10 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
             if forecast:
                 assert lane in (1,5) and final["tx"]-row["tx"]>=row["bytes"]
                 print("AltNet QA preventive share sent before loss",flush=True)
+            if scheduled is not None:
+                pause=scheduled/1000-time.time()
+                assert 0<pause<=60
+                await asyncio.sleep(pause)
             print("AltNet QA confirmed loss of a primary keeper",flush=True)
     finally:
         if fault:
@@ -162,6 +175,10 @@ async def serve(root,ip,slot,count,*,six=False,lane=None):
             finally:run("sudo","-n","systemctl","stop",SVC)
         else:run("sudo","-n","systemctl","stop",SVC)
         assert instance()==0
+    if scheduled is not None:
+        delay=time.time_ns()//1_000_000-scheduled
+        assert 0<=delay<=5000 and await slot("stopped",delay)
+        print("AltNet QA scheduled stop confirmed",flush=True)
     if fault:
         assert fault.returncode==0 and int(result.strip())>0
         print("AltNet QA interrupted authenticated share after probe",flush=True)
