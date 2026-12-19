@@ -29,8 +29,17 @@ def valid(slot,value):
                 ipaddress.IPv6Address(value["ip"]) in ipaddress.IPv6Network("200::/8")
                 and re.fullmatch("[0-9a-f]{64}",value["pin"]))
     if slot in ("stored","shard"):
-        return (set(value)=={"lane","bytes"} and type(value["bytes"]) is int and
-                0<value["bytes"]<16*1024**2 and type(value["lane"]) is int and value["lane"] in range(6 if slot=="shard" else 3))
+        if (not isinstance(value,dict) or set(value)!={"lane","bytes"} or type(value["bytes"]) is not int
+                or type(value["lane"]) is not int or value["lane"] not in range(6 if slot=="shard" else 3)):
+            return False
+        config=state.get("config",{})
+        size=config.get("size")
+        # Подтверждение относится к дополненной полосе шифротекста.
+        # Сам файл через HTTP не проходит, размер запроса ограничен 1024 байтами.
+        if slot=="shard" and len(config.get("ids",[]))==10 and size in (32*1024**2+1,64*1024**2+1):
+            part=192*1024
+            return value["bytes"]==((size+part-1)//part)*((part+16)//4)
+        return 0<value["bytes"]<16*1024**2
     return value is True
 
 

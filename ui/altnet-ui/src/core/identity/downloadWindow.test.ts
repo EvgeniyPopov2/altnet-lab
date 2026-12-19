@@ -65,6 +65,52 @@ describe("Адаптивное получение вложений",()=>{
     expect(result.pair).toHaveLength(4);
   });
 
+
+  it("выбирает четыре быстрых роли из шести и заменяет замедлившуюся без лишних чтений",async()=>{
+    let now=0;
+    vi.spyOn(performance,"now").mockImplementation(()=>now);
+    const w=new DownloadWindow(()=>{});
+    const latency=[1500,1200,900,600,300,150];
+    async function round(){
+      const calls:number[]=[];
+      const {pair}=await collectPair(peers,8,async p=>{
+        calls.push(p.lane!);
+        now+=latency[p.lane!];
+        return new ArrayBuffer(8*width);
+      },6,1,w.times,w);
+      expect(pair.length).toBe(4);
+      expect(new Set(calls).size).toBe(4);
+      w.advance(width);
+      return calls.sort();
+    }
+    expect(await round()).toEqual([0,1,2,3]);
+    expect(await round()).toEqual([1,2,3,4]);
+    expect(await round()).toEqual([2,3,4,5]);
+    latency[2]=7500;
+    expect(await round()).toEqual([2,3,4,5]);
+    expect(await round()).toEqual([1,3,4,5]);
+  });
+
+  it("при общем обрыве повторяет только после паузы и не запускает новых запросов после отзыва",async()=>{
+    vi.useFakeTimers();
+    const ctrl=new AbortController();
+    const w=new DownloadWindow(()=>ctrl.signal.throwIfAborted(),[ctrl.signal]);
+    let calls=0;
+    const task=collectPair(peers.slice(0,4),2,async()=>{
+      ++calls;
+      throw new InterruptedRead();
+    },6,2,w.times,w);
+    const stopped=expect(task).rejects.toMatchObject({name:"AbortError"});
+    await vi.advanceTimersByTimeAsync(999);
+    expect(calls).toBe(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toBe(8);
+    ctrl.abort();
+    await stopped;
+    await vi.runAllTimersAsync();
+    expect(calls).toBe(8);
+  });
+
   it("останавливает ожидание при блокировке, ограничивает число повторов",async()=>{
     vi.useFakeTimers();
     const ctrl=new AbortController();

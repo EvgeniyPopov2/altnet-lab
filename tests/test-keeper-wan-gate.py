@@ -47,6 +47,17 @@ class GateTest(unittest.TestCase):
         self.request("hello", 409, dict(peer, ip="201::2"))
         self.assertEqual(self.gate["state"]["hello"], peer)
 
+    def test_receipt_binds_to_padded_encrypted_size(self):
+        for size,expected in ((32*1024**2+1,8405676),(64*1024**2+1,16811352)):
+            self.gate["state"]["config"]={"ids":list(range(10)),"size":size}
+            for wrong in (True,0,expected-1,expected+1,size):
+                self.request("shard",400,{"lane":2,"bytes":wrong})
+            self.request("shard",200,{"lane":2,"bytes":expected})
+            self.gate["state"].pop("shard")
+        self.request("stored",400,{"lane":2,"bytes":16811352})
+        self.gate["state"].pop("config")
+        self.request("shard",400,{"lane":2,"bytes":16811352})
+
     def test_six_roles_have_separate_receipts(self):
         for lane in (-1,6,True):
             self.request("shard",400,{"lane":lane,"bytes":42})

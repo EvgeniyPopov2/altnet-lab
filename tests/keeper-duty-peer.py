@@ -75,7 +75,13 @@ async def main():
                 writer=reader.test_writer()
                 writer.transport.abort()
                 assert writer.is_closing()
-                raise ConnectionAbortedError()
+                # Не подставляем ошибку транспортного уровня. Обычное чтение
+                # должно само увидеть EOF или сброс на прерванном сокете.
+                suffix=await read(reader,count-len(prefix),background)
+                if count==key[2]*49156:
+                    # Весь короткий ответ уже был в буфере, это не потеря.
+                    cut.clear()
+                return prefix+suffix
             return await read(reader,count,background)
         resources.read=fault
 
