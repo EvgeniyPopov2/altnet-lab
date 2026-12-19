@@ -363,11 +363,12 @@ def stream_text(source,out):
         reader.detach()
 
 
-def stream_video(source,out,kind):
+def stream_video(source,out,kind,preview=False):
     sys.path.insert(0,str(Path(__file__).resolve().parent))
     import movie_encoder as media
     w,h,duration,_=media.inspect(source,kind)
     require(0<w<=4096 and 0<h<=4096 and w*h<=8847360 and 0<duration<=14400)
+    if preview:require(w<=1920 and h<=540 and duration<=9)
     source.seek(0)
     cmd=media.sandbox("ffmpeg")+["-nostdin","-y","-xerror","-threads","2"]+media.input_args(kind)+[
         "-map","0:v:0","-map","0:a:0?","-sn","-dn","-map_metadata","-1","-map_metadata:s","-1",
@@ -375,18 +376,191 @@ def stream_video(source,out,kind):
         "-b:v","0","-crf","30","-pix_fmt","yuv420p","-fpsmax","60","-c:a","libopus","-b:a","128k",
         "-f","webm","/proc/self/fd/1"]
     import shutil
-    cap=min(STREAM_LIMIT,shutil.disk_usage(Path.home()).free-128*MIB)
+    if preview:
+        cmd[-3:-3]=["-t","8","-frames:v","242","-ac","2"]
+    cap=min(VOD_MAX if preview else STREAM_LIMIT,shutil.disk_usage(Path.home()).free-128*MIB)
     require(cap>0)
     result=subprocess.run(cmd,stdin=source,stdout=out,stderr=subprocess.DEVNULL,timeout=7100,
                           preexec_fn=lambda:media.limits(cap))
     require(result.returncode==0)
 
 
+# В отдельном режиме к очищенному оригиналу добавляются короткие версии
+# для просмотра. В оглавлении нет имён, адресов и команд от отправителя.
+VOD_MAGIC=b"ALTVOD1\n"
+VOD_SECONDS=8
+VOD_MAX=4*MIB
+
+
+def vod_preview(source,kind,out,root,*,limit=STREAM_LIMIT):
+    import tempfile,shutil,math
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    import movie_encoder as media
+    w,h,duration,fps=media.inspect(source,kind)
+    require(2<=w<=4096 and 2<=h<=4096 and w*h<=8847360 and 2<=duration<=14400)
+    fps=min(30,fps)
+    levels=[]
+    # Кодировщику доступен только пустой временный каталог текущего уровня.
+    # Предел числа кадров, частоты, битрейта и оценка места действуют до запуска.
+    with tempfile.TemporaryFile(dir=root) as clips:
+        for target,rate in ((180,135),(540,780)):
+            height=min(target,h)//2*2
+            width=min(1920,max(2,round(w*height/h/2)*2))
+            if levels and height<=levels[-1]["height"]:continue
+            budget=int(duration*(rate+96)*200)+8*MIB
+            require(shutil.disk_usage(root).free>128*MIB+budget*2 and clips.tell()<limit)
+            with tempfile.TemporaryDirectory(dir=root) as folder:
+                cmd=media.sandbox("ffmpeg")
+                cmd[1:1]=["--bind",folder,"/clips"]
+                source.seek(0)
+                cmd+=["-nostdin","-xerror","-threads","2"]+media.input_args(kind)+[
+                    "-t",str(duration),"-map","0:v:0","-map","0:a:0?","-sn","-dn",
+                    "-map_metadata","-1","-map_metadata:s","-1","-map_chapters","-1",
+                    "-vf",f"fps={fps},scale={width}:{height},setsar=1","-pix_fmt","yuv420p",
+                    "-c:v","libvpx-vp9","-deadline","realtime","-cpu-used","6","-threads","2",
+                    "-b:v",f"{rate}k","-maxrate",f"{rate*2}k","-bufsize",f"{rate*2}k",
+                    "-g",str(fps*VOD_SECONDS),"-force_key_frames",f"expr:gte(t,n_forced*{VOD_SECONDS})",
+                    "-c:a","libopus","-b:a","48k","-f","segment","-segment_format","webm",
+                    "-segment_time",str(VOD_SECONDS),"-reset_timestamps","1","/clips/%05d.webm"]
+                ret=subprocess.run(cmd,stdin=source,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                                   timeout=7100,preexec_fn=lambda:media.limits(VOD_MAX))
+                require(ret.returncode==0)
+                sizes=[]
+                count=len(os.listdir(folder))
+                require(1<=count<=1800 and -0.25<duration-(count-1)*VOD_SECONDS<=VOD_SECONDS+.25)
+                for n in range(count):
+                    clip=Path(folder)/f"{n:05d}.webm"
+                    info=clip.lstat()
+                    require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=VOD_MAX)
+                    require(clips.tell()+info.st_size<=limit and shutil.disk_usage(root).free>128*MIB+info.st_size)
+                    with clip.open("rb") as f:shutil.copyfileobj(f,clips)
+                    sizes.append(info.st_size)
+                levels.append(dict(height=height,sizes=sizes))
+        require(all(len(t["sizes"])==len(levels[0]["sizes"]) for t in levels))
+        ms=max((len(levels[0]["sizes"])-1)*8000+1,min(len(levels[0]["sizes"])*8000,round(duration*1000)))
+        header=json.dumps(dict(ms=ms,levels=levels),separators=(",",":")).encode()
+        require(len(header)<=65536 and len(header)+12+clips.tell()<limit)
+        require(shutil.disk_usage(root).free>128*MIB+clips.tell()+65548)
+        out.write(VOD_MAGIC+struct.pack(">I",len(header))+header)
+        clips.seek(0)
+        shutil.copyfileobj(clips,out)
+
+
+def vod_original(raw,original):
+    import shutil
+    raw.seek(0)
+    require(raw.read(8)==VOD_MAGIC)
+    n=struct.unpack(">I",raw.read(4))[0]
+    require(0<n<=65536)
+    info=json.loads(raw.read(n))
+    require(type(info) is dict and set(info)=={"ms","levels"} and type(info["ms"]) is int and
+            2000<=info["ms"]<=14400000 and type(info["levels"]) is list and 1<=len(info["levels"])<=2)
+    end=raw.tell()
+    h=0
+    for row in info["levels"]:
+        require(type(row) is dict and set(row)=={"height","sizes"} and type(row["height"]) is int and
+                h<row["height"]<=540 and type(row["sizes"]) is list and len(row["sizes"])==(info["ms"]+7999)//8000)
+        h=row["height"]
+        for length in row["sizes"]:
+            require(type(length) is int and 0<length<=VOD_MAX)
+            end+=length
+    require(end<raw.seek(0,2))
+    raw.seek(end)
+    shutil.copyfileobj(raw,original)
+    original.seek(0)
+
+
+def vod_build(raw,clean,kind,root):
+    import tempfile,shutil
+    with tempfile.TemporaryFile(dir=root) as original:
+        stream_clean(raw,original,kind)
+        size=original.seek(0,2)
+        vod_preview(original,"webm",clean,root,limit=STREAM_LIMIT-size)
+        require(shutil.disk_usage(root).free>128*MIB+size)
+        original.seek(0)
+        shutil.copyfileobj(original,clean)
+    return stream_digest(clean,"film")
+
+
+def clip_worker(request,reply):
+    # Один сканер на открытый просмотр. Получает через pipe только
+    # фиксированное имя изолированного файла. Входы и выходы проверяются
+    # раздельно. Имя на tmpfs удаляем до записи первого фрагмента.
+    import select,tempfile,time
+    for name in ("main","daily"):
+        require(any((SCAN_DIR/(name+suffix)).is_file() for suffix in (".cvd",".cld")))
+    with tempfile.NamedTemporaryFile(dir="/dev/shm",delete=False) as sample:
+        path=Path(sample.name)
+        try:
+            cmd=isolate(True)+["--ro-bind",str(path),"/clip","/usr/bin/stdbuf","-oL",
+                "/usr/bin/clamscan","--stdout","--no-summary","--official-db-only=yes",
+                "--fail-if-cvd-older-than=7","--alert-exceeds-max=yes","--alert-encrypted=yes",
+                "--max-filesize=65M","--max-scansize=160M","--max-files=2048","--max-recursion=8",
+                "--max-scantime=30000","--file-list=/proc/self/fd/0"]
+            with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                                  bufsize=0,preexec_fn=lambda:limits(True)) as p:
+                def check(data):
+                    sample.seek(0)
+                    sample.truncate()
+                    sample.write(data)
+                    sample.flush()
+                    require(p.poll() is None and p.stdin.write(b"/clip\n")==6)
+                    require(select.select([p.stdout],[],[],72)[0] and p.stdout.readline(128)==b"/clip: OK\n")
+                    sample.seek(0)
+                    sample.truncate()
+                try:
+                    reply({"ok":True})
+                    check(b"AltNet")
+                    path.unlink()
+                    until=time.monotonic()+14400
+                    with tempfile.TemporaryFile(dir="/dev/shm") as raw,tempfile.TemporaryFile(dir="/dev/shm") as clean:
+                        left=0
+                        while True:
+                            msg=request()
+                            require(time.monotonic()<until)
+                            if left:
+                                require(msg=={"phase":"read"})
+                                block=clean.read(min(left,STREAM_BLOCK))
+                                require(block)
+                                left-=len(block)
+                                reply(block)
+                                continue
+                            if "n" in msg:
+                                n=msg["n"]
+                                require(type(n) is int and 0<n<=STREAM_BLOCK and raw.tell()+n<=VOD_MAX)
+                                chunk=sys.stdin.buffer.read(n)
+                                require(len(chunk)==n)
+                                raw.write(chunk)
+                                reply({"ok":True})
+                                continue
+                            require(msg=={"phase":"poll"} and raw.tell())
+                            raw.seek(0)
+                            check(raw.read())
+                            clean.seek(0)
+                            clean.truncate()
+                            stream_video(raw,clean,"webm",preview=True)
+                            raw.seek(0)
+                            raw.truncate()
+                            left=clean.seek(0,2)
+                            require(0<left<=VOD_MAX)
+                            clean.seek(0)
+                            check(clean.read())
+                            clean.seek(0)
+                            reply({"size":left})
+                finally:
+                    p.kill()
+        finally:
+            path.unlink(missing_ok=True)
+
+
 def stream_clean(source,out,kind):
-    import hashlib
     stream_scan(source)
     if kind=="txt":stream_text(source,out)
     else:stream_video(source,out,kind)
+    return stream_digest(out,"txt" if kind=="txt" else "webm")
+
+
+def stream_digest(out,kind):
     out.flush()
     size=out.seek(0,2)
     require(0<size<=STREAM_LIMIT)
@@ -396,7 +570,7 @@ def stream_clean(source,out,kind):
     for block in iter(lambda:out.read(MIB),b""):digest.update(block)
     cid=digest.hexdigest()
     out.seek(0)
-    return dict(size=size,kind="txt" if kind=="txt" else "webm",cid="cidv1-sha256-"+cid)
+    return dict(size=size,kind=kind,cid="cidv1-sha256-"+cid)
 
 
 def stream_save(source,kind):
@@ -433,7 +607,10 @@ def stream_worker():
     kind,size=spec["kind"],spec["size"]
     receive=spec["receive"]
     require(type(receive) is bool and type(size) is int and 0<size<=STREAM_LIMIT)
-    require(kind in (("txt","webm") if receive else ("txt","webm","mp4")))
+    if kind=="clip":
+        require(not receive and size==1)
+        return clip_worker(request,reply)
+    require(kind in (("txt","webm","film") if receive else ("txt","webm","mp4")))
     require(shutil.disk_usage(root).free>128*MIB+size*2)
     with tempfile.TemporaryFile(dir=root) as raw,os.fdopen(os.open(root,os.O_TMPFILE|os.O_RDWR,0o600),'w+b') as clean:
         reply({"ok":True})
@@ -452,7 +629,15 @@ def stream_worker():
         future=Future()
         def process():
             try:
-                status=stream_clean(raw,clean,kind)
+                if kind=="film":
+                    stream_scan(raw)
+                    with tempfile.TemporaryFile(dir=root) as original:
+                        vod_original(raw,original)
+                        status=stream_clean(original,clean,"webm")
+                elif not receive and spec.get("vod") is True and kind in ("webm","mp4"):
+                    status=vod_build(raw,clean,kind,root)
+                else:
+                    status=stream_clean(raw,clean,kind)
                 raw.close()
                 future.set_result(status)
             except Exception:

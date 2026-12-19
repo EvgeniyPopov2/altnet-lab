@@ -140,6 +140,72 @@ async function main(){
   }
   const box=attachmentCrypto(cfg.secret,cfg.me,cfg.peer,()=>{});
   const digest=createHash("sha256");
+  if(action==="sendFilm"){
+    const raw=read(size);
+    const cid="cidv1-sha256-"+digest.update(raw).digest("hex");
+    const writer=await box.writer(size,cid,"film",{scope:"dm",caption:"Тест видео",note:false});
+    write(JSON.stringify({id:writer.id,header:writer.header})+"\n");
+    for(let i=0;i<size;i+=PART*8)write(await writer.encrypt(raw.subarray(i,i+PART*8)));
+    raw.fill(0);
+    return;
+  }
+  if(action==="film"){
+    const meta=await box.inspect(cfg.id,cfg.header,false);
+    if(meta.kind!=="film"||meta.size!==size||meta.delivery?.scope!=="dm")throw Error();
+    const ctrl=new AbortController(),signal=ctrl.signal;
+    const contacts=ids.map(lane=>({id:String(lane+1).repeat(64),devices:[{id:String(lane+1).repeat(64)}]}));
+    const sources=contacts.map((c,lane)=>({id:c.id,device:c.id,lane,lanes:6}));
+    const waiting=new Map();
+    const bridge=info=>{
+      const msg=Buffer.from(JSON.stringify(info));
+      const len=Buffer.alloc(5);len[0]=250;len.writeUInt32BE(msg.length,1);
+      write(len);write(msg);
+      const n=read(4).readUInt32BE();
+      if(n>4*1024**2)throw Error();
+      return Uint8Array.from(read(n)).buffer;
+    };
+    globalThis.labAccount={
+      getSnapshot:()=>({profiles:{fast:{contacts}},reputation:{fast:contacts.map(c=>({id:c.id,kind:"person",mark:"trusted"}))}}),
+      fileContact:()=>({box,signal,check:()=>signal.throwIfAborted()})
+    };
+    globalThis.labRecords={linuxSites:true,batch:async(_,[{key,value}])=>{
+      if(key==="flow"){
+        const {phase,bytes}=value;
+        const data=bridge({phase,content:bytes?Buffer.from(bytes).toString("base64"):""});
+        return [phase==="read"?data:JSON.parse(Buffer.from(data))];
+      }
+      const lane=sources.findIndex(p=>p.device===value.device),span=value.span??1;
+      if(key!=="pull"||lane<0||value.id!==meta.id||waiting.has(lane)||waiting.size>=2)throw Error();
+      return [await new Promise(resolve=>{
+        waiting.set(lane,{resolve,span});
+        write(Buffer.from([lane,span,value.part>>8,value.part&255]));
+      })];
+    }};
+    const transfer=fileTransfer("fast",cfg.peer.person.id,cfg.peer.device,signal,"dm",undefined,true);
+    const movie=await transfer.watch({...meta,sources,header:cfg.header,count:0,saved:false,sent:false});
+    for(const [at,reserve,quality,stalled] of [[0,0,-1,false],[8.001,7,-1,false],[16.001,14,-1,false],
+        [32.5,0,-1,false],[8.25,0,1,false],[16.001,1,-1,true]]){
+      const answer=movie.part(at,quality,{reserve,rate:1,stalled});
+      let finished=false;
+      answer.then(()=>{finished=true},()=>{finished=true});
+      while(!finished){
+        await new Promise(resolve=>setImmediate(resolve));
+        if(!waiting.size)continue;
+        write(Buffer.from([255]));
+        const code=read(1)[0],lane=code&127,job=waiting.get(lane);
+        if(!job)throw Error();
+        waiting.delete(lane);
+        job.resolve(code>=128?"attachment-interrupted":Uint8Array.from(read(w*job.span)).buffer);
+      }
+      const part=await answer;
+      if(!(part.start<=at&&at<part.end&&part.bytes.length&&part.mime.includes("vp9")&&part.mime.includes("opus")))throw Error();
+      bridge({phase:"frame",at,start:part.start,end:part.end,height:part.levels[part.quality],
+        content:Buffer.from(part.bytes).toString("base64")});
+    }
+    movie.dispose();
+    write(Buffer.from([253]));
+    return;
+  }
   if(action==="send"){
     const raw=Buffer.alloc(PART*8);
     for(let i=0;i<raw.length;i++)raw[i]=32+(i*17+(i>>10))%95;

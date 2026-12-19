@@ -1310,7 +1310,8 @@ async function advanceFileFlow(session,owner,check,value){
   if(!/^[a-f0-9]{64}$/.test(id))throw Error();
   let job=fileFlow;
   if(phase==="open"){
-    if(job||!["txt","mp4","webm"].includes(kind)||typeof receive!=="boolean"||
+    if(job||!(receive?["txt","webm","film"]:["txt","mp4","webm","clip"]).includes(kind)||
+      (kind==="clip"&&size!==1)||typeof receive!=="boolean"||
       !Number.isSafeInteger(size)||size<=0||size>3*1024**3||
       (receive&&!/^cidv1-sha256-[a-f0-9]{64}$/.test(cid)))throw Error();
     job=fileFlow={id,session,owner,until:Date.now()+135000};
@@ -1337,7 +1338,8 @@ async function advanceFileFlow(session,owner,check,value){
       };
       watch();
       guard();
-      await job.proc.stdin.write(JSON.stringify({kind,size,receive,cid:receive?cid:undefined})+"\n");
+      await job.proc.stdin.write(JSON.stringify({kind,size,receive,cid:receive?cid:undefined,
+        vod:!receive&&value.vod===true&&["webm","mp4"].includes(kind)})+"\n");
     }else if(phase==="write"){
       if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<1||bytes.byteLength>1572864)throw Error();
       await job.proc.stdin.write(JSON.stringify({n:bytes.byteLength})+"\n");

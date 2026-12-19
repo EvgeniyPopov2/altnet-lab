@@ -1,3 +1,5 @@
+import LocalSiteFrame from "../LocalSiteFrame";
+import type {MediaLoader} from "../../core/sites/ipfsSitePackage";
 import {QueueContext} from "../downloadContext";
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownToLine, FileLock2, Paperclip, Pause, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
@@ -50,6 +52,9 @@ export default function ContactFiles({profile,contact,thread=false}:{profile:Pro
 
 export function TransferList({profile,issuer,device,helper,scope="dm",automatic=false,thread=false,incomingEnabled=true}:{profile:Profile;issuer:string;device:string;helper?:Peer;automatic?:boolean;scope?:string;thread?:boolean;incomingEnabled?:boolean}){
   const [draft,write]=useState(""),[picked,pick]=useState<File>();
+  const [vod,enableVod]=useState(false);
+  const [movie,showMovie]=useState<MediaLoader>();
+  const frame=useRef<HTMLIFrameElement>(null);
   const [proof,confirm]=useState("");
   const [renewal,setRenewal]=useState("");
   const [safety,describe]=useState<Record<string,{text:string;at:number}>>({});
@@ -82,6 +87,35 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     if(s?.active||s?.limit||r?.weak||r?.flags.some(flag=>flag!=="link"))return 1;
     return 2;
   });
+  function stopMovie(){
+    task.current?.abort();
+    task.current=null;
+    showMovie(undefined);
+    setBusy("");
+  }
+  function watch(item:Offer){
+    if(busy||!active.current)return;
+    task.current?.abort();
+    const c=start();
+    setBusy(item.id);
+    inform("");
+    const media:MediaLoader=async()=>[];
+    media.privateVideo=async()=>{
+      const reader=await transfer(c.signal).watch(item);
+      return {...reader,async part(at,quality,state){
+        if(!c.signal.aborted)inform("Получаем и проверяем фрагмент…");
+        try{
+          const data=await reader.part(at,quality,state);
+          if(!c.signal.aborted)inform("Проверено · "+data.levels?.[data.quality??0]+"p · "+Math.ceil(data.end)+" с из "+Math.ceil(data.duration)+" с");
+          return data;
+        }catch(e){
+          if(!c.signal.aborted)inform("Просмотр приостановлен. Проверьте соединение и доступность локальной проверки.");
+          throw e;
+        }
+      }};
+    };
+    showMovie(()=>media);
+  }
   async function refresh(remote=true,automatic=false){
     if(task.current||!active.current)return;
     const c=start();
@@ -122,7 +156,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     try{
       const api=transfer(c.signal);
       if(op==="send"){
-        const sent=await api.send(file,report,draft.trim());
+        const sent=await api.send(file,report,draft.trim(),undefined,vod&&!!file&&/\.(webm|mp4)$/i.test(file.name));
         pick(undefined);write("");confirm("");
         inform(automatic?"Файл подготовлен. Проверьте, сколько копий принято, прежде чем отключаться.":helper?"Предложение готово. Перед отключением дождитесь копии № "+sent.slice(-8)+" у хранителя.":"Предложение готово. Для получения оставьте профиль открытым.");
       }else if(op==="renew"&&item){
@@ -192,7 +226,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     const off=accountService.subscribe(()=>{
       try{accountService.fileContact(profile,issuer,device);if(helper)accountService.fileContact(profile,helper.id,helper.device);}catch{
         task.current?.abort();task.current=null;
-        setReady(undefined);setLocal(undefined);setRows([]);setBusy("");setProgress(undefined);setOffline(true);
+        showMovie(undefined);setReady(undefined);setLocal(undefined);setRows([]);setBusy("");setProgress(undefined);setOffline(true);
       }
     });
     return ()=>{active.current=false;task.current?.abort();task.current=null;clearTimeout(first);clearInterval(clock);off();};
@@ -210,6 +244,15 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       {!channel&&<button type="button" disabled={!!busy} data-file-send="" title="Выбрать файл" onClick={()=>input.current?.click()}><Paperclip size={15}/>{thread?"Прикрепить":"Предложить файл"}</button>}
       <button type="button" disabled={!!busy} onClick={()=>void refresh()}><RefreshCw size={14}/>Обновить</button>
     </div>
+    {!channel&&<label className="cf-view-option"><input type="checkbox" checked={vod} disabled={!!busy}
+      onChange={e=>enableVod(e.currentTarget.checked)} data-film-send=""/> Добавить потоковый просмотр видео
+      {vod&&<small>Создаём короткие версии до 180p и 540p. Нужны дополнительное время и место. Получателю нужен обновлённый клиент. Общий предел с копиями — 3 ГиБ.</small>}</label>}
+    {movie&&<section aria-label="Защищённое видео" className="cf-screen">
+      <div className="cf-actions"><strong>Видео · {route}</strong><button type="button" onClick={stopMovie}>Закрыть просмотр</button></div>
+      <LocalSiteFrame frameRef={frame} title="Защищённый просмотр" fragment="" paths={[]} assetCount={1} loadMedia={movie}
+        className="cf-movie" html={'<!doctype html><style>body{margin:0;background:#090e13;color:#eee;font:14px system-ui}video{width:100%;height:calc(100vh - 54px);display:block}button{position:absolute;z-index:2;left:50%;top:44%;transform:translate(-50%,-50%);white-space:nowrap}select{margin-left:10px!important}</style><video playsinline controls preload="none" src="alt-media:0:"></video>'}/>
+      <small>Проверяем каждый фрагмент. Для сохранения закройте просмотр и получите весь файл.</small>
+    </section>}
     {thread&&<form className="cf-compose" onSubmit={e=>{e.preventDefault();if(!busy&&(picked||draft.trim()))void run("send",undefined,picked);}}>
       {picked&&<button disabled={!!busy} type="button" onClick={()=>pick(undefined)}>{size(picked.size)} · убрать</button>}
       <input data-dm-text="" aria-label="Сообщение" disabled={!!busy} maxLength={280} value={draft} onChange={e=>write(e.target.value)}
@@ -227,7 +270,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       const done=item.count*PART>=item.size;
       const receiving=busy===item.id&&progress?.stage==="receive";
       return <div className="cf-row" data-file-row={item.sent?"sent":"incoming"} key={item.id} data-file-count={item.count} data-file-paused={item.paused}>
-        <div><strong>{item.sent?"От вас":"Для вас"}{!item.delivery?.note&&" · "+item.kind.toUpperCase()+" · "+size(item.size)}</strong>
+        <div><strong>{item.sent?"От вас":"Для вас"}{!item.delivery?.note&&" · "+(item.kind==="film"?"Видео":item.kind.toUpperCase())+" · "+size(item.size)}</strong>
           {item.sent&&item.hashes&&<small data-file-safety="">{safety[item.id]?safety[item.id].text+" · "+new Date(safety[item.id].at).toLocaleTimeString("ru-RU"):"Доступность не проверена"} · до {new Date(item.expires).toLocaleString("ru-RU")}</small>}
           {item.delivery?.caption&&<p dir="auto" data-file-caption="">{item.delivery.caption}</p>}
           <small title={item.cid}>№ {item.id.slice(-8)} · {item.sent?item.hashes?(item.hashes.length===6?(proof===item.id?"Проверено · от четырёх частей":"Шесть частей"+((item.helpers?.length??0)>6?" и резерв":"")):(proof===item.id?"Доступны две или три части":"Три части"+(item.helpers?.length===4?" и резерв":""))):proof===item.id?"Копия подтверждена":automatic?item.helpers?.length?"Назначено · "+item.helpers.length:"Без копий":"Раздаётся":item.delivery?.note?"Проверено":item.paused?"Пауза":done?"Зашифровано":item.saved?size(item.count*PART):"Новое"}</small></div>
@@ -241,6 +284,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
            ready?.id===item.id?<a download={ready.file.name} href={ready.url}><ShieldCheck size={15}/>Сохранить</a>:
            !item.sent&&!item.delivery?.note&&<button type="button" disabled={!!busy} data-file-receive="" onClick={()=>void run("receive",item)}>
             <ArrowDownToLine size={15}/>{done?"Проверить":item.saved?"Продолжить":"Получить"}</button>}
+          {!item.sent&&item.kind==="film"&&<button type="button" data-film-watch="" disabled={!!busy||!!local} onClick={()=>watch(item)}>▶ Смотреть</button>}
           {item.sent&&item.helper&&(automatic||helper)&&<button type="button" data-file-proof={proof===item.id} disabled={!!busy} onClick={()=>void run("proof",item)}>{item.hashes?"Проверить части":"Проверить копию"}</button>}
           {item.sent&&!item.delivery?.note&&<button type="button" disabled={!!busy} data-file-renew=""
             onClick={()=>renewal===item.id?void run("renew",item):setRenewal(item.id)}>

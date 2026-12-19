@@ -9,6 +9,11 @@ export const MEDIA_RUNTIME = String.raw`(() => {
   }, {rootMargin:"160px 0px"});
   addEventListener("message", event => {
     if (event.source !== parent) return;
+    if (event.data?.type === "altnet.private-play") {
+      const slot=slots.get(0);
+      if (slot?.player && !slot.pending) slot.request();
+      return;
+    }
     if (event.data?.type === "altnet.movie-position") {
       const at = event.data.at;
       if (Number.isFinite(at) && at >= 0 && at < 86400) slots.get(0)?.position(at);
@@ -267,4 +272,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "UweNksHFyx6NBJkvjTr2IOSTtJwoPyoyqSe4qrFQ76M=";
+export const MEDIA_HASH = "pODZXpgVaZVzKBUQZCg+9XVxLwM+ceBxmMRxtNmsrhM=";

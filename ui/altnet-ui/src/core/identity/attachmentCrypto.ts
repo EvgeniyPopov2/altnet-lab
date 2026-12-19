@@ -8,7 +8,7 @@ const BOX = "altnet-attachment-v1+jwe";
 export const PART = 192 * 1024;
 export const MAX_FILE = 64 * 1024 * 1024;
 export const STREAM_LIMIT = 3*1024**3;
-export const kinds = {webm:"video/webm",png:"image/png", pdf:"application/pdf", txt:"text/plain", zip:"application/zip"} as const;
+export const kinds = {film:"application/vnd.altnet.video",webm:"video/webm",png:"image/png", pdf:"application/pdf", txt:"text/plain", zip:"application/zip"} as const;
 export type FileKind = keyof typeof kinds;
 type Endpoint = { person: Persona; device: string };
 export type Delivery = {scope:string; caption:string; note:boolean};
@@ -41,7 +41,7 @@ function valid(meta: Descriptor) {
   const now = Date.now();
   requireValue(typeof meta.id==="string" && /^[a-f0-9]{64}$/.test(meta.id) &&
     typeof meta.cid==="string" && /^cidv1-sha256-[a-f0-9]{64}$/.test(meta.cid) &&
-    Number.isSafeInteger(meta.size) && meta.size>0 && meta.size<=((meta.kind==="txt"||meta.kind==="webm")?STREAM_LIMIT:MAX_FILE) &&
+    Number.isSafeInteger(meta.size) && meta.size>0 && meta.size<=((meta.kind==="txt"||meta.kind==="film"||meta.kind==="webm")?STREAM_LIMIT:MAX_FILE) &&
     typeof meta.kind==="string" && Object.hasOwn(kinds,meta.kind) &&
     Number.isSafeInteger(meta.expires) && meta.expires>now && meta.expires<=now+8*86400000);
   return meta;

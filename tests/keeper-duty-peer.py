@@ -26,7 +26,7 @@ async def main():
     [k]=a.roles
     assert k in (6,7)
     six=cfg.get("six") is True
-    resilient=cfg.get("refill") or cfg.get("large")
+    resilient=cfg.get("refill") or cfg.get("large") or cfg.get("video")
     helpers=[0,1,2,3,4,5,8,9] if six else [0,2,4]
     pool=cfg.get("pool") is True
     if pool:helpers=[0,1,2,8,9,3,4,5]
@@ -56,11 +56,13 @@ async def main():
     c.open_peer=open_peer
     active=peak=requests=retries=0
     schedule=cfg.get("schedule")
-    if schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed","adaptive","routes","pipeline")
+    if schedule=="film":assert cfg.get("video") and six and k==7 and a.size==8400001
+    elif schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed","adaptive","routes","pipeline")
     current=contextvars.ContextVar("current",default=None)
     cut={}
     failures=[]
     complete=set()
+    delivered=[]
     if schedule=="adaptive":
         # Только TLS-поток тестового получателя, после заголовка и первых
         # 8 КиБ настоящего тела. Другие соединения и сеть хоста не меняем.
@@ -92,7 +94,7 @@ async def main():
         # Тот же диспетчер билетов и лимитов, что у WorkspaceRecords.
         # Без циклов повтора тестового транспорта.
         key=(j,q["part"],q["span"])
-        assert key not in complete
+        assert schedule=="film" or key not in complete
         arg=dict(op="attachment",issuer=a.ids[j],device=a.ids[j])
         token=current.set(key)
         try:
@@ -119,6 +121,7 @@ async def main():
             data.extend(base64.urlsafe_b64decode(result["chunk"]+"==="))
             if not result["more"]:
                 complete.add(key)
+                if schedule=="film":delivered.append(key)
                 if key==cut.get("key"):cut["resumed"]=round(time.monotonic()-cut["at"],3)
                 return bytes(data)
     async def get(who,j,**q):
@@ -133,7 +136,7 @@ async def main():
         nonlocal retries
         assert who==k
         if "span" in q:q["batch"]=1
-        if schedule in ("adaptive","routes","pipeline") and q.get("mode")=="forward":return await client_read(j,q)
+        if schedule in ("adaptive","routes","pipeline","film") and q.get("mode")=="forward":return await client_read(j,q)
         attempts=24 if resilient else 7
         deadline=time.monotonic()+180
         for seq in range(attempts):
@@ -242,7 +245,7 @@ async def main():
                     assert j in helpers
                     [row]=json.loads(await get(7,j,mode="index"))
                     return row
-                if schedule in ("sliding","adaptive","routes","pipeline"):
+                if schedule in ("sliding","adaptive","routes","pipeline","film"):
                     slots=asyncio.Semaphore(2)
                     async def limited(j):
                         async with slots:return await read_index(j)
@@ -257,6 +260,15 @@ async def main():
                     if providers:assert header==row["header"]
                     else:header=row["header"]
                     providers[lane]=j
+                if schedule=="film":
+                    assert len(providers)==6
+                    result=await a.watch(cfg["order"],header,providers)
+                    assert peak==2 and not active and not started
+                    counts={j:sum(span for slot,_,span in delivered if slot==j) for j in cfg["read"]}
+                    assert requests==6+len(delivered)+len(failures)
+                    reply(download=result,peak=peak,requests=requests,failures=len(failures),blocksByRole=counts,
+                          seconds=round(time.monotonic()-before,2),indexSeconds=round(indexed-before,2))
+                    return
                 assert len(providers)==(2 if pool else 6 if schedule in ("routes","pipeline") else 4)
                 result=await a.download(cfg["order"],header,providers,3 if pool else 6,schedule)
             else:result=await a.pair(cfg["offline"])

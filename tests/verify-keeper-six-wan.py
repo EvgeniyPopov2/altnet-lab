@@ -91,13 +91,16 @@ def exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,s
     assert all(x is True for x in wait_all((3,4,5),"closed",150).values())
 
 
-def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False,compare=False,adaptive=False,reading=False,pipeline=False):
+def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False,compare=False,adaptive=False,reading=False,pipeline=False,video=False):
+    if video:
+        assert not any((anticipate,refill,pool,large,compare,adaptive,reading,pipeline))
     assert not pipeline or reading
     assert not reading or adaptive
     assert not adaptive or (large and not compare)
     assert not compare or large
     assert sum((anticipate,refill,pool,large))<=1
     assert __debug__ and (directory/"isolated-keeper-lab").is_file()
+    if video:reading=True
     file=directory/"duty.json"
     assert not file.exists()
     six.prepare(directory)
@@ -175,7 +178,7 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
             until=int(time.time())+(5200 if large else 2250)
             cards={k:dict(address=v["ip"],pin=v["pin"],until=until,inbox=True) for k,v in hello.items()}
             def config(n):
-                return dict(sha=package["package"],size=size,n=n,wan=True,six=True,large=large,address=address,refill=refill or pool,pool=pool,
+                return dict(sha=package["package"],size=size,n=n,wan=True,six=True,video=video,large=large,address=address,refill=refill or pool,pool=pool,
                             ids=ids,pairs=pairs if n==1 else {7:pairs[7]},dest=cards,until=until,
                             crypto=dict(secret=people[n-1]["secret"],me=people[n-1]["endpoint"],peer=people[2-n]["endpoint"]))
             # На node1 запускаются последовательно два разных временных профиля.
@@ -193,7 +196,7 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                     if not anticipate and not refill and not pool and not reading:peer["routes"].insert(0,route[:2]+[17908])
                     stack.callback(revoke,c,req["owner"])
                     assert local(c,"enroll",request=req,six=True,refill=refill)
-                for j in LANES:offer(j,"link",dict(plans[str(j)],testForecast=anticipate,testRefill=refill,testPool=pool,testReading=reading))
+                for j in LANES:offer(j,"link",dict(plans[str(j)],testForecast=anticipate,testRefill=refill,testPool=pool,testReading=reading,**({"testVideo":True} if video else {})))
                 assert all(x is True for x in wait_all(LANES,"ready",450).values())
                 event("delegated")
                 send(send=True)
@@ -235,6 +238,35 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                 event("queuedWithoutBlocks")
             closed()
             event("allClientsExited")
+            if video:
+                totals={j:0 for j in LANES}
+                for host in (2,3):
+                    closed()
+                    event("watching",host)
+                    with worker(apps[host],directory,dict(config(2),address=hello[host+6]["ip"],
+                                read=list(LANES),order=uid,schedule="film")) as (_,receive):
+                        row=receive()
+                    result=row["download"]
+                    assert result["total"]==43 and result["read"]<43 and row["peak"]==2
+                    assert result["verifiedHeader"] and result["gcm"] and result["verifiedClips"]
+                    assert [f["start"] for f in result["frames"]]==[0,8,16,32,8,16]
+                    assert result["frames"][0]["blocks"]<4 and result["frames"][-1]["blocks"]<43
+                    parts={int(k):v for k,v in row["blocksByRole"].items()}
+                    assert sorted(parts)==list(LANES) and sum(x>0 for x in parts.values())>=4
+                    assert sum(parts.values())%4==0 and 4*result["read"]<=sum(parts.values())<4*blocks
+                    for j,n in parts.items():
+                        assert type(n) is int and 0<=n<=blocks
+                        totals[j]+=n
+                    event("played"+str(host),row)
+                for j in LANES:offer(j,"finish",dict(readBlocks=totals[j]))
+                assert all(x is True for x in wait_all(LANES,"closed",420).values())
+                stack.close()
+                event("gatesClosed")
+                closed()
+                for j,c in reserves.items():assert local(c,"hello",sha=sha)==hello[j]
+                report["accepted"]=True
+                event("cleaned")
+                return
             if reading:
                 # Отдельный сценарий загрузки. Автор завершил работу, пустые
                 # резервы не активированы. Один получатель восстанавливает

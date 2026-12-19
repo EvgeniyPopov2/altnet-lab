@@ -40,9 +40,14 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
     const queued = new Set<number>();
     const pending = new Set<number>();
     const times = new Map<number, {at:number; quality:number; playback:Playback}>();
-    const readers = new Map<number, VideoReader>();
+    const readers = new Map<number, Pick<VideoReader,"part"|"dispose">>();
     async function segment(id: number, at: number, quality:number, playback:Playback, active: () => boolean) {
       let reader = readers.get(id);
+      if (!reader && loadMedia?.privateVideo && id===0) {
+        reader=await loadMedia.privateVideo();
+        if(!active()){reader.dispose();return null;}
+        readers.set(id,reader);
+      }
       if (!reader) {
         const film=loadMedia?.film;
         const adaptive=film && film.id===id;
@@ -143,7 +148,9 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
   }, [html, pathKey, fragment, resources, pagePath, assetCount]);
   if (error) return <p role="alert">Не удалось открыть локальную страницу.</p>;
   return src ? (
-    <iframe ref={frameRef} title={title} onLoad={movie?e=>{
+    <iframe ref={frameRef} title={title} onLoad={loadMedia?.privateVideo?e=>{
+      e.currentTarget.contentWindow?.postMessage({type:"altnet.private-play"},"*");
+    }:movie?e=>{
       e.currentTarget.contentWindow?.postMessage({type:"altnet.movie-position",at:movie.start},"*");
     }:undefined} sandbox="allow-scripts" srcDoc={src} className={className ?? "w-full h-[70vh] bg-white"} />
   ) : (

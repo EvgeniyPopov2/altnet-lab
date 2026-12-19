@@ -167,10 +167,9 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     guard();
     return groups.flat();
   }
-  async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[]){
+  async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[],window=new DownloadWindow(guard,[session,signal])){
     const origin=await peerTag({id:issuer,device});
     let options=sources.slice();
-    const window=new DownloadWindow(guard,[session,signal]);
     const direct=helper??{id:issuer,device};
     if(automatic&&wire>=STRIPE_MIN&&options.some(p=>p.lane!==undefined)){
       const lanes=options.some(p=>p.lane!==undefined&&p.lanes===6)?6:3;
@@ -417,7 +416,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if(!committed)try{await update("forget",{id});}catch{/* Черновик ограничен по времени. */}
       }
     },
-    async send(file:File|undefined,progress:Progress,caption="",prepared?:File){
+    async send(file:File|undefined,progress:Progress,caption="",prepared?:File,vod=false){
       guard();
       if(!file&&!caption.trim())throw Error("Пустое сообщение.");
       progress("prepare");
@@ -426,7 +425,8 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         const flow=streamFile(profile,{id:issuer,device},guard);
         let draft="";
         try{
-          const clean=await flow.prepare(file,progress);
+          const clean=await flow.prepare(file,progress,vod);
+          if(vod&&clean.kind!=="film")throw Error("Обновите клиент для потоковой отправки.");
           const {size,kind,cid}=clean;
           const writer=await box.writer(size,cid,kind,delivery);
           const {id,header}=writer;
@@ -464,6 +464,64 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         return encrypted.id;
       }finally{raw.fill(0);}
     },
+    async watch(offer:Offer){
+      guard();
+      const {id,header}=offer;
+      const meta=await box.inspect(id,header,false);
+      if(offer.sent||meta.kind!=="film"||(meta.delivery?.scope??"dm")!==scope||meta.delivery?.note)throw Error();
+      const total=Math.ceil(meta.size/PART),wire=meta.size+16*total;
+      const decrypt=await box.reader(meta);
+      const verify=()=>{
+        guard();
+        if(meta.expires<=Date.now()||slots?.()===0)throw Error("Просмотр приостановлен.");
+      };
+      verify();
+      const flow=streamFile(profile,{id:issuer,device},verify);
+      const window=new DownloadWindow(verify,[session,signal]);
+      let sources=offer.sources;
+      const {privateFilm}=await import("./privateFilm");
+      await flow.beginPreview();
+      const close=()=>{void flow.close();};
+      try{
+        verify();
+        const reader=privateFilm(meta.size,async(first,until)=>{
+          verify();
+          const buffer=new Uint8Array(Math.min(meta.size,until*PART)-first*PART);
+          let cursor=first;
+          async function consume(data:ArrayBuffer,span:number){
+            for(let j=0;j<span;j++){
+              verify();
+              const plain=await decrypt(cursor,data.slice(j*unit,(j+1)*unit));
+              try{buffer.set(plain,(cursor-first)*PART);}finally{plain.fill(0);}
+              cursor++;
+            }
+          }
+          try{
+            if(offer.saved&&cursor<offer.count){
+              const span=Math.min(until,offer.count)-cursor;
+              await consume(await call("read",{id,part:cursor,span}),span);
+            }
+            if(cursor<until){
+              if(automatic&&!sources)sources=(await directory()).filter(r=>r.id===id&&r.header===header).map(r=>r.source);
+              for await(const row of blocks(id,cursor,until,wire,sources,window)){
+                if(row.part!==cursor)throw Error();
+                await consume(row.data,row.span);
+              }
+            }
+            verify();
+            if(cursor!==until)throw Error();
+            return buffer.buffer;
+          }catch(error){buffer.fill(0);throw error;}
+        },raw=>flow.preview(raw),verify,close);
+        signal.addEventListener("abort",reader.dispose,{once:true});
+        session.addEventListener("abort",reader.dispose,{once:true});
+        return {...reader,dispose(){
+          signal.removeEventListener("abort",reader.dispose);
+          session.removeEventListener("abort",reader.dispose);
+          reader.dispose();
+        }};
+      }catch(error){close();throw error;}
+    },
     async receive(offer:Offer,progress:Progress){
       guard();
       const {id,header}=offer;
@@ -473,7 +531,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       const total=Math.ceil(meta.size/PART);
       if(offer.saved)await update("resume",{id});
       else await update("start",{id,header});
-      const streaming=meta.size>MAX_FILE||meta.kind==="webm";
+      const streaming=meta.size>MAX_FILE||meta.kind==="webm"||meta.kind==="film";
       const stream=streaming?streamFile(profile,{id:issuer,device},guard):null;
       const data=new Uint8Array(stream?0:meta.size);
       let keep=false;

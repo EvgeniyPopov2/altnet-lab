@@ -24,7 +24,7 @@ export type VideoReader = {
 
 // Только проверенные байты одного вложения. Не принимаем URL, плейлисты
 // или ссылки на дополнительные дорожки из внешних файлов.
-export async function videoReader(file: VideoFile): Promise<VideoReader | null> {
+export async function videoReader(file: VideoFile, wholeClip=false): Promise<VideoReader | null> {
   const webm = file.container === "webm";
   const input = new Input({
     formats: [webm ? WEBM : MP4],
@@ -35,7 +35,7 @@ export async function videoReader(file: VideoFile): Promise<VideoReader | null> 
   const unsupported = () => { input.dispose(); return null; };
   try {
     const duration = await input.getDurationFromMetadata();
-    if (!duration || !Number.isFinite(duration) || duration < 2 || duration > 86400) return unsupported();
+    if (!duration || !Number.isFinite(duration) || duration < (wholeClip?0.001:2) || duration > (wholeClip?9:86400)) return unsupported();
     const video = await input.getPrimaryVideoTrack();
     if (!video) return unsupported();
     const audio = await input.getPrimaryAudioTrack();
@@ -67,7 +67,7 @@ export async function videoReader(file: VideoFile): Promise<VideoReader | null> 
       const start = Math.max(0, key.timestamp);
       // Собираем короткую группу вплоть до следующей независимой точки входа.
       // Дорожки не декодируются и не сжимаются повторно.
-      let next = await frames.getNextKeyPacket(key, { metadataOnly: true });
+      let next = wholeClip ? null : await frames.getNextKeyPacket(key, { metadataOnly: true });
       for (let i = 0; next && next.timestamp < start + 1.8 && i < 120; i++)
         next = await frames.getNextKeyPacket(next, { metadataOnly: true });
       const end = next ? Math.min(length, next.timestamp) : length;

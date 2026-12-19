@@ -39,6 +39,27 @@ def frame(info):
     body=json.dumps(info).encode()
     return struct.pack('>I',len(body))+body
 
+def make_video():
+    # Только синтетика. К службе хранения уходит обычный зашифрованный пакет.
+    import document_cdr as cdr
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        path=Path(tmp)/"signal.webm"
+        subprocess.run(["ffmpeg","-v","error","-nostdin","-f","lavfi","-i","testsrc2=s=416x240:r=12:d=48",
+                        "-f","lavfi","-i","sine=frequency=525:duration=48","-threads","2","-c:v","libvpx-vp9",
+                        "-deadline","realtime","-cpu-used","7","-b:v","365k","-c:a","libopus",
+                        "-metadata","title=HIDDEN_TEMP_NAME",str(path)],check=True,timeout=140)
+        with path.open("rb") as source,tempfile.TemporaryFile(dir=root) as out:
+            cdr.vod_build(source,out,"webm",root)
+            data=out.read()
+        # Дополняем исходный тестовый WebM стандартным пустым элементом Void.
+        # Размер синтетического задания фиксирован правилами входа стенда.
+        pad=8400001-len(data)-5
+        assert pad>=0 and b"HIDDEN_TEMP_NAME" not in data
+        data+=b"\xec"+struct.pack(">I",0x10000000+pad)+bytes(pad)
+        return data
+
+
 def codec(cfg):
     proc=subprocess.Popen(["./node","codec.cjs"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     proc.stdin.write(frame(cfg))
@@ -210,7 +231,12 @@ class Run:
         return dict(block=13,fromRunners=len(peers),complete=True,clientRepair=result)
 
     def send(self):
-        proc=codec(dict(self.cfg["crypto"],action="send",size=self.size))
+        video=self.cfg.get("video")
+        proc=codec(dict(self.cfg["crypto"],action="sendFilm" if video else "send",size=self.size))
+        if video:
+            assert self.size==8400001
+            proc.stdin.write(make_video())
+            proc.stdin.flush()
         info=json.loads(proc.stdout.readline())
         i=info["id"]
         assert self.local(6,7,"begin",size=self.wire,**info)==b"ok"
@@ -425,6 +451,95 @@ class Run:
         finally:
             for task in active:task.cancel()
             await asyncio.gather(*active,return_exceptions=True)
+
+    async def watch(self,i,h,providers):
+        # Панель вызывает fileTransfer.watch. Только ввод и вывод подменены
+        # короткими сообщениями стенда. Используются установленные CDR и ClamAV.
+        assert sorted(providers)==list(range(6))
+        proc=codec(dict(self.cfg["crypto"],action="film",ids=sorted(providers),id=i,header=h,size=self.size,lanes=6))
+        worker=subprocess.Popen([sys.executable,"-IBu",str(app/"Browser/altnet-linux/document_cdr.py"),"--stream"],
+                                stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+        active={}
+        frames=[]
+        fetched=set()
+        before=time.monotonic()
+        def step(msg,b=b""):
+            worker.stdin.write(json.dumps(msg).encode()+b"\n"+b)
+            worker.stdin.flush()
+            binary,n=struct.unpack(">BI",worker.stdout.read(5))
+            assert 0<n<=2*1024**2
+            data=worker.stdout.read(n)
+            assert len(data)==n and (binary or "error" not in json.loads(data))
+            return data
+        try:
+            while True:
+                op=proc.stdout.read(1)[0]
+                if op==253:
+                    assert not active and not proc.wait(timeout=10)
+                    assert [f["start"] for f in frames]==[0,8,16,32,8,16]
+                    assert [f["height"] for f in frames[-2:]]==[240,180]
+                    assert frames[0]["blocks"]<=3 and len(fetched)<self.total
+                    return dict(frames=frames,verifiedHeader=True,gcm=True,verifiedClips=True,
+                                total=self.total,read=len(fetched),positions=sorted(fetched))
+                if op==250:
+                    length=struct.unpack(">I",proc.stdout.read(4))[0]
+                    assert length<=8*1024**2
+                    msg=json.loads(proc.stdout.read(length))
+                    phase=msg["phase"]
+                    raw=base64.b64decode(msg["content"],validate=True)
+                    if phase=="open":response=step(dict(kind="clip",receive=False,size=1))
+                    elif phase=="write":response=step(dict(n=len(raw)),raw)
+                    elif phase in ("poll","read"):response=step(dict(phase=phase))
+                    elif phase=="close":response=b"true"
+                    else:
+                        assert phase=="frame" and msg["start"]<=msg["at"]<msg["end"]
+                        # Декодируем в изоляции и считаем кадры изображения и звука.
+                        import movie_encoder as media,tempfile
+                        with tempfile.TemporaryFile(dir=root) as f:
+                            f.write(raw)
+                            f.seek(0)
+                            cmd=media.sandbox("ffprobe")+["-count_frames","-show_entries",
+                                 "stream=codec_type,height,nb_read_frames","-of","json"]+media.input_args("webm")
+                            row=subprocess.run(cmd,stdin=f,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                               preexec_fn=lambda:media.limits(65536),timeout=30,check=True)
+                            streams={r["codec_type"]:r for r in json.loads(row.stdout)["streams"]}
+                            video=streams["video"]
+                            images=int(video["nb_read_frames"])
+                            audio=int(streams["audio"]["nb_read_frames"])
+                            assert images>=90 and audio>=365 and video["height"]==msg["height"]
+                        frames.append(dict(start=msg["start"],height=msg["height"],images=images,audio=audio,
+                                           blocks=len(fetched),seconds=round(time.monotonic()-before,3)))
+                        response=b"true"
+                    proc.stdin.write(struct.pack(">I",len(response))+response)
+                    proc.stdin.flush()
+                    continue
+                if op==255:
+                    assert active
+                    ready,_=await asyncio.wait(active,return_when=asyncio.FIRST_COMPLETED)
+                    task=next(iter(ready))
+                    lane,part,span=active.pop(task)
+                    data=task.result()
+                    if data is None:proc.stdin.write(bytes([lane+128]))
+                    else:
+                        assert len(data)==span*store.width_of(6)
+                        fetched.update(range(part,part+span))
+                        proc.stdin.write(bytes([lane])+data)
+                    proc.stdin.flush()
+                else:
+                    lane=op
+                    span,part=struct.unpack(">BH",proc.stdout.read(3))
+                    assert lane in providers and len(active)<2 and all(x[0]!=lane for x in active.values())
+                    assert 0<=part<self.total and 1<=span<=min(8,self.total-part)
+                    req=dict(mode="forward",id=i,origin=self.tags[6],part=part,span=span)
+                    active[asyncio.create_task(self.get(7,providers[lane],**req))]=(lane,part,span)
+        finally:
+            for task in active:task.cancel()
+            await asyncio.gather(*active,return_exceptions=True)
+            if proc.poll() is None:proc.kill()
+            proc.wait(timeout=10)
+            worker.stdin.close()
+            try:worker.wait(timeout=8)
+            except subprocess.TimeoutExpired:worker.kill();worker.wait()
 
     async def pipeline(self,proc,providers,i):
         active={}

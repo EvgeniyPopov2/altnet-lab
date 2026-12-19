@@ -104,7 +104,9 @@ async def serve(root,ip,slot,count,*,six=False,lane=None,large=False):
         forecast=six and link.pop("testForecast",False) is True
         refill=six and link.pop("testRefill",False) is True
         reading=six and link.pop("testReading",False) is True
-        if reading:assert large
+        video=six and link.pop("testVideo",False) is True
+        if video:assert reading and not (pool or forecast or refill or large)
+        if reading:assert large or video
         if large:assert six and not (pool or forecast or refill)
         assert command("enroll",request=link,six=six,refill=refill)
         if pool:
@@ -152,7 +154,8 @@ async def serve(root,ip,slot,count,*,six=False,lane=None,large=False):
         if reading:
             assert type(finish) is dict and set(finish)=={"readBlocks"}
             read_blocks=finish["readBlocks"]
-            assert type(read_blocks) is int and 0<read_blocks<=(4 if row["bytes"]==8405676 else 2)*(row["bytes"]//49156)
+            assert type(read_blocks) is int and (0 if video else 1)<=read_blocks<=(4 if row["bytes"]==8405676 else 2)*(row["bytes"]//49156)
+            if video:assert row["bytes"]==43*49156
             finish=True
         elif large and type(finish) is int:
             assert lane!=0 and 0<finish-time.time_ns()//1_000_000<=60000
