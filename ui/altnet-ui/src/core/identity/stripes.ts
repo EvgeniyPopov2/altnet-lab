@@ -41,7 +41,21 @@ export function joinLanes(left:number,a:Uint8Array,right:number,b:Uint8Array,len
   return bytes.buffer;
 }
 
-export async function collectPair(peers:Provider[],span:number,fetch:(p:Provider)=>Promise<ArrayBuffer>,count=3,parallel:1|2=1,times?:Map<Provider,number>){
+export type ReadTiming={duration:number;finished:number};
+
+// У клиента Linux до четырёх свободных соединений по 12 секунд. Сначала
+// используем то, которое может остыть за время ещё одного запроса.
+// Это подсказка для очереди, право на чтение проверяет сам транспорт.
+function prefer(a:ReadTiming|undefined,b:ReadTiming|undefined,now:number){
+  const age=(t?:ReadTiming)=>t?now-t.finished:Infinity;
+  const wait=Math.max(a?.duration??0,b?.duration??0);
+  const urgent=(t?:ReadTiming)=>age(t)>=Math.max(3000,11000-wait)&&age(t)<12000;
+  if(urgent(a)!==urgent(b))return urgent(a);
+  if(urgent(a)&&age(a)!==age(b))return age(a)>age(b);
+  return (a?.duration??0)>(b?.duration??0);
+}
+
+export async function collectPair(peers:Provider[],span:number,fetch:(p:Provider)=>Promise<ArrayBuffer>,count=3,parallel:1|2=1,times?:Map<Provider,ReadTiming>){
   const found=new Map<number,Uint8Array>();
   const failed=new Set<Provider>();
   const queue=peers.filter(p=>p.lane!==undefined&&(p.lanes??3)===count&&Number.isInteger(p.lane)&&p.lane>=0&&p.lane<count);
@@ -53,11 +67,12 @@ export async function collectPair(peers:Provider[],span:number,fetch:(p:Provider
     while(found.size+active.size<need){
       const seen=new Set([...found.keys(),...active]);
       let next=-1;
+      const now=performance.now();
       for(let j=0;j<queue.length&&seen.size<need;j++){
         const p=queue[j];
         if(seen.has(p.lane!))continue;
         seen.add(p.lane!);
-        if(next<0||(times?.get(p)??0)>(times?.get(queue[next])??0))next=j;
+        if(next<0||prefer(times?.get(p),times?.get(queue[next]),now))next=j;
       }
       if(seen.size<need||next<0)return;
       const [p]=queue.splice(next,1);
@@ -69,8 +84,8 @@ export async function collectPair(peers:Provider[],span:number,fetch:(p:Provider
         if(data.byteLength!==stripeWidth(count)*span)throw Error();
         found.set(lane,new Uint8Array(data));
         if(times){
-          const elapsed=performance.now()-start;
-          times.set(p,((times.get(p)??elapsed)+elapsed)/2);
+          const finished=performance.now(),elapsed=finished-start;
+          times.set(p,{duration:((times.get(p)?.duration??elapsed)+elapsed)/2,finished});
         }
       }catch{failed.add(p);}
       finally{active.delete(lane);}

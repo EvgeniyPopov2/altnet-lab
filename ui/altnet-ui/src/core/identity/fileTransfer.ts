@@ -1,4 +1,4 @@
-import {STRIPE_MIN,stripeWidth,threshold,assemble,validPlan,collectPair,recoverLane,type Provider,type Plan} from "./stripes";
+import {STRIPE_MIN,stripeWidth,threshold,assemble,validPlan,collectPair,recoverLane,type ReadTiming,type Provider,type Plan} from "./stripes";
 import {replacement} from "./reserve";
 import {placement,spread} from "./placement";
 import {distinctSample,observation,trusted,type Candidate} from "./custodians";
@@ -166,7 +166,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[]){
     const origin=await peerTag({id:issuer,device});
     let options=sources.slice();
-    const times=profile==="fast"?new Map<Provider,number>():undefined;
+    const times=profile==="fast"?new Map<Provider,ReadTiming>():undefined;
     for(let part=from;part<total;){
       const span=Math.min(profile==="anon"||total>342||options.some(p=>p.lane!==undefined)?8:1,total-part);
       const req={id,part,...(span>1?{span}:{})};

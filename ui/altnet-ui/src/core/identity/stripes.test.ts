@@ -90,7 +90,8 @@ describe("Восстановление 4/6",()=>{
   });
   it("начинает с долгого чтения только среди выбранных ролей и заменяет оборванное",async()=>{
     const peers=[0,1,2,3,4].map((lane,i)=>({lane,id:String(i),device:String(i),lanes:6}));
-    const times=new Map([[peers[3],500],[peers[4],900]]);
+    const finished=performance.now();
+    const times=new Map([[peers[3],{finished,duration:500}],[peers[4],{finished,duration:900}]]);
     const calls:number[]=[];
     const {pair,failed}=await collectPair(peers,1,async p=>{
       calls.push(p.lane!);
@@ -101,6 +102,19 @@ describe("Восстановление 4/6",()=>{
     expect(calls).toHaveLength(5);
     expect(failed.has(peers[1])).toBe(true);
     expect(pair.map(([n])=>n).sort()).toEqual([0,2,3,4]);
+  });
+  it("даёт ожидающему соединению место до истечения 12 секунд простоя",async()=>{
+    const peers=[0,1,2,3].map(lane=>({lane,id:String(lane),device:String(lane),lanes:6}));
+    for(const idle of [9500,12500]){
+      const now=performance.now(),calls:number[]=[];
+      const times=new Map(peers.map((p,j)=>[p,{duration:4000-j*1000,finished:now-(j===3?idle:0)}]));
+      await collectPair(peers,8,async p=>{
+        calls.push(p.lane!);
+        return new ArrayBuffer(8*stripeWidth(6));
+      },6,2,times);
+      expect(calls[0]).toBe(idle<12000?3:0);
+      expect(calls.sort()).toEqual([0,1,2,3]);
+    }
   });
   it("не начинает лишнюю передачу без четырёх ролей и сохраняет один поток Tor",async()=>{
     const peers=[0,1,2,3].map((lane,i)=>({lane,id:String(i),device:String(i),lanes:6}));

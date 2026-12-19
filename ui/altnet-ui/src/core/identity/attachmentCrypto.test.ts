@@ -294,6 +294,64 @@ describe("Вложения для одного устройства",()=>{
     expect(await fileTransfer("fast",a.person.id,a.device,c.signal).list("list")).toEqual([]);
     expect(await fileTransfer("fast",a.person.id,a.device,c.signal,scope).list("list")).toHaveLength(1);
   });
+  it.each(["fast","anon"] as const)("получает файл от четырёх хранителей, соблюдая лимит профиля %s",async profile=>{
+    const {sender,receiver,a,b}=await pair();
+    const ctrl=new AbortController();
+    const raw=new Uint8Array(8*PART+17).fill(81);
+    const {id,header,bytes}=await sender.encode(raw,"txt");
+    const peers=["1","2","3","4","5","6"].map(k=>({id:k.repeat(64),devices:[{id:k.repeat(64),revoked:k==="5"}]}));
+    vi.spyOn(accountService,"fileContact").mockReturnValue({box:receiver,check:vi.fn(),owner:b.person.id,signal:ctrl.signal});
+    vi.spyOn(accountService,"getSnapshot").mockReturnValue({
+      profiles:{[profile]:{contacts:peers}},
+      reputation:{[profile]:peers.map((p,j)=>({id:p.id,kind:"person",mark:j===5?"blocked":"trusted"}))}
+    } as unknown as ReturnType<typeof accountService.getSnapshot>);
+    const reached:string[]=[],reads:number[]=[],saved:number[]=[];
+    let active=0,peak=0,scans=0;
+    const batch=async(bucket:string,[{key,value}]:{key:string;value:{device:string;part:number;span?:number;bytes:ArrayBuffer}}[])=>{
+      if(bucket==="document-cdr"){
+        scans++;
+        const data=new Uint8Array(value as unknown as ArrayBuffer);
+        expect(data.length).toBe(raw.length);
+        expect(data.every((v,j)=>v===raw[j])).toBe(true);
+        return [new Uint8Array([81]).buffer];
+      }
+      if(key==="index"||key==="pull"){
+        const lane=peers.findIndex(p=>p.id===value.device);
+        if(key==="index")reached.push(value.device);
+        else reads.push(lane);
+        peak=Math.max(peak,++active);
+        await new Promise(resolve=>setTimeout(resolve,lane===0?6:1));
+        active--;
+        if(key==="index")return [new TextEncoder().encode(JSON.stringify([{id,header,lane,lanes:6}])).buffer];
+        const width=WIDTH/2,span=value.span??1;
+        const out=new Uint8Array(width*span);
+        for(let j=0;j<span;j++){
+          const start=(value.part+j)*(PART+16)+lane*width;
+          out.set(new Uint8Array(bytes.slice(start,start+width)),j*width);
+        }
+        return [out.buffer];
+      }
+      if(key==="append"){
+        saved.push(value.part);
+        const original=new Uint8Array(bytes);
+        expect(new Uint8Array(value.bytes).every((v,j)=>v===original[value.part*(PART+16)+j])).toBe(true);
+      }else expect(key).toBe("start");
+      return [new TextEncoder().encode("ok").buffer];
+    };
+    vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+    const api=fileTransfer(profile,a.person.id,a.device,ctrl.signal,"dm",undefined,true);
+    const [offer]=await api.list("list");
+    expect(reached.slice().sort()).toEqual(peers.slice(0,4).map(p=>p.id));
+    expect(offer.sources?.map(p=>p.device)).toEqual(reached);
+    expect(peak).toBe(profile==="fast"?2:1);
+    peak=0;
+    const file=await api.receive(offer,()=>{});
+    expect(file.size).toBe(1);
+    expect(scans).toBe(1);
+    expect(saved).toEqual([0,8]);
+    expect(reads.sort()).toEqual([0,0,1,1,2,2,3,3]);
+    expect(peak).toBe(profile==="fast"?2:1);
+  });
   it.each(["blocked","unavailable","clean","tamper","lock"])("докачка и локальная выдача, сценарий %s",async(mode)=>{
     const {a,b,receiver,sender}=await pair();
     const ctrl=new AbortController();
