@@ -10,6 +10,32 @@ const bytes=(span:number,lanes=6)=>new ArrayBuffer(stripeWidth(lanes)*span);
 afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();});
 
 describe("Параллельное чтение диапазонов",()=>{
+  it.each([true,false])("берёт запасную долю без повтора успешных запросов, обрыв %s",async interrupted=>{
+    const window=new DownloadWindow(check),retry=vi.spyOn(window,"retry");
+    const calls:number[]=[];
+    let active=0;
+    const extend=vi.fn(async()=>{
+      expect(active).toBe(0);
+      return [{...peers[0]},{...peers[5],lanes:3},peers[4],peers[5]];
+    });
+    const output:number[]=[];
+    for await(const row of readRanges({peers:peers.slice(0,4),lanes:6,from:0,total:1,window,check,extend,
+      read:async(p,_part,n)=>{
+        active++;
+        calls.push(p.lane!);
+        await wait(p.lane===2?10:1);
+        active--;
+        if(p.lane===3)throw interrupted?new InterruptedRead():Error();
+        return bytes(n);
+      }})){
+      output.push(...row.pair.map(([lane])=>lane));
+    }
+    expect(output.sort()).toEqual([0,1,2,4]);
+    expect(calls.sort()).toEqual([0,1,2,3,4]);
+    expect(extend).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
   it("делит нагрузку между файлами и не выдаёт состояние иному профилю",async()=>{
     const session=new AbortController().signal;
     const a=routeLoad(session,"fast"),b=routeLoad(session,"fast");

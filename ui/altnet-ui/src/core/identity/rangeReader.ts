@@ -39,16 +39,18 @@ export function routeLoad(session:AbortSignal,profile:"fast"|"anon"){
 
 type Config={
   peers:Provider[];lanes:3|6;from:number;total:number;window:DownloadWindow;
+  extend?:()=>Promise<Provider[]>;
   read:Read;slots?:ReadSlots;check:()=>void;load?:ReturnType<typeof routeLoad>;
 };
 
 // До двух соседних диапазонов шифротекста и двух запросов на весь файл.
 // Получатель возобновляет генератор только после проверки и записи порции.
-export async function* readRanges({peers,lanes,from,total,window,read,slots=()=>2,check,load}:Config){
+export async function* readRanges({peers,lanes,from,total,window,read,extend,slots=()=>2,check,load}:Config){
   if(!Number.isSafeInteger(from)||from<0||!Number.isSafeInteger(total)||total>16384||from>total||
      (lanes!==3&&lanes!==6))throw Error("Некорректный диапазон.");
   const need=threshold(lanes),width=stripeWidth(lanes);
-  const candidates=peers.filter(p=>(p.lanes??3)===lanes&&Number.isInteger(p.lane)&&p.lane!>=0&&p.lane!<lanes);
+  const eligible=(p:Provider)=>(p.lanes??3)===lanes&&Number.isInteger(p.lane)&&p.lane!>=0&&p.lane!<lanes;
+  const candidates=peers.filter(eligible);
   const failed=new Set<Provider>();
   const active=new Map<Provider,Promise<Result>>();
   const ranges:Range[]=[];
@@ -130,6 +132,17 @@ export async function* readRanges({peers,lanes,from,total,window,read,slots=()=>
       start(tail,peer);
     }
     if(!active.size){
+      // После раннего старта опрашиваем резерв до повтора пропавшего
+      // маршрута. Все чтения завершены, уже полученные доли остаются у нас.
+      if(extend){
+        const others=await extend();
+        check();
+        extend=undefined;
+        for(const p of others){
+          if(eligible(p)&&!candidates.some(q=>q.id===p.id&&q.device===p.device))candidates.push(p);
+        }
+        continue;
+      }
       const retry=[...head.retry].filter(p=>!failed.has(p)&&!head.done.has(p.lane!));
       if(new Set(retry.map(p=>p.lane)).size+head.done.size<need)return;
       await window.retry();

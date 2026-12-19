@@ -477,7 +477,14 @@ class Run:
             return data
         try:
             while True:
-                op=proc.stdout.read(1)[0]
+                command=proc.stdout.read(1)
+                if not command:
+                    # Никаких адресов, имён файлов, метаданных или stderr клиента в отчёте.
+                    if not indexed:raise ConnectionError("video discovery")
+                    if not fetched:raise ConnectionError("video first read")
+                    if not frames:raise RuntimeError("video first decode")
+                    raise RuntimeError("video continuation")
+                op=command[0]
                 if op==253:
                     assert not active and not proc.wait(timeout=10)
                     assert [f["start"] for f in frames]==[0,8,16,32,8,16]

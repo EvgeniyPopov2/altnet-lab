@@ -139,8 +139,9 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     return {job:{automatic:true,...(count>=3?{stripe:true}:{}),...(extended?{poolLanes:count}:{}),helpers},record:()=>history.outages.commit(team,count,size)};
   }
   type Entry={id:string;header:string;source:Provider};
-  async function directory(early?:(rows:Entry[])=>Promise<boolean>){
-    const queue=history.lookup(pool(),issuer+device+Math.floor(Date.now()/60000));
+  async function directory(early?:(rows:Entry[])=>Promise<boolean>,known:Provider[]=[]){
+    const queue=history.lookup(pool(),issuer+device+Math.floor(Date.now()/60000))
+      .filter(p=>!known.some(q=>q.id===p.id&&q.device===p.device));
     const groups=queue.map(()=>[] as Entry[]);
     // Медленный ответ не задерживает опрос остальных. Приоритет в списке
     // зависит от истории доверенных устройств, а не от порядка ответов.
@@ -187,7 +188,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const direct=helper??{id:issuer,device};
     if(automatic&&wire>=STRIPE_MIN&&options.some(p=>p.lane!==undefined)){
       const lanes=options.some(p=>p.lane!==undefined&&p.lanes===6)?6:3;
-      const reads=readRanges({peers:options,lanes,from,total,window,slots,check:guard,load:routeLoad(session,profile),
+      const reads=readRanges({peers:options,lanes,from,total,window,slots,extend:more,check:guard,load:routeLoad(session,profile),
         read:(p,part,span)=>remote(p,"pull",{id,part,...(span>1?{span}:{}),origin})});
       for await(const {part,span,pair,sources} of reads){
         guard();
@@ -195,12 +196,6 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         const data=assemble(pair,Math.min(span*unit,wire-part*unit),lanes);
         yield {part,span,data};
         from+=span;
-      }
-      if(more&&from<total){
-        // Хранитель мог уйти сразу после первого ответа. Один полный
-        // опрос, без повтора уже выданных блоков и без обхода проверки GCM.
-        yield* blocks(id,from,total,wire,await more(),window);
-        return;
       }
       // При нехватке ролей продолжаем только с первой несобранной порции.
       options=options.filter(p=>p.lane===undefined);
@@ -523,13 +518,17 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       const flow=streamFile(profile,{id:issuer,device},verify);
       const window=new DownloadWindow(verify,[session,signal]);
       let sources=offer.sources;
-      let partial=offer.partial===true;
+      let partial=profile==="fast"&&automatic&&!!sources?.some(p=>p.lane!==undefined&&
+        sources!.filter(q=>q.lanes===p.lanes&&q.lane!==undefined).length<(p.lanes??3));
       const refresh=async()=>{
         verify();
-        const all=await directory();
+        const known=sources??[];
+        const all=await directory(undefined,known);
         verify();
         partial=false;
-        return sources=all.filter(r=>r.id===id&&r.header===header).map(r=>r.source);
+        const extra=all.filter(r=>r.id===id&&r.header===header&&trusted(profile,r.source)).map(r=>r.source);
+        sources=[...known,...extra].filter(p=>trusted(profile,p));
+        return extra;
       };
       const {privateFilm,previewSession}=await import("./privateFilm");
       const scanner=previewSession(flow);
