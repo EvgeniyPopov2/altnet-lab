@@ -511,6 +511,42 @@ class Keeper(unittest.TestCase):
         for at in (0,61,179):self.assertIsNone(w.observe(plan,set(range(5)),False,at))
         self.assertEqual(w.observe(plan,set(range(5)),False,180),5)
 
+    def test_six_lane_slice_respects_competing_work_and_time_cap(self):
+        # Продвигаем только часы службы, каждый полный набор ответов занимает
+        # 95 условных секунд. Таймеры asyncio работают в реальном времени.
+        import asyncio
+        job=self.assign_spare()
+        meta=self.v.promote(job,1)
+        (self.root/"publisher").write_bytes(os.urandom(32))
+        with patch.object(keeper,"fingerprint",return_value="d"*64):
+            srv=keeper.Server(self.v)
+        now=0
+        calls=0
+        async def route(entry,dst,query,expected):
+            nonlocal now,calls
+            lane=job["plan"]["members"].index(entry["peer"])
+            if lane not in (0,2,3,5):raise ConnectionRefusedError()
+            if query["mode"]=="probe":return str(lane).encode()
+            calls+=1
+            if calls%4==0:now+=95
+            return bytes(expected)
+        srv.request_piece=route
+        with patch.object(keeper,"time",wraps=time) as clock:
+            clock.monotonic.side_effect=lambda:now
+            task=self.v.inspect()[0]
+            asyncio.run(srv.mend(*task))
+            self.assertEqual(self.v.gap(self.id,meta)[0],32)
+            self.assertIn(self.id,srv.resuming)
+            self.assertTrue(srv.repair_due.is_set())
+            # При втором поручении отдаём очередь на первой границе после 90 с.
+            other="9"*64
+            self.v.admit("a"*43,dict(self.offer,id=other))
+            self.v.promote(self.v.watches()[0],2)
+            srv.resuming.clear()
+            asyncio.run(srv.mend(*task))
+            self.assertEqual(self.v.gap(self.id,meta)[0],40)
+            self.assertFalse(srv.repairs)
+
     def test_two_services_restore_distinct_encrypted_parts(self):
         # Два независимых хранилища и реальные циклы опроса и ремонта.
         # Вместо сетевого ввода передаём блоки четырёх уцелевших ролей.
