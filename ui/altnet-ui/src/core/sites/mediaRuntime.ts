@@ -11,7 +11,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     if (event.source !== parent) return;
     if (event.data?.type === "altnet.private-play") {
       const slot=slots.get(0);
-      if (slot?.player && !slot.pending) slot.request();
+      if (slot?.player && !slot.pending) slot.privatePlay();
       return;
     }
     if (event.data?.type === "altnet.movie-position") {
@@ -188,7 +188,10 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         } catch { fallback(); }
       };
       let tracking = false;
-      const slot = { target, player, pending:false, position(at) {
+      const slot = { target, player, pending:false, privatePlay(){
+        target.addEventListener("pause",()=>parent.postMessage({type:"altnet.private-idle",id},"*"));
+        slot.request();
+      }, position(at) {
         if (tracking || !streamable || started || slot.pending || disposed) return;
         tracking = true;
         resume = at;
@@ -272,4 +275,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "pODZXpgVaZVzKBUQZCg+9XVxLwM+ceBxmMRxtNmsrhM=";
+export const MEDIA_HASH = "i6g15PWauNOpm6jeKUNuxBoER7IMl1O0gTOp/CIeVYQ=";

@@ -497,7 +497,7 @@ def clip_worker(request,reply):
         path=Path(sample.name)
         try:
             cmd=isolate(True)+["--ro-bind",str(path),"/clip","/usr/bin/stdbuf","-oL",
-                "/usr/bin/clamscan","--stdout","--no-summary","--official-db-only=yes",
+                "/usr/bin/clamscan","--stdout","--no-summary","--disable-cache","--official-db-only=yes",
                 "--fail-if-cvd-older-than=7","--alert-exceeds-max=yes","--alert-encrypted=yes",
                 "--max-filesize=65M","--max-scansize=160M","--max-files=2048","--max-recursion=8",
                 "--max-scantime=30000","--file-list=/proc/self/fd/0"]

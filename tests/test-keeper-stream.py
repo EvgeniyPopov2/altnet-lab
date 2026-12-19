@@ -86,6 +86,27 @@ class Streams(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await self.series(after=corrupt)
         self.assertEqual(self.v.usage()["sent"],5*len(self.block))
 
+    async def test_index_to_first_block_is_scoped(self):
+        async def series(change=None,revoke=False):
+            w=Writer()
+            self.w=w
+            r=asyncio.StreamReader()
+            r.feed_eof()
+            requests=[dict(attachment=dict(self.q,**(change or {}))),dict(attachment=dict(self.q,part=1))]
+            async def next_request(_reader,_timeout):
+                if revoke:self.v.sync([])
+                if not requests:raise EOFError()
+                return requests.pop(0)
+            with patch.object(ks,"read_json",next_request):
+                await self.srv.serve_parts(r,w,self.tag,dict(attachment={"mode":"index"}),self.key,None)
+        with self.assertRaises(EOFError):await series()
+        self.assertEqual(self.w.data[3::2],[self.block,self.block])
+        for change in (dict(mode="share"),dict(id="f"*64),dict(origin="e"*64),dict(mode="index")):
+            with self.assertRaises(ValueError):await series(change)
+            self.assertEqual(len(self.w.data),2)
+        with self.assertRaises(ValueError):await series(revoke=True)
+        self.assertEqual(len(self.w.data),2)
+
     def paths(self):
         primary=["201::1","7"*64,17908]
         alternate=["201::2","8"*64,ks.PORT]

@@ -1420,12 +1420,17 @@ class Server:
 
     async def serve_parts(self,r,w,tag,request,key,repair):
         scope=None
+        listed=None
         for seq in range(16):
             require(set(request)=={"attachment"})
             query=request["attachment"]
             mode=query["mode"]
             current=(mode,query.get("id"),query.get("origin"))
-            if seq:require(scope==current)
+            if seq==1 and listed is not None:
+                # После оглавления разрешён только переход к выдаче одного
+                # из показанных вложений. Полномочия и бюджет проверяем заново.
+                require(not repair and mode=="forward" and "part" in query and query.get("id") in listed)
+            elif seq:require(scope==current)
             # Повторно проверяем разрешение даже на уже открытом TLS.
             async with self.lock:
                 if repair:
@@ -1442,6 +1447,10 @@ class Server:
             await write_json(w,{"bytes":len(data)})
             w.write(data)
             await asyncio.wait_for(w.drain(),40)
+            if seq==0 and mode=="index" and not repair and data!=b"[]":
+                listed={item["id"] for item in json.loads(data)}
+                request=await read_json(r,50)
+                continue
             if mode not in ("forward","share") or "part" not in query or seq==15:
                 await asyncio.wait_for(r.read(1),8)
                 return
@@ -1477,6 +1486,7 @@ class Server:
         require(hmac.compare_digest(msg["proof"],proof(key,prefix+"-login:"+challenge+self.pin)))
         reply=dict(proof=proof(key,prefix+"-server:"+nonce+challenge+self.pin))
         if not control:reply["parts1"]=True
+        if not control and not mend:reply["index1"]=True
         await write_json(w,reply)
         if not control:
             request=await read_json(r,15)

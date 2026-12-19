@@ -42,7 +42,7 @@ export type VideoFile = {
 export type MediaLoader = {
   (ids: number[], active: () => boolean): Promise<string[]>;
   film?: {id:number; tracks:FilmTrack[]; file:(i:number, active:()=>boolean, sample?:(bytes:number,seconds:number)=>void)=>VideoFile};
-  privateVideo?: () => Promise<Pick<import("./videoReader").VideoReader,"part"|"dispose">>;
+  privateVideo?: () => Promise<Pick<import("./videoReader").VideoReader,"part"|"dispose">&{suspend?:()=>void}>;
   video?: (id: number, active: () => boolean) => Promise<VideoFile | null>;
 };
 export type SiteSlice = "start" | string[];

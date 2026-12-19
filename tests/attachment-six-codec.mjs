@@ -150,8 +150,8 @@ async function main(){
     return;
   }
   if(action==="film"){
-    const meta=await box.inspect(cfg.id,cfg.header,false);
-    if(meta.kind!=="film"||meta.size!==size||meta.delivery?.scope!=="dm")throw Error();
+    // Список и первая выдача проходят через код клиента, включая отбор
+    // разных ролей. Входное описание от автора здесь не подставляется.
     const ctrl=new AbortController(),signal=ctrl.signal;
     const contacts=ids.map(lane=>({id:String(lane+1).repeat(64),devices:[{id:String(lane+1).repeat(64)}]}));
     const sources=contacts.map((c,lane)=>({id:c.id,device:c.id,lane,lanes:6}));
@@ -175,17 +175,16 @@ async function main(){
         return [phase==="read"?data:JSON.parse(Buffer.from(data))];
       }
       const lane=sources.findIndex(p=>p.device===value.device),span=value.span??1;
-      if(key!=="pull"||lane<0||value.id!==meta.id||waiting.has(lane)||waiting.size>=2)throw Error();
+      if(lane<0||waiting.has(lane)||waiting.size>=2||
+         (key!=="index"&&(key!=="pull"||value.id!==cfg.id)))throw Error();
       return [await new Promise(resolve=>{
-        waiting.set(lane,{resolve,span});
-        write(Buffer.from([lane,span,value.part>>8,value.part&255]));
+        const count=key==="index"?0:span;
+        waiting.set(lane,{resolve,span:count});
+        write(Buffer.from([lane,count,value.part>>8,value.part&255]));
       })];
     }};
     const transfer=fileTransfer("fast",cfg.peer.person.id,cfg.peer.device,signal,"dm",undefined,true);
-    const movie=await transfer.watch({...meta,sources,header:cfg.header,count:0,saved:false,sent:false});
-    for(const [at,reserve,quality,stalled] of [[0,0,-1,false],[8.001,7,-1,false],[16.001,14,-1,false],
-        [32.5,0,-1,false],[8.25,0,2,false],[16.001,1,-1,true]]){
-      const answer=movie.part(at,quality,{reserve,rate:1,stalled});
+    async function pump(answer){
       let finished=false;
       answer.then(()=>{finished=true},()=>{finished=true});
       while(!finished){
@@ -195,9 +194,22 @@ async function main(){
         const code=read(1)[0],lane=code&127,job=waiting.get(lane);
         if(!job)throw Error();
         waiting.delete(lane);
-        job.resolve(code>=128?"attachment-interrupted":Uint8Array.from(read(w*job.span)).buffer);
+        if(!job.span){
+          const n=read(4).readUInt32BE();
+          if(n>unit)throw Error();
+          job.resolve(Uint8Array.from(read(n)).buffer);
+        }else job.resolve(code>=128?"attachment-interrupted":Uint8Array.from(read(w*job.span)).buffer);
       }
-      const part=await answer;
+      return answer;
+    }
+    const items=await pump(transfer.list("list",false,async movies=>movies.some(m=>m.id===cfg.id)));
+    const offer=items.find(m=>m.id===cfg.id);
+    if(offer?.kind!=="film"||offer.size!==size||offer.delivery?.scope!=="dm")throw Error();
+    bridge({phase:"indexed",content:"",partial:offer.partial===true,count:offer.sources.length});
+    const movie=await transfer.watch(offer);
+    for(const [at,reserve,quality,stalled] of [[0,0,-1,false],[8.001,7,-1,false],[16.001,14,-1,false],
+        [32.5,0,-1,false],[8.25,0,2,false],[16.001,1,-1,true]]){
+      const part=await pump(movie.part(at,quality,{reserve,rate:1,stalled}));
       if(!(part.start<=at&&at<part.end&&part.bytes.length&&part.mime.includes("vp9")&&part.mime.includes("opus")))throw Error();
       bridge({phase:"frame",at,start:part.start,end:part.end,height:part.levels[part.quality],
         content:Buffer.from(part.bytes).toString("base64")});

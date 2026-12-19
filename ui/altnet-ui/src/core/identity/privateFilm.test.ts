@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from "vitest";
-import {movieIndex,privateFilm} from "./privateFilm";
+import {movieIndex,privateFilm,previewSession} from "./privateFilm";
 import {PART} from "./attachmentCrypto";
 
 vi.mock("../sites/videoReader",()=>({videoReader:async(file:{read:(a:number,b:number)=>Promise<Uint8Array>})=>{
@@ -20,6 +20,30 @@ function fixture(){
 }
 
 describe("Защищённое видео",()=>{
+  it("закрывает сканер в простое и запускает снова до проверки следующего фрагмента",async()=>{
+    vi.useFakeTimers();
+    const flow={beginPreview:vi.fn(async()=>{}),close:vi.fn(async()=>{})};
+    const session=previewSession(flow);
+    const read=vi.fn(async()=>({end:8,duration:48}));
+    try{
+      await session.run(read);
+      await vi.advanceTimersByTimeAsync(8000);
+      await session.run(read);
+      expect(flow.beginPreview).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(11000);
+      expect(flow.close).toHaveBeenCalledOnce();
+      await session.run(read);
+      session.suspend();
+      expect(flow.close).toHaveBeenCalledTimes(2);
+      await session.run(async()=>({end:48,duration:48}));
+      expect(flow.close).toHaveBeenCalledTimes(3);
+      flow.beginPreview.mockRejectedValueOnce(Error("offline"));
+      await expect(session.run(read)).rejects.toThrow("offline");
+      expect(read).toHaveBeenCalledTimes(3);
+      session.dispose();
+      await expect(session.run(read)).rejects.toThrow();
+    }finally{vi.useRealTimers();}
+  });
   it("не принимает повреждённое оглавление и пересечение с концом файла",()=>{
     const raw=fixture();
     const idx=movieIndex(raw,raw.length);

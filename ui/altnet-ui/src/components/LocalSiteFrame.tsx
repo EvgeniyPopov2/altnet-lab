@@ -40,7 +40,7 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
     const queued = new Set<number>();
     const pending = new Set<number>();
     const times = new Map<number, {at:number; quality:number; playback:Playback}>();
-    const readers = new Map<number, Pick<VideoReader,"part"|"dispose">>();
+    const readers = new Map<number, Pick<VideoReader,"part"|"dispose">&{suspend?:()=>void}>();
     async function segment(id: number, at: number, quality:number, playback:Playback, active: () => boolean) {
       let reader = readers.get(id);
       if (!reader && loadMedia?.privateVideo && id===0) {
@@ -105,8 +105,12 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
       busy = false;
     }
     const receive = (event: MessageEvent) => {
-      if (!event.source || event.source !== frameRef.current?.contentWindow || event.origin !== "null" ||
-          event.data?.type !== "altnet.media") return;
+      if (!event.source || event.source !== frameRef.current?.contentWindow || event.origin !== "null")return;
+      if(loadMedia!.privateVideo && event.data?.type==="altnet.private-idle" && event.data.id===0){
+        readers.get(0)?.suspend?.();
+        return;
+      }
+      if(event.data?.type !== "altnet.media")return;
       const id = event.data.id;
       if (!Number.isInteger(id) || id < 0 || id >= assetCount || pending.has(id)) return;
       const at = event.data.at;

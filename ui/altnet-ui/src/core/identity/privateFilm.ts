@@ -35,6 +35,50 @@ export function movieIndex(bytes:Uint8Array,size:number){
   return {levels,duration:info.ms/1000,original:offset};
 }
 
+// Сигнатуры загружаются параллельно с первым чтением. Пока не нужен
+// следующий фрагмент, хранить в памяти весь процесс ClamAV незачем.
+export function previewSession(flow:{beginPreview:()=>Promise<void>;close:()=>Promise<void>}){
+  let open=false,busy=false,closed=false,releasing=false;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  let closing=Promise.resolve();
+  function release(){
+    clearTimeout(timer);
+    if(open){
+      open=false;
+      closing=flow.close();
+    }
+  }
+  function suspend(){
+    if(busy)releasing=true;
+    else release();
+  }
+  return {
+    suspend,
+    dispose(){closed=true;release();},
+    async run<T extends {end:number;duration:number}>(read:()=>Promise<T>){
+      if(busy||closed)throw Error("Просмотр недоступен.");
+      clearTimeout(timer);
+      busy=true;
+      releasing=false;
+      try{
+        await closing;
+        if(closed)throw Error("Просмотр закрыт.");
+        if(!open){
+          open=true;
+          await flow.beginPreview();
+        }
+        if(closed)throw Error("Просмотр закрыт.");
+        const part=await read();
+        if(closed)throw Error("Просмотр закрыт.");
+        if(releasing||part.end>=part.duration)release();
+        else timer=setTimeout(release,11000);
+        return part;
+      }catch(error){release();throw error;}
+      finally{busy=false;}
+    }
+  };
+}
+
 // Одна очередь для воспроизведения. Запас готовых кадров хранит MediaSource.
 // Повторно используем только соседние проверенные блоки. В памяти нет файла целиком.
 export function privateFilm(size:number,fetch:Fetch,screen:Screen,check:()=>void,close:()=>void){

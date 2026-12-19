@@ -456,7 +456,10 @@ class Run:
         # Панель вызывает fileTransfer.watch. Только ввод и вывод подменены
         # короткими сообщениями стенда. Используются установленные CDR и ClamAV.
         assert sorted(providers)==list(range(6))
-        proc=codec(dict(self.cfg["crypto"],action="film",ids=sorted(providers),id=i,header=h,size=self.size,lanes=6))
+        proc=codec(dict(self.cfg["crypto"],action="film",ids=sorted(providers),id=i,size=self.size,lanes=6))
+        indices=0
+        indexed=None
+        early=False
         worker=subprocess.Popen([sys.executable,"-IBu",str(app/"Browser/altnet-linux/document_cdr.py"),"--stream"],
                                 stdin=subprocess.PIPE,stdout=subprocess.PIPE)
         active={}
@@ -479,7 +482,9 @@ class Run:
                     assert [f["start"] for f in frames]==[0,8,16,32,8,16]
                     assert [f["height"] for f in frames[-2:]]==[240,120]
                     assert frames[0]["blocks"]<=3 and len(fetched)<self.total
+                    assert indexed and 4<=indices<=12
                     return dict(frames=frames,verifiedHeader=True,gcm=True,verifiedClips=True,
+                                early=early,indices=indices,indexSeconds=round(indexed,3),
                                 total=self.total,read=len(fetched),positions=sorted(fetched))
                 if op==250:
                     length=struct.unpack(">I",proc.stdout.read(4))[0]
@@ -487,7 +492,12 @@ class Run:
                     msg=json.loads(proc.stdout.read(length))
                     phase=msg["phase"]
                     raw=base64.b64decode(msg["content"],validate=True)
-                    if phase=="open":response=step(dict(kind="clip",receive=False,size=1))
+                    if phase=="indexed":
+                        assert not active and not indexed and 4<=msg["count"]<=6
+                        early=msg["partial"]
+                        indexed=time.monotonic()-before
+                        response=b"true"
+                    elif phase=="open":response=step(dict(kind="clip",receive=False,size=1))
                     elif phase=="write":response=step(dict(n=len(raw)),raw)
                     elif phase in ("poll","read"):response=step(dict(phase=phase))
                     elif phase=="close":response=b"true"
@@ -508,7 +518,7 @@ class Run:
                             audio=int(streams["audio"]["nb_read_frames"])
                             assert images>=90 and audio>=365 and video["height"]==msg["height"]
                         frames.append(dict(start=msg["start"],height=msg["height"],images=images,audio=audio,
-                                           blocks=len(fetched),seconds=round(time.monotonic()-before,3)))
+                                           blocks=len(fetched),seconds=round(time.monotonic()-before-indexed,3)))
                         response=b"true"
                     proc.stdin.write(struct.pack(">I",len(response))+response)
                     proc.stdin.flush()
@@ -519,7 +529,11 @@ class Run:
                     task=next(iter(ready))
                     lane,part,span=active.pop(task)
                     data=task.result()
-                    if data is None:proc.stdin.write(bytes([lane+128]))
+                    if not span:
+                        assert data and len(data)<=store.CHUNK
+                        indices+=1
+                        proc.stdin.write(bytes([lane])+struct.pack(">I",len(data))+data)
+                    elif data is None:proc.stdin.write(bytes([lane+128]))
                     else:
                         assert len(data)==span*store.width_of(6)
                         fetched.update(range(part,part+span))
@@ -529,8 +543,8 @@ class Run:
                     lane=op
                     span,part=struct.unpack(">BH",proc.stdout.read(3))
                     assert lane in providers and len(active)<2 and all(x[0]!=lane for x in active.values())
-                    assert 0<=part<self.total and 1<=span<=min(8,self.total-part)
-                    req=dict(mode="forward",id=i,origin=self.tags[6],part=part,span=span)
+                    assert 0<=part<self.total and 0<=span<=min(8,self.total-part)
+                    req=dict(mode="forward",id=i,origin=self.tags[6],part=part,span=span) if span else dict(mode="index")
                     active[asyncio.create_task(self.get(7,providers[lane],**req))]=(lane,part,span)
         finally:
             for task in active:task.cancel()

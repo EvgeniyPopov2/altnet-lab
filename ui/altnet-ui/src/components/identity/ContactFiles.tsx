@@ -68,6 +68,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
   const input=useRef<HTMLInputElement>(null);
   const task=useRef<AbortController|null>(null);
   const retry=useRef(0);
+  const discovery=useRef<Promise<void>|null>(null);
   const active=useRef(true);
   const route=profile==="anon"?"Tor":"Yggdrasil";
 
@@ -101,6 +102,10 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     inform("");
     const media:MediaLoader=async()=>[];
     media.privateVideo=async()=>{
+      // Отмена останавливает постановку новых запросов. Занятые места
+      // освобождаются после ответа транспорта.
+      await discovery.current;
+      c.signal.throwIfAborted();
       const reader=await transfer(c.signal).watch(item);
       return {...reader,async part(at,quality,state){
         if(!c.signal.aborted)inform("Получаем и проверяем фрагмент…");
@@ -128,7 +133,22 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       pending=incoming.find(x=>!x.delivery?.note&&!x.paused&&x.count*PART<x.size);
       setRows(old=>[...incoming,...old.filter(x=>!x.saved&&!saved.has(x.id)),...outgoing]);
       if(remote&&!pending&&incomingEnabled){
-        const offers=await api.list("list");
+        const listing=api.list("list",false,async films=>{
+          if(c.signal.aborted)return true;
+          setRows(old=>[...old,...films.filter(f=>!old.some(x=>x.id===f.id))]);
+          setOffline(false);
+          // Короткое окно для запуска, пока каналы оглавления ещё открыты.
+          await new Promise<void>(resolve=>{
+            const done=()=>{clearTimeout(timer);c.signal.removeEventListener("abort",done);resolve();};
+            const timer=setTimeout(done,2000);
+            c.signal.addEventListener("abort",done,{once:true});
+          });
+          return c.signal.aborted;
+        });
+        const settled=listing.then(()=>{},()=>{});
+        discovery.current=settled;
+        const offers=await listing.finally(()=>{if(discovery.current===settled)discovery.current=null;});
+        if(c.signal.aborted)return;
         for(const x of offers)if(x.delivery?.note&&!saved.has(x.id)){
           await api.remember(x);
           x.saved=true;

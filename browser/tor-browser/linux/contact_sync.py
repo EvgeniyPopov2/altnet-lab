@@ -842,7 +842,9 @@ class Sync:
     def save_stream(self,slot,reader,writer,left):
         self.drop_stream(slot)
         if len(self.keeper_streams)>=4:self.drop_stream(next(iter(self.keeper_streams)))
-        timer=asyncio.get_running_loop().call_later(12,self.drop_stream,slot)
+        # У оглавления оставляем время на ответы соседей и выбор зрителя.
+        ttl=35 if isinstance(slot,tuple) and slot[3]=="index" else 12
+        timer=asyncio.get_running_loop().call_later(ttl,self.drop_stream,slot)
         self.keeper_streams[slot]=(reader,writer,left,timer)
 
     async def fetch_copy(self,p,cid,size,*,via=False,setup_timeout=None,select=None,permitted=None,progress=None,attachment=None):
@@ -860,6 +862,7 @@ class Sync:
         if (len(chosen)==3 and isinstance(attachment,dict) and attachment.get("mode") in ("forward","share")
                 and "part" in attachment and valid_id(attachment.get("id")) and valid_id(attachment.get("origin"))):
             slot=(chosen,p["dev"],p["key"],attachment["mode"],attachment["id"],attachment["origin"])
+        listing=len(chosen)==3 and attachment=={"mode":"index"}
         async def header(reader):
             # Во время параллельной выдачи через Tor заголовок может
             # стоять в очереди за данными другого хранителя.
@@ -868,6 +871,11 @@ class Sync:
         async def begin():
             nonlocal w,left
             saved=self.release_stream(slot) if slot else None
+            if not saved and slot and slot[3]=="forward":
+                # Только тот же удостоверенный TLS, устройство и ключ пары.
+                indexed=next((k for k in self.keeper_streams if k[:3]==slot[:3] and
+                    k[3]=="index" and slot[4] in k[4]),None)
+                if indexed:saved=self.release_stream(indexed)
             if saved:
                 reader,w,left=saved
                 return await request(reader)
@@ -883,7 +891,8 @@ class Sync:
             check_route()
             p["slice_route"]=chosen if response.get("slices") is True else None
             if permitted is not None:check(response.get("slices") is True)
-            if slot and response.get("parts1") is True:left=16
+            if response.get("parts1") is True and (slot or (listing and response.get("index1") is True)):
+                left=16
             return await request(reader,response.get("slices") is True)
 
         async def request(reader,slices=False):
@@ -925,6 +934,11 @@ class Sync:
                     data.extend(part)
                 return bytes(data)
             result=await asyncio.wait_for(body(),75)
+            if listing and left>1:
+                rows=json.loads(result)
+                check(isinstance(rows,list) and len(rows)<=32 and
+                      all(isinstance(row,dict) and valid_id(row.get("id")) for row in rows))
+                if rows:slot=(chosen,p["dev"],p["key"],"index",frozenset(r["id"] for r in rows))
             if slot and left>1:
                 check_route()
                 self.save_stream(slot,reader,w,left-1)

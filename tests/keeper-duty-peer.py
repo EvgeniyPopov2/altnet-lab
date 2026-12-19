@@ -58,6 +58,15 @@ async def main():
     schedule=cfg.get("schedule")
     if schedule=="film":assert cfg.get("video") and six and k==7 and a.size==8400001
     elif schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed","adaptive","routes","pipeline")
+    reused_indices=0
+    if schedule=="film":
+        release=c.release_stream
+        def observed(slot):
+            nonlocal reused_indices
+            result=release(slot)
+            if result and slot[3]=="index":reused_indices+=1
+            return result
+        c.release_stream=observed
     current=contextvars.ContextVar("current",default=None)
     cut={}
     failures=[]
@@ -239,13 +248,22 @@ async def main():
                 # не затрагивая проверку сертификатов, роли или лимиты.
                 c.save_stream=lambda slot,reader,writer,left:writer.close()
             before=time.monotonic()
+            if schedule=="film":
+                result=await a.watch(cfg["order"],None,{j:j for j in cfg["read"]})
+                assert peak==2 and not active and not started
+                counts={j:sum(span for slot,_,span in delivered if slot==j) for j in cfg["read"]}
+                assert requests==result["indices"]+len(delivered)+len(failures)
+                reply(download=result,peak=peak,requests=requests,failures=len(failures),blocksByRole=counts,
+                      reusedIndices=reused_indices,dials=dials,seconds=round(time.monotonic()-before,2),
+                      indexSeconds=result["indexSeconds"])
+                return
             if six:
                 providers={}
                 async def read_index(j):
                     assert j in helpers
                     [row]=json.loads(await get(7,j,mode="index"))
                     return row
-                if schedule in ("sliding","adaptive","routes","pipeline","film"):
+                if schedule in ("sliding","adaptive","routes","pipeline"):
                     slots=asyncio.Semaphore(2)
                     async def limited(j):
                         async with slots:return await read_index(j)
@@ -260,15 +278,6 @@ async def main():
                     if providers:assert header==row["header"]
                     else:header=row["header"]
                     providers[lane]=j
-                if schedule=="film":
-                    assert len(providers)==6
-                    result=await a.watch(cfg["order"],header,providers)
-                    assert peak==2 and not active and not started
-                    counts={j:sum(span for slot,_,span in delivered if slot==j) for j in cfg["read"]}
-                    assert requests==6+len(delivered)+len(failures)
-                    reply(download=result,peak=peak,requests=requests,failures=len(failures),blocksByRole=counts,
-                          seconds=round(time.monotonic()-before,2),indexSeconds=round(indexed-before,2))
-                    return
                 assert len(providers)==(2 if pool else 6 if schedule in ("routes","pipeline") else 4)
                 result=await a.download(cfg["order"],header,providers,3 if pool else 6,schedule)
             else:result=await a.pair(cfg["offline"])

@@ -20,7 +20,7 @@ export function helperDevices(profile:Profile,exclude:string[]):ContactDevice[]{
       []:c.devices.filter(d=>!d.revoked).map(d=>({id:c.id,device:d.id,label:c.callsign+" · "+d.label+" · "+d.id.slice(0,6)})))??[];
 }
 
-export type Offer = Descriptor & {header:string; count:number; saved:boolean; paused:boolean; sent:boolean;helpers?:string[];hashes?:string[];sources?:Provider[];helper?:string;proof?:string};
+export type Offer = Descriptor & {header:string; count:number; saved:boolean; paused:boolean; sent:boolean;partial?:boolean;helpers?:string[];hashes?:string[];sources?:Provider[];helper?:string;proof?:string};
 type Action = "send"|"inbox"|"outbox"|"list"|"pull"|"append"|"start"|"resume"|"pause"|"forget"|"read"|"reread"|"offers"|"proof"|"pick"|"keep"|"held"|"drop"|"seal"|"capacity"|"index"|"begin"|"stage"|"commit"|"allow"|"reserveCapacity"|"sixCapacity"|"stripeCapacity"|"share"|"probe";
 export type Deposit={plan?:Plan;automatic?:boolean;id:string;size:number;target:string;header:string;until:number;digest:string};
 export type Held={lane?:number;lanes?:number;repair?:Deposit;id:string;size:number;until:number;complete:boolean;count:number};
@@ -138,14 +138,15 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const extended=count===3&&team.length>5||count===6&&team.length>10;
     return {job:{automatic:true,...(count>=3?{stripe:true}:{}),...(extended?{poolLanes:count}:{}),helpers},record:()=>history.outages.commit(team,count,size)};
   }
-  async function directory(){
+  type Entry={id:string;header:string;source:Provider};
+  async function directory(early?:(rows:Entry[])=>Promise<boolean>){
     const queue=history.lookup(pool(),issuer+device+Math.floor(Date.now()/60000));
-    const groups=queue.map(()=>[] as {id:string;header:string;source:Provider}[]);
+    const groups=queue.map(()=>[] as Entry[]);
     // Медленный ответ не задерживает опрос остальных. Приоритет в списке
     // зависит от истории доверенных устройств, а не от порядка ответов.
     let index=0;
-    async function lookup(){
-      while(index<queue.length){
+    async function lookup(end:number){
+      while(index<end){
         guard();
         const j=index++,p=queue[j],rows=groups[j];
         try{
@@ -163,11 +164,24 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         }catch{guard();history.note(p,false,false);}
       }
     }
-    await Promise.all(profile==="fast"?[lookup(),lookup()]:[lookup()]);
+    async function batch(end:number){
+      const jobs=[lookup(end)];
+      if(profile==="fast"&&(slots?.()??2)>1)jobs.push(lookup(end));
+      const results=await Promise.allSettled(jobs);
+      for(const row of results)if(row.status==="rejected")throw row.reason;
+      guard();
+    }
+    // Не ждём все ответы, если подписанное видео уже можно собрать.
+    // Остальные источники опрашиваем при продолжении просмотра списка.
+    if(early&&profile==="fast"&&queue.length>4){
+      await batch(4);
+      if(await early(groups.flat()))return groups.flat();
+    }
+    await batch(queue.length);
     guard();
     return groups.flat();
   }
-  async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[],window=new DownloadWindow(guard,[session,signal])){
+  async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[],window=new DownloadWindow(guard,[session,signal]),more?:()=>Promise<Provider[]>):AsyncGenerator<{data:ArrayBuffer;part:number;span:number}>{
     const origin=await peerTag({id:issuer,device});
     let options=sources.slice();
     const direct=helper??{id:issuer,device};
@@ -181,6 +195,12 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         const data=assemble(pair,Math.min(span*unit,wire-part*unit),lanes);
         yield {part,span,data};
         from+=span;
+      }
+      if(more&&from<total){
+        // Хранитель мог уйти сразу после первого ответа. Один полный
+        // опрос, без повтора уже выданных блоков и без обхода проверки GCM.
+        yield* blocks(id,from,total,wire,await more(),window);
+        return;
       }
       // При нехватке ролей продолжаем только с первой несобранной порции.
       options=options.filter(p=>p.lane===undefined);
@@ -234,9 +254,33 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       part+=span;
     }
   }
-  async function list(action:"inbox"|"outbox"|"list",direct=false):Promise<Offer[]>{
+  async function list(action:"inbox"|"outbox"|"list",direct=false,
+                      early?:(films:Offer[])=>Promise<boolean>):Promise<Offer[]>{
     const via=action==="list"&&!!helper;
-    const index=!direct&&automatic&&action==="list"?await directory():[];
+    let selected:Offer[]|undefined;
+    const first=early?async(rows:Entry[])=>{
+      const films:Offer[]=[];
+      for(const {id,header,source} of rows){
+        const lanes=source.lanes;
+        if(!lanes||source.lane===undefined||films.some(x=>x.id===id))continue;
+        const sources=rows.filter(r=>r.id===id&&r.header===header&&r.source.lanes===lanes&&
+          r.source.lane!==undefined&&trusted(profile,r.source)).map(r=>r.source);
+        if(new Set(sources.map(p=>p.lane)).size<threshold(lanes))continue;
+        try{
+          const meta=await box.inspect(id,header,false);
+          guard();
+          if(meta.kind==="film"&&meta.size>=STRIPE_MIN&&!meta.delivery?.note&&
+             (meta.delivery?.scope??"dm")===scope)
+            films.push({...meta,header,sources,count:0,paused:false,saved:false,sent:false,partial:true});
+        }catch{guard();}
+      }
+      if(!films.length||!await early(films))return false;
+      selected=films;
+      return true;
+    }:undefined;
+    const index=!direct&&automatic&&action==="list"?await directory(first):[];
+    guard();
+    if(selected)return selected;
     const rows:unknown=index.length?index:JSON.parse(decoder.decode(await call(action,via?{origin:await peerTag({id:issuer,device})}:{},via)));
     if(!Array.isArray(rows)||rows.length>(index.length?384:16))throw Error("Неверный список.");
     const items:Offer[]=[];
@@ -479,9 +523,17 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       const flow=streamFile(profile,{id:issuer,device},verify);
       const window=new DownloadWindow(verify,[session,signal]);
       let sources=offer.sources;
-      const {privateFilm}=await import("./privateFilm");
-      await flow.beginPreview();
-      const close=()=>{void flow.close();};
+      let partial=offer.partial===true;
+      const refresh=async()=>{
+        verify();
+        const all=await directory();
+        verify();
+        partial=false;
+        return sources=all.filter(r=>r.id===id&&r.header===header).map(r=>r.source);
+      };
+      const {privateFilm,previewSession}=await import("./privateFilm");
+      const scanner=previewSession(flow);
+      const close=scanner.dispose;
       try{
         verify();
         const reader=privateFilm(meta.size,async(first,until)=>{
@@ -502,8 +554,8 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
               await consume(await call("read",{id,part:cursor,span}),span);
             }
             if(cursor<until){
-              if(automatic&&!sources)sources=(await directory()).filter(r=>r.id===id&&r.header===header).map(r=>r.source);
-              for await(const row of blocks(id,cursor,until,wire,sources,window)){
+              if(automatic&&!sources)await refresh();
+              for await(const row of blocks(id,cursor,until,wire,sources,window,partial?refresh:undefined)){
                 if(row.part!==cursor)throw Error();
                 await consume(row.data,row.span);
               }
@@ -515,7 +567,8 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         },raw=>flow.preview(raw),verify,close);
         signal.addEventListener("abort",reader.dispose,{once:true});
         session.addEventListener("abort",reader.dispose,{once:true});
-        return {...reader,dispose(){
+        return {suspend:scanner.suspend,part:(...args:Parameters<typeof reader.part>)=>
+          scanner.run(()=>reader.part(...args)),dispose(){
           signal.removeEventListener("abort",reader.dispose);
           session.removeEventListener("abort",reader.dispose);
           reader.dispose();
@@ -537,7 +590,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       let keep=false;
       try{
         if(stream)await stream.start(meta);
-        const sources=automatic&&offer.count<total?(offer.sources??(await directory()).filter(r=>r.id===id&&r.header===header).map(r=>r.source)):[];
+        const sources=automatic&&offer.count<total?((offer.partial?undefined:offer.sources)??(await directory()).filter(r=>r.id===id&&r.header===header).map(r=>r.source)):[];
         const network=blocks(id,offer.count,total,meta.size+16*total,sources);
         for(let part=0;part<total;){
           const cached=part<offer.count;
