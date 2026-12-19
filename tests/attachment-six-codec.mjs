@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {attachmentCrypto,PART} from "../ui/altnet-ui/src/core/identity/attachmentCrypto";
 import {keypair,fingerprint} from "../ui/altnet-ui/src/core/identity/accountCrypto";
 import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
-import {assemble,recoverLane,stripeWidth} from "../ui/altnet-ui/src/core/identity/stripes";
+import {assemble,collectPair,recoverLane,stripeWidth} from "../ui/altnet-ui/src/core/identity/stripes";
 
 function read(n) {
   const b=Buffer.alloc(n);
@@ -153,10 +153,44 @@ async function main(){
   const meta=await box.inspect(cfg.id,cfg.header,false);
   if(meta.size!==size||meta.delivery?.caption!=="Тест передачи")throw Error();
   const decrypt=await box.reader(meta);
+  // Сопоставляем прежние фиксированные пары с очередью из клиента.
+  // В обоих случаях реальные чтения идут через установленный транспорт.
+  const peers=ids.map(lane=>({lane,lanes:6,id:String(lane),device:String(lane)}));
+  const times=new Map();
+  async function scheduled(span){
+    if(cfg.lanes!==6||peers.length!==4)throw Error();
+    const waiting=new Map();
+    function fetch(p){
+      if(waiting.has(p.lane)||waiting.size>=2)throw Error();
+      write(Buffer.from([p.lane]));
+      return new Promise(resolve=>waiting.set(p.lane,resolve));
+    }
+    async function fixed(){
+      const pair=[];
+      for(let j=0;j<4;j+=2){
+        const group=peers.slice(j,j+2);
+        const data=await Promise.all(group.map(fetch));
+        for(let n=0;n<2;n++)pair.push([group[n].lane,new Uint8Array(data[n])]);
+      }
+      return {pair,failed:new Set()};
+    }
+    const result=cfg.schedule==="fixed"?fixed():collectPair(peers,span,fetch,6,2,times);
+    for(let i=0;i<4;i++){
+      await new Promise(resolve=>setImmediate(resolve));
+      if(!waiting.size)throw Error();
+      const lane=read(1)[0],done=waiting.get(lane);
+      if(!done)throw Error();
+      waiting.delete(lane);
+      done(Uint8Array.from(read(w*span)).buffer);
+    }
+    const {pair,failed}=await result;
+    if(failed.size||pair.length!==4||waiting.size)throw Error();
+    return pair;
+  }
   for(let pos=0;pos<total;pos+=8){
     const span=Math.min(8,total-pos);
     const length=Math.min(span*PART,size-pos*PART)+16*span;
-    const batch=assemble(fragments(span),length,cfg.lanes??6);
+    const batch=assemble(cfg.schedule?await scheduled(span):fragments(span),length,cfg.lanes??6);
     for(let j=0;j<span;j++){
       const plain=await decrypt(pos+j,batch.slice(j*unit,(j+1)*unit));
       digest.update(plain);

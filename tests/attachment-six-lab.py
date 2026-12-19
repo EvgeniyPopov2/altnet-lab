@@ -361,17 +361,51 @@ class Run:
         assert len(live)==4 and sorted(providers.values())==[j for j in range(6) if j not in offline]+list(range(8,len(self.ids)))
         return await self.download(i,h,providers,6)
 
-    async def download(self,i,h,providers,lanes):
+    async def scheduled(self,proc,providers,req,schedule):
+        # Код интерфейса в codec.cjs выбирает роль. Передаём ему только
+        # зашифрованные ответы уже назначенных хранителей, максимум два сразу.
+        assert schedule in ("fixed","sliding") and len(providers)==4
+        active={}
+        issued=set()
+        try:
+            while active or len(issued)<4:
+                if not active or schedule=="sliding":
+                    while len(active)<2 and len(issued)<4:
+                        b=await asyncio.wait_for(asyncio.to_thread(proc.stdout.read,1),10)
+                        assert len(b)==1 and b[0] in providers and b[0] not in issued
+                        lane=b[0]
+                        issued.add(lane)
+                        active[asyncio.create_task(self.get(7,providers[lane],**req))]=lane
+                ready,_=await asyncio.wait(active,return_when=asyncio.FIRST_COMPLETED)
+                task=next(iter(ready))
+                lane=active.pop(task)
+                data=task.result()
+                assert len(data)==req["span"]*store.width_of(6)
+                proc.stdin.write(bytes([lane])+data)
+                proc.stdin.flush()
+            assert issued==set(providers)
+        except BaseException:
+            if proc.poll() is None:proc.kill()
+            proc.wait(timeout=10)
+            raise
+        finally:
+            for task in active:task.cancel()
+            await asyncio.gather(*active,return_exceptions=True)
+
+    async def download(self,i,h,providers,lanes,schedule=None):
         live=sorted(providers)
-        proc=codec(dict(self.cfg['crypto'],action="receive",ids=live,id=i,header=h,size=self.size,lanes=lanes))
+        proc=codec(dict(self.cfg['crypto'],action="receive",ids=live,id=i,header=h,size=self.size,lanes=lanes,schedule=schedule))
         self.local(7,6,"start",id=i,header=h)
         for pos in range(0,self.total,8):
             req=dict(mode="forward",id=i,origin=self.tags[6],part=pos,span=min(8,self.total-pos))
-            blocks=await asyncio.gather(*(self.get(7,providers[k],**req) for k in live))
-            for b in blocks:
-                assert len(b)==req["span"]*store.width_of(lanes)
-                proc.stdin.write(b)
-            proc.stdin.flush()
+            if schedule:
+                await self.scheduled(proc,providers,req,schedule)
+            else:
+                blocks=await asyncio.gather(*(self.get(7,providers[k],**req) for k in live))
+                for b in blocks:
+                    assert len(b)==req["span"]*store.width_of(lanes)
+                    proc.stdin.write(b)
+                proc.stdin.flush()
             size=min(self.wire-pos*store.CHUNK,8*store.CHUNK)
             data=proc.stdout.read(size)
             assert len(data)==size

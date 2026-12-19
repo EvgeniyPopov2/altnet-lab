@@ -49,7 +49,19 @@ async def main():
         assert chosen[2]==kc.PORT
         return await dial(chosen)
     c.open_peer=open_peer
+    active=peak=requests=retries=0
+    schedule=cfg.get("schedule")
+    if schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed")
     async def get(who,j,**q):
+        nonlocal active,peak,requests
+        active+=1
+        requests+=1
+        peak=max(peak,active)
+        if schedule:assert active<=2
+        try:return await transfer(who,j,**q)
+        finally:active-=1
+    async def transfer(who,j,**q):
+        nonlocal retries
         assert who==k
         if "span" in q:q["batch"]=1
         attempts=24 if resilient else 7
@@ -58,6 +70,7 @@ async def main():
             try:return await kc.retrieve(c.copies,c.peers[a.ids[j]],q)
             except kc.ERRORS:
                 if seq+1==attempts or (resilient and time.monotonic()>=deadline):raise
+                retries+=1
                 await asyncio.sleep(min(6,seq+2) if resilient else 2)
     a.get=get
     try:
@@ -155,9 +168,18 @@ async def main():
             before=time.monotonic()
             if six:
                 providers={}
-                for j in cfg["read"]:
+                async def read_index(j):
                     assert j in helpers
                     [row]=json.loads(await get(7,j,mode="index"))
+                    return row
+                if schedule=="sliding":
+                    slots=asyncio.Semaphore(2)
+                    async def limited(j):
+                        async with slots:return await read_index(j)
+                    rows=await asyncio.gather(*(limited(j) for j in cfg["read"]))
+                else:rows=[await read_index(j) for j in cfg["read"]]
+                indexed=time.monotonic()
+                for j,row in zip(cfg["read"],rows):
                     lane=row["lane"]
                     assert row["lanes"]==(3 if pool else 6) and lane not in providers and row["id"]==cfg["order"]
                     if pool:assert lane=={8:1,9:0,5:2}[j]
@@ -166,10 +188,15 @@ async def main():
                     else:header=row["header"]
                     providers[lane]=j
                 assert len(providers)==(2 if pool else 4)
-                result=await a.download(cfg["order"],header,providers,3 if pool else 6)
+                result=await a.download(cfg["order"],header,providers,3 if pool else 6,schedule)
             else:result=await a.pair(cfg["offline"])
             assert c.copies.incomingBytes>=a.total*196624
-            reply(download=result,dials=dials,seconds=round(time.monotonic()-before,2))
+            stats={}
+            if schedule:
+                assert not active and peak==2 and requests==4+4*((a.total+7)//8)
+                stats=dict(schedule=schedule,peak=peak,requests=requests,retries=retries,
+                           indexSeconds=round(indexed-before,2),bodySeconds=round(time.monotonic()-indexed,2))
+            reply(download=result,dials=dials,seconds=round(time.monotonic()-before,2),**stats)
     finally:
         c.mail=None
         await c.close()

@@ -71,6 +71,52 @@ describe("Восстановление 4/6",()=>{
     expect(()=>assemble(parts.slice(0,4),len,3)).toThrow();
     expect(()=>recoverLane(parts.slice(0,4),4,6)).toThrow();
   });
+  it("сразу отдаёт свободное место следующей роли, не скачивая пятую",async()=>{
+    const peers=[0,0,1,2,3,4].map((lane,i)=>({lane,id:String(i),device:String(i),lanes:6}));
+    const calls:number[]=[];
+    let release!:()=>void,active=0,peak=0;
+    const wait=new Promise<void>(resolve=>{release=resolve;});
+    const {pair}=await collectPair(peers,8,async p=>{
+      calls.push(p.lane!);
+      peak=Math.max(peak,++active);
+      if(p.lane===0)await wait;
+      if(p.lane===3)release();
+      --active;
+      return new ArrayBuffer(8*stripeWidth(6));
+    },6,2);
+    expect(peak).toBe(2);
+    expect(calls).toEqual([0,1,2,3]);
+    expect(pair.map(([n])=>n).sort()).toEqual([0,1,2,3]);
+  });
+  it("начинает с долгого чтения только среди выбранных ролей и заменяет оборванное",async()=>{
+    const peers=[0,1,2,3,4].map((lane,i)=>({lane,id:String(i),device:String(i),lanes:6}));
+    const times=new Map([[peers[3],500],[peers[4],900]]);
+    const calls:number[]=[];
+    const {pair,failed}=await collectPair(peers,1,async p=>{
+      calls.push(p.lane!);
+      if(p.lane===1)throw Error();
+      return new ArrayBuffer(stripeWidth(6));
+    },6,2,times);
+    expect(calls.slice(0,2)).toEqual([3,0]);
+    expect(calls).toHaveLength(5);
+    expect(failed.has(peers[1])).toBe(true);
+    expect(pair.map(([n])=>n).sort()).toEqual([0,2,3,4]);
+  });
+  it("не начинает лишнюю передачу без четырёх ролей и сохраняет один поток Tor",async()=>{
+    const peers=[0,1,2,3].map((lane,i)=>({lane,id:String(i),device:String(i),lanes:6}));
+    let active=0,peak=0,reads=0;
+    async function get(){
+      reads++;
+      peak=Math.max(peak,++active);
+      await Promise.resolve();
+      --active;
+      return new ArrayBuffer(stripeWidth(6));
+    }
+    await collectPair(peers.slice(1),1,get,6,2);
+    expect(reads).toBe(0);
+    expect((await collectPair(peers,1,get,6,1)).pair).toHaveLength(4);
+    expect(peak).toBe(1);
+  });
   it("переживает два недоступных узла, отбрасывает дубликаты и старый формат",async()=>{
     const peers=[0,1,1,2,3,4,5].map((lane,i)=>({lane,id:String(i),device:String(i),lanes:6}));
     const {pair,failed}=await collectPair([{...peers[0],lanes:3},...peers],8,async p=>{

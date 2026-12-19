@@ -41,27 +41,43 @@ export function joinLanes(left:number,a:Uint8Array,right:number,b:Uint8Array,len
   return bytes.buffer;
 }
 
-export async function collectPair(peers:Provider[],span:number,fetch:(p:Provider)=>Promise<ArrayBuffer>,count=3,parallel:1|2=1){
+export async function collectPair(peers:Provider[],span:number,fetch:(p:Provider)=>Promise<ArrayBuffer>,count=3,parallel:1|2=1,times?:Map<Provider,number>){
   const found=new Map<number,Uint8Array>();
   const failed=new Set<Provider>();
   const queue=peers.filter(p=>p.lane!==undefined&&(p.lanes??3)===count&&Number.isInteger(p.lane)&&p.lane>=0&&p.lane<count);
   const need=threshold(count);
-  while(found.size<need&&new Set([...found.keys(),...queue.map(p=>p.lane)]).size>=need){
-    const batch:Provider[]=[];
-    for(const p of queue){
-      if(found.has(p.lane!)||batch.some(v=>v.lane===p.lane))continue;
-      batch.push(p);
-      if(batch.length===Math.min(parallel,need-found.size))break;
-    }
-    await Promise.all(batch.map(async p=>{
-      queue.splice(queue.indexOf(p),1);
+  // Запоминаем длительность только в рамках текущей загрузки. Меняем
+  // порядок выбранных источников, сохраняя приоритет запасных и дубликатов.
+  const active=new Set<number>();
+  const worker=async()=>{
+    while(found.size+active.size<need){
+      const seen=new Set([...found.keys(),...active]);
+      let next=-1;
+      for(let j=0;j<queue.length&&seen.size<need;j++){
+        const p=queue[j];
+        if(seen.has(p.lane!))continue;
+        seen.add(p.lane!);
+        if(next<0||(times?.get(p)??0)>(times?.get(queue[next])??0))next=j;
+      }
+      if(seen.size<need||next<0)return;
+      const [p]=queue.splice(next,1);
+      const lane=p.lane!;
+      active.add(lane);
       try{
+        const start=performance.now();
         const data=await fetch(p);
         if(data.byteLength!==stripeWidth(count)*span)throw Error();
-        found.set(p.lane!,new Uint8Array(data));
+        found.set(lane,new Uint8Array(data));
+        if(times){
+          const elapsed=performance.now()-start;
+          times.set(p,((times.get(p)??elapsed)+elapsed)/2);
+        }
       }catch{failed.add(p);}
-    }));
-  }
+      finally{active.delete(lane);}
+    }
+  };
+  // Пока медленный источник отвечает, второе место не простаивает.
+  await Promise.all(parallel===2?[worker(),worker()]:[worker()]);
   return {pair:Array.from(found),failed};
 }
 

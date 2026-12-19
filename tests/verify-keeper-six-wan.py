@@ -91,7 +91,8 @@ def exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,s
     assert all(x is True for x in wait_all((3,4,5),"closed",150).values())
 
 
-def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False):
+def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False,compare=False):
+    assert not compare or large
     assert sum((anticipate,refill,pool,large))<=1
     assert __debug__ and (directory/"isolated-keeper-lab").is_file()
     file=directory/"duty.json"
@@ -347,24 +348,31 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
             else:
                 if not refill:assert sum(r["switches"] for r in ready.values())>=1
                 event("autonomousRepair",ready)
-            def read(name,roles,host=1):
+            def read(name,roles,host=1,schedule=None):
                 source=address if host==1 else hello[host+6]["ip"]
-                with worker(apps[host],directory,dict(config(2),address=source,read=roles,order=uid,lost=lost)) as (_,receive):
+                with worker(apps[host],directory,dict(config(2),address=source,read=roles,order=uid,lost=lost,schedule=schedule)) as (_,receive):
                     row=receive()
                 result=row["download"]
                 assert sorted(result["providers"].values())==sorted(roles) and len(roles)==4
                 assert result["bytes"]==size and result["blocks"]==blocks
                 assert result["verifiedHeader"] and result["gcm"] and result["sha256"]
+                if schedule:
+                    assert row["schedule"]==schedule and row["peak"]==2
+                    assert row["requests"]==4+4*((blocks+7)//8)
                 event(name,row)
             if refill:
                 read("afterThirdLoss",live+[10],2)
                 read("bothRebuilt",live[:2]+[8,9])
                 disconnect(live)
             else:
-                read("originalFour",live)
+                # Поменять порядок запусков, чтобы первым на маршруте
+                # оказывался то новый, то прежний алгоритм. Профили чистые.
+                if compare:read("fixedFour",live,schedule="fixed")
+                read("originalFour",live,schedule="sliding" if compare else None)
                 disconnect(live[2:])
                 event("fourOriginalsOffline",sorted(lost+live[2:]))
-                read("bothRebuilt",live[:2]+[8,9])
+                read("bothRebuilt",live[:2]+[8,9],schedule="sliding" if compare else None)
+                if compare:read("fixedRebuilt",live[:2]+[8,9],schedule="fixed")
                 disconnect(live[:2])
         event("gatesClosed")
         closed()

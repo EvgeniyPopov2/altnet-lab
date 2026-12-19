@@ -204,7 +204,11 @@ class Watch:
         self.partial=0
         self.stamp=None
 
-    def observe(self,plan,available,working,now):
+    def observe(self,plan,available,working,now,started=None):
+        # Обычный интервал считаем между началами опросов. Не добавляем
+        # длительность соединений Tor к каждой минуте и не догоняем часы
+        # серией запросов. При неполном ответе сохраняется прежняя пауза.
+        start=now if started is None or started>now else started
         candidate=None if working else missing_lane(plan,available)
         if candidate is None:
             incomplete=not working and len(available)<len(plan["hashes"])
@@ -214,18 +218,25 @@ class Watch:
                     or not 0<=now-self.last<=100):
                 self.first=self.last=self.lane=None
             self.partial=min(4,self.partial+1) if incomplete else 0
-            self.due=now+(30 if working else 60)
+            self.due=now+30 if working else max(now+10,start+60)
             if incomplete:self.due=now+(10,20,40,60)[self.partial-1]
             return
         max_gap=100 if self.partial else 600
         self.partial=0
         lane,delay=candidate
-        self.due=now+20
         if lane!=self.lane or self.last is None or now<self.last or now-self.last>max_gap:
             self.lane=lane
             self.first=now
         self.last=now
-        if now-self.first>=delay:return lane
+        # Интервал защиты по-прежнему измеряем между двумя завершёнными
+        # опросами. К сроку подтверждения избегаем лишнего промежуточного
+        # цикла, если он завершится прямо перед границей 60 или 180 секунд.
+        self.due=max(now+10,start+20)
+        deadline=self.first+delay
+        if self.due<deadline<self.due+20:
+            lead=min(12,max(0,now-start-2))
+            self.due=max(self.due,deadline-lead)
+        if now>=deadline:return lane
 
 
 class Vault:
@@ -1143,6 +1154,7 @@ class Server:
             return
         covered=set()
         count=len(plan["hashes"])
+        started=time.monotonic()
         sources,working=await self.survey(job["id"],job["origin"],survey_members(plan),count,covered)
         async with self.lock:
             require(self.vault.authorized_spare(job) and self.vault.route_stamp(job)==stamp)
@@ -1151,7 +1163,7 @@ class Server:
                 watch.first=watch.last=watch.lane=None
                 watch.partial=0
                 watch.stamp=stamp
-            lane=watch.observe(plan,sources,working,time.monotonic())
+            lane=watch.observe(plan,sources,working,time.monotonic(),started)
             if lane is not None:
                 self.vault.promote(job,lane)
                 self.remember_sources(job,lane,sources)
@@ -1274,7 +1286,11 @@ class Server:
     async def monitor(self):
         while True:
             await self.patrol()
-            await asyncio.sleep(10)
+            # Не округляем срок до следующего десятисекундного такта.
+            # Просроченная очередь по-прежнему обрабатывается по 4 за такт.
+            now=time.monotonic()
+            delay=min((w.due-now for _,w in self.watches.values() if w.due>now),default=10)
+            await asyncio.sleep(min(10,max(1,delay)))
 
     async def mend(self,i,row,members):
         require(i not in self.repairs)

@@ -456,6 +456,50 @@ class Keeper(unittest.TestCase):
                 self.assertIsNone(w.observe(plan,ready,False,59))
                 self.assertEqual(w.observe(plan,ready,False,60),a if seat==6 else b)
 
+    def test_survey_duration_is_not_added_to_healthy_interval(self):
+        plan=dict(lane=6,hashes=[None]*6)
+        w=keeper.Watch()
+        live=set(range(6))
+        self.assertIsNone(w.observe(plan,live,False,23,0))
+        self.assertEqual(w.due,60)
+        # Не запускать повтор немедленно после затянувшегося опроса.
+        self.assertIsNone(w.observe(plan,live,False,135,60))
+        self.assertEqual(w.due,145)
+        self.assertIsNone(w.observe(plan,live,False,145,150))
+        self.assertEqual(w.due,205)
+        self.assertIsNone(w.observe(plan,set(),False,260,205))
+        self.assertEqual(w.due,270)
+        self.assertIsNone(w.observe(plan,live,True,300,270))
+        self.assertEqual(w.due,330)
+
+    def test_slow_surveys_keep_full_confirmation_window(self):
+        for seat,lost,delay in [(6,{1,2},60),(7,{1,2},60),(7,{1},180)]:
+            plan=dict(lane=seat,hashes=[None]*6)
+            for duration in (0,3,7,10,14,20,52):
+                w=keeper.Watch()
+                start=0
+                for _ in range(12):
+                    end=start+duration
+                    lane=w.observe(plan,set(range(6))-lost,False,end,start)
+                    if lane is not None:
+                        self.assertGreaterEqual(end-duration,delay)
+                        self.assertEqual(lane,max(lost) if seat==7 else min(lost))
+                        break
+                    self.assertGreaterEqual(w.due,end+10)
+                    self.assertGreaterEqual(w.due,start+20)
+                    start=w.due
+                else:self.fail("Подтверждённое отключение не обнаружено")
+
+    def test_quick_return_during_slow_poll_resets_suspicion(self):
+        plan=dict(lane=6,hashes=[None]*6)
+        w=keeper.Watch()
+        live=set(range(6))
+        for start,end,roles in [(0,13,live-{1,2}),(23,38,live-{1,2}),(48,72,live),
+                                (108,124,live-{1,2}),(158,183,live-{1,2})]:
+            self.assertIsNone(w.observe(plan,roles,False,end,start))
+        self.assertEqual(w.first,124)
+        self.assertEqual(w.observe(plan,live-{1,2},False,203,193),1)
+
     def test_partial_watch_needs_two_complete_surveys_and_expires(self):
         plan=dict(lane=3,hashes=[None]*3)
         w=keeper.Watch()

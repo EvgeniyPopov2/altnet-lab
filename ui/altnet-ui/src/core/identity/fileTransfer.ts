@@ -135,34 +135,45 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     return {job:{automatic:true,...(count>=3?{stripe:true}:{}),...(extended?{poolLanes:count}:{}),helpers},record:()=>history.outages.commit(team,count,size)};
   }
   async function directory(){
-    const rows:{id:string;header:string;source:Provider}[]=[];
-    for(const p of history.lookup(pool(),issuer+device+Math.floor(Date.now()/60000))){
-      try{
-        const items=JSON.parse(decoder.decode(await remote(p,"index")));
-        if(!Array.isArray(items)||items.length>32)continue;
-        history.note(p,true,items.length>0);
-        for(const item of items){
-          if(typeof item?.id==="string"&&hash(item.id)&&typeof item.header==="string"&&item.header.length<=4096)
-          {
-            const lanes=item.lanes??3;
-            if(item.lane!==undefined&&(![3,6].includes(lanes)||!Number.isInteger(item.lane)||item.lane<0||item.lane>=lanes))continue;
-            rows.push({id:item.id,header:item.header,source:{...p,lane:item.lane,lanes}});
+    const queue=history.lookup(pool(),issuer+device+Math.floor(Date.now()/60000));
+    const groups=queue.map(()=>[] as {id:string;header:string;source:Provider}[]);
+    // Медленный ответ не задерживает опрос остальных. Приоритет в списке
+    // зависит от истории доверенных устройств, а не от порядка ответов.
+    let index=0;
+    async function lookup(){
+      while(index<queue.length){
+        guard();
+        const j=index++,p=queue[j],rows=groups[j];
+        try{
+          const items=JSON.parse(decoder.decode(await remote(p,"index")));
+          if(!Array.isArray(items)||items.length>32)continue;
+          history.note(p,true,items.length>0);
+          for(const item of items){
+            if(typeof item?.id==="string"&&hash(item.id)&&typeof item.header==="string"&&item.header.length<=4096)
+            {
+              const lanes=item.lanes??3;
+              if(item.lane!==undefined&&(![3,6].includes(lanes)||!Number.isInteger(item.lane)||item.lane<0||item.lane>=lanes))continue;
+              rows.push({id:item.id,header:item.header,source:{...p,lane:item.lane,lanes}});
+            }
           }
-        }
-      }catch{guard();history.note(p,false,false);}
+        }catch{guard();history.note(p,false,false);}
+      }
     }
-    return rows;
+    await Promise.all(profile==="fast"?[lookup(),lookup()]:[lookup()]);
+    guard();
+    return groups.flat();
   }
   async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[]){
     const origin=await peerTag({id:issuer,device});
     let options=sources.slice();
+    const times=profile==="fast"?new Map<Provider,number>():undefined;
     for(let part=from;part<total;){
       const span=Math.min(profile==="anon"||total>342||options.some(p=>p.lane!==undefined)?8:1,total-part);
       const req={id,part,...(span>1?{span}:{})};
       let data:ArrayBuffer;
       if(automatic&&options.some(p=>p.lane!==undefined)){
         const lanes=options.some(p=>p.lane!==undefined&&p.lanes===6)?6:3;
-        const {pair,failed}=await collectPair(options,span,p=>remote(p,"pull",{...req,origin}),lanes,profile==="fast"?2:1);
+        const {pair,failed}=await collectPair(options,span,p=>remote(p,"pull",{...req,origin}),lanes,profile==="fast"?2:1,times);
         guard();
         for(const p of failed)history.note(p,false,false);
         options=options.filter(p=>!failed.has(p));
