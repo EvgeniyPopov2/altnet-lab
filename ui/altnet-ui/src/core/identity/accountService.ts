@@ -21,7 +21,7 @@ import {validateReputationEvents,reputationGraphBundle,inspectReputationGraph,GR
 import {evaluateReputationV2,inspectReputationV2Event,inspectReputationV2HistoricalEvent} from "./reputationV2";
 import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJournal";
 
-export type KeeperGroups={strict:boolean;devices:Record<string,{network:number;machine:number;metered?:boolean}>};
+export type KeeperGroups={strict:boolean;refresh?:boolean;devices:Record<string,{network:number;machine:number;metered?:boolean}>};
 
 type RoomCommand=
   | {op:"edit";tag:string;edit:Edit}
@@ -631,7 +631,8 @@ export class AccountService {
       if(row.network||row.machine||row.metered)devices[device]={network:row.network,machine:row.machine,
         ...(row.metered?{metered:true}:{})};
     }
-    const result={strict:groups.strict,devices};
+    if(groups.refresh!==undefined&&typeof groups.refresh!=="boolean")throw Error("Некорректный режим опроса.");
+    const result:KeeperGroups={strict:groups.strict,devices,...(groups.refresh===false?{refresh:false}:{})};
     if(update){
       const encrypted=await cryptoAccount.communityData(session,profile,"write",JSON.stringify(result),"keeper-groups");
       guard();

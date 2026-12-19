@@ -459,6 +459,8 @@ class Run:
         proc=codec(dict(self.cfg["crypto"],action="film",ids=sorted(providers),id=i,size=self.size,lanes=6))
         indices=0
         missed=0
+        background=None
+        indexed_from_cache=False
         primed=0
         prepared=0
         indexed=None
@@ -492,10 +494,11 @@ class Run:
                     assert [f["start"] for f in frames]==[0,8,16,32,8,16]
                     assert [f["height"] for f in frames[-2:]]==[240,120]
                     assert frames[0]["blocks"]<=3 and len(fetched)<self.total
-                    assert indexed and 4<=indices-missed<=indices<=30 and primed==2
+                    assert indexed and background and 4<=indices-missed<=indices<=34 and 0<=primed<=2
                     return dict(frames=frames,verifiedHeader=True,gcm=True,verifiedClips=True,
                                 early=early,indices=indices,missedIndices=missed,indexSeconds=round(indexed,3),
-                                primes=primed,prepared=prepared,
+                                primes=primed,prepared=prepared,backgroundSeconds=round(background,3),
+                                viewerIndexSeconds=round(indexed-background,3),cached=indexed_from_cache,
                                 total=self.total,read=len(fetched),positions=sorted(fetched))
                 if op==250:
                     length=struct.unpack(">I",proc.stdout.read(4))[0]
@@ -503,11 +506,16 @@ class Run:
                     msg=json.loads(proc.stdout.read(length))
                     phase=msg["phase"]
                     raw=base64.b64decode(msg["content"],validate=True)
-                    if phase=="indexed":
+                    if phase=="foreground":
+                        assert not active and not fetched and indices==4 and not primed and background is None
+                        background=time.monotonic()-before
+                        response=b"true"
+                    elif phase=="indexed":
                         assert not active and not indexed and 4<=msg["count"]<=6
                         early=msg["partial"]
                         prepared=msg["prepared"]
-                        assert 0<=prepared<=primed==2 and not fetched
+                        assert 0<=prepared<=primed<=2 and not fetched and background
+                        indexed_from_cache=indices==4 and missed==0 and not primed
                         indexed=time.monotonic()-before
                         response=b"true"
                     elif phase=="open":response=step(dict(kind="clip",receive=False,size=1))

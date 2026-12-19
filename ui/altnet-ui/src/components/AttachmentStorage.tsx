@@ -1,4 +1,6 @@
-import {useEffect,useState} from "react";
+import {useContext,useEffect,useState} from "react";
+import {QueueContext} from "./downloadContext";
+import {clearKeeperAvailability,refreshKeeperAvailability} from "../core/identity/keeperAvailability";
 import {ChevronDown,HardDrive} from "lucide-react";
 import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import {sample,storagePolicy,trusted,type StoragePolicy} from "../core/identity/custodians";
@@ -7,6 +9,69 @@ import {accountService,type KeeperGroups,type Profile} from "../core/identity/ac
 import {fmt} from "./storageFormat";
 
 const changed="altnet-custody-settings";
+
+function useKeeperAvailability(profile:Profile){
+  const queue=useContext(QueueContext);
+  useEffect(()=>{
+    if(!workspaceRecords()?.linuxSites||!queue)return;
+    const owner=accountService.getSnapshot().profiles?.[profile].id;
+    if(!owner)return;
+    let timer:number|undefined,running=false,session:AbortSignal|undefined,turn=0;
+    let controller=new AbortController();
+    const idle=()=>{
+      const s=queue.snapshot(),r=s.resources;
+      return !document.hidden&&navigator.onLine!==false&&s.online&&!s.paused&&!s.outside&&!s.active&&!s.busy&&
+        !s.call&&!s.limit&&!s.budget?.blocked&&!r?.hold&&!r?.full&&!r?.weak&&!r?.flags.length;
+    };
+    const plan=(ms:number)=>{window.clearTimeout(timer);timer=window.setTimeout(()=>void run(),ms);};
+    async function run(){
+      if(running)return;
+      running=true;
+      const signal=controller.signal;
+      let delay=20000;
+      try{
+        if(!idle())return;
+        const groups=await accountService.keeperGroups(profile,owner!);
+        if(signal.aborted||!idle()||groups.refresh===false)return;
+        const peers=helperDevices(profile,[]).filter(p=>!groups.devices[p.device]?.metered&&trusted(profile,p));
+        if(!peers.length)return;
+        session=accountService.fileContact(profile,peers[0].id,peers[0].device).signal;
+        const count=await refreshKeeperAvailability(profile,peers,signal,idle);
+        // До шести устройств за цикл. Не запускаем обход всего списка контактов.
+        if(count&&++turn<(profile==="fast"?3:6))delay=2500;
+        else{turn=0;delay=60000;}
+      }catch{/* Профиль или расписание могли измениться. */}
+      finally{
+        running=false;
+        if(!signal.aborted)plan(delay);
+        else if(!controller.signal.aborted)plan(6000);
+      }
+    }
+    const reset=()=>{
+      controller.abort();
+      window.clearTimeout(timer);
+      if(session)clearKeeperAvailability(session,profile);
+      turn=0;
+    };
+    const restart=()=>{
+      reset();
+      controller=new AbortController();
+      if(!running)plan(6000);
+    };
+    window.addEventListener("altnet-keeper-networks",restart);
+    window.addEventListener("offline",restart);
+    window.addEventListener("online",restart);
+    document.addEventListener("visibilitychange",restart);
+    plan(6000);
+    return ()=>{
+      reset();
+      window.removeEventListener("altnet-keeper-networks",restart);
+      window.removeEventListener("offline",restart);
+      window.removeEventListener("online",restart);
+      document.removeEventListener("visibilitychange",restart);
+    };
+  },[profile,queue]);
+}
 
 async function trustedDevices(){
   const peers=helperDevices("fast",[]).filter(p=>trusted("fast",p))
@@ -17,6 +82,7 @@ async function trustedDevices(){
 // В фоне работает только один приём. Источник должен быть явно отмечен,
 // а устройство получателя уже знакомо хранителю. Опрос не обходит расписание сети.
 export function CustodyAgent({profile}:{profile:Profile}){
+  useKeeperAvailability(profile);
   useEffect(()=>{
     if(!workspaceRecords()?.linuxSites)return;
     const c=new AbortController();
@@ -103,7 +169,8 @@ function KeeperNetworks({profile}:{profile:Profile}){
     try{
       const trustedIds=new Set(helperDevices(profile,[]).filter(p=>trusted(profile,p)).map(p=>p.device));
       const devices=Object.fromEntries(Object.entries(groups.devices).filter(([id])=>trustedIds.has(id)));
-      edit(await accountService.keeperGroups(profile,owner,{strict:groups.strict,devices}));
+      edit(await accountService.keeperGroups(profile,owner,{...groups,devices}));
+      window.dispatchEvent(new Event("altnet-keeper-networks"));
       say("Сохранено только на этом устройстве.");
     }catch{say("Не удалось сохранить. Откройте настройки заново.");}
     finally{wait(false);}
@@ -119,6 +186,9 @@ function KeeperNetworks({profile}:{profile:Profile}){
     <summary><b>Сети хранителей</b><ChevronDown size={15}/></summary>
     <small>Для автоматической отправки. Отметьте одинаковым номером общую сеть или один компьютер с несколькими профилями. Номера видны только вам. Не знаете — оставьте «Авто».</small>
     {groups&&<>
+      <label><input type="checkbox" disabled={busy} checked={groups.refresh!==false} data-keeper-refresh
+        onChange={e=>{edit({...groups,refresh:e.target.checked});say("");}}/>Заранее проверять доступность хранителей</label>
+      <small>Пока AltNet открыт, приложение запрашивает у доверенных устройств зашифрованные списки без скачивания видео. Хранитель видит соединение. Списки остаются в памяти до минуты. Устройства с отметкой «Экономить трафик» пропускаются.</small>
       <div className="nc-effective"><span>Отмечено сетей</span><b>{count}</b></div>
       <div className="nc-keeper-list">
         {!peers.length&&<small>Здесь появятся устройства контактов с отметкой «Доверяю».</small>}

@@ -3,6 +3,7 @@ import {readSync,writeSync} from "node:fs";
 import {createHash} from "node:crypto";
 import {attachmentCrypto,PART} from "../ui/altnet-ui/src/core/identity/attachmentCrypto";
 import {keypair,fingerprint} from "../ui/altnet-ui/src/core/identity/accountCrypto";
+import {refreshKeeperAvailability} from "../ui/altnet-ui/src/core/identity/keeperAvailability";
 import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
 import {readRanges,routeLoad} from "../ui/altnet-ui/src/core/identity/rangeReader";
 import {DownloadWindow,InterruptedRead} from "../ui/altnet-ui/src/core/identity/downloadWindow";
@@ -204,8 +205,14 @@ async function main(){
       }
       return answer;
     }
-    // Секундомер запущен до начала подготовки. Не добавляем в измерение
-    // искусственное время раздумья зрителя.
+    // Два раунда фонового агента. Засекаем отдельно весь путь и ожидание
+    // зрителя после открытия переписки. Идентификатор видео в запросы не входит.
+    for(let i=0;i<2;i++){
+      if(i)await new Promise(resolve=>setTimeout(resolve,2500));
+      const count=await pump(refreshKeeperAvailability("fast",sources,signal,()=>true));
+      if(count!==2)throw Error();
+    }
+    bridge({phase:"foreground",content:""});
     const warming=transfer.prepareVideoRoutes();
     let offer;
     // Повторный опрос, как у открытого списка в ContactFiles. В замер входят
@@ -218,7 +225,7 @@ async function main(){
     }
     if(offer?.kind!=="film"||offer.size!==size||offer.delivery?.scope!=="dm")throw Error();
     const routes=await warming;
-    if(routes.length!==2)throw Error();
+    if(routes.length>2)throw Error();
     bridge({phase:"indexed",content:"",partial:offer.partial===true,count:offer.sources.length,
       prepared:routes.filter(Boolean).length});
     const movie=await transfer.watch(offer);
@@ -230,6 +237,7 @@ async function main(){
         content:Buffer.from(part.bytes).toString("base64")});
     }
     movie.dispose();
+    ctrl.abort();
     write(Buffer.from([253]));
     return;
   }

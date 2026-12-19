@@ -1,3 +1,4 @@
+import {keeperAvailability,parseKeeperIndex,type IndexRow} from "./keeperAvailability";
 import {readRanges,routeLoad,type ReadSlots} from "./rangeReader";
 import {DownloadWindow,InterruptedRead} from "./downloadWindow";
 import {STRIPE_MIN,stripeWidth,threshold,assemble,validPlan,collectPair,recoverLane,type Provider,type Plan} from "./stripes";
@@ -141,14 +142,27 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   type Entry={id:string;header:string;source:Provider};
   // Только для уже открытой переписки. Идентификатор видео и запрос списка
   // здесь не нужны. Не храним ключи/адреса между экранами и профилями.
-  const routeCandidates=()=>history.lookup(pool(),issuer+device+Math.floor(Date.now()/60000));
+  const availability=keeperAvailability(session,profile);
+  const routeCandidates=()=>availability.rank(history.lookup(pool(),issuer+device+Math.floor(Date.now()/60000)));
+  const entries=(p:Provider,rows:IndexRow[]):Entry[]=>rows.map(({id,header,lane,lanes})=>
+    ({id,header,source:{...p,lane,lanes}}));
+  function preparedEntries(){
+    if(!automatic||scope!=="dm"||helper||slots?.()===0)return [];
+    return routeCandidates().flatMap(p=>entries(p,availability.fresh(p)?.rows??[]));
+  }
+  function hasPreparedIndex(){
+    guard();
+    return preparedEntries().length>0;
+  }
   const pendingRoutes=new Map<string,Promise<boolean>>();
   function prepareVideoRoutes(){
     guard();
     if(profile!=="fast"||!automatic||helper||scope!=="dm"||(slots?.()??2)<2||
        session.aborted||typeof document!=="undefined"&&document.hidden)return Promise.resolve([]);
+    if(hasPreparedIndex())return Promise.resolve([]);
     if(!pendingRoutes.size){
       for(const p of routeCandidates().slice(0,2)){
+        if(availability.pending(p))continue;
         pendingRoutes.set(p.device,remote(p,"primeIndex").then(v=>decoder.decode(v)==="1",()=>false));
       }
     }
@@ -177,18 +191,13 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
             guard();
           }
           if(slots?.()===0)return;
-          const items=JSON.parse(decoder.decode(await remote(p,"index")));
-          if(!Array.isArray(items)||items.length>32)continue;
-          history.note(p,true,items.length>0);
-          for(const item of items){
-            if(typeof item?.id==="string"&&hash(item.id)&&typeof item.header==="string"&&item.header.length<=4096)
-            {
-              const lanes=item.lanes??3;
-              if(item.lane!==undefined&&(![3,6].includes(lanes)||!Number.isInteger(item.lane)||item.lane<0||item.lane>=lanes))continue;
-              rows.push({id:item.id,header:item.header,source:{...p,lane:item.lane,lanes}});
-            }
-          }
-        }catch{guard();history.note(p,false,false);}
+          const pending=availability.pending(p);
+          const items=pending?await pending:parseKeeperIndex(await remote(p,"index"));
+          guard();
+          if(!trusted(profile,p))continue;
+          if(!pending)history.note(p,true,items.length>0);
+          rows.push(...entries(p,items));
+        }catch{guard();availability.forget(p);history.note(p,false,false);}
       }
     }
     async function batch(end:number){
@@ -211,6 +220,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[],window=new DownloadWindow(guard,[session,signal]),more?:()=>Promise<Provider[]>):AsyncGenerator<{data:ArrayBuffer;part:number;span:number}>{
     const origin=await peerTag({id:issuer,device});
     let options=sources.slice();
+    let findFull=more&&options.length&&options.every(p=>p.lane===undefined)?more:undefined;
     const direct=helper??{id:issuer,device};
     if(automatic&&wire>=STRIPE_MIN&&options.some(p=>p.lane!==undefined)){
       const lanes=options.some(p=>p.lane!==undefined&&p.lanes===6)?6:3;
@@ -248,6 +258,12 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         const pending=automatic?window.order(options):[];
         const retry:Provider[]=[];
         for(;;){
+          if(!pending.length&&findFull){
+            const extra=(await findFull()).filter(p=>p.lane===undefined);
+            findFull=undefined;
+            options.push(...extra);
+            pending.push(...window.order(extra));
+          }
           const p=pending.shift();
           if(!p&&retry.length){
             await window.retry();
@@ -279,26 +295,39 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
                       early?:(films:Offer[])=>Promise<boolean>):Promise<Offer[]>{
     const via=action==="list"&&!!helper;
     let selected:Offer[]|undefined;
-    const first=early?async(rows:Entry[])=>{
+    const first=early?async(rows:Entry[],cached=false)=>{
       const films:Offer[]=[];
       for(const {id,header,source} of rows){
         const lanes=source.lanes;
-        if(!lanes||source.lane===undefined||films.some(x=>x.id===id))continue;
+        const full=cached&&source.lane===undefined;
+        if(!full&&(!lanes||source.lane===undefined)||films.some(x=>x.id===id))continue;
         const sources=rows.filter(r=>r.id===id&&r.header===header&&r.source.lanes===lanes&&
-          r.source.lane!==undefined&&trusted(profile,r.source)).map(r=>r.source);
-        if(new Set(sources.map(p=>p.lane)).size<threshold(lanes))continue;
+          (r.source.lane===undefined)===full&&trusted(profile,r.source)).map(r=>r.source);
+        if(!sources.length||!full&&(new Set(sources.map(p=>p.lane)).size<threshold(lanes!)||
+           new Set(sources.map(p=>p.device)).size<threshold(lanes!)))continue;
         try{
           const meta=await box.inspect(id,header,false);
           guard();
-          if(meta.kind==="film"&&meta.size>=STRIPE_MIN&&!meta.delivery?.note&&
+          if(sources.some(p=>!trusted(profile,p)||cached&&!availability.fresh(p)))continue;
+          if(meta.kind==="film"&&(full||meta.size>=STRIPE_MIN)&&!meta.delivery?.note&&
              (meta.delivery?.scope??"dm")===scope)
             films.push({...meta,header,sources,count:0,paused:false,saved:false,sent:false,partial:true});
         }catch{guard();}
       }
       if(!films.length||!await early(films))return false;
+      if(cached){
+        // До выдачи первого блока обновлённые права будут проверены ещё раз.
+        // Подсказка расходуется один раз, повторный вход всегда может опросить сеть.
+        for(const film of films)for(const p of film.sources??[])availability.forget(p);
+      }
       selected=films;
       return true;
     }:undefined;
+    if(!direct&&automatic&&action==="list"&&first){
+      const cached=preparedEntries();
+      if(cached.length&&await first(cached,true))return selected!;
+      guard();
+    }
     const index=!direct&&automatic&&action==="list"?await directory(first):[];
     guard();
     if(selected)return selected;
@@ -403,7 +432,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     return true;
   }
   return {
-    list,keep,heal,prepareVideoRoutes,
+    list,keep,heal,prepareVideoRoutes,hasPreparedIndex,
     pause:(id:string)=>update("pause",{id}),
     forget:(id:string)=>update("forget",{id}),
     async remember(offer:Offer){
@@ -544,8 +573,8 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       const flow=streamFile(profile,{id:issuer,device},verify);
       const window=new DownloadWindow(verify,[session,signal]);
       let sources=offer.sources;
-      let partial=profile==="fast"&&automatic&&!!sources?.some(p=>p.lane!==undefined&&
-        sources!.filter(q=>q.lanes===p.lanes&&q.lane!==undefined).length<(p.lanes??3));
+      let partial=automatic&&(!!offer.partial||profile==="fast"&&!!sources?.some(p=>p.lane!==undefined&&
+        sources!.filter(q=>q.lanes===p.lanes&&q.lane!==undefined).length<(p.lanes??3)));
       const refresh=async()=>{
         verify();
         const known=sources??[];

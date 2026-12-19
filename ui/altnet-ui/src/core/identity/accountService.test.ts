@@ -38,11 +38,12 @@ describe("Хранилище личности и адресная книга", (
     vi.stubGlobal("window",Object.assign(new EventTarget(),{localStorage}));
     vi.stubGlobal("BroadcastChannel",undefined);
     try{
-      const device="d".repeat(64),groups={strict:true,devices:{[device]:{network:4,machine:8,metered:true}}};
+      const device="d".repeat(64),groups={strict:true,refresh:false,devices:{[device]:{network:4,machine:8,metered:true}}};
       await service.keeperGroups("anon",anon.id,groups);
       expect(await service.keeperGroups("anon",anon.id)).toEqual(groups);
-      for(const field of [device,anon.id,"network","machine","strict","metered"])
+      for(const field of [device,anon.id,"network","machine","strict","metered","refresh"])
         expect([...values.entries()].flat().join("")).not.toContain(field);
+      await expect(service.keeperGroups("anon",anon.id,{...groups,refresh:0 as unknown as boolean})).rejects.toThrow();
       await expect(service.keeperGroups("anon",anon.id,{strict:false,devices:{[device]:{network:65,machine:0}}})).rejects.toThrow();
       active="fast";
       await expect(service.keeperGroups("anon",anon.id)).rejects.toThrow();

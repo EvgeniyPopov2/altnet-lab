@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { keypair } from "./accountCrypto";
 import { device, type Persona } from "./accountRoster";
 import { attachmentCrypto, fileDigest, MAX_FILE, PART } from "./attachmentCrypto";
+import {clearKeeperAvailability,keeperAvailability,prioritizeViewing,refreshKeeperAvailability} from "./keeperAvailability";
 import { accountService } from "./accountService";
 import { fileTransfer,peerTag,type Held } from "./fileTransfer";
 import * as records from "../nativeWorkspaceRecords";
@@ -294,6 +295,96 @@ describe("Вложения для одного устройства",()=>{
     expect(await fileTransfer("fast",a.person.id,a.device,c.signal).list("list")).toEqual([]);
     expect(await fileTransfer("fast",a.person.id,a.device,c.signal,scope).list("list")).toHaveLength(1);
   });
+  it.each(["ready","denied","revoked","blocked","cooldown","expired","mixed","anon","duplicate","off","hidden","stop","activity","pending","invalid","clear"] as const)(
+    "каталог видео в памяти сеанса (%s)",async mode=>{
+      const {sender,receiver,a,b}=await pair();
+      const p=mode==="anon"?"anon":"fast";
+      const controller=new AbortController(),session=controller.signal;
+      const agent=new AbortController();
+      const {id,header}=await sender.writer(48*PART,"cidv1-sha256-"+"a".repeat(64),"film");
+      const peers=Array.from("123456",digit=>({id:digit.repeat(64),devices:[{id:digit.repeat(64),revoked:false}]}));
+      const trust=peers.map(q=>({id:q.id,kind:"person",mark:"trusted"}));
+      const contacts=peers.map(q=>({id:q.id,device:q.id}));
+      const check=vi.fn(()=>{session.throwIfAborted();});
+      vi.spyOn(accountService,"fileContact").mockReturnValue({box:receiver,check,owner:b.person.id,signal:session});
+      vi.spyOn(accountService,"getSnapshot").mockReturnValue({
+        profiles:{[p]:{contacts:peers}},reputation:{[p]:trust}
+      } as unknown as ReturnType<typeof accountService.getSnapshot>);
+      let clock=500,requests=0,active=0,peak=0,direct=0;
+      vi.spyOn(performance,"now").mockImplementation(()=>clock);
+      let resume:()=>void=()=>{};
+      const gate=new Promise<void>(resolve=>{resume=resolve;});
+      const batch=async(bucket:string,[{key,value}]:{key:string;value:{device:string}}[])=>{
+        expect(bucket).toBe("contact-attachments");
+        if(mode==="invalid"&&key==="list"){
+          expect(value.device).toBe(a.device);direct++;
+          return [new TextEncoder().encode("[]").buffer];
+        }
+        expect(key).toBe("index");
+        expect(Object.keys(value).sort()).toEqual(["device","issuer","profile"]);
+        requests++;
+        peak=Math.max(peak,++active);
+        await gate;
+        active--;
+        if(mode==="cooldown")throw Error();
+        const lane=mode==="duplicate"?0:contacts.findIndex(q=>q.device===value.device);
+        const row={id,header:mode==="invalid"?"broken":header,...(p==="fast"?{lane,lanes:6}:{})};
+        return [new TextEncoder().encode(JSON.stringify([row])).buffer];
+      };
+      vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+      const api=fileTransfer(p,a.person.id,a.device,session,"dm",undefined,true);
+      const release=mode==="activity"?prioritizeViewing(p):()=>{};
+      if(mode==="denied")trust.forEach(t=>{t.mark="caution";});
+      if(mode==="off")agent.abort();
+      const fresh=()=>refreshKeeperAvailability(p,contacts,agent.signal,()=>mode!=="hidden");
+      const pending=fresh();
+      if(mode==="pending")expect(await fresh()).toBe(0);
+      if(mode==="stop")agent.abort();
+      resume();
+      await pending;
+      release();
+      try{
+        if(["off","hidden","activity","denied"].includes(mode)){expect(requests).toBe(0);return;}
+        expect(peak).toBe(p==="anon"?1:2);
+        if(mode==="stop"){expect(api.hasPreparedIndex()).toBe(false);return;}
+        await fresh();
+        if(mode==="cooldown"){
+          await fresh();await fresh();
+          expect(requests).toBe(6);
+          expect(api.hasPreparedIndex()).toBe(false);
+          clock+=91000;await fresh();expect(requests).toBe(8);return;
+        }
+        expect(requests).toBe(p==="anon"?2:4);
+        expect(api.hasPreparedIndex()).toBe(true);
+        if(mode==="revoked")peers.forEach(q=>{q.devices[0].revoked=true;});
+        if(mode==="blocked")trust.forEach(t=>{t.mark="blocked";});
+        if(mode==="expired")clock+=60001;
+        if(mode==="clear")clearKeeperAvailability(session,p);
+        if(["revoked","blocked","expired","clear"].includes(mode)){
+          expect(api.hasPreparedIndex()).toBe(false);return;
+        }
+        if(mode==="mixed"){
+          expect(keeperAvailability(session,"anon").fresh(contacts[0])).toBeUndefined();
+          expect(keeperAvailability(new AbortController().signal,p).fresh(contacts[0])).toBeUndefined();
+          return;
+        }
+        const before=requests;
+        expect(await api.prepareVideoRoutes()).toEqual([]);
+        const select=vi.fn(async()=>true);
+        const items=await api.list("list",false,select);
+        if(mode==="duplicate"||mode==="invalid"){
+          expect(select).not.toHaveBeenCalled();expect(requests).toBeGreaterThan(before);
+          expect(direct).toBe(mode==="invalid"?1:0);
+          if(mode==="invalid")expect(items).toEqual([]);
+          return;
+        }
+        expect(items[0].id).toBe(id);
+        expect(items[0].sources).toHaveLength(before);
+        expect(select).toHaveBeenCalledOnce();
+        expect(requests).toBe(before);
+        expect(api.hasPreparedIndex()).toBe(false);
+      }finally{controller.abort();}
+    });
   it.each(["ready","limited","busy","anon","scope","revoked"] as const)(
     "подготовка открывает только проверенные пути без чтения контента (%s)",async mode=>{
       const {receiver,a,b}=await pair();

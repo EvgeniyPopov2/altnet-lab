@@ -1,3 +1,4 @@
+import {prioritizeViewing} from "../../core/identity/keeperAvailability";
 import LocalSiteFrame from "../LocalSiteFrame";
 import type {MediaLoader} from "../../core/sites/ipfsSitePackage";
 import {QueueContext} from "../downloadContext";
@@ -88,6 +89,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     if(s?.active||s?.limit||r?.weak||r?.flags.some(flag=>flag!=="link"))return 1;
     return 2;
   });
+  useEffect(()=>busy?prioritizeViewing(profile):undefined,[busy,profile]);
   function stopMovie(){
     task.current?.abort();
     task.current=null;
@@ -124,6 +126,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
   async function refresh(remote=true,automatic=false,prepare=false){
     if(task.current||!active.current)return;
     const c=start();
+    const release=prioritizeViewing(profile);
     let pending:Offer|undefined;
     try{
       const api=transfer(c.signal);
@@ -133,7 +136,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       const saved=new Set(incoming.map(x=>x.id));
       pending=incoming.find(x=>!x.delivery?.note&&!x.paused&&x.count*PART<x.size);
       setRows(old=>[...incoming,...old.filter(x=>!x.saved&&!saved.has(x.id)),...outgoing]);
-      if(warming){
+      if(warming&&!api.hasPreparedIndex?.()){
         // Местные сообщения видны сразу. Можно сменить способ доставки
         // до опроса указателей. Сеть и загрузка баз по видео не запускаются вместе.
         await new Promise(resolve=>setTimeout(resolve,700));
@@ -167,6 +170,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       }
     }catch{if(!c.signal.aborted)setOffline(true);}
     finally{
+      release();
       if(task.current===c)task.current=null;
     }
     if(!c.signal.aborted&&pending&&automatic&&Date.now()>=retry.current)void run("receive",pending);
