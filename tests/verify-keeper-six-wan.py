@@ -91,7 +91,8 @@ def exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,s
     assert all(x is True for x in wait_all((3,4,5),"closed",150).values())
 
 
-def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False,compare=False,adaptive=False):
+def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False,compare=False,adaptive=False,reading=False):
+    assert not reading or adaptive
     assert not adaptive or (large and not compare)
     assert not compare or large
     assert sum((anticipate,refill,pool,large))<=1
@@ -177,7 +178,7 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                             ids=ids,pairs=pairs if n==1 else {7:pairs[7]},dest=cards,until=until,
                             crypto=dict(secret=people[n-1]["secret"],me=people[n-1]["endpoint"],peer=people[2-n]["endpoint"]))
             # На node1 запускаются последовательно два разных временных профиля.
-            with worker(apps[1],directory,dict(config(1),anticipate=anticipate)) as (send,receive):
+            with worker(apps[1],directory,dict(config(1),anticipate=anticipate,readOnlyTest=reading)) as (send,receive):
                 plans=receive()["enroll"]
                 def revoke(c,owner):
                     assert local(c,"cleanup",owner=owner)
@@ -188,10 +189,10 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                     [peer]=[p for p in req["peers"] if p["peer"]==plans["0"]["owner"]]
                     [route]=peer["routes"]
                     assert route==[cards[0]["address"],cards[0]["pin"],17923]
-                    if not anticipate and not refill and not pool:peer["routes"].insert(0,route[:2]+[17908])
+                    if not anticipate and not refill and not pool and not reading:peer["routes"].insert(0,route[:2]+[17908])
                     stack.callback(revoke,c,req["owner"])
                     assert local(c,"enroll",request=req,six=True,refill=refill)
-                for j in LANES:offer(j,"link",dict(plans[str(j)],testForecast=anticipate,testRefill=refill,testPool=pool))
+                for j in LANES:offer(j,"link",dict(plans[str(j)],testForecast=anticipate,testRefill=refill,testPool=pool,testReading=reading))
                 assert all(x is True for x in wait_all(LANES,"ready",450).values())
                 event("delegated")
                 send(send=True)
@@ -233,6 +234,46 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                 event("queuedWithoutBlocks")
             closed()
             event("allClientsExited")
+            if reading:
+                # Отдельный сценарий загрузки. Автор завершил работу, пустые
+                # резервы не активированы. Один получатель восстанавливает
+                # обрыв при ровно четырёх ролях, другой выбирает из шести.
+                totals={j:0 for j in LANES}
+                for host,roles,schedule in ((2,[0,1,4,5],"adaptive"),(3,list(LANES),"routes")):
+                    closed()
+                    event("reading",host)
+                    with worker(apps[host],directory,dict(config(2),address=hello[host+6]["ip"],
+                                read=roles,order=uid,schedule=schedule)) as (_,receive):
+                        row=receive()
+                    result=row["download"]
+                    assert row["schedule"]==schedule and row["peak"]==2
+                    assert result["bytes"]==size and result["blocks"]==blocks
+                    assert result["verifiedHeader"] and result["gcm"] and result["sha256"]
+                    assert sorted(result["providers"].values())==roles
+                    spans=result["spans"]
+                    assert sum(spans)==blocks and all(1<=n<=8 for n in spans)
+                    if schedule=="adaptive":
+                        r=result["resume"]
+                        assert r["prefix"]==8192 and r["seconds"]>0 and r["repeats"]>0
+                        assert r["unique"]==4*len(spans)
+                        assert row["requests"]==4+r["unique"]+r["repeats"]
+                        assert r["block"] in {sum(spans[:i]) for i in range(1,len(spans))}
+                    else:assert row["requests"]==6+4*len(spans)+row["failures"]
+                    parts={int(k):v for k,v in row["blocksByRole"].items()}
+                    assert sorted(parts)==roles and sum(parts.values())==blocks*4
+                    for j,n in parts.items():
+                        assert 0<n<=blocks
+                        totals[j]+=n
+                    event("received"+str(host),row)
+                for j in LANES:offer(j,"finish",dict(readBlocks=totals[j]))
+                assert all(x is True for x in wait_all(LANES,"closed",420).values())
+                stack.close()
+                event("gatesClosed")
+                closed()
+                for j,c in reserves.items():assert local(c,"hello",sha=sha)==hello[j]
+                report["accepted"]=True
+                event("cleaned")
+                return
             if pool:
                 exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,status,pid,instances)
                 stack.close()

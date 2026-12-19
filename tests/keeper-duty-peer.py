@@ -56,7 +56,7 @@ async def main():
     c.open_peer=open_peer
     active=peak=requests=retries=0
     schedule=cfg.get("schedule")
-    if schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed","adaptive")
+    if schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed","adaptive","routes")
     current=contextvars.ContextVar("current",default=None)
     cut={}
     failures=[]
@@ -121,7 +121,7 @@ async def main():
         nonlocal retries
         assert who==k
         if "span" in q:q["batch"]=1
-        if schedule=="adaptive" and q.get("mode")=="forward":return await client_read(j,q)
+        if schedule in ("adaptive","routes") and q.get("mode")=="forward":return await client_read(j,q)
         attempts=24 if resilient else 7
         deadline=time.monotonic()+180
         for seq in range(attempts):
@@ -211,7 +211,7 @@ async def main():
                 await asyncio.gather(*(upload(j) for j in range(3 if pool else 6)))
                 if cfg.get("anticipate"):reply(measured=balance())
                 assert json.loads(await asyncio.to_thread(sys.stdin.readline))=={"activate":True}
-                await asyncio.gather(push(8),push(9))
+                if not cfg.get("readOnlyTest"):await asyncio.gather(push(8),push(9))
                 if pool:await asyncio.gather(*(push(j) for j in (3,4,5)))
                 elif cfg.get("refill"):reply(handoff=tasks[a.tags[10]])
             else:
@@ -230,7 +230,7 @@ async def main():
                     assert j in helpers
                     [row]=json.loads(await get(7,j,mode="index"))
                     return row
-                if schedule in ("sliding","adaptive"):
+                if schedule in ("sliding","adaptive","routes"):
                     slots=asyncio.Semaphore(2)
                     async def limited(j):
                         async with slots:return await read_index(j)
@@ -245,14 +245,18 @@ async def main():
                     if providers:assert header==row["header"]
                     else:header=row["header"]
                     providers[lane]=j
-                assert len(providers)==(2 if pool else 4)
+                assert len(providers)==(2 if pool else 6 if schedule=="routes" else 4)
                 result=await a.download(cfg["order"],header,providers,3 if pool else 6,schedule)
             else:result=await a.pair(cfg["offline"])
             assert c.copies.incomingBytes>=a.total*196624
             stats={}
             if schedule:
                 assert not active and peak==2
-                if schedule=="adaptive":
+                if schedule=="routes":
+                    assert len(complete)==4*len(result["spans"])
+                    assert requests==6+len(complete)+len(failures)
+                    stats["failures"]=len(failures)
+                elif schedule=="adaptive":
                     spans=result["spans"]
                     assert sum(spans)==a.total and len(complete)==4*len(spans)
                     assert cut["key"] in failures and cut["key"] in complete and "resumed" in cut
@@ -261,7 +265,12 @@ async def main():
                     result["resume"]=dict(block=cut["key"][1],span=cut["key"][2],prefix=cut["prefix"],
                                           seconds=cut["resumed"],repeats=len(failures),unique=len(complete))
                 else:assert requests==4+4*((a.total+7)//8)
-                stats=dict(schedule=schedule,peak=peak,requests=requests,retries=retries,
+                if schedule in ("adaptive","routes"):
+                    # Только номера ролей и объём успешных чтений, без адресов.
+                    blocks={j:sum(span for slot,_,span in complete if slot==j) for j in cfg["read"]}
+                    assert sum(blocks.values())==a.total*4
+                    stats["blocksByRole"]=blocks
+                stats.update(schedule=schedule,peak=peak,requests=requests,retries=retries,
                            indexSeconds=round(indexed-before,2),bodySeconds=round(time.monotonic()-indexed,2))
             reply(download=result,dials=dials,seconds=round(time.monotonic()-before,2),**stats)
     finally:

@@ -158,9 +158,9 @@ async function main(){
   // В обоих случаях реальные чтения идут через установленный транспорт.
   const peers=ids.map(lane=>({lane,lanes:6,id:String(lane),device:String(lane)}));
   const times=new Map();
-  const adaptive=cfg.schedule==="adaptive"?new DownloadWindow(()=>{}):undefined;
+  const adaptive=["adaptive","routes"].includes(cfg.schedule)?new DownloadWindow(()=>{}):undefined;
   async function scheduled(span){
-    if(cfg.lanes!==6||peers.length!==4)throw Error();
+    if(cfg.lanes!==6||peers.length!==(cfg.schedule==="routes"?6:4))throw Error();
     const waiting=new Map();
     let notify;
     function fetch(p){

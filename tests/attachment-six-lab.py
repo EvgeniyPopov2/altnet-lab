@@ -417,7 +417,7 @@ class Run:
                     done.add(lane)
                     proc.stdin.write(bytes([lane])+data)
                 proc.stdin.flush()
-            assert not active and done==set(providers)
+            assert not active and len(done)==4 and done<=set(providers)
         except BaseException:
             if proc.poll() is None:proc.kill()
             proc.wait(timeout=10)
@@ -434,8 +434,8 @@ class Run:
         spans=[]
         while pos<self.total:
             req=dict(mode="forward",id=i,origin=self.tags[6],part=pos,span=min(8,self.total-pos))
-            if schedule=="adaptive":
-                assert lanes==6 and len(live)==4
+            if schedule in ("adaptive","routes"):
+                assert lanes==6 and len(live)==(6 if schedule=="routes" else 4)
                 span=int.from_bytes(proc.stdout.read(1),"big")
                 assert 1<=span<=min(8,self.total-pos)
                 req["span"]=span

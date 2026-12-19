@@ -103,13 +103,15 @@ async def serve(root,ip,slot,count,*,six=False,lane=None,large=False):
         pool=six and link.pop("testPool",False) is True
         forecast=six and link.pop("testForecast",False) is True
         refill=six and link.pop("testRefill",False) is True
+        reading=six and link.pop("testReading",False) is True
+        if reading:assert large
         if large:assert six and not (pool or forecast or refill)
         assert command("enroll",request=link,six=six,refill=refill)
         if pool:
             assert await slot("ready",True)
             await pool_role(lane,slot,command,instance,count)
             return
-        if six and lane==0 and not forecast and not refill:
+        if six and lane==0 and not forecast and not refill and not reading:
             # Только в одноразовой Ubuntu. Дополнительный порт имитирует
             # потерю одного из двух согласованных путей к тому же узлу.
             fault=subprocess.Popen(["sudo","-n","-u",SVC,"python3","-IBu","-c",
@@ -147,7 +149,12 @@ async def serve(root,ip,slot,count,*,six=False,lane=None,large=False):
         # Общий момент остановки для двух независимых машин. В протоколе
         # остаётся лишь отклонение от заданного времени в миллисекундах.
         scheduled=None
-        if large and type(finish) is int:
+        if reading:
+            assert type(finish) is dict and set(finish)=={"readBlocks"}
+            read_blocks=finish["readBlocks"]
+            assert type(read_blocks) is int and 0<read_blocks<=2*(row["bytes"]//49156)
+            finish=True
+        elif large and type(finish) is int:
             assert lane!=0 and 0<finish-time.time_ns()//1_000_000<=60000
             scheduled=finish
             finish="disconnect"
@@ -156,9 +163,10 @@ async def serve(root,ip,slot,count,*,six=False,lane=None,large=False):
         final=command("status",id=order["id"],lane=order["lane"],six=six)
         assert instance()==pid and final["ready"] and final["digest"]==row["digest"]
         if finish is True:
-            required=row["bytes"]*(1 if forecast or refill else 2)
+            required=read_blocks*49156 if reading else row["bytes"]*(1 if forecast or refill else 2)
             assert final["tx"]-row["tx"]>=required and count("tx")>=required
-            print("AltNet QA original share read" if forecast or refill else
+            print("AltNet QA served verified download blocks "+str(read_blocks) if reading else
+                  "AltNet QA original share read" if forecast or refill else
                   "AltNet QA repair and full read served by the same service",flush=True)
         else:
             if forecast:
