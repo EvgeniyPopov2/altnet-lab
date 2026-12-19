@@ -21,7 +21,7 @@ export function helperDevices(profile:Profile,exclude:string[]):ContactDevice[]{
 }
 
 export type Offer = Descriptor & {header:string; count:number; saved:boolean; paused:boolean; sent:boolean;partial?:boolean;helpers?:string[];hashes?:string[];sources?:Provider[];helper?:string;proof?:string};
-type Action = "send"|"inbox"|"outbox"|"list"|"pull"|"append"|"start"|"resume"|"pause"|"forget"|"read"|"reread"|"offers"|"proof"|"pick"|"keep"|"held"|"drop"|"seal"|"capacity"|"index"|"begin"|"stage"|"commit"|"allow"|"reserveCapacity"|"sixCapacity"|"stripeCapacity"|"share"|"probe";
+type Action = "send"|"inbox"|"outbox"|"list"|"pull"|"append"|"start"|"resume"|"pause"|"forget"|"read"|"reread"|"offers"|"proof"|"pick"|"keep"|"held"|"drop"|"seal"|"capacity"|"index"|"primeIndex"|"begin"|"stage"|"commit"|"allow"|"reserveCapacity"|"sixCapacity"|"stripeCapacity"|"share"|"probe";
 export type Deposit={plan?:Plan;automatic?:boolean;id:string;size:number;target:string;header:string;until:number;digest:string};
 export type Held={lane?:number;lanes?:number;repair?:Deposit;id:string;size:number;until:number;complete:boolean;count:number};
 const hash=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -139,9 +139,28 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     return {job:{automatic:true,...(count>=3?{stripe:true}:{}),...(extended?{poolLanes:count}:{}),helpers},record:()=>history.outages.commit(team,count,size)};
   }
   type Entry={id:string;header:string;source:Provider};
+  // Только для уже открытой переписки. Идентификатор видео и запрос списка
+  // здесь не нужны. Не храним ключи/адреса между экранами и профилями.
+  const routeCandidates=()=>history.lookup(pool(),issuer+device+Math.floor(Date.now()/60000));
+  const pendingRoutes=new Map<string,Promise<boolean>>();
+  function prepareVideoRoutes(){
+    guard();
+    if(profile!=="fast"||!automatic||helper||scope!=="dm"||(slots?.()??2)<2||
+       session.aborted||typeof document!=="undefined"&&document.hidden)return Promise.resolve([]);
+    if(!pendingRoutes.size){
+      for(const p of routeCandidates().slice(0,2)){
+        pendingRoutes.set(p.device,remote(p,"primeIndex").then(v=>decoder.decode(v)==="1",()=>false));
+      }
+    }
+    return Promise.all(pendingRoutes.values());
+  }
   async function directory(early?:(rows:Entry[])=>Promise<boolean>,known:Provider[]=[]){
-    const queue=history.lookup(pool(),issuer+device+Math.floor(Date.now()/60000))
-      .filter(p=>!known.some(q=>q.id===p.id&&q.device===p.device));
+    const queue=routeCandidates().filter(p=>!known.some(q=>q.id===p.id&&q.device===p.device));
+    if(pendingRoutes.size){
+      queue.sort((a,b)=>Number(pendingRoutes.has(b.device))-Number(pendingRoutes.has(a.device)));
+      // Не занимаем дополнительные места, если контакт был отозван во время подготовки.
+      await Promise.all([...pendingRoutes].filter(([key])=>!queue.some(p=>p.device===key)).map(([,job])=>job));
+    }
     const groups=queue.map(()=>[] as Entry[]);
     // Медленный ответ не задерживает опрос остальных. Приоритет в списке
     // зависит от истории доверенных устройств, а не от порядка ответов.
@@ -151,6 +170,13 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         guard();
         const j=index++,p=queue[j],rows=groups[j];
         try{
+          const connecting=pendingRoutes.get(p.device);
+          if(connecting){
+            await connecting;
+            pendingRoutes.delete(p.device);
+            guard();
+          }
+          if(slots?.()===0)return;
           const items=JSON.parse(decoder.decode(await remote(p,"index")));
           if(!Array.isArray(items)||items.length>32)continue;
           history.note(p,true,items.length>0);
@@ -377,7 +403,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     return true;
   }
   return {
-    list,keep,heal,
+    list,keep,heal,prepareVideoRoutes,
     pause:(id:string)=>update("pause",{id}),
     forget:(id:string)=>update("forget",{id}),
     async remember(offer:Offer){

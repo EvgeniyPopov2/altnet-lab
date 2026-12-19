@@ -121,17 +121,24 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     };
     showMovie(()=>media);
   }
-  async function refresh(remote=true,automatic=false){
+  async function refresh(remote=true,automatic=false,prepare=false){
     if(task.current||!active.current)return;
     const c=start();
     let pending:Offer|undefined;
     try{
       const api=transfer(c.signal);
+      const warming=prepare&&incomingEnabled?api.prepareVideoRoutes?.():undefined;
       const incoming=incomingEnabled?await api.list("inbox"):[],outgoing=await api.list("outbox");
       if(c.signal.aborted)return;
       const saved=new Set(incoming.map(x=>x.id));
       pending=incoming.find(x=>!x.delivery?.note&&!x.paused&&x.count*PART<x.size);
       setRows(old=>[...incoming,...old.filter(x=>!x.saved&&!saved.has(x.id)),...outgoing]);
+      if(warming){
+        // Местные сообщения видны сразу. Можно сменить способ доставки
+        // до опроса указателей. Сеть и загрузка баз по видео не запускаются вместе.
+        await new Promise(resolve=>setTimeout(resolve,700));
+        if(c.signal.aborted||document.hidden)return;
+      }
       if(remote&&!pending&&incomingEnabled){
         const listing=api.list("list",false,async films=>{
           if(c.signal.aborted)return true;
@@ -240,8 +247,11 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     const poll=()=>{if(!document.hidden)void refresh(true,true);};
     // Сразу показать локальные файлы и дать выбрать хранителя до первого
     // сетевого запроса к потенциально недоступному отправителю.
-    void refresh(false);
-    const first=window.setTimeout(poll,850);
+    const preconnect=thread&&automatic&&profile==="fast"&&!document.hidden;
+    if(!preconnect)void refresh(false);
+    const first=window.setTimeout(preconnect?()=>{
+      if(!document.hidden)void refresh(true,true,true);
+    }:poll,preconnect?150:850);
     const clock=window.setInterval(poll,15000);
     const off=accountService.subscribe(()=>{
       try{accountService.fileContact(profile,issuer,device);if(helper)accountService.fileContact(profile,helper.id,helper.device);}catch{

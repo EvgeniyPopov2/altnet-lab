@@ -17,7 +17,9 @@ window.startFixture=(b64)=>{
   window.reads=[]; window.parts=[]; window.stops=0;
   window.pendingIndex=false; window.early=false;
   window.opened=0; window.released=0; window.suspends=0;
+  window.primes=0;
   window.stub=()=>({
+    prepareVideoRoutes:async()=>{window.primes++;return [true,true]},
     list:async (kind,direct,offer)=>{
       if(kind!=="list")return [];
       const items=[{id:"fixture",size:raw.length,kind:"film",count:0}];
@@ -78,6 +80,7 @@ try{
       await page.evaluate(b=>window.startFixture(b),fixture.toString("base64"));
       const watch=page.locator("[data-film-watch]");
       await watch.waitFor({timeout:8000});
+      assert.equal(await page.evaluate(()=>window.primes),1);
       assert.deepEqual(await page.evaluate(()=>window.reads),[]);
       await watch.click();
       const f=page.frameLocator(".cf-movie"),video=f.locator("video"),menu=f.locator("select");

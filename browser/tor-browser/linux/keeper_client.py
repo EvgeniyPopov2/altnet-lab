@@ -117,20 +117,23 @@ async def retrieve(copies,p,query):
     sync=copies.sync
     check(not p["own"] and copies.idle())
     capacity=query.get("mode") in ("capacity","stripeCapacity","sixCapacity","reserveCapacity")
-    eligible=capacity or query.get("mode") in ("forward","proof","index","probe","share")
+    prepare=query=={"mode":"primeIndex"}
+    eligible=capacity or prepare or query.get("mode") in ("forward","proof","index","probe","share")
     entry=sync.mail.get(SLOT,p["dev"]) if eligible and getattr(sync,"mail",None) else None
     if entry and (not capacity or (entry.get("inbox") and "target" in query)):
         try:
             chosen=address(entry)
             peer=dict(p,route=chosen,key=scoped(p["key"],chosen[1],p["dev"],sync.self_device))
             check(sync.peers.get(p["dev"]) is p)
-            result=await sync.fetch_copy(peer,None,None,attachment=query)
+            result=await sync.fetch_copy(peer,None,None,attachment=query,**({"setup_timeout":12} if prepare else {}))
             check(sync.peers.get(p["dev"]) is p and copies.idle())
             if result not in (b"[]",b"-"):return local_capacity(copies,query,result,chosen)
         except ERRORS:
+            if prepare:return b"0"
             # При закрытом клиенте альтернативного маршрута нет. Сохраняем
             # исходную причину для корректной обработки тайм-аута и обрыва.
             if not p.get("route"):raise
+    if prepare:return b"0"
     check(p.get("route") and sync.peers.get(p["dev"]) is p and copies.idle())
     endpoint=p["route"]
     result=await sync.fetch_copy(p,None,None,attachment={"mode":query["mode"]} if capacity else query)

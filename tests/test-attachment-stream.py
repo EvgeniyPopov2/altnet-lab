@@ -32,6 +32,14 @@ class StreamTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.env = {**os.environ, "HOME": tmp.name}
 
+    def test_stream_rereads_overlap_even_on_last_byte(self):
+        size=60*2048
+        data=os.urandom(size*2+1)
+        seen=[]
+        with patch.object(cdr,"MIB",2048),patch.object(cdr,"scan",side_effect=seen.append):
+            cdr.stream_scan(io.BytesIO(data))
+        self.assertEqual(seen,[data[:size],data[size-65536:2*size],data[2*size-65536:]])
+
     def test_digest_before_save_and_bounds(self):
         data = b"example"
         for kind, size, n in [("txt", len(data), len(data)), ("txt", cdr.STREAM_LIMIT+1, 0),

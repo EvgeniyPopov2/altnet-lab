@@ -17,6 +17,62 @@ import anonymous_reputation_transport as transport
 
 
 class TorReplicaTail(unittest.IsolatedAsyncioTestCase):
+    async def test_offer_authorizes_only_one_matching_read(self):
+        film,origin="b"*64,"a"*64
+        listing=json.dumps([dict(id=film)]).encode()
+        scope=mail.attachment_scope(dict(mode="forward",origin=origin),listing)
+        pull=dict(mode="forward",origin=origin,id=film,part=0)
+        s=mail.Showcase.__new__(mail.Showcase)
+        s.current=lambda:True
+        s.route={"attachmentPeer":"alice"}
+        s.offer_channel=None
+        reader,writer=asyncio.StreamReader(),Mock()
+        writer.is_closing.return_value=False
+        s.retain_offer_channel(reader,writer,scope)
+        mail._prepared_attachments.add(s)
+        self.addCleanup(s.drop_offer_channel)
+        with patch.object(mail.traffic,"allowed",return_value=True):
+            for bad in (dict(pull,id="c"*64),dict(pull,origin="d"*64),dict(pull,mode="share"),
+                        dict(pull,part=True),dict(pull,other=1)):
+                self.assertIsNone(s.take_offer_channel(dict(attachment=bad)))
+            self.assertIsNone(s.take_offer_channel(dict(cid=film)))
+            self.assertEqual(s.take_offer_channel(dict(attachment=pull)),(reader,writer))
+            self.assertIsNone(s.take_offer_channel(dict(attachment=pull)))
+            s.retain_offer_channel(reader,writer,scope)
+            mail._prepared_attachments.add(s)
+            s.current=lambda:False
+            self.assertIsNone(s.take_offer_channel(dict(attachment=pull)))
+            self.assertNotIn(s,mail._prepared_attachments)
+            writer.close.assert_called_once()
+
+    async def test_attachment_follow_reserves_again_and_rechecks_rights(self):
+        import attachment_store
+        sends=asyncio.Semaphore(1)
+        film="b"*64
+        good=dict(mode="forward",origin="a"*64,id=film,part=0)
+        for warm,revoked,query in [(False,False,good),(True,False,good),(True,True,good),
+                                   (True,False,dict(good,id="e"*64)),(True,False,dict(good,mode="share"))]:
+            active=True
+            async def follow(*args,**kwargs):
+                nonlocal active
+                self.assertFalse(sends.locked())
+                active=not revoked
+                return dict(attachment=query)
+            traffic=Mock(window=None,allowed=lambda *a:True,reserve=AsyncMock(),write=AsyncMock())
+            with patch.object(mail,"traffic",traffic),patch.object(mail,"_read",side_effect=follow) as read, \
+                    patch.object(mail,"_write",AsyncMock()),patch.object(attachment_store,"serve",
+                    side_effect=[json.dumps([dict(id=film)]).encode(),b"block"]) as serve:
+                transfer=mail.serve_attachment(None,None,dict(mode="index"),dict(scope="s"),
+                                                lambda:active,sends,"peer",warm)
+                if revoked or query!=good:
+                    with self.assertRaises(ValueError):await transfer
+                else:await transfer
+                count=2 if warm and not revoked and query==good else 1
+                self.assertEqual(read.await_count,int(warm))
+                self.assertEqual(serve.call_count,count)
+                self.assertEqual(traffic.reserve.await_count,count)
+                self.assertEqual(traffic.write.await_count,count)
+
     async def test_slow_mirror_drains_tls_without_holding_send_slot(self):
         # Ubuntu 22.04, Python 3.10. close_notify во время паузы чтения может
         # сломать resume_reading перед последними 2–4 блоками.

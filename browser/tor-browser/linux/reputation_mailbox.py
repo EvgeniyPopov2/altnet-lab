@@ -27,7 +27,7 @@ from anonymous_tor_session import PrivateTorSession
 import anonymous_tor_session as platform_tor
 from bridge_tor import command
 from site_onion import onion_address, site_cid, MAX_CAR
-from anonymous_reputation_transport import RECEIPTS, SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS
+from anonymous_reputation_transport import ATTACHMENTS, RECEIPTS, SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS
 from mailbox_bridge import BridgeLease, direct_allowed
 
 
@@ -1021,24 +1021,59 @@ async def serve_copy(writer, local, cid, current, group=None, *, offset=0, selec
     return time.monotonic()-started
 
 
-async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False, balance=False, neighbors=False, follow=False, progressive=False, streams=False, receipt=None, request_card=False, attachment_peer=None):
-    request = await _read(reader)
-    if not current() or not isinstance(request, dict):
-        raise ValueError()
-    if set(request)=={"attachment"}:
-        if sys.platform!="linux" or not attachment_peer or sends.locked() or not traffic.allowed(True):
-            raise ValueError()
-        import attachment_store
+def attachment_list(q):
+    return isinstance(q,dict) and (q=={"mode":"index"} or (q=={"list":True} and q["list"] is True)
+            or (set(q)=={"mode","origin"} and q["mode"]=="forward"))
+
+
+def attachment_scope(q,data):
+    if not attachment_list(q) or not 0<len(data)<=192*1024+16:return None
+    rows=json.loads(data)
+    if not isinstance(rows,list) or not 0<len(rows)<=32:return None
+    if not all(isinstance(row,dict) and isinstance(row.get("id"),str)
+               and re.fullmatch("[a-f0-9]{64}",row["id"]) for row in rows):return None
+    return (q.get("mode"),q.get("origin"),frozenset(row["id"] for row in rows))
+
+
+def attachment_match(scope,q):
+    if not scope or not isinstance(q,dict) or type(q.get("part")) is not int:return False
+    if not isinstance(q.get("id"),str) or q["id"] not in scope[2]:return False
+    fields=set(q)-{"span"}
+    if scope[0] is None:return fields=={"id","part"}
+    return (fields=={"mode","id","origin","part"} and q["mode"]=="forward"
+            and (scope[0]=="index" or q["origin"]==scope[1]))
+
+
+async def serve_attachment(reader,writer,request,local,current,sends,peer,warm):
+    import attachment_store
+    for attempt in range(2):
+        if (sys.platform!="linux" or not peer or sends.locked() or not current()
+                or not traffic.allowed(True)):raise ValueError()
         async with sends:
             if traffic.window:await traffic.window.require_budget(upload=True)
-            data=await asyncio.to_thread(attachment_store.serve,"anon",local["scope"],attachment_peer,request["attachment"])
+            data=await asyncio.to_thread(attachment_store.serve,"anon",local["scope"],peer,request)
             if not current():raise ValueError()
             await _write(writer,{"size":len(data)})
             for offset in range(0,len(data),SITE_CHUNK):
                 if not current() or not traffic.allowed(True):raise ValueError()
                 await traffic.reserve(offset,len(data)-offset,True)
                 await traffic.write(writer,data[offset:offset+SITE_CHUNK])
-        return
+        # Не держим место отправителя, пока собеседник выбирает видео.
+        scope=attachment_scope(request,data) if warm and not attempt else None
+        if not scope:return
+        try:next_query=await _read(reader,header_timeout=25)
+        except (asyncio.IncompleteReadError,asyncio.TimeoutError):return
+        if not isinstance(next_query,dict) or set(next_query)!={"attachment"}:raise ValueError()
+        request=next_query["attachment"]
+        if not attachment_match(scope,request):raise ValueError()
+
+
+async def serve_showcase(reader, writer, local, current, sends, copies=False, distribution=None, peer=None, standby=False, signer=None, healing=False, balance=False, neighbors=False, follow=False, progressive=False, streams=False, receipt=None, request_card=False, attachment_peer=None, warm=False):
+    request = await _read(reader)
+    if not current() or not isinstance(request, dict):
+        raise ValueError()
+    if set(request)=={"attachment"}:
+        return await serve_attachment(reader,writer,request["attachment"],local,current,sends,attachment_peer,warm)
     roles=None
     if neighbors and distribution is not None and "card" in request and "roles" in request:
         roles=request.pop("roles")
@@ -1246,6 +1281,9 @@ async def serve_payload(request,writer,local,current,sends,copies,distribution,p
             if mirror:return cid,group if stripe else None
 
 
+_prepared_attachments=set()
+
+
 class Showcase:
     """Отдельный ALPN поверх того же приватного onion и взаимной проверки пары."""
     def __init__(self, tor, auth, route, peer, context, current, spares=None, distribution=None):
@@ -1389,6 +1427,7 @@ class Showcase:
         return full
 
     def drop_offer_channel(self):
+        _prepared_attachments.discard(self)
         if self.offer_channel:
             _,writer,_,_,timer=self.offer_channel
             self.offer_channel=None
@@ -1401,12 +1440,17 @@ class Showcase:
         self.offer_channel=(reader,writer,offer,time.monotonic()+seconds,timer)
 
     def take_offer_channel(self,query):
-        if not self.offer_channel or set(query)-{"select"} not in ({"cid"},{"replica"}):return None
+        if not self.offer_channel:return None
         reader,writer,offer,until,timer=self.offer_channel
         if not self.current() or time.monotonic()>=until or writer.is_closing() or reader.at_eof():
             self.drop_offer_channel()
             return None
-        if isinstance(offer,tuple):
+        if self in _prepared_attachments:
+            if set(query)!={"attachment"} or not attachment_match(offer,query["attachment"]):return None
+            if not traffic.allowed() or not self.route.get("attachmentPeer"):return None
+            _prepared_attachments.discard(self)
+        elif set(query)-{"select"} not in ({"cid"},{"replica"}):return None
+        elif isinstance(offer,tuple):
             if "select" not in query or offer[0] not in query:return None
             if query[offer[0]]!=offer[1]:
                 if (offer[0]!="replica" or len(offer)<3 or not offer[2]
@@ -1420,8 +1464,10 @@ class Showcase:
 
     async def attachment(self,lookup,query):
         if not self.route.get("attachmentPeer") or not traffic.allowed():raise ValueError()
-        async with self.request({"attachment":query},(192*1024+16)*8) as (reader,size,_,_seed):
+        prepare=[]
+        async with self.request({"attachment":query},(192*1024+16)*8,prepare=prepare) as (reader,size,_,_seed):
             left=size
+            listing=bytearray() if attachment_list(query) and size<=192*1024+16 else None
             while left:
                 if not traffic.allowed() or not self.current():raise ValueError()
                 await traffic.reserve(size-left,left,False)
@@ -1429,14 +1475,16 @@ class Showcase:
                 if not data or not self.current():raise ValueError()
                 traffic.count(incoming=len(data))
                 left-=len(data)
+                if listing is not None:listing.extend(data)
                 emit(type="site",lookup=lookup,index=self.index,size=size,chunk=b64(data))
+            if listing:prepare.append(attachment_scope(query,listing))
 
     def range_allowed(self,cid):
         return (self.current() and self.card_verified and time.monotonic()<self.offer_until and
                 matches_copy(self.latest_offer,cid) and not self.latest_offer.get("relief") and not traffic.priority)
 
     @asynccontextmanager
-    async def request(self, query, limit, *, parts_only=False):
+    async def request(self, query, limit, *, parts_only=False, prepare=None):
         if "card" not in query and traffic.window:await traffic.window.require_budget()
         r = self.route
         if not self.current() or not await circuit(self.tor, self.current):
@@ -1462,7 +1510,9 @@ class Showcase:
             retained=False
             try:
                 protocol = _pin(writer, self.peer, showcase=True)
-                receipts=protocol==RECEIPTS
+                warm=protocol==ATTACHMENTS
+                if cached and "attachment" in query and not warm:raise ValueError()
+                receipts=warm or protocol==RECEIPTS
                 if receipts:protocol=STREAMS
                 if cached and protocol not in (FOLLOW,PROGRESSIVE,STREAMS):raise ValueError()
                 if (protocol not in (SHOWCASE, REPLICAS, DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) or not self.current() or
@@ -1537,7 +1587,12 @@ class Showcase:
                 yield reader, header["size"], header.get("copies"), "reused" if cached else seed
                 # До выхода из yield получатель проверил подпись карточки.
                 # Не сохраняем канал при ошибке, отзыве или пустом предложении.
-                if (protocol in (FOLLOW,PROGRESSIVE,STREAMS) and "card" in query and query["card"] is None
+                if (warm and prepare and prepare[0] and self.current() and traffic.allowed()
+                        and (self in _prepared_attachments or len(_prepared_attachments)<4)):
+                    self.retain_offer_channel(reader,writer,prepare[0],15)
+                    _prepared_attachments.add(self)
+                    retained=True
+                elif (protocol in (FOLLOW,PROGRESSIVE,STREAMS) and "card" in query and query["card"] is None
                         and (self.signed or header.get("copies")) and self.current()):
                     self.retain_offer_channel(reader,writer,header.get("copies"),5 if protocol==STREAMS else 3)
                     retained=True
@@ -2242,9 +2297,9 @@ async def serve():
                 stack.callback(channel.close)
                 share = None
                 if r.get('showcase'):
-                    srv.set_alpn_protocols([RECEIPTS, STREAMS, PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
+                    srv.set_alpn_protocols([ATTACHMENTS, RECEIPTS, STREAMS, PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE, DUPLEX, SERIES, PROTOCOL])
                     _, ctx = contexts(local, peer)
-                    ctx.set_alpn_protocols([RECEIPTS, STREAMS, PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
+                    ctx.set_alpn_protocols([ATTACHMENTS, RECEIPTS, STREAMS, PROGRESSIVE, FOLLOW, NEIGHBORS, BALANCE, HEALING, STRIPES, STANDBY, DISTRIBUTION, REPLICAS, SHOWCASE])
                     catalog = Showcase(tor, auth, r, peer, ctx, current, spares, distribution)
                     stack.callback(catalog.drop_offer_channel)
                     stack.callback(catalog.cancel_receipt)
@@ -2253,14 +2308,15 @@ async def serve():
                     tasks.append(asyncio.create_task(catalog.poll(confirm, polls)))
                     async def share(reader, writer, protocol):
                         receipt=None
-                        if protocol==RECEIPTS:
+                        warm=protocol==ATTACHMENTS
+                        if warm or protocol==RECEIPTS:
                             protocol=STREAMS
                             async def receipt(cid,group,offer,token):
                                 return await catalog.verify_receipt(confirm,cid,group,offer,token)
                         planner = distribution if protocol in (DISTRIBUTION, STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) and 'group' in r else None
                         delivered=await asyncio.wait_for(serve_showcase(reader, writer, r['showcase'], current, sends,
                             protocol != SHOWCASE, planner, (r.get('group'), r['index']), protocol in (STANDBY, STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS),
-                            local['tls'] if protocol in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) else None, protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (NEIGHBORS,FOLLOW,PROGRESSIVE,STREAMS), protocol in (FOLLOW,PROGRESSIVE,STREAMS), protocol in (PROGRESSIVE,STREAMS), protocol==STREAMS,receipt,not catalog.card_verified,r.get("attachmentPeer")), 110)
+                            local['tls'] if protocol in (STRIPES, HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS) else None, protocol in (HEALING, BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (BALANCE, NEIGHBORS, FOLLOW, PROGRESSIVE, STREAMS), protocol in (NEIGHBORS,FOLLOW,PROGRESSIVE,STREAMS), protocol in (FOLLOW,PROGRESSIVE,STREAMS), protocol in (PROGRESSIVE,STREAMS), protocol==STREAMS,receipt,not catalog.card_verified,r.get("attachmentPeer"),warm), 110)
                         if delivered and planner and current():catalog.expect_copy(*delivered)
                 servers.append(await serve_onion_listener(service.listener.dup(), srv, peer, current=current,
                                                            save_verified=save, channel=channel, showcase=share))

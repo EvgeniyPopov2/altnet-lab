@@ -1365,8 +1365,8 @@ async function contactAttachment(msg,changes){
   const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target,helpers,automatic,quota,mode,paused,permanent,background,stripe,plan,replacement}=value;
   const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
   if(op!=="attachment"||!hex(issuer)||!hex(device)||
-     !["send","outbox","inbox","start","pause","resume","forget","read","reread","append","list","pull","held","keep","allow","drop","seal","pick","offers","proof","capacity","index","settings","usage","purge","flow","stage","begin","commit","stripeCapacity","sixCapacity","reserveCapacity","probe","share"].includes(action))throw Error();
-  if(!["inbox","outbox","list","offers","held","capacity","index","stripeCapacity","sixCapacity","reserveCapacity","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
+     !["send","outbox","inbox","start","pause","resume","forget","read","reread","append","list","pull","held","keep","allow","drop","seal","pick","offers","proof","capacity","index","primeIndex","settings","usage","purge","flow","stage","begin","commit","stripeCapacity","sixCapacity","reserveCapacity","probe","share"].includes(action))throw Error();
+  if(!["inbox","outbox","list","offers","held","capacity","index","primeIndex","stripeCapacity","sixCapacity","reserveCapacity","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
   if(["pull","read","reread","append","pick","seal","stage","share"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=16384))throw Error();
   if(helper!==undefined&&(action!=="send"||!hex(helper)))throw Error();
   if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>(stripe===true?12:2)||!helpers.every(hex)))throw Error();
@@ -1411,10 +1411,10 @@ async function contactAttachment(msg,changes){
   let proc,timer;
   try{
     if(action==="flow")return await advanceFileFlow(session,owner,check,value);
-    if(["pull","list","offers","pick","proof","capacity","index","stripeCapacity","sixCapacity","reserveCapacity","probe","share"].includes(action)){
-      if(voiceBusy())throw Error();
+    if(["pull","list","offers","pick","proof","capacity","index","primeIndex","stripeCapacity","sixCapacity","reserveCapacity","probe","share"].includes(action)){
+      if(voiceBusy()||(action==="primeIndex"&&profile!=="fast"))throw Error();
       const query=action==="probe"?{mode:"probe",id,origin}:action==="share"?{mode:"share",id,origin,part,span}:
-        ["offers","capacity","index","stripeCapacity","sixCapacity","reserveCapacity"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
+        ["offers","capacity","index","primeIndex","stripeCapacity","sixCapacity","reserveCapacity"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
         action==="pick"?{mode:"pick",id,part,span}:
         origin?{mode:"forward",origin,...(action==="pull"?{id,part,span}:{})}:
         action==="list"?{list:true}:{id,part,span};

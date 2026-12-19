@@ -176,11 +176,13 @@ async function main(){
       }
       const lane=sources.findIndex(p=>p.device===value.device),span=value.span??1;
       if(lane<0||waiting.has(lane)||waiting.size>=2||
-         (key!=="index"&&(key!=="pull"||value.id!==cfg.id)))throw Error();
+         (key!=="index"&&key!=="primeIndex"&&(key!=="pull"||value.id!==cfg.id)))throw Error();
       return [await new Promise(resolve=>{
-        const count=key==="index"?0:span;
+        const prime=key==="primeIndex";
+        if(prime&&(value.id||value.origin||value.part!==undefined))throw Error();
+        const count=key==="index"||prime?0:span;
         waiting.set(lane,{resolve,span:count});
-        write(Buffer.from([lane,count,value.part>>8,value.part&255]));
+        write(Buffer.from([lane,count,value.part>>8,prime?1:value.part&255]));
       })];
     }};
     const transfer=fileTransfer("fast",cfg.peer.person.id,cfg.peer.device,signal,"dm",undefined,true);
@@ -202,6 +204,9 @@ async function main(){
       }
       return answer;
     }
+    // Секундомер запущен до начала подготовки. Не добавляем в измерение
+    // искусственное время раздумья зрителя.
+    const warming=transfer.prepareVideoRoutes();
     let offer;
     // Повторный опрос, как у открытого списка в ContactFiles. В замер входят
     // все ожидания и неудачные запросы. Отправитель уже отключён.
@@ -212,7 +217,10 @@ async function main(){
       if(offer&&new Set(offer.sources.map(s=>s.lane)).size>=4)break;
     }
     if(offer?.kind!=="film"||offer.size!==size||offer.delivery?.scope!=="dm")throw Error();
-    bridge({phase:"indexed",content:"",partial:offer.partial===true,count:offer.sources.length});
+    const routes=await warming;
+    if(routes.length!==2)throw Error();
+    bridge({phase:"indexed",content:"",partial:offer.partial===true,count:offer.sources.length,
+      prepared:routes.filter(Boolean).length});
     const movie=await transfer.watch(offer);
     for(const [at,reserve,quality,stalled] of [[0,0,-1,false],[8.001,7,-1,false],[16.001,14,-1,false],
         [32.5,0,-1,false],[8.25,0,2,false],[16.001,1,-1,true]]){

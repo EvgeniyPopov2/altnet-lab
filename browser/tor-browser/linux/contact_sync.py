@@ -844,6 +844,7 @@ class Sync:
         if len(self.keeper_streams)>=4:self.drop_stream(next(iter(self.keeper_streams)))
         # У оглавления оставляем время на ответы соседей и выбор зрителя.
         ttl=35 if isinstance(slot,tuple) and slot[3]=="index" else 12
+        if isinstance(slot,tuple) and slot[3]=="primeIndex":ttl=10
         timer=asyncio.get_running_loop().call_later(ttl,self.drop_stream,slot)
         self.keeper_streams[slot]=(reader,writer,left,timer)
 
@@ -863,6 +864,9 @@ class Sync:
                 and "part" in attachment and valid_id(attachment.get("id")) and valid_id(attachment.get("origin"))):
             slot=(chosen,p["dev"],p["key"],attachment["mode"],attachment["id"],attachment["origin"])
         listing=len(chosen)==3 and attachment=={"mode":"index"}
+        prepare=attachment=={"mode":"primeIndex"}
+        if prepare:check(len(chosen)==3 and cid is None and size is None and not via and not select)
+        prime=(chosen,p["dev"],p["key"],"primeIndex") if listing or prepare else None
         async def header(reader):
             # Во время параллельной выдачи через Tor заголовок может
             # стоять в очереди за данными другого хранителя.
@@ -870,7 +874,11 @@ class Sync:
             return await self.read(reader)
         async def begin():
             nonlocal w,left
-            saved=self.release_stream(slot) if slot else None
+            # Только локальная подсказка. До запроса списка не передаём
+            # ни идентификатор вложения, ни запрос на чтение.
+            if prepare and (prime in self.keeper_streams or len(self.keeper_streams)>=4):
+                return None,0
+            saved=self.release_stream(prime) if listing else self.release_stream(slot) if slot else None
             if not saved and slot and slot[3]=="forward":
                 # Только тот же удостоверенный TLS, устройство и ключ пары.
                 indexed=next((k for k in self.keeper_streams if k[:3]==slot[:3] and
@@ -891,6 +899,12 @@ class Sync:
             check_route()
             p["slice_route"]=chosen if response.get("slices") is True else None
             if permitted is not None:check(response.get("slices") is True)
+            if prepare:
+                if (response.get("parts1") is True and response.get("index1") is True
+                        and self.copies.window.allows() and len(self.keeper_streams)<4):
+                    self.save_stream(prime,reader,w,16)
+                    w=None
+                return None,0
             if response.get("parts1") is True and (slot or (listing and response.get("index1") is True)):
                 left=16
             return await request(reader,response.get("slices") is True)
@@ -917,6 +931,9 @@ class Sync:
             # При нескольких источниках ограничиваем только ожидание заголовка.
             # Для самого архива сохраняем полный срок передачи.
             reader,length=await asyncio.wait_for(begin(),setup_timeout)
+            if prepare:
+                check_route()
+                return b"1" if prime in self.keeper_streams else b"0"
             async def body():
                 data=bytearray()
                 while len(data)<length:

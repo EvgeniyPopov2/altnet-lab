@@ -437,6 +437,54 @@ class Streams(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.TimeoutError):
             await keeper_client.retrieve(SimpleNamespace(sync=c,idle=lambda:True),peer,self.q)
 
+    async def test_prepared_login_is_single_use_and_scoped(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        c=sync.Sync.__new__(sync.Sync)
+        c.keeper_streams={}
+        c.self_device=self.origin
+        window=SimpleNamespace(require_budget=AsyncMock(),allows=lambda:True,debit=AsyncMock(),
+                               resources=SimpleNamespace(read=AsyncMock(return_value=b"[]")))
+        c.copies=SimpleNamespace(idle=lambda:True,window=window,incomingBytes=0)
+        peer=dict(dev=self.i,key=self.key,route=("201::4","9"*64,17923))
+        nonce="c"*64
+        proof=sync.b64(sync.mac(self.key,"copy-server:"+nonce+self.i+peer["route"][1]))
+        prime=dict(mode="primeIndex")
+        for supported,valid in [(True,False),(False,True),(True,True)]:
+            w=Writer()
+            c.open_peer=AsyncMock(return_value=(asyncio.StreamReader(),w))
+            c.read=AsyncMock(side_effect=[{"challenge":self.i},
+                dict(proof=proof if valid else "wrong",parts1=True,index1=supported),{"bytes":2}])
+            c.write=AsyncMock()
+            with patch.object(sync.secrets,"token_hex",return_value=nonce):
+                if not valid:
+                    with self.assertRaises(ValueError):await c.fetch_copy(peer,None,None,attachment=prime)
+                else:
+                    result=await c.fetch_copy(peer,None,None,attachment=prime)
+                    self.assertEqual(result,b"1" if supported else b"0")
+            self.assertEqual(c.write.await_count,1)
+            self.assertEqual(set(c.write.await_args.args[1]),{"nonce","copy1","tag","proof"})
+            if valid and supported:
+                self.assertFalse(w.closed)
+                self.assertEqual(await c.fetch_copy(peer,None,None,attachment=prime),b"1")
+                self.assertEqual(await c.fetch_copy(peer,None,None,attachment=dict(mode="index")),b"[]")
+                self.assertEqual(c.write.await_args.args[1],{"attachment":{"mode":"index"}})
+                self.assertEqual(c.open_peer.await_count,1)
+            self.assertTrue(w.closed)
+            self.assertFalse(c.keeper_streams)
+        with self.assertRaises(ValueError):
+            await c.fetch_copy(dict(peer,route=peer["route"][:2]),None,None,attachment=prime)
+
+    async def test_no_prime_on_direct_contact(self):
+        import keeper_client
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        peer=dict(dev=self.i,own=False,route=("201::4","9"*64),key=self.key)
+        c=SimpleNamespace(mail=None,fetch_copy=AsyncMock(),peers={self.i:peer})
+        result=await keeper_client.retrieve(SimpleNamespace(sync=c,idle=lambda:True),peer,dict(mode="primeIndex"))
+        self.assertEqual(result,b"0")
+        c.fetch_copy.assert_not_called()
+
     async def test_pool_expires_and_is_bounded(self):
         c=sync.Sync.__new__(sync.Sync)
         c.keeper_streams={}

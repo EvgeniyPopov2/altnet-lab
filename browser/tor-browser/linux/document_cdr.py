@@ -1,6 +1,7 @@
 """Local attachment quarantine. Only the isolated worker parses document formats."""
 import hashlib
 import json
+from contextlib import contextmanager, ExitStack
 from io import BytesIO
 import os
 from pathlib import Path
@@ -58,11 +59,49 @@ def isolate(scanner):
     for entry in ("ld.so.cache", "alternatives", "fonts", "libreoffice", "papersize", "localtime"):
         cmd += ["--ro-bind-try", "/etc/"+entry, "/etc/"+entry]
     if scanner:
-        cmd += ["--ro-bind", str(SCAN_DIR), str(SCAN_DIR),
+        cmd += ["--setenv", "GLIBC_TUNABLES", "glibc.malloc.tcache_count=0:glibc.malloc.arena_max=1:glibc.malloc.mxfast=0:glibc.malloc.trim_threshold=0:glibc.malloc.mmap_threshold=65536",
+                "--ro-bind", str(SCAN_DIR), str(SCAN_DIR),
                 "--ro-bind-try", "/etc/clamav/certs", "/etc/clamav/certs"]
     else:
         cmd += ["--ro-bind", str(Path(__file__).resolve()), "/worker.py"]
     return cmd
+
+
+@contextmanager
+def scan_slot():
+    """Один движок на домашний каталог. В очередь попадают только процессы AltNet."""
+    import fcntl,time
+    root=Path.home()/".local/share/altnet/attachments-v1"
+    root.mkdir(mode=0o700,parents=True,exist_ok=True)
+    require(root.resolve()==root)
+    flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+    # flock на каталогах не оставляет PID, путей и других файлов после сбоя.
+    # Родитель сообщает о спросе, отдельный каталог защищает сам движок.
+    with ExitStack() as stack:
+        def directory(d):
+            fd=os.open(d,flags)
+            stack.callback(os.close,fd)
+            require(os.fstat(fd).st_uid==os.getuid())
+            return fd
+        active=directory(root)
+        require(not os.fstat(active).st_mode&0o077)
+        queue=directory(root.parent)
+        def waiting():
+            try:fcntl.flock(queue,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:return True
+            fcntl.flock(queue,fcntl.LOCK_UN)
+            return False
+        deadline=time.monotonic()+65
+        for fd in (queue,active):
+            while True:
+                try:
+                    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    require(time.monotonic()<deadline)
+                    time.sleep(.05)
+        fcntl.flock(queue,fcntl.LOCK_UN)
+        yield waiting
 
 
 def scan(data):
@@ -71,11 +110,12 @@ def scan(data):
     if not all(any((SCAN_DIR/(name+suffix)).is_file() for suffix in (".cvd", ".cld"))
                for name in require_db):
         raise RuntimeError()
-    cmd = isolate(True)+["/usr/bin/clamscan", "--stdout", "--no-summary", "--official-db-only=yes",
+    cmd = isolate(True)+["/usr/bin/clamscan", "--stdout", "--no-summary", "--disable-cache", "--official-db-only=yes",
                          "--fail-if-cvd-older-than=7", "--alert-exceeds-max=yes", "--alert-encrypted=yes",
                          "--max-filesize=65M", "--max-scansize=160M", "--max-files=2048",
                          "--max-recursion=8", "--max-scantime=30000", "-"]
-    result = subprocess.run(cmd, input=data, capture_output=True, timeout=72, preexec_fn=lambda: limits(True))
+    with scan_slot():
+        result = subprocess.run(cmd, input=data, capture_output=True, timeout=72, preexec_fn=lambda: limits(True))
     if result.returncode == 1:
         raise Blocked()
     if result.returncode or result.stdout.strip() != b"stdin: OK" or result.stderr.strip():
@@ -335,12 +375,16 @@ STREAM_BLOCK=8*192*1024
 
 def stream_scan(source):
     source.seek(0)
-    tail=b""
+    # Перечитываем перекрытие из того же файла. Конкатенация здесь
+    # раньше удваивала память входного буфера на всём протяжении проверки.
+    offset=0
     while True:
-        chunk=source.read(60*MIB)
-        if not chunk:break
-        scan(tail+chunk)
-        tail=chunk[-65536:]
+        overlap=min(offset,65536)
+        source.seek(offset-overlap)
+        chunk=source.read(60*MIB+overlap)
+        if len(chunk)<=overlap:break
+        scan(chunk)
+        offset+=len(chunk)-overlap
         del chunk
 
 
@@ -486,14 +530,10 @@ def vod_build(raw,clean,kind,root):
     return stream_digest(clean,"film")
 
 
-def clip_worker(request,reply):
-    # Один сканер на открытый просмотр. Получает через pipe только
-    # фиксированное имя изолированного файла. Входы и выходы проверяются
-    # раздельно. Имя на tmpfs удаляем до записи первого фрагмента.
-    import select,tempfile,time
-    for name in ("main","daily"):
-        require(any((SCAN_DIR/(name+suffix)).is_file() for suffix in (".cvd",".cld")))
-    with tempfile.NamedTemporaryFile(dir="/dev/shm",delete=False) as sample:
+@contextmanager
+def clip_scanner():
+    import tempfile,select
+    with scan_slot() as waiting, tempfile.NamedTemporaryFile(dir="/dev/shm",delete=False) as sample:
         path=Path(sample.name)
         try:
             cmd=isolate(True)+["--ro-bind",str(path),"/clip","/usr/bin/stdbuf","-oL",
@@ -513,48 +553,71 @@ def clip_worker(request,reply):
                     sample.seek(0)
                     sample.truncate()
                 try:
-                    reply({"ok":True})
                     check(b"AltNet")
                     path.unlink()
-                    until=time.monotonic()+14400
-                    with tempfile.TemporaryFile(dir="/dev/shm") as raw,tempfile.TemporaryFile(dir="/dev/shm") as clean:
-                        left=0
-                        while True:
-                            msg=request()
-                            require(time.monotonic()<until)
-                            if left:
-                                require(msg=={"phase":"read"})
-                                block=clean.read(min(left,STREAM_BLOCK))
-                                require(block)
-                                left-=len(block)
-                                reply(block)
-                                continue
-                            if "n" in msg:
-                                n=msg["n"]
-                                require(type(n) is int and 0<n<=STREAM_BLOCK and raw.tell()+n<=VOD_MAX)
-                                chunk=sys.stdin.buffer.read(n)
-                                require(len(chunk)==n)
-                                raw.write(chunk)
-                                reply({"ok":True})
-                                continue
-                            require(msg=={"phase":"poll"} and raw.tell())
-                            raw.seek(0)
-                            check(raw.read())
-                            clean.seek(0)
-                            clean.truncate()
-                            stream_video(raw,clean,"webm",preview=True)
-                            raw.seek(0)
-                            raw.truncate()
-                            left=clean.seek(0,2)
-                            require(0<left<=VOD_MAX)
-                            clean.seek(0)
-                            check(clean.read())
-                            clean.seek(0)
-                            reply({"size":left})
+                    yield check,waiting
                 finally:
-                    p.kill()
+                    if p.poll() is None:
+                        p.stdin.close()
+                        try:p.wait(timeout=2)
+                        except subprocess.TimeoutExpired:p.kill()
         finally:
             path.unlink(missing_ok=True)
+
+
+def clip_worker(request,reply):
+    import select,tempfile,time
+    for name in ("main","daily"):
+        require(any((SCAN_DIR/(name+suffix)).is_file() for suffix in (".cvd",".cld")))
+    with ExitStack() as engine, tempfile.TemporaryFile(dir="/dev/shm") as raw, tempfile.TemporaryFile(dir="/dev/shm") as clean:
+        # Загрузка баз может идти одновременно с получением блока.
+        # Никакие данные не возвращаются до обеих проверок.
+        reply({"ok":True})
+        check,waiting=engine.enter_context(clip_scanner())
+        until=time.monotonic()+14400
+        left=0
+        while True:
+            # Протокол с подтверждением каждого кадра. Не удерживаем сканер
+            # за медленной сетью, если ещё один просмотр или документ ждёт.
+            while check and not left and not raw.tell():
+                if waiting():
+                    engine.close()
+                    check=None
+                    break
+                if select.select([sys.stdin.buffer],[],[],.5)[0]:break
+                require(time.monotonic()<until)
+            msg=request()
+            require(time.monotonic()<until)
+            if left:
+                require(msg=={"phase":"read"})
+                block=clean.read(min(left,STREAM_BLOCK))
+                require(block)
+                left-=len(block)
+                reply(block)
+                continue
+            if "n" in msg:
+                n=msg["n"]
+                require(type(n) is int and 0<n<=STREAM_BLOCK and raw.tell()+n<=VOD_MAX)
+                chunk=sys.stdin.buffer.read(n)
+                require(len(chunk)==n)
+                raw.write(chunk)
+                reply({"ok":True})
+                continue
+            require(msg=={"phase":"poll"} and raw.tell())
+            if not check:check,waiting=engine.enter_context(clip_scanner())
+            raw.seek(0)
+            check(raw.read())
+            clean.seek(0)
+            clean.truncate()
+            stream_video(raw,clean,"webm",preview=True)
+            raw.seek(0)
+            raw.truncate()
+            left=clean.seek(0,2)
+            require(0<left<=VOD_MAX)
+            clean.seek(0)
+            check(clean.read())
+            clean.seek(0)
+            reply({"size":left})
 
 
 def stream_clean(source,out,kind):

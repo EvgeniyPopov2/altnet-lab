@@ -294,6 +294,36 @@ describe("Вложения для одного устройства",()=>{
     expect(await fileTransfer("fast",a.person.id,a.device,c.signal).list("list")).toEqual([]);
     expect(await fileTransfer("fast",a.person.id,a.device,c.signal,scope).list("list")).toHaveLength(1);
   });
+  it.each(["ready","limited","busy","anon","scope","revoked"] as const)(
+    "подготовка открывает только проверенные пути без чтения контента (%s)",async mode=>{
+      const {receiver,a,b}=await pair();
+      const profile=mode==="anon"?"anon":"fast";
+      const controller=new AbortController();
+      const peers=Array.from("12345",digit=>({id:digit.repeat(64),devices:[{id:digit.repeat(64),revoked:digit==="2"}]}));
+      vi.spyOn(accountService,"fileContact").mockReturnValue({box:receiver,check:vi.fn(),owner:b.person.id,signal:controller.signal});
+      vi.spyOn(accountService,"getSnapshot").mockReturnValue({
+        profiles:{[profile]:{contacts:peers}},
+        reputation:{[profile]:peers.map(p=>({id:p.id,kind:"person",mark:p.id.startsWith("1")?"blocked":"trusted"}))}
+      } as unknown as ReturnType<typeof accountService.getSnapshot>);
+      const batch=vi.fn(async()=>[new TextEncoder().encode("1").buffer]);
+      vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+      const api=fileTransfer(profile,a.person.id,a.device,controller.signal,mode==="scope"?"group":"dm",undefined,true,
+        ()=>mode==="limited"?1:mode==="busy"?0:2);
+      if(mode==="revoked"){
+        controller.abort();
+        expect(()=>api.prepareVideoRoutes()).toThrow();
+      }else{
+        const expected=mode==="ready"?[true,true]:[];
+        expect(await api.prepareVideoRoutes()).toEqual(expected);
+        expect(await api.prepareVideoRoutes()).toEqual(expected);
+      }
+      expect(batch).toHaveBeenCalledTimes(mode==="ready"?2:0);
+      for(const [,rows] of batch.mock.calls as unknown as [string,{key:string;value:Record<string,string>}[]][]){
+        expect(rows[0].key).toBe("primeIndex");
+        expect(Object.keys(rows[0].value).sort()).toEqual(["device","issuer","profile"]);
+        expect(rows[0].value.device).toMatch(/^[345]/);
+      }
+    });
   it.each(["ready","duplicate","scope","bad","continue","anon"] as const)(
     "ранняя выдача только для подписанного видео и разных долей (%s)",async mode=>{
       const {sender,receiver,a,b}=await pair();

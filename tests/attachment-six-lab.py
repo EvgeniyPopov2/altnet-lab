@@ -459,6 +459,8 @@ class Run:
         proc=codec(dict(self.cfg["crypto"],action="film",ids=sorted(providers),id=i,size=self.size,lanes=6))
         indices=0
         missed=0
+        primed=0
+        prepared=0
         indexed=None
         early=False
         worker=subprocess.Popen([sys.executable,"-IBu",str(app/"Browser/altnet-linux/document_cdr.py"),"--stream"],
@@ -490,9 +492,10 @@ class Run:
                     assert [f["start"] for f in frames]==[0,8,16,32,8,16]
                     assert [f["height"] for f in frames[-2:]]==[240,120]
                     assert frames[0]["blocks"]<=3 and len(fetched)<self.total
-                    assert indexed and 4<=indices-missed<=indices<=30
+                    assert indexed and 4<=indices-missed<=indices<=30 and primed==2
                     return dict(frames=frames,verifiedHeader=True,gcm=True,verifiedClips=True,
                                 early=early,indices=indices,missedIndices=missed,indexSeconds=round(indexed,3),
+                                primes=primed,prepared=prepared,
                                 total=self.total,read=len(fetched),positions=sorted(fetched))
                 if op==250:
                     length=struct.unpack(">I",proc.stdout.read(4))[0]
@@ -503,6 +506,8 @@ class Run:
                     if phase=="indexed":
                         assert not active and not indexed and 4<=msg["count"]<=6
                         early=msg["partial"]
+                        prepared=msg["prepared"]
+                        assert 0<=prepared<=primed==2 and not fetched
                         indexed=time.monotonic()-before
                         response=b"true"
                     elif phase=="open":response=step(dict(kind="clip",receive=False,size=1))
@@ -537,7 +542,11 @@ class Run:
                     task=next(iter(ready))
                     lane,part,span=active.pop(task)
                     data=task.result()
-                    if not span:
+                    if not span and part==1:
+                        assert data in (b"0",b"1") and not fetched
+                        primed+=1
+                        proc.stdin.write(bytes([lane])+struct.pack(">I",1)+data)
+                    elif not span:
                         if data is None:
                             # Нулевая длина обозначает ошибку, а не пустой список.
                             missed+=1
@@ -556,7 +565,7 @@ class Run:
                     span,part=struct.unpack(">BH",proc.stdout.read(3))
                     assert lane in providers and len(active)<2 and all(x[0]!=lane for x in active.values())
                     assert 0<=part<self.total and 0<=span<=min(8,self.total-part)
-                    req=dict(mode="forward",id=i,origin=self.tags[6],part=part,span=span) if span else dict(mode="index")
+                    req=dict(mode="forward",id=i,origin=self.tags[6],part=part,span=span) if span else dict(mode="primeIndex" if part else "index")
                     active[asyncio.create_task(self.get(7,providers[lane],**req))]=(lane,part,span)
         finally:
             for task in active:task.cancel()

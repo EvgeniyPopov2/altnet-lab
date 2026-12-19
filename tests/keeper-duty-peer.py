@@ -59,12 +59,14 @@ async def main():
     if schedule=="film":assert cfg.get("video") and six and k==7 and a.size==8400001
     elif schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed","adaptive","routes","pipeline")
     reused_indices=0
+    reused_primes=0
     if schedule=="film":
         release=c.release_stream
         def observed(slot):
-            nonlocal reused_indices
+            nonlocal reused_indices,reused_primes
             result=release(slot)
             if result and slot[3]=="index":reused_indices+=1
+            if result and slot[3]=="primeIndex":reused_primes+=1
             return result
         c.release_stream=observed
     current=contextvars.ContextVar("current",default=None)
@@ -102,7 +104,7 @@ async def main():
     async def client_read(j,q):
         # Тот же диспетчер билетов и лимитов, что у WorkspaceRecords.
         # Без циклов повтора тестового транспорта.
-        listing=schedule=="film" and q=={"mode":"index"}
+        listing=schedule=="film" and q in ({"mode":"index"},{"mode":"primeIndex"})
         key=(j,-1,0) if listing else (j,q["part"],q["span"])
         assert schedule=="film" or key not in complete
         arg=dict(op="attachment",issuer=a.ids[j],device=a.ids[j])
@@ -151,6 +153,8 @@ async def main():
         if "span" in q:q["batch"]=1
         # Для просмотра даже список проходит через установленный FastCopies.
         # Недоступный источник не должен задерживать поиск других на 180 с.
+        if schedule=="film" and q=={"mode":"primeIndex"}:
+            return await client_read(j,q) or b"0"
         if schedule=="film" and q=={"mode":"index"}:return await client_read(j,q)
         if schedule in ("adaptive","routes","pipeline","film") and q.get("mode")=="forward":return await client_read(j,q)
         attempts=24 if resilient else 7
@@ -259,9 +263,10 @@ async def main():
                 result=await a.watch(cfg["order"],None,{j:j for j in cfg["read"]})
                 assert peak==2 and not active and not started
                 counts={j:sum(span for slot,_,span in delivered if slot==j) for j in cfg["read"]}
-                assert requests==result["indices"]+len(delivered)+len(failures)
+                assert requests==result["primes"]+result["indices"]+len(delivered)+len(failures)
+                assert reused_primes<=result["prepared"]<=2
                 reply(download=result,peak=peak,requests=requests,failures=len(failures),blocksByRole=counts,
-                      reusedIndices=reused_indices,dials=dials,seconds=round(time.monotonic()-before,2),
+                      reusedIndices=reused_indices,reusedPrimes=reused_primes,dials=dials,seconds=round(time.monotonic()-before,2),
                       indexSeconds=result["indexSeconds"])
                 return
             if six:
