@@ -124,7 +124,7 @@ async def serve(root,ip,slot,count,*,six=False,lane=None,large=False):
         print("AltNet QA standalone service ready without a client",flush=True)
         order=await slot("take",timeout=600)
         if six:assert order["lane"]==lane
-        deadline=time.monotonic()+(2160 if large else 880 if six else 600)
+        deadline=time.monotonic()+(2160 if large else 1200 if video else 880 if six else 600)
         while time.monotonic()<deadline:
             row=command("status",id=order["id"],lane=order["lane"],six=six)
             if row["ready"]:break

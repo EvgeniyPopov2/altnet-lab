@@ -45,6 +45,9 @@ def worker(c,directory,config):
         h=hashlib.sha256(tar.read_bytes()).hexdigest()
         assert six.run(c,f'cd {root} && test "$(sha256sum node.tar.xz|cut -d" " -f1)" = {h} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',120)=="v24.13.0"
         duration,quiet_limit=(2400,1250) if config.get("large") else (1000,600)
+        # Первичная раскладка шести долей включает выбор маршрутов и
+        # обработку видео. Не обрываем последнюю передачу общим таймером.
+        if config.get("video") and config["n"]==1:duration=1550
         i,o,e=c.exec_command(f"cd {root} && HOME={root} TMPDIR={root} timeout {duration} python3 -IBu peer.py",timeout=quiet_limit)
         def send(**row):
             i.write(json.dumps(row)+"\n")

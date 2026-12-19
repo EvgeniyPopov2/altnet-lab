@@ -10,21 +10,37 @@ assert.equal(fixture.toString("ascii",0,8),"ALTVOD1\n");
 const bundle=await build({stdin:{contents:`
 import {createRoot} from "react-dom/client";
 import {TransferList} from "./src/components/identity/ContactFiles";
-import {privateFilm} from "./src/core/identity/privateFilm";
+import {privateFilm,previewSession} from "./src/core/identity/privateFilm";
 import {PART} from "./src/core/identity/attachmentCrypto";
 window.startFixture=(b64)=>{
   const raw=Uint8Array.from(atob(b64),s=>s.charCodeAt(0));
   window.reads=[]; window.parts=[]; window.stops=0;
+  window.pendingIndex=false; window.early=false;
+  window.opened=0; window.released=0; window.suspends=0;
   window.stub=()=>({
-    list:async kind=>kind==="list"?[{id:"fixture",size:raw.length,kind:"film",count:0}]:[],
-    watch:async()=>{
+    list:async (kind,direct,offer)=>{
+      if(kind!=="list")return [];
+      const items=[{id:"fixture",size:raw.length,kind:"film",count:0}];
+      if(innerWidth<800&&offer){
+        window.pendingIndex=true;
+        window.early=await offer(items.map(item=>({...item,partial:true})));
+        window.pendingIndex=false;
+      }
+      return items;
+    },
+    watch:async item=>{
+      if(window.pendingIndex||!!item.partial!==window.early)throw Error();
+      const session=previewSession({
+        async beginPreview(){window.opened++},
+        async close(){window.released++}
+      });
       const reader=privateFilm(raw.length,async(i,n)=>{
         window.reads.push([i,n]);
         await new Promise(resolve=>setTimeout(resolve,window.delay));
         return raw.slice(i*PART,n*PART).buffer;
-      },async x=>x.slice(),()=>{},()=>{window.stops++});
-      return {...reader,part:async(...a)=>{
-        const part=await reader.part(...a);
+      },async x=>x.slice(),()=>{},()=>{window.stops++;session.dispose()});
+      return {...reader,suspend(){window.suspends++;session.suspend()},part:async(...a)=>{
+        const part=await session.run(()=>reader.part(...a));
         window.parts.push([part.start,part.quality]);
         return part;
       }};
@@ -100,6 +116,16 @@ try{
       }
       const first=await wait(s=>s.time>.2&&s.decoded>0&&s.ranges[0]?.[1]>15);
       assert(first.time<8&&first.height===180);
+      assert.equal(await page.evaluate(()=>window.early),width<800);
+      // Чужое сообщение не должно прерывать проверку. Пауза самого
+      // проигрывателя завершает проверку сразу после текущего запроса.
+      await page.evaluate(()=>window.postMessage({type:"altnet.private-idle",id:0},"*"));
+      await page.waitForTimeout(100);
+      assert.equal(await page.evaluate(()=>window.suspends),0);
+      await video.evaluate(v=>v.pause());
+      await page.waitForFunction(()=>window.suspends===1&&window.opened===window.released);
+      await video.evaluate(v=>v.play());
+      await wait(s=>s.time>first.time+.15&&!s.paused);
       // На широком экране проходим две границы непрерывно, в режиме «Авто».
       const auto=width>800?await wait(s=>s.time>16.5&&s.time<23&&s.height===240&&s.decoded>first.decoded):null;
       assert.deepEqual(await menu.locator("option").allTextContents().then(x=>x.slice(1)),["120p","180p","240p"]);
@@ -113,7 +139,9 @@ try{
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       await page.getByText("Закрыть просмотр").click();
       await page.waitForFunction(()=>window.stops===1);
-      const stats=await page.evaluate(()=>({reads:window.reads,parts:window.parts}));
+      const stats=await page.evaluate(()=>({reads:window.reads,parts:window.parts,
+        early:window.early,opened:window.opened,released:window.released,suspends:window.suspends}));
+      assert(stats.opened>=2&&stats.opened===stats.released&&stats.suspends>=1);
       assert(stats.parts.some(([at,q])=>at===(auto?40:32)&&q===2));
       assert(stats.reads.every(([a,b])=>a>=0&&b<43));
       assert.equal(await page.locator("iframe").count(),0);
