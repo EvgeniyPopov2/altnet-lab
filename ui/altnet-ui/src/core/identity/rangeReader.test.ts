@@ -112,6 +112,38 @@ describe("Параллельное чтение диапазонов",()=>{
     expect(requests).toBe(count);
   });
 
+  it("использует свободный маршрут до истечения срока простоя, не продлевая его",async()=>{
+    vi.useFakeTimers();
+    const start=Date.now();
+    vi.spyOn(performance,"now").mockImplementation(()=>Date.now()-start);
+    const streams=new Map<Provider,{expires:number;left:number}>();
+    let dials=0,blocks=0,received=0;
+    async function read(p:Provider,_part:number,span:number){
+      const stream=streams.get(p);
+      const reuse=stream&&stream.expires>Date.now()&&stream.left>0;
+      if(!reuse)dials++;
+      await wait(550+1500*span+(reuse?0:4300));
+      streams.set(p,{expires:Date.now()+12000,left:reuse?stream.left-1:15});
+      received+=span;
+      return bytes(span);
+    }
+    const job=async()=>{
+      const window=new DownloadWindow(check);
+      for await(const row of readRanges({peers,check,window,lanes:6,from:0,total:342,read})){
+        expect(row.part).toBe(blocks);
+        blocks+=row.span;
+      }
+    };
+    const done=job();
+    await vi.runAllTimersAsync();
+    await done;
+    expect(blocks).toBe(342);
+    expect(received).toBe(4*blocks);
+    // Воспроизводим переход на холодные соединения при опережении.
+    // Бюджет в 64 открытия оставляет запас к стабильному режиму.
+    expect(dials).toBeLessThanOrEqual(64);
+  });
+
   it.each([
     {delay:[500,370,230,200],bound:false},
     {delay:[850,100,100,100],bound:true}

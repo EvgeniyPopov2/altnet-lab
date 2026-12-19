@@ -77,12 +77,18 @@ export async function* readRanges({peers,lanes,from,total,window,read,slots=()=>
       if(distinct.size+range.done.size+range.pending.size===need)break;
     }
     const group=[...distinct.values()];
-    // Для опережающего чтения берём самый быстрый свободный путь.
-    // Долгие ответы текущей порции перекрываем остальными чтениями.
-    if(range===ranges[0]){
-      const cost=(p:Provider)=>window.times.get(p)?.duration??0;
-      group.sort((a,b)=>cost(b)-cost(a));
-    }
+    // В выбранной по скорости группе сначала используем соединение,
+    // которому грозит закрытие за 12 с простоя. Транспорт сам решает,
+    // можно ли повторно использовать поток. Для остальных начинаем
+    // долгие чтения текущей порции раньше, следующую берём по скорости.
+    const now=performance.now();
+    const cost=(p:Provider)=>window.times.get(p)?.duration??0;
+    const reserve=Math.max(3000,11000-Math.max(...group.map(cost)));
+    const urgent=(p:Provider)=>{
+      const age=now-(window.times.get(p)?.finished??-Infinity);
+      return age>=reserve&&age<12000?age:0;
+    };
+    group.sort((a,b)=>urgent(b)-urgent(a)||(range===ranges[0]?cost(b)-cost(a):0));
     return group[0];
   }
   function start(range:Range,peer:Provider){
