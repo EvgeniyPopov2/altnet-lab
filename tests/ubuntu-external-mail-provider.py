@@ -2,6 +2,10 @@
 import asyncio
 import base64
 import datetime
+import email.policy
+from email.parser import BytesParser
+import shlex
+import urllib.parse
 import ipaddress
 import json
 import os
@@ -27,7 +31,7 @@ def certificate(tmp):
           .serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(hours=8))
           .not_valid_after(now+datetime.timedelta(hours=8))
           .add_extension(x509.BasicConstraints(ca=False,path_length=None),critical=True)
-          .add_extension(x509.SubjectAlternativeName([x509.DNSName(h+".mail.test") for h in ["imap","smtp"]]),critical=False)
+          .add_extension(x509.SubjectAlternativeName([x509.DNSName(h+".mail.test") for h in ["imap","smtp","id"]]),critical=False)
           .sign(key,hashes.SHA256()))
     pem=cert.public_bytes(serialization.Encoding.PEM)
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -43,8 +47,21 @@ async def serve():
     config=json.loads(sys.stdin.readline())
     names=("north@mail.test","south@mail.test")
     auth=dict(zip(names,config["passwords"],strict=True))
-    boxes={k:[] for k in names}
-    stats=dict(sent=0,read=0,login=0,denied=0)
+    boxes={k:{f:{} for f in ("INBOX","Sent","Drafts","Junk")} for k in names}
+    devices,tokens={},set()
+    stats=dict(sent=0,read=0,login=0,denied=0,moved=0,copied=0,oauth=0,starttls=0,unsafe=0)
+    def add(user,key,data):
+        folder=boxes[user][key]
+        folder[1+max(folder,default=0)]=data
+
+    def oauth_login(data):
+        msg=base64.b64decode(data,validate=True).decode("ascii")
+        parts=msg.split("\x01")
+        if len(parts)==4 and parts[0]=="user="+names[0] and parts[1].startswith("auth=Bearer ") and parts[1][12:] in tokens:
+            stats["login"]+=1
+            return names[0]
+        stats["denied"]+=1
+        return None
     peer=ipaddress.IPv6Address(config["gateway"])
     assert peer in ipaddress.IPv6Network("200::/8")
     with tempfile.TemporaryDirectory(dir="/dev/shm") as tmp:
@@ -68,19 +85,82 @@ async def serve():
             return line[:-2].decode("ascii")
 
         user=rcpt=None
-        if kind=="smtp":
+        if kind=="oauth":
+            method,path,_=(await get()).split()
+            assert method=="POST"
+            headers={}
+            while True:
+                line=await get()
+                if not line:break
+                k,v=line.split(":",1)
+                headers[k.lower()]=v.strip()
+            length=int(headers["content-length"])
+            assert 0<length<8192 and headers["host"] in ("id.mail.test","id.mail.test:443")
+            form=urllib.parse.parse_qs((await reader.readexactly(length)).decode("ascii"))
+            assert form["client_id"]==["test-altnet"]
+            status="200 OK"
+            if path=="/oauth2/device_authorization":
+                assert form["scope"]==["imap smtp"]
+                device=secrets.token_urlsafe(27)
+                devices[device]=0
+                body=dict(verification_uri="https://id.mail.test/activate",expires_in=300,
+                          interval=1,device_code=device,user_code="TEST-CODE")
+            else:
+                assert path=="/oauth2/token"
+                assert form["grant_type"]==["urn:ietf:params:oauth:grant-type:device_code"]
+                device=form["device_code"][0]
+                assert device in devices
+                if devices[device]==0:
+                    devices[device]=1
+                    status="400 Bad Request"
+                    body={"error":"authorization_pending"}
+                else:
+                    # Одобрение имитируется только для одноразового адреса .test.
+                    del devices[device]
+                    token=secrets.token_urlsafe(40)
+                    tokens.add(token)
+                    stats["oauth"]+=1
+                    body=dict(token_type="Bearer",expires_in=600,access_token=token)
+            raw=json.dumps(body).encode()
+            put("HTTP/1.1 "+status)
+            put("Content-Type: application/json")
+            put("Content-Length: "+str(len(raw)))
+            put("Connection: close")
+            put("")
+            writer.write(raw)
+            await writer.drain()
+            return
+        if kind in ("smtp","submission"):
+            secure=kind=="smtp"
             put("220 smtp.mail.test ready")
             while True:
                 s=await get()
-                if s=="ehlo mail.invalid" or s=="EHLO mail.invalid":
+                if s.lower()=="ehlo mail.invalid":
                     put("250-smtp.mail.test")
-                    put("250 AUTH PLAIN")
-                elif s.startswith("AUTH PLAIN "):
-                    _,u,p=base64.b64decode(s.split()[-1],validate=True).decode().split("\0")
-                    if not verify(u,p):
+                    put("250 AUTH PLAIN XOAUTH2" if secure else "250 STARTTLS")
+                elif not secure and s=="STARTTLS":
+                    put("220 Ready for TLS")
+                    await writer.drain()
+                    if hasattr(writer,"start_tls"):
+                        await writer.start_tls(ctx,ssl_handshake_timeout=10)
+                    else:
+                        # Python 3.10 в Ubuntu 22.04.
+                        transport=writer.transport
+                        writer._transport=await asyncio.get_running_loop().start_tls(
+                            transport,transport.get_protocol(),ctx,server_side=True,ssl_handshake_timeout=10)
+                    secure=True
+                    stats["starttls"]+=1
+                elif not secure:
+                    stats["unsafe"]+=1
+                    return
+                elif s.startswith("AUTH "):
+                    if s.startswith("AUTH PLAIN "):
+                        _,u,p=base64.b64decode(s.split()[-1],validate=True).decode().split("\0")
+                        user=u if verify(u,p) else None
+                    elif s.startswith("AUTH XOAUTH2 "):user=oauth_login(s.split()[-1])
+                    if not user:
                         put("535 Denied")
                         return
-                    user=u
                     put("235 OK")
                 elif user and s.lower()==f"mail from:<{user}>":
                     put("250 OK")
@@ -90,8 +170,10 @@ async def serve():
                 elif user and rcpt in boxes and s.lower()=="data":
                     put("354 Send")
                     data=await reader.readuntil(b"\r\n.\r\n")
-                    if len(data)>8*1024**2 or len(boxes[rcpt])>=40:return
-                    boxes[rcpt].append(data[:-3].replace(b"\r\n..",b"\r\n."))
+                    if len(data)>8*1024**2 or len(boxes[rcpt]["INBOX"])>=40:return
+                    packet=data[:-3].replace(b"\r\n..",b"\r\n.")
+                    if b"Subject: QA spam" in packet:packet=b"X-Spam-Flag: YES\r\n"+packet
+                    add(rcpt,"INBOX",packet)
                     stats["sent"]+=1
                     put("250 queued")
                     return
@@ -100,33 +182,85 @@ async def serve():
                     return
                 await writer.drain()
         put("* OK imap.mail.test ready")
+        folder=None
+        writable=False
         while True:
-            tag,cmd,*args=(await get()).split(" ")
-            if cmd=="CAPABILITY":put("* CAPABILITY IMAP4rev1")
-            elif cmd=="LOGIN":
-                u,p=args
-                if not verify(u,p.strip('"')):
+            command=await get()
+            tag,cmd,*args=command.split(" ")
+            if cmd=="CAPABILITY":put("* CAPABILITY IMAP4rev1 AUTH=XOAUTH2 MOVE SPECIAL-USE")
+            elif cmd in ("LOGIN","AUTHENTICATE"):
+                if cmd=="LOGIN":
+                    u,p=args
+                    user=u if verify(u,p.strip('"')) else None
+                else:
+                    assert args==["XOAUTH2"]
+                    put("+ ")
+                    user=oauth_login(await get())
+                if not user:
                     put(tag+" NO Denied")
                     return
-                user=u
             elif cmd=="LOGOUT":
                 put("* BYE")
                 put(tag+" OK")
                 return
-            elif user and cmd=="EXAMINE" and args==["INBOX"]:
-                put(f"* {len(boxes[user])} EXISTS")
-                put("* OK [UIDVALIDITY 417] Valid")
-            elif user and cmd=="FETCH" and "BODY.PEEK[HEADER.FIELDS" in " ".join(args):
-                a,b=map(int,args[0].split(":"))
-                assert 1<=a<=b<=len(boxes[user]) and b-a<20
-                for uid in range(a,b+1):
-                    raw=boxes[user][uid-1].split(b"\r\n\r\n")[0]+b"\r\n\r\n"
+            elif user and cmd=="LIST":
+                for key in boxes[user]:
+                    flag="\\"+key if key in ("Drafts","Junk","Sent") else ""
+                    put(f'* LIST ({flag}) "/" "{key}"')
+            elif user and cmd=="CREATE":
+                key=shlex.split(command)[2]
+                assert key not in boxes[user] and re.fullmatch(r"[a-zA-Z0-9 ,+&-]+",key)
+                boxes[user][key]={}
+            elif user and cmd in ("EXAMINE","SELECT"):
+                key=shlex.split(command)[2]
+                folder=boxes[user][key]
+                writable=cmd=="SELECT"
+                put(f"* {len(folder)} EXISTS")
+                put(f"* OK [UIDVALIDITY {417+list(boxes[user]).index(key)}] Valid")
+            elif user and cmd=="APPEND":
+                key=shlex.split(command)[2]
+                assert key=="Sent" and "\\Seen" in command
+                length=int(args[-1][1:-1])
+                assert 0<length<=8*1024**2
+                put("+ Ready")
+                raw=await reader.readexactly(length)
+                assert await get()==""
+                add(user,key,raw)
+                stats["copied"]+=1
+            elif user and cmd=="UID" and args[0]=="SEARCH":
+                assert args[1:4]==["CHARSET","UTF-8","TEXT"]
+                length=int(args[-1][1:-1])
+                assert 0<length<=600
+                put("+ Continue")
+                query=(await reader.readexactly(length)).decode().lower()
+                assert await get()==""
+                matches=[]
+                for uid,data in folder.items():
+                    msg=BytesParser(policy=email.policy.default).parsebytes(data)
+                    body=msg.get_body(preferencelist=("plain",))
+                    if query in (str(msg["subject"])+" "+(body.get_content() if body else "")).lower():matches.append(str(uid))
+                put("* SEARCH "+" ".join(matches))
+            elif user and cmd=="UID" and args[0]=="MOVE":
+                assert writable
+                dest=shlex.split(command)[4]
+                assert dest in boxes[user]
+                raw=folder.pop(int(args[1]))
+                add(user,dest,raw)
+                stats["moved"]+=1
+            elif user and cmd in ("UID","FETCH") and "BODY.PEEK[HEADER.FIELDS" in command:
+                if cmd=="FETCH":
+                    a,b=map(int,args[0].split(":"))
+                    assert 1<=a<=b<=len(folder) and b-a<20
+                    ids=list(folder)[a-1:b]
+                else:ids=list(map(int,args[1].split(",")))
+                for uid in ids:
+                    raw=folder[uid].split(b"\r\n\r\n")[0]+b"\r\n\r\n"
                     put(f"* {uid} FETCH (BODY[HEADER.FIELDS (FROM SUBJECT DATE)]<0> "+"{"+str(len(raw))+"}")
                     writer.write(raw)
                     put(f" UID {uid})")
             elif user and cmd=="UID" and args[0]=="FETCH" and args[3]=="BODY.PEEK[]<0.8388609>)":
                 uid=int(args[1])
-                raw=boxes[user][uid-1]
+                raw=folder[uid]
                 stats["read"]+=1
                 put(f"* {uid} FETCH (UID {uid} BODY[]<0> "+"{"+str(len(raw))+"}")
                 writer.write(raw)
@@ -136,7 +270,6 @@ async def serve():
                 return
             put(tag+" OK done")
             await writer.drain()
-
     async def connection(reader,writer,kind):
         try:await asyncio.wait_for(protocol(reader,writer,kind),35)
         except (EOFError,ConnectionError,asyncio.TimeoutError):pass
@@ -144,11 +277,11 @@ async def serve():
             writer.close()
 
     servers=[]
-    for fd,kind,port in zip(config["fds"],["smtp","imap"],[465,993],strict=True):
+    for fd,kind,port in zip(config["fds"],["smtp","imap","oauth","submission"],[465,993,443,587],strict=True):
         sock=socket.socket(fileno=fd)
         assert sock.getsockname()[1]==port and ipaddress.IPv6Address(sock.getsockname()[0]) in ipaddress.IPv6Network("200::/8")
         assert sock.getsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,32)==b"tun0\0"
-        servers.append(await asyncio.start_server(lambda r,w,k=kind:connection(r,w,k),sock=sock,ssl=ctx,limit=9*1024**2))
+        servers.append(await asyncio.start_server(lambda r,w,k=kind:connection(r,w,k),sock=sock,ssl=None if kind=='submission' else ctx,limit=9*1024**2))
     print(json.dumps({"pem":base64.b64encode(pem).decode()}),flush=True)
     await asyncio.get_running_loop().run_in_executor(None,sys.stdin.readline)
     for server in servers:server.close()

@@ -59,7 +59,7 @@ import os,socket,sys,ipaddress
 socks=[]
 ip=sys.argv[1]
 assert ipaddress.IPv6Address(ip) in ipaddress.IPv6Network('200::/8')
-for port in (465,993):
+for port in (465,993,443,587):
  sock=socket.socket(socket.AF_INET6,socket.SOCK_STREAM)
  sock.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,b'tun0\\0')
  sock.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,1)
@@ -111,7 +111,7 @@ def snapshot():
 assert re.fullmatch('altnet_mail_qa_[0-9a-f]{12}',tag)
 if action=='add':
  assert not any(tag in str(row) for row in snapshot())
- assert ports in ('17948','465, 993')
+ assert ports in ('17948','465, 993, 443, 587')
  for ip in (src,dst):assert ipaddress.IPv6Address(ip) in ipaddress.IPv6Network("200::/8")
  change(f'add set {table} {tag} {{ type ipv6_addr; flags timeout; timeout 10m; }}\\nadd element {table} {tag} {{ {src} }}\\ninsert rule {table} from_mesh iifname "tun0" ct state new ip6 saddr @{tag} ip6 daddr {dst} tcp dport {{ {ports} }} accept comment "{tag}"\\n')
 else:
@@ -148,8 +148,8 @@ def services(clients):
    line=b.readline()
    if not line:raise ValueError(d.read().decode()[-400:])
    pem=base64.b64decode(json.loads(line)['pem'])
-   args=[tmp2+'/gateway.py','--listen',addresses[2],'--interface','tun0','--client',addresses[1],'--smtp','smtp.mail.test','--imap','imap.mail.test','--imap','wrong.mail.test']
-   for h in ('smtp','imap','wrong'):args+=['--pin',h+'.mail.test='+addresses[3]]
+   args=[tmp2+'/gateway.py','--listen',addresses[2],'--interface','tun0','--client',addresses[1],'--smtp','smtp.mail.test','--imap','imap.mail.test','--imap','wrong.mail.test','--oauth','id.mail.test','--submission','smtp.mail.test']
+   for h in ('smtp','imap','wrong','id'):args+=['--pin',h+'.mail.test='+addresses[3]]
    control="""import subprocess,sys
 p=subprocess.Popen(['python3','-IBu']+sys.argv[1:],stdin=subprocess.DEVNULL)
 try:sys.stdin.readline()
@@ -163,24 +163,28 @@ finally:
      i.channel.shutdown_write()
      raise ValueError(e.read().decode()[-400:])
     print('node2 gateway and node3 TLS provider ready',flush=True)
-    with permit(clients,2,"17948"),permit(clients,3,"465, 993"):yield pem
+    with permit(clients,2,"17948"),permit(clients,3,"465, 993, 443, 587"):yield pem
    finally:
     i.channel.shutdown_write()
     assert o.channel.recv_exit_status()==0
   finally:
    a.channel.shutdown_write()
    result=b.read().decode().strip()
-   if result:print('node3',json.loads(result),flush=True)
+   if result:
+    stats=json.loads(result)
+    print("node3",stats,flush=True)
+    assert stats['unsafe']==0
+    (out/'server.json').write_text(json.dumps(stats))
    if b.channel.recv_exit_status():print('provider failed',d.read().decode()[-190:])
 def test(c,base,pem,mode):
  original=run(c,"sha256sum "+ca)
  with c.open_sftp() as sf:sf.putfo(io.BytesIO(pem),base+"/test.pem",file_size=len(pem))
  pref='sudo -n unshare --mount --propagation private python3 -IBu -c '+shlex.quote(mount)+' '+base+'/test.pem '
  gateway=addresses[2]
- def call(user,op,expected=None,system=False,profile="fast",bad=False,over=None,**args):
+ def call(user,op,expected=None,system=False,profile="fast",bad=False,over=None,secret=None,**args):
   box=dict(gateway=gateway,email=names[user],imap="imap.mail.test",smtp="smtp.mail.test")
   if over:box.update(over)
-  task=dict(profile=profile,box=box,password=secrets.token_hex(14) if bad else passwords[user],request=dict(op=op,**args))
+  task=dict(profile=profile,box=box,password=secrets.token_hex(14) if bad else (passwords[user] if secret is None else secret),request=dict(op=op,**args))
   res=pipe(c,('' if system else pref)+'python3 -IBu '+worker,task)
   assert res.get('error')==expected,(op,res.get('error','success'),expected)
   return res
@@ -208,6 +212,36 @@ def test(c,base,pem,mode):
    call(receiver,'read','invalid',uid=ref['uid'],validity=ref['validity']+1)
   call(1,'send','refused',to='nobody@mail.test',subject='refusal',text='test')
   report=dict(anonymousDenied=True,certificateUntrustedDenied=True,hostnameMismatchDenied=True,unlistedHostDenied=True,badPasswordDenied=True,altRecipientDenied=True,twoDirections=True,textAndAttachments=True,validityChecked=True,smtpRejectedUnknown=True)
+  oauth=dict(auth="domain",clientId="test-altnet")
+  call(0,"authorize","invalid",secret="",over=oauth,profile="anon")
+  call(0,"authorize","invalid",secret="",over={**oauth,"smtp":"other.mail.test"})
+  ticket=call(0,"authorize",secret="",over=oauth)
+  assert ticket["site"]=="https://id.mail.test/activate" and ticket["code"]=="TEST-CODE"
+  def poll():
+   __import__("time").sleep(ticket["interval"])
+   return call(0,"poll",secret="",over=oauth,device=ticket["device"])
+  assert poll()=={"wait":"authorization_pending"}
+  token=poll()["token"]
+  def authorized(op,**args):return call(0,op,over=oauth,secret=token,**args)
+  call(1,"open","auth",over=oauth,secret=token)
+  folders=authorized("open")["folders"]
+  assert {x["kind"] for x in folders}=={"inbox","drafts","sent","junk"}
+  result=authorized("send",to=names[1],subject="QA spam",text="Уникальная фраза",sentFolder="Sent")
+  assert result["accepted"] and result["copied"]
+  sent=authorized("list",folder="Sent",query="Уникальная фраза")
+  assert sent["count"]==1 and sent["items"][0]["subject"]=="QA spam"
+  assert authorized("list",folder="Sent",query="другое")["count"]==0
+  suspect=call(1,"list",query="Уникальная фраза")
+  assert suspect["items"][0]["hints"] and suspect["move"]
+  created=call(1,"create",label="Мои заметки")
+  key=next(f["key"] for f in created["folders"] if f["label"]=="Мои заметки")
+  assert call(1,"move",dest=key,uid=suspect["items"][0]["uid"],validity=suspect["validity"])["moved"]
+  assert call(1,"list",query="Уникальная фраза")["count"]==0
+  moved=call(1,"list",folder=key)
+  assert moved["count"]==1
+  assert call(1,"read",folder=key,uid=moved["items"][0]["uid"],validity=moved["validity"])["text"]=="Уникальная фраза"
+  report.update(oauthPending=True,oauthMailboxMismatchDenied=True,oauthViaGateway=True,oauthAnonymousDenied=True,
+                starttls=True,providerBound=True,folders=True,utf8Search=True,sentAppend=True,spamFlag=True,createMove=True)
   print(report,flush=True)
   (out/'wire.json').write_text(json.dumps(report,indent=2))
  if 'ui' in mode:
@@ -231,11 +265,11 @@ if __name__=="__main__":
   assert all(run(c,"hostname")=="node"+str(n) for n,c in clients.items())
   assert len({run(c,"cat /opt/altnet-browser/BUILD-SHA256") for c in clients.values()})==1
   assert all(not run(c,"who") for c in clients.values())
-  for n,port in ((2,17948),(3,465),(3,993)):
+  for n,port in ((2,17948),(3,465),(3,993),(3,443),(3,587)):
    assert not run(clients[n],"ss -H -ltn 'sport = :"+str(port)+"'")
   with services(clients) as pem,directory(clients[1]) as folder:
    test(clients[1],folder,pem,["wire","ui"])
-  for n,port in ((2,17948),(3,465),(3,993)):
+  for n,port in ((2,17948),(3,465),(3,993),(3,443),(3,587)):
    assert not run(clients[n],"ss -H -ltn 'sport = :"+str(port)+"'")
   for n in (2,3):
    assert 'altnet_mail_qa_' not in run(clients[n],"sudo -n nft list chain ip6 altnet_fast_ingress from_mesh")

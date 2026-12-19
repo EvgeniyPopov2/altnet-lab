@@ -2002,7 +2002,7 @@ async function mailProcess(session,request,guard){
   const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path]});
   transports.add(proc);
   session.proc=proc;
-  const end=Date.now()+65000;
+  const end=Date.now()+(request.sentFolder?100000:65000);
   let timer;
   try{
     guard();
@@ -2038,6 +2038,48 @@ async function mailProcess(session,request,guard){
   }
 }
 
+// Код устройства и токен никогда не возвращаются в страницу рабочего пространства.
+async function authorizeMail(session,parent,guard){
+  const {email,imap,smtp,auth,clientId}=session.box;
+  const issuer=auth==="microsoft"?"login.microsoftonline.com":"id."+email.split("@")[1].toLowerCase();
+  if(!Services.prompt.confirm(parent,"AltNet · Вход OAuth",
+      "Внешняя почта без сквозного шифрования AltNet. Провайдер видит письма.\n\n"+
+      email+"\nВход · "+issuer+"\nПриложение · "+clientId+
+      "\nЧтение и изменение почты · "+imap+"\nОтправка · "+smtp+
+      "\n\nЗапросить код через доверенный шлюз?"))return "cancelled";
+  guard();
+  const ticket=await mailProcess(session,{op:"authorize"},guard);
+  if(ticket.error)return ticket.error;
+  const deadline=Math.min(session.expires,Date.now()+ticket.expires*1000);
+  let delay=ticket.interval*1000,next=Date.now()+delay;
+  if(!Services.prompt.confirm(parent,"AltNet · Код устройства",
+      "Откройте на доверенном устройстве\n"+ticket.site+"\n\nВведите код\n"+ticket.code+
+      "\n\nНикому не сообщайте код. Проверьте имя приложения и права. "+
+      "Используйте обычный браузер вне анонимного профиля. После подтверждения входа нажмите ОК."))return "cancelled";
+  while(Date.now()<deadline){
+    guard();
+    if(Date.now()<next){
+      await new Promise(resolve=>setTimeout(resolve,Math.min(500,next-Date.now())));
+      continue;
+    }
+    const result=await mailProcess(session,{op:"poll",device:ticket.device},guard);
+    guard();
+    if(Date.now()>=deadline)return "expired";
+    if(result.wait){
+      if(result.wait==="slow_down")delay+=5000;
+      next=Date.now()+delay;
+      continue;
+    }
+    if(!result.token)return result.error||"denied";
+    session.password=result.token;
+    session.expires=Math.min(session.expires,Date.now()+result.expires*1000);
+    clearTimeout(session.timer);
+    session.timer=setTimeout(()=>closeExternalMail(session),Math.max(0,session.expires-Date.now()));
+    return null;
+  }
+  return "expired";
+}
+
 async function externalMail(msg,changes){
   const panel=msg.target,inner=msg.data.inner;
   if(!Array.isArray(changes)||changes.length!==1||changes[0]?.op!=="external")throw Error();
@@ -2056,18 +2098,20 @@ async function externalMail(msg,changes){
        documentEpoch!==generation || securityEpoch!==epoch)throw Error();
   }
   access();
-  if(current?.busy || !["open","list","read","part","send"].includes(op))throw Error();
+  if(current?.busy || !["open","list","read","part","send","move","create"].includes(op))throw Error();
   const parent=panel.ownerDocument.defaultView;
   let session=current;
   if(op==="open"){
-    const {email,imap,smtp,gateway}=value.box;
+    const {email,imap,smtp,gateway,auth="password",clientId=""}=value.box;
+    if(!["password","microsoft","domain"].includes(auth) || typeof clientId!=="string" ||
+       !/^[a-zA-Z0-9._-]{0,128}$/.test(clientId))throw Error();
     if(![email,imap,smtp,gateway].every(s=>typeof s==="string") ||
        !/^[a-zA-Z0-9_+.%=-]{1,64}@[a-zA-Z0-9.-]{3,189}$/.test(email) ||
        ![imap,smtp].every(s=>/^[a-z0-9.-]{3,253}$/.test(s)) ||
        !/^[a-fA-F0-9:]{3,39}$/.test(gateway))throw Error();
     closeExternalMail();
     session=externalSession={panel,inner,id:Services.uuid.generateUUID().toString(),
-      box:{email,imap,smtp,gateway},expires:Date.now()+600000,revision:policy.revision};
+      box:{email,imap,smtp,gateway,auth,clientId},password:'',expires:Date.now()+600000,revision:policy.revision};
     session.timer=setTimeout(()=>closeExternalMail(session),600000);
   }else if(!session || panel!==session.panel || inner!==session.inner || value.session!==session.id){
     return [{error:"expired"}];
@@ -2080,7 +2124,11 @@ async function externalMail(msg,changes){
   let submitted=false;
   try{
     guard();
-    if(op==="open"){
+    if(op==="open" && session.box.auth!=="password"){
+      const error=await authorizeMail(session,parent,guard);
+      if(error){closeExternalMail(session);return [{error}];}
+      guard();
+    }else if(op==="open"){
       const {email,imap,smtp,gateway}=session.box;
       const input={value:""};
       try{
@@ -2096,7 +2144,17 @@ async function externalMail(msg,changes){
         session.password=input.value;
       }finally{input.value="";}
     }
-    let request={op,uid:value.uid,validity:value.validity,part:value.part,offset:value.offset};
+    let request={op,uid:value.uid,validity:value.validity,part:value.part,offset:value.offset,
+      folder:value.folder,query:value.query,refresh:value.refresh===true};
+    if(op==="move"||op==="create"){
+      const dest=op==="move"?value.dest:value.label;
+      if(typeof dest!=="string" || !dest.length || dest.length>512 || /[\p{Cc}\p{Cf}]/u.test(dest))throw Error();
+      if(!Services.prompt.confirm(parent,"AltNet · Папки IMAP",
+          session.box.email+"\n"+(op==="move"?"Переместить письмо на сервере в папку (IMAP) ":"Создать на сервере папку ")+dest+"?"))
+        return [{error:"cancelled"}];
+      guard();
+      request[op==="move"?"dest":"label"]=dest;
+    }
     if(op==="send"){
       const {to,subject,text,file}=value;
       if(typeof to!=="string"||!/^[a-zA-Z0-9_+.%=-]{1,64}@[a-zA-Z0-9.-]{3,189}$/.test(to)||
@@ -2107,7 +2165,7 @@ async function externalMail(msg,changes){
         return [{error:"cancelled"}];
       }
       guard();
-      request={op,to,subject,text};
+      request={op,to,subject,text,sentFolder:value.sentFolder};
       if(file){
         const clean=await externalAttachment(msg,file,guard);
         if(!clean)return [{error:"blocked"}];

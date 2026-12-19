@@ -8,3 +8,19 @@
 .em-mail .pm-line b{overflow-wrap:anywhere}
 .em-mail .pm-split{min-height:320px}
 @container(max-width:770px){.em-mail .em-alert{padding:7px 10px;font-size:12px}}
+.em-mail .em-views,.em-mail .em-search{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.em-mail .em-views button,.em-mail .em-controls button,.em-mail .em-entry .em-local{font-size:12px;padding:7px;line-height:1.35}
+.em-mail .em-views button{border:1px solid var(--an-line)}
+.em-mail .em-views select{flex:1 1 155px;max-width:100%}
+.em-mail .em-entry .em-local{grid-column:1/-1;color:var(--an-muted);justify-content:flex-start}
+.em-mail .em-search input[type=search]{flex:1 1 120px;font-size:13px}
+.em-mail .em-controls fieldset{margin-top:9px}
+.em-mail label.em-check{display:flex;align-items:center}
+.em-mail label.em-check input[type=checkbox]{width:16px;height:16px;min-height:0;accent-color:var(--an-accent)}
+.em-mail .em-controls summary{font-size:13px}
+.em-mail fieldset>select,.em-mail aside>select{flex-shrink:0}
+.em-mail .pm-body .pm-line{gap:4px}
+.em-mail .pm-body .pm-line button{font-size:13px}
+.em-mail .pm-body .pm-line>button:first-child{margin-inline-end:auto}
+.em-mail aside>*{flex-shrink:0}
+.em-mail fieldset input[readonly]{opacity:.75}

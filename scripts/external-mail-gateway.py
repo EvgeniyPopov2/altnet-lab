@@ -9,7 +9,7 @@ import sys
 
 PORT = 17948
 MESH = ipaddress.IPv6Network("200::/8")
-PORTS = {"smtp":465,"imap":993}
+PORTS = {"smtp":465,"imap":993,"oauth":443,"submission":587}
 
 
 def mesh(value):
@@ -79,6 +79,7 @@ async def bridge(reader,writer,permitted,pinned,interface):
 async def serve(args):
     addresses=set(map(mesh,args.client))
     permitted={(k,hostname(s)) for k in PORTS for s in getattr(args,k)}
+    if not args.smtp and not args.submission:raise ValueError()
     pinned={}
     for pair in args.pin:
         name,ip=pair.split("=")
@@ -113,8 +114,9 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--listen",required=True)
     parser.add_argument("--interface",required=True)
-    for opt in ("client","imap","smtp"):
-        parser.add_argument("--"+opt,action="append",required=True)
+    for opt in ("client",*PORTS):
+        parser.add_argument("--"+opt,action="append",default=[],required=opt in ("client","imap"))
+    # Для OAuth нужно явно разрешить оба дополнительных назначения.
     parser.add_argument("--pin",action="append",default=[])
     try:asyncio.run(serve(parser.parse_args()))
     except KeyboardInterrupt:pass

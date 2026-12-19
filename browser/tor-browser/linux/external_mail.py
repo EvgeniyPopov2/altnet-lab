@@ -3,6 +3,8 @@ import base64
 import datetime
 import email.policy
 import email.utils
+import http.client
+import urllib.parse
 import imaplib
 import ipaddress
 import json
@@ -69,13 +71,18 @@ def mesh_socket():
         raise
 
 
-def connect_via(gateway,kind,hostname):
-    check(kind in ("smtp","imap"))
-    target=mesh_ip(gateway)
-    hostname=host(hostname)
+def mail_tls():
     context=ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
     context.minimum_version=ssl.TLSVersion.TLSv1_2
     context.hostname_checks_common_name=False
+    return context
+
+
+def connect_via(gateway,kind,hostname):
+    check(kind in ("smtp","imap","oauth","submission"))
+    target=mesh_ip(gateway)
+    hostname=host(hostname)
+    context=mail_tls()
     raw=mesh_socket()
     try:
         check(raw.getsockname()[0]!=target)
@@ -83,6 +90,7 @@ def connect_via(gateway,kind,hostname):
         check(str(ipaddress.IPv6Address(raw.getpeername()[0]))==target)
         raw.sendall(("AM1 "+kind+" "+hostname+"\n").encode("ascii"))
         if raw.recv(1)!=b"+":raise ConnectionError()
+        if kind=='submission':return raw
         return context.wrap_socket(raw,server_hostname=hostname)
     except BaseException:
         raw.close()
@@ -121,6 +129,115 @@ class Submission(smtplib.SMTP):
     def _get_socket(self,host,port,timeout):
         check(port==465)
         return connect_via(self.gateway,"smtp",host)
+
+
+MS_HOST="login.microsoftonline.com"
+MS_SCOPES="https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
+
+
+def provider(box):
+    # Список назначений фиксирован отдельно от ответов сервера авторизации.
+    mode=box.get("auth","password")
+    if mode=="password":return None
+    client=box["clientId"]
+    check(isinstance(client,str) and re.fullmatch(r"[a-zA-Z0-9._-]{3,128}",client))
+    if mode=="microsoft":
+        check(re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",client))
+        check(box["imap"]=="outlook.office365.com" and box["smtp"] in ("smtp.office365.com","smtp-mail.outlook.com"))
+        return (MS_HOST,"/common/oauth2/v2.0/devicecode","/common/oauth2/v2.0/token",
+                ("https://microsoft.com/devicelogin","https://www.microsoft.com/devicelogin"),MS_SCOPES)
+    check(mode=="domain")
+    domain=address(box["email"]).split("@")[1].lower()
+    check(box["imap"]=="imap."+domain and box["smtp"]=="smtp."+domain)
+    name=host("id."+domain)
+    return (name,"/oauth2/device_authorization","/oauth2/token",("https://"+name+"/activate",),"imap smtp")
+
+
+class IdentityConnection(http.client.HTTPConnection):
+    def __init__(self,box,name):
+        self.gateway=box["gateway"]
+        super().__init__(name,443,timeout=12)
+
+    def connect(self):
+        self.sock=connect_via(self.gateway,"oauth",self.host)
+
+
+def authorize(box,req):
+    name,begin,poll,sites,scope=provider(box)
+    start=req["op"]=="authorize"
+    fields={"client_id":box["clientId"]}
+    if start:fields["scope"]=scope
+    else:
+        device=req["device"]
+        check(isinstance(device,str) and re.fullmatch(r"[!-~]{8,4096}",device))
+        fields.update(grant_type="urn:ietf:params:oauth:grant-type:device_code",device_code=device)
+    conn=IdentityConnection(box,name)
+    try:
+        conn.request("POST",begin if start else poll,urllib.parse.urlencode(fields).encode("ascii"),
+                     {"Content-Type":"application/x-www-form-urlencoded","Accept":"application/json","Connection":"close"})
+        res=conn.getresponse()
+        check(res.status in (200,400,401,403) and res.headers.get_content_type()=="application/json")
+        raw=res.read(65537)
+        check(len(raw)<=65536)
+        data=json.loads(raw)
+        if res.status!=200:
+            reason=data.get("error")
+            if not start and reason in ("authorization_pending","slow_down"):
+                return dict(wait=reason)
+            return dict(error="denied")
+        expiry=uint(data["expires_in"])
+        if start:
+            interval=uint(data.get("interval",5))
+            site=data["verification_uri"]
+            check(interval<=60 and site in sites)
+            check(re.fullmatch(r"[!-~]{8,4096}",data["device_code"]) and
+                  re.fullmatch(r"[a-zA-Z0-9-]{4,24}",data["user_code"]))
+            return dict(device=data["device_code"],code=data["user_code"],site=site,
+                        expires=min(600,expiry),interval=interval)
+        check(data["token_type"].lower()=="bearer" and expiry>15)
+        return dict(token=bearer(data["access_token"]),expires=min(600,expiry-10))
+    finally:conn.close()
+
+
+def bearer(value):
+    check(isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9._~+/-]{8,16384}=*",value) and len(value)<=16384)
+    return value
+
+
+def xoauth(user,token):
+    return "user="+address(user)+"\x01auth=Bearer "+bearer(token)+"\x01\x01"
+
+
+class SecureSubmission(Submission):
+    # До STARTTLS разрешены только приветствие и переход на TLS.
+    def __init__(self,box):
+        self.gateway=box["gateway"]
+        smtplib.SMTP.__init__(self,box["smtp"],587,local_hostname="mail.invalid",timeout=12)
+        try:
+            if self.ehlo()[0]!=250 or not self.has_extn("starttls"):raise ssl.SSLError()
+            try:self.starttls(context=mail_tls())
+            except smtplib.SMTPException as exc:raise ssl.SSLError() from exc
+        except BaseException:
+            self.close()
+            raise
+
+    def _get_socket(self,host,port,timeout):
+        check(port==587)
+        return connect_via(self.gateway,"submission",host)
+
+
+def login_imap(client,sender,secret,oauth):
+    if not oauth:return client.login(sender,secret)
+    if "AUTH=XOAUTH2" not in client.capabilities:raise imaplib.IMAP4.error()
+    token=iter([xoauth(sender,secret).encode("ascii"),b""])
+    return client.authenticate("XOAUTH2",lambda _:next(token,None))
+
+
+def login_smtp(client,sender,secret,oauth):
+    check(client.ehlo()[0]==250 and client.has_extn("auth"))
+    if not oauth:return client.login(sender,secret)
+    check("XOAUTH2" in client.esmtp_features["auth"].upper().split())
+    client.auth("XOAUTH2",lambda challenge=None:xoauth(sender,secret) if challenge is None else "")
 
 
 def visible(value,limit=250):
@@ -188,7 +305,7 @@ def decode_message(data,uid,part=None):
         parser.feed(html.get_content()[:300000])
         parser.close()
         text="".join(parser.chunks)
-    return dict(**summary(msg,uid),text=visible(text,100000),truncated=len(text)>100000,files=files)
+    return dict(**screen_header(msg,uid),text=visible(text,100000),truncated=len(text)>100000,files=files)
 
 
 def uint(value):
@@ -208,27 +325,124 @@ def literals(reply):
             yield uint(int(ids[0])),row[1]
 
 
+def utf7_name(label):
+    check(isinstance(label,str) and 0<len(label)<=100 and label==line(label))
+    result=""
+    for segment in re.findall(r"[ -~]+|[^ -~]+",label):
+        if segment.isascii():result+=segment.replace("&","&-")
+        else:result+="&"+base64.b64encode(segment.encode("utf-16-be")).decode().rstrip("=").replace("/",",")+"-"
+    return wire_name(result)
+
+
+def wire_name(name):
+    check(isinstance(name,str) and re.fullmatch(r"[ -~]{1,512}",name))
+    return name
+
+
+def human_name(name):
+    def decode(match):
+        if not match[1]:return "&"
+        code=match[1].replace(",","/")
+        return base64.b64decode(code+"="*(-len(code)%4),validate=True).decode("utf-16-be")
+    return line(re.sub(r"&([A-Za-z0-9+,]*)-",decode,name))
+
+
+def quoted(name):
+    return '"'+wire_name(name).replace("\\","\\\\").replace('"','\\"')+'"'
+
+
+def folders(client):
+    status,rows=client.list('""','"*"')
+    check(status=="OK" and len(rows)<=4096)
+    result={"INBOX":dict(key="INBOX",label="Входящие",kind="inbox")}
+    for row in rows:
+        try:
+            if isinstance(row,tuple):
+                row=re.sub(rb'\{\d+\}$',b'',row[0])+quoted(row[1].decode("ascii")).encode("ascii")
+            if not row or len(row)>2048:continue
+            parts=re.fullmatch(rb'\(([^)]*)\) (?:NIL|"(?:\\.|[^"\\])*") (.+)',row)
+            if not parts:continue
+            flags=parts[1].decode("ascii").lower().split()
+            if "\\noselect" in flags or "\\nonexistent" in flags:continue
+            key=parts[2].decode("ascii")
+            if key.startswith('"') and key.endswith('"'):key=re.sub(r'\\(["\\])',r'\1',key[1:-1])
+            wire_name(key)
+            if key.upper()=="INBOX":continue
+            label=human_name(key)
+            if not label:continue
+            kind=next((k for k in ("sent","drafts","junk","trash","archive","all","flagged") if "\\"+k in flags),"folder")
+            result[key]=dict(key=key,label=label,kind=kind)
+        except (ValueError,TypeError,UnicodeError):continue
+    return list(result.values())
+
+
+def screen_header(msg,uid):
+    data=summary(msg,uid)
+    hints=[]
+    if not data["sender"]:hints.append("Неоднозначный отправитель")
+    if line(msg["X-Spam-Flag"]).upper()=="YES" or re.match(r"yes\b",line(msg["X-Spam-Status"]),re.I):
+        hints.append("Пометка антиспама сервера")
+    if re.search(r"\bdmarc=fail\b",line(msg["Authentication-Results"]),re.I):
+        hints.append("В заголовке указан отказ DMARC")
+    if re.search(r"(?:срочно|немедленно|urgent|immediately).{0,55}(?:парол|карт[ыу]|password|verify|кошел)|"
+                 r"(?:вы выиграли|you have won).{0,55}(?:приз|лотере|prize|lottery)",data["subject"],re.I):
+        hints.append("Подозрительная тема")
+    return dict(**data,hints=hints)
+
+
 def fetch(client,req):
-    status,rows=client.select("INBOX",readonly=True)
+    op=req["op"]
+    if op=="create":
+        name=utf7_name(req["label"])
+        check(name.upper()!="INBOX" and client.create(quoted(name))[0]=="OK")
+        try:return {"created":True,"folders":folders(client)}
+        except Exception:return {"created":True}
+    key=wire_name(req.get("folder","INBOX"))
+    status,rows=client.select(quoted(key),readonly=op!="move")
     check(status=="OK" and len(rows)==1)
     count=int(rows[0])
     check(0<=count<2**32)
     validity=uint(int(client.response("UIDVALIDITY")[1][0]))
-    if req["op"] in ("list","open"):
+    if op in ("list","open"):
         offset=req.get("offset",0)
+        query=req.get("query","")
         check(type(offset) is int and 0<=offset<2**32)
+        check(isinstance(query,str) and len(query)<=150 and line(query)==query)
+        ids=None
+        if query:
+            # Буквальный UTF-8, без подстановки строки в синтаксис IMAP.
+            client.literal=query.encode("utf8")
+            status,raw=client.uid("SEARCH","CHARSET","UTF-8","TEXT")
+            if status!="OK":return dict(error="search")
+            check(len(raw)==1 and len(raw[0] or b"")<=2*MIB)
+            ids=sorted({uint(int(num)) for num in (raw[0] or b"").split()})
+            count=len(ids)
+        if offset>=count:offset=0
         stop=max(0,count-offset)
         start=max(1,stop-19)
         items=[]
         if stop:
-            result=client.fetch(f"{start}:{stop}","(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]<0.4096>)")
+            headers="(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE X-SPAM-FLAG X-SPAM-STATUS AUTHENTICATION-RESULTS)]<0.4096>)"
+            if ids is None:result=client.fetch(f"{start}:{stop}",headers)
+            else:
+                chunk=ids[start-1:stop]
+                result=client.uid("FETCH",",".join(map(str,chunk)),headers)
             for uid,raw in literals(result):
-                check(len(raw)<=4096)
-                try:items.append(summary(BytesParser(policy=email.policy.default).parsebytes(raw,headersonly=True),uid))
-                except Exception:items.append(dict(uid=uid,subject="Повреждён заголовок",sender="",date=""))
-        return dict(validity=validity,count=count,items=sorted(items,key=lambda r:-r["uid"]),offset=offset)
+                check(len(raw)<=4096 and (ids is None or uid in chunk))
+                try:items.append(screen_header(BytesParser(policy=email.policy.default).parsebytes(raw,headersonly=True),uid))
+                except Exception:items.append(dict(uid=uid,subject="Повреждён заголовок",sender="",date="",hints=["Повреждён заголовок"]))
+        data=dict(validity=validity,count=count,items=sorted(items,key=lambda r:-r["uid"]),offset=offset,
+                  folder=key,query=query,move="MOVE" in client.capabilities)
+        if op=="open" or req.get("refresh"):
+            data["folders"]=folders(client)
+        return data
     check(validity==uint(req["validity"]))
     uid=uint(req["uid"])
+    if op=="move":
+        dest=wire_name(req["dest"])
+        check(key!=dest and "MOVE" in client.capabilities)
+        check(client.uid("MOVE",str(uid),quoted(dest))[0]=="OK")
+        return dict(moved=True)
     # Запрашиваем не более лимита плюс один байт. Усечённое письмо не выдаём.
     [(actual,raw)]=literals(client.uid("FETCH",str(uid),"(UID BODY.PEEK[]<0.8388609>)"))
     check(actual==uid and 0<len(raw)<=8*MIB)
@@ -262,19 +476,25 @@ def compose(sender,req):
 
 
 def execute(task):
-    box,req,password=task["box"],task["request"],task["password"]
-    check(task["profile"]=="fast" and req["op"] in ("open","list","read","part","send"))
+    box,req,password=task["box"],task["request"],task.get("password","")
+    check(task["profile"]=="fast" and req["op"] in ("open","list","read","part","send","move","create","authorize","poll"))
     sender=address(box["email"])
     host(box["smtp"])
     host(box["imap"])
     mesh_ip(box["gateway"])
-    check(isinstance(password,str) and re.fullmatch(r"[ -~]{1,256}",password))
+    oauth=provider(box) is not None
+    if req["op"] in ("authorize","poll"):
+        check(oauth and not password)
+        return authorize(box,req)
+    if oauth:bearer(password)
+    else:check(isinstance(password,str) and re.fullmatch(r"[ -~]{1,256}",password))
     if req["op"]=="send":
         to,packet=compose(sender,req)
-        client=Submission(box)
+        folder=req.get("sentFolder")
+        if folder:quoted(folder)
+        client=SecureSubmission(box) if oauth else Submission(box)
         try:
-            check(client.ehlo()[0]==250 and client.has_extn("auth"))
-            client.login(sender,password)
+            login_smtp(client,sender,password,oauth)
             try:
                 refused=client.sendmail(sender,[to],packet)
                 check(not refused)
@@ -284,12 +504,21 @@ def execute(task):
                 return dict(error="refused")
             except Exception:
                 return dict(error="uncertain")
-            return dict(accepted=True)
-        finally:
-            client.close()
+        finally:client.close()
+        # SMTP уже принял письмо. Сбой APPEND нельзя трактовать как отказ отправки.
+        copied=False
+        if folder:
+            try:
+                incoming=Inbox(box)
+                try:
+                    login_imap(incoming,sender,password,oauth)
+                    copied=incoming.append(quoted(folder),r"(\Seen)",None,packet)[0]=="OK"
+                finally:incoming.shutdown()
+            except Exception:pass
+        return dict(accepted=True,copied=copied)
     client=Inbox(box)
     try:
-        try:client.login(sender,password)
+        try:login_imap(client,sender,password,oauth)
         except imaplib.IMAP4.abort:raise
         except imaplib.IMAP4.error:return dict(error="auth")
         return fetch(client,req)

@@ -76,6 +76,73 @@ class ExternalMail(unittest.TestCase):
         for size in (-1,10*1024**2):
             with self.assertRaises(ValueError):reader.read(size)
 
+    def test_oauth_pins_mail_and_login_hosts(self):
+        microsoft={**box,"auth":"microsoft","imap":"outlook.office365.com","smtp":"smtp.office365.com",
+                   "clientId":"01234567-0000-0000-0000-000000000001"}
+        name,start,poll,sites,scope=worker["provider"](microsoft)
+        self.assertEqual(name,"login.microsoftonline.com")
+        self.assertTrue(start.endswith("/devicecode") and poll.endswith("/token"))
+        self.assertIn("https://microsoft.com/devicelogin",sites)
+        self.assertNotIn("offline_access",scope)
+        for changes in ({"smtp":"mail.test"},{"imap":"mail.test"},{"auth":"domain"},{"clientId":"bad"}):
+            with self.assertRaises(ValueError):worker["provider"]({**microsoft,**changes})
+        self.assertEqual(worker["xoauth"]("a@mail.test","Test-Token"),
+                         "user=a@mail.test\x01auth=Bearer Test-Token\x01\x01")
+        with self.assertRaises(ValueError):worker["bearer"]("token\nsecond")
+
+    def test_deny_redirect_and_arbitrary_device_url(self):
+        import json
+        from unittest.mock import MagicMock
+        identity=MagicMock()
+        response=identity.return_value.getresponse.return_value
+        response.headers.get_content_type.return_value="application/json"
+        data=dict(verification_uri="https://other.test/activate",expires_in=300,device_code="test-device",
+                  user_code="TEST-CODE",interval=1)
+        cfg={**box,"auth":"domain","clientId":"client"}
+        with patch.dict(worker["authorize"].__globals__,{"IdentityConnection":identity}):
+            for status in (200,302):
+                response.status=status
+                response.read.return_value=json.dumps(data).encode()
+                with self.assertRaises(ValueError):worker["authorize"](cfg,dict(op="authorize"))
+            response.status=400
+            response.read.return_value=b'{"error":"slow_down"}'
+            self.assertEqual(worker["authorize"](cfg,dict(op="poll",device="test-device")),{"wait":"slow_down"})
+
+    def test_starttls_required(self):
+        import ssl
+        from unittest.mock import patch
+        cls=worker["SecureSubmission"]
+        with patch.object(cls.__mro__[2],"__init__",return_value=None),patch.object(cls,"ehlo",return_value=(250,b"")), \
+             patch.object(cls,"has_extn",return_value=False),patch.object(cls,"close"),patch.object(cls,"auth") as auth:
+            with self.assertRaises(ssl.SSLError):cls(box)
+            auth.assert_not_called()
+
+    def test_folders_and_spam(self):
+        for name in ("Работа & отпуск", "Отправленные", "Work/2026", "💡"):
+            self.assertEqual(worker["human_name"](worker["utf7_name"](name)),name)
+        with self.assertRaises(ValueError):worker["quoted"]("INBOX\r\njunk")
+        self.assertEqual(worker["quoted"]('a"b'),'"a\\"b"')
+        message=EmailMessage()
+        message["From"]="john@mail.test"
+        message["Subject"]="Вы выиграли приз"
+        self.assertTrue(worker["screen_header"](message,1)["hints"])
+        message.replace_header("Subject","Планы на понедельник")
+        self.assertEqual(worker["screen_header"](message,1)["hints"],[])
+        message["X-Spam-Status"]="Yes, score=13"
+        self.assertTrue(worker["screen_header"](message,1)["hints"])
+
+    def test_copy_failure_does_not_repeat_send(self):
+        from unittest.mock import MagicMock
+        submission=MagicMock()
+        smtp=submission.return_value
+        smtp.ehlo.return_value=(250,b"")
+        smtp.sendmail.return_value={}
+        with patch.dict(worker["execute"].__globals__,{"Submission":submission,"Inbox":MagicMock(side_effect=TimeoutError())}):
+            result=worker["execute"](dict(profile="fast",box=box,password="demo",request=dict(
+                op="send",to="receiver@mail.test",subject="Test",text="OK",sentFolder="Sent")))
+            self.assertEqual(result,{"accepted":True,"copied":False})
+            smtp.sendmail.assert_called_once()
+
     def test_timeout_after_submission_is_not_success(self):
         class Fake:
             def __init__(self,box):pass

@@ -41,11 +41,12 @@ const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},plat
  b.onLoad({filter:/.*/,namespace:"test"},args=>({contents:args.path.endsWith("mailbox")?box:args.path.endsWith("fileTransfer")?
  'export const helperDevices=()=>[{id:window.lab.issuer,device:window.lab.device,label:"Север · Ноутбук"}];':
  args.path.endsWith("accountService")?'export const accountService={mailArchive:async()=>({data:null,check(){},save:async()=>{}})};':
- `export const workspaceRecords=()=>({linuxSites:true,async batch(bucket,[{key}]){
+ `export const workspaceRecords=()=>({linuxSites:true,async batch(bucket,[{key,value}]){
    if(key==="close")return [true];
    window.lab.requests++;
    const item={subject:"Летняя экспедиция",sender:"friend@example.org",uid:1,date:"03.06.2026"};
-   if(key==="open")return [{session:"mock",expires:Date.now()+600000,items:[item],offset:0,count:1,validity:3}];
+   if(key==="open"||key==="list")return [{session:"mock",expires:Date.now()+600000,items:[item],offset:0,count:1,validity:3,
+     folder:value.folder??"INBOX",move:true,query:value.query??"",folders:[{key:"INBOX",label:"Входящие",kind:"inbox"},{key:"Sent",label:"Отправленные",kind:"sent"}]}];
    if(key==="read")return [{...item,text:"Завтра в 10? <img src=x>",files:[]}];
    if(key==="send")return [{accepted:true}];
    throw Error();
@@ -101,7 +102,15 @@ for(const engine of [chromium,firefox]){
   await page.locator("[data-mail-connect]").waitFor();
   assert.equal(await page.evaluate(()=>window.lab.requests),0);
   await page.locator("[data-mail-connect]").click();
+  await page.locator("[data-mail-search]").fill("Завтра");
+  await page.locator("[data-mail-find]").click();
+  await page.getByText(/Сбросить поиск/).waitFor();
+  await shot("external-folders");
   await page.locator(".em-mail aside .pm-item").click();
+  await page.locator("[data-mail-classify]").click();
+  await page.locator("[data-mail-spam]").click();
+  await page.locator(".em-mail aside .pm-item").click();
+  await page.getByText(/Не спам ·/).waitFor();
   await page.getByText("Ответить",{exact:true}).waitFor();
   assert.equal(await page.locator(".em-mail img").count(),0);
   await shot("external-read");
@@ -109,11 +118,16 @@ for(const engine of [chromium,firefox]){
   assert.equal(await page.locator("[data-mail-to]").inputValue(),"friend@example.org");
   await page.locator("[data-mail-text]").fill("Встретимся завтра?");
   await shot("external-write");
+  await page.locator("[data-mail-save-draft]").click();
+  await page.locator(".em-mail aside .pm-item").click();
+  assert.equal(await page.locator("[data-mail-text]").inputValue(),"Встретимся завтра?");
   await page.locator("[data-mail-send]").click();
   await page.getByText(/SMTP-сервер принял/).waitFor();
+  await page.locator(".em-mail aside .pm-item").click();
+  assert.equal(await page.locator("[data-local-body]").innerText(),"Встретимся завтра?");
   await page.locator("[data-mail-logout]").click();
   await page.locator("[data-mail-connect]").waitFor();
-  assert.equal(await page.evaluate(()=>window.lab.requests),3);
+  assert.equal(await page.evaluate(()=>window.lab.requests),5);
   assert.deepEqual(errors,[]);
   console.log(engine.name(),width,"OK");
   await page.close();

@@ -16,6 +16,11 @@ def exercise(driver,browser,page,see,wait,password,restart,checks):
         time.sleep(.2)
         assert browser.panel("return win.document.querySelector(args[0]).value===args[1]",selector,value)
 
+    def choose(selector,key):
+        assert browser.panel("const el=win.document.querySelector(args[0]);el.focus();return win.document.activeElement===el;",selector)
+        subprocess.run(["xdotool","key","--clearmodifiers",key],check=True,capture_output=True,timeout=6)
+        time.sleep(.5)
+
     def prompt(title,expected,secret=""):
         assert browser.script(driver["window"]+r"""
           const [title,expected,secret]=arguments;
@@ -39,9 +44,12 @@ def exercise(driver,browser,page,see,wait,password,restart,checks):
         """,title,expected,secret)
 
     def opened(index):
-        prompt("AltNet · Внешняя почта",names[index],config["passwords"][index])
+        if index==0:
+            prompt("AltNet · Вход OAuth","id.mail.test")
+            prompt("AltNet · Код устройства","TEST-CODE")
+        else:prompt("AltNet · Внешняя почта",names[index],config["passwords"][index])
         click(browser,f'[data-mail-connect="{index}"]')
-        time.sleep(1.8)
+        time.sleep(5 if not index else 1.8)
         wait(lambda:browser.script(driver["window"]+"return w.__externalAccepted;"),"prompt",12)
         see("[data-mail-new]:not(:disabled)")
         assert browser.panel("return win.document.querySelector('.em-mail aside small').innerText===args[0]",names[index])
@@ -69,6 +77,17 @@ def exercise(driver,browser,page,see,wait,password,restart,checks):
         external()
         see('[data-mail-connect="1"]')
         checks["twoBoxesRestoredNoAutoLogin"]=browser.panel("return win.document.querySelectorAll('[data-mail-connect]').length===2&&!win.document.querySelector('[data-mail-logout]')")
+        click(browser,'[data-local-box="0"]')
+        see(".em-mail aside .pm-item")
+        click(browser,".em-mail aside .pm-item")
+        see("[data-mail-text]")
+        checks["draftRestored"]=browser.panel("return win.document.querySelector('[data-mail-text]').value==='Recovery'")
+        click(browser,"[data-mail-save-draft]")
+        see('[data-mail-sent]:not(:disabled)')
+        click(browser,"[data-mail-sent]")
+        click(browser,".em-mail aside .pm-item")
+        see("[data-local-body]")
+        checks["sentRestored"]=browser.panel("return win.document.querySelector('[data-local-body]').textContent===args[0]","From client <img src=x>")
         return
     page("mail")
     see(".pm-mail header button.pm-primary:not(:disabled)")
@@ -101,6 +120,15 @@ def exercise(driver,browser,page,see,wait,password,restart,checks):
         see("[data-mail-field=email]")
         for k,v in dict(email=addr,imap="imap.mail.test",smtp="smtp.mail.test",gateway=config["gateway"]).items():
             fill("[data-mail-field="+k+"]",v)
+        if not i:
+            assert browser.panel("""
+              const el=win.document.querySelector('[data-mail-auth]');
+              el.value="domain";
+              el.dispatchEvent(new win.Event("change",Cu.cloneInto({bubbles:true},content)));
+              return true;
+            """)
+            see("[data-mail-client]")
+            fill("[data-mail-client]","test-altnet")
         click(browser,"[data-mail-save]")
         see(f'[data-mail-connect="{i}"]:not(:disabled)')
     checks["encryptedSettings"]=browser.panel("""
@@ -118,11 +146,20 @@ def exercise(driver,browser,page,see,wait,password,restart,checks):
       try{await win.altNetRecords.batch('external-mail',[{op:'external',key:'open',value:{box:args[0]}}]);return false;}
       catch{return true;}
     """,dict(email=names[0],imap="imap.mail.test",smtp="smtp.mail.test",gateway=config["gateway"]))
-    opened(0)
+    click(browser,'[data-local-box="0"]')
     click(browser,"[data-mail-new]")
     see("[data-mail-to]")
     for k,v in [("to",names[1]),("subject","AltNet QA"),("text","From client <img src=x>")]:
         fill("[data-mail-"+k+"]",v)
+    click(browser,"[data-mail-save-draft]")
+    see(".em-mail aside .pm-item")
+    click(browser,"[data-mail-logout]")
+    opened(0)
+    checks["oauthWindow"]=True
+    click(browser,"[data-mail-drafts]")
+    click(browser,".em-mail aside .pm-item")
+    see("[data-mail-text]")
+    checks["draftToSend"]=browser.panel("return win.document.querySelector('[data-mail-text]').value===args[0]","From client <img src=x>")
     assert browser.panel("""
       const el=win.document.querySelector('.em-mail input[type=file]');
       const dt=new win.DataTransfer(),parts=new win.Array();
@@ -133,15 +170,31 @@ def exercise(driver,browser,page,see,wait,password,restart,checks):
       return true;
     """)
     wait(lambda:browser.panel("return !!win.document.querySelector('.em-mail [data-mail-send]:not(:disabled)')&&!win.document.querySelector('.em-mail input[type=file]')"),"file",12)
+    choose("[data-sent-folder]","Down")
+    assert browser.panel("return win.document.querySelector('[data-sent-folder]').value==='Sent'")
     prompt("Отправить через внешнюю почту?",names[1])
     click(browser,"[data-mail-send]")
     time.sleep(1.8);wait(lambda:browser.script(driver["window"]+"return w.__externalAccepted;"),"send-confirm",12)
     wait(lambda:"SMTP-сервер принял" in browser.panel("return win.document.querySelector('.em-mail [role=status]')?.innerText||''"),"submitted",245)
-    checks["smtpFromUI"]=True
+    checks["smtpFromUI"]=browser.panel("return !win.document.querySelector('.em-mail [role=status]').textContent.includes('не подтверждена')")
+    see(".em-mail aside .pm-item")
+    click(browser,".em-mail aside .pm-item")
+    see("[data-local-body]")
+    checks["sentLocal"]=browser.panel("return win.document.querySelector('[data-local-body]').textContent===args[0]","From client <img src=x>")
+    click(browser,"[data-mail-new]")
+    fill("[data-mail-subject]","After restart")
+    fill("[data-mail-text]","Recovery")
+    wait(lambda:"Текст сохранён" in browser.panel("return win.document.querySelector('.em-mail article small')?.textContent||''"),"autosave",15)
+    click(browser,"[data-mail-save-draft]")
+    see(".em-mail aside .pm-item")
     click(browser,"[data-mail-logout]")
     see('[data-mail-connect="1"]')
     opened(1)
-    see("aside .pm-item")
+    fill("[data-mail-search]","AltNet QA")
+    click(browser,"[data-mail-find]")
+    wait(lambda:browser.panel("return win.document.querySelectorAll('.em-mail aside .pm-item').length===1 && !!win.document.querySelector('[data-mail-find]:not(:disabled)')"),"search",30)
+    checks["searchUI"]=True
+    see(".em-mail aside .pm-item")
     click(browser,".em-mail aside .pm-item")
     see("[data-mail-body]")
     checks["imapFromUI"]=browser.panel("""
@@ -155,6 +208,34 @@ def exercise(driver,browser,page,see,wait,password,restart,checks):
       return a.download==="attachment-1.txt"&&a.href.startsWith("blob:")&&
         (await (await win.fetch(a.href)).text()).trim()==="Attachment from AltNet";
     """)
+    click(browser,"[data-mail-classify]")
+    wait(lambda:browser.panel("return !win.document.querySelector('.em-mail aside .pm-item')"),"spam",20)
+    click(browser,"[data-mail-spam]")
+    click(browser,".em-mail aside .pm-item")
+    see("[data-mail-classify]")
+    checks["spamLocal"]=browser.panel("return win.document.querySelector('[data-mail-classify]').textContent.includes('Не спам')")
+    click(browser,"[data-mail-classify]")
+    wait(lambda:browser.panel("return !win.document.querySelector('.em-mail aside .pm-item')"),"allow",20)
+    click(browser,".em-mail .em-controls summary")
+    fill("[data-folder-name]","Testing")
+    prompt("AltNet · Папки IMAP","Testing")
+    click(browser,"[data-folder-create]")
+    time.sleep(2)
+    see('[data-mail-folders] option[value="Testing"]')
+    click(browser,".em-mail .em-controls summary")
+    click(browser,".em-mail .em-views button[aria-pressed=false]:has(+ [data-mail-spam])")
+    see(".em-mail aside .pm-item")
+    click(browser,".em-mail aside .pm-item")
+    see("[data-mail-destination]")
+    choose("[data-mail-destination]","End")
+    prompt("AltNet · Папки IMAP","Testing")
+    click(browser,"[data-mail-move]")
+    time.sleep(2)
+    wait(lambda:browser.panel("return !win.document.querySelector('.em-mail aside .pm-item')"),"move",20)
+    choose("[data-mail-folders]","End")
+    see(".em-mail aside .pm-item")
+    checks["folderUI"]=browser.panel("""return win.document.querySelector('[data-mail-folders]').value==='Testing'&&
+      win.document.querySelector('.em-mail aside .pm-item').textContent.includes('AltNet QA')""")
     page("profile")
     see("[data-identity-action=lock]")
     click(browser,"[data-identity-action=lock]")
