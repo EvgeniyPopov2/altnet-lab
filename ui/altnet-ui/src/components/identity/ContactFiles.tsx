@@ -136,7 +136,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       const saved=new Set(incoming.map(x=>x.id));
       pending=incoming.find(x=>!x.delivery?.note&&!x.paused&&x.count*PART<x.size);
       setRows(old=>[...incoming,...old.filter(x=>!x.saved&&!saved.has(x.id)),...outgoing]);
-      if(warming&&!api.hasPreparedIndex?.()){
+      if(warming&&!api.hasPreparedIndex?.()&&!api.coldIndexBatch?.()){
         // Местные сообщения видны сразу. Можно сменить способ доставки
         // до опроса указателей. Сеть и загрузка баз по видео не запускаются вместе.
         await new Promise(resolve=>setTimeout(resolve,700));

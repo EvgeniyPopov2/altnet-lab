@@ -244,10 +244,11 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                     closed()
                     event("watching",host)
                     with worker(apps[host],directory,dict(config(2),address=hello[host+6]["ip"],
-                                read=list(LANES),order=uid,schedule="film")) as (_,receive):
+                                read=list(LANES),order=uid,schedule="film",cold=True)) as (_,receive):
                         row=receive()
                     result=row["download"]
                     assert result["total"]==43 and result["read"]<43 and row["peak"]==2
+                    assert result["cold"] and result["indexPeak"]==4 and not result["cached"] and not result["backgroundSeconds"]
                     assert result["verifiedHeader"] and result["gcm"] and result["verifiedClips"]
                     assert [f["start"] for f in result["frames"]]==[0,8,16,32,8,16]
                     assert result["frames"][0]["blocks"]<4 and result["frames"][-1]["blocks"]<43

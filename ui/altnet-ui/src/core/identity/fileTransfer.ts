@@ -155,11 +155,21 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     return preparedEntries().length>0;
   }
   const pendingRoutes=new Map<string,Promise<boolean>>();
+  // Одна волна только для оглавлений личной переписки. Чтение частей
+  // остаётся в своей очереди, даже если нашлись четыре независимых источника.
+  function coldIndexBatch(peers=routeCandidates()){
+    if(profile!=="fast"||!automatic||helper||scope!=="dm"||session.aborted||
+       pendingRoutes.size||availability.busy()||(slots?.()??2)<2||
+       typeof document!=="undefined"&&document.hidden)return false;
+    const first=peers.slice(0,4);
+    return new Set(first.map(p=>p.id)).size===4&&new Set(first.map(p=>p.device)).size===4&&
+      first.every(p=>trusted(profile,p)&&!availability.fresh(p));
+  }
   function prepareVideoRoutes(){
     guard();
     if(profile!=="fast"||!automatic||helper||scope!=="dm"||(slots?.()??2)<2||
        session.aborted||typeof document!=="undefined"&&document.hidden)return Promise.resolve([]);
-    if(hasPreparedIndex())return Promise.resolve([]);
+    if(hasPreparedIndex()||coldIndexBatch())return Promise.resolve([]);
     if(!pendingRoutes.size){
       for(const p of routeCandidates().slice(0,2)){
         if(availability.pending(p))continue;
@@ -200,18 +210,25 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         }catch{guard();availability.forget(p);history.note(p,false,false);}
       }
     }
-    async function batch(end:number){
-      const jobs=[lookup(end)];
-      if(profile==="fast"&&(slots?.()??2)>1)jobs.push(lookup(end));
+    async function batch(end:number,width=2){
+      const size=profile==="fast"&&(slots?.()??2)>1?width:1;
+      const jobs=Array.from({length:size},()=>lookup(end));
       const results=await Promise.allSettled(jobs);
       for(const row of results)if(row.status==="rejected")throw row.reason;
       guard();
     }
     // Не ждём все ответы, если подписанное видео уже можно собрать.
     // Остальные источники опрашиваем при продолжении просмотра списка.
-    if(early&&profile==="fast"&&queue.length>4){
-      await batch(4);
+    if(early&&profile==="fast"&&queue.length>=4){
+      await batch(4,coldIndexBatch(queue)?4:2);
       if(await early(groups.flat()))return groups.flat();
+    }else if(early&&profile==="anon"&&scope==="dm"){
+      // В Tor сохраняем один запрос за раз. Как только можно проверить
+      // полную копию или набор долей, показываем ролик без ожидания остальных.
+      for(let end=1;end<=queue.length;end++){
+        await batch(end);
+        if(groups[end-1].length&&await early(groups.flat()))return groups.flat();
+      }
     }
     await batch(queue.length);
     guard();
@@ -295,11 +312,13 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
                       early?:(films:Offer[])=>Promise<boolean>):Promise<Offer[]>{
     const via=action==="list"&&!!helper;
     let selected:Offer[]|undefined;
+    let offered=false;
     const first=early?async(rows:Entry[],cached=false)=>{
+      if(offered)return false;
       const films:Offer[]=[];
       for(const {id,header,source} of rows){
         const lanes=source.lanes;
-        const full=cached&&source.lane===undefined;
+        const full=scope==="dm"&&source.lane===undefined;
         if(!full&&(!lanes||source.lane===undefined)||films.some(x=>x.id===id))continue;
         const sources=rows.filter(r=>r.id===id&&r.header===header&&r.source.lanes===lanes&&
           (r.source.lane===undefined)===full&&trusted(profile,r.source)).map(r=>r.source);
@@ -314,7 +333,9 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
             films.push({...meta,header,sources,count:0,paused:false,saved:false,sent:false,partial:true});
         }catch{guard();}
       }
-      if(!films.length||!await early(films))return false;
+      if(!films.length)return false;
+      offered=true;
+      if(!await early(films))return false;
       if(cached){
         // До выдачи первого блока обновлённые права будут проверены ещё раз.
         // Подсказка расходуется один раз, повторный вход всегда может опросить сеть.
@@ -432,7 +453,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     return true;
   }
   return {
-    list,keep,heal,prepareVideoRoutes,hasPreparedIndex,
+    list,keep,heal,prepareVideoRoutes,hasPreparedIndex,coldIndexBatch,
     pause:(id:string)=>update("pause",{id}),
     forget:(id:string)=>update("forget",{id}),
     async remember(offer:Offer){

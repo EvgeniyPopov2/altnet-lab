@@ -452,14 +452,15 @@ class Run:
             for task in active:task.cancel()
             await asyncio.gather(*active,return_exceptions=True)
 
-    async def watch(self,i,h,providers):
+    async def watch(self,i,h,providers,*,cold=False):
         # Панель вызывает fileTransfer.watch. Только ввод и вывод подменены
         # короткими сообщениями стенда. Используются установленные CDR и ClamAV.
         assert sorted(providers)==list(range(6))
-        proc=codec(dict(self.cfg["crypto"],action="film",ids=sorted(providers),id=i,size=self.size,lanes=6))
+        proc=codec(dict(self.cfg["crypto"],action="film",cold=cold,ids=sorted(providers),id=i,size=self.size,lanes=6))
         indices=0
         missed=0
         background=None
+        index_peak=0
         indexed_from_cache=False
         primed=0
         prepared=0
@@ -494,10 +495,11 @@ class Run:
                     assert [f["start"] for f in frames]==[0,8,16,32,8,16]
                     assert [f["height"] for f in frames[-2:]]==[240,120]
                     assert frames[0]["blocks"]<=3 and len(fetched)<self.total
-                    assert indexed and background and 4<=indices-missed<=indices<=34 and 0<=primed<=2
+                    assert indexed and background is not None and 4<=indices-missed<=indices<=34 and 0<=primed<=2
+                    if cold:assert index_peak==4 and not primed and not indexed_from_cache
                     return dict(frames=frames,verifiedHeader=True,gcm=True,verifiedClips=True,
                                 early=early,indices=indices,missedIndices=missed,indexSeconds=round(indexed,3),
-                                primes=primed,prepared=prepared,backgroundSeconds=round(background,3),
+                                primes=primed,prepared=prepared,backgroundSeconds=round(background,3),cold=cold,indexPeak=index_peak,
                                 viewerIndexSeconds=round(indexed-background,3),cached=indexed_from_cache,
                                 total=self.total,read=len(fetched),positions=sorted(fetched))
                 if op==250:
@@ -507,15 +509,15 @@ class Run:
                     phase=msg["phase"]
                     raw=base64.b64decode(msg["content"],validate=True)
                     if phase=="foreground":
-                        assert not active and not fetched and indices==4 and not primed and background is None
-                        background=time.monotonic()-before
+                        assert not active and not fetched and indices==(0 if cold else 4) and not primed and background is None
+                        background=0 if cold else time.monotonic()-before
                         response=b"true"
                     elif phase=="indexed":
                         assert not active and not indexed and 4<=msg["count"]<=6
                         early=msg["partial"]
                         prepared=msg["prepared"]
-                        assert 0<=prepared<=primed<=2 and not fetched and background
-                        indexed_from_cache=indices==4 and missed==0 and not primed
+                        assert 0<=prepared<=primed<=2 and not fetched and background is not None
+                        indexed_from_cache=not cold and indices==4 and missed==0 and not primed
                         indexed=time.monotonic()-before
                         response=b"true"
                     elif phase=="open":response=step(dict(kind="clip",receive=False,size=1))
@@ -571,7 +573,10 @@ class Run:
                 else:
                     lane=op
                     span,part=struct.unpack(">BH",proc.stdout.read(3))
-                    assert lane in providers and len(active)<2 and all(x[0]!=lane for x in active.values())
+                    listing=not span and not part
+                    limit=4 if listing and all(not x[2] and not x[1] for x in active.values()) else 2
+                    assert lane in providers and len(active)<limit and all(x[0]!=lane for x in active.values())
+                    if listing:index_peak=max(index_peak,len(active)+1)
                     assert 0<=part<self.total and 0<=span<=min(8,self.total-part)
                     req=dict(mode="forward",id=i,origin=self.tags[6],part=part,span=span) if span else dict(mode="primeIndex" if part else "index")
                     active[asyncio.create_task(self.get(7,providers[lane],**req))]=(lane,part,span)

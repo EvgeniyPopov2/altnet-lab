@@ -55,6 +55,7 @@ async def main():
         return reader,writer
     c.open_peer=open_peer
     active=peak=requests=retries=0
+    indexes=index_peak=0
     schedule=cfg.get("schedule")
     if schedule=="film":assert cfg.get("video") and six and k==7 and a.size==8400001
     elif schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed","adaptive","routes","pipeline")
@@ -140,11 +141,17 @@ async def main():
                 if key==cut.get("key"):cut["resumed"]=round(time.monotonic()-cut["at"],3)
                 return bytes(data)
     async def get(who,j,**q):
-        nonlocal active,peak,requests
-        active+=1
+        nonlocal active,peak,requests,indexes,index_peak
         requests+=1
+        if schedule=="film" and q=={"mode":"index"}:
+            indexes+=1
+            index_peak=max(index_peak,indexes)
+            assert indexes+active<=(2 if active else 4)
+            try:return await transfer(who,j,**q)
+            finally:indexes-=1
+        active+=1
         peak=max(peak,active)
-        if schedule:assert active<=2
+        if schedule:assert active+indexes<=2
         try:return await transfer(who,j,**q)
         finally:active-=1
     async def transfer(who,j,**q):
@@ -260,8 +267,9 @@ async def main():
                 c.save_stream=lambda slot,reader,writer,left:writer.close()
             before=time.monotonic()
             if schedule=="film":
-                result=await a.watch(cfg["order"],None,{j:j for j in cfg["read"]})
-                assert peak==2 and not active and not started
+                result=await a.watch(cfg["order"],None,{j:j for j in cfg["read"]},cold=cfg.get("cold",False))
+                assert peak==2 and not active and not started and not indexes
+                assert index_peak==result["indexPeak"]
                 counts={j:sum(span for slot,_,span in delivered if slot==j) for j in cfg["read"]}
                 assert requests==result["primes"]+result["indices"]+len(delivered)+len(failures)
                 assert reused_primes<=result["prepared"]<=2

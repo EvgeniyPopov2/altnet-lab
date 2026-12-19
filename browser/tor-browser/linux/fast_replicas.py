@@ -633,7 +633,7 @@ class FastCopies:
             if not peer or peer.get("own") or peer["id"]!=arg["issuer"]:return {}
             # Обновление списка не должно блокировать подтверждение или скачивание.
             # На одном устройстве запросы идут по очереди, чужой билет не принимается.
-            for ticket,(task,deadline,dev,_) in list(self.file_jobs.items()):
+            for ticket,(task,deadline,dev,_,_) in list(self.file_jobs.items()):
                 if deadline<time.monotonic():
                     task.cancel()
                     del self.file_jobs[ticket]
@@ -654,24 +654,34 @@ class FastCopies:
                 more=offset+len(piece)<len(data)
                 if not more:del self.file_jobs[ticket]
                 return {"chunk":base64.urlsafe_b64encode(piece).decode().rstrip("="),"more":more}
-            if len(self.file_jobs)>=3:return {}
+            query=arg["query"]
+            listing=query=={"mode":"index"}
+            # Четвёртое место только для четырёх небольших оглавлений
+            # разных владельцев. Смешанная очередь и чтение не расширяются.
+            if len(self.file_jobs)>=3:
+                owners={v[4] for v in self.file_jobs.values()}
+                if (len(self.file_jobs)!=3 or not listing or None in owners or
+                        len(owners)!=3 or peer["id"] in owners):return {}
+            if listing:query={"mode":"index"}
             lock=next((v[3] for v in self.file_jobs.values() if v[2]==peer["dev"]),None) or asyncio.Lock()
             async def fetch():
                 async with lock:
                     if not self.idle() or not self.window.allows() or self.sync.peers.get(peer["dev"]) is not peer:return None
                     from keeper_client import retrieve
-                    return await retrieve(self,peer,arg["query"])
+                    data=await retrieve(self,peer,query)
+                    if listing and len(data)>CHUNK+16:return None
+                    return data
             async def pull():
                 try:
                     return await asyncio.wait_for(fetch(),45)
                 except (OSError,asyncio.TimeoutError,asyncio.IncompleteReadError) as error:
-                    if interrupted_read(error,arg["query"]) and self.sync.peers.get(peer["dev"]) is peer and self.idle() and self.window.allows():
+                    if interrupted_read(error,query) and self.sync.peers.get(peer["dev"]) is peer and self.idle() and self.window.allows():
                         return _INTERRUPTED
                     return None
                 except Exception:
                     return None
             ticket=secrets.token_hex(16)
-            self.file_jobs[ticket]=(asyncio.create_task(pull()),time.monotonic()+55,peer["dev"],lock)
+            self.file_jobs[ticket]=(asyncio.create_task(pull()),time.monotonic()+55,peer["dev"],lock,peer["id"] if listing else None)
             return {"ticket":ticket}
         if op=="priority":
             if type(arg.get("busy")) is not bool:raise ValueError()

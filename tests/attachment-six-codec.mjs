@@ -176,7 +176,7 @@ async function main(){
         return [phase==="read"?data:JSON.parse(Buffer.from(data))];
       }
       const lane=sources.findIndex(p=>p.device===value.device),span=value.span??1;
-      if(lane<0||waiting.has(lane)||waiting.size>=2||
+      if(lane<0||waiting.has(lane)||waiting.size>=(key==="index"&&[...waiting.values()].every(w=>!w.span)?4:2)||
          (key!=="index"&&key!=="primeIndex"&&(key!=="pull"||value.id!==cfg.id)))throw Error();
       return [await new Promise(resolve=>{
         const prime=key==="primeIndex";
@@ -207,11 +207,12 @@ async function main(){
     }
     // Два раунда фонового агента. Засекаем отдельно весь путь и ожидание
     // зрителя после открытия переписки. Идентификатор видео в запросы не входит.
-    for(let i=0;i<2;i++){
+    for(let i=0;i<(cfg.cold?0:2);i++){
       if(i)await new Promise(resolve=>setTimeout(resolve,2500));
       const count=await pump(refreshKeeperAvailability("fast",sources,signal,()=>true));
       if(count!==2)throw Error();
     }
+    if(cfg.cold&&(!transfer.coldIndexBatch()||transfer.hasPreparedIndex()))throw Error();
     bridge({phase:"foreground",content:""});
     const warming=transfer.prepareVideoRoutes();
     let offer;

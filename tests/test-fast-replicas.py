@@ -37,6 +37,24 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         store.configure(self.root,store.GIB,0)
         self.plan={"site":self.cid,"bytes":len(self.data)}
 
+    async def test_fourth_ticket_only_for_distinct_indexes(self):
+        async def submit(n,query):
+            p=self.peers[n]
+            return await self.manager.command(dict(op="attachment",issuer=p["id"],device=p["dev"],query=query))
+        for n in range(3):self.assertIn("ticket",await submit(n,dict(mode="index")))
+        for q in (dict(mode="forward"),dict(mode="primeIndex"),dict(mode="index",part=0)):
+            self.assertEqual(await submit(3,q),{})
+        self.assertEqual(await submit(2,dict(mode="index")),{})
+        self.assertIn("ticket",await submit(3,dict(mode="index")))
+        self.assertEqual(await submit(3,dict(mode="index")),{})
+        self.assertEqual(len(self.manager.file_jobs),4)
+
+    async def test_no_extra_ticket_with_active_download(self):
+        for i,p in enumerate(self.peers):
+            q=dict(mode="index") if i else dict(mode="forward",part=0)
+            entry=await self.manager.command(dict(op="attachment",issuer=p["id"],device=p["dev"],query=q))
+            self.assertEqual("ticket" in entry,i<3)
+
     async def test_attachment_disconnect_only_for_idempotent_reads(self):
         import ssl
         peer=self.peers[0]

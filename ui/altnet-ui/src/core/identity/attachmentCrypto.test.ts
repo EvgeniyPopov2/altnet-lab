@@ -415,10 +415,11 @@ describe("Вложения для одного устройства",()=>{
         expect(rows[0].value.device).toMatch(/^[345]/);
       }
     });
-  it.each(["ready","duplicate","scope","bad","continue","anon"] as const)(
+  it.each(["ready","duplicate","scope","bad","continue","anon","fullTor","limited","fullTorContinue","revoked"] as const)(
     "ранняя выдача только для подписанного видео и разных долей (%s)",async mode=>{
       const {sender,receiver,a,b}=await pair();
-      const profile=mode==="anon"?"anon":"fast";
+      const full=mode==="fullTor"||mode==="fullTorContinue";
+      const profile=mode==="anon"||full?"anon":"fast";
       const controller=new AbortController();
       const {id,header}=await sender.writer(48*PART,"cidv1-sha256-"+"a".repeat(64),"film");
       const peers=Array.from("123456",digit=>({id:digit.repeat(64),devices:[{id:digit.repeat(64)}]}));
@@ -427,24 +428,37 @@ describe("Вложения для одного устройства",()=>{
         profiles:{[profile]:{contacts:peers}},
         reputation:{[profile]:peers.map(p=>({id:p.id,kind:"person",mark:"trusted"}))}
       } as unknown as ReturnType<typeof accountService.getSnapshot>);
-      let calls=0;
+      let calls=0,active=0,peak=0;
       const batch=async(_bucket:string,[{key,value}]:{key:string;value:{device:string}}[])=>{
         if(key==="list")return [new TextEncoder().encode("[]").buffer];
         if(key!=="index")throw Error("unexpected");
         calls++;
+        peak=Math.max(peak,++active);
+        await Promise.resolve();
+        active--;
+        if(mode==="revoked")controller.abort();
         const lane=mode==="duplicate"?0:peers.findIndex(p=>p.id===value.device);
-        const row={id,header:mode==="bad"?"invalid":header,lane,lanes:6};
+        const row={id,header:mode==="bad"?"invalid":header,...(full?{}:{lane,lanes:6})};
         return [new TextEncoder().encode(JSON.stringify([row])).buffer];
       };
       vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
-      const api=fileTransfer(profile,a.person.id,a.device,controller.signal,mode==="scope"?"different":"dm",undefined,true);
-      const select=vi.fn(async()=>mode!=="continue");
+      const api=fileTransfer(profile,a.person.id,a.device,controller.signal,mode==="scope"?"different":"dm",undefined,true,
+        ()=>mode==="limited"?1:2);
+      const accept=mode!=="continue"&&mode!=="fullTorContinue";
+      const select=vi.fn(async()=>accept);
+      if(mode==="revoked"){
+        await expect(api.list("list",false,select)).rejects.toThrow();
+        expect(select).not.toHaveBeenCalled();return;
+      }
+      if(mode!=="limited")expect(await api.prepareVideoRoutes()).toEqual([]);
       const items=await api.list("list",false,select);
-      expect(select).toHaveBeenCalledTimes(mode==="ready"||mode==="continue"?1:0);
-      expect(calls).toBe(mode==="ready"?4:6);
+      expect(peak).toBe(profile==="anon"||mode==="limited"?1:mode==="scope"?2:4);
+      const valid=mode!=="bad"&&mode!=="scope"&&mode!=="duplicate";
+      expect(select).toHaveBeenCalledTimes(valid?1:0);
+      expect(calls).toBe(valid&&accept?(full?1:4):6);
       if(mode==="scope"||mode==="bad")expect(items).toHaveLength(0);
       else{
-        expect(items[0].partial===true).toBe(mode==="ready");
+        expect(items[0].partial===true).toBe(valid&&accept);
         expect(items[0].sources).toHaveLength(calls);
       }
     });

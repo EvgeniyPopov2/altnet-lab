@@ -87,6 +87,7 @@ export function keeperAvailability(signal:AbortSignal,profile:Profile){
   }
   return {
     fresh,
+    busy:()=>state.jobs.size>0,
     pending:(p:Peer)=>state.jobs.get(key(p)),
     forget(p:Peer){state.entries.delete(key(p));},
     rank<T extends Peer>(peers:T[]){
