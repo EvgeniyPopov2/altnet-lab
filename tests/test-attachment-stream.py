@@ -32,6 +32,49 @@ class StreamTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.env = {**os.environ, "HOME": tmp.name}
 
+    @unittest.skipUnless(sys.platform=="linux","requires directory locks")
+    def test_scanner_slot_serializes_separate_workers_and_recovers(self):
+        # The second interpreter opens its own descriptors, as a second viewer would.
+        helper="""import runpy,sys
+scan_slot=runpy.run_path(sys.argv[1])['scan_slot']
+with scan_slot():
+    print('admitted',flush=True)
+"""
+        import select
+        p=None
+        with patch.dict(os.environ,HOME=str(self.root)):
+            try:
+                with cdr.scan_slot() as waiting:
+                    self.assertFalse(waiting())
+                    p=subprocess.Popen([sys.executable,"-IBu","-c",helper,str(worker)],stdout=subprocess.PIPE)
+                    deadline=time.monotonic()+8
+                    while not waiting() and time.monotonic()<deadline:
+                        time.sleep(.025)
+                    self.assertTrue(waiting())
+                    self.assertFalse(select.select([p.stdout],[],[],.15)[0])
+                self.assertEqual(p.communicate(timeout=8)[0],b"admitted\n")
+                self.assertEqual(p.returncode,0)
+            finally:
+                if p and p.poll() is None:
+                    p.kill()
+                    p.communicate()
+            with cdr.scan_slot() as waiting:
+                self.assertFalse(waiting())
+        self.assertFalse(any(f.is_file() for f in self.root.rglob("*")))
+
+    @unittest.skipUnless(sys.platform=="linux","requires directory locks")
+    def test_scanner_refuses_shared_or_redirected_slot(self):
+        path=self.root/".local/share/altnet/attachments-v1"
+        path.mkdir(parents=True)
+        path.chmod(0o755)
+        with patch.dict(os.environ,HOME=str(self.root)):
+            with self.assertRaises(cdr.Blocked),cdr.scan_slot():
+                self.fail("admitted unsafe directory")
+            path.rmdir()
+            path.symlink_to(self.root)
+            with self.assertRaises(cdr.Blocked),cdr.scan_slot():
+                self.fail("admitted redirected directory")
+
     def test_stream_rereads_overlap_even_on_last_byte(self):
         size=60*2048
         data=os.urandom(size*2+1)
