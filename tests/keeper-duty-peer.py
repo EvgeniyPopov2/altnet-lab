@@ -1,5 +1,8 @@
 """Временные отправитель и получатель. Между отправкой и чтением оба процесса завершаются."""
 import asyncio
+import base64
+import contextvars
+import weakref
 import json
 from pathlib import Path
 import runpy
@@ -47,11 +50,59 @@ async def main():
         nonlocal dials
         dials+=1
         assert chosen[2]==kc.PORT
-        return await dial(chosen)
+        reader,writer=await dial(chosen)
+        reader.test_writer=weakref.ref(writer)
+        return reader,writer
     c.open_peer=open_peer
     active=peak=requests=retries=0
     schedule=cfg.get("schedule")
-    if schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed")
+    if schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed","adaptive")
+    current=contextvars.ContextVar("current",default=None)
+    cut={}
+    failures=[]
+    complete=set()
+    if schedule=="adaptive":
+        # Только TLS-поток тестового получателя, после заголовка и первых
+        # 8 КиБ настоящего тела. Другие соединения и сеть хоста не меняем.
+        resources=c.copies.window.resources
+        read=resources.read
+        async def fault(reader,count,background):
+            key=current.get()
+            if key and key[0]==0 and key[1]>=a.total//4 and not cut and count>8192:
+                prefix=await read(reader,8192,background)
+                assert len(prefix)==8192
+                cut.update(key=key,prefix=len(prefix),at=time.monotonic())
+                writer=reader.test_writer()
+                writer.transport.abort()
+                assert writer.is_closing()
+                raise ConnectionAbortedError()
+            return await read(reader,count,background)
+        resources.read=fault
+
+    async def client_read(j,q):
+        # Тот же диспетчер билетов и лимитов, что у WorkspaceRecords.
+        # Без циклов повтора тестового транспорта.
+        key=(j,q["part"],q["span"])
+        assert key not in complete
+        arg=dict(op="attachment",issuer=a.ids[j],device=a.ids[j])
+        token=current.set(key)
+        try:
+            ticket=(await c.copies.command(dict(arg,query=q)))["ticket"]
+        finally:current.reset(token)
+        data=bytearray()
+        while True:
+            if not data:await asyncio.sleep(.12)
+            result=await c.copies.command(dict(arg,ticket=ticket,offset=len(data)))
+            if result.get("waiting"):continue
+            if result.get("interrupted"):
+                assert not data
+                failures.append(key)
+                return None
+            data.extend(base64.urlsafe_b64decode(result["chunk"]+"==="))
+            if not result["more"]:
+                complete.add(key)
+                if key==cut.get("key"):cut["resumed"]=round(time.monotonic()-cut["at"],3)
+                return bytes(data)
     async def get(who,j,**q):
         nonlocal active,peak,requests
         active+=1
@@ -64,6 +115,7 @@ async def main():
         nonlocal retries
         assert who==k
         if "span" in q:q["batch"]=1
+        if schedule=="adaptive" and q.get("mode")=="forward":return await client_read(j,q)
         attempts=24 if resilient else 7
         deadline=time.monotonic()+180
         for seq in range(attempts):
@@ -172,7 +224,7 @@ async def main():
                     assert j in helpers
                     [row]=json.loads(await get(7,j,mode="index"))
                     return row
-                if schedule=="sliding":
+                if schedule in ("sliding","adaptive"):
                     slots=asyncio.Semaphore(2)
                     async def limited(j):
                         async with slots:return await read_index(j)
@@ -193,7 +245,16 @@ async def main():
             assert c.copies.incomingBytes>=a.total*196624
             stats={}
             if schedule:
-                assert not active and peak==2 and requests==4+4*((a.total+7)//8)
+                assert not active and peak==2
+                if schedule=="adaptive":
+                    spans=result["spans"]
+                    assert sum(spans)==a.total and len(complete)==4*len(spans)
+                    assert cut["key"] in failures and cut["key"] in complete and "resumed" in cut
+                    assert requests==4+len(complete)+len(failures)
+                    assert all(key in complete for key in failures)
+                    result["resume"]=dict(block=cut["key"][1],span=cut["key"][2],prefix=cut["prefix"],
+                                          seconds=cut["resumed"],repeats=len(failures),unique=len(complete))
+                else:assert requests==4+4*((a.total+7)//8)
                 stats=dict(schedule=schedule,peak=peak,requests=requests,retries=retries,
                            indexSeconds=round(indexed-before,2),bodySeconds=round(time.monotonic()-indexed,2))
             reply(download=result,dials=dials,seconds=round(time.monotonic()-before,2),**stats)

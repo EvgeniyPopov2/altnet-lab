@@ -80,6 +80,27 @@ async function connectedWorker(listeningForAck=false,apply,own=false,cards=false
   return {worker,writes,scheduled,action,job,fresh,emit,updated,done:()=>done,attach:()=>worker.attach(box,fresh,runtime,action)};
 }
 
+test("вложение через Tor отбрасывает неполный ответ и различает обрыв и отказ",async t=>{
+  globalThis.ChromeUtils={base64URLDecode:s=>Buffer.from(s,"base64url")};
+  t.after(()=>delete globalThis.ChromeUtils);
+  const {worker,emit,writes,action}=await connectedWorker(false,undefined,false,true);
+  try{
+    const pull=()=>worker.attachment(action.issuer,action.device,{part:3,span:4},()=>{});
+    const first=pull();
+    assert.equal(writes.at(-1).lookup,1);
+    await emit({type:"site",lookup:1,index:0,size:2,chunk:"AQ"});
+    await emit({type:"site",lookup:1,index:0,end:false,retryable:true});
+    assert.equal(await first,"attachment-interrupted");
+    const again=pull();
+    await emit({type:"site",lookup:2,index:0,size:2,chunk:"AgM"});
+    await emit({type:"site",lookup:2,index:0,end:true});
+    assert.deepEqual([...new Uint8Array(await again)],[2,3]);
+    const denied=assert.rejects(pull());
+    await emit({type:"site",lookup:3,index:0,end:false});
+    await denied;
+  }finally{await worker.close();}
+});
+
 test("счётчики передачи и приоритет звонка не содержат адресов и не меняют контакты",async()=>{
   const {worker,emit,writes}=await connectedWorker(false,undefined,false,"replica");
   try{

@@ -1,3 +1,4 @@
+import {InterruptedRead,type DownloadWindow} from "./downloadWindow";
 import {PART} from "./attachmentCrypto";
 import type {Peer} from "../communities/rooms";
 
@@ -55,10 +56,12 @@ function prefer(a:ReadTiming|undefined,b:ReadTiming|undefined,now:number){
   return (a?.duration??0)>(b?.duration??0);
 }
 
-export async function collectPair(peers:Provider[],span:number,fetch:(p:Provider)=>Promise<ArrayBuffer>,count=3,parallel:1|2=1,times?:Map<Provider,ReadTiming>){
+export async function collectPair(peers:Provider[],span:number,fetch:(p:Provider)=>Promise<ArrayBuffer>,count=3,parallel:1|2=1,times?:Map<Provider,ReadTiming>,window?:DownloadWindow){
   const found=new Map<number,Uint8Array>();
   const failed=new Set<Provider>();
-  const queue=peers.filter(p=>p.lane!==undefined&&(p.lanes??3)===count&&Number.isInteger(p.lane)&&p.lane>=0&&p.lane<count);
+  const retry=new Set<Provider>();
+  const valid=peers.filter(p=>p.lane!==undefined&&(p.lanes??3)===count&&Number.isInteger(p.lane)&&p.lane>=0&&p.lane<count);
+  const queue=window?.order(valid)??valid;
   const need=threshold(count);
   // Запоминаем длительность только в рамках текущей загрузки. Меняем
   // порядок выбранных источников, сохраняя приоритет запасных и дубликатов.
@@ -74,25 +77,38 @@ export async function collectPair(peers:Provider[],span:number,fetch:(p:Provider
         seen.add(p.lane!);
         if(next<0||prefer(times?.get(p),times?.get(queue[next]),now))next=j;
       }
-      if(seen.size<need||next<0)return;
+      if((seen.size<need&&!retry.size)||next<0)return;
       const [p]=queue.splice(next,1);
       const lane=p.lane!;
       active.add(lane);
       try{
         const start=performance.now();
-        const data=await fetch(p);
+        const data=window?await window.measure(p,stripeWidth(count)*span,()=>fetch(p)):await fetch(p);
         if(data.byteLength!==stripeWidth(count)*span)throw Error();
         found.set(lane,new Uint8Array(data));
         if(times){
           const finished=performance.now(),elapsed=finished-start;
           times.set(p,{duration:((times.get(p)?.duration??elapsed)+elapsed)/2,finished});
         }
-      }catch{failed.add(p);}
+      }catch(error){
+        if(window&&error instanceof InterruptedRead)retry.add(p);
+        else failed.add(p);
+      }
       finally{active.delete(lane);}
     }
   };
   // Пока медленный источник отвечает, второе место не простаивает.
-  await Promise.all(parallel===2?[worker(),worker()]:[worker()]);
+  for(;;){
+    await Promise.all(parallel===2?[worker(),worker()]:[worker()]);
+    if(!window||found.size===need||!retry.size)break;
+    const pending=[...retry].filter(p=>!found.has(p.lane!));
+    if(new Set([...found.keys(),...pending.map(p=>p.lane!)]).size<need)break;
+    // Оставляем уже полученные полосы в памяти. Повторяем только
+    // недостающие роли после исчерпания доступных альтернатив.
+    await window.retry();
+    queue.push(...pending);
+    retry.clear();
+  }
   return {pair:Array.from(found),failed};
 }
 

@@ -1419,6 +1419,7 @@ async function contactAttachment(msg,changes){
       if(profile==="anon"){
         const data=await session.worker.attachment(issuer,device,query,check);
         check();
+        if(action==="pull" && data==="attachment-interrupted" && !voiceBusy())return [data];
         if(!(data instanceof ArrayBuffer)||!data.byteLength||data.byteLength>196624*(span??1))throw Error();
         return [data];
       }
@@ -1439,6 +1440,7 @@ async function contactAttachment(msg,changes){
         const result=await fastReplica(session,"attachment",{issuer,device,ticket,offset});
         check();
         if(result?.waiting)continue;
+        if(action==="pull" && !offset && result?.interrupted===true && !result.chunk && !voiceBusy())return ["attachment-interrupted"];
         if(!result?.chunk||result.chunk.length>262166)throw Error();
         const data=ChromeUtils.base64URLDecode(result.chunk,{padding:"reject"});
         if(!data.byteLength||data.byteLength>196624)throw Error();

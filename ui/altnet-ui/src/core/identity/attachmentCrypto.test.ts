@@ -352,7 +352,7 @@ describe("Вложения для одного устройства",()=>{
     expect(reads.sort()).toEqual([0,0,1,1,2,2,3,3]);
     expect(peak).toBe(profile==="fast"?2:1);
   });
-  it.each(["blocked","unavailable","clean","tamper","lock"])("докачка и локальная выдача, сценарий %s",async(mode)=>{
+  it.each(["blocked","unavailable","clean","tamper","lock","disconnect"])("докачка и локальная выдача, сценарий %s",async(mode)=>{
     const {a,b,receiver,sender}=await pair();
     const ctrl=new AbortController();
     const raw=new Uint8Array(PART+17).fill(65);
@@ -373,6 +373,7 @@ describe("Вложения для одного устройства",()=>{
       if(key==="read")return [bytes.slice(0,PART+16)];
       if(key==="pull"){
         expect(value).toMatchObject({part:1,id});
+        if(mode==="disconnect"&&seen.length===3)return ["attachment-interrupted"];
         if(mode==="tamper")new Uint8Array(bytes)[PART+16]^=1;
         return [bytes.slice(PART+16)];
       }
@@ -381,11 +382,11 @@ describe("Вложения для одного устройства",()=>{
     vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
     const op=fileTransfer("anon",a.person.id,a.device,ctrl.signal).receive(
       {...meta,header,saved:true,paused:true,count:1,sent:false},()=>{});
-    if(mode==="clean"){
+    if(mode==="clean"||mode==="disconnect"){
       const file=await op;
       expect(file.size).toBe(1);
       expect(file.name).toMatch(/^altnet-[0-9a-f]{8}\.txt$/);
     }else await expect(op).rejects.toThrow();
-    expect(seen).toEqual(["resume","read","pull",...mode==="tamper"?[]:["append","scan"]]);
+    expect(seen).toEqual(["resume","read","pull",...mode==="disconnect"?["pull"]:[],...mode==="tamper"?[]:["append","scan"]]);
   });
 });

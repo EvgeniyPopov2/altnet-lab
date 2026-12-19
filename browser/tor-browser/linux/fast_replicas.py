@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import hashlib
+import errno
 import os
 import re
 import secrets
@@ -15,6 +16,18 @@ from site_onion import site_cid
 FRESH=150
 CHUNK=192*1024
 DIGEST=re.compile(r"[a-f0-9]{64}")
+
+
+_INTERRUPTED=object()
+
+
+def interrupted_read(error,query):
+    # Только обрыв чтения. Ошибка проверки TLS, политики или диска не
+    # является поводом для автоматического повтора операции.
+    return (isinstance(query,dict) and "part" in query and query.get("mode") in (None,"forward")
+            and (isinstance(error,(ConnectionError,asyncio.TimeoutError,asyncio.IncompleteReadError))
+                 or isinstance(error,OSError) and error.errno in
+                 (errno.ENETDOWN,errno.ENETUNREACH,errno.EHOSTUNREACH)))
 
 
 def tag(salt,cid):
@@ -630,6 +643,9 @@ class FastCopies:
                 if not job or job[2]!=peer["dev"]:return {}
                 if not job[0].done():return {"waiting":True}
                 data=job[0].result()
+                if data is _INTERRUPTED:
+                    del self.file_jobs[ticket]
+                    return {"interrupted":True}
                 offset=arg.get("offset",0)
                 if not data or type(offset) is not int or not 0<=offset<len(data):
                     del self.file_jobs[ticket]
@@ -648,6 +664,10 @@ class FastCopies:
             async def pull():
                 try:
                     return await asyncio.wait_for(fetch(),45)
+                except (OSError,asyncio.TimeoutError,asyncio.IncompleteReadError) as error:
+                    if interrupted_read(error,arg["query"]) and self.sync.peers.get(peer["dev"]) is peer and self.idle() and self.window.allows():
+                        return _INTERRUPTED
+                    return None
                 except Exception:
                     return None
             ticket=secrets.token_hex(16)

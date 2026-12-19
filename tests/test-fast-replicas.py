@@ -37,6 +37,25 @@ class Fast(unittest.IsolatedAsyncioTestCase):
         store.configure(self.root,store.GIB,0)
         self.plan={"site":self.cid,"bytes":len(self.data)}
 
+    async def test_attachment_disconnect_only_for_idempotent_reads(self):
+        import ssl
+        peer=self.peers[0]
+        async def submit(error,**query):
+            self.sync.fetch_copy=AsyncMock(side_effect=error)
+            subject=dict(op="attachment",issuer=peer["id"],device=peer["dev"])
+            ticket=await self.manager.command(dict(subject,query=query))
+            await asyncio.wait_for(self.manager.file_jobs[ticket["ticket"]][0],1)
+            result=await self.manager.command(dict(subject,**ticket))
+            self.assertFalse(self.manager.file_jobs)
+            return result
+        for error in (ConnectionResetError(),asyncio.IncompleteReadError(b"short",12),asyncio.TimeoutError()):
+            for query in ({},{"mode":"forward"}):
+                self.assertEqual(await submit(error,part=0,**query),{"interrupted":True})
+        for error in (ValueError(),PermissionError(),ssl.SSLError(),OSError("disk")):
+            self.assertEqual(await submit(error,part=0),{})
+        for query in ({"mode":"proof"},{"mode":"share","part":4},{"mode":"index"}):
+            self.assertEqual(await submit(ConnectionResetError(),**query),{})
+
     async def test_attachment_refresh_does_not_consume_proof_or_block_other_device(self):
         started=asyncio.Event()
         async def fetch(peer,*args,attachment):

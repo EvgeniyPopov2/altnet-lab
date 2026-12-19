@@ -4,6 +4,7 @@ import {createHash} from "node:crypto";
 import {attachmentCrypto,PART} from "../ui/altnet-ui/src/core/identity/attachmentCrypto";
 import {keypair,fingerprint} from "../ui/altnet-ui/src/core/identity/accountCrypto";
 import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
+import {DownloadWindow,InterruptedRead} from "../ui/altnet-ui/src/core/identity/downloadWindow";
 import {assemble,collectPair,recoverLane,stripeWidth} from "../ui/altnet-ui/src/core/identity/stripes";
 
 function read(n) {
@@ -157,13 +158,18 @@ async function main(){
   // В обоих случаях реальные чтения идут через установленный транспорт.
   const peers=ids.map(lane=>({lane,lanes:6,id:String(lane),device:String(lane)}));
   const times=new Map();
+  const adaptive=cfg.schedule==="adaptive"?new DownloadWindow(()=>{}):undefined;
   async function scheduled(span){
     if(cfg.lanes!==6||peers.length!==4)throw Error();
     const waiting=new Map();
+    let notify;
     function fetch(p){
       if(waiting.has(p.lane)||waiting.size>=2)throw Error();
       write(Buffer.from([p.lane]));
-      return new Promise(resolve=>waiting.set(p.lane,resolve));
+      return new Promise((resolve,reject)=>{
+        waiting.set(p.lane,{resolve,reject});
+        notify?.();
+      });
     }
     async function fixed(){
       const pair=[];
@@ -174,21 +180,33 @@ async function main(){
       }
       return {pair,failed:new Set()};
     }
-    const result=cfg.schedule==="fixed"?fixed():collectPair(peers,span,fetch,6,2,times);
-    for(let i=0;i<4;i++){
+    const result=cfg.schedule==="fixed"?fixed():collectPair(peers,span,fetch,6,2,times,adaptive);
+    let settled=false;
+    const finish=()=>{settled=true;notify?.();};
+    result.then(finish,finish);
+    while(!settled){
       await new Promise(resolve=>setImmediate(resolve));
-      if(!waiting.size)throw Error();
-      const lane=read(1)[0],done=waiting.get(lane);
+      if(settled)break;
+      if(!waiting.size){
+        // Во время паузы повторной попытки таймер должен сработать в Node.
+        await new Promise(resolve=>{notify=resolve;});
+        notify=undefined;
+        continue;
+      }
+      if(adaptive)write(Buffer.from([255]));
+      const code=read(1)[0],lane=code&127,done=waiting.get(lane);
       if(!done)throw Error();
       waiting.delete(lane);
-      done(Uint8Array.from(read(w*span)).buffer);
+      if(code>=128&&adaptive)done.reject(new InterruptedRead());
+      else done.resolve(Uint8Array.from(read(w*span)).buffer);
     }
     const {pair,failed}=await result;
     if(failed.size||pair.length!==4||waiting.size)throw Error();
     return pair;
   }
-  for(let pos=0;pos<total;pos+=8){
-    const span=Math.min(8,total-pos);
+  for(let pos=0;pos<total;){
+    const span=adaptive?adaptive.span(total-pos):Math.min(8,total-pos);
+    if(adaptive)write(Buffer.from([span]));
     const length=Math.min(span*PART,size-pos*PART)+16*span;
     const batch=assemble(cfg.schedule?await scheduled(span):fragments(span),length,cfg.lanes??6);
     for(let j=0;j<span;j++){
@@ -197,6 +215,8 @@ async function main(){
       plain.fill(0);
     }
     write(batch);
+    pos+=span;
+    adaptive?.advance(w);
   }
   if("cidv1-sha256-"+digest.digest("hex")!==meta.cid)throw Error("Содержимое не совпало");
   write("OK");

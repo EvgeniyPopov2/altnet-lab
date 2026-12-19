@@ -1828,8 +1828,11 @@ async def recover(lookup,primary,catalogs,cid,locations,repair=None):
 
 
 def retryable_read(error, job):
-    # Только чтение целого сайта. Сертификат, отказ, некорректный ответ,
+    # Только чтение сайта или блока вложения. Сертификат, отказ, некорректный ответ,
     # фоновые записи и восстановление частей не перезапускаем.
+    if "attachment" in job:
+        query=job["attachment"]
+        if not isinstance(query,dict) or "part" not in query or query.get("mode") not in (None,"forward"):return False
     return ("parts" not in job and "mirror" not in job and
             not isinstance(error, ssl.SSLError) and
             isinstance(error, (RouteUnavailable, ConnectionError, asyncio.IncompleteReadError, asyncio.TimeoutError)))
@@ -1898,7 +1901,7 @@ async def serve():
         except (OSError, ValueError, RuntimeError, asyncio.IncompleteReadError, asyncio.TimeoutError) as error:
             if traffic.window and isinstance(error,(OSError,asyncio.TimeoutError,RouteUnavailable)):
                 traffic.window.resources.observe(0,0,True)
-            if "attachment" not in job and retryable_read(error, job) and catalog.current():
+            if retryable_read(error, job) and catalog.current():
                 group = {"retryable": True}
         finally:
             downloads.pop(key, None)

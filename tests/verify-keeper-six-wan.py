@@ -91,16 +91,17 @@ def exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,s
     assert all(x is True for x in wait_all((3,4,5),"closed",150).values())
 
 
-def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False,compare=False):
+def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False,compare=False,adaptive=False):
+    assert not adaptive or (large and not compare)
     assert not compare or large
     assert sum((anticipate,refill,pool,large))<=1
     assert __debug__ and (directory/"isolated-keeper-lab").is_file()
     file=directory/"duty.json"
     assert not file.exists()
     six.prepare(directory)
-    size=32*1024**2+1 if large else 8400001
+    size=(64 if adaptive else 32)*1024**2+1 if large else 8400001
     blocks=1+(size-1)//(4*WIDTH-16)
-    if large:assert blocks==171
+    if large:assert blocks==(342 if adaptive else 171)
     package=json.loads((directory/"manifest.json").read_text("utf-8"))
     sha=package["entries"]["Browser/altnet-linux/keeper_service.py"]
     assert hashlib.sha256((HERE.parent/"browser/tor-browser/linux/keeper_service.py").read_bytes().replace(b"\r\n",b"\n")).hexdigest()==sha
@@ -358,7 +359,15 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                 assert result["verifiedHeader"] and result["gcm"] and result["sha256"]
                 if schedule:
                     assert row["schedule"]==schedule and row["peak"]==2
-                    assert row["requests"]==4+4*((blocks+7)//8)
+                    if adaptive:
+                        r=result["resume"]
+                        assert r["prefix"]==8192 and r["seconds"]>0 and r["repeats"]>0
+                        spans=result["spans"]
+                        assert sum(spans)==blocks and all(1<=n<=8 for n in spans)
+                        assert r["unique"]==4*len(spans)
+                        assert row["requests"]==4+r["unique"]+r["repeats"]
+                        assert r["block"] in {sum(spans[:i]) for i in range(1,len(spans))}
+                    else:assert row["requests"]==4+4*((blocks+7)//8)
                 event(name,row)
             if refill:
                 read("afterThirdLoss",live+[10],2)
@@ -368,10 +377,10 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                 # Поменять порядок запусков, чтобы первым на маршруте
                 # оказывался то новый, то прежний алгоритм. Профили чистые.
                 if compare:read("fixedFour",live,schedule="fixed")
-                read("originalFour",live,schedule="sliding" if compare else None)
+                read("originalFour",live,schedule="adaptive" if adaptive else "sliding" if compare else None)
                 disconnect(live[2:])
                 event("fourOriginalsOffline",sorted(lost+live[2:]))
-                read("bothRebuilt",live[:2]+[8,9],schedule="sliding" if compare else None)
+                read("bothRebuilt",live[:2]+[8,9],schedule="adaptive" if adaptive else "sliding" if compare else None)
                 if compare:read("fixedRebuilt",live[:2]+[8,9],schedule="fixed")
                 disconnect(live[:2])
         event("gatesClosed")

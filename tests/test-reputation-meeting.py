@@ -1002,6 +1002,10 @@ class Showcases(unittest.IsolatedAsyncioTestCase):
     def test_only_transient_site_read_failures_allow_retry(self):
         for error in (transport.RouteUnavailable(), ConnectionResetError(), asyncio.TimeoutError(),
                       asyncio.IncompleteReadError(b"", 4)):
+            self.assertTrue(mail.retryable_read(error, {"attachment":{"part":0}}))
+            self.assertTrue(mail.retryable_read(error, {"attachment":{"mode":"forward","part":3}}))
+            for q in ({"mode":"index"},{"mode":"share","part":1},{"mode":"probe"}):
+                self.assertFalse(mail.retryable_read(error, {"attachment":q}))
             self.assertTrue(mail.retryable_read(error, {"cid": self.cid, "replica": True}))
             self.assertTrue(mail.retryable_read(error, {"cid": self.cid}))
             for key in ("parts", "mirror"):

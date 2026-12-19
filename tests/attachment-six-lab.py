@@ -392,13 +392,56 @@ class Run:
             for task in active:task.cancel()
             await asyncio.gather(*active,return_exceptions=True)
 
+    async def adaptive(self,proc,providers,req):
+        # 255 — ожидание ответа, старший бит в ответе — обрыв потока.
+        # Повтор того же диапазона может запросить только код клиента.
+        active={}
+        done=set()
+        try:
+            while len(done)<4:
+                code=await asyncio.wait_for(asyncio.to_thread(proc.stdout.read,1),40)
+                assert len(code)==1
+                lane=code[0]
+                if lane!=255:
+                    assert lane in providers and lane not in done and lane not in active.values() and len(active)<2
+                    active[asyncio.create_task(self.get(7,providers[lane],**req))]=lane
+                    continue
+                assert active
+                ready,_=await asyncio.wait(active,return_when=asyncio.FIRST_COMPLETED)
+                task=next(iter(ready))
+                lane=active.pop(task)
+                data=task.result()
+                if data is None:proc.stdin.write(bytes([lane+128]))
+                else:
+                    assert len(data)==req["span"]*store.width_of(6)
+                    done.add(lane)
+                    proc.stdin.write(bytes([lane])+data)
+                proc.stdin.flush()
+            assert not active and done==set(providers)
+        except BaseException:
+            if proc.poll() is None:proc.kill()
+            proc.wait(timeout=10)
+            raise
+        finally:
+            for task in active:task.cancel()
+            await asyncio.gather(*active,return_exceptions=True)
+
     async def download(self,i,h,providers,lanes,schedule=None):
         live=sorted(providers)
         proc=codec(dict(self.cfg['crypto'],action="receive",ids=live,id=i,header=h,size=self.size,lanes=lanes,schedule=schedule))
         self.local(7,6,"start",id=i,header=h)
-        for pos in range(0,self.total,8):
+        pos=0
+        spans=[]
+        while pos<self.total:
             req=dict(mode="forward",id=i,origin=self.tags[6],part=pos,span=min(8,self.total-pos))
-            if schedule:
+            if schedule=="adaptive":
+                assert lanes==6 and len(live)==4
+                span=int.from_bytes(proc.stdout.read(1),"big")
+                assert 1<=span<=min(8,self.total-pos)
+                req["span"]=span
+                spans.append(span)
+                await self.adaptive(proc,providers,req)
+            elif schedule:
                 await self.scheduled(proc,providers,req,schedule)
             else:
                 blocks=await asyncio.gather(*(self.get(7,providers[k],**req) for k in live))
@@ -406,13 +449,14 @@ class Run:
                     assert len(b)==req["span"]*store.width_of(lanes)
                     proc.stdin.write(b)
                 proc.stdin.flush()
-            size=min(self.wire-pos*store.CHUNK,8*store.CHUNK)
+            size=min(self.wire-pos*store.CHUNK,req["span"]*store.CHUNK)
             data=proc.stdout.read(size)
             assert len(data)==size
             assert self.local(7,6,"append",data,id=i,part=pos)==b"ok"
-            if pos%2048==0:emit(progress=pos,lane="reader")
+            if spans or pos%2048==0:emit(progress=pos,lane="reader")
+            pos+=req["span"]
         assert proc.stdout.read(2)==b"OK" and not proc.wait(timeout=20)
-        return dict(bytes=self.size,blocks=self.total,receivedFrom=live,providers=providers,sha256=True,gcm=True,verifiedHeader=True)
+        return dict(bytes=self.size,blocks=self.total,receivedFrom=live,providers=providers,sha256=True,gcm=True,verifiedHeader=True,**({"spans":spans} if spans else {}))
 
 async def main():
     settings=json.loads(sys.stdin.readline())

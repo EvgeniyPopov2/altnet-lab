@@ -1,4 +1,5 @@
-import {STRIPE_MIN,stripeWidth,threshold,assemble,validPlan,collectPair,recoverLane,type ReadTiming,type Provider,type Plan} from "./stripes";
+import {DownloadWindow,InterruptedRead} from "./downloadWindow";
+import {STRIPE_MIN,stripeWidth,threshold,assemble,validPlan,collectPair,recoverLane,type Provider,type Plan} from "./stripes";
 import {replacement} from "./reserve";
 import {placement,spread} from "./placement";
 import {distinctSample,observation,trusted,type Candidate} from "./custodians";
@@ -45,6 +46,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const [result]=await api!.batch("contact-attachments",[{op:"attachment",key:action,
       value:{...details,profile,issuer:address.id,device:address.device}}]);
     guard();
+    if(action==="pull"&&result==="attachment-interrupted")throw new InterruptedRead();
     if(!(result instanceof ArrayBuffer)||result.byteLength>unit*Number(details.span??1)||!result.byteLength)throw Error("Неверный ответ.");
     return result;
   }
@@ -63,6 +65,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const [result]=await api!.batch("contact-attachments",[{op:"attachment",key:action,
       value:{...details,profile,issuer:peer.id,device:peer.device}}]);
     valid();
+    if(action==="pull"&&result==="attachment-interrupted")throw new InterruptedRead();
     if(!(result instanceof ArrayBuffer)||result.byteLength>unit*Number(details.span??1)||!result.byteLength)throw Error();
     return result;
   }
@@ -166,14 +169,17 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[]){
     const origin=await peerTag({id:issuer,device});
     let options=sources.slice();
-    const times=profile==="fast"?new Map<Provider,ReadTiming>():undefined;
+    const window=new DownloadWindow(guard,[session,signal]);
+    const direct=helper??{id:issuer,device};
     for(let part=from;part<total;){
-      const span=Math.min(profile==="anon"||total>342||options.some(p=>p.lane!==undefined)?8:1,total-part);
+      const span=profile==="anon"||total>342||options.some(p=>p.lane!==undefined)?window.span(total-part):1;
       const req={id,part,...(span>1?{span}:{})};
       let data:ArrayBuffer;
+      const length=Math.min(span*unit,wire-part*unit);
+      let perBlock=unit;
       if(automatic&&options.some(p=>p.lane!==undefined)){
         const lanes=options.some(p=>p.lane!==undefined&&p.lanes===6)?6:3;
-        const {pair,failed}=await collectPair(options,span,p=>remote(p,"pull",{...req,origin}),lanes,profile==="fast"?2:1,times);
+        const {pair,failed}=await collectPair(options,span,p=>remote(p,"pull",{...req,origin}),lanes,profile==="fast"?2:1,window.times,window);
         guard();
         for(const p of failed)history.note(p,false,false);
         options=options.filter(p=>!failed.has(p));
@@ -181,14 +187,36 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
           options=options.filter(p=>p.lane===undefined);
           continue;
         }
-        data=assemble(pair,Math.min(span*unit,wire-part*unit),lanes);
-      }else if(automatic&&options.length){
-        try{data=await remote(options[0],"pull",{...req,origin});}
-        catch{guard();options.shift();continue;}
-      }else data=await call("pull",{...req,...(helper?{origin}:{})},!!helper);
-      if(data.byteLength!==Math.min(span*unit,wire-part*unit))throw Error("Неполный ответ.");
+        perBlock=stripeWidth(lanes);
+        data=assemble(pair,length,lanes);
+      }else{
+        const pending=automatic?window.order(options):[];
+        const retry:Provider[]=[];
+        for(;;){
+          const p=pending.shift();
+          if(!p&&retry.length){
+            await window.retry();
+            pending.push(...retry.splice(0));
+            continue;
+          }
+          try{
+            data=await window.measure(p??direct,length,()=>p?remote(p,"pull",{...req,origin}):
+              call("pull",{...req,...(helper?{origin}:{})},!!helper));
+            break;
+          }catch(error){
+            guard();
+            if(error instanceof InterruptedRead){
+              if(p)retry.push(p);
+              else await window.retry();
+            }else if(p)options=options.filter(candidate=>candidate!==p);
+            else throw error;
+          }
+        }
+      }
+      if(data.byteLength!==length)throw Error("Неполный ответ.");
       guard();
       yield {data,span,part};
+      window.advance(perBlock);
       part+=span;
     }
   }

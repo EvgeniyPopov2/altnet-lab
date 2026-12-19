@@ -161,7 +161,7 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
           if(event.repairBytes!==2*job.repair.bytes || pairSize(job.offset)!==job.repair.bytes)throw Error();
           job.repair.received=event.repairBytes;
         }
-        if(event.end===false && event.retryable===true && !job.bytes && !job.mirror && !job.repair &&
+        if(event.end===false && event.retryable===true && (!job.bytes || job.attachment?.part!==undefined) && !job.mirror && !job.repair &&
            !("chunk" in event) && !("size" in event)){
           job.finish(false,false,retryRead);
           return;
@@ -1309,7 +1309,14 @@ export function runMailbox(box,{spawn,after,cancel,guard,changed,copiesChanged,f
         valid();check();
         if(child!==proc||phase!=="listening"||Date.now()>=until)throw Error();
       }
-      return download(child,route,undefined,check,until,false,undefined,undefined,undefined,undefined,false,undefined,{attachment:query});
+      try{
+        return await download(child,route,undefined,check,until,false,undefined,undefined,undefined,undefined,false,undefined,{attachment:query});
+      }catch(error){
+        valid();check();
+        if(error===retryRead && child===proc && phase==="listening" && query.part!==undefined &&
+           (!query.mode || query.mode==="forward"))return "attachment-interrupted";
+        throw error;
+      }
     },
     async channel(issuer,device,token){
       valid();
