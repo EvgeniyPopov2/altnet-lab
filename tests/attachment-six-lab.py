@@ -458,6 +458,7 @@ class Run:
         assert sorted(providers)==list(range(6))
         proc=codec(dict(self.cfg["crypto"],action="film",ids=sorted(providers),id=i,size=self.size,lanes=6))
         indices=0
+        missed=0
         indexed=None
         early=False
         worker=subprocess.Popen([sys.executable,"-IBu",str(app/"Browser/altnet-linux/document_cdr.py"),"--stream"],
@@ -482,9 +483,9 @@ class Run:
                     assert [f["start"] for f in frames]==[0,8,16,32,8,16]
                     assert [f["height"] for f in frames[-2:]]==[240,120]
                     assert frames[0]["blocks"]<=3 and len(fetched)<self.total
-                    assert indexed and 4<=indices<=12
+                    assert indexed and 4<=indices-missed<=indices<=30
                     return dict(frames=frames,verifiedHeader=True,gcm=True,verifiedClips=True,
-                                early=early,indices=indices,indexSeconds=round(indexed,3),
+                                early=early,indices=indices,missedIndices=missed,indexSeconds=round(indexed,3),
                                 total=self.total,read=len(fetched),positions=sorted(fetched))
                 if op==250:
                     length=struct.unpack(">I",proc.stdout.read(4))[0]
@@ -530,7 +531,11 @@ class Run:
                     lane,part,span=active.pop(task)
                     data=task.result()
                     if not span:
-                        assert data and len(data)<=store.CHUNK
+                        if data is None:
+                            # Нулевая длина обозначает ошибку, а не пустой список.
+                            missed+=1
+                            data=b""
+                        else:assert data and len(data)<=store.CHUNK
                         indices+=1
                         proc.stdin.write(bytes([lane])+struct.pack(">I",len(data))+data)
                     elif data is None:proc.stdin.write(bytes([lane+128]))

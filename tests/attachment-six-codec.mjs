@@ -197,13 +197,20 @@ async function main(){
         if(!job.span){
           const n=read(4).readUInt32BE();
           if(n>unit)throw Error();
-          job.resolve(Uint8Array.from(read(n)).buffer);
+          job.resolve(n?Uint8Array.from(read(n)).buffer:null);
         }else job.resolve(code>=128?"attachment-interrupted":Uint8Array.from(read(w*job.span)).buffer);
       }
       return answer;
     }
-    const items=await pump(transfer.list("list",false,async movies=>movies.some(m=>m.id===cfg.id)));
-    const offer=items.find(m=>m.id===cfg.id);
+    let offer;
+    // Повторный опрос, как у открытого списка в ContactFiles. В замер входят
+    // все ожидания и неудачные запросы. Отправитель уже отключён.
+    for(let poll=0;poll<4;poll++){
+      if(poll)await new Promise(resolve=>setTimeout(resolve,15000));
+      const items=await pump(transfer.list("list",false,async movies=>movies.some(m=>m.id===cfg.id)));
+      offer=items.find(m=>m.id===cfg.id);
+      if(offer&&new Set(offer.sources.map(s=>s.lane)).size>=4)break;
+    }
     if(offer?.kind!=="film"||offer.size!==size||offer.delivery?.scope!=="dm")throw Error();
     bridge({phase:"indexed",content:"",partial:offer.partial===true,count:offer.sources.length});
     const movie=await transfer.watch(offer);

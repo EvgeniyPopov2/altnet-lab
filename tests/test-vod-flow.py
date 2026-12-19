@@ -14,6 +14,20 @@ from contextlib import contextmanager
 
 @unittest.skipUnless(os.environ.get("ALTNET_LIVE_CDR") == "1", "requires local Ubuntu scanners")
 class FilmTransfer(unittest.TestCase):
+    def test_missing_signatures_deny_video_before_ready(self):
+        import runpy
+        module = (Path("/opt/altnet-browser/Browser/altnet-linux/document_cdr.py")
+                  if os.environ.get("ALTNET_INSTALLED_CDR") == "1"
+                  else Path(__file__).resolve().parents[1]/"browser/tor-browser/linux/document_cdr.py")
+        worker = runpy.run_path(str(module))
+        start = worker["clip_worker"]
+        with tempfile.TemporaryDirectory() as home:
+            start.__globals__["SCAN_DIR"] = Path(home)
+            replies = []
+            with self.assertRaises(worker["Blocked"]):
+                start(lambda: {}, replies.append)
+            self.assertEqual(replies, [])
+
     def test_roundtrip(self):
         module = (Path("/opt/altnet-browser/Browser/altnet-linux/document_cdr.py")
                   if os.environ.get("ALTNET_INSTALLED_CDR") == "1"

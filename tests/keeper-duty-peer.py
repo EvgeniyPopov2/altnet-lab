@@ -102,7 +102,8 @@ async def main():
     async def client_read(j,q):
         # Тот же диспетчер билетов и лимитов, что у WorkspaceRecords.
         # Без циклов повтора тестового транспорта.
-        key=(j,q["part"],q["span"])
+        listing=schedule=="film" and q=={"mode":"index"}
+        key=(j,-1,0) if listing else (j,q["part"],q["span"])
         assert schedule=="film" or key not in complete
         arg=dict(op="attachment",issuer=a.ids[j],device=a.ids[j])
         token=current.set(key)
@@ -123,6 +124,9 @@ async def main():
             if not data:await asyncio.sleep(.12)
             result=await c.copies.command(dict(arg,ticket=ticket,offset=len(data)))
             if result.get("waiting"):continue
+            if schedule=="film" and not key[2] and (not result or result.get("interrupted")):
+                assert not data
+                return None
             if result.get("interrupted"):
                 assert not data
                 failures.append(key)
@@ -130,7 +134,7 @@ async def main():
             data.extend(base64.urlsafe_b64decode(result["chunk"]+"==="))
             if not result["more"]:
                 complete.add(key)
-                if schedule=="film":delivered.append(key)
+                if schedule=="film" and key[2]:delivered.append(key)
                 if key==cut.get("key"):cut["resumed"]=round(time.monotonic()-cut["at"],3)
                 return bytes(data)
     async def get(who,j,**q):
@@ -145,6 +149,9 @@ async def main():
         nonlocal retries
         assert who==k
         if "span" in q:q["batch"]=1
+        # Для просмотра даже список проходит через установленный FastCopies.
+        # Недоступный источник не должен задерживать поиск других на 180 с.
+        if schedule=="film" and q=={"mode":"index"}:return await client_read(j,q)
         if schedule in ("adaptive","routes","pipeline","film") and q.get("mode")=="forward":return await client_read(j,q)
         attempts=24 if resilient else 7
         deadline=time.monotonic()+180

@@ -294,6 +294,39 @@ describe("Вложения для одного устройства",()=>{
     expect(await fileTransfer("fast",a.person.id,a.device,c.signal).list("list")).toEqual([]);
     expect(await fileTransfer("fast",a.person.id,a.device,c.signal,scope).list("list")).toHaveLength(1);
   });
+  it.each(["ready","duplicate","scope","bad","continue","anon"] as const)(
+    "ранняя выдача только для подписанного видео и разных долей (%s)",async mode=>{
+      const {sender,receiver,a,b}=await pair();
+      const profile=mode==="anon"?"anon":"fast";
+      const controller=new AbortController();
+      const {id,header}=await sender.writer(48*PART,"cidv1-sha256-"+"a".repeat(64),"film");
+      const peers=Array.from("123456",digit=>({id:digit.repeat(64),devices:[{id:digit.repeat(64)}]}));
+      vi.spyOn(accountService,"fileContact").mockReturnValue({box:receiver,check:vi.fn(),owner:b.person.id,signal:controller.signal});
+      vi.spyOn(accountService,"getSnapshot").mockReturnValue({
+        profiles:{[profile]:{contacts:peers}},
+        reputation:{[profile]:peers.map(p=>({id:p.id,kind:"person",mark:"trusted"}))}
+      } as unknown as ReturnType<typeof accountService.getSnapshot>);
+      let calls=0;
+      const batch=async(_bucket:string,[{key,value}]:{key:string;value:{device:string}}[])=>{
+        if(key==="list")return [new TextEncoder().encode("[]").buffer];
+        if(key!=="index")throw Error("unexpected");
+        calls++;
+        const lane=mode==="duplicate"?0:peers.findIndex(p=>p.id===value.device);
+        const row={id,header:mode==="bad"?"invalid":header,lane,lanes:6};
+        return [new TextEncoder().encode(JSON.stringify([row])).buffer];
+      };
+      vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+      const api=fileTransfer(profile,a.person.id,a.device,controller.signal,mode==="scope"?"different":"dm",undefined,true);
+      const select=vi.fn(async()=>mode!=="continue");
+      const items=await api.list("list",false,select);
+      expect(select).toHaveBeenCalledTimes(mode==="ready"||mode==="continue"?1:0);
+      expect(calls).toBe(mode==="ready"?4:6);
+      if(mode==="scope"||mode==="bad")expect(items).toHaveLength(0);
+      else{
+        expect(items[0].partial===true).toBe(mode==="ready");
+        expect(items[0].sources).toHaveLength(calls);
+      }
+    });
   it.each([
     {profile:"fast",large:false},{profile:"anon",large:false},
     {profile:"fast",large:true},{profile:"anon",large:true}
