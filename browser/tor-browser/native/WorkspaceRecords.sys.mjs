@@ -321,6 +321,7 @@ async function changeSecurity(panel,inner,expected,next) {
      !["fast","anon"].includes(next.profile)||typeof next.panic!=="boolean")throw Error("Недоступно");
   const prior=readPolicy();
   if(!prior||prior.revision!==expected||securityBusy||securityFailed)throw Error("Состояние изменилось");
+  closeExternalMail();
   const issued=++securityEpoch;
   securityBusy=true;
   const guard=()=>securityOwner(panel,inner)&&issued===securityEpoch&&!securityFailed;
@@ -460,6 +461,7 @@ async function changeProtectedAccount(panel,inner,revision,accountRevision,edit,
       privateSession.stop=privateSession.vault.close;
     }
   }
+  closeExternalMail();
   passwordChange=token;
   const guard=()=>{
     if (token!==passwordChange || token.cancelled || securityBusy || securityFailed ||
@@ -636,6 +638,7 @@ function bindSecurity(panel) {
         }else reply={id,inner,ok:true,value:null};
       }
       else if(op==="lock"){
+        closeExternalMail();
         documentEpoch++;
         await Promise.all([cancelPasswordChange(),revokePrivateSession()]);
         if(securityFailed)throw Error("Блокировка не подтверждена");
@@ -645,6 +648,7 @@ function bindSecurity(panel) {
     if(securityOwner(panel,inner))mm.sendAsyncMessage("AltNet:SecurityReply",reply);
   };
   const detach=msg=>{
+    if(externalSession?.panel===panel && (!msg || msg.data?.inner===externalSession.inner))closeExternalMail();
     if(passwordChange?.panel===panel && (!msg || (msg.target===panel && msg.data?.inner===passwordChange.inner)))
       void cancelPasswordChange();
     if(msg&&(msg.target!==panel||msg.data?.inner!==privateSession?.inner))return;
@@ -1969,6 +1973,170 @@ export function bindWindowsAccount(panel) {
     mm.removeDelayedFrameScript(frame);
   };
 }
+// Один сеанс внешней почты на окно. Пароль не проходит через JS страницы,
+// командную строку, переменные среды, архив учётной записи или журнал.
+let externalSession=null;
+function closeExternalMail(session=externalSession){
+  if(!session || session!==externalSession)return;
+  externalSession=null;
+  session.password="";
+  clearTimeout(session.timer);
+  if(session.proc)void session.proc.kill(0).catch(()=>{});
+}
+
+async function externalAttachment(msg,file,guard){
+  const limit=5*1024*1024;
+  if(!documentTypes.has(file?.kind)||!(file.bytes instanceof ArrayBuffer)||
+     !file.bytes.byteLength||file.bytes.byteLength>limit)throw Error();
+  guard();
+  const [clean]=await documentCdr(msg,[{op:"sanitize",key:file.kind,value:file.bytes}]);
+  guard();
+  if(!(clean instanceof ArrayBuffer)||!clean.byteLength||clean.byteLength>limit)return null;
+  const kind=["png","txt","zip","pdf"].includes(file.kind)?file.kind:"pdf";
+  return {kind,bytes:clean};
+}
+
+async function mailProcess(session,request,guard){
+  const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+  const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","external_mail.py");
+  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path]});
+  transports.add(proc);
+  session.proc=proc;
+  const end=Date.now()+65000;
+  let timer;
+  try{
+    guard();
+    const watch=()=>{
+      try{guard();if(Date.now()>=end)throw Error();timer=setTimeout(watch,250);}
+      catch{void proc.kill(0).catch(()=>{});}
+    };
+    watch();
+    const input=new TextEncoder().encode(JSON.stringify({
+      profile:"fast",box:session.box,password:session.password,request
+    }));
+    try{await writeTransferInput(proc,input.buffer,guard);}
+    finally{if(input.byteLength)input.fill(0);}
+    await proc.stdin.close();
+    const decoder=new TextDecoder("utf-8",{fatal:true});
+    let raw="",size=0;
+    while(true){
+      const part=await proc.stdout.read();
+      if(!part.byteLength)break;
+      size+=part.byteLength;
+      if(size>8*1024*1024)throw Error();
+      raw+=decoder.decode(part,{stream:true});
+    }
+    const {exitCode}=await proc.wait();
+    guard();
+    if(exitCode!==0)throw Error();
+    return JSON.parse(raw+decoder.decode());
+  }finally{
+    clearTimeout(timer);
+    session.proc=null;
+    transports.delete(proc);
+    await proc.kill().catch(()=>{});
+  }
+}
+
+async function externalMail(msg,changes){
+  const panel=msg.target,inner=msg.data.inner;
+  if(!Array.isArray(changes)||changes.length!==1||changes[0]?.op!=="external")throw Error();
+  const {key:op,value}=changes[0];
+  const current=externalSession;
+  if(op==="close"){
+    if(current?.panel===panel && current.inner===inner)closeExternalMail(current);
+    return [true];
+  }
+  const policy=readPolicy(),epoch=securityEpoch,generation=documentEpoch;
+  function access(){
+    const state=readPolicy();
+    if(msg.data.gesture!==true || securityBusy || securityFailed || passwordChange || stopping || privateSession ||
+       !securityOwner(panel,inner) || !voiceReady(msg,"fast") || !hasAccountRecord() ||
+       !state || state.profile!=="fast" || state.panic || state.revision!==policy?.revision ||
+       documentEpoch!==generation || securityEpoch!==epoch)throw Error();
+  }
+  access();
+  if(current?.busy || !["open","list","read","part","send"].includes(op))throw Error();
+  const parent=panel.ownerDocument.defaultView;
+  let session=current;
+  if(op==="open"){
+    const {email,imap,smtp,gateway}=value.box;
+    if(![email,imap,smtp,gateway].every(s=>typeof s==="string") ||
+       !/^[a-zA-Z0-9_+.%=-]{1,64}@[a-zA-Z0-9.-]{3,189}$/.test(email) ||
+       ![imap,smtp].every(s=>/^[a-z0-9.-]{3,253}$/.test(s)) ||
+       !/^[a-fA-F0-9:]{3,39}$/.test(gateway))throw Error();
+    closeExternalMail();
+    session=externalSession={panel,inner,id:Services.uuid.generateUUID().toString(),
+      box:{email,imap,smtp,gateway},expires:Date.now()+600000,revision:policy.revision};
+    session.timer=setTimeout(()=>closeExternalMail(session),600000);
+  }else if(!session || panel!==session.panel || inner!==session.inner || value.session!==session.id){
+    return [{error:"expired"}];
+  }
+  function guard(){
+    access();
+    if(session!==externalSession || session.revision!==policy.revision || Date.now()>=session.expires)throw Error();
+  }
+  session.busy=true;
+  let submitted=false;
+  try{
+    guard();
+    if(op==="open"){
+      const {email,imap,smtp,gateway}=session.box;
+      const input={value:""};
+      try{
+        const warning="Внешняя почта без сквозного шифрования AltNet. Провайдер видит письма. "+
+          "Проверьте оба сервера. Они получат пароль приложения для "+email+".\n\n"+
+          "IMAP · "+imap+":993\nSMTP · "+smtp+":465\nШлюз Yggdrasil · "+gateway+
+          "\n\nПароль приложения на 10 минут";
+        if(!Services.prompt.promptPassword(parent,"AltNet · Внешняя почта",warning,input,null,{})){
+          closeExternalMail(session);
+          return [{error:"cancelled"}];
+        }
+        guard();
+        session.password=input.value;
+      }finally{input.value="";}
+    }
+    let request={op,uid:value.uid,validity:value.validity,part:value.part,offset:value.offset};
+    if(op==="send"){
+      const {to,subject,text,file}=value;
+      if(typeof to!=="string"||!/^[a-zA-Z0-9_+.%=-]{1,64}@[a-zA-Z0-9.-]{3,189}$/.test(to)||
+         typeof subject!=="string"||subject.length>160||typeof text!=="string"||text.length>50000)throw Error();
+      if(!Services.prompt.confirm(parent,"Отправить через внешнюю почту?",
+        "От "+session.box.email+"\nКому "+to+(file?"\nС вложением":"")+
+        "\n\nПровайдер сможет прочитать письмо. Сквозное шифрование AltNet здесь не действует.")){
+        return [{error:"cancelled"}];
+      }
+      guard();
+      request={op,to,subject,text};
+      if(file){
+        const clean=await externalAttachment(msg,file,guard);
+        if(!clean)return [{error:"blocked"}];
+        const bytes=ChromeUtils.base64URLEncode(clean.bytes,{pad:true}).replace(/-/g,"+").replace(/_/g,"/");
+        request.file={kind:clean.kind,bytes};
+      }
+      submitted=true;
+    }
+    const result=await mailProcess(session,request,guard);
+    guard();
+    if(result.error){
+      if(op==="open"||result.error==="auth"||result.error==="tls")closeExternalMail(session);
+      return [{error:result.error}];
+    }
+    if(op==="part"){
+      const bytes=ChromeUtils.base64URLDecode(result.bytes.replace(/\+/g,"-").replace(/\//g,"_"),{padding:"ignore"});
+      const clean=await externalAttachment(msg,{kind:result.kind,bytes},guard);
+      return [clean??{error:"blocked"}];
+    }
+    if(op==="open")return [{...result,session:session.id,expires:session.expires}];
+    return [result];
+  }catch{
+    closeExternalMail(session);
+    return [{error:submitted?"uncertain":"closed"}];
+  }finally{
+    session.busy=false;
+  }
+}
+
 const listenRecords = async msg => {
   const inner = msg.data?.inner, id = msg.data?.id;
   if (!Number.isSafeInteger(id)) return;
@@ -1985,8 +2153,10 @@ const listenRecords = async msg => {
       if (changes[0]?.op === "put" && reply.value[0] === true) {
         const {expected,next} = changes[0].value ?? {};
         if (!before || before.revision !== expected || !encryptedAccountField(before.reputation) || !encryptedAccountField(next.reputation) ||
-            before.vault !== next.vault || before.book !== next.book) {voice.release(); closeAir();}
+            before.vault !== next.vault || before.book !== next.book) {closeExternalMail();voice.release(); closeAir();}
       }
+    } else if (role === "panel" && bucket === "external-mail") {
+      reply = {inner,id,ok:true,value:await externalMail(msg,changes)};
     } else if (role === "panel" && bucket === "bridge-settings") {
       reply = {inner,id,ok:true,value:await bridgeSettings(msg,changes)};
     } else if (role === "panel" && bucket === "tor-replica-settings") {

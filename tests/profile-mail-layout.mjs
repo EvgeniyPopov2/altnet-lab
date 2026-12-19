@@ -16,7 +16,10 @@ import ProfileMail from "./src/screens/ProfileMail";
 const id="a".repeat(64),device="b".repeat(64),issuer="c".repeat(64);
 const me={id,deviceId:"d".repeat(64),contacts:[{id:issuer,callsign:"Север",devices:[{id:device,label:"Ноутбук"}]}]};
 window.lab={me,device,issuer};
-createRoot(document.querySelector("#root")).render(<ProfileMail profile="anon" me={me}/>);
+const root=createRoot(document.querySelector("#root"));
+window.lab.requests=0;
+window.lab.fast=()=>root.render(<ProfileMail key="fast" profile="fast" me={me}/>);
+root.render(<ProfileMail key="anon" profile="anon" me={me}/>);
 `;
 const box=String.raw`
 export const sentAt=r=>r.expires-7*86400000;
@@ -34,10 +37,19 @@ export async function openMail(profile,owner,device,signal,notify){
 const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
  write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"},
  plugins:[{name:"fixture",setup(b){
- b.onResolve({filter:/(mail\/mailbox|identity\/fileTransfer|nativeWorkspaceRecords)$/},args=>({path:args.path,namespace:"test"}));
+ b.onResolve({filter:/(mail\/mailbox|identity\/fileTransfer|identity\/accountService|nativeWorkspaceRecords)$/},args=>({path:args.path,namespace:"test"}));
  b.onLoad({filter:/.*/,namespace:"test"},args=>({contents:args.path.endsWith("mailbox")?box:args.path.endsWith("fileTransfer")?
  'export const helperDevices=()=>[{id:window.lab.issuer,device:window.lab.device,label:"Север · Ноутбук"}];':
- 'export const workspaceRecords=()=>({linuxSites:true});'}));
+ args.path.endsWith("accountService")?'export const accountService={mailArchive:async()=>({data:null,check(){},save:async()=>{}})};':
+ `export const workspaceRecords=()=>({linuxSites:true,async batch(bucket,[{key}]){
+   if(key==="close")return [true];
+   window.lab.requests++;
+   const item={subject:"Летняя экспедиция",sender:"friend@example.org",uid:1,date:"03.06.2026"};
+   if(key==="open")return [{session:"mock",expires:Date.now()+600000,items:[item],offset:0,count:1,validity:3}];
+   if(key==="read")return [{...item,text:"Завтра в 10? <img src=x>",files:[]}];
+   if(key==="send")return [{accepted:true}];
+   throw Error();
+ }});`}));
  }}]});
 for(const engine of [chromium,firefox]){
  const browser=await engine.launch({headless:true});
@@ -78,6 +90,30 @@ for(const engine of [chromium,firefox]){
   await page.getByLabel("Кому",{exact:true}).fill("test@example.org");
   await page.getByText(/Обычная почта не подключена/).waitFor();
   assert.ok(await page.getByText("Отправить",{exact:true}).isDisabled());
+  assert.equal(await page.locator("[data-external-mail]").count(),0);
+  await page.evaluate(()=>window.lab.fast());
+  await page.locator("[data-external-mail]").click();
+  await page.locator("[data-mail-field=email]").waitFor();
+  await shot("external-add");
+  for(const [k,v] of Object.entries({email:"reader@example.org",imap:"imap.example.org",smtp:"smtp.example.org",gateway:"201:db8::1"}))
+    await page.locator("[data-mail-field="+k+"]").fill(v);
+  await page.locator("[data-mail-save]").click();
+  await page.locator("[data-mail-connect]").waitFor();
+  assert.equal(await page.evaluate(()=>window.lab.requests),0);
+  await page.locator("[data-mail-connect]").click();
+  await page.locator(".em-mail aside .pm-item").click();
+  await page.getByText("Ответить",{exact:true}).waitFor();
+  assert.equal(await page.locator(".em-mail img").count(),0);
+  await shot("external-read");
+  await page.getByText("Ответить",{exact:true}).click();
+  assert.equal(await page.locator("[data-mail-to]").inputValue(),"friend@example.org");
+  await page.locator("[data-mail-text]").fill("Встретимся завтра?");
+  await shot("external-write");
+  await page.locator("[data-mail-send]").click();
+  await page.getByText(/SMTP-сервер принял/).waitFor();
+  await page.locator("[data-mail-logout]").click();
+  await page.locator("[data-mail-connect]").waitFor();
+  assert.equal(await page.evaluate(()=>window.lab.requests),3);
   assert.deepEqual(errors,[]);
   console.log(engine.name(),width,"OK");
   await page.close();

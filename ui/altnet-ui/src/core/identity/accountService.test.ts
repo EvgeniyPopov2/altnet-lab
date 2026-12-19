@@ -28,6 +28,40 @@ async function endpoint(sha256:string) {
 }
 
 describe("Хранилище личности и адресная книга", () => {
+  it("изолирует настройки SMTP и IMAP от писем, другого профиля и прошлых сессий",async()=>{
+    let active:"fast"|"anon"="fast";
+    const service=new AccountService(memory(),undefined,()=>active);
+    await service.register(opts);
+    const {anon,fast}=service.getSnapshot().profiles!;
+    const values=new Map<string,string>(),signal=new AbortController().signal;
+    const localStorage={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,s:string)=>values.set(key,s)};
+    vi.stubGlobal("window",Object.assign(new EventTarget(),{localStorage}));
+    vi.stubGlobal("BroadcastChannel",undefined);
+    try{
+      const data=JSON.stringify([{email:"name@example.org",gateway:"201::5"}]);
+      const open=()=>service.mailArchive("fast",fast.id,fast.deviceId,signal,"external-mail");
+      const store=await open();
+      await store.save(data);
+      expect((await open()).data).toBe(data);
+      expect([...values.entries()].flat().join("")).not.toMatch(/name@example|201::5/);
+      const internal=await service.mailArchive("fast",fast.id,fast.deviceId,signal);
+      expect(internal.data).toBeNull();
+      await internal.save("internal");
+      const [outside,inside]=[...values.keys()];
+      const saved=values.get(outside)!;
+      values.set(outside,values.get(inside)!);
+      await expect(open()).rejects.toThrow();
+      values.set(outside,saved);
+      active="anon";
+      await expect(open()).rejects.toThrow();
+      await expect(store.save("wrong profile")).rejects.toThrow();
+      await expect(service.mailArchive("anon",anon.id,anon.deviceId,signal,"external-mail")).rejects.toThrow();
+      active="fast";
+      await service.lock();
+      await expect(store.save("locked")).rejects.toThrow();
+      expect(values.get(outside)).toBe(saved);
+    }finally{vi.unstubAllGlobals();}
+  });
   it("шифрует локальные группы хранителей и разделяет их между профилями",async()=>{
     let active:"fast"|"anon"="anon";
     const service=new AccountService(memory(),undefined,()=>active);

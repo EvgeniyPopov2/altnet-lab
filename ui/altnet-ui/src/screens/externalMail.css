@@ -1,0 +1,10 @@
+.em-mail .em-alert{display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border-radius:10px;background:var(--an-soft);font-size:13px}
+.em-mail .em-alert svg{color:var(--an-accent)}
+.em-mail .em-entry{display:grid;align-items:center;gap:5px;grid-template-columns:minmax(0,1fr) auto}
+.em-mail .em-entry button.pm-item{padding-inline:12px}
+.em-mail .pm-body input[type=file]{max-width:100%;font-size:13px}
+.em-mail [role=status]{padding:6px 12px;color:var(--an-accent)}
+.em-mail .pm-body>p{overflow-wrap:anywhere;white-space:pre-wrap}
+.em-mail .pm-line b{overflow-wrap:anywhere}
+.em-mail .pm-split{min-height:320px}
+@container(max-width:770px){.em-mail .em-alert{padding:7px 10px;font-size:12px}}

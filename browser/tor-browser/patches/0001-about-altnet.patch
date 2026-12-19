@@ -984,10 +984,10 @@ index 0000000..9dcb19d
 +}
 diff --git a/browser/components/abouttor/AccountRecordsFrame.js b/browser/components/abouttor/AccountRecordsFrame.js
 new file mode 100644
-index 0000000..c116f9c
+index 0000000..8131e83
 --- /dev/null
 +++ b/browser/components/abouttor/AccountRecordsFrame.js
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,115 @@
 +/* Настройки обеих платформ и хранилище учётной записи Windows. */
 +if (!this.altNetAccountFrameLoaded) {
 +  this.altNetAccountFrameLoaded = true;
@@ -1007,7 +1007,7 @@ index 0000000..c116f9c
 +    const call = (op, expected, next, security=false) => new win.Promise((resolve, reject) => {
 +      if (!current(doc) || jobs.size >= 8) { reject(new win.Error("Хранилище недоступно")); return; }
 +      const id = ++sequence;
-+      const timer = win.setTimeout(() => { jobs.delete(id); reject(new win.Error("Хранилище не ответило")); }, ["password","edit","unlock","mail"].includes(op)?180000:10000);
++      const timer = win.setTimeout(() => { jobs.delete(id); reject(new win.Error("Хранилище не ответило")); }, ["password","edit","unlock","mail","contactCar","torCopies"].includes(op)?180000:10000);
 +      jobs.set(id, {inner, doc, resolve, reject, timer,security});
 +      const gesture=win.windowUtils.isHandlingUserInput===true&&win.navigator.userActivation?.isActive===true;
 +      try { sendAsyncMessage(security?"AltNet:Security":"AltNet:Account", {inner,id,op,expected,gesture,next:next && typeof next==="object" ? Cu.waiveXrays(next) : next}); }
@@ -1059,6 +1059,10 @@ index 0000000..c116f9c
 +        return call("mailChannel",undefined,{issuer,device,token},true);
 +      },policy,{defineAs:"mailChannel"});
 +      Cu.exportFunction(()=>call("mailStatus",undefined,undefined,true),policy,{defineAs:"mailStatus"});
++      if(Services.appinfo.OS==="WINNT"){
++        Cu.exportFunction(change=>call("torCopies",undefined,change,true),policy,{defineAs:"torCopies"});
++        Cu.exportFunction(cid=>call("contactCar",undefined,cid,true),policy,{defineAs:"contactCar"});
++      }
 +    }
 +    Cu.exportFunction(()=>call("lock",undefined,undefined,true),policy,{defineAs:"lock"});
 +    Object.defineProperty(page,"altNetSecurity",{value:policy,configurable:false});
@@ -1070,6 +1074,10 @@ index 0000000..c116f9c
 +  }, true);
 +  addMessageListener("AltNet:SecurityChanged",()=>{
 +    if(current(content.document))content.dispatchEvent(new content.CustomEvent("altnet:security-changed"));
++  });
++  addMessageListener("AltNet:CopiesChanged",msg=>{
++    if(current(content.document)&&content.windowGlobalChild.innerWindowId===msg.data.inner)
++      content.dispatchEvent(new content.CustomEvent("altnet:copies-changed"));
 +  });
 +  addMessageListener("AltNet:RatingsChanged",()=>{
 +    if(current(content.document))content.dispatchEvent(new content.CustomEvent("altnet:ratings-changed"));
@@ -1125,10 +1133,10 @@ index 0000000..8184a09
 +}
 diff --git a/browser/components/abouttor/WorkspaceRecords.sys.mjs b/browser/components/abouttor/WorkspaceRecords.sys.mjs
 new file mode 100644
-index 0000000..84f661b
+index 0000000..476f9d7
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecords.sys.mjs
-@@ -0,0 +1,1076 @@
+@@ -0,0 +1,2228 @@
 +/* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 +import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 +import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
@@ -1161,10 +1169,16 @@ index 0000000..84f661b
 +  return [bucket, key];
 +}
 +
++const CAR_BUCKET="altnet-ipfs-site-cache";
++function previewTools(){
++  return ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
++}
++
 +// Только для доверенного владельца. Не экспортировать функцию сайту или через общий обработчик IPC.
 +export async function workspaceRecordBatch(window, bucket, changes) {
 +  if (!Array.isArray(changes) || !changes.length || changes.length > 10000) throw new Error("Некорректная операция");
 +  for (const item of changes) {
++    if(bucket===CAR_BUCKET && changes.length===1 && ["preview","sweep"].includes(item?.op))continue;
 +    if (!item || !["read", "add", "put", "delete", "metadata"].includes(item.op)) throw new Error("Некорректная запись");
 +    keyFor(bucket, item.key);
 +    if (item.op === "metadata" && (bucket !== "altnet-published-sites" || item.key !== "meta:")) throw new Error("Недоступно");
@@ -1178,10 +1192,24 @@ index 0000000..84f661b
 +    tx.onabort = () => reject(new Error("Изменения хранилища отменены"));
 +    try {
 +      for (const [index, item] of changes.entries()) {
++        if(item.op==="preview" || item.op==="sweep"){
++          previewTools().previewBatch(window.IDBKeyRange,store,item,results);
++          continue;
++        }
 +        const key = keyFor(bucket, item.key);
++        const part=bucket===CAR_BUCKET && /^profile:(anon|fast):(b[a-z2-7]{58})$/.exec(item.key);
++        const range=part && previewTools().previewRange(window.IDBKeyRange,part[1],part[2]);
++        if(range && item.op!=="read")store.delete(range);
 +        if (item.op === "read") {
 +          const req = store.get(key);
-+          req.onsuccess = () => { results[index] = req.result; };
++          req.onsuccess = () => {
++            results[index] = req.result;
++            if(req.result!==undefined || !range)return;
++            const cached=store.openCursor(range,"prev");
++            cached.onsuccess=()=>{
++              if(cached.result && Date.now()-cached.result.key[3]<previewTools().PREVIEW_AGE)results[index]=cached.result.value;
++            };
++          };
 +        } else if (item.op === "metadata") {
 +          const range = window.IDBKeyRange.bound([bucket,"meta:"],[bucket,"meta:\uffff"]);
 +          const req = store.openCursor(range);
@@ -1374,6 +1402,9 @@ index 0000000..84f661b
 +  return privateSession && (privateSession.panel!==panel||privateSession.inner!==inner)?
 +    Object.freeze({...state,sessionLocked:true}):state;
 +}
++function notifyCopies(panel,inner){
++  try{panel.messageManager?.sendAsyncMessage("AltNet:CopiesChanged",{inner});}catch{}
++}
 +function notifySecurity() {
 +  for(const panel of securityPanels)try{panel.messageManager.sendAsyncMessage("AltNet:SecurityChanged");}catch{}
 +}
@@ -1429,6 +1460,7 @@ index 0000000..84f661b
 +     !["fast","anon"].includes(next.profile)||typeof next.panic!=="boolean")throw Error("Недоступно");
 +  const prior=readPolicy();
 +  if(!prior||prior.revision!==expected||securityBusy||securityFailed)throw Error("Состояние изменилось");
++  closeExternalMail();
 +  const issued=++securityEpoch;
 +  securityBusy=true;
 +  const guard=()=>securityOwner(panel,inner)&&issued===securityEpoch&&!securityFailed;
@@ -1452,6 +1484,7 @@ index 0000000..84f661b
 +function cancelPasswordChange() {
 +  if (!passwordChange) return Promise.resolve();
 +  passwordChange.cancelled=true;
++  if(passwordChange.kept)void passwordChange.kept.close().catch(()=>{securityFailed=true;notifySecurity();});
 +  return passwordChange.done;
 +}
 +
@@ -1479,6 +1512,8 @@ index 0000000..84f661b
 +}
 +async function windowsMailProcess(mode,Subprocess){
 +  const manifest=windowsMailFiles();
++  const storage=mode==="tor" || mode==="tor-read";
++  if(storage && (!manifest?.["windows_replicas.py"]||!manifest["replica_car.py"]))throw Error();
 +  if(!manifest||!manifest["python.exe"]||!manifest["reputation_mailbox.py"]||
 +     !manifest["tor.exe"]||!manifest["lyrebird.exe"]||!manifest["catalog.json"])throw Error();
 +  const root=Services.dirsvc.get("GreD",Ci.nsIFile).clone();
@@ -1510,8 +1545,9 @@ index 0000000..84f661b
 +    try {profileCache=Services.dirsvc.get("ProfLD",Ci.nsIFile).path;} catch {}
 +  }
 +  const proc=await Subprocess.call({command:PathUtils.join(root.path,"python.exe"),workdir:root.path,stderr:"pipe",
-+    environmentAppend:true,environment:{ALTNET_MAIL_CACHE_PROFILE:profileCache},
-+    arguments:["-I","-S","-B","-u",PathUtils.join(root.path,"reputation_mailbox.py"),mode]});
++    environmentAppend:true,environment:{ALTNET_MAIL_CACHE_PROFILE:profileCache,
++      ALTNET_REPLICA_PROFILE:storage||mode==="serve"?Services.dirsvc.get("ProfD",Ci.nsIFile).path:""},
++    arguments:["-I","-S","-B","-u",PathUtils.join(root.path,storage?"windows_replicas.py":"reputation_mailbox.py"),mode]});
 +  (async()=>{while((await proc.stderr.read()).byteLength){}})().catch(()=>{});
 +  return proc;
 +}
@@ -1550,6 +1586,21 @@ index 0000000..84f661b
 +  const epoch=securityEpoch,deadline=clock.now()+150000;
 +  let finish;
 +  const token={panel,inner,cancelled:false,done:new Promise(resolve=>{finish=resolve;})};
++  // Только отправка уже связанной паре или локальная отметка материала.
++  // Пароль, жест, владелец, CAS и полная проверка новых маршрутов обязательны.
++  let retainedAction;
++  if(edit && prior.profile==="anon" && privateSession?.worker && privateSession.vault &&
++      privateSession.panel===panel && privateSession.inner===inner && privateSession.revision===revision &&
++      privateSession.vault.revision===accountRevision && mailOwner(panel)){
++    const action=JSON.parse(edit.action);
++    if((edit.mail ? action?.op==="queue" : action?.op==="mark" && action.kind==="content") &&
++        privateSession.worker.hold()){
++      retainedAction=action;
++      token.kept=privateSession.worker;
++      privateSession.stop=privateSession.vault.close;
++    }
++  }
++  closeExternalMail();
 +  passwordChange=token;
 +  const guard=()=>{
 +    if (token!==passwordChange || token.cancelled || securityBusy || securityFailed ||
@@ -1579,7 +1630,7 @@ index 0000000..84f661b
 +    await revokePrivateSession();
 +    guard();
 +    const {rotateStoredPassword,editStoredAccount,openStoredTorSession,editMailbox,backgroundMailbox,makeEndpoint,runMailbox}=ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
-+    const activate=()=>{
++    const activate=async()=>{
 +      guard();
 +      prepared.check();
 +      const vault=prepared,owner={panel,inner,revision,vault,stop:vault.close};
@@ -1589,21 +1640,52 @@ index 0000000..84f661b
 +          if(privateSession!==owner||!securityOwner(panel,inner)||securityFailed||securityBusy||passwordChange||
 +             policy?.panic||policy?.profile!=="anon"||policy.revision!==revision||!mailOwner(panel))throw Error();
 +        };
-+        owner.worker=runMailbox(backgroundMailbox(vault),{...mailRuntime,guard:valid,
++        const runtime={...mailRuntime,guard:valid,
++          saveMirror:["Linux","WINNT"].includes(Services.appinfo.OS)?async(cid,car,current,group,packed,repair,via)=>{
++            const check=()=>{current();valid();vault.check();};
++            check();
++            const expected=group===undefined || packed ? car.byteLength : 68+2*Math.ceil(car.byteLength/4);
++            const [status]=await torReplicaCommand({op:"mirror",namespace:owner.replicaScope,cid,group,packed,repair,via},car,check);
++            check();
++            if(!status.online || !status.items?.some(row=>row.cid===cid && row.group===group && row.bytes===expected))
++              throw Object.assign(Error(),{retryMirror:true});
++          }:undefined,
++          copiesChanged:()=>{if(privateSession===owner)notifyCopies(panel,inner);},
 +          failedRollback:()=>{securityFailed=true;notifySecurity();},
-+          changed:()=>{for(const target of securityPanels)try{
-+            target.messageManager.sendAsyncMessage(target===panel?"AltNet:RatingsChanged":"AltNet:AccountChanged");
-+          }catch{}}
-+        });
++          changed:revoked=>{
++            if(revoked){voice.release();closeAir();}
++            for(const target of securityPanels)try{
++              target.messageManager.sendAsyncMessage(target===panel?"AltNet:RatingsChanged":"AltNet:AccountChanged");
++            }catch{}
++          }
++        };
++        const box=backgroundMailbox(vault);
++        owner.replicaScope=box.replicaScope;
++        if(token.kept){
++          const fresh=await box.routes(guard);
++          guard();vault.check();
++          if(!mailOwner(panel))throw Error();
++          if(token.kept.attach(box,fresh,runtime,retainedAction)){
++            owner.worker=token.kept;
++            token.kept=null;
++          }else{
++            await token.kept.close();
++            token.kept=null;
++            guard();vault.check();
++          }
++        }
++        owner.worker??=runMailbox(box,runtime);
 +        owner.stop=async()=>{await Promise.all([owner.worker.close(),vault.close()]);return !securityFailed;};
 +      }
 +      privateSession=owner;
++      owner.worker?.setVoicePriority?.(voiceBusy());
 +      prepared=null;
++      notifyDownloadSession(panel,inner);
 +    };
 +    if(login){
 +      try {
 +        prepared=await openStoredTorSession({db:localDatabase(),expected:accountRevision,guard,password:login.password});
-+        activate();
++        await activate();
 +        return accountRevision;
 +      } catch {return "denied";}
 +      finally {login.password=null;}
@@ -1620,7 +1702,7 @@ index 0000000..84f661b
 +      guard();
 +      return localCert;
 +    }}):await rotateStoredPassword(options);
-+    if(prepared)activate();
++    if(prepared)await activate();
 +    if(result==="changed"||result==="rosterOnly"||result.startsWith("alt-approved-v2.")||(edit?.mail&&privateSession)) {
 +      if(closeCalls) {voice.release(); closeAir();}
 +      for (const other of securityPanels) if(other!==panel) {
@@ -1629,10 +1711,14 @@ index 0000000..84f661b
 +    }
 +    return result;
 +  } finally {
-+    if(prepared)await prepared.close();
-+    passwordChange=null;
-+    finish();
-+    notifySecurity();
++    try{
++      await Promise.all([token.kept?.close(),prepared?.close()]);
++    }catch(error){securityFailed=true;throw error;}
++    finally{
++      passwordChange=null;
++      finish();
++      notifySecurity();
++    }
 +  }
 +}
 +
@@ -1655,6 +1741,24 @@ index 0000000..84f661b
 +      else if(op==="password"&&gesture===true)reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,next)};
 +      else if(op==="edit"||op==="mail")reply={id,inner,ok:true,value:await changeProtectedAccount(panel,inner,expected,next?.accountRevision,
 +        {action:next?.action,gesture:gesture===true,mail:op==="mail"})};
++      else if(op==="torCopies" && Services.appinfo.OS==="WINNT"){
++        const [value]=await torReplicaSettings(msg,[next]);
++        reply={id,inner,ok:true,value};
++      }
++      else if(op==="contactCar" && Services.appinfo.OS==="WINNT"){
++        if(reads>=2 || typeof next!=="string" || !/^b[a-z2-7]{58}$/.test(next))throw Error();
++        const owner=privateSession;
++        const check=()=>checkReplicaOwner(msg,owner);
++        check();
++        reads++;
++        try{
++          let car;
++          try{[car]=await torReplicaCommand({op:"local",namespace:owner.replicaScope,cid:next},null,check);}
++          catch{check();car=await owner.worker.lookup(next,check);}
++          check();
++          reply={id,inner,ok:true,value:car};
++        }finally{reads--;}
++      }
 +      else if(op==="mailChannel" && !securityBusy && !securityFailed && !passwordChange){
 +        const active=privateSession,policy=readPolicy();
 +        if(active?.panel===panel&&active.inner===inner&&active.worker&&policy?.revision===active.revision&&
@@ -1673,6 +1777,8 @@ index 0000000..84f661b
 +        }else reply={id,inner,ok:true,value:null};
 +      }
 +      else if(op==="lock"){
++        closeExternalMail();
++        documentEpoch++;
 +        await Promise.all([cancelPasswordChange(),revokePrivateSession()]);
 +        if(securityFailed)throw Error("Блокировка не подтверждена");
 +        notifySecurity();reply={id,inner,ok:true,value:true};
@@ -1681,6 +1787,7 @@ index 0000000..84f661b
 +    if(securityOwner(panel,inner))mm.sendAsyncMessage("AltNet:SecurityReply",reply);
 +  };
 +  const detach=msg=>{
++    if(externalSession?.panel===panel && (!msg || msg.data?.inner===externalSession.inner))closeExternalMail();
 +    if(passwordChange?.panel===panel && (!msg || (msg.target===panel && msg.data?.inner===passwordChange.inner)))
 +      void cancelPasswordChange();
 +    if(msg&&(msg.target!==panel||msg.data?.inner!==privateSession?.inner))return;
@@ -1731,18 +1838,75 @@ index 0000000..84f661b
 +const airOps = new Set(["airEndpoint","airEnable","airCreate","airAdd","airAccept","airDecline","airLeave","airMute","airPoll","airNoise","airTrackOpen","airTrackPush","airTrackPoll","airTrackStop","airCameraOn","airCameraOff","airVideoFrames","airPresented","airReadMissed","airEntryStatus","airEntryStart","airEntryStop","airLinkCreate","airLinkRedeem","airLinkRoute","airLinkApprove","airLinkCancel","airNetworkInvite","airNetworkJoin","airNetworkDecline","airSkipUpdate","airReputationSend","airReputationNext","airReputationAck","airReputationDiscard","airReputationStatus","airChannelSync","airOwnSyncSend","airOwnSyncNext","airOwnSyncAck","airOwnSyncStatus","airClose"]);
 +const anonymousOps = new Set(["anonCreate","anonJoin","anonApprove","anonMicOn","anonMicOff","anonPoll","anonLeave"]);
 +let air;
++function voiceBusy(){
++  return !!(voice.active || air?.active || air?.speakingSession);
++}
++// Состояние берём только у нативных транспортов, включая ожидание восстановления.
++function updatePriority(){
++  const busy=voiceBusy();
++  privateSession?.worker?.setVoicePriority?.(busy);
++  const target=selectedProfile()==="anon"?privateSession:air;
++  if(!target||!!target.lastPriority===busy)return;
++  target.lastPriority=busy;
++  if(target===air&&air.profile==="fast"&&air.owner&&(!air.active || voice.active)){
++    void fastReplica(air,"priority",{busy:!!voice.active}).catch(()=>{});
++  }
++  notifyDownloadSession(target.panel,target.inner);
++}
 +function closeAir(panel, inner) {
 +  if (!air || (panel && (air.panel !== panel || (inner !== undefined && air.inner !== inner)))) return;
 +  const prev=air;
 +  air=null;
++  if(prev.speakingSession)updatePriority();
 +  clearTimeout(prev.timer);
 +  if (prev.proc) void prev.proc.kill(1200).catch(()=>{});
 +}
-+async function airCommand(msg, op, raw) {
++// Только внутри Gecko. Веб-страницы и даже панель не могут вызвать commit.
++async function fastReplica(current,op,params={}){
++  if(current!==air || current.profile!=="fast" || !current.owner)throw Error();
++  const msg={target:current.panel,data:{inner:current.inner}};
++  return airCommand(msg,"airReplica",JSON.stringify({op,...params}),true);
++}
++async function readFastCopy(current,id,requested,check,select,volume){
++  if(!/^[a-f0-9]{32}$/.test(id))throw Error();
++  const deadline=Date.now()+105000;
++  let bytes,cid,offset=0;
++  try{
++    while(!bytes || offset<bytes.length){
++      check();
++      if(Date.now()>=deadline || current.active)throw Error();
++      const part=await fastReplica(current,"chunk",{id,offset});
++      if(part?.waiting && requested && !offset){
++        await new Promise(resolve=>setTimeout(resolve,200));
++        continue;
++      }
++      if(!part?.chunk || !Number.isSafeInteger(part.size) || part.size<=0 || part.size>72*1024*1024 ||
++         !/^b[a-z2-7]{58}$/.test(part.cid) || (requested && requested!==part.cid))throw Error();
++      if(!bytes){cid=part.cid;bytes=new Uint8Array(part.size);}
++      if(cid!==part.cid || bytes.length!==part.size)throw Error();
++      const data=new Uint8Array(ChromeUtils.base64URLDecode(part.chunk,{padding:"reject"}));
++      if(!data.length || data.length>bytes.length-offset)throw Error();
++      bytes.set(data,offset);
++      offset+=data.length;
++    }
++    check();
++    const {verifySitePackage,verifySiteSlice}=ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
++    if(volume)await filmTools().volumeBlocks(bytes,cid,select);
++    else if(requested && select)await verifySiteSlice(bytes,cid,Array.isArray(select)?select:undefined);
++    else await verifySitePackage(bytes,cid);
++    check();
++    if(!requested && !(await fastReplica(current,"commit",{id,cid}))?.stored)throw Error();
++    return bytes.buffer;
++  }finally{
++    await fastReplica(current,"drop",{id}).catch(()=>{});
++  }
++}
++
++async function airCommand(msg, op, raw, internal=false) {
 +  const panel=msg.target, inner=msg.data.inner;
 +  const anonymous=anonymousOps.has(op);
 +  const profile=anonymous?"anon":"fast";
-+  if (!voiceReady(msg,profile) || (!anonymous && (!hasAccountRecord() || !airOps.has(op))) ||
++  if (!voiceReady(msg,profile) || (!anonymous && (!hasAccountRecord() || (!airOps.has(op) && !(internal && op==="airReplica")))) ||
 +      typeof raw!=="string" || raw.length>(anonymous?5000:380000)) throw new Error();
 +  if (air && (air.panel!==panel || air.inner!==inner || air.profile!==profile)) throw new Error();
 +  if (op==="airClose") { closeAir(panel,inner); return null; }
@@ -1781,6 +1945,28 @@ index 0000000..84f661b
 +      return {airError:result.error};
 +    }
 +    if (result.value && Object.hasOwn(result.value,"room")) current.active=!!result.value.room;
++    if(anonymous)current.speakingSession=op!=="anonLeave"&&
++      ["accepted","connecting","ringing","connected","reconnecting"].includes(result.value?.phase);
++    if(op==="airEnable"){
++      const owner=JSON.parse(raw).me?.id;
++      if(current.owner!==owner)downloadSessions.delete(current);
++      current.owner=/^[a-f0-9]{64}$/.test(owner)?owner:null;
++      if(current.owner&&!downloadSessions.has(current))notifyDownloadSession(panel,inner);
++      current.stats=null;
++    }
++    if(op==="airPoll" && result.value?.replicas && current.owner){
++      const {pending,...stats}=result.value.replicas;
++      const prior=current.stats;
++      current.stats=stats;
++      if(["stored","copies","published","target","relief","indirect","speedChoices"].some(k=>stats[k]!==prior?.[k]))
++        notifyCopies(panel,inner);
++      delete result.value.replicas;
++      if(pending && !current.active && !current.mirroring){
++        current.mirroring=true;
++        const check=()=>{if(current!==air || !voiceReady(msg) || current.active)throw Error();};
++        void readFastCopy(current,pending,null,check).catch(()=>{}).finally(()=>{current.mirroring=false;});
++      }
++    }
 +    return result.value;
 +  });
 +  current.tail=work.catch(()=>{ if(current===air)closeAir(); });
@@ -1840,6 +2026,7 @@ index 0000000..84f661b
 +    }
 +    reply = { inner, id, ok: true, value: state };
 +  } catch { /* closed document, blocked privacy profile, or invalid command */ }
++  updatePriority();
 +  if (voiceAccess(msg)) panel.messageManager?.sendAsyncMessage("AltNet:VoiceReply", reply);
 +}
 +function detachVoice(msg) {
@@ -1876,15 +2063,147 @@ index 0000000..84f661b
 +    return { ok:true, value:localOperation(role,op,key,value) };
 +  } catch { return {ok:false}; }
 +};
-+async function replicaSettings(msg, changes) {
++// Операции с добровольными копиями разрешены только владельцу открытой
++// панели. CID, файл или путь из содержимого сайта здесь не принимаются.
++function checkReplicaOwner(msg,owner){
++  const windows=Services.appinfo.OS==="WINNT";
++  if(!owner?.replicaScope || owner!==privateSession || owner.panel!==msg.target ||
++     owner.inner!==msg.data.inner || !mailOwner(owner.panel) || securityBusy || securityFailed || passwordChange ||
++     !securityOwner(owner.panel,owner.inner) || selectedProfile()!=="anon" || readPolicy()?.panic ||
++     (!windows && (scope(msg)!=="panel" || localOperation("panel","get","altnet.panic.v1")==="1")))throw Error();
++  owner.vault.check();
++}
++async function torReplicaSettings(msg,changes){
++  const owner=privateSession,win=msg.target.ownerDocument.defaultView;
++  const check=()=>checkReplicaOwner(msg,owner);
++  check();
++  if(!Array.isArray(changes)||changes.length!==1)throw Error();
++  const {op,key,value}=changes[0];
++  if(!["status","configure","pin","unpin"].includes(op) ||
++     (op!=="status" && (!msg.data.gesture || Services.focus.activeWindow!==win)))throw Error();
++  const command={op,namespace:owner.replicaScope};
++  let car;
++  if(op==="configure"){
++    if(![value?.quota,value?.reserve].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8388608))throw Error();
++    command.quota=value.quota;
++    command.reserve=value.reserve;
++    for(const flag of ["automatic","distribute","striped","repair","balance","extend","assist","accept"]){
++      if(value[flag]!==undefined){
++        if(typeof value[flag]!=="boolean")throw Error();
++        command[flag]=value[flag];
++      }
++    }
++  }else if(op==="pin" || op==="unpin"){
++    if(typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key) || value!==undefined)throw Error();
++    command.cid=key;
++    if(op==="pin"){
++      // Панель заново собирает проверенный CAR, не подменяем его исходным
++      // кэшем. На Linux сохраняем требование наличия этого CID в профиле.
++      car=changes[0].archive;
++      if(Services.appinfo.OS!=="WINNT"){
++        const [saved]=await workspaceRecordBatch(win,"altnet-ipfs-site-cache",[{op:"read",key:"profile:anon:"+key}]);
++        const size=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,"byteLength").get;
++        if(!saved||!size.call(saved)||size.call(saved)>72*1024*1024||size.call(car)!==size.call(saved))throw Error();
++        const original=new Uint8Array(saved),approved=new Uint8Array(car);
++        for(let i=0;i<original.length;i++)if(original[i]!==approved[i])throw Error();
++      }
++      check();
++      // IndexedDB возвращает буфер из окна браузера. Проверяем его тип
++      // встроенным геттером без привязки к конструктору текущего модуля.
++      const length=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,"byteLength").get.call(car);
++      if(!length || length>72*1024*1024)throw Error();
++      car=new Uint8Array(car).slice().buffer;
++    }
++  }
++  const [status]=await torReplicaCommand(command,car,check);
++  if(!status.automatic)owner.worker?.cancelStandby();
++  if(!status.repair)owner.worker?.cancelRepair();
++  status.transfers=owner.worker?.transfers();
++  status.standby=status.automatic?owner.worker?.standbyCount()??0:0;
++  const publication=status.publication;
++  if(publication){
++    const summary=await owner.worker?.copyHealth(publication.cid);
++    check();
++    status.health=summary??null;
++    status.custodians=summary?(publication.striped?summary.groups.filter(Boolean).length:summary.full):null;
++  }
++  // Разрешено проверить только уже сохранённую локально копию. Запрос
++  // не инициирует трафик и не возвращает идентификаторы контактов.
++  if(op==="status" && key && status.items.some(item=>item.cid===key)){
++    status.inspected={cid:key,health:await owner.worker?.copyHealth(key,false)??null};
++    check();
++  }
++  return [status];
++}
++async function torReplicaCommand(command,car,check){
++  check();
++  const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
++  const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","network_store.py");
++  const film=command.op.startsWith("film-");
++  const reading=command.op==="local" || command.op==="film-read";
++  const mode=film?"film":reading?"tor-read":"tor";
++  const proc=Services.appinfo.OS==="WINNT"?await windowsMailProcess(mode,Subprocess):
++    await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,mode]});
++  transports.add(proc);
++  const timer=setTimeout(()=>proc.kill(),film?118000:24000);
++  try{
++    check();
++    await proc.stdin.write(JSON.stringify(command)+"\n");
++    if(car && command.op==="mirror"){
++      // Subprocess отсоединяет записанный буфер. Сохраняем проверенный
++      // оригинал для локального повтора, копируя за раз не более 1 МиБ.
++      for(let pos=0;pos<car.byteLength;pos+=1048576){
++        check();
++        await proc.stdin.write(car.slice(pos,pos+1048576));
++      }
++    }else if(car){check();await proc.stdin.write(car);}
++    check();
++    await proc.stdin.close();
++    if(reading){
++      const chunks=[];
++      let total=0;
++      while(true){
++        const part=await proc.stdout.read();
++        if(!part.byteLength)break;
++        check();
++        total+=part.byteLength;
++        if(total>72*1024*1024)throw Error();
++        chunks.push(new Uint8Array(part));
++      }
++      if((await proc.wait()).exitCode!==0 || !total)throw Error();
++      check();
++      const bytes=new Uint8Array(total);
++      let offset=0;
++      for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
++      return [bytes.buffer];
++    }
++    let result="",part;
++    while((part=await proc.stdout.readString())){result+=part;if(result.length>32768)throw Error();}
++    const {exitCode}=await proc.wait();
++    if(exitCode!==0)throw Object.assign(Error(),{retryMirror:command.op==="mirror" && exitCode===75});
++    check();
++    return [JSON.parse(result)];
++  }finally{clearTimeout(timer);transports.delete(proc);await proc.kill();}
++}
++
++async function replicaSettings(msg, changes, mediaCheck) {
 +  if (owners.get(msg.target.ownerDocument.defaultView)!==msg.target) throw new Error();
 +  if (scope(msg)!=="panel" || Services.appinfo.OS!=="Linux" || selectedProfile()!=="fast" ||
 +      localOperation("panel","get","altnet.panic.v1")==="1" || !Array.isArray(changes) || changes.length!==1) throw new Error();
 +  const {op,key,value}=changes[0];
-+  if(!["status","configure","pin","unpin"].includes(op) || (op!=="status" &&
++  if(!["status","configure","pin","unpin","contacts"].includes(op) || (op!=="status" && !(op==="pin" && mediaCheck) &&
 +      (!msg.data.gesture || Services.focus.activeWindow!==msg.target.ownerDocument.defaultView))) throw new Error();
-+  const args=[op];
-+  if(op==="configure"){
++  const session=air?.profile==="fast" && air.panel===msg.target && air.inner===msg.data.inner && air.owner?air:null;
++  const args=session?["--account",op]:[op];
++  if(op==="contacts"){
++    if(!session || typeof value?.automatic!=="boolean" || typeof value?.distribute!=="boolean")throw Error();
++    if(value.automatic)args.push("--automatic");
++    if(value.distribute)args.push("--distribute");
++    for(const key of ["extend","assist","accept"]){
++      if(value[key]!==undefined && typeof value[key]!=="boolean")throw Error();
++      if(value[key]===true)args.push("--"+key);
++    }
++  }else if(op==="configure"){
 +    if(typeof value?.directory!=="string" || !value.directory.startsWith("/") || value.directory.length>4096 ||
 +        ![value.quota,value.reserve].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8388608)) throw new Error();
 +    args.push(value.directory,"--quota-gib",String(value.quota),"--reserve-gib",String(value.reserve));
@@ -1897,12 +2216,19 @@ index 0000000..84f661b
 +  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",script,...args]});
 +  const timer=setTimeout(()=>proc.kill(),24000);
 +  try {
++    if(session){
++      if(session!==air || !voiceReady(msg))throw Error();
++      await proc.stdin.write(session.owner+"\n");
++    }
++    mediaCheck?.();
 +    if(op==="pin") await proc.stdin.write(value);
 +    await proc.stdin.close();
 +    let result="",chunk;
 +    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>24576)throw new Error();}
 +    if((await proc.wait()).exitCode!==0 || scope(msg)!=="panel" || selectedProfile()!=="fast") throw new Error();
-+    return [JSON.parse(result)];
++    if(session && (session!==air || !voiceReady(msg)))throw Error();
++    if(session && op!=="status")await fastReplica(session,"refresh").catch(()=>{});
++    return [{...JSON.parse(result),stats:session?.stats}];
 +  } finally {clearTimeout(timer);await proc.kill();}
 +}
 +
@@ -1982,26 +2308,684 @@ index 0000000..84f661b
 +  } finally { clearTimeout(timer); await proc.kill(); }
 +}
 +
++// Разрешение только на тома проверенного индекса, в пределах одной разблокированной
++// сессии. Отдельная команда не даёт прав на изменение квоты или удаление копий.
++const filmPlans=new WeakMap();
++const downloadSessions=new WeakMap();
++let downloadSessionId=0;
++// После изменения контактов процесс транспорта может смениться без смены
++// профиля. Уведомление только запрашивает перечитывание, без прав на запись.
++function notifyDownloadSession(panel,inner){
++  try{panel.messageManager?.sendAsyncMessage("AltNet:DownloadsReady",{inner});}catch{}
++}
++function filmTools(){
++  return ChromeUtils.importESModule("moz-src:///browser/components/abouttor/PasswordRotation.sys.mjs");
++}
++// Один локальный процесс на разблокированный сеанс. Страницы и просмотрщик
++// не получают этот канал. Из интерфейса не принимаем пути или аргументы FFmpeg.
++let movieJob=null;
++const movieBlock=2*1024*1024;
++function stopMovie(job){
++  if(!job || job!==movieJob)return;
++  movieJob=null;
++  clearTimeout(job.watch);
++  if(job.proc){
++    transports.delete(job.proc);
++    void job.proc.kill().catch(()=>{});
++  }
++}
++
++async function movieReply(proc,binary){
++  const prefix=new Uint8Array(5);
++  let length=0,bytes,offset=0;
++  while(true){
++    const chunk=new Uint8Array(await proc.stdout.read());
++    if(!chunk.length)throw Error();
++    const take=Math.min(5-length,chunk.length);
++    prefix.set(chunk.subarray(0,take),length);
++    length+=take;
++    if(length<5)continue;
++    if(!bytes){
++      const size=new DataView(prefix.buffer).getUint32(1);
++      if(!size || prefix[0]>1 || (prefix[0]&&!binary) || size>(prefix[0]?movieBlock:2048))throw Error();
++      bytes=new Uint8Array(size);
++    }
++    bytes.set(chunk.subarray(take),offset);
++    offset+=chunk.length-take;
++    if(offset===bytes.length){
++      if(prefix[0])return bytes.buffer;
++      const reply=JSON.parse(new TextDecoder().decode(bytes));
++      if(binary && !reply.error)throw Error();
++      return reply;
++    }
++  }
++}
++
++// The page never supplies a path, command, MIME result or scanner option.
++const documentTypes=new Set(["png","pdf","txt","docx","xlsx","pptx","odt","ods","odp","zip"]);
++let checkingDocument=false, documentEpoch=0;
++// Большие записи в один вызов Subprocess могут занять десятки секунд.
++// Отсоединяется только текущий буфер. Между блоками снова проверяем сеанс.
++async function writeTransferInput(proc,buffer,check){
++  const step=512*1024;
++  if(buffer.byteLength<=step){check();await proc.stdin.write(buffer);return;}
++  for(let offset=0;offset<buffer.byteLength;offset+=step){
++    check();
++    await proc.stdin.write(buffer.slice(offset,offset+step));
++  }
++}
++
++async function documentCdr(msg,changes){
++  const large=changes?.[0]?.op==="sanitize-transfer";
++  const limit=(large?64:10)*1024*1024;
++  if(Services.appinfo.OS!=="Linux" || checkingDocument || !Array.isArray(changes) || changes.length!==1)throw Error();
++  const {op,key,value}=changes[0];
++  if((!large && op!=="sanitize") || !documentTypes.has(key) || !(value instanceof ArrayBuffer) ||
++     !value.byteLength || value.byteLength>limit)throw Error();
++  const panel=msg.target,inner=msg.data.inner,profile=selectedProfile(),epoch=securityEpoch;
++  // A local account need not have provisioned Tor keys or started the voice transport.
++  // Never downgrade an existing protected account to the ordinary local path.
++  const owner=profile==="anon"?privateSession:null, generation=documentEpoch;
++  const expires=Date.now()+230000;
++  function check(){
++    if(documentEpoch!==generation || securityEpoch!==epoch || securityFailed || securityBusy || passwordChange ||
++       !securityOwner(panel,inner) || !voiceReady(msg,profile) || Date.now()>expires ||
++       !hasAccountRecord() || readPolicy()?.panic)throw Error();
++    if(profile==="anon"){
++      if(owner)checkReplicaOwner(msg,owner);
++      else if(privateSession || protectedRows(localDatabase()))throw Error();
++    }else if(profile!=="fast")throw Error();
++  }
++  check();
++  checkingDocument=true;
++  let proc,timer;
++  try{
++    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
++    const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","document_cdr.py");
++    proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path,...(large?["--transfer"]:[]),key]});
++    transports.add(proc);
++    check();
++    const watch=()=>{
++      try{check();timer=setTimeout(watch,500);}
++      catch{void proc.kill();}
++    };
++    watch();
++    await writeTransferInput(proc,value,check);
++    await proc.stdin.close();
++    const parts=[];
++    let size=0;
++    while(true){
++      const part=await proc.stdout.read();
++      if(!part.byteLength)break;
++      size+=part.byteLength;
++      if(size>limit)throw Error();
++      parts.push(new Uint8Array(part));
++    }
++    const {exitCode}=await proc.wait();
++    check();
++    if(exitCode===10)return ["blocked"];
++    if(exitCode!==0 || !size)return ["unavailable"];
++    const bytes=new Uint8Array(size);
++    let offset=0;
++    for(const part of parts){bytes.set(part,offset);offset+=part.length;}
++    return [bytes.buffer];
++  }finally{
++    checkingDocument=false;
++    if(timer)clearTimeout(timer);
++    if(proc){transports.delete(proc);await proc.kill();}
++  }
++}
++
++// Только доверенная панель. Пространство хранения и маршрут определяет
++// открытый нативный профиль, а не поля полученного файла.
++let fileFlow;
++function stopFileFlow(job){
++  if(!job||fileFlow!==job)return;
++  fileFlow=null;
++  clearTimeout(job.watch);
++  if(job.proc){
++    transports.delete(job.proc);
++    void job.proc.kill().catch(()=>{});
++  }
++}
++async function advanceFileFlow(session,owner,check,value){
++  const {phase,id,bytes,kind,size,receive,cid}=value;
++  if(!/^[a-f0-9]{64}$/.test(id))throw Error();
++  let job=fileFlow;
++  if(phase==="open"){
++    if(job||!(receive?["txt","webm","film"]:["txt","mp4","webm","clip"]).includes(kind)||
++      (kind==="clip"&&size!==1)||typeof receive!=="boolean"||
++      !Number.isSafeInteger(size)||size<=0||size>3*1024**3||
++      (receive&&!/^cidv1-sha256-[a-f0-9]{64}$/.test(cid)))throw Error();
++    job=fileFlow={id,session,owner,until:Date.now()+135000};
++  }
++  if(!job||job.session!==session||job.owner!==owner||job.id!==id)throw Error();
++  if(phase==="close"){stopFileFlow(job);return [true];}
++  if(job.busy)throw Error();
++  job.busy=true;
++  const guard=()=>{
++    check();
++    if(job!==fileFlow||job.until<Date.now())throw Error();
++  };
++  try{
++    guard();
++    if(phase==="open"){
++      const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
++      const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","document_cdr.py");
++      job.proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path,"--stream"]});
++      if(job!==fileFlow){await job.proc.kill();throw Error();}
++      transports.add(job.proc);
++      const watch=()=>{
++        try{guard();job.watch=setTimeout(watch,1000);}
++        catch{stopFileFlow(job);}
++      };
++      watch();
++      guard();
++      await job.proc.stdin.write(JSON.stringify({kind,size,receive,cid:receive?cid:undefined,
++        vod:!receive&&value.vod===true&&["webm","mp4"].includes(kind)})+"\n");
++    }else if(phase==="write"){
++      if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<1||bytes.byteLength>1572864)throw Error();
++      await job.proc.stdin.write(JSON.stringify({n:bytes.byteLength})+"\n");
++      await writeTransferInput(job.proc,bytes,guard);
++    }else{
++      if(!["read","save","poll"].includes(phase))throw Error();
++      await job.proc.stdin.write(JSON.stringify({phase})+"\n");
++    }
++    const result=await movieReply(job.proc,phase==="read");
++    guard();
++    if(result?.error)throw Error();
++    job.until=Date.now()+135000;
++    if(phase==="save")stopFileFlow(job);
++    return [result];
++  }catch(e){stopFileFlow(job);throw e;}
++  finally{job.busy=false;}
++}
++
++const attachmentRequests=new Set();
++async function contactAttachment(msg,changes){
++  if(Services.appinfo.OS!=="Linux"||attachmentRequests.size>=4||!Array.isArray(changes)||changes.length!==1)throw Error();
++  const {op,key:action,value}=changes[0];
++  const {issuer,device,id,header,part,bytes,helper,origin,span,size,until:expiry,digest,target,helpers,automatic,quota,mode,paused,permanent,background,stripe,plan,replacement}=value;
++  const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
++  if(op!=="attachment"||!hex(issuer)||!hex(device)||
++     !["send","outbox","inbox","start","pause","resume","forget","read","reread","append","list","pull","held","keep","allow","drop","seal","pick","offers","proof","capacity","index","primeIndex","settings","usage","purge","flow","stage","begin","commit","stripeCapacity","sixCapacity","reserveCapacity","probe","share"].includes(action))throw Error();
++  if(!["inbox","outbox","list","offers","held","capacity","index","primeIndex","stripeCapacity","sixCapacity","reserveCapacity","settings","usage","purge"].includes(action)&&!hex(id))throw Error();
++  if(["pull","read","reread","append","pick","seal","stage","share"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=16384))throw Error();
++  if(helper!==undefined&&(action!=="send"||!hex(helper)))throw Error();
++  if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>(stripe===true?12:2)||!helpers.every(hex)))throw Error();
++  const {poolLanes}=value;
++  if(poolLanes!==undefined&&(value.profile!=="fast"||!stripe||!Array.isArray(helpers)||
++     !(poolLanes===3&&helpers.length>=6&&helpers.length<=8||poolLanes===6&&helpers.length>=11&&helpers.length<=12)))throw Error();
++  if(stripe!==undefined&&(stripe!==true||!["send","commit"].includes(action)||!automatic))throw Error();
++  if(plan!==undefined&&(action!=="keep"||!automatic||!Array.isArray(plan?.members)||plan.members.length>12||
++     !plan.members.every(hex)||!Array.isArray(plan.hashes)||!(plan.hashes.length===3&&plan.members.length<=8||plan.hashes.length===6&&plan.members.length>=6)||!plan.hashes.every(hex)||
++     (plan.pool===true)!==(plan.members.length>(plan.hashes.length===6?10:5))))throw Error();
++  if(replacement!==undefined&&(!plan||plan.lane<plan.hashes.length||!Number.isInteger(replacement)||replacement<0||replacement>=plan.hashes.length))throw Error();
++  if(action==="allow"&&(automatic!==true||!Number.isSafeInteger(size)||size<=0||size>196624*8))throw Error();
++  const {autonomous,delegates}=value;
++  if(autonomous!==undefined&&(action!=="settings"||value.profile!=="fast"||typeof autonomous!=="boolean"))throw Error();
++  if(delegates!==undefined&&(!["settings","usage"].includes(action)||value.profile!=="fast"||
++     !Array.isArray(delegates)||delegates.length>24||!delegates.every(hex)))throw Error();
++  if(action==="settings"&&((permanent!==undefined&&typeof permanent!=="boolean")||(background!==undefined&&!Number.isSafeInteger(background))))throw Error();
++  if(["probe","share"].includes(action)&&!hex(origin))throw Error();
++  if(automatic!==undefined&&typeof automatic!=="boolean")throw Error();
++  if(action==="settings"&&(!Number.isSafeInteger(quota)||!Number.isSafeInteger(mode)||typeof paused!=="boolean"))throw Error();
++  if(origin!==undefined&&(!["pull","list","probe","share"].includes(action)||!hex(origin)))throw Error();
++  if(span!==undefined&&(!["pull","pick","read","reread","share"].includes(action)||!Number.isSafeInteger(span)||span<1||
++       span>8||part+span>16384))throw Error();
++  if(action==="keep"&&(!hex(digest)||!hex(target)||!Number.isSafeInteger(size)||!Number.isSafeInteger(expiry)))throw Error();
++  if(["send","start","keep","begin"].includes(action)&&(typeof header!=="string"||!/^[A-Za-z0-9._-]{64,4096}$/.test(header)))throw Error();
++  if(["send","append","seal","stage"].includes(action)||(action==="flow"&&bytes!==undefined)){
++    if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<=(action==="flow"?0:16)||
++       bytes.byteLength>(action==="send"?67108864+342*16:196624*8))throw Error();
++  }else if(bytes!==undefined)throw Error();
++  const panel=msg.target,inner=msg.data.inner,profile=selectedProfile(),epoch=securityEpoch,generation=documentEpoch;
++  const session=profile==="anon"?privateSession:air;
++  const owner=profile==="anon"?session?.replicaScope:session?.owner;
++  function check(){
++    if(!hex(owner)||value.profile!==profile||epoch!==securityEpoch||generation!==documentEpoch||
++       securityBusy||securityFailed||passwordChange||!securityOwner(panel,inner)||!voiceReady(msg,profile))throw Error();
++    if(profile==="anon")checkReplicaOwner(msg,session);
++    else if(profile!=="fast"||session!==air||session.owner!==owner||session.profile!==profile||
++            session.inner!==inner||session.panel!==panel)throw Error();
++  }
++  check();
++  // Четыре места только для короткого поиска у разных владельцев
++  // в одной разблокированной сессии. Данные и смешанные запросы как прежде.
++  const index=action==="index"&&profile==="fast";
++  if(attachmentRequests.size===3){
++    const peers=[...attachmentRequests];
++    if(!index||peers.some(p=>!p.index||p.session!==session)||
++       new Set([...peers.map(p=>p.issuer),issuer]).size!==4||
++       new Set([...peers.map(p=>p.device),device]).size!==4)throw Error();
++  }
++  const transfer={session,issuer,device,index};
++  attachmentRequests.add(transfer);
++  let proc,timer;
++  try{
++    if(action==="flow")return await advanceFileFlow(session,owner,check,value);
++    if(["pull","list","offers","pick","proof","capacity","index","primeIndex","stripeCapacity","sixCapacity","reserveCapacity","probe","share"].includes(action)){
++      if(voiceBusy()||(action==="primeIndex"&&profile!=="fast"))throw Error();
++      const query=action==="probe"?{mode:"probe",id,origin}:action==="share"?{mode:"share",id,origin,part,span}:
++        ["offers","capacity","index","primeIndex","stripeCapacity","sixCapacity","reserveCapacity"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
++        action==="pick"?{mode:"pick",id,part,span}:
++        origin?{mode:"forward",origin,...(action==="pull"?{id,part,span}:{})}:
++        action==="list"?{list:true}:{id,part,span};
++      if(profile==="anon"){
++        const data=await session.worker.attachment(issuer,device,query,check);
++        check();
++        if(action==="pull" && data==="attachment-interrupted" && !voiceBusy())return [data];
++        if(!(data instanceof ArrayBuffer)||!data.byteLength||data.byteLength>196624*(span??1))throw Error();
++        return [data];
++      }
++      if(["capacity","stripeCapacity","sixCapacity","reserveCapacity"].includes(action)&&target!==undefined){
++        if(!hex(target))throw Error();
++        query.target=target;
++      }
++      if(span)query.batch=1;
++      const {ticket}=await fastReplica(session,"attachment",{issuer,device,query});
++      if(!/^[a-f0-9]{32}$/.test(ticket))throw Error();
++      const until=Date.now()+52000;
++      const buffer=new Uint8Array(196624*(span??1));
++      let offset=0;
++      while(Date.now()<until){
++        if(!offset)await new Promise(resolve=>setTimeout(resolve,120));
++        check();
++        if(voiceBusy())throw Error();
++        const result=await fastReplica(session,"attachment",{issuer,device,ticket,offset});
++        check();
++        if(result?.waiting)continue;
++        if(action==="pull" && !offset && result?.interrupted===true && !result.chunk && !voiceBusy())return ["attachment-interrupted"];
++        if(!result?.chunk||result.chunk.length>262166)throw Error();
++        const data=ChromeUtils.base64URLDecode(result.chunk,{padding:"reject"});
++        if(!data.byteLength||data.byteLength>196624)throw Error();
++        buffer.set(new Uint8Array(data),offset);
++        offset+=data.byteLength;
++        if(!result.more)return [buffer.slice(0,offset).buffer];
++      }
++      throw Error();
++    }
++    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
++    const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","attachment_store.py");
++    proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path]});
++    transports.add(proc);
++    const deadline=Date.now()+115000;
++    const watch=()=>{
++      if(timer)clearTimeout(timer);
++      check();
++      if(Date.now()>=deadline)throw Error();
++      // Ограничиваем зависание без прогресса отдельно от общего времени передачи.
++      timer=setTimeout(()=>proc.kill(),Math.min(["seal","commit"].includes(action)?110000:18000,deadline-Date.now()));
++    };
++    watch();
++    check();
++    const cmd={action,owner,profile,issuer,device,id,part,header,helper,helpers,automatic,span,stripe,poolLanes,plan,replacement,
++      ...(action==="settings"?{quota,mode,paused,permanent,background,autonomous}:{}),...(delegates?{delegates}:{}),
++      ...(["allow","begin"].includes(action)?{size}:{}),
++      ...(action==="keep"?{target,digest,size,until:expiry}:{})};
++    const line=JSON.stringify(cmd);
++    if(line.length>7000)throw Error();
++    await proc.stdin.write(line+"\n");
++    if(bytes)await writeTransferInput(proc,bytes,watch);
++    watch();
++    await proc.stdin.close();
++    const out=new Uint8Array(196624*(span??1));
++    let offset=0;
++    for(;;){
++      const data=new Uint8Array(await proc.stdout.read());
++      if(!data.length)break;
++      out.set(data,offset);
++      offset+=data.length;
++    }
++    if(!offset||(await proc.wait()).exitCode!==0)throw Error();
++    check();
++    return [out.slice(0,offset).buffer];
++  }finally{
++    attachmentRequests.delete(transfer);
++    if(timer)clearTimeout(timer);
++    if(proc){transports.delete(proc);await proc.kill();}
++  }
++}
++
++async function movieEncode(msg,changes){
++  if(Services.appinfo.OS!=="Linux" || !Array.isArray(changes) || changes.length!==1)throw Error();
++  const {op,key,value}=changes[0];
++  const panel=msg.target,inner=msg.data.inner,win=panel.ownerDocument.defaultView;
++  if(op==="start"){
++    if(movieJob || !msg.data.gesture || Services.focus.activeWindow!==win ||
++       !/^[a-f0-9]{32}$/.test(key) || !["mp4","webm"].includes(value?.container) ||
++       ![360,720,1080].includes(value.ceiling) || !Number.isSafeInteger(value.size) ||
++       value.size<1 || value.size>2**30 || !Number.isSafeInteger(value.budget) ||
++       value.budget<0 || value.budget>2**30)throw Error();
++    const profile=selectedProfile();
++    if(value.profile!==profile)throw Error();
++    const session=profile==="anon"?privateSession:air;
++    const job={key,panel,inner,busy:false,last:Date.now(),until:Date.now()+7200000};
++    job.check=()=>{
++      if(movieJob!==job || !session || scope(msg)!=="panel" || owners.get(win)!==panel ||
++         profile!==selectedProfile() || localOperation("panel","get","altnet.panic.v1")==="1" ||
++         Date.now()>job.until || Date.now()-job.last>28000)throw Error();
++      if(profile==="anon")checkReplicaOwner(msg,session);
++      else if(profile!=="fast" || session!==air || session.profile!=="fast" || session.panel!==panel ||
++         !session.owner || session.inner!==inner || !voiceReady(msg) || session.active)throw Error();
++    };
++    movieJob=job;
++    const watch=()=>{
++      try{job.check();job.watch=setTimeout(watch,500);}
++      catch{stopMovie(job);}
++    };
++    watch();
++  }
++  const job=movieJob;
++  if(!job || job.panel!==panel || job.key!==key || job.inner!==inner)throw Error();
++  if(op==="cancel"){stopMovie(job);return [true];}
++  if(job.busy)throw Error();
++  job.busy=true;
++  try{
++    job.check();
++    job.last=Date.now();
++    let command;
++    if(op==="start"){
++      const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
++      const script=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","movie_encoder.py");
++      const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",script]});
++      if(job!==movieJob){await proc.kill();throw Error();}
++      job.proc=proc;
++      transports.add(proc);
++      command={op,container:value.container,ceiling:value.ceiling,size:value.size,budget:value.budget};
++    }else if(op==="put"){
++      if(!(value instanceof ArrayBuffer) || !value.byteLength || value.byteLength>movieBlock)throw Error();
++      command={op,bytes:value.byteLength};
++    }else if(op==="status" || op==="read"){
++      command={op};
++    }else throw Error();
++    job.check();
++    await job.proc.stdin.write(JSON.stringify(command)+"\n");
++    if(op==="put")await job.proc.stdin.write(value);
++    const reply=await movieReply(job.proc,op==="read");
++    job.check();
++    if(reply.error)stopMovie(job);
++    return [reply];
++  }catch(e){stopMovie(job);throw e;}
++  finally{job.busy=false;}
++}
++
++async function mediaStorage(msg,changes){
++  if(Services.appinfo.OS!=="Linux" || !Array.isArray(changes) || changes.length!==1)throw Error();
++  const {op,key,value}=changes[0];
++  const panel=msg.target,profile=selectedProfile(),session=profile==="anon"?privateSession:air;
++  const win=panel.ownerDocument.defaultView;
++  function check(){
++    if(!session || scope(msg)!=="panel" || owners.get(win)!==panel || selectedProfile()!==profile ||
++       localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
++    if(profile==="anon")checkReplicaOwner(msg,session);
++    else if(profile!=="fast" || session!==air || session.profile!=="fast" || session.panel!==panel ||
++         !session.owner || session.inner!==msg.data.inner || !voiceReady(msg))throw Error();
++    if(voiceBusy()&&!["queue","traffic","schedule","budget","control","pending","cancel","forget"].includes(op))throw Error();
++  }
++  check();
++  const journal=(op,cid,params={},car=null,guard=check)=>torReplicaCommand({
++    op:"film-"+op,profile,namespace:profile==="anon"?session.replicaScope:session.owner,cid,...params
++  },car,guard);
++  if(op==="pending")return journal("list");
++  if(!downloadSessions.has(session))downloadSessions.set(session,++downloadSessionId);
++  const ticket=downloadSessions.get(session);
++  const activated=msg.data.gesture===true && Services.focus.activeWindow===win;
++  const meter=()=>profile==="fast"?session.stats:session.worker?.transfers();
++  if(op==="traffic"){
++    if(value?.ticket!==ticket)throw Error();
++    const counts=meter();
++    return [{ticket,profile,call:voiceBusy(),incoming:counts?.incomingBytes??0,outgoing:counts?.outgoingBytes??0,
++             resources:counts?.resources??null}];
++  }
++  const reply=state=>[{...state,ticket,profile,call:voiceBusy(),resources:meter()?.resources??null}];
++  if(op==="queue" || op==="schedule" || op==="budget"){
++    if(op!=="queue"&&(!activated||value?.ticket!==ticket))throw Error();
++    const [state]=await journal(op,"",op==="queue"?{}:{[op]:value[op]});
++    check();
++    return reply(state);
++  }
++  if(op==="site-done"){
++    if(value?.ticket!==ticket || typeof value.stage!=="string" || !/^[a-f0-9]{32}$/.test(value.stage))throw Error();
++    return journal("site-done",key,{stage:value.stage});
++  }
++  if(op==="control" || op==="enqueue"){
++    if(!activated || value?.ticket!==ticket)throw Error();
++    if(op==="control"){
++      const {action,limit}=value;
++      if(!["site","limit","pause-all","run-all","pause","run","first"].includes(action))throw Error();
++      const [state]=await journal("control",key,{action,limit});
++      check();
++      return reply(state);
++    }
++    const index=value.index;
++    if(!(index instanceof ArrayBuffer) || !index.byteLength || index.byteLength>1024*1024 ||
++       typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key))throw Error();
++    const {tracks,title}=await filmTools().filmIndex(new Uint8Array(index),key);
++    check();
++    const sizes=new Map();
++    const volume=8*1024*1024;
++    for(const t of tracks)t.parts.forEach((cid,i)=>sizes.set(cid.toString(),Math.min(volume,t.size-i*volume)));
++    await journal("plan",key,{parts:[...sizes.keys()],remote:true,enqueue:true,title,sizes:[...sizes.values()]},index);
++    const [state]=await journal("queue");
++    check();
++    return reply(state);
++  }
++  if(op==="cancel"){
++    const active=filmPlans.get(panel);
++    if(active?.root===key && active.session===session)filmPlans.delete(panel);
++    return [true];
++  }
++  const automatic=op==="dequeue";
++  if(op==="plan" || op==="resume" || op==="forget" || automatic){
++    if((automatic?value?.ticket!==ticket:!activated) ||
++       typeof key!=="string" || !/^b[a-z2-7]{58}$/.test(key))throw Error();
++    const current=filmPlans.get(panel);
++    if(op==="forget"){
++      if(current?.root===key && current.session===session)throw Error();
++      return journal("forget",key);
++    }
++    if(current?.session===session && current.until>Date.now())throw Error();
++    const plan={profile,session,inner:msg.data.inner,root:key,automatic,until:Date.now()+3600000,writing:true};
++    filmPlans.set(panel,plan);
++    const guard=()=>{
++      check();
++      if(filmPlans.get(panel)!==plan)throw Error();
++    };
++    try{
++      const resume=op==="resume" || automatic;
++      const index=resume?(await journal("read",key,{automatic},null,guard))[0]:value?.index;
++      const remote=resume || value?.remote;
++      if(typeof remote!=="boolean" || !(index instanceof ArrayBuffer) || !index.byteLength || index.byteLength>1024*1024)throw Error();
++      const {tracks}=await filmTools().filmIndex(new Uint8Array(index),key);
++      guard();
++      const parts=[...new Set(tracks.flatMap(t=>t.parts.map(c=>c.toString())))];
++      if(!parts.length || parts.length>130 || parts.includes(key))throw Error();
++      // Subprocess.stdin.write передаёт владение буфером рабочему потоку Gecko.
++      // При продолжении оригинал ещё нужен для ответа панели.
++      const [missing]=await journal("plan",key,{parts,remote,automatic},resume?index.slice(0):index,guard);
++      guard();
++      if(!Array.isArray(missing) || new Set(missing).size!==missing.length || missing.some(k=>!parts.includes(k)))throw Error();
++      plan.parts=parts;
++      plan.remaining=[...missing,key];
++      plan.writing=false;
++      return [{missing,...(resume?{index}:{})}];
++    }catch(error){
++      if(filmPlans.get(panel)===plan)filmPlans.delete(panel);
++      throw error;
++    }
++  }
++  const plan=filmPlans.get(panel);
++  const current=()=>{
++    check();
++    if(!plan || filmPlans.get(panel)!==plan || plan.inner!==msg.data.inner ||
++       plan.session!==session || plan.profile!==profile || plan.until<Date.now() ||
++       plan.remaining[0]!==key)throw Error();
++  };
++  current();
++  if(op!=="store" || plan.writing || !(value instanceof ArrayBuffer) ||
++     !value.byteLength || value.byteLength>8*1024*1024+8192)throw Error();
++  plan.writing=true;
++  try{
++    if(key===plan.root)await filmTools().filmIndex(new Uint8Array(value),key);
++    else await filmTools().volumeBlocks(new Uint8Array(value),key);
++    current();
++    if(key===plan.root){
++      await journal("commit",key,{parts:plan.parts},value,current);
++      if(profile==="fast")await fastReplica(session,"refresh").catch(()=>{});
++    }else if(profile==="anon"){
++      await torReplicaCommand({op:"pin",namespace:session.replicaScope,cid:key},value,current);
++    }else{
++      await replicaSettings(msg,[{op:"pin",key,value}],current);
++    }
++    current();
++    plan.remaining.shift();
++    if(!plan.remaining.length)filmPlans.delete(panel);
++    return [true];
++  }finally{plan.writing=false;}
++}
++
 +let reads = 0;
++const pendingMovieLinks=new WeakMap();
 +async function fetchSite(msg, role, changes) {
-+  if (Services.appinfo.OS !== "Linux" || !["panel","viewer"].includes(role) ||
-+      !Array.isArray(changes) || changes.length !== 1 || reads >= 2) throw new Error("Маршрут недоступен");
-+  const { profile, cid, onion = "" } = changes[0];
++  if (!["panel","viewer"].includes(role) ||
++      !Array.isArray(changes) || changes.length !== 1) throw new Error("Маршрут недоступен");
++  if (changes[0]?.op==="cancel") {
++    const current=pendingMovieLinks.get(msg.target);
++    if(role!=="panel" || !current || current.inner!==msg.data.inner || current.key!==changes[0].key)throw Error();
++    pendingMovieLinks.delete(msg.target);
++    return [true];
++  }
++  if(reads>=2)throw new Error("Маршрут недоступен");
++  const { profile, cid:root, onion = "", select, volume, proof } = changes[0];
++  let cid=root,volumeIds;
++  if(select!==undefined){
++    if(onion!=="" || (select!=="start" && (!Array.isArray(select) ||
++       !select.length || select.length>64 || new Set(select).size!==select.length ||
++       !select.every(id=>typeof id==="string" && /^bafkrei[a-z2-7]{52}$/.test(id)))))throw Error();
++  }
++  const contacts = profile === "anon" && onion === "";
++  const viewerURI=role==="viewer"?msg.target.browsingContext.currentWindowGlobal.documentURI.spec:null;
++  if (Services.appinfo.OS !== "Linux" && !(Services.appinfo.OS === "WINNT" && contacts)) throw new Error();
 +  if (localOperation("panel","get","altnet.panic.v1") === "1" || profile !== selectedProfile() || !/^b[a-z2-7]{40,119}$/.test(cid) ||
-+      (profile === "anon" ? !/^[a-z2-7]{56}\.onion$/.test(onion) : onion !== "")) throw new Error("Некорректный маршрут");
++      (!contacts && (profile === "anon" ? !/^[a-z2-7]{56}\.onion$/.test(onion) : onion !== ""))) throw new Error("Некорректный маршрут");
 +  if (role === "viewer") {
-+    const uri = msg.target.browsingContext.currentWindowGlobal.documentURI.spec;
-+    const params = new URLSearchParams(uri.split("?")[1]);
++    const params = new URLSearchParams(viewerURI.split("?")[1]);
 +    const address = params.get("address");
 +    if ((params.get("profile") ?? "anon") !== profile ||
-+        (profile === "anon" ? address !== `alt://onion/${onion}/${cid}` :
++        (profile === "anon" && !contacts ? address !== `alt://onion/${onion}/${cid}` :
 +          !(address === `ipfs://${cid}` || address?.startsWith(`ipfs://${cid}/`) || address?.startsWith(`ipfs://${cid}#`)))) throw new Error("Адрес вкладки изменился");
++  }
++  if(volume!==undefined || proof!==undefined){
++    if(onion || typeof volume!=="string" || !(proof instanceof ArrayBuffer) || !proof.byteLength ||
++       proof.byteLength>512*1024 || (select!==undefined && (!Array.isArray(select)||select.length>2)))throw Error();
++    volumeIds=await filmTools().verifyFilmLink(new Uint8Array(proof),root,volume,select);
++    if(scope(msg)!==role || selectedProfile()!==profile || reads>=2 ||
++       (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
++       localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
++    cid=volume;
++  }
++  // Ожидать объявления после входа может только текущая загрузка из медиатеки.
++  const offline=changes[0].offlineTicket;
++  const checkOffline=()=>{
++    if(offline!==undefined && (role!=="panel" || volume || !select || !Number.isSafeInteger(offline) ||
++       downloadSessions.get(contacts?privateSession:air)!==offline))throw Error();
++  };
++  checkOffline();
++  const queued=changes[0].queueTicket;
++  const movie=role==="panel" && volume && (!select || queued!==undefined) ? filmPlans.get(msg.target) : null;
++  if(queued!==undefined && (!movie?.automatic || downloadSessions.get(movie.session)!==queued))throw Error();
++  const checkMovie=()=>{
++    if(movie && (movie!==filmPlans.get(msg.target) || movie.session!==(contacts?privateSession:air) ||
++       movie.inner!==msg.data.inner || movie.profile!==profile || movie.root!==root ||
++       movie.remaining?.[0]!==volume || movie.writing || movie.until<Date.now()))throw Error();
++  };
++  checkMovie();
++  // Для полного тома список блоков берём из проверенного индекса, а не из запроса вкладки.
++  const range=select??(movie?volumeIds:undefined);
++  if (contacts) {
++    const owner=privateSession;
++    const key=changes[0].movieLink;
++    const ticket=key===undefined?null:{key,inner:msg.data.inner};
++    if(ticket && (role!=="panel" || !msg.data.gesture || volume!==undefined || select!==undefined ||
++       typeof key!=="string" || !/^[a-f0-9]{32}$/.test(key) || pendingMovieLinks.has(msg.target)))throw Error();
++    const check=()=>{
++      checkMovie();checkOffline();
++      if (ticket && pendingMovieLinks.get(msg.target)!==ticket)throw Error("Запрос отменён");
++      if (!owner?.worker || privateSession!==owner || scope(msg)!==role || !mailOwner(owner.panel) ||
++          (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
++          owner.panel.ownerDocument.defaultView!==msg.target.ownerDocument.defaultView ||
++          (role==="panel" && owner.panel!==msg.target) || selectedProfile()!=="anon" ||
++          localOperation("panel","get","altnet.panic.v1")==="1") throw new Error("Запрос отменён");
++    };
++    if(ticket)pendingMovieLinks.set(msg.target,ticket);
++    reads++;
++    try {
++      check();
++      if(Services.appinfo.OS==="Linux" && owner.replicaScope){
++        // Своя закреплённая копия доступна и без работающего контакта.
++        try{
++          return await torReplicaCommand({op:"local",namespace:owner.replicaScope,cid},null,check);
++        }catch{check();}
++      }
++      const opening=!!ticket || !!movie || offline!==undefined || (role==="viewer" && !volume && select==="start");
++      if(Array.isArray(range) && (volume || range.length>=3)){
++        const tools=filmTools();
++        const replies=await owner.worker.lookupVolume(cid,check,range,
++          volume?tools.volumeBlocks:tools.verifySiteSlice,
++          {whole:select===undefined,opening,refresh:opening && Services.appinfo.OS==="Linux",
++            playback:role==="viewer" && volume && Services.appinfo.OS==="Linux"
++              ? msg.target.browsingContext.currentWindowGlobal : undefined});
++        check();
++        const merged=volume?await tools.mergeVolumes(replies,cid,range):
++          replies.length===1?replies[0]:await tools.mergeSiteSlices(replies,cid,range);
++        check();
++        return [merged];
++      }
++      const car=await owner.worker.lookup(cid,check,select,opening,opening && Services.appinfo.OS==="Linux",
++        volume && select ? filmTools().volumeBlocks : undefined);
++      check();
++      return [car];
++    } finally {
++      if(ticket && pendingMovieLinks.get(msg.target)===ticket)pendingMovieLinks.delete(msg.target);
++      reads--;
++    }
 +  }
 +  const { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
 +  const script = PathUtils.join(Services.dirsvc.get("GreD", Ci.nsIFile).path, "altnet-linux", "site_transport.py");
 +  let proc, timer;
 +  reads++;
 +  try {
++    const session=air;
++    if(profile==="fast" && session?.profile==="fast" && session.owner && !session.active &&
++       session.panel.ownerDocument.defaultView===msg.target.ownerDocument.defaultView){
++      const check=()=>{
++        checkMovie();checkOffline();
++        if(session!==air || scope(msg)!==role || selectedProfile()!=="fast" ||
++           (role==="viewer" && msg.target.browsingContext.currentWindowGlobal.documentURI.spec!==viewerURI) ||
++           localOperation("panel","get","altnet.panic.v1")==="1")throw Error();
++      };
++      check();
++      // При перезапуске список контактов доступен раньше их предложений.
++      // lookup проверяет локальные объявления, без отправки CID посторонним.
++      const until=Date.now()+16000;
++      let request;
++      for(let delay=250;;delay=Math.min(2000,delay*2)){
++        request=await fastReplica(session,"lookup",{cid,select:range}).catch(()=>null);
++        check();
++        if(request?.id || (!movie && offline===undefined) || session.active || Date.now()+delay>until)break;
++        await new Promise(resolve=>setTimeout(resolve,delay));
++        check();
++      }
++      if(request?.id){
++        try{return [await readFastCopy(session,request.id,cid,check,range,volume)];}
++        catch(error){
++          check();
++          // Сбой выборочной загрузки не разрешает отправить CID другому шлюзу.
++          if(Array.isArray(range))throw error;
++        }
++      }
++    }
 +    proc = await Subprocess.call({command:"/usr/bin/python3", arguments:["-I","-B",script,"get",profile,cid,onion]});
 +    transports.add(proc);
 +    timer = setTimeout(() => proc.kill(), 125000);
@@ -2128,6 +3112,170 @@ index 0000000..84f661b
 +    mm.removeDelayedFrameScript(frame);
 +  };
 +}
++// Один сеанс внешней почты на окно. Пароль не проходит через JS страницы,
++// командную строку, переменные среды, архив учётной записи или журнал.
++let externalSession=null;
++function closeExternalMail(session=externalSession){
++  if(!session || session!==externalSession)return;
++  externalSession=null;
++  session.password="";
++  clearTimeout(session.timer);
++  if(session.proc)void session.proc.kill(0).catch(()=>{});
++}
++
++async function externalAttachment(msg,file,guard){
++  const limit=5*1024*1024;
++  if(!documentTypes.has(file?.kind)||!(file.bytes instanceof ArrayBuffer)||
++     !file.bytes.byteLength||file.bytes.byteLength>limit)throw Error();
++  guard();
++  const [clean]=await documentCdr(msg,[{op:"sanitize",key:file.kind,value:file.bytes}]);
++  guard();
++  if(!(clean instanceof ArrayBuffer)||!clean.byteLength||clean.byteLength>limit)return null;
++  const kind=["png","txt","zip","pdf"].includes(file.kind)?file.kind:"pdf";
++  return {kind,bytes:clean};
++}
++
++async function mailProcess(session,request,guard){
++  const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
++  const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","external_mail.py");
++  const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path]});
++  transports.add(proc);
++  session.proc=proc;
++  const end=Date.now()+65000;
++  let timer;
++  try{
++    guard();
++    const watch=()=>{
++      try{guard();if(Date.now()>=end)throw Error();timer=setTimeout(watch,250);}
++      catch{void proc.kill(0).catch(()=>{});}
++    };
++    watch();
++    const input=new TextEncoder().encode(JSON.stringify({
++      profile:"fast",box:session.box,password:session.password,request
++    }));
++    try{await writeTransferInput(proc,input.buffer,guard);}
++    finally{if(input.byteLength)input.fill(0);}
++    await proc.stdin.close();
++    const decoder=new TextDecoder("utf-8",{fatal:true});
++    let raw="",size=0;
++    while(true){
++      const part=await proc.stdout.read();
++      if(!part.byteLength)break;
++      size+=part.byteLength;
++      if(size>8*1024*1024)throw Error();
++      raw+=decoder.decode(part,{stream:true});
++    }
++    const {exitCode}=await proc.wait();
++    guard();
++    if(exitCode!==0)throw Error();
++    return JSON.parse(raw+decoder.decode());
++  }finally{
++    clearTimeout(timer);
++    session.proc=null;
++    transports.delete(proc);
++    await proc.kill().catch(()=>{});
++  }
++}
++
++async function externalMail(msg,changes){
++  const panel=msg.target,inner=msg.data.inner;
++  if(!Array.isArray(changes)||changes.length!==1||changes[0]?.op!=="external")throw Error();
++  const {key:op,value}=changes[0];
++  const current=externalSession;
++  if(op==="close"){
++    if(current?.panel===panel && current.inner===inner)closeExternalMail(current);
++    return [true];
++  }
++  const policy=readPolicy(),epoch=securityEpoch,generation=documentEpoch;
++  function access(){
++    const state=readPolicy();
++    if(msg.data.gesture!==true || securityBusy || securityFailed || passwordChange || stopping || privateSession ||
++       !securityOwner(panel,inner) || !voiceReady(msg,"fast") || !hasAccountRecord() ||
++       !state || state.profile!=="fast" || state.panic || state.revision!==policy?.revision ||
++       documentEpoch!==generation || securityEpoch!==epoch)throw Error();
++  }
++  access();
++  if(current?.busy || !["open","list","read","part","send"].includes(op))throw Error();
++  const parent=panel.ownerDocument.defaultView;
++  let session=current;
++  if(op==="open"){
++    const {email,imap,smtp,gateway}=value.box;
++    if(![email,imap,smtp,gateway].every(s=>typeof s==="string") ||
++       !/^[a-zA-Z0-9_+.%=-]{1,64}@[a-zA-Z0-9.-]{3,189}$/.test(email) ||
++       ![imap,smtp].every(s=>/^[a-z0-9.-]{3,253}$/.test(s)) ||
++       !/^[a-fA-F0-9:]{3,39}$/.test(gateway))throw Error();
++    closeExternalMail();
++    session=externalSession={panel,inner,id:Services.uuid.generateUUID().toString(),
++      box:{email,imap,smtp,gateway},expires:Date.now()+600000,revision:policy.revision};
++    session.timer=setTimeout(()=>closeExternalMail(session),600000);
++  }else if(!session || panel!==session.panel || inner!==session.inner || value.session!==session.id){
++    return [{error:"expired"}];
++  }
++  function guard(){
++    access();
++    if(session!==externalSession || session.revision!==policy.revision || Date.now()>=session.expires)throw Error();
++  }
++  session.busy=true;
++  let submitted=false;
++  try{
++    guard();
++    if(op==="open"){
++      const {email,imap,smtp,gateway}=session.box;
++      const input={value:""};
++      try{
++        const warning="Внешняя почта без сквозного шифрования AltNet. Провайдер видит письма. "+
++          "Проверьте оба сервера. Они получат пароль приложения для "+email+".\n\n"+
++          "IMAP · "+imap+":993\nSMTP · "+smtp+":465\nШлюз Yggdrasil · "+gateway+
++          "\n\nПароль приложения на 10 минут";
++        if(!Services.prompt.promptPassword(parent,"AltNet · Внешняя почта",warning,input,null,{})){
++          closeExternalMail(session);
++          return [{error:"cancelled"}];
++        }
++        guard();
++        session.password=input.value;
++      }finally{input.value="";}
++    }
++    let request={op,uid:value.uid,validity:value.validity,part:value.part,offset:value.offset};
++    if(op==="send"){
++      const {to,subject,text,file}=value;
++      if(typeof to!=="string"||!/^[a-zA-Z0-9_+.%=-]{1,64}@[a-zA-Z0-9.-]{3,189}$/.test(to)||
++         typeof subject!=="string"||subject.length>160||typeof text!=="string"||text.length>50000)throw Error();
++      if(!Services.prompt.confirm(parent,"Отправить через внешнюю почту?",
++        "От "+session.box.email+"\nКому "+to+(file?"\nС вложением":"")+
++        "\n\nПровайдер сможет прочитать письмо. Сквозное шифрование AltNet здесь не действует.")){
++        return [{error:"cancelled"}];
++      }
++      guard();
++      request={op,to,subject,text};
++      if(file){
++        const clean=await externalAttachment(msg,file,guard);
++        if(!clean)return [{error:"blocked"}];
++        const bytes=ChromeUtils.base64URLEncode(clean.bytes,{pad:true}).replace(/-/g,"+").replace(/_/g,"/");
++        request.file={kind:clean.kind,bytes};
++      }
++      submitted=true;
++    }
++    const result=await mailProcess(session,request,guard);
++    guard();
++    if(result.error){
++      if(op==="open"||result.error==="auth"||result.error==="tls")closeExternalMail(session);
++      return [{error:result.error}];
++    }
++    if(op==="part"){
++      const bytes=ChromeUtils.base64URLDecode(result.bytes.replace(/\+/g,"-").replace(/\//g,"_"),{padding:"ignore"});
++      const clean=await externalAttachment(msg,{kind:result.kind,bytes},guard);
++      return [clean??{error:"blocked"}];
++    }
++    if(op==="open")return [{...result,session:session.id,expires:session.expires}];
++    return [result];
++  }catch{
++    closeExternalMail(session);
++    return [{error:submitted?"uncertain":"closed"}];
++  }finally{
++    session.busy=false;
++  }
++}
++
 +const listenRecords = async msg => {
 +  const inner = msg.data?.inner, id = msg.data?.id;
 +  if (!Number.isSafeInteger(id)) return;
@@ -2144,10 +3292,22 @@ index 0000000..84f661b
 +      if (changes[0]?.op === "put" && reply.value[0] === true) {
 +        const {expected,next} = changes[0].value ?? {};
 +        if (!before || before.revision !== expected || !encryptedAccountField(before.reputation) || !encryptedAccountField(next.reputation) ||
-+            before.vault !== next.vault || before.book !== next.book) {voice.release(); closeAir();}
++            before.vault !== next.vault || before.book !== next.book) {closeExternalMail();voice.release(); closeAir();}
 +      }
++    } else if (role === "panel" && bucket === "external-mail") {
++      reply = {inner,id,ok:true,value:await externalMail(msg,changes)};
 +    } else if (role === "panel" && bucket === "bridge-settings") {
 +      reply = {inner,id,ok:true,value:await bridgeSettings(msg,changes)};
++    } else if (role === "panel" && bucket === "tor-replica-settings") {
++      reply = {inner,id,ok:true,value:await torReplicaSettings(msg,changes)};
++    } else if (role === "panel" && bucket === "contact-attachments") {
++      reply = {inner,id,ok:true,value:await contactAttachment(msg,changes)};
++    } else if (role === "panel" && bucket === "document-cdr") {
++      reply = {inner,id,ok:true,value:await documentCdr(msg,changes)};
++    } else if (role === "panel" && bucket === "movie-encoder") {
++      reply = {inner,id,ok:true,value:await movieEncode(msg,changes)};
++    } else if (role === "panel" && bucket === "media-storage") {
++      reply = {inner,id,ok:true,value:await mediaStorage(msg,changes)};
 +    } else if (role === "panel" && bucket === "replica-settings") {
 +      reply = {inner,id,ok:true,value:await replicaSettings(msg,changes)};
 +    } else if (role === "panel" && bucket === "site-publication") {
@@ -2170,7 +3330,7 @@ index 0000000..84f661b
 +  panel.messageManager.loadFrameScript(policyFrame,true);
 +  owners.set(window,panel);
 +  panels.add(panel);
-+  const closeVoice = () => {voice.release(panel); closeAir(panel);};
++  const closeVoice = () => {if(movieJob?.panel===panel)stopMovie(movieJob);voice.release(panel); closeAir(panel);};
 +  const visibility = new window.MutationObserver(() => {
 +    if (!panel.isConnected || panel.parentElement.hidden) closeVoice();
 +  });
@@ -2207,10 +3367,10 @@ index 0000000..84f661b
 +}
 diff --git a/browser/components/abouttor/WorkspaceRecordsFrame.js b/browser/components/abouttor/WorkspaceRecordsFrame.js
 new file mode 100644
-index 0000000..d33f736
+index 0000000..16c9fc7
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecordsFrame.js
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,112 @@
 +/* Внутренний код Gecko. Страницы сайтов и вложенные документы не получают интерфейс приложения. */
 +if (!this.altNetRecordsFrameLoaded) {
 +  this.altNetRecordsFrameLoaded = true;
@@ -2250,7 +3410,7 @@ index 0000000..d33f736
 +        const timer = win.setTimeout(()=>{
 +          pending.delete(id);
 +          reject(new win.Error("Хранилище не ответило"));
-+        },bucket === "bridge-settings" && Cu.waiveXrays(changes)?.[0]?.op === "import" ? 620000 : bucket === "site-transport" ? 135000 : 30000);
++        },bucket === "bridge-settings" && Cu.waiveXrays(changes)?.[0]?.op === "import" ? 620000 : bucket === "external-mail" ? 345000 : bucket === "document-cdr" ? 240000 : (bucket === "site-transport" || bucket === "media-storage" || bucket === "contact-attachments") ? 135000 : 30000);
 +        pending.set(id,{win,inner,resolve,reject,timer});
 +        try { sendAsyncMessage("AltNet:Records",{inner,id,bucket,changes:Cu.waiveXrays(changes),
 +          gesture:win.windowUtils.isHandlingUserInput===true && win.navigator.userActivation?.isActive===true}); }
@@ -2306,6 +3466,12 @@ index 0000000..d33f736
 +    if (ok) job.resolve(Cu.cloneInto(value,job.win));
 +    else job.reject(new job.win.Error(voice ? "Эфир недоступен в этом профиле" : "Операция не сохранена"));
 +  }
++  addMessageListener("AltNet:DownloadsReady",msg=>{
++    if(content?.windowGlobalChild?.innerWindowId===msg.data.inner &&
++       content.document.nodePrincipal.originNoSuffix==="resource://altnet-workspace"){
++      content.dispatchEvent(new content.Event("altnet-downloads-ready"));
++    }
++  });
 +  addMessageListener("AltNet:RecordsReply", msg => finish(msg, false));
 +  addMessageListener("AltNet:VoiceReply", msg => finish(msg, true));
 +  addEventListener("DOMWindowCreated", event=>install(event.target),true);

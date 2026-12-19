@@ -8,6 +8,7 @@ import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import {address,type Draft} from "../core/mail/letter";
 import {openMail,sentAt,type MailBook,type MailSession,type Row} from "../core/mail/mailbox";
 import Legacy from "./Mail";
+import ExternalMail from "./ExternalMail";
 import "./profileMail.css";
 
 const empty=():Draft=>({address:"",device:"",subject:"",text:""});
@@ -15,7 +16,15 @@ const stamp=(time:number)=>new Date(time).toLocaleString("ru-RU",{day:"numeric",
 const short=(id:string)=>id.slice(0,8)+"…"+id.slice(-6);
 const size=(n:number)=>n<1024?n+" Б":n<1048576?Math.ceil(n/1024)+" КиБ":(n/1048576).toFixed(1)+" МиБ";
 const fail=(e:unknown)=>e instanceof Error&&/[а-яё]/i.test(e.message)?e.message:"Не удалось завершить операцию. Проверьте соединение и место в очереди.";
-export default function ProfileMail({profile,me}:{profile:Profile;me:ProfileView}){
+type Props={profile:Profile;me:ProfileView};
+export default function ProfileMail(props:Props){
+  const [outside,show]=useState(false);
+  const allowed=props.profile==="fast"&&workspaceRecords()?.linuxSites;
+  if(allowed&&outside)return <ExternalMail me={props.me} back={()=>show(false)}/>;
+  return <InternalMail {...props} external={allowed?()=>show(true):undefined}/>;
+}
+
+function InternalMail({profile,me,external}:Props&{external?:()=>void}){
   const queue=useContext(QueueContext);
   const saved=useRef<Draft|undefined>(undefined);
   const [ready,setReady]=useState<{id:string;index:number;file:File;url:string}>();
@@ -136,6 +145,7 @@ export default function ProfileMail({profile,me}:{profile:Profile;me:ProfileView
     <header>
       <span className="pm-stamp"><Mail size={21}/></span>
       <div><h2>Почта</h2><small><LockKeyhole size={12}/>{route} · сквозное шифрование</small></div>
+      {external&&<button disabled={busy||!!draft} data-external-mail onClick={external}>Внешняя почта</button>}
       <button title={self} onClick={()=>void act(async()=>{await navigator.clipboard.writeText(self);say("Адрес профиля скопирован.");})}>
         <Copy size={15}/><span className="pm-copy">{short(id)}@{profile}.alt</span></button>
       <button className="pm-primary" disabled={busy||!session||!!draft} onClick={()=>compose(empty())}><PenLine size={16}/>Написать</button>
@@ -186,7 +196,7 @@ export default function ProfileMail({profile,me}:{profile:Profile;me:ProfileView
                 setDraft({...draft,address:email,device:list.length===1?list[0].device:""});
               }}/>
             </label>
-            {draft.address&&!draft.device&&<small>{choices.length?"Выберите устройство контакта выше.":"Нужен адрес проверенного контакта этого профиля. Обычная почта не подключена."}</small>}
+            {draft.address&&!draft.device&&<small>{choices.length?"Выберите устройство контакта выше.":external?"Здесь нужен адрес проверенного контакта. Для обычного адреса закройте письмо и выберите «Внешняя почта».":"Нужен адрес проверенного контакта этого профиля. Обычная почта не подключена."}</small>}
             <input aria-label="Тема" placeholder="Тема" maxLength={160} value={draft.subject} onChange={e=>setDraft({...draft,subject:e.target.value})}/>
             <textarea aria-label="Текст письма" placeholder="Напишите письмо…" maxLength={24000} value={draft.text} onChange={e=>setDraft({...draft,text:e.target.value})}/>
             {files.map((f,i)=><button type="button" key={i} onClick={()=>setFiles(files.filter((_,j)=>i!==j))}><X size={14}/>{f.name} · {size(f.size)}</button>)}

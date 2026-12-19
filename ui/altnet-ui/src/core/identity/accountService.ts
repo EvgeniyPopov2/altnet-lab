@@ -606,7 +606,8 @@ export class AccountService {
     return {owner,check,signal,box:cryptoAccount.fileExchange(session,profile,peer,device,check)};
   }
   // Письма и черновики не входят в синхронизацию карточек и не доступны службе хранения.
-  async mailArchive(profile:Profile,owner:string,device:string,signal:AbortSignal) {
+  async mailArchive(profile:Profile,owner:string,device:string,signal:AbortSignal,kind:"profile-mail"|"external-mail"="profile-mail") {
+    if(kind==="external-mail"&&profile!=="fast")throw Error(closed);
     checkProfile(profile);
     const epoch=this.begin(),session=this.requireLive().session;
     const check=()=>{
@@ -616,14 +617,14 @@ export class AccountService {
         session.deviceIds[profile]!==device||this.syncProfile()!==profile)throw Error(closed);
     };
     check();
-    const key="altnet.profile-mail.v1."+await digest(profile+"|"+owner+"|"+device);
+    const key="altnet."+kind+".v1."+await digest(profile+"|"+owner+"|"+device);
     check();
     let raw=window.localStorage.getItem(key);
-    const data=raw===null?null:await cryptoAccount.communityData(session,profile,"read",raw,"profile-mail");
+    const data=raw===null?null:await cryptoAccount.communityData(session,profile,"read",raw,kind);
     check();
     return {data,check,save:async(text:string)=>{
       check();
-      const encrypted=await cryptoAccount.communityData(session,profile,"write",text,"profile-mail");
+      const encrypted=await cryptoAccount.communityData(session,profile,"write",text,kind);
       check();
       if(window.localStorage.getItem(key)!==raw)throw Error("Архив изменился. Откройте почту заново.");
       window.localStorage.setItem(key,encrypted);

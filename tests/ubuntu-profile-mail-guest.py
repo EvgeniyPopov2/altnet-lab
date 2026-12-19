@@ -6,6 +6,10 @@ workspace=runpy.run_path(str(Path(__file__).with_name("ubuntu-workspace.py")))
 wait=workspace["wait"]
 driver=runpy.run_path(str(Path(__file__).with_name("ubuntu-password-driver.py")))
 click=driver["click"]
+external=sys.argv[3:]==["--external"]
+if external:
+    exercise=runpy.run_path(str(Path(__file__).with_name("ubuntu-external-mail-guest.py")))["exercise"]
+    driver["external_config"]=json.loads(sys.stdin.readline())
 phase="startup"
 checks={}
 try:
@@ -25,6 +29,10 @@ try:
                     browser.panel("win.location.hash='#section/'+args[0];return true;",name)
                 def see(selector):
                     wait(lambda:browser.panel("return !!win.document.querySelector(args[0]);",selector),phase,40)
+                if restart and external:
+                    phase="external-restart"
+                    exercise(driver,browser,page,see,wait,password,restart,checks)
+                    continue
                 if restart:
                     phase="lock-after-restart"
                     page("mail")
@@ -75,6 +83,10 @@ try:
                 assert browser.panel("win.document.querySelector('[data-identity-action=backup-done]').click();return true;")
                 wait(lambda:browser.panel("return !!win.document.querySelector('[data-identity-action=lock]')"),phase,12)
 
+                if external:
+                    phase="external-mailbox"
+                    exercise(driver,browser,page,see,wait,password,restart,checks)
+                    continue
                 phase="mailbox"
                 page("mail")
                 see(".pm-mail header button.pm-primary:not(:disabled)")
@@ -94,7 +106,7 @@ try:
                 phase="save"
                 click(browser,".pm-mail form fieldset .pm-line button:nth-child(2)")
                 wait(lambda:"Черновик зашифрован и сохранён" in browser.panel("return win.document.querySelector('.pm-mail [role=status]')?.textContent||''"),phase,16)
-    assert len(checks)==4 and all(checks.values())
+    assert len(checks)==(9 if external else 4) and all(checks.values())
     print(json.dumps(checks))
 except BaseException as ex:
     print(json.dumps(dict(phase=phase,error=type(ex).__name__,frames=[t.lineno for t in __import__("traceback").extract_tb(ex.__traceback__)[-5:]])))
