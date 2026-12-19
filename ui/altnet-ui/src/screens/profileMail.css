@@ -1,0 +1,55 @@
+.pm-mail{display:flex;flex-direction:column;container-type:inline-size;height:100%;min-height:0;gap:12px;color:var(--an-ink);font:14px/1.5 var(--an-display);overflow:auto}
+.pm-mail header,.pm-mail nav,.pm-mail .pm-line,.pm-mail button,.pm-mail small{display:flex;align-items:center;gap:8px}
+.pm-mail header,.pm-mail .pm-line{flex-wrap:wrap}
+.pm-mail :is(article,aside,fieldset,form,.pm-body,.pm-list){display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0}
+.pm-mail :is(article,aside){overflow:auto;background:var(--an-panel);border:1px solid var(--an-line);border-radius:16px;padding:16px}
+.pm-mail article{padding:clamp(16px,3cqw,38px)}
+.pm-mail button{padding:8px 11px;min-width:0;justify-content:center;overflow-wrap:anywhere;border-radius:9px;font-weight:600;transition:background .16s}
+.pm-mail button:hover:not(:disabled),.pm-mail button:is([aria-pressed=true],[aria-current=true]){color:var(--an-accent);background:var(--an-soft)}
+.pm-mail button:disabled{opacity:.55;cursor:default}
+.pm-mail button.pm-primary{background:var(--an-accent);color:var(--an-on-accent)}
+.pm-mail button.pm-primary:hover:not(:disabled){color:var(--an-on-accent);background:var(--an-accent);filter:brightness(.93)}
+.pm-mail svg{flex-shrink:0;vertical-align:middle}
+.pm-mail :is(h2,p){margin:0;overflow-wrap:anywhere}
+.pm-mail h2{font-size:clamp(19px,2.4cqw,27px);line-height:1.25;font-weight:700;letter-spacing:-.03em}
+.pm-mail header>div,.pm-line>:first-child{margin-right:auto}
+.pm-mail :is(small,time,label,.pm-welcome p,.pm-list>p,.pm-item>span){color:var(--an-muted);font-size:13px}
+.pm-mail header small,.pm-mail summary,.pm-mail .pm-welcome>svg,.pm-mail .pm-item>span:first-child{color:var(--an-accent)}
+.pm-mail :is(details,small){overflow-wrap:anywhere}
+.pm-mail summary{cursor:pointer}
+.pm-stamp{display:grid;place-items:center;width:44px;height:44px;background:var(--an-soft);color:var(--an-accent);clip-path:polygon(29% 0,71% 0,100% 29%,100% 71%,71% 100%,29% 100%,0 71%,0 29%)}
+.pm-mail>p{padding:8px 14px;background:var(--an-soft);color:var(--an-accent);border-radius:9px}
+.pm-split{display:grid;grid-template-columns:clamp(335px,33%,420px) minmax(0,1fr);gap:12px;flex:1;min-height:260px}
+.pm-mail .pm-list{flex:1 0 auto;gap:5px}
+.pm-mail .pm-item{flex-direction:column;align-items:stretch;text-align:left;gap:4px;padding:12px;max-width:100%;border:1px solid var(--an-line)}
+.pm-mail .pm-item>:is(b,span){display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pm-mail .pm-item svg{display:inline}
+.pm-mail .pm-item time{float:right;font-size:11px}
+.pm-mail .pm-welcome{width:min(100%,410px);margin:auto;text-align:center;display:grid;justify-items:center;gap:16px}
+.pm-mail .pm-welcome details{min-width:0}
+.pm-mail :is(input:not([type=file]),select,textarea){border:1px solid var(--an-line);background:var(--an-bg);color:var(--an-ink);font:inherit;width:100%;min-width:0;min-height:40px;padding:9px 12px;border-radius:9px}
+.pm-mail :focus-visible{outline:2px solid var(--an-accent);outline-offset:1px}
+.pm-mail .pm-save{display:flex;align-items:center;gap:8px;color:var(--an-accent);padding:10px 0}
+.pm-mail fieldset textarea{resize:vertical;min-height:clamp(145px,26vh,360px)}
+.pm-mail label{display:grid;gap:5px}
+.pm-mail .pm-body,.pm-mail form,.pm-mail fieldset{flex:none}
+.pm-mail .pm-body>p{font-size:16px}
+.pm-mail fieldset{border:none;margin:0;padding:0}
+.pm-mail .pm-body>p{white-space:pre-wrap;line-height:1.75;padding:12px 0}
+.pm-mail .pm-body>button{align-self:start;background:var(--an-surface)}
+.pm-mail .pm-body>button.pm-primary{background:var(--an-accent)}
+.pm-mail nav{justify-content:space-between;font-size:13px;gap:2px}
+.pm-mail nav button{padding:8px 7px}
+.pm-legacy{height:100%;overflow:auto}
+@container(max-width:770px){
+  .pm-split{grid-template-columns:minmax(0,1fr)}
+  .pm-mail[data-detail=true] aside,.pm-mail[data-detail=false] article,.pm-mail .pm-copy{display:none}
+  .pm-mail aside{padding:10px}
+  .pm-mail header{gap:4px}
+  .pm-mail header small{font-size:11px;gap:3px}
+  .pm-mail header button{padding:8px}
+  .pm-stamp{display:none}
+  .pm-mail nav{flex-wrap:wrap}
+}
+@media(prefers-reduced-motion:no-preference){.pm-spin{animation:pm-turn 1.5s linear infinite}}
+@keyframes pm-turn{to{transform:rotate(360deg)}}

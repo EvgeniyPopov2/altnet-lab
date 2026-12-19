@@ -8,7 +8,8 @@ const BOX = "altnet-attachment-v1+jwe";
 export const PART = 192 * 1024;
 export const MAX_FILE = 64 * 1024 * 1024;
 export const STREAM_LIMIT = 3*1024**3;
-export const kinds = {film:"application/vnd.altnet.video",webm:"video/webm",png:"image/png", pdf:"application/pdf", txt:"text/plain", zip:"application/zip"} as const;
+export const MAIL_LIMIT=10*1024*1024+64*1024;
+export const kinds = {mail:"application/vnd.altnet.letter",film:"application/vnd.altnet.video",webm:"video/webm",png:"image/png", pdf:"application/pdf", txt:"text/plain", zip:"application/zip"} as const;
 export type FileKind = keyof typeof kinds;
 type Endpoint = { person: Persona; device: string };
 export type Delivery = {scope:string; caption:string; note:boolean};
@@ -30,10 +31,12 @@ export async function fileDigest(data: Uint8Array<ArrayBuffer>) {
 
 function valid(meta: Descriptor) {
   fields(meta, ["id","cid","size","kind","expires",...(meta.delivery?["delivery"]:[])]);
+  requireValue((meta.kind==="mail")===(meta.delivery?.scope==="mail"));
+  if(meta.kind==="mail")requireValue(meta.size<=MAIL_LIMIT&&meta.delivery?.caption==="v1"&&meta.delivery.note===false);
   if(meta.delivery){
     fields(meta.delivery,["scope","caption","note"]);
     const {scope,caption,note}=meta.delivery;
-    requireValue(typeof scope==="string" && (scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
+    requireValue(typeof scope==="string" && (scope==="mail"||scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
     requireValue(typeof caption==="string" && bytes(JSON.stringify(caption)).length<=600 &&
       !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(caption) && typeof note==="boolean" &&
       (!note||(scope==="dm"&&caption.trim()&&meta.kind==="txt"&&meta.size===1)), "Сократите сообщение до 600 байт.");

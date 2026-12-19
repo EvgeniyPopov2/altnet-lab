@@ -1,0 +1,127 @@
+"""Проверка почтового конверта на трёх изолированных ВМ уже настроенного стенда AltNet."""
+from contextlib import ExitStack, closing
+from pathlib import Path
+import concurrent.futures
+import json
+import secrets
+import re
+import runpy
+import shlex
+import sys
+import time
+import subprocess
+import tempfile
+
+repo=Path(__file__).resolve().parents[1]
+lab=runpy.run_path(str(repo/'tests/verify-attachment-six.py'))
+ssh,run=lab["ssh"],lab["run"]
+
+def bundle():
+ code=subprocess.check_output(["node","-e","""
+ require('esbuild').build({entryPoints:['../../tests/profile-mail-peer.mjs'],bundle:true,format:'cjs',platform:'node',write:false,plugins:[{name:'lab',setup(build){
+  build.onResolve({filter:/nativeWorkspaceRecords$/},()=>({path:'bridge',namespace:'lab'}));
+  build.onLoad({filter:/.*/,namespace:'lab'},()=>({contents:'export const workspaceRecords=()=>globalThis.labRecords;'}));
+ }}]}).then(bundle=>process.stdout.write(bundle.outputFiles[0].contents));
+ """],cwd=repo/'ui/altnet-ui')
+ return code
+
+def cleanup(c,home):
+ # Удаляем только созданный для этого процесса временный каталог.
+ lab["py"](c,"""from pathlib import Path
+import os,shutil
+p=Path("""+repr(home)+""")
+assert p.resolve(strict=True)==p and p.parent==Path('/dev/shm') and p.name.startswith('altnet-six.')
+assert p.stat().st_uid==os.getuid() and not p.stat().st_mode&0o077
+shutil.rmtree(p)""")
+
+def stage(c,home,code,tar):
+ with c.open_sftp() as sf:
+  for src,dst in [(tar,'node.tar.xz'),(repo/'tests/attachment-six-lab.py','worker.py'),(repo/'tests/profile-mail-lab.py','mail.py')]:
+   sf.put(str(src),home+'/'+dst)
+  with sf.open(home+'/mail.cjs','wb') as f:f.write(code)
+ assert run(c,f'cd {home} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',120)=='v24.13.0'
+
+def trial(profile,out,sha,tar,code):
+ fast=profile=='fast'
+ with ExitStack() as stack:
+  x=[]
+  tasks=[]
+  pool=stack.enter_context(concurrent.futures.ThreadPoolExecutor(3))
+  for n in (1,2,3):
+   c=stack.enter_context(closing(ssh(n)))
+   home=run(c,"mktemp -d /dev/shm/altnet-six.XXXXXXXX")
+   assert re.fullmatch('/dev/shm/altnet-six[.][a-zA-Z0-9]{8}',home)
+   stack.callback(cleanup,c,home)
+   tasks.append(pool.submit(stage,c,home,code,tar))
+   x.append((c,home))
+  for t in tasks:t.result()
+  for n,(c,home) in enumerate(x,1):
+   host=run(c,"ip -6 -o addr show tun0 scope global|awk '{print $4}'|cut -d/ -f1") if fast else None
+   cmd=f"cd {home} && HOME={home} TMPDIR={home} timeout 900 python3 -IBu mail.py"
+   i,o,e=c.exec_command(cmd,timeout=920)
+   stack.callback(i.channel.shutdown_write)
+   x[n-1]=(i,o,e)
+   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host))+'\n').encode());i.flush()
+  def send(j,**msg):
+   i=x[j][0]
+   i.write((json.dumps(msg)+'\n').encode());i.flush()
+  def recv(j):
+   o=x[j][1]
+   line=o.readline()
+   if not line:raise ValueError('worker stopped',j,o.channel.recv_exit_status())
+   r=json.loads(line)
+   if 'error' in r:raise RuntimeError(j,r)
+   return r
+  info=[recv(i) for i in range(3)]
+  print(profile,'cards ready',flush=True)
+  people=[r['person'] for r in info]
+  pairs=[{} for _ in range(3)]
+  for i,j in [(0,1),(1,2)]:
+   pairs[i][j]=pairs[j][i]=secrets.token_hex(32)
+  def config(j):
+   send(j,people=people,pairs=pairs[j],routes=[r.get('route') for r in info],certs=[r.get('cert') for r in info],public=[r.get('public') for r in info])
+  config(0);config(1)
+  hosts=[recv(i)['hosts'] for i in (0,1)]+[{}]
+  if not fast:
+   assert [len(h) for h in hosts]==[1,2,0]
+   print('onions ready',flush=True)
+   time.sleep(35)
+  for j in (0,1):
+   send(j,hosts=hosts)
+   assert recv(j)==dict(ready=True)
+  result={}
+  def go(j,action):
+   send(j,action=action)
+   r=recv(j)
+   if action=='stop':assert r['stopped'] and x[j][1].channel.recv_exit_status()==0
+   else:result[action]=r
+   print(profile,j+1,action,r,flush=True)
+  go(1,'permit')
+  go(0,'send')
+  go(1,'keep')
+  go(0,'proof')
+  go(0,'stop')
+  config(2)
+  assert recv(2)==dict(hosts={})
+  send(2,hosts=hosts)
+  assert recv(2)==dict(ready=True)
+  go(2,'receive')
+  go(1,'stop');go(2,'stop')
+  assert 'scan' in result['send']['calls'] and 'scan' in result['receive']['calls']
+  assert 'pick' in result['keep']['calls'] and 'pull' in result['receive']['calls']
+  report=dict(profile=profile,package=sha,authorStoppedBeforeReader=True,trial=result)
+ with (out/('mail-'+profile+'.json')).open('x') as f:json.dump(report,f,indent=2)
+
+if __name__=="__main__":
+ if not __debug__ or len(sys.argv)!=3 or sys.argv[2] not in ("anon","fast"):
+  raise SystemExit("Укажите каталог испытаний с manifest.json и маршрут anon или fast.")
+ out=Path(sys.argv[1]).resolve(strict=True)
+ profile=sys.argv[2]
+ assert not (out/('mail-'+profile+'.json')).exists()
+ sha=json.loads((out/'manifest.json').read_text())['package']
+ assert re.fullmatch('[a-f0-9]{64}',sha)
+ tar=out/'node-v24.13.0-linux-x64.tar.xz'
+ with tempfile.TemporaryDirectory(dir=out) as folder:
+  (Path(folder)/tar.name).hardlink_to(tar)
+  lab['prepare'](Path(folder))
+  trial(profile,out,sha,tar,bundle())

@@ -1,0 +1,225 @@
+"""Стенд почты. Только одноразовые профили, без вывода писем, адресов и ключей в журнал."""
+import asyncio, json, os, sys, runpy, ipaddress, time, socket, traceback, base64, subprocess
+from contextlib import ExitStack, closing
+from pathlib import Path
+from types import SimpleNamespace, MethodType, FunctionType
+
+def emit(**msg):
+    print(json.dumps(msg), flush=True)
+
+async def read():
+    return json.loads(await asyncio.to_thread(input))
+
+def enc(data):
+    return base64.b64encode(data).decode()
+
+def query(key, fields, fast):
+    if key in ("index","offers","capacity","reserveCapacity"):
+        q=dict(mode=key)
+    elif key=="list":
+        q=dict(list=True)
+    else:
+        q=dict(id=fields["id"])
+        if key in ("pick","proof"):
+            q.update(mode=key)
+        if key=="pull" and "origin" in fields:
+            q.update(mode="forward",origin=fields["origin"])
+        if key!="proof":
+            q.update(part=fields["part"])
+    if "span" in fields:
+        q.update(span=fields["span"])
+        if fast:q.update(batch=1)
+    if fast and "target" in fields:q.update(target=fields["target"])
+    return q
+
+async def main(stack):
+    cfg=await read()
+    profile,n=cfg["profile"],cfg["n"]
+    fast=profile=="fast"
+    assert profile in ("fast","anon") and n in (0,1,2)
+    root=Path.cwd()
+    assert root==Path.home() and root==Path(os.environ["TMPDIR"])
+    lib=runpy.run_path("worker.py")
+    sync=lib["sync"]
+    store=lib["store"]
+    assert (lib["app"]/"BUILD-SHA256").read_text().strip()==cfg["sha"]
+    assert root in store.ROOT.parents
+    import keeper_client
+    node=subprocess.Popen(["./node","mail.cjs"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    stack.callback(node.kill)
+    async def js(msg):
+        node.stdin.write((json.dumps(msg)+"\n").encode())
+        node.stdin.flush()
+        result=json.loads(await asyncio.to_thread(node.stdout.readline))
+        if "error" in result:raise RuntimeError(result["error"],result["frames"])
+        return result
+    identity=await js(dict(n=n,profile=profile))
+    if fast:
+        host=cfg["address"]
+        assert ipaddress.ip_address(host) in sync.MESH
+        def bound(addr,_port):
+            assert ipaddress.ip_address(addr) in sync.MESH
+            sock=socket.socket(socket.AF_INET6,socket.SOCK_STREAM)
+            sock.setblocking(False)
+            sock.bind((host,0))
+            return sock
+        ctx,cert=lib["cert"]()
+        me=dict(id=identity["id"],device=identity["device"],certificate=cert)
+        conn=sync.Sync(SimpleNamespace(me=me,room=False,route_current=lambda:True,bound=bound))
+        conn.copies=lib["FastCopies"](conn,{})
+        conn.auth={}
+        # Выделенный тестовый порт, штатная проверка TLS и устройств.
+        if n!=2:
+            srv=await asyncio.start_server(conn.receive,host,17916,ssl=ctx,ssl_handshake_timeout=5)
+            stack.callback(srv.close)
+        dial=sync.Sync.open_peer
+        conn.open_peer=MethodType(FunctionType(dial.__code__,dict(dial.__globals__,PORT=17916)),conn)
+        emit(person=identity,route=[host,sync.pin(cert)])
+    else:
+        import reputation_mailbox as m
+        tls={}
+        assert m.direct_allowed()
+        m.emit=lambda **e:tls.update(e)
+        await m.generate()
+        emit(person=identity,cert=tls["cert"],public=tls["auth"]["publicKey"])
+    setup=await read()
+    people=setup["people"]
+    assert people[n]==identity
+    assert await js(dict(people=people))==dict(ready=True)
+    def tag(i):
+        return store.peer_key(people[i]["id"],people[i]["device"])
+    def allow():
+        if n==1:
+            val=dict(profile=profile,owner=identity["id"],issuer=people[0]["id"],device=people[0]["device"])
+            store.local(dict(**val,action="settings",quota=64,mode=2,paused=False,background=100),b"")
+            store.local(dict(**val,action="held",automatic=True),b"")
+    allow()
+    # Получатель известен по карточке. До отдельной команды у него нет сетевого клиента почты.
+    if fast:
+        for i,k in setup["pairs"].items():
+            j=int(i)
+            p=people[j]
+            key=bytes.fromhex(k)
+            peer=dict(id=p["id"],dev=p["device"],key=key,own=False,route=tuple(setup["routes"][j]))
+            conn.peers[p["device"]]=peer
+            conn.auth[sync.b64(sync.mac(key,"peer:"+p["device"]))]=peer
+        emit(hosts={})
+        await read()
+    else:
+        until=time.monotonic()+720
+        alive=lambda:time.monotonic()<until
+        online=await m.started(stack,'direct',alive)
+        current=lambda:alive() and online.ready()
+        auth=m.TorClientAuthLeases(online)
+        stack.callback(auth.close)
+        hosts={}
+        peers={}
+        if n!=2:
+            offline=await m.started(stack,'offline',alive)
+        async def service(i):
+            peer=m.raw(setup["certs"][i])
+            srv,ctx=m.contexts(tls,peer)
+            srv.set_alpn_protocols([m.ATTACHMENTS,m.RECEIPTS])
+            ctx.set_alpn_protocols([m.ATTACHMENTS,m.RECEIPTS])
+            peers[i]=(ctx,peer)
+            if n==2:return
+            public=m.auth_key(setup["public"][i])
+            onion=m.PersonalOnion(online.controller,public,lambda _h,_k,a:a==public,current,lambda:None,
+                                  offline_controller=offline.controller)
+            stack.callback(onion.close)
+            slots=asyncio.Semaphore(2)
+            async def reject(*args):return False
+            async def handle(reader,writer,protocol):
+                await asyncio.wait_for(m.serve_showcase(reader,writer,dict(scope=identity["id"]),current,
+                    slots,attachment_peer=tag(i),warm=protocol==m.ATTACHMENTS),80)
+            server=await m.serve_onion_listener(onion.listener.dup(),srv,peer,current=current,save_verified=reject,showcase=handle)
+            stack.callback(server.close)
+            hosts[i]=onion.host
+        for i in ([0,2] if n==1 else [1]):await service(i)
+        assert await m.circuit(online,current)
+        emit(hosts=hosts)
+        routes=(await read())["hosts"]
+        clients={}
+        for i,(ctx,peer) in peers.items():
+            if str(n) not in routes[i]:continue
+            route=dict(index=i,host=routes[i][str(n)],auth=tls["auth"]["privateKey"],attachmentPeer=tag(i))
+            client=m.Showcase(online,auth,route,peer,ctx,current)
+            stack.callback(client.drop_offer_channel)
+            clients[i]=client
+    calls=[]
+    async def call(req):
+        value,key=req["fields"],req["key"]
+        data=base64.b64decode(req["data"],validate=True)
+        if req["scan"]:
+            assert n in (0,2) and key=="txt"
+            scanner=lib["app"]/"Browser/altnet-linux/document_cdr.py"
+            clean=await asyncio.to_thread(subprocess.run,["/usr/bin/python3","-IB",str(scanner),"txt"],
+                      input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=140,check=True)
+            calls.append("scan")
+            return clean.stdout
+        assert value["profile"]==profile
+        remote=next(i for i,p in enumerate(people) if value["device"]==p["device"] and value["issuer"]==p["id"])
+        if key not in ("list","pull","offers","pick","proof","index","reserveCapacity","capacity"):
+            return store.local(dict(value,owner=identity["id"],action=key),data)
+        assert not data
+        if n==2 and remote==0:
+            assert key=="list"
+            return None
+        assert n==1 or remote==1
+        q=query(key,value,fast)
+        for attempt in range(5):
+            try:
+                if fast:
+                    ans=await keeper_client.retrieve(conn.copies,conn.peers[value["device"]],q)
+                else:
+                    b=bytearray()
+                    def collect(**e):
+                        assert e["type"]=="site"
+                        b.extend(m.raw(e["chunk"]))
+                    m.emit=collect
+                    await clients[remote].attachment(len(calls),q)
+                    ans=bytes(b)
+                assert ans
+                calls.append(key)
+                return ans
+            except Exception:
+                if attempt==4:raise
+                await asyncio.sleep(3)
+    emit(ready=True)
+    while True:
+        action=(await read())["action"]
+        if action=="stop":
+            node.stdin.write(b'{"action":"stop"}\n')
+            node.stdin.flush()
+            assert node.wait(timeout=10)==0
+            emit(stopped=True)
+            return
+        assert action in (("send","proof"),("keep","permit"),("receive",))[n]
+        if action=="permit":
+            allow()
+            emit(granted=True)
+            continue
+        result=await js(dict(action=action))
+        while result.get("rpc"):
+            try:reply=await call(result)
+            except Exception as e:
+                e.step=result["key"]
+                raise
+            result=await js(dict(failed=True) if reply is None else dict(data=enc(reply)))
+        assert all(v is True for v in result.values())
+        if action=="keep":
+            with closing(store.database(profile,identity["id"])) as db:
+                assert store.offline_request(db,tag(0),dict(mode="index"))==b"[]"
+                assert len(json.loads(store.offline_request(db,tag(2),dict(mode="index"))))==1
+                result.update(restricted=True)
+        emit(result=result,calls=calls)
+
+if __name__=="__main__":
+    try:
+        assert __debug__
+        with ExitStack() as stack:asyncio.run(main(stack))
+    except BaseException as e:
+        emit(error=type(e).__name__,step=getattr(e,"step",None),frames=[(Path(t.filename).name,t.lineno)
+              for t in traceback.extract_tb(e.__traceback__)[-7:]],js=e.args if isinstance(e,RuntimeError) and len(e.args)==2 else None,
+              status=getattr(e,"returncode",None))
+        sys.exit(1)

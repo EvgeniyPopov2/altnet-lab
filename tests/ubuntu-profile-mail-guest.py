@@ -1,0 +1,101 @@
+"""Только под Xvfb в изолированном профиле. Проверка черновика после перезапуска Gecko."""
+import json, os, runpy, sys, tempfile, time, subprocess, secrets
+from pathlib import Path
+
+workspace=runpy.run_path(str(Path(__file__).with_name("ubuntu-workspace.py")))
+wait=workspace["wait"]
+driver=runpy.run_path(str(Path(__file__).with_name("ubuntu-password-driver.py")))
+click=driver["click"]
+phase="startup"
+checks={}
+try:
+    base=Path(sys.argv[1]).resolve(strict=True)
+    assert __debug__ and base.stat().st_uid==os.getuid() and not base.stat().st_mode&0o077
+    assert Path(os.environ["HOME"]).resolve()==base and Path.cwd()==base
+    assert base.parent==Path("/dev/shm") and base.name.startswith("altnet-gecko-profile.")
+    with tempfile.TemporaryDirectory(dir=base) as folder:
+        os.environ['HOME']=folder
+        for restart in (False,True):
+            with workspace["session"](Path(folder),executable=sys.argv[2],headless=False,require_tor_status=False) as browser:
+                phase="ready" if not restart else "reopen"
+                wait(lambda:browser.panel("return !!win.document.querySelector('.altnet-header-actions')"),phase,25)
+
+                marker="Northstar"
+                def page(name):
+                    browser.panel("win.location.hash='#section/'+args[0];return true;",name)
+                def see(selector):
+                    wait(lambda:browser.panel("return !!win.document.querySelector(args[0]);",selector),phase,40)
+                if restart:
+                    phase="lock-after-restart"
+                    page("mail")
+                    wait(lambda:"разблокируйте профиль AltNet" in browser.panel("return win.document.body.innerText"),phase,25)
+                    checks["locked"]=True
+                    page("profile")
+                    phase="unlock"
+                    see("[data-identity-action=unlock]")
+                    browser.panel("""
+                        const el=win.document.querySelector('[data-identity-field=password]');
+                        win.Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set.call(el,args[0]);
+                        el.dispatchEvent(new win.Event('input',{bubbles:true}));return true;
+                    """,password)
+                    click(browser,"[data-identity-action=unlock]")
+                    see("[data-identity-action=lock]")
+                    page("mail")
+                    phase="read-saved-draft"
+                    see(".pm-mail aside .pm-line button")
+                    click(browser,".pm-mail aside .pm-line button")
+                    see(".pm-mail textarea")
+                    assert browser.panel("return win.document.querySelector('.pm-mail textarea').value===args[0]",marker)
+                    checks["draftRestored"]=True
+                    continue
+                phase="profile-page"
+                browser.panel("win.location.hash='#section/profile';return true;")
+                wait(lambda:browser.panel("return !!win.document.querySelector('.an-profile-options button:last-child')"),phase,12)
+                phase="create-test-account"
+                wait(lambda:browser.panel("return !!win.document.querySelector('[data-identity-open=register]')"),phase,20)
+                assert browser.panel("""
+                  win.document.querySelector('[data-identity-open=register]').click();
+                  return true;
+                """)
+                password=secrets.token_urlsafe(27)
+                wait(lambda:browser.panel("return !!win.document.querySelector('[data-identity-action=register]')"),phase,10)
+                assert browser.panel("""
+                    const fields={name:"Test Alpha",callsign:"alpha31",fastName:"Test Echo",fastCallsign:"echo83",
+                      deviceName:"QA Linux",password:args[0],confirmPassword:args[0]};
+                    for (const [k,v] of Object.entries(fields)){
+                      const input=win.document.querySelector('[data-identity-field="'+k+'"]');
+                      win.Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,"value").set.call(input,v);
+                      input.dispatchEvent(new win.Event("input",{bubbles:true}));
+                    }
+                    win.document.querySelector('[data-identity-action=register]').click();
+                    return true;
+                """,password)
+                wait(lambda:browser.panel("return !!win.document.querySelector('.id-backup')"),phase,40)
+                assert browser.panel("win.document.querySelector('.id-backup input[type=checkbox]').click();return true;")
+                assert browser.panel("win.document.querySelector('[data-identity-action=backup-done]').click();return true;")
+                wait(lambda:browser.panel("return !!win.document.querySelector('[data-identity-action=lock]')"),phase,12)
+
+                phase="mailbox"
+                page("mail")
+                see(".pm-mail header button.pm-primary:not(:disabled)")
+                checks["native"]=browser.panel("return !!win.altNetRecords?.linuxSites && win.document.querySelector('.pm-mail header button[title]').title.endsWith('@anon.alt')")
+                click(browser,".pm-mail header button.pm-primary")
+                see(".pm-mail textarea")
+                phase="write"
+                for selector,value in [(".pm-mail fieldset label input","test@example.org"),(".pm-mail fieldset input[aria-label]","Aurora"),(".pm-mail textarea",marker)]:
+                    click(browser,selector)
+                    subprocess.run(["xdotool","type","--clearmodifiers","--delay","45",value],check=True,capture_output=True,timeout=10)
+                    time.sleep(.25)
+                    assert browser.panel("return win.document.querySelector(args[0]).value===args[1]",selector,value)
+                phase="external-message"
+                value=browser.panel("return [...win.document.querySelectorAll('.pm-mail fieldset small')].map(e=>e.textContent.slice(0,100))")
+                assert any("Обычная почта не подключена" in s for s in value)
+                checks["externalBlocked"]=browser.panel("return win.document.querySelector('.pm-mail button[type=submit]').disabled")
+                phase="save"
+                click(browser,".pm-mail form fieldset .pm-line button:nth-child(2)")
+                wait(lambda:"Черновик зашифрован и сохранён" in browser.panel("return win.document.querySelector('.pm-mail [role=status]')?.textContent||''"),phase,16)
+    assert len(checks)==4 and all(checks.values())
+    print(json.dumps(checks))
+except BaseException as ex:
+    print(json.dumps(dict(phase=phase,error=type(ex).__name__,frames=[t.lineno for t in __import__("traceback").extract_tb(ex.__traceback__)[-5:]])))
+    sys.exit(1)

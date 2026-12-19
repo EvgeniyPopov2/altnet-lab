@@ -1,3 +1,4 @@
+import {packLetter,unpackLetter} from "../mail/letter";
 import {keeperAvailability,parseKeeperIndex,type IndexRow} from "./keeperAvailability";
 import {readRanges,routeLoad,type ReadSlots} from "./rangeReader";
 import {DownloadWindow,InterruptedRead} from "./downloadWindow";
@@ -41,8 +42,12 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   const api=workspaceRecords();
   if(!api?.linuxSites)throw Error("Для передачи нужен установленный клиент Ubuntu.");
   const guard=()=>{signal.throwIfAborted();check();backup?.check();};
+  function network(){
+    if(scope==="mail"&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
+  }
   async function call(action:Action,details:Record<string,unknown>={},via=false){
     guard();
+    if(["pull","list","proof"].includes(action))network();
     const address=via?helper:{id:issuer,device};
     if(!address)throw Error("Не выбран хранитель.");
     const [result]=await api!.batch("contact-attachments",[{op:"attachment",key:action,
@@ -58,6 +63,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   // Пакет по Tor использует один поток. Каждая часть по-прежнему проверяется отдельно.
   const pool=()=>helperDevices(profile,[issuer]).filter(p=>trusted(profile,p));
   async function remote(peer:Peer,action:Action,details:Record<string,unknown>={}){
+    network();
     const auth=accountService.fileContact(profile,peer.id,peer.device);
     const valid=()=>{guard();auth.check();if(!trusted(profile,peer)&&action!=="share"&&action!=="probe")throw Error();};
     valid();
@@ -308,7 +314,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       part+=span;
     }
   }
-  async function list(action:"inbox"|"outbox"|"list",direct=false,
+  async function list(action:"inbox"|"outbox"|"list",direct:boolean|"keepers"=false,
                       early?:(films:Offer[])=>Promise<boolean>):Promise<Offer[]>{
     const via=action==="list"&&!!helper;
     let selected:Offer[]|undefined;
@@ -349,9 +355,10 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       if(cached.length&&await first(cached,true))return selected!;
       guard();
     }
-    const index=!direct&&automatic&&action==="list"?await directory(first):[];
+    const index=direct!==true&&automatic&&action==="list"?await directory(first):[];
     guard();
     if(selected)return selected;
+    if(direct==="keepers"&&!index.length)return [];
     const rows:unknown=index.length?index:JSON.parse(decoder.decode(await call(action,via?{origin:await peerTag({id:issuer,device})}:{},via)));
     if(!Array.isArray(rows)||rows.length>(index.length?384:16))throw Error("Неверный список.");
     const items:Offer[]=[];
@@ -372,7 +379,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       }catch{guard();} // Просроченный или поддельный конверт не скрывает остальные.
     }
     guard();
-    if(index.length&&!items.length)return list(action,true);
+    if(!direct&&index.length&&!items.length)return list(action,true);
     return items;
   }
   const source={id:issuer,device};
@@ -451,6 +458,64 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     if(available.size<threshold(lanes))return false;
     await keep(r,()=>{},true,{pair:Array.from(available.values()),lane});
     return true;
+  }
+  async function retrieve(offer:Offer,progress:Progress,index?:number){
+    guard();
+    const {id,header}=offer;
+    const meta=await box.inspect(id,header,false);
+    if((meta.delivery?.scope??"dm")!==scope||meta.delivery?.note)throw Error("Другая переписка.");
+    const decrypt=await box.reader(meta);
+    const total=Math.ceil(meta.size/PART);
+    if(offer.saved)await update("resume",{id});
+    else await update("start",{id,header});
+    const streaming=meta.size>MAX_FILE||meta.kind==="webm"||meta.kind==="film";
+    const stream=streaming?streamFile(profile,{id:issuer,device},guard):null;
+    const data=new Uint8Array(stream?0:meta.size);
+    let keep=false;
+    try{
+      if(stream)await stream.start(meta);
+      const sources=automatic&&offer.count<total?((offer.partial?undefined:offer.sources)??(await directory()).filter(r=>r.id===id&&r.header===header).map(r=>r.source)):[];
+      const network=blocks(id,offer.count,total,meta.size+16*total,sources);
+      for(let part=0;part<total;){
+        const cached=part<offer.count;
+        progress(cached?"restore":"receive",part,total);
+        const span=cached?Math.min(stream?8:1,offer.count-part):0;
+        const batch=cached?{data:await call("read",{id,part,...(span>1?{span}:{})}),span}: (await network.next()).value;
+        if(!batch)throw Error("Не хватает частей.");
+        const decoded=new Uint8Array(Math.min(batch.span*PART,meta.size-part*PART));
+        try{
+          for(let i=0;i<batch.span;i++){
+            const plain=await decrypt(part+i,batch.data.slice(i*unit,(i+1)*unit));
+            try{decoded.set(plain,i*PART);}finally{plain.fill(0);}
+          }
+          guard();
+          if(!cached)await update("append",{id,part,bytes:batch.data});
+          if(stream)await stream.write(decoded.buffer);
+          else data.set(decoded,part*PART);
+        }finally{if(decoded.byteLength)decoded.fill(0);}
+        part+=batch.span;
+        progress(cached?"restore":"receive",part,total);
+      }
+      if(stream){
+        progress("check");
+        const result=await stream.finish();
+        guard();
+        keep=true;
+        return result;
+      }
+      if(await fileDigest(data)!==meta.cid)throw Error("Контрольная сумма вложения не совпадает.");
+      guard();
+      if(meta.kind==="mail")return await unpackLetter(data,guard,index);
+      progress("check",total,total);
+      // Входящий файл никогда не становится ссылкой на скачивание до локальной
+      // проверки. Сканирование и пересборка выполняются даже при полном кэше.
+      const [clean]=await api!.batch("document-cdr",[{op:meta.size>10*1024*1024?"sanitize-transfer":"sanitize",key:meta.kind,value:data.buffer}]);
+      guard();
+      if(clean==="blocked")throw Error("Проверка отклонила вложение. Файл не выдан.");
+      if(!(clean instanceof ArrayBuffer)||!clean.byteLength||clean.byteLength>MAX_FILE)
+        throw Error("Нет подтверждения локальной проверки. Проверьте базы ClamAV.");
+      return new File([clean],"altnet-"+id.slice(0,8)+"."+meta.kind,{type:kinds[meta.kind],lastModified:0});
+    }finally{if(stream&&!keep)await stream.close();if(data.byteLength)data.fill(0);}
   }
   return {
     list,keep,heal,prepareVideoRoutes,hasPreparedIndex,coldIndexBatch,
@@ -533,6 +598,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     },
     async send(file:File|undefined,progress:Progress,caption="",prepared?:File,vod=false){
       guard();
+      if(scope==="mail")throw Error();
       if(!file&&!caption.trim())throw Error("Пустое сообщение.");
       progress("prepare");
       const delivery=scope!=="dm"||caption?{scope,caption,note:!file}:undefined;
@@ -650,62 +716,46 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         }};
       }catch(error){close();throw error;}
     },
-    async receive(offer:Offer,progress:Progress){
+    async sendLetter(subject:string,text:string,files:File[]){
+      if(scope!=="mail")throw Error();
       guard();
-      const {id,header}=offer;
-      const meta=await box.inspect(id,header,false);
-      if((meta.delivery?.scope??"dm")!==scope||meta.delivery?.note)throw Error("Другая переписка.");
-      const decrypt=await box.reader(meta);
-      const total=Math.ceil(meta.size/PART);
-      if(offer.saved)await update("resume",{id});
-      else await update("start",{id,header});
-      const streaming=meta.size>MAX_FILE||meta.kind==="webm"||meta.kind==="film";
-      const stream=streaming?streamFile(profile,{id:issuer,device},guard):null;
-      const data=new Uint8Array(stream?0:meta.size);
-      let keep=false;
+      const {data,letter}=await packLetter(subject,text,files,guard);
       try{
-        if(stream)await stream.start(meta);
-        const sources=automatic&&offer.count<total?((offer.partial?undefined:offer.sources)??(await directory()).filter(r=>r.id===id&&r.header===header).map(r=>r.source)):[];
-        const network=blocks(id,offer.count,total,meta.size+16*total,sources);
-        for(let part=0;part<total;){
-          const cached=part<offer.count;
-          progress(cached?"restore":"receive",part,total);
-          const span=cached?Math.min(stream?8:1,offer.count-part):0;
-          const batch=cached?{data:await call("read",{id,part,...(span>1?{span}:{})}),span}: (await network.next()).value;
-          if(!batch)throw Error("Не хватает частей.");
-          const decoded=new Uint8Array(Math.min(batch.span*PART,meta.size-part*PART));
-          try{
-            for(let i=0;i<batch.span;i++){
-              const plain=await decrypt(part+i,batch.data.slice(i*unit,(i+1)*unit));
-              try{decoded.set(plain,i*PART);}finally{plain.fill(0);}
-            }
-            guard();
-            if(!cached)await update("append",{id,part,bytes:batch.data});
-            if(stream)await stream.write(decoded.buffer);
-            else data.set(decoded,part*PART);
-          }finally{if(decoded.byteLength)decoded.fill(0);}
-          part+=batch.span;
-          progress(cached?"restore":"receive",part,total);
+        const encrypted=await box.encode(data,"mail",{scope,caption:"v1",note:false});
+        const {job,record}=await assign(encrypted.bytes.byteLength,encrypted.id);
+        network();
+        await update("send",{...encrypted,...job});
+        record?.();
+        return {id:encrypted.id,letter};
+      }finally{data.fill(0);}
+    },
+    async sentLetter(offer:Offer){
+      guard();
+      if(scope!=="mail"||!offer.sent)throw Error();
+      const meta=await box.inspect(offer.id,offer.header,true);
+      if(meta.kind!=="mail")throw Error();
+      const data=new Uint8Array(meta.size);
+      try{
+        const decrypt=await box.reader(meta,true);
+        for(let part=0;part*PART<meta.size;part++){
+          const block=await decrypt(part,await call("reread",{id:meta.id,part,span:1}));
+          try{data.set(block,part*PART);}finally{block.fill(0);}
         }
-        if(stream){
-          progress("check");
-          const result=await stream.finish();
-          guard();
-          keep=true;
-          return result;
-        }
-        if(await fileDigest(data)!==meta.cid)throw Error("Контрольная сумма вложения не совпадает.");
-        guard();
-        progress("check",total,total);
-        // Входящий файл никогда не становится ссылкой на скачивание до локальной
-        // проверки. Сканирование и пересборка выполняются даже при полном кэше.
-        const [clean]=await api.batch("document-cdr",[{op:meta.size>10*1024*1024?"sanitize-transfer":"sanitize",key:meta.kind,value:data.buffer}]);
-        guard();
-        if(clean==="blocked")throw Error("Проверка отклонила вложение. Файл не выдан.");
-        if(!(clean instanceof ArrayBuffer)||!clean.byteLength||clean.byteLength>MAX_FILE)
-          throw Error("Нет подтверждения локальной проверки. Проверьте базы ClamAV.");
-        return new File([clean],"altnet-"+id.slice(0,8)+"."+meta.kind,{type:kinds[meta.kind],lastModified:0});
-      }finally{if(stream&&!keep)await stream.close();if(data.byteLength)data.fill(0);}
+        if(await fileDigest(data)!==meta.cid)throw Error();
+        return (await unpackLetter(data,guard)).letter;
+      }finally{data.fill(0);}
+    },
+    async readLetter(offer:Offer,index?:number){
+      if(scope!=="mail"||offer.sent||offer.kind!=="mail")throw Error();
+      const result=await retrieve(offer,()=>{},index);
+      if(!("letter" in result))throw Error();
+      return result;
+    },
+    async receive(offer:Offer,progress:Progress){
+      if(scope==="mail")throw Error();
+      const result=await retrieve(offer,progress);
+      if("letter" in result)throw Error();
+      return result;
     }
   };
 }

@@ -605,6 +605,31 @@ export class AccountService {
     };
     return {owner,check,signal,box:cryptoAccount.fileExchange(session,profile,peer,device,check)};
   }
+  // Письма и черновики не входят в синхронизацию карточек и не доступны службе хранения.
+  async mailArchive(profile:Profile,owner:string,device:string,signal:AbortSignal) {
+    checkProfile(profile);
+    const epoch=this.begin(),session=this.requireLive().session;
+    const check=()=>{
+      signal.throwIfAborted();
+      this.guard(epoch);
+      if(this.requireLive().session!==session||session.personas[profile].id!==owner||
+        session.deviceIds[profile]!==device||this.syncProfile()!==profile)throw Error(closed);
+    };
+    check();
+    const key="altnet.profile-mail.v1."+await digest(profile+"|"+owner+"|"+device);
+    check();
+    let raw=window.localStorage.getItem(key);
+    const data=raw===null?null:await cryptoAccount.communityData(session,profile,"read",raw,"profile-mail");
+    check();
+    return {data,check,save:async(text:string)=>{
+      check();
+      const encrypted=await cryptoAccount.communityData(session,profile,"write",text,"profile-mail");
+      check();
+      if(window.localStorage.getItem(key)!==raw)throw Error("Архив изменился. Откройте почту заново.");
+      window.localStorage.setItem(key,encrypted);
+      raw=encrypted;
+    }};
+  }
   // Локальные группы не включаются в карточки, синхронизацию или поручения.
   async keeperGroups(profile:Profile,owner:string,update?:KeeperGroups) {
     checkProfile(profile);

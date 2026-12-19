@@ -20,7 +20,7 @@ const VideoHub = lazy(() => import("./screens/VideoHub"));
 const Servers = lazy(() => import("./screens/Servers"));
 import SecurityCenter from "./screens/SecurityCenter";
 import Reputation from "./screens/Reputation";
-import Mail from "./screens/Mail";
+import ProfileMail from "./screens/ProfileMail";
 import QuickSwitcher, { type QSItem } from "./components/QuickSwitcher";
 import WorkspaceHome from "./screens/WorkspaceHome";
 import BridgeConnection from "./components/BridgeConnection";
@@ -823,7 +823,9 @@ export default function App() {
               </Suspense>}
               {section === "explore" && <ExploreDiscover key={communities.scope} hub={communities} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>}
 
-              {section === "mail" && <Mail profile={profile} />}
+              {section === "mail" && (!panic && account.status==="unlocked" && account.profiles ?
+                <ProfileMail profile={profile} me={account.profiles[profile]} key={profile+account.profiles[profile].deviceId} /> :
+                <p role="status">Для доступа к почте разблокируйте профиль AltNet.</p>)}
 
               {section === "reputation" && <Reputation key={profile} profile={profile} />}
 
