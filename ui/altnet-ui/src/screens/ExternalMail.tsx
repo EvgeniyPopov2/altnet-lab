@@ -17,7 +17,7 @@ const examples={email:"name@example.org",imap:"imap.example.org",smtp:"smtp.exam
 const errors:Record<string,string>={
   denied:"Провайдер отклонил запрос OAuth. Проверьте регистрацию приложения и разрешения.",
   search:"Сервер не поддержал поиск по тексту UTF-8. Уточните запрос или очистите поиск.",
-  auth:"Сервер отклонил вход. Проверьте адрес и пароль приложения.",
+  auth:"Сервер отклонил вход. Проверьте адрес, способ входа и разрешения IMAP и SMTP.",
   tls:"Не удалось проверить сертификат сервера. Подключение прервано.",
   route:"Шлюз или почтовый сервер недоступен. Проверьте Yggdrasil и список разрешённых серверов.",
   invalid:"Проверьте адреса и формат данных. Для входящих лимит письма 8 МиБ. Если список изменился, обновите его.",
@@ -203,10 +203,13 @@ export default function ExternalMail({me,back}:{me:ProfileView;back:()=>void}){
   const rows=filtered?(spam?suspects:items.filter(x=>!spamReason(x,book.rules))):items;
   const methods=(auth:Login,email:string)=>{
     const domain=email.split("@")[1]?.trim().toLowerCase();
-    if(auth==="microsoft")return {imap:"outlook.office365.com",smtp:/@(outlook|hotmail|live)\./i.test(email)?"smtp-mail.outlook.com":"smtp.office365.com"};
+    if(auth==="gmail")return {imap:"imap.gmail.com",smtp:"smtp.gmail.com"};
+    if(auth==="yandex")return {imap:"imap.yandex.com",smtp:"smtp.yandex.com"};
+    if(auth==="microsoft")return {imap:"outlook.office365.com",smtp:!email||/@(outlook|hotmail|live|msn)\./i.test(email)?"smtp-mail.outlook.com":"smtp.office365.com"};
     if(auth==="domain")return {imap:domain?"imap."+domain:"",smtp:domain?"smtp."+domain:""};
-    return {};
+    return {imap:"",smtp:""};
   };
+  const oauth=!!edit?.auth&&edit.auth!=="password";
   return <section className="pm-mail em-mail" aria-label="Внешняя почта" data-detail={detail}>
     <header>
       <button aria-label="К почте AltNet" disabled={composing||busy==="Проверка и отправка…"} onClick={back}><ArrowLeft size={17}/>AltNet</button>
@@ -281,29 +284,40 @@ export default function ExternalMail({me,back}:{me:ProfileView;back:()=>void}){
             <button data-mail-edit={i} disabled={!!busy||!!edit} aria-label={"Настроить "+b.email} onClick={()=>{select(i);setEdit(b);say("");}}><PenLine size={16}/></button>
             <button className="em-local" data-local-box={i} disabled={!!busy||!!edit} onClick={()=>{localOnly(b.email);viewFolder("drafts");}}>На устройстве · {b.local?.drafts.length} черн. / {b.local?.sent.length} отпр.</button>
           </div>)}
-          <small>Нажмите на адрес, чтобы войти на 10 минут. Пароль приложения вводится в отдельном окне и не сохраняется.</small>
+          <small>Нажмите на адрес, чтобы войти на срок до 10 минут. Пароли и токены не сохраняются.</small>
         </>}
       </aside>
       <article key={letter?.uid??(draft?"new":"start")}>
         {edit?<form autoComplete="off" onSubmit={e=>{e.preventDefault();void persist();}}>
           <div className="pm-line"><h2>{index<0?"Добавить ящик":"Настройки ящика"}</h2>
             {!!boxes.length&&<button type="button" disabled={!!busy} onClick={()=>{setEdit(undefined);select(-1);}} aria-label="Отменить"><X size={16}/></button>}</div>
-          <fieldset disabled={!!busy}>
+          <fieldset className="em-setup" disabled={!!busy}>
             <label>Способ входа<select data-mail-auth value={edit.auth??"password"} onChange={e=>{
               const auth=e.target.value as Login;
               setEdit({...edit,auth,clientId:"",...methods(auth,edit.email)});
-            }}><option value="password">Пароль приложения</option><option value="microsoft">Microsoft · OAuth 2.0</option>
+            }}><option value="password">Пароль приложения</option>
+              <option value="gmail">Gmail · OAuth 2.0</option>
+              <option value="yandex">Яндекс Почта · OAuth 2.0</option>
+              <option value="microsoft">Outlook / Microsoft 365 · OAuth 2.0</option>
               <option value="domain">Свой почтовый домен · OAuth 2.0</option></select></label>
-            {edit.auth&&edit.auth!=="password"&&<>
+            {oauth&&<>
               <label>Публичный Client ID приложения<input data-mail-client required autoComplete="off" spellCheck={false} maxLength={128}
-                placeholder={edit.auth==="microsoft"?"UUID из регистрации Microsoft Entra":"Идентификатор приложения"} value={edit.clientId??""}
+                placeholder={edit.auth==="gmail"?"…apps.googleusercontent.com":edit.auth==="yandex"?"32 символа из Яндекс OAuth":edit.auth==="microsoft"?"UUID из регистрации Microsoft Entra":"Идентификатор приложения"} value={edit.clientId??""}
                 onChange={e=>setEdit({...edit,clientId:e.target.value})}/></label>
-              <small>Не вводите секрет приложения. Потребуется подтверждение по коду устройства. Шлюз должен разрешать авторизацию и отправку с обязательным STARTTLS.</small>
+              <small>{edit.auth==="gmail"?"Нужна регистрация Google для ПК. Ссылку откройте в обычном браузере на этом компьютере.":
+                edit.auth==="yandex"?"Нужна регистрация в Яндекс OAuth с правами IMAP и SMTP. Вход по коду устройства.":
+                "Вход по коду устройства. Подтвердите доступ к IMAP и SMTP у провайдера."}
+                {(edit.auth==="gmail"||edit.auth==="yandex")&&" Client secret вводится отдельно в системном окне."}</small>
+              {edit.auth==="microsoft"&&<label className="em-type">Вид ящика<select data-mail-microsoft value={edit.smtp}
+                onChange={e=>setEdit({...edit,smtp:e.target.value})}>
+                <option value="smtp-mail.outlook.com">Личный Outlook.com</option>
+                <option value="smtp.office365.com">Рабочий или учебный Microsoft 365</option>
+              </select></label>}
             </>}
-            {(Object.keys(labels) as (keyof typeof labels)[]).map(k=><label key={k}>{k==="smtp"&&edit.auth&&edit.auth!=="password"?"SMTP · STARTTLS 587":labels[k]}
-            <input data-mail-field={k} required readOnly={k==="email"&&index>=0} spellCheck={false} autoCapitalize="none" maxLength={k==="gateway"?39:254} placeholder={examples[k]}
-              value={edit[k]} onChange={e=>setEdit({...edit,[k]:e.target.value,...(k==="email"?methods(edit.auth??"password",e.target.value):{})})}/></label>)}
-            <small>Укажите имена серверов из настроек провайдера и IPv6 вашего почтового шлюза. Прямого подключения нет. Для входа по паролю оба сервера должны использовать один пароль приложения.</small>
+            {(Object.keys(labels) as (keyof typeof labels)[]).map(k=><label key={k}>{k==="smtp"&&(edit.auth==="domain"||edit.auth==="microsoft")?"SMTP · STARTTLS 587":labels[k]}
+            <input data-mail-field={k} required readOnly={(k==="email"&&index>=0)||(oauth&&(k==="smtp"||k==="imap"))} spellCheck={false} autoCapitalize="none" maxLength={k==="gateway"?39:254} placeholder={examples[k]}
+              value={edit[k]} onChange={e=>setEdit({...edit,[k]:e.target.value,...(k==="email"&&edit.auth==="domain"?methods(edit.auth??"password",e.target.value):{})})}/></label>)}
+            <small>{oauth?"Для почты и входа OAuth нужен доверенный шлюз Yggdrasil.":"Укажите серверы и IPv6 почтового шлюза. Оба сервера должны использовать один пароль приложения."}</small>
             <div className="pm-line"><button data-mail-save className="pm-primary" type="submit">Сохранить</button>
               {index>=0&&<button type="button" onClick={()=>{if(window.confirm("Удалить настройки, локальные черновики, отправленные и правила этого ящика с устройства?"))void persist(true);}}><Trash2 size={16}/>Удалить</button>}</div>
           </fieldset>

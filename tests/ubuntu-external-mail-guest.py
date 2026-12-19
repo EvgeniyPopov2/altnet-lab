@@ -115,6 +115,52 @@ def exercise(driver,browser,page,see,wait,password,restart,checks):
     see(".an-profile-options button:last-child[aria-pressed=true]")
     unlock()
     external()
+    see("[data-mail-field=email]")
+    # Use a real gesture in the installed panel and dismiss the native link prompt.
+    # No public provider connection or personal account is involved.
+    assert browser.panel("""
+      const button=win.document.createElement('button');
+      button.id='qa-google';button.innerText='QA';
+      const box=args[0];
+      button.addEventListener('click',async ()=>{
+        try{
+          const [result]=await win.altNetRecords.batch('external-mail',
+              Cu.cloneInto([{op:'external',key:'open',value:{box}}],content));
+          button.dataset.result=Object.keys(result).length===1?result.error:'unsafe';
+        }catch{button.dataset.result='failed';}
+      });
+      win.document.querySelector('.em-mail header').appendChild(button);
+      return true;
+    """,dict(email=names[0],imap="imap.gmail.com",smtp="smtp.gmail.com",gateway=config["gateway"],
+             auth="gmail",clientId="123-lab.apps.googleusercontent.com"))
+    prompt("AltNet · Вход OAuth","accounts.google.com")
+    prompt("AltNet · Регистрация приложения","oauth2.googleapis.com","fixture-only")
+    assert browser.script(driver["window"]+r"""
+      w.__googlePrompt=false;
+      const observer=dialog=>{
+        if(dialog.Dialog?.args?.title!=="AltNet · Вход в Gmail")return;
+        Services.obs.removeObserver(observer,"common-dialog-loaded");
+        dialog.setTimeout(()=>{
+          const text=dialog.document.getElementById("loginTextbox")?.value||dialog.Dialog.args.value||"";
+          w.__googlePrompt=text.startsWith("https://accounts.google.com/o/oauth2/v2/auth?")&&
+            text.includes("code_challenge_method=S256")&&!text.includes("fixture-only");
+          dialog.document.getElementById("commonDialog").cancelDialog();
+        },400);
+      };
+      Services.obs.addObserver(observer,"common-dialog-loaded");
+      return true;
+    """)
+    click(browser,"#qa-google")
+    # Marionette cannot query the panel during nested modal dialogs.
+    time.sleep(4)
+    see("#qa-google[data-result]")
+    checks["googleCancel"]=browser.script(driver["window"]+"return w.__googlePrompt;") and browser.panel("""
+      const button=win.document.querySelector('#qa-google');
+      const safe=button.dataset.result==='cancelled';
+      button.remove();
+      return safe;
+    """)
+    assert checks["googleCancel"]
     for i,addr in enumerate(names):
         if i:click(browser,"[data-mail-add]")
         see("[data-mail-field=email]")

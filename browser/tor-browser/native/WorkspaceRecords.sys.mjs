@@ -1996,13 +1996,13 @@ async function externalAttachment(msg,file,guard){
   return {kind,bytes:clean};
 }
 
-async function mailProcess(session,request,guard){
+async function mailProcess(session,request,guard,googleParent=null){
   const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
   const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","external_mail.py");
   const proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path]});
   transports.add(proc);
   session.proc=proc;
-  const end=Date.now()+(request.sentFolder?100000:65000);
+  const end=Date.now()+(googleParent?330000:request.sentFolder?100000:65000);
   let timer;
   try{
     guard();
@@ -2018,13 +2018,30 @@ async function mailProcess(session,request,guard){
     finally{if(input.byteLength)input.fill(0);}
     await proc.stdin.close();
     const decoder=new TextDecoder("utf-8",{fatal:true});
-    let raw="",size=0;
+    let raw="",size=0,shown=false;
     while(true){
       const part=await proc.stdout.read();
       if(!part.byteLength)break;
       size+=part.byteLength;
       if(size>8*1024*1024)throw Error();
       raw+=decoder.decode(part,{stream:true});
+      if(googleParent&&!shown&&raw.includes("\n")){
+        const line=raw.slice(0,raw.indexOf("\n"));
+        const {google,error}=JSON.parse(line);
+        if(error)continue;
+        if(typeof google!=="string"||google.length>2048||
+           !google.startsWith("https://accounts.google.com/o/oauth2/v2/auth?"))throw Error();
+        shown=true;
+        raw=raw.slice(line.length+1);
+        guard();
+        const field={value:google};
+        if(!Services.prompt.prompt(googleParent,"AltNet · Вход в Gmail",
+            "Скопируйте одноразовую ссылку и откройте её в обычном браузере на этом компьютере. "+
+            "Google увидит подключение браузера. Выберите нужный ящик и подтвердите доступ. "+
+            "Вернитесь и нажмите ОК в течение 5 минут. Не пересылайте ссылку.",
+            field,null,{}))return {error:"cancelled"};
+        guard();
+      }
     }
     const {exitCode}=await proc.wait();
     guard();
@@ -2039,15 +2056,48 @@ async function mailProcess(session,request,guard){
 }
 
 // Код устройства и токен никогда не возвращаются в страницу рабочего пространства.
+function mailToken(session,result){
+  if(!result.token)return result.error||"denied";
+  session.password=result.token;
+  session.expires=Math.min(session.expires,Date.now()+result.expires*1000);
+  clearTimeout(session.timer);
+  session.timer=setTimeout(()=>closeExternalMail(session),Math.max(0,session.expires-Date.now()));
+  return null;
+}
+
 async function authorizeMail(session,parent,guard){
-  const {email,imap,smtp,auth,clientId}=session.box;
-  const issuer=auth==="microsoft"?"login.microsoftonline.com":"id."+email.split("@")[1].toLowerCase();
+  const {email,imap,smtp,auth,clientId,gateway}=session.box;
+  const issuer=auth==="microsoft"?"login.microsoftonline.com":auth==="gmail"?
+    "accounts.google.com · oauth2.googleapis.com":auth==="yandex"?"oauth.yandex.ru":"id."+email.split("@")[1].toLowerCase();
   if(!Services.prompt.confirm(parent,"AltNet · Вход OAuth",
       "Внешняя почта без сквозного шифрования AltNet. Провайдер видит письма.\n\n"+
       email+"\nВход · "+issuer+"\nПриложение · "+clientId+
       "\nЧтение и изменение почты · "+imap+"\nОтправка · "+smtp+
-      "\n\nЗапросить код через доверенный шлюз?"))return "cancelled";
+      "\nДоверенный шлюз Yggdrasil · "+gateway+
+      (auth==="gmail"?"\n\nСоздать ссылку для браузера и временно принять ответ на 127.0.0.1?":
+        "\n\nЗапросить код через доверенный шлюз?")))return "cancelled";
   guard();
+  const field={value:""};
+  try{
+    if(auth==="gmail"||auth==="yandex"){
+      if(!Services.prompt.promptPassword(parent,"AltNet · Регистрация приложения",
+          "Client secret вашей регистрации "+clientId+" для "+issuer+".\n"+
+          "Не вводите пароль от почты. Секрет не сохраняется."+
+          (auth==="gmail"?" Если Google не выдал Client secret, оставьте поле пустым.":""),
+          field,null,{}))return "cancelled";
+      guard();
+      if((auth!=="gmail"||field.value!=="")&&!/^[!-~]{8,512}$/.test(field.value))return "invalid";
+    }
+    if(auth==="gmail"){
+      const result=await mailProcess(session,{op:"authorize",clientSecret:field.value},guard,parent);
+      guard();
+      return mailToken(session,result);
+    }
+    return await authorizeDevice(session,parent,guard,field.value);
+  }finally{field.value="";}
+}
+
+async function authorizeDevice(session,parent,guard,clientSecret){
   const ticket=await mailProcess(session,{op:"authorize"},guard);
   if(ticket.error)return ticket.error;
   const deadline=Math.min(session.expires,Date.now()+ticket.expires*1000);
@@ -2062,7 +2112,7 @@ async function authorizeMail(session,parent,guard){
       await new Promise(resolve=>setTimeout(resolve,Math.min(500,next-Date.now())));
       continue;
     }
-    const result=await mailProcess(session,{op:"poll",device:ticket.device},guard);
+    const result=await mailProcess(session,{op:"poll",device:ticket.device,clientSecret},guard);
     guard();
     if(Date.now()>=deadline)return "expired";
     if(result.wait){
@@ -2070,12 +2120,7 @@ async function authorizeMail(session,parent,guard){
       next=Date.now()+delay;
       continue;
     }
-    if(!result.token)return result.error||"denied";
-    session.password=result.token;
-    session.expires=Math.min(session.expires,Date.now()+result.expires*1000);
-    clearTimeout(session.timer);
-    session.timer=setTimeout(()=>closeExternalMail(session),Math.max(0,session.expires-Date.now()));
-    return null;
+    return mailToken(session,result);
   }
   return "expired";
 }
@@ -2103,7 +2148,7 @@ async function externalMail(msg,changes){
   let session=current;
   if(op==="open"){
     const {email,imap,smtp,gateway,auth="password",clientId=""}=value.box;
-    if(!["password","microsoft","domain"].includes(auth) || typeof clientId!=="string" ||
+    if(!["password","microsoft","domain","gmail","yandex"].includes(auth) || typeof clientId!=="string" ||
        !/^[a-zA-Z0-9._-]{0,128}$/.test(clientId))throw Error();
     if(![email,imap,smtp,gateway].every(s=>typeof s==="string") ||
        !/^[a-zA-Z0-9_+.%=-]{1,64}@[a-zA-Z0-9.-]{3,189}$/.test(email) ||

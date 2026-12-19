@@ -24,3 +24,10 @@
 .em-mail .pm-body .pm-line>button:first-child{margin-inline-end:auto}
 .em-mail aside>*{flex-shrink:0}
 .em-mail fieldset input[readonly]{opacity:.75}
+.pm-mail.em-mail fieldset.em-setup{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+.em-mail .em-setup>*{min-width:0}
+.em-mail .em-setup>:is(small,.pm-line){grid-column:1/-1}
+.em-mail .em-setup>label:has([data-mail-field=gateway]):nth-of-type(odd){grid-column:1/-1}
+@container(max-width:980px){
+  .pm-mail.em-mail fieldset.em-setup{grid-template-columns:minmax(0,1fr)}
+}

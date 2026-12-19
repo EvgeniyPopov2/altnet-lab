@@ -1,6 +1,7 @@
 """Isolated test provider. In-memory .test recipients only, no outbound delivery."""
 import asyncio
 import base64
+import hashlib
 import datetime
 import email.policy
 from email.parser import BytesParser
@@ -49,7 +50,7 @@ async def serve():
     auth=dict(zip(names,config["passwords"],strict=True))
     boxes={k:{f:{} for f in ("INBOX","Sent","Drafts","Junk")} for k in names}
     devices,tokens={},set()
-    stats=dict(sent=0,read=0,login=0,denied=0,moved=0,copied=0,oauth=0,starttls=0,unsafe=0)
+    stats=dict(sent=0,read=0,login=0,denied=0,moved=0,copied=0,oauth=0,starttls=0,unsafe=0,pkce=0,initial=0)
     def add(user,key,data):
         folder=boxes[user][key]
         folder[1+max(folder,default=0)]=data
@@ -95,32 +96,59 @@ async def serve():
                 k,v=line.split(":",1)
                 headers[k.lower()]=v.strip()
             length=int(headers["content-length"])
-            assert 0<length<8192 and headers["host"] in ("id.mail.test","id.mail.test:443")
+            assert 0<length<8192
+            issuer=headers["host"].removesuffix(":443")
             form=urllib.parse.parse_qs((await reader.readexactly(length)).decode("ascii"))
-            assert form["client_id"]==["test-altnet"]
             status="200 OK"
-            if path=="/oauth2/device_authorization":
-                assert form["scope"]==["imap smtp"]
-                device=secrets.token_urlsafe(27)
-                devices[device]=0
-                body=dict(verification_uri="https://id.mail.test/activate",expires_in=300,
-                          interval=1,device_code=device,user_code="TEST-CODE")
+            # Only synthetic identities. The TLS endpoint remains id.mail.test.
+            if issuer=="oauth2.googleapis.com":
+                assert form["client_id"]==["123-lab.apps.googleusercontent.com"]
+                assert path=="/token" and form["grant_type"]==["authorization_code"]
+                assert form["client_secret"]==["fixture-only"] and re.fullmatch(r"http://127\.0\.0\.1:\d+/",form["redirect_uri"][0])
+                digest=hashlib.sha256(form["code_verifier"][0].encode("ascii")).digest()
+                assert form["code"]==[base64.urlsafe_b64encode(digest).decode().rstrip("=")]
+                token=secrets.token_urlsafe(40)
+                tokens.add(token)
+                stats["pkce"]+=1
+                body=dict(token_type="Bearer",expires_in=3600,scope="https://mail.google.com/",access_token=token)
             else:
-                assert path=="/oauth2/token"
-                assert form["grant_type"]==["urn:ietf:params:oauth:grant-type:device_code"]
-                device=form["device_code"][0]
-                assert device in devices
-                if devices[device]==0:
-                    devices[device]=1
-                    status="400 Bad Request"
-                    body={"error":"authorization_pending"}
+                start,finish,client,scope,field,site={
+                    "id.mail.test":("/oauth2/device_authorization","/oauth2/token","test-altnet","imap smtp",
+                                    "verification_uri","https://id.mail.test/activate"),
+                    "oauth.yandex.ru":("/device/code","/token","a"*32,"mail:imap_full mail:smtp",
+                                       "verification_url","https://oauth.yandex.ru/device"),
+                    "login.microsoftonline.com":("/common/oauth2/v2.0/devicecode","/common/oauth2/v2.0/token",
+                           "01234567-0000-0000-0000-000000000001",
+                           "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send",
+                           "verification_uri","https://microsoft.com/devicelogin"),
+                }[issuer]
+                assert form["client_id"]==[client]
+                if path==start:
+                    assert form=={"scope":[scope],"client_id":[client]}
+                    device=secrets.token_urlsafe(27)
+                    devices[device]=(issuer,False)
+                    body=dict(expires_in=300,interval=1,device_code=device,user_code="TEST-CODE")
+                    body[field]=site
                 else:
-                    # Одобрение имитируется только для одноразового адреса .test.
-                    del devices[device]
-                    token=secrets.token_urlsafe(40)
-                    tokens.add(token)
-                    stats["oauth"]+=1
-                    body=dict(token_type="Bearer",expires_in=600,access_token=token)
+                    assert path==finish
+                    if issuer=="oauth.yandex.ru":
+                        assert form["grant_type"]==["device_code"] and form["client_secret"]==["fixture-only"]
+                        device=form["code"][0]
+                    else:
+                        assert form["grant_type"]==["urn:ietf:params:oauth:grant-type:device_code"]
+                        assert "client_secret" not in form
+                        device=form["device_code"][0]
+                    assert devices[device][0]==issuer
+                    if not devices[device][1]:
+                        devices[device]=(issuer,True)
+                        status="400 Bad Request"
+                        body={"error":"authorization_pending"}
+                    else:
+                        del devices[device]
+                        token=secrets.token_urlsafe(40)
+                        tokens.add(token)
+                        stats["oauth"]+=1
+                        body=dict(token_type="Bearer",expires_in=600,access_token=token)
             raw=json.dumps(body).encode()
             put("HTTP/1.1 "+status)
             put("Content-Type: application/json")
@@ -193,9 +221,13 @@ async def serve():
                     u,p=args
                     user=u if verify(u,p.strip('"')) else None
                 else:
-                    assert args==["XOAUTH2"]
-                    put("+ ")
-                    user=oauth_login(await get())
+                    assert args[0]=="XOAUTH2"
+                    if len(args)==2:
+                        stats["initial"]+=1
+                        user=oauth_login(args[1])
+                    else:
+                        put("+ ")
+                        user=oauth_login(await get())
                 if not user:
                     put(tag+" NO Denied")
                     return

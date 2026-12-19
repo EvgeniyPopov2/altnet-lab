@@ -253,6 +253,13 @@ def test(c,base,pem,mode):
   print(ui,flush=True)
   assert all(ui.values())
   (out/'live-ui.json').write_text(json.dumps(ui,indent=2))
+ if "wire" in mode:
+  path=base+"/oauth.py"
+  with c.open_sftp() as sf:sf.put(str(repo/"tests/ubuntu-mail-oauth-fixture.py"),path)
+  providers=pipe(c,pref+"python3 -IBu "+path,dict(gateway=gateway))
+  assert providers==dict(gmail=True,yandex=True,outlook=True,office=True)
+  print("OAuth fixtures",providers,flush=True)
+  (out/"oauth.json").write_text(json.dumps(providers))
  assert run(c,"sha256sum "+ca)==original
 if __name__=="__main__":
  if not __debug__ or len(sys.argv)!=4 or sys.argv[1]!="--isolated-lab":

@@ -38,6 +38,16 @@ describe("Внешние ящики",()=>{
     expect(spamReason(header,block)).toBeTruthy();
     expect(spamReason(header,rule(block,header.sender,"forget"))).toBe("");
   });
+  it("отклоняет подмену узлов и идентификатора Gmail и Яндекса",()=>{
+    for(const cfg of [
+      {auth:"gmail" as const,clientId:"123-example.apps.googleusercontent.com",imap:"imap.gmail.com",smtp:"smtp.gmail.com"},
+      {auth:"yandex" as const,clientId:"a".repeat(32),imap:"imap.yandex.com",smtp:"smtp.yandex.com"},
+    ]){
+      expect(settings({...first,...cfg}).auth).toBe(cfg.auth);
+      for(const change of [{imap:"imap.mail.test"},{smtp:"smtp.mail.test"},{clientId:"invalid"}])
+        expect(()=>settings({...first,...cfg,...change})).toThrow();
+    }
+  });
   it("привязывает OAuth к серверам конкретного провайдера",()=>{
     const domain={...first,auth:"domain" as const,clientId:"sample"};
     expect(settings(domain).auth).toBe("domain");

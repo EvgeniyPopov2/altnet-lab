@@ -106,8 +106,8 @@ try:
                 phase="save"
                 click(browser,".pm-mail form fieldset .pm-line button:nth-child(2)")
                 wait(lambda:"Черновик зашифрован и сохранён" in browser.panel("return win.document.querySelector('.pm-mail [role=status]')?.textContent||''"),phase,16)
-    assert len(checks)==(17 if external else 4) and all(checks.values())
+    assert len(checks)==(18 if external else 4) and all(checks.values())
     print(json.dumps(checks))
 except BaseException as ex:
-    print(json.dumps(dict(phase=phase,error=type(ex).__name__,frames=[t.lineno for t in __import__("traceback").extract_tb(ex.__traceback__)[-5:]])))
+    print(json.dumps(dict(phase=phase,error=type(ex).__name__,frames=[t.lineno for t in __import__("traceback").extract_tb(ex.__traceback__)[-9:]])))
     sys.exit(1)

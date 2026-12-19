@@ -3,6 +3,8 @@ import base64
 import datetime
 import email.policy
 import email.utils
+import hashlib
+import time
 import http.client
 import urllib.parse
 import imaplib
@@ -131,6 +133,8 @@ class Submission(smtplib.SMTP):
         return connect_via(self.gateway,"smtp",host)
 
 
+GOOGLE_SCOPE="https://mail.google.com/"
+YANDEX_SCOPE="mail:imap_full mail:smtp"
 MS_HOST="login.microsoftonline.com"
 MS_SCOPES="https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
 
@@ -141,6 +145,14 @@ def provider(box):
     if mode=="password":return None
     client=box["clientId"]
     check(isinstance(client,str) and re.fullmatch(r"[a-zA-Z0-9._-]{3,128}",client))
+    if mode=="gmail":
+        check(re.fullmatch(r"[0-9]+(?:-[a-zA-Z0-9_-]+)?\.apps\.googleusercontent\.com",client))
+        check(box["imap"]=="imap.gmail.com" and box["smtp"]=="smtp.gmail.com")
+        return ("oauth2.googleapis.com",None,"/token",(),GOOGLE_SCOPE)
+    if mode=="yandex":
+        check(re.fullmatch(r"[a-f0-9]{32}",client))
+        check(box["imap"]=="imap.yandex.com" and box["smtp"]=="smtp.yandex.com")
+        return ("oauth.yandex.ru","/device/code","/token",("https://oauth.yandex.ru/device",),YANDEX_SCOPE)
     if mode=="microsoft":
         check(re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",client))
         check(box["imap"]=="outlook.office365.com" and box["smtp"] in ("smtp.office365.com","smtp-mail.outlook.com"))
@@ -162,41 +174,143 @@ class IdentityConnection(http.client.HTTPConnection):
         self.sock=connect_via(self.gateway,"oauth",self.host)
 
 
-def authorize(box,req):
-    name,begin,poll,sites,scope=provider(box)
-    start=req["op"]=="authorize"
-    fields={"client_id":box["clientId"]}
-    if start:fields["scope"]=scope
-    else:
-        device=req["device"]
-        check(isinstance(device,str) and re.fullmatch(r"[!-~]{8,4096}",device))
-        fields.update(grant_type="urn:ietf:params:oauth:grant-type:device_code",device_code=device)
-    conn=IdentityConnection(box,name)
+def token_result(data,mode):
+    # Некоторые долгоживущие токены Яндекса выходят за пределы 32 бит.
+    expiry=data.get("expires_in",610) if mode=="yandex" else data["expires_in"]
+    check(type(expiry) is int and 15<expiry<2**63)
+    check(data["token_type"].lower()=="bearer")
+    if mode in ("gmail","yandex") and "scope" in data:
+        expected=GOOGLE_SCOPE if mode=="gmail" else YANDEX_SCOPE
+        check(set(data["scope"].split())==set(expected.split()))
+    # Никогда не передаём refresh_token, id_token или произвольные поля сервера.
+    return dict(token=bearer(data["access_token"]),expires=min(600,expiry-10))
+
+
+def identity_post(box,path,fields):
+    conn=IdentityConnection(box,provider(box)[0])
     try:
-        conn.request("POST",begin if start else poll,urllib.parse.urlencode(fields).encode("ascii"),
+        conn.request("POST",path,urllib.parse.urlencode(fields).encode("ascii"),
                      {"Content-Type":"application/x-www-form-urlencoded","Accept":"application/json","Connection":"close"})
         res=conn.getresponse()
         check(res.status in (200,400,401,403) and res.headers.get_content_type()=="application/json")
         raw=res.read(65537)
         check(len(raw)<=65536)
         data=json.loads(raw)
-        if res.status!=200:
-            reason=data.get("error")
-            if not start and reason in ("authorization_pending","slow_down"):
-                return dict(wait=reason)
-            return dict(error="denied")
-        expiry=uint(data["expires_in"])
-        if start:
-            interval=uint(data.get("interval",5))
-            site=data["verification_uri"]
-            check(interval<=60 and site in sites)
-            check(re.fullmatch(r"[!-~]{8,4096}",data["device_code"]) and
-                  re.fullmatch(r"[a-zA-Z0-9-]{4,24}",data["user_code"]))
-            return dict(device=data["device_code"],code=data["user_code"],site=site,
-                        expires=min(600,expiry),interval=interval)
-        check(data["token_type"].lower()=="bearer" and expiry>15)
-        return dict(token=bearer(data["access_token"]),expires=min(600,expiry-10))
+        check(isinstance(data,dict))
+        if res.status!=200 or "error" in data:
+            return {"error":data.get("error","denied")}
+        return data
     finally:conn.close()
+
+
+def client_secret(req):
+    # Только из отдельного диалога родительского процесса, через stdin.
+    value=req["clientSecret"]
+    check(isinstance(value,str) and re.fullmatch(r"[!-~]{8,512}",value))
+    return value
+
+
+def authorize(box,req):
+    _,begin,poll,sites,scope=provider(box)
+    mode=box["auth"]
+    if mode=="gmail":
+        check(req["op"]=="authorize")
+        return google_desktop(box,client_secret(req) if req.get("clientSecret") else None)
+    start=req["op"]=="authorize"
+    fields={"client_id":box["clientId"]}
+    if start:fields["scope"]=scope
+    else:
+        device=req["device"]
+        check(isinstance(device,str) and re.fullmatch(r"[!-~]{8,4096}",device))
+        if mode=="yandex":
+            fields.update(grant_type="device_code",code=device,client_secret=client_secret(req))
+        else:
+            fields.update(grant_type="urn:ietf:params:oauth:grant-type:device_code",device_code=device)
+    data=identity_post(box,begin if start else poll,fields)
+    if "error" in data:
+        if not start and data["error"] in ("authorization_pending","slow_down"):
+            return dict(wait=data["error"])
+        return dict(error="denied")
+    if not start:return token_result(data,mode)
+    interval=uint(data.get("interval",5))
+    site=data["verification_url" if mode=="yandex" else "verification_uri"]
+    check(interval<=60 and site in sites)
+    check(re.fullmatch(r"[!-~]{8,4096}",data["device_code"]) and
+          re.fullmatch(r"[a-zA-Z0-9-]{4,24}",data["user_code"]))
+    return dict(device=data["device_code"],code=data["user_code"],site=site,
+                expires=min(600,uint(data["expires_in"])),interval=interval)
+
+
+def google_prompt(url):
+    # Отдельная строка для привилегированного диалога. Веб-страница не получает URL.
+    print(json.dumps({"google":url}),flush=True)
+
+
+def google_callback(peer,authority,state,deadline):
+    buf=bytearray()
+    while b"\r\n\r\n" not in buf:
+        peer.settimeout(max(0.01,min(2,deadline-time.monotonic())))
+        chunk=peer.recv(2048)
+        check(chunk and time.monotonic()<deadline)
+        buf.extend(chunk)
+        check(len(buf)<=16384)
+    head,rest=buf.split(b"\r\n\r\n",1)
+    first,*headers=head.decode("ascii").split("\r\n")
+    check(not rest and re.fullmatch(r"GET /\?[!-~]{1,8192} HTTP/1\.[01]",first))
+    hosts=[]
+    for line in headers:
+        key,sep,value=line.partition(":")
+        check(sep and re.fullmatch(r"[A-Za-z0-9_-]+",key))
+        if key.lower()=="host":hosts.append(value.strip())
+    check(hosts==[authority])
+    args=urllib.parse.parse_qs(first.split(" ")[1][2:],keep_blank_values=True,max_num_fields=24)
+    check(all(len(x)==1 for x in args.values()) and
+          secrets.compare_digest(args["state"][0],state) and
+          args.get("iss",["https://accounts.google.com"])==["https://accounts.google.com"])
+    check(("code" in args)!=("error" in args))
+    if "error" in args:return ""
+    code=args["code"][0]
+    check(re.fullmatch(r"[!-~]{1,4096}",code))
+    return code
+
+
+def google_desktop(box,secret):
+    verifier=secrets.token_urlsafe(48)
+    challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode()
+    state=secrets.token_urlsafe(32)
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1",0))
+        listener.listen(4)
+        authority="127.0.0.1:"+str(listener.getsockname()[1])
+        redirect="http://"+authority+"/"
+        params=dict(response_type="code",access_type="online",client_id=box["clientId"],
+                    scope=GOOGLE_SCOPE,redirect_uri=redirect,state=state,
+                    code_challenge=challenge,code_challenge_method="S256",prompt="select_account")
+        deadline=time.monotonic()+300
+        google_prompt("https://accounts.google.com/o/oauth2/v2/auth?"+urllib.parse.urlencode(params))
+        while True:
+            remain=deadline-time.monotonic()
+            if remain<=0:return dict(error="expired")
+            listener.settimeout(remain)
+            try:peer,_=listener.accept()
+            except TimeoutError:return dict(error="expired")
+            with peer:
+                try:code=google_callback(peer,authority,state,deadline)
+                except (KeyError,TypeError,ValueError,OSError):code=None
+                status=b"400 Bad Request" if code is None else b"200 OK"
+                try:
+                    peer.sendall(b"HTTP/1.1 "+status+b"\r\nConnection: close\r\nCache-Control: no-store\r\n"
+                                 b"Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n"
+                                 b"Referrer-Policy: no-referrer\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n"
+                                 +("Вернитесь в AltNet." if code is not None else "Invalid request").encode())
+                except OSError:pass
+                if code is not None:break
+    if not code:return dict(error="denied")
+    fields=dict(grant_type="authorization_code",code=code,client_id=box["clientId"],
+                code_verifier=verifier,redirect_uri=redirect)
+    if secret:fields["client_secret"]=secret
+    data=identity_post(box,"/token",fields)
+    return dict(error="denied") if "error" in data else token_result(data,"gmail")
 
 
 def bearer(value):
@@ -228,6 +342,13 @@ class SecureSubmission(Submission):
 
 def login_imap(client,sender,secret,oauth):
     if not oauth:return client.login(sender,secret)
+    if oauth=="yandex" and client.host=="imap.yandex.com":
+        # Яндекс требует SASL initial response в той же строке, но не объявляет XOAUTH2.
+        initial=base64.b64encode(xoauth(sender,secret).encode("ascii"))
+        status,data=client._simple_command("AUTHENTICATE","XOAUTH2",initial)
+        if status!="OK":raise imaplib.IMAP4.error()
+        client.state="AUTH"
+        return status,data
     if "AUTH=XOAUTH2" not in client.capabilities:raise imaplib.IMAP4.error()
     token=iter([xoauth(sender,secret).encode("ascii"),b""])
     return client.authenticate("XOAUTH2",lambda _:next(token,None))
@@ -482,7 +603,7 @@ def execute(task):
     host(box["smtp"])
     host(box["imap"])
     mesh_ip(box["gateway"])
-    oauth=provider(box) is not None
+    oauth=box["auth"] if provider(box) is not None else None
     if req["op"] in ("authorize","poll"):
         check(oauth and not password)
         return authorize(box,req)
@@ -492,7 +613,7 @@ def execute(task):
         to,packet=compose(sender,req)
         folder=req.get("sentFolder")
         if folder:quoted(folder)
-        client=SecureSubmission(box) if oauth else Submission(box)
+        client=SecureSubmission(box) if oauth in ("microsoft","domain") else Submission(box)
         try:
             login_smtp(client,sender,password,oauth)
             try:

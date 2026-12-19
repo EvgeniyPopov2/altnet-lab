@@ -96,6 +96,29 @@ for(const engine of [chromium,firefox]){
   await page.locator("[data-external-mail]").click();
   await page.locator("[data-mail-field=email]").waitFor();
   await shot("external-add");
+  for(const [provider,domain] of [["gmail","gmail.com"],["yandex","yandex.com"],["microsoft","office365.com"]]){
+    await page.locator("[data-mail-auth]").selectOption(provider);
+    for(const service of ["imap","smtp"]){
+      const field=page.locator("[data-mail-field="+service+"]");
+      assert.equal(await field.isEditable(),false);
+      assert.equal(await field.inputValue(),provider==="microsoft"?(service==="imap"?"outlook.office365.com":"smtp-mail.outlook.com"):service+"."+domain);
+    }
+    if(provider==="microsoft"){
+      await page.locator("[data-mail-microsoft]").selectOption("smtp.office365.com");
+      await page.locator("[data-mail-field=email]").fill("alias@outlook.com");
+      assert.equal(await page.locator("[data-mail-field=smtp]").inputValue(),"smtp.office365.com");
+    }
+    const form=await page.locator(".em-setup").evaluate(el=>({
+      display:getComputedStyle(el).display,
+      save:el.querySelector("[data-mail-save]").getBoundingClientRect().bottom,
+      fields:[...el.querySelectorAll("input,select")].map(x=>x.clientWidth)
+    }));
+    assert.equal(form.display,"grid");
+    assert.ok(form.fields.every(w=>w>=230));
+    if(width>=1200)assert.ok(form.save<height);
+    await shot("oauth-"+provider);
+  }
+  await page.locator("[data-mail-auth]").selectOption("password");
   for(const [k,v] of Object.entries({email:"reader@example.org",imap:"imap.example.org",smtp:"smtp.example.org",gateway:"201:db8::1"}))
     await page.locator("[data-mail-field="+k+"]").fill(v);
   await page.locator("[data-mail-save]").click();

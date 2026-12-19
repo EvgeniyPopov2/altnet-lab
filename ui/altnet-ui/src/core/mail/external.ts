@@ -3,7 +3,7 @@ export type LetterInput={id:string;to:string;subject:string;text:string;fileKind
 export type MailRules={enabled:boolean;blocked:string[];allowed:string[]};
 export type MailBook={sent:LocalLetter[];drafts:LocalLetter[];rules:MailRules};
 export type Folder={key:string;label:string;kind:string};
-export type Login="password"|"microsoft"|"domain";
+export type Login="gmail"|"yandex"|"password"|"microsoft"|"domain";
 export type MailBox={email:string;imap:string;smtp:string;gateway:string;auth?:Login;clientId?:string;local?:MailBook};
 
 export function freshBook():MailBook{
@@ -54,8 +54,12 @@ export function settings(input:MailBox):MailBox{
        s.length<=253&&/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(s)&&
        !/\.(alt|onion|internal|local|localhost|invalid)$/.test(s)) ||
      !/^0?2[0-9a-f]{2}:[0-9a-f:]{2,35}$/.test(box.gateway))throw Error();
-  if(!["password","microsoft","domain"].includes(box.auth))throw Error();
+  if(!["password","microsoft","domain","gmail","yandex"].includes(box.auth))throw Error();
   if(box.auth!=="password"&&!/^[a-zA-Z0-9._-]{3,128}$/.test(box.clientId))throw Error();
+  if(box.auth==="gmail"&&(!/^\d+(?:-[a-zA-Z0-9_-]+)?\.apps\.googleusercontent\.com$/.test(box.clientId)||
+    box.imap!=="imap.gmail.com"||box.smtp!=="smtp.gmail.com"))throw Error();
+  if(box.auth==="yandex"&&(!/^[a-f0-9]{32}$/.test(box.clientId)||
+    box.imap!=="imap.yandex.com"||box.smtp!=="smtp.yandex.com"))throw Error();
   if(box.auth==="microsoft"&&(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(box.clientId)||
     box.imap!=="outlook.office365.com"||!["smtp.office365.com","smtp-mail.outlook.com"].includes(box.smtp)))throw Error();
   if(box.auth==="domain"&&(box.imap!=="imap."+domain||box.smtp!=="smtp."+domain))throw Error();
