@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {QueueContext} from "../downloadContext";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownToLine, FileLock2, Paperclip, Pause, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import type {Peer} from "../../core/communities/rooms";
 import {riskMessage} from "../../core/identity/reserve";
@@ -73,7 +74,14 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     task.current=controller;
     return controller;
   }
-  const transfer=(signal:AbortSignal)=>fileTransfer(profile,issuer,device,signal,scope,helper,automatic);
+  const queue=useContext(QueueContext);
+  const transfer=(signal:AbortSignal)=>fileTransfer(profile,issuer,device,signal,scope,helper,automatic,()=>{
+    const s=queue?.snapshot();
+    const r=s?.resources;
+    if(s?.call||s?.budget?.blocked||r?.hold||r?.full)return 0;
+    if(s?.active||s?.limit||r?.weak||r?.flags.some(flag=>flag!=="link"))return 1;
+    return 2;
+  });
   async function refresh(remote=true,automatic=false){
     if(task.current||!active.current)return;
     const c=start();

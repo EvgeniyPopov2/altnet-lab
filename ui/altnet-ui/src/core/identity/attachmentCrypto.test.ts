@@ -294,10 +294,13 @@ describe("Вложения для одного устройства",()=>{
     expect(await fileTransfer("fast",a.person.id,a.device,c.signal).list("list")).toEqual([]);
     expect(await fileTransfer("fast",a.person.id,a.device,c.signal,scope).list("list")).toHaveLength(1);
   });
-  it.each(["fast","anon"] as const)("получает файл от четырёх хранителей, соблюдая лимит профиля %s",async profile=>{
+  it.each([
+    {profile:"fast",large:false},{profile:"anon",large:false},
+    {profile:"fast",large:true},{profile:"anon",large:true}
+  ] as const)("получает файл от четырёх хранителей, профиль $profile, крупный файл $large",async({profile,large})=>{
     const {sender,receiver,a,b}=await pair();
     const ctrl=new AbortController();
-    const raw=new Uint8Array(8*PART+17).fill(81);
+    const raw=new Uint8Array((large?48:8)*PART+17).fill(81);
     const {id,header,bytes}=await sender.encode(raw,"txt");
     const peers=["1","2","3","4","5","6"].map(k=>({id:k.repeat(64),devices:[{id:k.repeat(64),revoked:k==="5"}]}));
     vi.spyOn(accountService,"fileContact").mockReturnValue({box:receiver,check:vi.fn(),owner:b.person.id,signal:ctrl.signal});
@@ -348,9 +351,10 @@ describe("Вложения для одного устройства",()=>{
     const file=await api.receive(offer,()=>{});
     expect(file.size).toBe(1);
     expect(scans).toBe(1);
-    expect(saved).toEqual([0,8]);
-    expect(reads.sort()).toEqual([0,0,1,1,2,2,3,3]);
-    expect(peak).toBe(profile==="fast"?2:1);
+    const parts=large?[0,8,16,24,32,40,48]:[0,8];
+    expect(saved).toEqual(parts);
+    expect(reads.sort()).toEqual([0,1,2,3].flatMap(i=>parts.map(()=>i)));
+    expect(peak).toBe(large||profile==="fast"?2:1);
   });
   it.each(["blocked","unavailable","clean","tamper","lock","disconnect"])("докачка и локальная выдача, сценарий %s",async(mode)=>{
     const {a,b,receiver,sender}=await pair();

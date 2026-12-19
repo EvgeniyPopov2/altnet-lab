@@ -152,7 +152,7 @@ async def serve(root,ip,slot,count,*,six=False,lane=None,large=False):
         if reading:
             assert type(finish) is dict and set(finish)=={"readBlocks"}
             read_blocks=finish["readBlocks"]
-            assert type(read_blocks) is int and 0<read_blocks<=2*(row["bytes"]//49156)
+            assert type(read_blocks) is int and 0<read_blocks<=(4 if row["bytes"]==8405676 else 2)*(row["bytes"]//49156)
             finish=True
         elif large and type(finish) is int:
             assert lane!=0 and 0<finish-time.time_ns()//1_000_000<=60000

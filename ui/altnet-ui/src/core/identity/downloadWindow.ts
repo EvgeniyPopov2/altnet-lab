@@ -6,6 +6,8 @@ export class InterruptedRead extends Error {
   constructor(){super("Связь прервалась. Полученные части сохранены.");}
 }
 
+export type RangeSample={slowest:number;stalled:boolean};
+
 function delay(ms:number,signals:AbortSignal[]){
   return new Promise<void>((resolve,reject)=>{
     const clear=()=>{for(const signal of signals)signal.removeEventListener("abort",stop);};
@@ -23,9 +25,8 @@ function delay(ms:number,signals:AbortSignal[]){
 export class DownloadWindow {
   readonly times=new Map<Provider,ReadTiming>();
   private rates=new Map<Provider,number>();
-  private slowest=Infinity;
+  private sample:RangeSample={slowest:Infinity,stalled:false};
   private width=8;
-  private stalled=false;
   private attempts=0;
   private retryBudget=12;
   private deadline=0;
@@ -43,16 +44,18 @@ export class DownloadWindow {
     return Math.min(this.width,remaining);
   }
 
-  order(peers:Provider[]){
+  order(peers:Provider[],pending?:(p:Provider)=>number,bytes=1){
     // После первого диапазона оцениваем по одному новому маршруту за
     // диапазон вместо лишних тестовых скачиваний. Порядок равных стабилен.
-    if(!this.rates.size)return peers.slice();
-    const unknown=peers.find(p=>!this.rates.has(p));
-    const score=(p:Provider)=>p===unknown?Infinity:this.rates.get(p)??0;
+    const queued=(p:Provider)=>pending?.(p)??0;
+    if(!this.rates.size)return peers.slice().sort((a,b)=>queued(a)-queued(b));
+    const unknown=peers.find(p=>!this.rates.has(p)&&!queued(p));
+    // Оценка времени до результата учитывает байты уже в очереди.
+    const score=(p:Provider)=>p===unknown?Infinity:(this.rates.get(p)??0)/(bytes+queued(p));
     return peers.slice().sort((a,b)=>score(b)-score(a));
   }
 
-  async measure(peer:Provider,bytes:number,read:()=>Promise<ArrayBuffer>){
+  async measure(peer:Provider,bytes:number,read:()=>Promise<ArrayBuffer>,sample=this.sample){
     this.check();
     const start=performance.now();
     let data:ArrayBuffer;
@@ -60,7 +63,7 @@ export class DownloadWindow {
     catch(error){
       this.check();
       if(error instanceof InterruptedRead){
-        this.stalled=true;
+        sample.stalled=true;
         this.rates.set(peer,0);
         this.times.delete(peer);
       }
@@ -72,18 +75,17 @@ export class DownloadWindow {
     const previous=this.rates.get(peer);
     const average=previous?(previous+rate)/2:rate;
     this.rates.set(peer,average);
-    this.slowest=Math.min(this.slowest,average);
+    sample.slowest=Math.min(sample.slowest,average);
     return data;
   }
 
   // Уменьшаем порцию после обрыва или при прогнозе дольше 10 с.
   // Два разных порога защищают от колебаний размера на границе.
-  advance(bytesPerBlock:number){
-    const ms=this.width*bytesPerBlock/this.slowest;
-    if(this.stalled||ms>10000)this.width=Math.max(1,this.width/2);
+  advance(bytesPerBlock:number,sample=this.sample){
+    const ms=this.width*bytesPerBlock/sample.slowest;
+    if(sample.stalled||ms>10000)this.width=Math.max(1,this.width/2);
     else if(ms<4200)this.width=Math.min(8,this.width*2);
-    this.slowest=Infinity;
-    this.stalled=false;
+    this.sample={slowest:Infinity,stalled:false};
     this.attempts=0;
   }
 

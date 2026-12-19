@@ -91,7 +91,8 @@ def exercise_pool(apps,directory,config,uid,hashes,offer,wait_all,closed,event,s
     assert all(x is True for x in wait_all((3,4,5),"closed",150).values())
 
 
-def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False,compare=False,adaptive=False,reading=False):
+def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=False,compare=False,adaptive=False,reading=False,pipeline=False):
+    assert not pipeline or reading
     assert not reading or adaptive
     assert not adaptive or (large and not compare)
     assert not compare or large
@@ -100,9 +101,9 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
     file=directory/"duty.json"
     assert not file.exists()
     six.prepare(directory)
-    size=(64 if adaptive else 32)*1024**2+1 if large else 8400001
+    size=(64 if adaptive and not pipeline else 32)*1024**2+1 if large else 8400001
     blocks=1+(size-1)//(4*WIDTH-16)
-    if large:assert blocks==(342 if adaptive else 171)
+    if large:assert blocks==(342 if adaptive and not pipeline else 171)
     package=json.loads((directory/"manifest.json").read_text("utf-8"))
     sha=package["entries"]["Browser/altnet-linux/keeper_service.py"]
     assert hashlib.sha256((HERE.parent/"browser/tor-browser/linux/keeper_service.py").read_bytes().replace(b"\r\n",b"\n")).hexdigest()==sha
@@ -239,9 +240,14 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                 # резервы не активированы. Один получатель восстанавливает
                 # обрыв при ровно четырёх ролях, другой выбирает из шести.
                 totals={j:0 for j in LANES}
-                for host,roles,schedule in ((2,[0,1,4,5],"adaptive"),(3,list(LANES),"routes")):
+                cases=[(2,[0,1,4,5],"adaptive"),(3,list(LANES),"routes")]
+                if pipeline:
+                    # Одинаковые файл и шесть служб, разные чистые профили.
+                    # Чередование снимает преимущество первого запуска.
+                    cases=[(n,list(LANES),s) for n,s in ((2,"routes"),(2,"pipeline"),(3,"pipeline"),(3,"routes"))]
+                for host,roles,schedule in cases:
                     closed()
-                    event("reading",host)
+                    event("reading",dict(host=host,schedule=schedule) if pipeline else host)
                     with worker(apps[host],directory,dict(config(2),address=hello[host+6]["ip"],
                                 read=roles,order=uid,schedule=schedule)) as (_,receive):
                         row=receive()
@@ -264,7 +270,10 @@ def verify(directory,delivery,*,anticipate=False,refill=False,pool=False,large=F
                     for j,n in parts.items():
                         assert 0<n<=blocks
                         totals[j]+=n
-                    event("received"+str(host),row)
+                    if pipeline:
+                        assert (row["overlapSeconds"]>0)==(schedule=="pipeline")
+                        assert (row["overlapCount"]>0)==(schedule=="pipeline")
+                    event("received"+str(host)+(schedule if pipeline else ""),row)
                 for j in LANES:offer(j,"finish",dict(readBlocks=totals[j]))
                 assert all(x is True for x in wait_all(LANES,"closed",420).values())
                 stack.close()

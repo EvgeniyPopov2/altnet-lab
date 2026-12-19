@@ -1,3 +1,4 @@
+import {readRanges,routeLoad,type ReadSlots} from "./rangeReader";
 import {DownloadWindow,InterruptedRead} from "./downloadWindow";
 import {STRIPE_MIN,stripeWidth,threshold,assemble,validPlan,collectPair,recoverLane,type Provider,type Plan} from "./stripes";
 import {replacement} from "./reserve";
@@ -31,7 +32,7 @@ export type Progress = (stage:Stage,current?:number,total?:number)=>void;
 const kindsByType = (type:string) => (Object.keys(kinds) as FileKind[]).find(k=>kinds[k]===type);
 const decoder=new TextDecoder("utf-8",{fatal:true});
 
-export function fileTransfer(profile:Profile,issuer:string,device:string,signal:AbortSignal,scope="dm",helper?:Peer,automatic=false) {
+export function fileTransfer(profile:Profile,issuer:string,device:string,signal:AbortSignal,scope="dm",helper?:Peer,automatic=false,slots?:ReadSlots) {
   const {owner,check,box,signal:session}=accountService.fileContact(profile,issuer,device);
   const history=observation(session,profile);
   if(helper?.id===issuer)throw Error("Хранитель должен быть другим участником.");
@@ -171,6 +172,20 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     let options=sources.slice();
     const window=new DownloadWindow(guard,[session,signal]);
     const direct=helper??{id:issuer,device};
+    if(automatic&&wire>=STRIPE_MIN&&options.some(p=>p.lane!==undefined)){
+      const lanes=options.some(p=>p.lane!==undefined&&p.lanes===6)?6:3;
+      const reads=readRanges({peers:options,lanes,from,total,window,slots,check:guard,load:routeLoad(session,profile),
+        read:(p,part,span)=>remote(p,"pull",{id,part,...(span>1?{span}:{}),origin})});
+      for await(const {part,span,pair,sources} of reads){
+        guard();
+        if(part!==from||sources.some(p=>!trusted(profile,p)))throw Error("Изменились права на получение.");
+        const data=assemble(pair,Math.min(span*unit,wire-part*unit),lanes);
+        yield {part,span,data};
+        from+=span;
+      }
+      // При нехватке ролей продолжаем только с первой несобранной порции.
+      options=options.filter(p=>p.lane===undefined);
+    }
     for(let part=from;part<total;){
       const span=profile==="anon"||total>342||options.some(p=>p.lane!==undefined)?window.span(total-part):1;
       const req={id,part,...(span>1?{span}:{})};

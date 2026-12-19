@@ -426,10 +426,72 @@ class Run:
             for task in active:task.cancel()
             await asyncio.gather(*active,return_exceptions=True)
 
+    async def pipeline(self,proc,providers,i):
+        active={}
+        spans=[]
+        requested={}
+        completed={}
+        pos=0
+        try:
+            while True:
+                out=await asyncio.wait_for(asyncio.to_thread(proc.stdout.read,1),50)
+                assert len(out)==1
+                op=out[0]
+                if op==253:
+                    assert not active and pos==self.total and not requested and not completed
+                    assert not proc.wait(timeout=20)
+                    return spans
+                if op==254:
+                    span=int.from_bytes(proc.stdout.read(1),"big")
+                    assert requested.pop(pos)==span and len(completed.pop(pos))==4
+                    size=min(self.wire-pos*store.CHUNK,span*store.CHUNK)
+                    data=proc.stdout.read(size)
+                    assert len(data)==size
+                    assert self.local(7,6,"append",data,id=i,part=pos)==b"ok"
+                    pos+=span
+                    spans.append(span)
+                    emit(progress=pos,lane="reader")
+                elif op==255:
+                    assert active
+                    ready,_=await asyncio.wait(active,return_when=asyncio.FIRST_COMPLETED)
+                    task=next(iter(ready))
+                    lane,part=active.pop(task)
+                    data=task.result()
+                    if data is None:proc.stdin.write(bytes([lane+128]))
+                    else:
+                        assert len(data)==requested[part]*store.width_of(6)
+                        completed[part].add(lane)
+                        proc.stdin.write(bytes([lane])+data)
+                    proc.stdin.flush()
+                else:
+                    lane=op
+                    span,part=struct.unpack(">BH",proc.stdout.read(3))
+                    assert lane in providers and len(active)<2 and all(x[0]!=lane for x in active.values())
+                    assert pos<=part<self.total and 1<=span<=min(8,self.total-part)
+                    if part not in requested:
+                        assert part==pos+sum(requested.values()) and len(requested)<2
+                        requested[part]=span
+                        completed[part]=set()
+                    assert span==requested[part] and lane not in completed[part]
+                    req=dict(mode="forward",id=i,origin=self.tags[6],part=part,span=span)
+                    active[asyncio.create_task(self.get(7,providers[lane],**req))]=(lane,part)
+        except BaseException:
+            if proc.poll() is None:proc.kill()
+            proc.wait(timeout=10)
+            raise
+        finally:
+            for task in active:task.cancel()
+            await asyncio.gather(*active,return_exceptions=True)
+
     async def download(self,i,h,providers,lanes,schedule=None):
         live=sorted(providers)
         proc=codec(dict(self.cfg['crypto'],action="receive",ids=live,id=i,header=h,size=self.size,lanes=lanes,schedule=schedule))
         self.local(7,6,"start",id=i,header=h)
+        if schedule=="pipeline":
+            assert len(live)==lanes==6
+            spans=await self.pipeline(proc,providers,i)
+            return dict(bytes=self.size,blocks=self.total,receivedFrom=live,providers=providers,
+                        sha256=True,gcm=True,verifiedHeader=True,spans=spans)
         pos=0
         spans=[]
         while pos<self.total:

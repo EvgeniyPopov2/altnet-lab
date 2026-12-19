@@ -56,7 +56,7 @@ async def main():
     c.open_peer=open_peer
     active=peak=requests=retries=0
     schedule=cfg.get("schedule")
-    if schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed","adaptive","routes")
+    if schedule:assert six and cfg.get("large") and k==7 and schedule in ("sliding","fixed","adaptive","routes","pipeline")
     current=contextvars.ContextVar("current",default=None)
     cut={}
     failures=[]
@@ -85,6 +85,9 @@ async def main():
             return await read(reader,count,background)
         resources.read=fault
 
+    # Измеряем пересечение времени жизни реальных билетов чтения.
+    started={}
+    overlap=[]
     async def client_read(j,q):
         # Тот же диспетчер билетов и лимитов, что у WorkspaceRecords.
         # Без циклов повтора тестового транспорта.
@@ -95,6 +98,15 @@ async def main():
         try:
             ticket=(await c.copies.command(dict(arg,query=q)))["ticket"]
         finally:current.reset(token)
+        assert all(k[0]!=j for k in started)
+        started[key]=time.monotonic()
+        try:return await await_ticket(key,arg,ticket)
+        finally:
+            start=started.pop(key)
+            for other,since in started.items():
+                if key[1]!=other[1]:overlap.append(time.monotonic()-max(start,since))
+
+    async def await_ticket(key,arg,ticket):
         data=bytearray()
         while True:
             if not data:await asyncio.sleep(.12)
@@ -121,7 +133,7 @@ async def main():
         nonlocal retries
         assert who==k
         if "span" in q:q["batch"]=1
-        if schedule in ("adaptive","routes") and q.get("mode")=="forward":return await client_read(j,q)
+        if schedule in ("adaptive","routes","pipeline") and q.get("mode")=="forward":return await client_read(j,q)
         attempts=24 if resilient else 7
         deadline=time.monotonic()+180
         for seq in range(attempts):
@@ -230,7 +242,7 @@ async def main():
                     assert j in helpers
                     [row]=json.loads(await get(7,j,mode="index"))
                     return row
-                if schedule in ("sliding","adaptive","routes"):
+                if schedule in ("sliding","adaptive","routes","pipeline"):
                     slots=asyncio.Semaphore(2)
                     async def limited(j):
                         async with slots:return await read_index(j)
@@ -245,14 +257,18 @@ async def main():
                     if providers:assert header==row["header"]
                     else:header=row["header"]
                     providers[lane]=j
-                assert len(providers)==(2 if pool else 6 if schedule=="routes" else 4)
+                assert len(providers)==(2 if pool else 6 if schedule in ("routes","pipeline") else 4)
                 result=await a.download(cfg["order"],header,providers,3 if pool else 6,schedule)
             else:result=await a.pair(cfg["offline"])
             assert c.copies.incomingBytes>=a.total*196624
             stats={}
             if schedule:
                 assert not active and peak==2
-                if schedule=="routes":
+                if schedule in ("routes","pipeline"):
+                    assert not started
+                    if schedule=="pipeline":assert overlap and sum(overlap)>0
+                    else:assert not overlap
+                    stats.update(overlapCount=len(overlap),overlapSeconds=round(sum(overlap),3))
                     assert len(complete)==4*len(result["spans"])
                     assert requests==6+len(complete)+len(failures)
                     stats["failures"]=len(failures)
@@ -265,7 +281,7 @@ async def main():
                     result["resume"]=dict(block=cut["key"][1],span=cut["key"][2],prefix=cut["prefix"],
                                           seconds=cut["resumed"],repeats=len(failures),unique=len(complete))
                 else:assert requests==4+4*((a.total+7)//8)
-                if schedule in ("adaptive","routes"):
+                if schedule in ("adaptive","routes","pipeline"):
                     # Только номера ролей и объём успешных чтений, без адресов.
                     blocks={j:sum(span for slot,_,span in complete if slot==j) for j in cfg["read"]}
                     assert sum(blocks.values())==a.total*4

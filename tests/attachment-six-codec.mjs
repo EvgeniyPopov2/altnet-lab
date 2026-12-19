@@ -4,6 +4,7 @@ import {createHash} from "node:crypto";
 import {attachmentCrypto,PART} from "../ui/altnet-ui/src/core/identity/attachmentCrypto";
 import {keypair,fingerprint} from "../ui/altnet-ui/src/core/identity/accountCrypto";
 import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
+import {readRanges,routeLoad} from "../ui/altnet-ui/src/core/identity/rangeReader";
 import {DownloadWindow,InterruptedRead} from "../ui/altnet-ui/src/core/identity/downloadWindow";
 import {assemble,collectPair,recoverLane,stripeWidth} from "../ui/altnet-ui/src/core/identity/stripes";
 
@@ -157,6 +158,59 @@ async function main(){
   // Сопоставляем прежние фиксированные пары с очередью из клиента.
   // В обоих случаях реальные чтения идут через установленный транспорт.
   const peers=ids.map(lane=>({lane,lanes:6,id:String(lane),device:String(lane)}));
+  // Двоичный канал стенда. Генератор клиента сам задаёт смещения,
+  // роли, порядок и паузы. Запись выдаём только после проверки GCM.
+  if(cfg.schedule==="pipeline"){
+    if(cfg.lanes!==6||peers.length!==6)throw Error();
+    const waiting=new Map();
+    let notify;
+    const queue=readRanges({peers,from:0,total,lanes:6,window:new DownloadWindow(()=>{}),check:()=>{},
+      load:routeLoad(new AbortController().signal,"fast"),
+      read:(p,part,span)=>new Promise((resolve,reject)=>{
+        if(waiting.has(p.lane)||waiting.size>=2)throw Error();
+        waiting.set(p.lane,{resolve,reject,span});
+        write(Buffer.from([p.lane,span,part>>8,part&255]));
+        notify?.();
+      })});
+    let pos=0;
+    for(;;){
+      let ready=false;
+      const next=queue.next();
+      const finish=()=>{ready=true;notify?.();};
+      next.then(finish,finish);
+      while(!ready){
+        await new Promise(resolve=>setImmediate(resolve));
+        if(ready)break;
+        if(!waiting.size){
+          await new Promise(resolve=>{notify=resolve;});
+          notify=undefined;
+          continue;
+        }
+        write(Buffer.from([255]));
+        const code=read(1)[0],lane=code&127,job=waiting.get(lane);
+        if(!job)throw Error();
+        waiting.delete(lane);
+        if(code>=128)job.reject(new InterruptedRead());
+        else job.resolve(Uint8Array.from(read(w*job.span)).buffer);
+      }
+      const result=await next;
+      if(result.done)break;
+      const {part,span,pair}=result.value;
+      if(part!==pos)throw Error();
+      const batch=assemble(pair,Math.min(span*PART,size-pos*PART)+16*span,6);
+      for(let j=0;j<span;j++){
+        const plain=await decrypt(pos+j,batch.slice(j*unit,(j+1)*unit));
+        digest.update(plain);
+        plain.fill(0);
+      }
+      write(Buffer.from([254,span]));
+      write(batch);
+      pos+=span;
+    }
+    if(waiting.size||pos!==total||"cidv1-sha256-"+digest.digest("hex")!==meta.cid)throw Error();
+    write(Buffer.from([253]));
+    return;
+  }
   const times=new Map();
   const adaptive=["adaptive","routes"].includes(cfg.schedule)?new DownloadWindow(()=>{}):undefined;
   async function scheduled(span){
