@@ -20,7 +20,7 @@ window.startFixture=(b64)=>{
     watch:async()=>{
       const reader=privateFilm(raw.length,async(i,n)=>{
         window.reads.push([i,n]);
-        await new Promise(resolve=>setTimeout(resolve,80));
+        await new Promise(resolve=>setTimeout(resolve,window.delay));
         return raw.slice(i*PART,n*PART).buffer;
       },async x=>x.slice(),()=>{},()=>{window.stops++});
       return {...reader,part:async(...a)=>{
@@ -38,11 +38,12 @@ window.startFixture=(b64)=>{
     b.onResolve({filter:/\/fileTransfer$/},args=>args.importer.endsWith("ContactFiles.tsx")?{path:"stub",namespace:"fixture"}:undefined);
     b.onLoad({filter:/.*/,namespace:"fixture"},()=>({contents:"export const fileTransfer=(...a)=>window.stub(...a),helperDevices=()=>[];"}));
   }}]});
+const slow=process.argv.includes("--slow");
 const engine=process.argv.includes("--firefox")?firefox:chromium;
 const browser=await engine.launch({args:engine===chromium?["--autoplay-policy=no-user-gesture-required"]:[],
   ...(engine===firefox?{firefoxUserPrefs:{"media.autoplay.default":0}}:{})});
 try{
-  for(const [width,height] of [[390,844],[1280,800]]){
+  for(const [width,height] of slow?[[390,844]]:[[390,844],[1280,800]]){
     const page=await browser.newPage({viewport:{width,height}});
     const errors=[],requests=[];
     page.on("pageerror",e=>errors.push(e.message));
@@ -57,6 +58,7 @@ try{
         if(file.path.endsWith(".css"))await page.addStyleTag({content:file.text});
         else await page.addScriptTag({content:file.text});
       }
+      await page.evaluate(delay=>{window.delay=delay;},slow?15000:80);
       await page.evaluate(b=>window.startFixture(b),fixture.toString("base64"));
       const watch=page.locator("[data-film-watch]");
       await watch.waitFor({timeout:8000});
@@ -65,17 +67,37 @@ try{
       const f=page.frameLocator(".cf-movie"),video=f.locator("video"),menu=f.locator("select");
       await video.waitFor({timeout:5000});
       const wait=async test=>{
-        const until=Date.now()+26000;
+        const until=Date.now()+(slow?75000:26000);
         while(Date.now()<until){
           const state=await video.evaluate(v=>({time:v.currentTime,decoded:v.getVideoPlaybackQuality().totalVideoFrames,
             ranges:Array.from({length:v.buffered.length},(_,i)=>[v.buffered.start(i),v.buffered.end(i)]),
-            height:v.videoHeight,error:v.error?.message,paused:v.paused,seeking:v.seeking}));
+            height:v.videoHeight,error:v.error?.message,paused:v.paused,seeking:v.seeking,ended:v.ended}));
           assert.equal(state.error,undefined);
           if(test(state))return state;
           await page.waitForTimeout(100);
         }
         throw Error("Нет ожидаемого воспроизведения");
       };
+      if(slow){
+        // 15 с на один запрос. После старта считаем голодание буфера на всём ролике.
+        await video.evaluate(v=>{
+          window.starved=0;
+          v.addEventListener("waiting",()=>{if(v.currentTime>.1&&!v.ended)window.starved++;});
+        });
+        const end=await wait(s=>s.ended);
+        const stalls=await video.evaluate(()=>window.starved);
+        const stats=await page.evaluate(()=>({reads:window.reads,parts:window.parts}));
+        assert(end.time>=47.9&&end.decoded>=550&&end.height===120);
+        assert.equal(stalls,0);
+        assert.deepEqual(stats.parts,[0,8,16,24,32,40].map(n=>[n,0]));
+        assert.deepEqual(stats.reads,[[0,1],[1,2]]);
+        await page.getByText("Закрыть просмотр").click();
+        await page.waitForFunction(()=>window.stops===1);
+        assert.deepEqual(errors,[]);
+        assert.deepEqual(requests,[]);
+        console.log(JSON.stringify({engine:engine.name(),width,end,stalls,...stats,closed:true}));
+        continue;
+      }
       const first=await wait(s=>s.time>.2&&s.decoded>0&&s.ranges[0]?.[1]>15);
       assert(first.time<8&&first.height===180);
       // На широком экране проходим две границы непрерывно, в режиме «Авто».
