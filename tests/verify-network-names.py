@@ -117,8 +117,17 @@ try:
    send(json.loads(subprocess.check_output(script(q["seat"],'export'))))
    continue
   elif op=='pool':
-   assert all(proc.poll() is None for proc in active.values()),"Одна из тестовых служб завершилась"
-   send({k:json.loads(subprocess.check_output(script(k,'status'))) for k in active})
+   rows={k:json.loads(subprocess.check_output(script(k,'status'))) for k in active}
+   for k,proc in active.items():
+    # После подтверждённого вывода обе задачи службы штатно завершаются.
+    # Читаем защищённый журнал и разрешаем только такой выход с кодом 0.
+    rc=proc.poll()
+    if rc is not None:
+     assert rc==0,(k,rc)
+     rows[k]=json.loads(subprocess.check_output(script(k,'status')))
+     assert rows[k]["retired"] and not rows[k]["voting"],k
+     rows[k]["retiredExit"]=True
+   send(rows)
    continue
   elif op=='resume':
    assert q["seat"] not in active
@@ -182,6 +191,35 @@ for line in sys.stdin:
  if q["op"]=="load":
   net=client_network(q["config"])
   send(len(net.steps));continue
+ if q["op"]=="measure":
+  # Один и тот же закреплённый адрес, чистое состояние и проверка от корня
+  # в каждом прогоне. Считаем байты сообщений с разделителем до TLS.
+  row=q["row"]
+  assert row in seeds
+  class Meter(Transport):
+   requests=sent=received=0
+   async def fetch(self, target, job):
+    assert job["op"]=="entrances" and target==row
+    self.requests+=1
+    self.sent+=len(text(job))+1
+    result=await super().fetch(target,job)
+    self.received+=len(text(result))+1
+    return result
+  async def measure():
+   start=time.perf_counter()
+   clean=Network(dict(base,candidates=[row]))
+   route=Meter(clean,q["profile"])
+   route.compact=q["compact"]
+   await refresh_entries(clean,route)
+   elapsed=round((time.perf_counter()-start)*1000,2)
+   ready=clean.view==q["head"] and len(clean.steps)==13 and row["key"] in clean.keys
+   if ready and q["profile"]=="fast":
+    answer=await query(clean,Transport(clean,"fast"),"evgeniy")
+    assert len(answer["votes"])==5 and all(clean.ballot(v)["owner"]==q["owner"] for v in answer["votes"])
+   return dict(ms=elapsed,compact=route.compact,requests=route.requests,sent=route.sent,
+               received=route.received,ready=ready,remote=row["host"]!=route.source)
+  send(asyncio.run(measure()))
+  continue
  if q["op"]=="seed":
   net=Network(dict(base,candidates=seeds if len(seeds)>12 else seeds[:1]))
   asyncio.run(refresh_entries(net,Transport(net,q["profile"])))
@@ -293,6 +331,33 @@ def extend_history(services,users,extra,future,published,new,wait_for,submit,bef
     return latest,sorted(active)
 
 
+def measure_history(users, current, owner, result):
+    from statistics import median
+    samples = []
+    row = current.trail()[-1]["row"]
+    for i, user in enumerate(users):
+        for run in range(6):
+            order = (False, True) if run%2 == 0 else (True, False)
+            for compact in order:
+                item = user.call("measure", profile="fast", compact=compact, row=row, head=current.view, owner=owner)
+                assert item["ready"] and item["requests"]==(1 if compact else 2),item
+                samples.append(dict(item, vm=i+1))
+                # Пауза между независимыми запусками вне замера. Лимиты службы не меняются.
+                time.sleep(.4)
+    result["coldSync"] = samples
+    for compact in (False, True):
+        group = [s for s in samples if s["compact"]==compact and s["remote"]]
+        assert len(group)==12
+        step(f"cold sync compact={compact}: {median(s['ms'] for s in group)} ms, "
+             f"{median(s['sent']+s['received'] for s in group)} application bytes across VMs")
+    tor = []
+    for compact in (False, True, True, False):
+        item=users[0].call("measure", profile="anon", compact=compact, row=row, head=current.view, owner=owner)
+        tor.append(item)
+    result["onionSync"]=tor
+    step(f"Tor cold sync: {sum(item['ready'] for item in tor)}/4 reached verified head")
+
+
 def archive_turnover(services, users, wait_for, submit, before, fresh, result, config):
     """После восьмой замены ещё пять добровольцев из того же большого резерва."""
     from network_names import client_network
@@ -306,6 +371,7 @@ def archive_turnover(services, users, wait_for, submit, before, fresh, result, c
         def ready(data):
             return len(data)==22-number and all(s["changes"]==number and s["confirmed"]==2 and
                 s["archived"]==2 and s["checkpoints"]==number//12 and s["pending"]==number%12 and
+                s["openRows"]==number%12 and not s["obsoleteReserves"] and
                 0<s["archiveBytes"]<s["rawBytes"] for s in data.values())
         rows = wait_for(ready,"archive "+str(number),160)
         result["swaps"].append(round(time.monotonic()-start,1))
@@ -342,7 +408,9 @@ def archive_turnover(services, users, wait_for, submit, before, fresh, result, c
     assert all(r["stored"]*2<r["original"] for r in stats)
     result.update(checkpoints=1,pending=1,oldOwnersAfterCheckpoint=2,postRestartNames=2,
                   secondPageVoted=True,restartedVMs=3,archiveSizes=stats,signedExport=True)
+    result.update(openRows=1,obsoleteReserves=0)
     step("three services restarted on three VMs, old owner protected, final spare ready")
+    measure_history(users,current,before["owners"][0],result)
     return latest
 
 
@@ -626,7 +694,8 @@ def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False,archive=Fal
             step("former owners checked while old voter offline")
             # Проверка возврата устаревшего процесса с его исходным журналом.
             assert services[old[0]].call("resume",seat=old[1])
-            states=wait_pool(lambda rows: stable(rows,1,2) and rows[old]["retired"],"stale voter")
+            states=wait_pool(lambda rows: stable(rows,1,2) and rows[old].get("retiredExit"),"stale voter")
+            result["retiredExit"]=True
             assert not states[old]["voting"]
             result.update(retiredReadOnly=True,oldBindingsPreserved=True)
             current=sorted((members[both.index(pos)]["key"],pos) for pos,s in states.items() if s["voting"])

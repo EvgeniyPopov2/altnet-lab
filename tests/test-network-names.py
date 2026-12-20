@@ -573,6 +573,123 @@ class TestAutoNames(unittest.TestCase):
             self.assertEqual(w.saved, pairs)
             self.assertEqual(sum(len(w.receipt_page(net.root,i)) for i in range(0,257,4)),257)
 
+    def test_partial_archive_and_compact_catchup(self):
+        from network_names import LIMIT, expand_receipt
+        from name_witness import service_network
+        from unittest.mock import patch
+        self.grow(1)
+        for i in range(9):
+            now = self.now + 301*(i//4)
+            with patch("time.time", return_value=now):
+                ticket = self.ticket(f"store{i}",Ed25519PrivateKey.generate(),Ed25519PrivateKey.generate(),now)
+                self.assertEqual(asyncio.run(query(self.net,self.client,f"store{i}",ticket))["state"],"confirmed")
+        self.sync()
+        provider = self.w[-1]
+        step = self.handover(self.w[0])
+        path = self.paths[0].parent/"joining"
+        row = dict(**initialize(path),host="200::99",port=17916,onion="g"*56+".onion")
+        config = dict(provider.net.publication(),candidates=[row])
+        newcomer = Witness(path,service_network(config))
+        self.addCleanup(newcomer.close)
+        request = dict(op="receipts",version=self.net.root,offset=0,compact=1)
+        with self.assertRaises(ValueError):
+            provider.handle(request,0)
+        data = provider.handle(request,0,True)
+        self.assertFalse(data["more"])
+        self.assertEqual(len(data["batch"]),9)
+        self.assertLess(len(text(data)),LIMIT)
+        for item in data["batch"]:
+            self.assertEqual(expand_receipt(newcomer.net,self.net.root,item),provider.saved[item[0]][1])
+        class Peer:
+            def __init__(self,result):
+                self.result = result
+            async def call(self, key, job):
+                return self.result
+        import copy
+        for bad in ("owner","skip","duplicate","signature","empty","slot"):
+            page = copy.deepcopy(data)
+            batch = page["batch"]
+            if bad=="owner": batch[0][1] = hashed("fake")
+            if bad=="skip": batch.pop()
+            if bad=="duplicate": batch[1] = batch[0]
+            if bad=="signature": batch[0][2][0][-1] = batch[0][2][1][-1]
+            if bad=="empty": page = dict(batch=[],more=True)
+            if bad=="slot": batch[0][2][0][0] = -1
+            with self.assertRaises((ValueError,InvalidSignature)):
+                asyncio.run(newcomer.catch_up(Peer(page),provider.key,step))
+            self.assertEqual(newcomer.net.root,newcomer.net.view)
+            self.assertEqual(newcomer.db.execute("SELECT count(*) FROM saved").fetchone()[0],0)
+        asyncio.run(newcomer.catch_up(Peer(data),provider.key,step))
+        self.assertEqual(newcomer.saved,provider.saved)
+
+    def test_batch_does_not_change_trust_or_leak_owner(self):
+        from network_names import refresh_entries, LIMIT
+        import copy
+        self.grow(2)
+        self.handover(self.w[0])
+        self.handover(self.w[1],42)
+        provider = self.w[-1]
+        message = dict(op="entrances",view=self.net.root,compact=1)
+        batch = provider.handle(message,0)
+        self.assertEqual(len(batch["series"]),2)
+        self.assertLess(len(text(batch)),LIMIT)
+        self.assertLess(len(text(batch)),len(text(provider.handle(dict(op="entrances",view=self.net.root),0))))
+        class Peer:
+            profile="fast"
+            async def call(self,key,job):
+                assert set(job)=={"op","view"} and job["op"]=="entrances"
+                return payload
+        for damage in ("signature","skip","old","slot","pin","order","extra",None):
+            cold = Network(self.config)
+            payload = copy.deepcopy(batch)
+            moves = payload["series"]
+            if damage=="signature": moves[-1][-1][0]=moves[-1][-1][1]
+            if damage=="skip": moves.pop(0)
+            if damage=="old": moves[0][0]=False
+            if damage=="slot": moves[1][-1][1][0]=-1
+            if damage=="pin": moves[-1][1]["port"]+=1
+            if damage=="order": moves.reverse()
+            if damage=="extra": payload["moves"]=[]
+            asyncio.run(refresh_entries(cold,Peer()))
+            self.assertEqual(cold.view,cold.root if damage else provider.net.view)
+        for w in self.w:
+            if w.net.view == provider.net.view:
+                self.assertEqual(w.db.execute("SELECT count(*) FROM reserve WHERE view<>?",(w.net.view,)).fetchone()[0],0)
+
+    def test_pre_compaction_transport_and_incomplete_reply(self):
+        from network_names import Transport
+        class Old(Transport):
+            def __init__(self,net,partial):
+                self.profile="fast"
+                self.net=net
+                self.count=0
+                self.partial=partial
+                self.legacy_until={}
+            async def fetch(self,row,request):
+                self.count+=1
+                if "compact" in request:
+                    raise asyncio.IncompleteReadError(self.partial,None)
+                return dict(moves=[])
+        for partial in (b"",b"bad"):
+            peer=Old(self.net,partial)
+            job=peer.call(self.w[0].key,dict(op="entrances",view=self.net.root))
+            if partial:
+                with self.assertRaises(asyncio.IncompleteReadError):
+                    asyncio.run(job)
+                self.assertEqual(peer.count,1)
+            else:
+                self.assertEqual(asyncio.run(job),dict(moves=[]))
+                self.assertEqual(peer.count,2)
+                key = self.w[0].key
+                request = dict(op="entrances",view=self.net.root)
+                asyncio.run(peer.call(key,request))
+                self.assertEqual(peer.count,3)
+                asyncio.run(peer.call(self.w[1].key,request))
+                self.assertEqual(peer.count,5)
+                peer.legacy_until[(key,"entrances")]=0
+                asyncio.run(peer.call(key,request))
+                self.assertEqual(peer.count,7)
+
     def test_compressed_record_bounds(self):
         import zlib
         from name_witness import pack, unpack
@@ -658,10 +775,63 @@ class TestAutoNames(unittest.TestCase):
                 read_archive(db,Network(self.config))
             self.assertEqual(db.execute("SELECT step FROM changes").fetchone()[0],data)
 
+    def append_change(self,w,keys,i):
+        from network_names import HANDOVER, transition
+        p = self.paths[-1].parent/("spare"+str(i))
+        row = dict(**initialize(p), host=f"200::{100+i}", port=17916,
+                   onion="z"*54+chr(97+i//26)+chr(97+i%26)+".onion")
+        from cryptography.hazmat.primitives import serialization
+        keys[row["key"]] = serialization.load_pem_private_key((p/"vote.pem").read_bytes(), password=None)
+        net = w.net
+        snapshot, _ = w.checkpoint()
+        old = net.keys[7]
+        head = transition(net.view, old, row, snapshot)
+        signatures = [signed(keys[k], HANDOVER, dict(witness=k, change=head)) for k in net.keys[:5]]
+        w.install(dict(old=old, row=row, snapshot=snapshot, signatures=signatures))
+
+    def test_ten_closed_intervals_and_cold_sync(self):
+        from network_names import LIMIT, expand_move
+        self.grow(1)
+        w = self.w[-1]
+        keys = {x.key:x.signer for x in self.w}
+        for key in w.net.keys[:5]:
+            value = dict(net=w.net.view,witness=key,name=name_hash("original"),
+                         owner=hashed("original"),epoch=7,until=0,seq=1)
+            w.absorb(key, [[1,signed(keys[key],ROTATED,value)]])
+        for i in range(121):
+            self.append_change(w,keys,i)
+            count = w.db.execute("SELECT count(*) FROM changes").fetchone()[0]
+            self.assertEqual(count,(i+1)%12)
+        head = w.net.view
+        w.close()
+        w = self.w[-1] = Witness(self.paths[-1],Network(self.config))
+        self.assertEqual(w.db.execute("SELECT count(*) FROM checkpoints").fetchone()[0],10)
+        self.assertEqual(w.net.view,head)
+        proof = w.answer(name_hash("original"))
+        self.assertEqual(len(proof),5)
+        self.assertEqual({w.net.ballot(s)["owner"] for s in proof},{hashed("original")})
+        # Обе формы ответа передают одну и ту же проверяемую историю.
+        counts = []
+        for options in ({},{"compact":1}):
+            cold = Network(self.config)
+            count = 0
+            while cold.view != head:
+                result = w.handle(dict(op="entrances",view=cold.view,**options),0)
+                self.assertLessEqual(len(text(result).encode())+1,LIMIT)
+                batch = result["series" if options else "moves"]
+                self.assertTrue(batch)
+                for item in batch:
+                    cold.advance(expand_move(cold,item) if options else item)
+                count += 1
+            self.assertEqual(cold.checkpoints,w.net.checkpoints)
+            self.assertEqual(cold.trail(),w.net.trail())
+            counts.append(count)
+        self.assertLess(counts[1],counts[0])
+
     def test_multiple_checkpoints_reopen_tampering_and_rollback(self):
         import copy
         import io
-        from network_names import (client_network, HANDOVER, transition, read_config, read_request,
+        from network_names import (client_network, read_config, read_request,
                                    response_lines, LOCAL_LIMIT)
         self.grow(1)
         w = self.w[-1]
@@ -681,22 +851,10 @@ class TestAutoNames(unittest.TestCase):
                              epoch=7, until=0, seq=seq)
                 w.absorb(key, [[seq, signed(keys[key], ROTATED, value)]])
 
-        def change(i):
-            p = path.parent/("spare"+str(i))
-            row = dict(**initialize(p), host=f"200::{100+i}", port=17916,
-                       onion="z"*55+chr(97+i)+".onion")
-            from cryptography.hazmat.primitives import serialization
-            keys[row["key"]] = serialization.load_pem_private_key((p/"vote.pem").read_bytes(), password=None)
-            net = w.net
-            snapshot, _ = w.checkpoint()
-            old = net.keys[7]
-            head = transition(net.view, old, row, snapshot)
-            signatures = [signed(keys[k], HANDOVER, dict(witness=k, change=head)) for k in net.keys[:5]]
-            w.install(dict(old=old, row=row, snapshot=snapshot, signatures=signatures))
-
         record("original")
         for i in range(25):
-            change(i)
+            self.append_change(w,keys,i)
+            self.assertEqual(w.db.execute("SELECT count(*) FROM changes").fetchone()[0],(i+1)%12)
             if i == 11:
                 legacy = w.net.publication()
                 legacy["bootstrap"] = legacy.pop("checkpoints")[0]["proof"]
@@ -704,8 +862,8 @@ class TestAutoNames(unittest.TestCase):
                 self.assertEqual(client_network(legacy).view, w.net.view)
                 def legacy_rows():
                     w.db.execute("DROP TABLE archive_tip")
-                    w.db.executemany("UPDATE changes SET step=? WHERE version=?",
-                                     ((text(s),n) for n,s in enumerate(w.net.steps.values(),1)))
+                    w.db.executemany("INSERT OR REPLACE INTO changes(version,step) VALUES(?,?)",
+                                     ((n,text(s)) for n,s in enumerate(w.net.steps.values(),1)))
                     w.db.executemany("UPDATE saved SET proof=? WHERE name=?",
                                      ((text(v[1]),n) for n,v in w.saved.items()))
                 with w.db:
@@ -732,7 +890,23 @@ class TestAutoNames(unittest.TestCase):
                     saved, _, raw, size = read_archive(w.db,Network(self.config))
                     self.assertLess(size, raw//2)
                     self.assertEqual(saved, w.saved)
-                self.assertEqual(w.db.execute("PRAGMA user_version").fetchone()[0],2)
+                self.assertEqual(w.db.execute("PRAGMA user_version").fetchone()[0],3)
+                self.assertEqual(w.db.execute("SELECT count(*) FROM changes").fetchone()[0],0)
+                # Версия 2 дублировала старые решения по одному, заголовок хранился отдельно.
+                from name_witness import pack, summary
+                with w.db:
+                    w.db.executemany("INSERT INTO changes VALUES(?,?)",
+                                     ((n,pack(s)) for n,s in enumerate(w.net.steps.values(),1)))
+                    w.db.executemany("UPDATE checkpoints SET page=? WHERE height=?",
+                                     ((pack(summary(p)),p["height"]) for p in w.net.checkpoints))
+                    w.db.execute("PRAGMA user_version=2")
+                with self.assertRaises(ValueError), w.db:
+                    w.db.execute("UPDATE archive_tip SET height=23")
+                    read_archive(w.db,Network(self.config),upgrade=True)
+                self.assertEqual(w.db.execute("SELECT count(*) FROM changes").fetchone()[0],24)
+                w = reopen()
+                self.assertEqual(w.db.execute("SELECT count(*) FROM changes").fetchone()[0],0)
+                self.assertEqual(w.db.execute("PRAGMA user_version").fetchone()[0],3)
                 record("final")
         w = reopen()
         for name in ("original", "middle", "final"):
@@ -743,6 +917,15 @@ class TestAutoNames(unittest.TestCase):
         self.assertEqual([p["height"] for p in release["checkpoints"]], [12, 24])
         self.assertEqual(len(release["bootstrap"]), 1)
         self.assertGreater(len(text(release)), LOCAL_LIMIT)
+        prefix = release["checkpoints"][0]
+        origin = dict(height=12,head=prefix["head"])
+        starter = dict(release,checkpoints=[prefix],head=prefix["head"],bootstrap=[])
+        self.assertEqual(client_network(starter,release["bootstrap"],release["checkpoints"][1:],origin).view,w.net.view)
+        for bad in (dict(origin,head=w.net.view),dict(origin,height=24),dict(origin,height=12.0)):
+            with self.assertRaises(ValueError):
+                client_network(starter,[],[],bad)
+        with self.assertRaises(ValueError):
+            client_network(starter,release["bootstrap"],[],origin)
         latest = client_network(read_config(text(release).encode()), legacy["bootstrap"])
         self.assertEqual(latest.view, w.net.view)
         frames = list(response_lines(dict(trail=latest.trail(), checkpoints=latest.checkpoints)))

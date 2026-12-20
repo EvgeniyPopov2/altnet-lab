@@ -23,7 +23,8 @@ if __name__ == "__main__":
 from network_names import (LIMIT, LOCAL_LIMIT, client_network, Network, Transport, check, decode, encode, fields,
                            is_hash, parse, signed, text, opened, endpoint, hashed, transition,
                            CHECKPOINT_SIZE, ROSTER_PAGE, PROBE_WORKERS, HANDOVER, PROBE, NOMINATION, verify_group,
-                           base_config, read_config)
+                           HISTORY_BATCH, RECEIPT_BATCH, compact_move, expand_move,
+                           compact_receipt, expand_receipt, base_config, read_config)
 
 
 def public(k):
@@ -144,11 +145,37 @@ def snapshot_hash(records):
     return hashed(text(sorted((name, data[0]) for name, data in records.items())))
 
 
+def closed_interval(net, page):
+    # Ровно одна копия подписей. Данные страницы восстанавливаются из
+    # решений в исходном порядке. Последнее решение связывает весь интервал.
+    view = page["base"]
+    moves = []
+    for _ in range(CHECKPOINT_SIZE):
+        move = compact_move(net, view)
+        moves.append(move)
+        view = transition(view, net.history[view][move[0]], move[1], move[2])
+    check(view == page["head"])
+    blob = pack(moves)
+    check(unpack(blob, LOCAL_LIMIT) == moves)
+    return blob
+
+
+def close_interval(db, net, page, count):
+    height = page["height"]
+    blob = closed_interval(net, page)
+    db.execute("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?)", (height, page["head"], count, blob))
+    # В одной транзакции с сохранением блока. В открытом журнале остаётся
+    # не более одиннадцати одиночных решений, в том числе после миграции.
+    changed = db.execute("DELETE FROM changes WHERE version>? AND version<=?",
+                         (height-CHECKPOINT_SIZE, height))
+    check(changed.rowcount == CHECKPOINT_SIZE)
+
+
 def read_archive(db, net, upgrade=False):
     """Проверка из единого снимка SQLite от исходного состава до текущего."""
     check(db.in_transaction)
     schema = db.execute("PRAGMA user_version").fetchone()[0]
-    check(schema in (0, 1, 2))
+    check(schema in (0, 1, 2, 3))
 
     def read(raw):
         if schema < 2 and type(raw) is str:
@@ -157,12 +184,28 @@ def read_archive(db, net, upgrade=False):
 
     saved, archive = {}, {}
     raw_bytes = stored_bytes = 0
+    closed = []
+    if schema == 3:
+        for height, head, count, blob in db.execute("SELECT height,head,names,page FROM checkpoints ORDER BY height"):
+            check(height == len(net.steps) + CHECKPOINT_SIZE)
+            moves = unpack(blob, LOCAL_LIMIT)
+            check(type(moves) is list and len(moves) == CHECKPOINT_SIZE)
+            for item in moves:
+                step = expand_move(net, item)
+                net.advance(step)
+                raw_bytes += len(text(step))
+            check(net.view == head)
+            stored_bytes += len(blob)
+            closed.append((height, head, count))
+
     for version, raw in db.execute("SELECT version,step FROM changes ORDER BY version"):
         check(version == len(net.steps) + 1)
         step = read(raw)
         net.advance(step)
         raw_bytes += len(text(step))
         stored_bytes += len(raw)
+    if schema == 3:
+        check(len(net.checkpoints) == len(closed))
     for name, owner, raw in db.execute("SELECT name,owner,proof FROM saved"):
         proof = read(raw)
         check(type(proof) is list and len(proof) == net.q)
@@ -192,6 +235,8 @@ def read_archive(db, net, upgrade=False):
     check(len(records) == len(saved))
     if schema == 0:
         check(len(net.steps) <= CHECKPOINT_SIZE)
+    elif schema == 3:
+        check(closed == [item[:3] for item in expected])
     else:
         pages = db.execute("SELECT height,head,names,page FROM checkpoints ORDER BY height")
         for height, head, count, page in expected:
@@ -205,9 +250,9 @@ def read_archive(db, net, upgrade=False):
             stored_bytes += len(data)
         check(pages.fetchone() is None)
     tip = (len(net.steps), net.view)
-    if schema == 2:
+    if schema >= 2:
         check(db.execute("SELECT height,head FROM archive_tip").fetchall() == [tip])
-    elif upgrade:
+    if upgrade and schema < 2:
         # Только после проверки всех подписей и всех границ меняем формат.
         # При исключении вся операция откатывается вместе с номером схемы.
         if schema == 0:
@@ -222,11 +267,12 @@ def read_archive(db, net, upgrade=False):
                        ((encode_checked(s), i) for i, s in enumerate(net.steps.values(), 1)))
         db.executemany("UPDATE saved SET proof=? WHERE name=?",
                        ((encode_checked(v[1]), n) for n, v in saved.items()))
-        db.executemany("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?)",
-                       ((h, k, n, encode_checked(summary(p))) for h, k, n, p in expected))
         db.execute("CREATE TABLE archive_tip(height INTEGER PRIMARY KEY, head TEXT NOT NULL)")
         db.execute("INSERT INTO archive_tip VALUES(?,?)", tip)
-        db.execute("PRAGMA user_version=2")
+    if upgrade and schema < 3:
+        for _, _, count, page in expected:
+            close_interval(db, net, page, count)
+        db.execute("PRAGMA user_version=3")
     return saved, archive, raw_bytes, stored_bytes
 
 
@@ -262,6 +308,11 @@ class Witness:
             verify_group(NOMINATION, hashed(text([view, endpoint(row)])), parse(proof), self.net.history[view])
             self.net.validate_row(row)
             self.net.remember(row)
+        with self.db:
+            self.db.execute("DELETE FROM reserve WHERE view<>?", (self.net.view,))
+            promoted = [(s["row"]["key"],) for s in self.net.steps.values()]
+            self.db.executemany("DELETE FROM reliability WHERE key=?", promoted)
+            self.db.executemany("DELETE FROM learned WHERE key=?", promoted)
         self.reset_watch()
 
     def reset_watch(self):
@@ -351,8 +402,12 @@ class Witness:
             staged.advance(step)
             page = staged.checkpoints[-1]
             check(page["snapshot"] == self.digest(records))
-            self.db.execute("INSERT INTO checkpoints VALUES(?,?,?,?)",
-                            (height, page["head"], len(records), pack(summary(page))))
+            close_interval(self.db, staged, page, len(records))
+        # Допуски предыдущих составов уже недействительны. Решения о
+        # переходах и собственные запреты повторного голосования сохраняются.
+        self.db.execute("DELETE FROM reserve WHERE view<>?", (head,))
+        self.db.execute("DELETE FROM reliability WHERE key=?", (step["row"]["key"],))
+        self.db.execute("DELETE FROM learned WHERE key=?", (step["row"]["key"],))
         self.db.execute("DELETE FROM locks")
         self.db.commit()
         self.archive[self.net.view] = added
@@ -393,14 +448,23 @@ class Witness:
         offset = 0
         while True:
             page = await transport.call(peer, dict(op="receipts", version=view, offset=offset))
-            check(view == self.net.view and type(page) is list and len(page) <= 4)
+            check(view == self.net.view)
+            if type(page) is dict:
+                fields(page, "batch", "more")
+                batch, more = page["batch"], page["more"]
+                check(type(batch) is list and len(batch) <= RECEIPT_BATCH and type(more) is bool)
+                check(not more or batch)
+                page = [expand_receipt(self.net, view, item) for item in batch]
+            else:
+                check(type(page) is list and len(page) <= 4)
+                more = len(page) == 4
             for proof in page:
                 name, owner = self.verify_receipt(proof)
                 check(name > previous and name not in records)
                 records[name] = (owner, proof)
                 previous = name
                 offset += 1
-            if len(page) < 4:
+            if not more:
                 break
         check(len({data[0] for data in records.values()}) == len(records))
         check(self.digest(records) == step["snapshot"])
@@ -651,10 +715,28 @@ class Witness:
 
     def handle(self, request, now, member=False):
         op = request["op"]
+        compact = "compact" in request and op in ("receipts", "entrances")
+        if compact:
+            check(type(request["compact"]) is int and request["compact"] == 1)
+            request = {k: v for k, v in request.items() if k != "compact"}
         if op == "receipts":
             fields(request, "op", "version", "offset")
             check(member)
-            return self.receipt_page(request["version"], request["offset"])
+            view, offset = request["version"], request["offset"]
+            if not compact:
+                return self.receipt_page(view, offset)
+            check(view in self.net.steps and type(offset) is int and 0 <= offset < 2**53)
+            names = self.archive.get(view, ())
+            batch, size = [], 64
+            for name in names[offset:offset+RECEIPT_BATCH]:
+                item = compact_receipt(self.net, view, name, *self.saved[name])
+                size += len(text(item))+1
+                if size >= LIMIT:
+                    break
+                batch.append(item)
+            more = offset+len(batch) < len(names)
+            check(not more or batch)
+            return dict(batch=batch, more=more)
         if op == "sync":
             fields(request, "op", "after", "source")
             after, source = request["after"], request["source"]
@@ -684,14 +766,16 @@ class Witness:
             # Уложить проверяемый префикс истории в один ответ, без нового
             # обращения через Tor за каждым последующим составом.
             parents = list(self.net.steps)
-            steps = []
-            for parent in parents[parents.index(view):]:
-                entry = self.net.steps[parent]
-                if len(steps) >= CHECKPOINT_SIZE or len(text(dict(moves=steps+[entry]))) >= LIMIT-1:
+            steps, size = [], 32
+            start = parents.index(view)
+            for parent in parents[start:start+(HISTORY_BATCH if compact else CHECKPOINT_SIZE)]:
+                entry = compact_move(self.net, parent) if compact else self.net.steps[parent]
+                size += len(text(entry))+1
+                if size >= LIMIT:
                     break
                 steps.append(entry)
             check(steps)
-            return dict(moves=steps)
+            return dict(series=steps) if compact else dict(moves=steps)
         if op == "monitor":
             reply = self.monitor(request["nonce"])
             for field in ("endorse", "ratings"):
@@ -1002,11 +1086,14 @@ def main():
         samples = log.execute("SELECT count(*) FROM reliability").fetchone()[0]
         ready = log.execute("SELECT count(*) FROM reserve WHERE view=?", (net.view,)).fetchone()[0]
         saved = log.execute("SELECT count(*) FROM saved").fetchone()[0]
+        log_rows = log.execute("SELECT count(*) FROM changes").fetchone()[0]
+        stale = log.execute("SELECT count(*) FROM reserve WHERE view<>?", (net.view,)).fetchone()[0]
         log.close()
         print(text(dict(network=net.root, confirmed=names, archived=saved, changes=len(net.steps),
                         checkpoints=len(net.checkpoints), pending=len(net.pending),
                         reserves=ready, learned=learned, observed=samples,
                         rawBytes=raw_size, archiveBytes=packed_size,
+                        openRows=log_rows, obsoleteReserves=stale,
                         voting=key in net.keys, retired=key in net.retired)))
         db.close()
 

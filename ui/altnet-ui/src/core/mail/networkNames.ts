@@ -11,7 +11,8 @@ type RecordProof={name:string;owner:string;votes:string[]};
 type Entry={key:string;tls:string;host:string;port:number;onion:string};
 type Change={old:string;key:string;pin:string;snapshot:string;signatures:string[];row?:Entry};
 type Checkpoint={height:number;base:string;head:string;keys:string[];snapshot:string;proof:Change[]};
-export type NetworkBook=Root&{records:RecordProof[];trail?:Change[];checkpoints?:Checkpoint[]};
+type Origin={height:number;head:string};
+export type NetworkBook=Root&{records:RecordProof[];trail?:Change[];checkpoints?:Checkpoint[];origin?:Origin};
 const interval=12;
 export const verifiedChanges=(net:NetworkBook)=>(net.checkpoints?.length??0)*interval+(net.trail?.length??0);
 const invalid="Не удалось проверить подписи общего реестра.";
@@ -19,7 +20,7 @@ const scope="altnet-name-witness-v2+jws";
 const label=(name:string)=>digest("altnet-mail-name-v2/"+name);
 
 type Block={size:number;data:string};
-type Archive={format:"registry-deflate-1";root:string;height:number;count:number;
+type Archive={format:"registry-deflate-1"|"registry-deflate-2";root:string;height:number;count:number;origin?:Origin;
   pages:Block[];tail:Block|null;receipts:Block[]};
 const limit=65536;
 const group=6;
@@ -59,21 +60,34 @@ async function unpack(block:Block){
 }
 
 // Внутри зашифрованного ящика у доказательств свой поток без писем и ключей.
-// Число блоков истории растёт, размер каждой распаковки ограничен.
+// Старые страницы, уже проверенные в установленном выпуске, не дублируем.
+function prefix(origin:Origin|undefined,installed:Checkpoint[]){
+  if(origin===undefined)return 0;
+  fields(origin,["height","head"]);
+  const n=origin.height/interval;
+  requireValue(Number.isSafeInteger(origin.height)&&Number.isInteger(n)&&n>0&&n<=installed.length&&
+    installed[n-1].head===origin.head&&installed[n-1].height===origin.height,invalid);
+  return n;
+}
+
 export async function packNetwork(net:NetworkBook):Promise<Archive>{
   const pages:Block[]=[],receipts:Block[]=[];
-  for(const page of net.checkpoints??[])pages.push(await compress(page));
+  const history=net.checkpoints??[];
+  for(const page of history.slice(prefix(net.origin,history)))pages.push(await compress(page));
   for(let i=0;i<net.records.length;i+=group)receipts.push(await compress(net.records.slice(i,i+group)));
-  return {format:"registry-deflate-1",root:net.root,height:verifiedChanges(net),count:net.records.length,
+  return {format:net.origin?"registry-deflate-2":"registry-deflate-1",...(net.origin?{origin:net.origin}:{}),
+    root:net.root,height:verifiedChanges(net),count:net.records.length,
     pages,tail:net.trail?.length?await compress(net.trail):null,receipts};
 }
 
-async function expand(anchor:Root,archive:Archive):Promise<NetworkBook>{
-  fields(archive,["format","root","height","count","pages","tail","receipts"]);
+async function expand(anchor:Root,archive:Archive,installed:Checkpoint[]):Promise<NetworkBook>{
+  const delta=archive.format==="registry-deflate-2";
+  fields(archive,["format","root","height","count","pages","tail","receipts",...(delta?["origin"]:[])]);
+  const skip=prefix(archive.origin,installed);
   const {root,format,count,pages,receipts,tail,height}=archive;
-  requireValue(format==="registry-deflate-1"&&root===anchor.root&&Number.isInteger(count)&&count>=0&&count<=256&&
+  requireValue((format==="registry-deflate-1"||delta&&skip>0)&&root===anchor.root&&Number.isInteger(count)&&count>=0&&count<=256&&
     Array.isArray(pages)&&Array.isArray(receipts)&&receipts.length===Math.ceil(count/group),invalid);
-  const records:RecordProof[]=[],checkpoints:Checkpoint[]=[];
+  const records:RecordProof[]=[],checkpoints=installed.slice(0,skip);
   for(const page of pages)checkpoints.push(await unpack(page));
   for(const block of receipts){
     const part=await unpack(block);
@@ -81,7 +95,7 @@ async function expand(anchor:Root,archive:Archive):Promise<NetworkBook>{
     records.push(...part);
   }
   const trail=tail===null?[]:await unpack(tail);
-  requireValue(Array.isArray(trail)&&height===pages.length*interval+trail.length,invalid);
+  requireValue(Array.isArray(trail)&&height===checkpoints.length*interval+trail.length,invalid);
   return {...anchor,records,checkpoints,trail};
 }
 
@@ -189,16 +203,30 @@ export async function loadNetwork(profile:Profile,stored?:NetworkBook|Archive){
   const response=api?.globalNames?(await api.batch("name-registry",[{op:"status",key:profile}]))[0]:null;
   if(response===null&&!stored)return;
   requireValue(response,"Общий реестр отсутствует в этой сборке. Проверьте обновление.");
-  const anchor=await inspectRoot(response as Root);
+  requireValue(typeof response==="object",invalid);
+  const {checkpoints:installed=[],...config}=response as Root&{checkpoints?:Checkpoint[]};
+  const anchor=await inspectRoot(config);
+  const source=await compositions(anchor,[],installed);
+  const last=installed.at(-1);
+  const origin=last?{height:last.height,head:last.head}:undefined;
   let compressed=false;
   if(stored&&"format" in stored){
-    stored=await expand(anchor,stored);
+    stored=await expand(anchor,stored,installed);
     compressed=true;
   }
   const records:RecordProof[]=[];
-  const trail=stored?.trail??[];
-  const checkpoints=stored?.checkpoints??[];
-  const versions=await compositions(anchor,trail,checkpoints);
+  let trail=stored?.trail??[];
+  let checkpoints=stored?.checkpoints??[];
+  let versions=await compositions(anchor,trail,checkpoints);
+  // Сопоставляем решения, даже если локальная запись и выпуск получили
+  // разные допустимые пятёрки подписей. Отставший кеш можно дополнить.
+  const common=versions.size<=source.size?versions:source;
+  for(const id of common.keys())requireValue(versions.has(id)&&source.has(id),invalid);
+  if(last&&source.size>=versions.size){
+    versions=source;
+    checkpoints=installed;
+    trail=[];
+  }
   if(stored!==undefined){
     requireValue(stored.root===anchor.root&&Array.isArray(stored.records)&&stored.records.length<=256,invalid);
     for(const entry of stored.records){
@@ -209,7 +237,7 @@ export async function loadNetwork(profile:Profile,stored?:NetworkBook|Archive){
       records.push(checked);
     }
   }
-  return {...anchor,records,...(trail.length?{trail}:{}),...(checkpoints.length?{checkpoints}:{})};
+  return {...anchor,records,...(trail.length?{trail}:{}),...(checkpoints.length?{checkpoints}:{}),...(origin?{origin}:{})};
 }
 
 export function networkNames(profile:Profile,owner:string,check:()=>void,snapshot:()=>MailBook,
@@ -228,15 +256,24 @@ export function networkNames(profile:Profile,owner:string,check:()=>void,snapsho
     try{
       const ticket=register?await accountService.claimNetworkName(profile,net.root,name,!!net.period):null;
       check();
-      const cached=net.checkpoints?.length?{checkpoints:net.checkpoints,trail:net.trail??[]}:
+      const skip=prefix(net.origin,net.checkpoints??[]);
+      const cached=net.checkpoints?.length?{checkpoints:net.checkpoints.slice(skip),trail:net.trail??[],
+        ...(net.origin?{origin:net.origin}:{})}:
         net.trail?.length&&net.trail.every(entry=>entry.row)?{trail:net.trail}:{};
       const [reply]=await api.batch("name-registry",[{op:"registry",key:profile,value:{root:net.root,name,ticket,...cached}}]);
       check();
       const moved=reply&&typeof reply==="object"&&Object.hasOwn(reply,"trail");
       const paged=moved&&Object.hasOwn(reply,"checkpoints");
-      fields(reply,["state","votes","reached","reserves",...(moved?["trail"]:[]),...(paged?["checkpoints"]:[])]);
+      fields(reply,["state","votes","reached","reserves",...(moved?["trail"]:[]),...(paged?["checkpoints"]:[]),
+        ...(net.origin?["origin"]:[])]);
+      if(net.origin){
+        fields(reply.origin,["height","head"]);
+        requireValue(moved&&reply.origin.height===net.origin.height&&reply.origin.head===net.origin.head,invalid);
+      }
       const trail=moved?reply.trail as Change[]:[];
-      const checkpoints=paged?reply.checkpoints as Checkpoint[]:[];
+      const extra=paged?reply.checkpoints as Checkpoint[]:[];
+      requireValue(Array.isArray(extra),invalid);
+      const checkpoints=skip?[...net.checkpoints!.slice(0,skip),...extra]:extra;
       const versions=await compositions(net,trail,checkpoints);
       const previous=await compositions(net,net.trail??[],net.checkpoints);
       const history=checkpoints.length?{checkpoints,trail}:trail.length?{trail}:{};

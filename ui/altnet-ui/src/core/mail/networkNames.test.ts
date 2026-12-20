@@ -80,6 +80,35 @@ describe("Общий реестр сети",()=>{
     expect(await api.request(name,false)).toBe(owner);
     expect(batch).toHaveBeenLastCalledWith("name-registry",[{op:"registry",key:"anon",
       value:{root,name,ticket:null,trail,checkpoints}}]);
+    // В новой сборке обе страницы доступны локально, в ящике нужен только хвост.
+    const origin={height:24,head:last.head};
+    batch.mockResolvedValue([{...net,checkpoints}]);
+    const upgraded=await loadNetwork("anon",packed);
+    expect(upgraded?.origin).toEqual(origin);
+    const delta=await packNetwork(upgraded!);
+    expect(delta.pages).toEqual([]);
+    expect(delta.format).toBe("registry-deflate-2");
+    expect(delta.height).toBe(25);
+    expect(await loadNetwork("anon",delta)).toEqual(upgraded);
+    const clean=await loadNetwork("anon");
+    expect(clean?.origin).toEqual(origin);
+    expect(clean?.records).toEqual([]);
+    for(const bad of [{height:12,head:last.head},{height:24,head:first.head},{height:0,head:root}]){
+      await expect(loadNetwork("anon",{...delta,origin:bad})).rejects.toThrow();
+    }
+    batch.mockResolvedValueOnce([{...net,checkpoints:[first]}]);
+    await expect(loadNetwork("anon",delta)).rejects.toThrow();
+    batch.mockResolvedValueOnce([{...net,checkpoints:[first,{...last,head:root}]}]);
+    await expect(loadNetwork("anon",delta)).rejects.toThrow();
+    book={...book,network:upgraded};
+    batch.mockResolvedValueOnce([{state:"confirmed",votes,reached:1,reserves:0,trail,origin}]);
+    expect(await api.request(name,false)).toBe(owner);
+    expect(batch).toHaveBeenLastCalledWith("name-registry",[{op:"registry",key:"anon",
+      value:{root,name,ticket:null,trail,checkpoints:[],origin}}]);
+    batch.mockResolvedValueOnce([{state:"confirmed",votes,reached:1,reserves:0,trail,origin:{...origin,head:root}}]);
+    await expect(api.request(name,false)).rejects.toThrow();
+    batch.mockResolvedValueOnce([{state:"confirmed",votes,reached:1,reserves:0,trail:[],origin}]);
+    await expect(api.request(name,false)).rejects.toThrow("отстал");
   });
   it("хранит все группы свидетельств и отклоняет пропуск, повтор или подмену блока",async()=>{
     const {net,issue}=await setup();

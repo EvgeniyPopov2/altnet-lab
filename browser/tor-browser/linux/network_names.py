@@ -88,7 +88,7 @@ def name_hash(name):
 
 
 def signed(key, kind, value):
-    body = encode(text(dict(alg="EdDSA", typ=kind)).encode()) + "." + encode(text(value).encode())
+    body = token_body(kind, value)
     return body + "." + encode(key.sign(body.encode()))
 
 
@@ -118,6 +118,95 @@ def verify_group(kind, change, signatures, keys):
         v = opened(token, kind, "witness", keys)
         check(v == dict(witness=v["witness"], change=change) and v["witness"] not in seen)
         seen.add(v["witness"])
+
+
+# В серии один раз известны родитель, состав, тип решения и общие поля.
+# Убираем только те байты JWS, которые воспроизводятся без изменений.
+# Старые подписи с другим порядком полей передаём целиком.
+HISTORY_BATCH = 24
+RECEIPT_BATCH = 32
+
+
+def token_body(kind, value):
+    return encode(text(dict(alg="EdDSA", typ=kind)).encode()) + "." + encode(text(value).encode())
+
+
+def signature_part(token, kind, value):
+    body, signature = token.rsplit(".", 1)
+    return signature if body == token_body(kind, value) else token
+
+
+def restore_token(part, kind, value):
+    check(type(part) is str and len(part) < 1600)
+    if "." in part:
+        check(part.count(".") == 2)
+        return part
+    check(len(decode(part)) == 64)
+    return token_body(kind, value) + "." + part
+
+
+def signer_at(keys, index):
+    check(type(index) is int and 0 <= index < len(keys))
+    return keys[index]
+
+
+def compact_move(net, view):
+    step = net.steps[view]
+    old, row, snapshot = step["old"], step["row"], step["snapshot"]
+    change = transition(view, old, row, snapshot)
+    keys = net.history[view]
+    signatures = []
+    for token in step["signatures"]:
+        key = parse(decode(token.split(".")[1]))["witness"]
+        signatures.append([keys.index(key), signature_part(token, HANDOVER, dict(witness=key, change=change))])
+    return [keys.index(old), row, snapshot, signatures]
+
+
+def expand_move(net, packed):
+    check(type(packed) is list and len(packed) == 4)
+    slot, row, snapshot, parts = packed
+    check(type(parts) is list and len(parts) == net.q and len(text(row)) <= 1500)
+    old = signer_at(net.keys, slot)
+    change = transition(net.view, old, row, snapshot)
+    signatures = []
+    for pair in parts:
+        check(type(pair) is list and len(pair) == 2)
+        key = signer_at(net.keys, pair[0])
+        token = restore_token(pair[1], HANDOVER, dict(witness=key, change=change))
+        check(parse(decode(token.split(".")[1]))["witness"] == key)
+        signatures.append(token)
+    return dict(old=old, row=row, snapshot=snapshot, signatures=signatures)
+
+
+def receipt_value(view, key, name, owner, seq, epoch):
+    return dict(net=view, witness=key, name=name, owner=owner, until=0, seq=seq, epoch=epoch)
+
+
+def compact_receipt(net, view, name, owner, proof):
+    parts = []
+    for token in proof:
+        v = parse(decode(token.split(".")[1]))
+        key, seq, epoch = v["witness"], v["seq"], v["epoch"]
+        value = receipt_value(view, key, name, owner, seq, epoch)
+        parts.append([net.history[view].index(key), seq, epoch, signature_part(token, ROTATED, value)])
+    return [name, owner, parts]
+
+
+def expand_receipt(net, view, packed):
+    check(type(packed) is list and len(packed) == 3)
+    name, owner, parts = packed
+    check(is_hash(name) and is_hash(owner) and type(parts) is list and len(parts) == net.q)
+    tokens = []
+    for part in parts:
+        check(type(part) is list and len(part) == 4)
+        index, seq, epoch, signature = part
+        key = signer_at(net.history[view], index)
+        check(type(seq) is int and 0 < seq < 2**53 and type(epoch) is int and 0 <= epoch < 2**53)
+        value = receipt_value(view, key, name, owner, seq, epoch)
+        token = restore_token(signature, ROTATED, value)
+        check(parse(decode(token.split(".")[1])) == value)
+        tokens.append(token)
+    return tokens
 
 
 class Network:
@@ -238,22 +327,25 @@ class Network:
         check(record["key"] == record["row"]["key"] and record["pin"] == endpoint(record["row"]))
         self.advance({k: record[k] for k in ("old", "row", "snapshot", "signatures")})
 
-    def resume(self, trail, checkpoints=()):
-        # Не доверяем ключам из заголовка снимка. Восстанавливаем их от
-        # исходной восьмёрки, независимо сверяя и старую часть истории.
+    def read_series(self, trail, checkpoints):
         check(self.rotating and type(trail) is list and len(trail) <= CHECKPOINT_SIZE)
         check(isinstance(checkpoints, (tuple, list)))
-        genesis = self.history[self.root]
-        verified = Network(dict(version=3, period=self.period, members=[self.members[k] for k in genesis]))
         for page in checkpoints:
             check(type(page) is dict and type(page.get("proof")) is list)
             check(type(page.get("height")) is int and len(page["proof"]) == CHECKPOINT_SIZE)
-            check(len(text(page)) < LOCAL_LIMIT and page.get("base") == verified.view)
+            check(len(text(page)) < LOCAL_LIMIT and page.get("base") == self.view)
             for record in page["proof"]:
-                verified.append_record(record)
-            check(verified.checkpoints[-1] == page)
+                self.append_record(record)
+            check(self.checkpoints[-1] == page)
         for record in trail:
-            verified.append_record(record)
+            self.append_record(record)
+
+    def resume(self, trail, checkpoints=()):
+        # Не доверяем ключам из заголовка снимка. Восстанавливаем их от
+        # исходной восьмёрки, независимо сверяя и старую часть истории.
+        genesis = self.history[self.root]
+        verified = Network(dict(version=3, period=self.period, members=[self.members[k] for k in genesis]))
+        verified.read_series(trail, checkpoints)
         check(list(verified.history)[:len(self.history)] == list(self.history)[:len(verified.history)])
         staged = copy.deepcopy(self)
         for step in list(verified.steps.values())[len(self.steps):]:
@@ -324,10 +416,13 @@ class Network:
 
 
 class Transport:
+    compact = True
+
     def __init__(self, net, profile, directory=None):
         check(profile in ("anon", "fast"))
         self.net = net
         self.ctx = net.context(directory)
+        self.legacy_until = {}
         self.profile = profile
         self.isolation = secrets.token_hex(24).encode()
         self.source = None
@@ -371,7 +466,27 @@ class Transport:
 
     async def call(self, key, request):
         timeout = 24 if self.profile == "anon" else 4
-        return await asyncio.wait_for(self.fetch(self.net.members[key], request), timeout)
+        async def send():
+            row = self.net.members[key]
+            mode = (key, request["op"])
+            if (self.compact and request["op"] in ("entrances", "receipts")
+                    and time.monotonic() >= self.legacy_until.get(mode, 0)):
+                try:
+                    return await self.fetch(row, dict(request, compact=1))
+                except asyncio.IncompleteReadError as exc:
+                    # Прежняя служба закрывает соединение на неизвестном поле.
+                    # Повтор идёт тем же профилем к тому же закреплённому узлу.
+                    if exc.partial:
+                        raise
+                    reply = await self.fetch(row, request)
+                    # Помним лишь успешный ответ старой формы на этом маршруте.
+                    # Не повторяем пробу на каждой странице большого журнала.
+                    if ((request["op"] == "receipts" and type(reply) is list) or
+                            (request["op"] == "entrances" and type(reply) is dict and set(reply) == {"moves"})):
+                        self.legacy_until[mode] = time.monotonic() + 60
+                    return reply
+            return await self.fetch(row, request)
+        return await asyncio.wait_for(send(), timeout)
 
 
 async def query(net, transport, name, ticket=None, started=None):
@@ -528,13 +643,30 @@ def read_config(raw):
     return config
 
 
-def client_network(config, cached=None, checkpoints=()):
+def client_network(config, cached=None, checkpoints=(), origin=None):
     net = Network(base_config(config))
     check(("head" in config) == ("checkpoints" in config))
-    if "bootstrap" in config:
-        net.resume(config["bootstrap"], config.get("checkpoints", []))
+    installed = config.get("checkpoints", [])
     if "head" in config:
-        check("bootstrap" in config and bool(net.checkpoints) and config["head"] == net.view)
+        check("bootstrap" in config and bool(installed))
+    if installed:
+        net.read_series([], installed)
+    if origin is not None:
+        # Только локальный выпуск может быть основанием для пропуска страниц.
+        # Удалённому узлу и записи из ящика выбирать начальный состав нельзя.
+        fields(origin, "height", "head")
+        check(installed and cached is not None and type(origin["height"]) is int)
+        check(origin["height"] == len(net.steps) and origin["head"] == net.view)
+        saved = copy.deepcopy(net)
+        saved.read_series(cached, checkpoints)
+    if "bootstrap" in config:
+        net.read_series(config["bootstrap"], [])
+    if "head" in config:
+        check(len(net.checkpoints) == len(installed) and config["head"] == net.view)
+    if origin is not None:
+        common = min(len(net.history), len(saved.history))
+        check(list(net.history)[:common] == list(saved.history)[:common])
+        return saved if len(saved.steps) > len(net.steps) else net
     if cached is not None:
         net.resume(cached, checkpoints)
     else:
@@ -575,12 +707,13 @@ async def refresh_entries(net, transport):
         async def lookup(peer):
             try:
                 reply = await transport.call(peer, dict(op="entrances", view=view))
-                fields(reply, "moves")
-                steps = reply["moves"]
-                check(type(steps) is list and 0 < len(steps) <= CHECKPOINT_SIZE)
+                packed = "series" in reply
+                fields(reply, "series" if packed else "moves")
+                steps = reply["series" if packed else "moves"]
+                check(type(steps) is list and 0 < len(steps) <= (HISTORY_BATCH if packed else CHECKPOINT_SIZE))
                 updated = copy.deepcopy(net)
                 for step in steps:
-                    updated.advance(step)
+                    updated.advance(expand_move(updated, step) if packed else step)
                 return updated
             except Exception:
                 return None
@@ -589,6 +722,8 @@ async def refresh_entries(net, transport):
 
         async def worker():
             for peer in queue:
+                if net.view != view:
+                    return None
                 found = await lookup(peer)
                 if found:
                     return found
@@ -631,13 +766,21 @@ def client():
     config = read_config(path.read_bytes())
     if request["op"] == "status":
         net = client_network(config)
-        return dict(root=net.root, keys=net.history[net.root], **({"period": net.period} if net.rotating else {}))
+        result = dict(root=net.root, keys=net.history[net.root], **({"period": net.period} if net.rotating else {}))
+        if config.get("checkpoints"):
+            result["checkpoints"] = net.checkpoints
+        return result
     check(request["op"] == "registry")
     q = request["value"]
-    fields(q, "root", "name", "ticket", *(k for k in ("trail", "checkpoints") if k in q))
-    net = client_network(config, q.get("trail"), q.get("checkpoints", []))
+    fields(q, "root", "name", "ticket", *(k for k in ("trail", "checkpoints", "origin") if k in q))
+    net = client_network(config, q.get("trail"), q.get("checkpoints", []), q.get("origin"))
     check(q["root"] == net.root)
-    return asyncio.run(client_lookup(net, request["profile"], q["name"], q["ticket"]))
+    result = asyncio.run(client_lookup(net, request["profile"], q["name"], q["ticket"]))
+    if "origin" in q:
+        check(q["origin"] is not None)
+        result["origin"] = q["origin"]
+        result["checkpoints"] = net.checkpoints[len(config["checkpoints"]):]
+    return result
 
 
 if __name__ == "__main__":
