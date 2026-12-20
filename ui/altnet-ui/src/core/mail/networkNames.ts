@@ -9,7 +9,10 @@ type Root={root:string;keys:string[];period?:number};
 type RecordProof={name:string;owner:string;votes:string[]};
 type Entry={key:string;tls:string;host:string;port:number;onion:string};
 type Change={old:string;key:string;pin:string;snapshot:string;signatures:string[];row?:Entry};
-export type NetworkBook=Root&{records:RecordProof[];trail?:Change[]};
+type Checkpoint={height:number;base:string;head:string;keys:string[];snapshot:string;proof:Change[]};
+export type NetworkBook=Root&{records:RecordProof[];trail?:Change[];checkpoints?:Checkpoint[]};
+const interval=12;
+export const verifiedChanges=(net:NetworkBook)=>(net.checkpoints?.length??0)*interval+(net.trail?.length??0);
 const invalid="Не удалось проверить подписи общего реестра.";
 const scope="altnet-name-witness-v2+jws";
 const label=(name:string)=>digest("altnet-mail-name-v2/"+name);
@@ -29,12 +32,15 @@ export async function inspectRoot(config:Root){
 
 // Старые записи содержат лишь отпечаток. Полная цепочка маршрутов хранится
 // только в закрытой почте того профиля, который её получил.
-async function compositions(net:Root,trail:Change[]){
-  requireValue(Array.isArray(trail)&&trail.length<=12&&(!trail.length||net.period),invalid);
+async function compositions(net:Root,trail:Change[],pages:Checkpoint[]=[]){
+  requireValue(Array.isArray(pages)&&Array.isArray(trail)&&trail.length<=interval&&
+    (!(trail.length||pages.length)||net.period),invalid);
+  // Старая сборка могла сохранить двенадцатый переход без заголовка.
+  requireValue(!pages.length||trail.length<interval,invalid);
   const versions=new Map([[net.root,net.keys]]);
   const known=new Set(net.keys);
   let keys=net.keys, parent=net.root;
-  for(const entry of trail){
+  async function advance(entry:Change){
     fields(entry,["old","key","pin","snapshot","signatures",...(Object.hasOwn(entry,"row")?["row"]:[])]);
     const {old,key,pin,snapshot,signatures}=entry;
     binaryString(key,32);
@@ -65,6 +71,19 @@ async function compositions(net:Root,trail:Change[]){
     parent=change;
     versions.set(parent,keys);
   }
+  for(const page of pages){
+    fields(page,["height","base","head","snapshot","keys","proof"]);
+    requireValue(page.base===parent&&page.height===versions.size-1+interval&&
+      Array.isArray(page.proof)&&page.proof.length===interval,invalid);
+    for(const entry of page.proof){
+      requireValue(entry?.row,invalid);
+      await advance(entry);
+    }
+    // Ключи определяются подписями старого состава. Заголовок лишь сверяем.
+    requireValue(page.head===parent&&page.snapshot===page.proof[interval-1].snapshot&&
+      Array.isArray(page.keys)&&page.keys.length===keys.length&&page.keys.every((k,i)=>keys[i]===k),invalid);
+  }
+  for(const entry of trail)await advance(entry);
   return versions;
 }
 
@@ -105,7 +124,8 @@ export async function loadNetwork(profile:Profile,stored?:NetworkBook){
   const anchor=await inspectRoot(response as Root);
   const records:RecordProof[]=[];
   const trail=stored?.trail??[];
-  const versions=await compositions(anchor,trail);
+  const checkpoints=stored?.checkpoints??[];
+  const versions=await compositions(anchor,trail,checkpoints);
   if(stored!==undefined){
     requireValue(stored.root===anchor.root&&Array.isArray(stored.records)&&stored.records.length<=256,invalid);
     for(const entry of stored.records){
@@ -114,7 +134,7 @@ export async function loadNetwork(profile:Profile,stored?:NetworkBook){
       records.push(checked);
     }
   }
-  return {...anchor,records,...(trail.length?{trail}:{})};
+  return {...anchor,records,...(trail.length?{trail}:{}),...(checkpoints.length?{checkpoints}:{})};
 }
 
 export function networkNames(profile:Profile,owner:string,check:()=>void,snapshot:()=>MailBook,
@@ -133,23 +153,28 @@ export function networkNames(profile:Profile,owner:string,check:()=>void,snapsho
     try{
       const ticket=register?await accountService.claimNetworkName(profile,net.root,name,!!net.period):null;
       check();
-      const cached=net.trail?.length&&net.trail.every(entry=>entry.row)?{trail:net.trail}:{};
+      const cached=net.checkpoints?.length?{checkpoints:net.checkpoints,trail:net.trail??[]}:
+        net.trail?.length&&net.trail.every(entry=>entry.row)?{trail:net.trail}:{};
       const [reply]=await api.batch("name-registry",[{op:"registry",key:profile,value:{root:net.root,name,ticket,...cached}}]);
       check();
       const moved=reply&&typeof reply==="object"&&Object.hasOwn(reply,"trail");
-      fields(reply,["state","votes","reached","reserves",...(moved?["trail"]:[])]);
+      const paged=moved&&Object.hasOwn(reply,"checkpoints");
+      fields(reply,["state","votes","reached","reserves",...(moved?["trail"]:[]),...(paged?["checkpoints"]:[])]);
       const trail=moved?reply.trail as Change[]:[];
-      const versions=await compositions(net,trail);
-      const previous=await compositions(net,net.trail??[]);
+      const checkpoints=paged?reply.checkpoints as Checkpoint[]:[];
+      const versions=await compositions(net,trail,checkpoints);
+      const previous=await compositions(net,net.trail??[],net.checkpoints);
+      const history=checkpoints.length?{checkpoints,trail}:trail.length?{trail}:{};
       requireValue([...previous.keys()].every(id=>versions.has(id)),"Проверяющий отстал от последней смены. Повторите позже.");
-      if(net.trail?.some(entry=>entry.row))requireValue(trail.every(entry=>entry.row),invalid);
+      if(paged||net.trail?.some(entry=>entry.row))requireValue(trail.every(entry=>entry.row),invalid);
+      requireValue(checkpoints.length>=(net.checkpoints?.length??0),invalid);
       // Даже запрос свободного имени может быть последним контактом со старым составом.
-      if(reply.state!=="confirmed"&&trail.length&&trail.every(entry=>entry.row)&&
-         (trail.length>previous.size-1||!net.trail?.every(entry=>entry.row))){
+      if(reply.state!=="confirmed"&&versions.size>1&&trail.every(entry=>entry.row)&&
+         (versions.size>previous.size||checkpoints.length>(net.checkpoints?.length??0)||net.trail?.some(entry=>!entry.row))){
         await update(book=>{
           check();
           requireValue(book.network===net,invalid);
-          return {...book,network:{...net,trail}};
+          return {...book,network:{...net,...history}};
         });
       }
       if(reply.state==="denied")throw Error(net.period?"Проверяющие временно ограничили выдачу допусков. Повторите попытку позже.":"Для регистрации нужен допуск четырёх проверяющих.");
@@ -164,8 +189,8 @@ export function networkNames(profile:Profile,owner:string,check:()=>void,snapsho
         // Удаляется только кеш публичных доказательств, привязки и собственное имя сохраняются.
         const rest=active.records.filter(r=>r.name!==name);
         const records=[record,...rest.filter(r=>r.owner===owner),...rest.filter(r=>r.owner!==owner)].slice(0,256);
-        requireValue((active.trail?.length??0)<=trail.length,invalid);
-        return {...book,network:{...active,records,...(trail.length?{trail}:{})}};
+        requireValue(active===net&&verifiedChanges(active)<=versions.size-1,invalid);
+        return {...book,network:{...active,records,...history}};
       });
       return record.owner;
     }finally{pending=false;}

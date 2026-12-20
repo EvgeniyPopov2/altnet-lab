@@ -21,6 +21,55 @@ async function setup(){
 afterEach(()=>vi.restoreAllMocks());
 
 describe("Общий реестр сети",()=>{
+  it("проверяет два снимка от исходной восьмёрки, хранит старые имена и запрещает откат",async()=>{
+    const signers=await Promise.all(Array.from({length:33},()=>keypair()));
+    const period=60;
+    let keys=signers.slice(0,8).map(k=>k.x).sort();
+    const root=await digest(JSON.stringify(["altnet-global-names-v3",period,keys]));
+    const net=await inspectRoot({keys,period,root});
+    const owner="1".repeat(64),name="evgeniy",mark=await digest("altnet-mail-name-v2/"+name);
+    const votes=await Promise.all(keys.slice(0,5).map(witness=>sign("altnet-name-witness-v3+jws",
+      {net:root,witness,name:mark,owner,until:0,seq:1,epoch:7},signers.find(k=>k.x===witness)!)));
+    type Book=NonNullable<MailBook["network"]>;
+    let base=root,head=root,trail:NonNullable<Book["trail"]>=[];
+    const checkpoints:NonNullable<Book["checkpoints"]>=[];
+    for(let i=1;i<=25;i++){
+      const old=keys[7],key=signers[i+7].x,snapshot=await digest("bindings"+i);
+      const row={key,tls:"AA",host:"200::"+i,port:17920+i,onion:"a".repeat(55)+String.fromCharCode(96+i)+".onion"};
+      const pin=await digest(JSON.stringify(Object.values(row)));
+      const change=await digest(JSON.stringify(["altnet-name-handover-v1",head,old,key,pin,snapshot]));
+      const signatures=await Promise.all(keys.slice(0,5).map(witness=>sign("altnet-name-handover-v1+jws",
+        {change,witness},signers.find(k=>k.x===witness)!)));
+      trail.push({old,key,pin,row,snapshot,signatures});
+      keys=[...keys.slice(0,7),key].sort();
+      head=change;
+      if(i%12===0){
+        checkpoints.push({height:i,base,head,keys,snapshot,proof:trail});
+        base=head;
+        trail=[];
+      }
+    }
+    const batch=vi.fn(async()=>[net] as unknown[]);
+    vi.spyOn(native,"workspaceRecords").mockReturnValue({globalNames:true,batch});
+    const saved={...net,checkpoints,trail,records:[{name,owner,votes}]};
+    const loaded=await loadNetwork("anon",saved);
+    expect(loaded?.records[0].owner).toBe(owner);
+    expect(loaded?.checkpoints).toHaveLength(2);
+    const first=checkpoints[0],last=checkpoints[1];
+    for(const bad of [[last],[first,first],[first,{...last,keys:net.keys}],
+      [first,{...last,snapshot:root}],[{...first,head:root},last],[first,{...last,height:12}]]){
+      await expect(loadNetwork("anon",{...saved,checkpoints:bad})).rejects.toThrow();
+    }
+    let book={network:loaded,pins:[]} as unknown as MailBook;
+    const api=networkNames("anon",owner,()=>{},()=>book,async edit=>{book=edit(book);});
+    batch.mockResolvedValueOnce([{state:"confirmed",votes,reached:1,reserves:0,trail:[],checkpoints:[first]}]);
+    await expect(api.request(name,false)).rejects.toThrow("отстал");
+    expect(book.network).toBe(loaded);
+    batch.mockResolvedValueOnce([{state:"confirmed",votes,reached:1,reserves:0,trail,checkpoints}]);
+    expect(await api.request(name,false)).toBe(owner);
+    expect(batch).toHaveBeenLastCalledWith("name-registry",[{op:"registry",key:"anon",
+      value:{root,name,ticket:null,trail,checkpoints}}]);
+  });
   it("автодопуск подтверждает ключ профиля, включая перезапуск и восстановление",async()=>{
     const options={name:"Мира",callsign:"Астра",deviceName:"Станция",password:"длинный пароль 1234"};
     const made=await createAccount(options);

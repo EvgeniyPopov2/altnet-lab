@@ -176,7 +176,7 @@ def build(source, target, dist, transport_peers=None, bridge_seed=None, gpgv="gp
                 # Только согласованный публичный состав выпуска. Ключей подписания в пакете нет.
                 names = runpy.run_path(str(linux/"network_names.py"))
                 raw = name_network.read_bytes()
-                names["client_network"](names["parse"](raw, names["LOCAL_LIMIT"]))
+                names["client_network"](names["read_config"](raw))
                 add(out, "Browser/altnet-linux/name-network.json", raw, 0o644)
             add(out,"Browser/altnet-linux/check_transport.py",(linux/"check_transport.py").read_bytes(),0o644)
             for unit in ("altnet-onion-entry.service","altnet-entry-control.socket","altnet-entry-control@.service","altnet-air-tor.socket","altnet-air-tor@.service"):

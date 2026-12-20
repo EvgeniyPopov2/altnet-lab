@@ -34,7 +34,7 @@ send(base64.b32encode(key.public_key().public_bytes(s.Encoding.Raw,s.PublicForma
 public=json.loads(sys.stdin.readline()).encode()
 assert __import__('re').fullmatch(b'[A-Z2-7]{52}',public)
 hosts=[]
-for port in range(17916,17916+count):
+for port in ports:
  reply=command(stream,b'ADD_ONION NEW:ED25519-V3 Flags=V3Auth,DiscardPK MaxStreams=8 ClientAuthV3='+public+b' Port=443,127.0.0.1:'+str(port).encode())
  hosts.append(next(line[10:].decode()+'.onion' for line in reply.splitlines() if line.startswith(b'ServiceID=')))
 send(hosts)
@@ -48,7 +48,7 @@ try:
   assert stream.readline(4096)[:3] in (b'250',b'252')
   added.append(name)
  send(True)
- if select.select([sys.stdin],[],[],960)[0]:sys.stdin.readline()
+ if select.select([sys.stdin],[],[],1800)[0]:sys.stdin.readline()
 finally:
  for name in added:command(stream,b'ONION_CLIENT_AUTH_REMOVE '+name)
  stream.close()
@@ -76,7 +76,7 @@ def stop(k):
  p.terminate()
  p.wait(8)
 active={}
-send([dict(**json.loads(subprocess.check_output(script(k,'init'))),host=mesh_address()[1],port=17916+k) for k in range(count)])
+send([dict(**json.loads(subprocess.check_output(script(k,'init'))),host=mesh_address()[1],port=ports[k]) for k in range(count)])
 config=json.loads(sys.stdin.readline())
 future=config.pop("future",None)
 conf.write_text(json.dumps(config))
@@ -89,9 +89,9 @@ if hidden:
  for k in range(hidden):
   (root/str(k)/"approved.json").write_text(json.dumps(limited))
 try:
- for k in range(count-int(bool(future and not hidden))):start(k)
+ for k in range(initial):start(k)
  send(net.root)
- while select.select([sys.stdin],[],[],930)[0]:
+ while select.select([sys.stdin],[],[],1800)[0]:
   line=sys.stdin.readline()
   if not line:break
   q=json.loads(line)
@@ -99,10 +99,15 @@ try:
   if op=='done':break
   if op=='grant':
    for k in range(count):grant(root/str(k),net,q['owner'],q['device'],int(time.time()))
+  elif op=='sponsor':
+   assert hidden and 3 in active
+   stop(3)
+   (root/"3"/'approved.json').write_text(json.dumps(dict(q["release"],candidates=q["pool"])))
+   start(3)
   elif op=='late':
-   k=count-1
-   assert not hidden and future and k not in active
-   (root/str(k)/'approved.json').write_text(json.dumps(dict(q["release"],candidates=[future])))
+   k=q.get("seat",count-1)
+   assert future and initial<=k<count and k not in active
+   (root/str(k)/'approved.json').write_text(json.dumps(dict(q["release"],candidates=[q.get("row",future)])))
    start(k)
    for _ in range(100):
     if (root/str(k)/'replica.sqlite').exists():break
@@ -112,6 +117,7 @@ try:
    send(json.loads(subprocess.check_output(script(q["seat"],'export'))))
    continue
   elif op=='pool':
+   assert all(proc.poll() is None for proc in active.values()),"Одна из тестовых служб завершилась"
    send({k:json.loads(subprocess.check_output(script(k,'status'))) for k in active})
    continue
   elif op=='resume':
@@ -243,12 +249,56 @@ def step(msg):
     print(msg,flush=True)
 
 
-def turnover(out,config,services,users,counts,connections,people,result,submit,ui):
+def extend_history(services,users,extra,future,published,new,wait_for,submit,before,fresh,result):
+    """Пять дополнительных служб вступают после полной замены восьмёрки."""
+    from network_names import client_network
+    for i in (1,2):
+        assert services[i].call("sponsor",release=published,pool=list(extra.values())+[future])
+    for (i,k),row in extra.items():
+        assert services[i].call("late",seat=k,row=row,release=published)
+    wait_for(lambda data: all(s["changes"]==8 and s["confirmed"]==2 for s in data.values())
+             and all(data[p]["reserves"]==len(extra) for p in new),"second pool",180)
+    step("five more candidates synchronized and approved")
+    active=set(new).union(extra)
+    for number,(i,k) in enumerate([(0,2),(0,3),(0,4),(0,5),(1,4)],9):
+        assert services[i].call("pause",seat=k)
+        start=time.monotonic()
+        active.remove((i,k))
+        def ready(data):
+            return set(data)==active and all(s["changes"]==number and s["confirmed"]==2 and
+                s["archived"]==2 and s["checkpoints"]==number//12 and s["pending"]==number%12
+                for s in data.values())
+        rows=wait_for(ready,"snapshot "+str(number))
+        elapsed=round(time.monotonic()-start,1)
+        result["swaps"].append(elapsed)
+        assert sum(s["voting"] for s in rows.values())==8
+        for name,owner in [("evgeniy",before),("renewed",fresh)]:
+            answer=submit(0,name,"get")
+            assert answer["votes"]==5 and answer["owners"]==owner["owners"] and answer["depth"]==number
+        if number==12:
+            assert services[2].call("pause",seat=3)
+            assert services[2].call("resume",seat=3)
+            assert wait_for(ready,"reopen checkpoint")[(2,3)]["voting"]
+            result["restartAtBoundary"]=True
+        step(f"replacement {number}/13 verified in {elapsed} s, both owners retained")
+    latest=services[1].call("export",seat=3)
+    current=client_network(latest)
+    assert len(current.checkpoints)==1 and len(current.trail())==1 and len(current.steps)==13
+    assert set(row["key"] for row in extra.values())<=set(current.keys)
+    assert users[0].call("load",config=latest)==13
+    assert submit(1,op="get")["owners"]==before["owners"]
+    assert submit(2,"evgeniy")["owners"]==before["owners"]
+    assert submit(2,"newname")["state"]=="used"
+    result.update(checkpoints=1,pending=1,extraCandidates=len(extra),oldOwnersAfterCheckpoint=2)
+    return latest,sorted(active)
+
+
+def turnover(out,config,services,users,counts,connections,people,result,submit,ui,extra,future):
     """Два наблюдателя знают адреса добровольцев. Остальные получают их по сети."""
     from network_names import client_network
     genesis=[(i,j) for i in range(3) for j in range((2,3,3)[i])]
     late=(0,counts[0]-1)
-    new=[(i,j) for i,count in enumerate(counts) for j in range((2,3,3)[i],count) if (i,j)!=late]
+    new=[(i,j) for i,count in enumerate(counts) for j in range((2,3,3)[i],count) if (i,j)!=late and (i,j) not in extra]
     def pool():
         for a in services:a.send(dict(op="pool"))
         return {(i,int(k)):s for i,a in enumerate(services) for k,s in a.read().items()}
@@ -307,11 +357,16 @@ def turnover(out,config,services,users,counts,connections,people,result,submit,u
     assert set(client_network(published).keys)=={row["key"] for row in config["candidates"]}
     assert users[0].call("load",config=published)==8
     result.update(signedExport=True)
+    archived=1
+    if extra:
+        published,new=extend_history(services,users,extra,future,published,new,wait_for,
+                                     submit,before,fresh,result)
+        archived=2
     # Новая служба впервые запускается с пустым журналом. Прежних узлов уже нет.
     assert services[0].call("late",release=published)
     def caught_up(rows):
         node=rows[late]
-        return (node["changes"]==8 and node["archived"]==1 and node["confirmed"]==2
+        return (node["changes"]==len(elapsed) and node["archived"]==archived and node["confirmed"]==2
                 and all(rows[p]["reserves"]==1 for p in new))
     rows=wait_for(caught_up,"joining without founders",160)
     assert not rows[late]["voting"]
@@ -335,22 +390,31 @@ def turnover(out,config,services,users,counts,connections,people,result,submit,u
     return result
 
 
-def trial(out,sha,ui,rotate,growth=False,renew=False):
+def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False):
+    renew = renew or snapshots
     assert not (growth or renew) or rotate
     assert not (growth and renew)
-    counts=[7,5,5] if renew else [3,3,4] if growth else [2,3,3] if rotate else [2,2,2]
+    counts=[9,7,6] if snapshots else [7,5,5] if renew else [3,3,4] if growth else [2,3,3] if rotate else [2,2,2]
+    # Порт 17923 принадлежит хранилищу. До создания onion-адресов и запуска
+    # служб проверяем весь набор, включая поздно вступающих добровольцев.
+    ports=[17916,17917,17918,17919,17920,17921,17922,17924,17925]
     result=dict(package=sha,automatic=rotate,validators=sum(counts))
     with ExitStack() as stack:
         connections=[stack.enter_context(closing(ssh(i))) for i in (1,2,3)]
         homes=[]
         for i,c in enumerate(connections):
             assert run(c,"hostname;cat /opt/altnet-browser/BUILD-SHA256").splitlines()==["node"+str(i+1),sha]
+            listening=run(c,"ss -Htnl | awk '{print $4}'")
+            used={int(line.rsplit(":",1)[1]) for line in listening.splitlines() if ":" in line}
+            overlap=used.intersection(ports[:counts[i]])
+            assert not overlap,("Заняты порты стенда",i+1,sorted(overlap))
             home=run(c,"umask 077; mktemp -d /dev/shm/altnet-names.XXXXXXXX")
             assert re.fullmatch('/dev/shm/altnet-names[.][a-zA-Z0-9]{8}',home)
             homes.append(home)
             stack.callback(cleanup,c,home)
+        initial=[6,5,5] if renew else counts
         def agents(source, privileged=False):
-            return [Agent(stack,c,h,f"count={count}\nhidden={3 if renew and i else 0}\n"+source,privileged)
+            return [Agent(stack,c,h,f"count={count}\nports={ports[:count]!r}\ninitial={initial[i]}\nhidden={3 if renew and i else 0}\n"+source,privileged)
                     for i,(c,h,count) in enumerate(zip(connections,homes,counts))]
         tor=agents(control, True)
         auth=[a.read() for a in tor][0]
@@ -365,8 +429,13 @@ def trial(out,sha,ui,rotate,growth=False,renew=False):
         services=agents(supervisor)
         members=[row for a in services for row in a.read()]
         for host,row in zip(hosts,members):row["onion"]=host
+        extra={}
         if renew:
-            future=members.pop(6)
+            seats=[(i,k) for i,count in enumerate(counts) for k in range(count)]
+            by_seat=dict(zip(seats,members))
+            future=by_seat.pop((0,counts[0]-1))
+            extra={p:r for p,r in by_seat.items() if p[1]>=initial[p[0]]}
+            members=[r for p,r in by_seat.items() if p not in extra]
             founders,reserve=[],[]
             for idx,row in enumerate(members):
                 (founders if idx in (0,1,6,7,8,11,12,13) else reserve).append(row)
@@ -381,7 +450,7 @@ def trial(out,sha,ui,rotate,growth=False,renew=False):
             a.send(approved)
         assert len({a.read() for a in services})==1
         time.sleep(10 if renew else 8 if growth else 3)
-        assert all(a.call("status")==[0]*(count-int(renew and i==0)) for i,(a,count) in enumerate(zip(services,counts)))
+        assert all(a.call("status")==[0]*count for a,count in zip(services,initial))
         users=[Agent(stack,c,h,client) for c,h in zip(connections,homes)]
         people=[a.read() for a in users]
         step("validators ready")
@@ -401,7 +470,7 @@ def trial(out,sha,ui,rotate,growth=False,renew=False):
         from network_names import Network,hashed,name_hash
         net=Network(config)
         if renew:
-            return turnover(out,config,services,users,counts,connections,people,result,submit,ui)
+            return turnover(out,config,services,users,counts,connections,people,result,submit,ui,extra,future)
         if rotate:
             # Отключаем две действующие службы до заявки. Выбираем их по порядку обращения.
             now=users[1].call("clock")
@@ -593,7 +662,7 @@ print(home)
             cmd=(f"cd {private} && env HOME={private} TMPDIR={private} XDG_CONFIG_HOME={private}/config "
                  f"XDG_CACHE_HOME={private}/cache timeout 440 xvfb-run -a -s '-screen 0 1440x1000x24' "
                  f"python3 -IBu ubuntu-profile-mail-guest.py {private} {dst}/app/altnet-browser --network"
-                 +(" --growth" if result.get("replacementSigned") else ""))
+                 +(" --snapshots" if result.get("checkpoints") else " --growth" if result.get("replacementSigned") else ""))
             i,o,e=c.exec_command(cmd,timeout=460)
             def receive():
                 raw=o.readline()
@@ -642,15 +711,15 @@ shutil.rmtree(p)""")
 
 
 if __name__=="__main__":
-    if not __debug__ or len(sys.argv)<2 or set(sys.argv[2:])-{"--ui","--legacy","--growth","--renew"}:
-        raise SystemExit("Нужен каталог проверки, дополнительно можно указать --ui, --growth, --renew или --legacy")
+    if not __debug__ or len(sys.argv)<2 or set(sys.argv[2:])-{"--ui","--legacy","--growth","--renew","--snapshots"}:
+        raise SystemExit("Нужен каталог проверки, дополнительно можно указать --ui, --growth, --renew, --snapshots или --legacy")
     out=Path(sys.argv[1]).resolve(strict=True)
     sha=json.loads((out/"manifest.json").read_text())["package"]
     assert re.fullmatch("[a-f0-9]{64}",sha)
     with tempfile.TemporaryDirectory(dir=out) as folder:
         (Path(folder)/"node-v24.13.0-linux-x64.tar.xz").hardlink_to(out/"node-v24.13.0-linux-x64.tar.xz")
         lab["prepare"](Path(folder))
-        report=trial(out,sha,"--ui" in sys.argv,"--legacy" not in sys.argv,"--growth" in sys.argv,"--renew" in sys.argv)
-    suffix="-renew" if "--renew" in sys.argv else "-legacy" if "--legacy" in sys.argv else "-growth" if "--growth" in sys.argv else ""
+        report=trial(out,sha,"--ui" in sys.argv,"--legacy" not in sys.argv,"--growth" in sys.argv,"--renew" in sys.argv,"--snapshots" in sys.argv)
+    suffix="-snapshots" if "--snapshots" in sys.argv else "-renew" if "--renew" in sys.argv else "-legacy" if "--legacy" in sys.argv else "-growth" if "--growth" in sys.argv else ""
     (out/(("network-ui" if "--ui" in sys.argv else "network")+suffix+".json")).write_text(json.dumps(report,indent=2))
     print("ok")

@@ -462,11 +462,11 @@ class TestAutoNames(unittest.TestCase):
         self.assertEqual(len(again.answer(name_hash("arctic"))), 5)
         self.assertEqual(again.receipt_page(latest.root, 0), provider.receipt_page(latest.root, 0))
 
-    def test_paginated_history_and_maximum_client_chain(self):
+    def test_paginated_history_and_checkpoint_boundary(self):
         from unittest.mock import patch
         from name_witness import service_network
-        from network_names import client_network, LOCAL_LIMIT, LIMIT, MAX_CHANGES
-        self.grow(MAX_CHANGES)
+        from network_names import client_network, LOCAL_LIMIT, LIMIT, CHECKPOINT_SIZE
+        self.grow(CHECKPOINT_SIZE)
         # Пять регистраций пересекают границу страницы и окно выдачи допусков.
         for i in range(5):
             now = self.now + 301*(i//4)
@@ -492,13 +492,13 @@ class TestAutoNames(unittest.TestCase):
         asyncio.run(newcomer.catch_up(Receipts(), provider.key, step))
         self.assertEqual(sizes, [(0, 4), (4, 1)])
         self.assertEqual(len(newcomer.saved), 5)
-        for i in range(1, MAX_CHANGES):
+        for i in range(1, CHECKPOINT_SIZE):
             old = next(w for w in self.w if w.key in provider.net.keys)
             self.handover(old, 42*i)
         release = provider.net.publication()
         self.assertLess(len(text(release)), LOCAL_LIMIT)
         current = client_network(release)
-        self.assertEqual(len(current.steps), MAX_CHANGES)
+        self.assertEqual(len(current.steps), CHECKPOINT_SIZE)
         self.assertFalse(set(self.net.keys).intersection(current.keys))
         self.client.offline.update(current.retired)
         reply = asyncio.run(query(current, self.client, "winter4"))
@@ -507,11 +507,11 @@ class TestAutoNames(unittest.TestCase):
         # Размер локальной истории не повышает лимит отдельного сетевого ответа.
         answer = provider.handle(dict(op="entrances", view=self.net.root), self.now)
         self.assertLess(len(text(answer)), LIMIT)
-        self.assertTrue(0 < len(answer["moves"]) <= MAX_CHANGES)
+        self.assertTrue(0 < len(answer["moves"]) <= CHECKPOINT_SIZE)
         # Маленькие сертификаты могут поместиться в одну страницу. Принудительно
         # сужаем окно и проверяем продолжение через единственный новый адрес.
         from network_names import refresh_entries
-        seed = release["bootstrap"][-1]["row"]
+        seed = release["checkpoints"][0]["proof"][-1]["row"]
         cold = Network(dict(version=3, period=60, members=self.rows, candidates=[seed]))
         pages = []
         class SingleSeed:
@@ -527,6 +527,133 @@ class TestAutoNames(unittest.TestCase):
         self.assertGreater(len(pages), 1)
         self.assertEqual(len(set(pages)), len(pages))
         self.assertEqual(cold.view, current.view)
+
+    def test_multiple_checkpoints_reopen_tampering_and_rollback(self):
+        import copy
+        import io
+        from network_names import (client_network, HANDOVER, transition, read_config, read_request,
+                                   response_lines, LOCAL_LIMIT)
+        self.grow(1)
+        w = self.w[-1]
+        keys = {x.key:x.signer for x in self.w}
+        path = self.paths[-1]
+        def reopen():
+            w.close()
+            self.w[-1] = Witness(path, Network(self.config))
+            return self.w[-1]
+
+        def record(n):
+            # Имитируем подтверждённое имя между двумя снимками.
+            net = w.net
+            for key in net.keys[:5]:
+                seq = w.cursor(key)+1
+                value = dict(net=net.view, witness=key, name=name_hash(n), owner=hashed(n),
+                             epoch=7, until=0, seq=seq)
+                w.absorb(key, [[seq, signed(keys[key], ROTATED, value)]])
+
+        def change(i):
+            p = path.parent/("spare"+str(i))
+            row = dict(**initialize(p), host=f"200::{100+i}", port=17916,
+                       onion="z"*55+chr(97+i)+".onion")
+            from cryptography.hazmat.primitives import serialization
+            keys[row["key"]] = serialization.load_pem_private_key((p/"vote.pem").read_bytes(), password=None)
+            net = w.net
+            snapshot, _ = w.checkpoint()
+            old = net.keys[7]
+            head = transition(net.view, old, row, snapshot)
+            signatures = [signed(keys[k], HANDOVER, dict(witness=k, change=head)) for k in net.keys[:5]]
+            w.install(dict(old=old, row=row, snapshot=snapshot, signatures=signatures))
+
+        record("original")
+        for i in range(25):
+            change(i)
+            if i == 11:
+                legacy = w.net.publication()
+                legacy["bootstrap"] = legacy.pop("checkpoints")[0]["proof"]
+                del legacy["head"]
+                self.assertEqual(client_network(legacy).view, w.net.view)
+                with w.db:
+                    w.db.execute("DROP TABLE checkpoints")
+                    w.db.execute("PRAGMA user_version=0")
+                w = reopen()
+                record("middle")
+            if i == 23:
+                w = reopen()
+                record("final")
+        w = reopen()
+        for name in ("original", "middle", "final"):
+            votes = w.answer(name_hash(name))
+            self.assertEqual(len(votes), 5)
+            self.assertEqual({w.net.ballot(v)["owner"] for v in votes}, {hashed(name)})
+        release = w.net.publication()
+        self.assertEqual([p["height"] for p in release["checkpoints"]], [12, 24])
+        self.assertEqual(len(release["bootstrap"]), 1)
+        self.assertGreater(len(text(release)), LOCAL_LIMIT)
+        latest = client_network(read_config(text(release).encode()), legacy["bootstrap"])
+        self.assertEqual(latest.view, w.net.view)
+        frames = list(response_lines(dict(trail=latest.trail(), checkpoints=latest.checkpoints)))
+        self.assertEqual(len(frames),3)
+        self.assertTrue(all(len(line) < LOCAL_LIMIT for line in frames))
+        lines = [text(dict(op="registry", pages=2, value=dict(trail=latest.trail())))] + [
+            text(page) for page in latest.checkpoints]
+        data = read_request(io.BytesIO("\n".join(lines).encode()))["value"]
+        self.assertEqual(client_network(self.config, data["trail"], data["checkpoints"]).view, latest.view)
+        with self.assertRaises(ValueError):
+            read_request(io.BytesIO("\n".join(lines[:-1]).encode()))
+        # Две полные границы и остаток на чистом диске. Получатель проверяет
+        # каждую квитанцию исходного состава, а не только счётчики у источника.
+        from name_witness import service_network
+        late = path.parent/"joining"
+        row = dict(**initialize(late), host="200::99", port=17916, onion="m"*56+".onion")
+        config = dict(release, candidates=[row])
+        newcomer = Witness(late, service_network(config))
+        class Archive:
+            async def call(self, key, msg):
+                assert msg["op"] == "receipts"
+                return w.handle(msg, 0, True)
+        try:
+            self.assertEqual(len(newcomer.net.candidates()), 1)
+            for step in latest.steps.values():
+                asyncio.run(newcomer.catch_up(Archive(), w.key, step))
+            self.assertEqual(newcomer.net.view,latest.view)
+        finally:
+            newcomer.close()
+        resumed = Witness(late, service_network(config))
+        try:
+            self.assertEqual(resumed.saved, w.saved)
+            self.assertEqual(resumed.net.checkpoints, w.net.checkpoints)
+            for name in ("original","middle","final"):
+                reply = resumed.handle(dict(op="request", view=resumed.net.view, ticket=self.ticket(name)), self.now)
+                self.assertEqual(reply["state"], "record")
+                self.assertEqual(len(reply["votes"]), 5)
+                self.assertTrue(all(resumed.net.ballot(t)["owner"] == hashed(name) for t in reply["votes"]))
+            with resumed.db:
+                resumed.db.execute("DELETE FROM saved WHERE name=?", (name_hash("middle"),))
+        finally:
+            resumed.close()
+        with self.assertRaises(ValueError):
+            Witness(late, service_network(config))
+        for damage in ("base","head","keys","snapshot","height","gap","duplicate","vote","pin"):
+            copy_release = copy.deepcopy(release)
+            pages = copy_release["checkpoints"]
+            if damage == "gap":
+                pages.pop(0)
+            elif damage == "duplicate":
+                pages[1] = pages[0]
+            elif damage == "vote":
+                proof = pages[1]["proof"][4]["signatures"]
+                proof[0] = proof[1]
+            elif damage == "pin":
+                pages[0]["proof"][1]["row"]["port"] += 1
+            else:
+                pages[1][damage] = pages[0][damage]
+            with self.assertRaises((ValueError, InvalidSignature), msg=damage):
+                client_network(copy_release)
+        with w.db:
+            w.db.execute("DELETE FROM checkpoints WHERE height=12")
+        w.close()
+        with self.assertRaises(ValueError):
+            Witness(path, Network(self.config))
 
     def test_register_during_first_poll_after_turnover(self):
         from unittest.mock import patch

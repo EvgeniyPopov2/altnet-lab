@@ -3,6 +3,7 @@ import {ShieldCheck} from "lucide-react";
 import {makeRoster,quorum,type Witness} from "../core/identity/nameVote";
 import {validMailName} from "../core/identity/mailClaim";
 import {registeredOwner,registryProgress} from "../core/mail/nameRegistry";
+import {verifiedChanges} from "../core/mail/networkNames";
 import {messageError} from "../core/mail/presentation";
 import type {MailSession} from "../core/mail/mailbox";
 import type {Profile,ProfileView} from "../core/identity/accountService";
@@ -32,8 +33,11 @@ function GlobalNames({me,profile,session,name}:Props){
     <div className="im-bar"><ShieldCheck aria-hidden="true"/><b>Реестр AltNet</b><small>{net.period?"5 из 7":"4 из 6"} · {profile==="anon"?"Tor":"Yggdrasil"}</small></div>
     <small>Одно постоянное имя на профиль. Его нельзя перенести, сменить или освободить удалением из карточки. Проверка доступности передаёт хеш имени.</small>
     {!!net.period&&<small data-auto-admission="">Автоматический допуск · из восьми проверяющих семь подписывают заявки. Состав меняется {net.period===60?"каждую минуту на стенде":"ежедневно"}.</small>}
-    {!!net.trail?.length&&<small data-verified-handover="" role="status">
-      Замены проверяющих подтверждены · {net.trail.length}. Прежние имена сохранены.
+    {!!verifiedChanges(net)&&<small data-verified-handover="" role="status">
+      Замены проверяющих подтверждены · {verifiedChanges(net)}. Прежние имена сохранены.
+      {!!net.checkpoints?.length&&<span data-verified-checkpoints={net.checkpoints.length}>
+        {" "}Проверено контрольных снимков · {net.checkpoints.length}.
+      </span>}
     </small>}
     {own&&<strong>Ваше имя · {own.name}@mail.alt</strong>}
     <div className="im-bar">

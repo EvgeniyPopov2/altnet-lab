@@ -1397,16 +1397,39 @@ async function nameRegistryCommand(msg,changes){
     }
     check();watch();
     const trail=online?value.trail:undefined;
-    if(trail!==undefined&&(!Array.isArray(trail)||trail.length>12))throw Error();
-    const input=JSON.stringify({op,profile,value:online?{name:value.name,root:value.root,ticket:value.ticket,trail}:null});
-    if(input.length>65536)throw Error();
-    await proc.stdin.write(input);
+    const pages=online?(value.checkpoints??[]):[];
+    if(!Array.isArray(pages)||trail!==undefined&&(!Array.isArray(trail)||trail.length>12))throw Error();
+    // Каждый завершённый интервал передаётся отдельно, в том же сеансе профиля.
+    async function writePart(data){
+      check();
+      const line=JSON.stringify(data)+"\n";
+      if(line.length>65536)throw Error();
+      await proc.stdin.write(line);
+    }
+    await writePart({op,profile,pages:pages.length,value:online?{name:value.name,root:value.root,ticket:value.ticket,trail}:null});
+    for(const part of pages)await writePart(part);
     await proc.stdin.close();
-    let result="",chunk;
-    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>65536)throw Error();}
-    if((await proc.wait()).exitCode!==0)throw Error();
+    const checkpoints=[];
+    let buffer="",chunk,result;
+    while((chunk=await proc.stdout.readString())){
+      check();
+      buffer+=chunk;
+      let end;
+      while((end=buffer.indexOf("\n"))>=0){
+        if(end>65536||result!==undefined)throw Error();
+        const part=JSON.parse(buffer.slice(0,end));
+        buffer=buffer.slice(end+1);
+        if(online&&part?.checkpoint){
+          if(!Array.isArray(part.checkpoint.proof)||part.checkpoint.proof.length!==12)throw Error();
+          checkpoints.push(part.checkpoint);
+        }else result=part;
+      }
+      if(buffer.length>65536)throw Error();
+    }
+    if(buffer||result===undefined||(await proc.wait()).exitCode!==0)throw Error();
     check();
-    return [JSON.parse(result)];
+    if(checkpoints.length)result.checkpoints=checkpoints;
+    return [result];
   }finally{
     if(online)namesBusy=false;
     clearTimeout(timer);

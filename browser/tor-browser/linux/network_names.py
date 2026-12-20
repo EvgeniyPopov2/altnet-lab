@@ -30,7 +30,9 @@ VOTE = "altnet-name-witness-v2+jws"
 WINDOW = 900
 LIMIT = 32768
 LOCAL_LIMIT = 65536
-MAX_CHANGES = 12
+# Пределы одной страницы и одновременного резерва не ограничивают срок жизни сети.
+CHECKPOINT_SIZE = 12
+POOL_LIMIT = 12
 HANDOVER = "altnet-name-handover-v1+jws"
 PROBE = "altnet-name-probe-v1+jws"
 NOMINATION = "altnet-name-reserve-v1+jws"
@@ -124,7 +126,7 @@ class Network:
         fields(config, "version", "members", *(["period"] if self.rotating else []),
                *(["candidates"] if extra else []))
         candidates = config.get("candidates", [])
-        check(type(candidates) is list and len(candidates) <= MAX_CHANGES)
+        check(type(candidates) is list and len(candidates) <= POOL_LIMIT)
         self.period = config.get("period", 0)
         check(type(config["version"]) is int and config["version"] in (2, 3))
         if self.rotating:
@@ -164,30 +166,44 @@ class Network:
         self.history = {self.view: self.keys}
         self.steps = {}
         self.retired = set()
+        self.seeds = set()
+        self.bootstrap = {}
+        self.checkpoints = []
+        self.pending = []
 
     def candidates(self):
-        return sorted(set(self.members) - set(self.keys) - self.retired)
+        return sorted(set(self.members) - set(self.keys) - self.retired - self.seeds)
 
     def verify_step(self, step):
         fields(step, "old", "row", "snapshot", "signatures")
         old, row, snapshot = step["old"], step["row"], step["snapshot"]
-        check(self.rotating and len(self.steps) < MAX_CHANGES and old in self.keys and is_hash(snapshot))
+        check(self.rotating and old in self.keys and is_hash(snapshot))
         key = row["key"]
         check(key not in self.keys and key not in self.retired)
         change = transition(self.view, old, row, snapshot)
+        if self.view in self.bootstrap:
+            pinned = self.bootstrap[self.view]
+            check(change == transition(self.view, pinned["old"], pinned["row"], pinned["snapshot"]))
         verify_group(HANDOVER, change, step["signatures"], self.keys)
-        self.validate_row(row)
+        self.validate_row(row, replacing=True)
+        check(len(text(step)) <= 4800)
         return change
 
-    def validate_row(self, row):
+    def validate_row(self, row, replacing=False):
         key = row["key"]
         check(self.rotating and len(text(row)) <= 1500)
         if key in self.members:
             check(self.members[key] == row)
-        else:
-            genesis = self.history[self.root]
-            Network(dict(version=3, period=self.period, members=[self.members[k] for k in genesis],
-                         candidates=[r for k, r in self.members.items() if k not in genesis]+[row]))
+            return
+        check(replacing or len(self.candidates()) < POOL_LIMIT)
+        # Архивные ключи не расходуют места резерва. Их сертификаты и
+        # идентификаторы по-прежнему нельзя выдать за новую службу.
+        genesis = self.history[self.root]
+        Network(dict(version=3, period=self.period, members=[self.members[k] for k in genesis],
+                     candidates=[row]))
+        for prev in self.members.values():
+            check(prev["tls"] != row["tls"] and prev["onion"] != row["onion"])
+            check((prev["host"], prev["port"]) != (row["host"], row["port"]))
 
     def remember(self, row):
         if row["key"] not in self.members:
@@ -203,21 +219,41 @@ class Network:
         self.retired.add(step["old"])
         self.keys = sorted([k for k in self.keys if k != step["old"]] + [row["key"]])
         self.history[change] = self.keys
+        self.seeds.discard(row["key"])
+        self.pending.append(dict(old=step["old"], key=row["key"], pin=endpoint(row), row=row,
+                                 snapshot=step["snapshot"], signatures=step["signatures"]))
+        if len(self.pending) == CHECKPOINT_SIZE:
+            # Последнее решение пяти подписантов связывает весь префикс,
+            # снимок имён и переход к восьмёрке, вычисленной из этого префикса.
+            base = self.checkpoints[-1]["head"] if self.checkpoints else self.root
+            self.checkpoints.append(dict(height=len(self.steps), base=base, head=change,
+                                         snapshot=step["snapshot"], keys=self.keys, proof=self.pending))
+            self.pending = []
 
     def trail(self):
-        return [dict(old=s["old"], key=s["row"]["key"], pin=endpoint(s["row"]), row=s["row"],
-                     snapshot=s["snapshot"], signatures=s["signatures"]) for s in self.steps.values()]
+        return list(self.pending)
 
-    def resume(self, trail):
-        # История может прийти из более старой сборки или из закрытого профиля.
-        # На общей части проверяем не только длину, но и каждое решение.
-        check(self.rotating and type(trail) is list and len(trail) <= MAX_CHANGES)
+    def append_record(self, record):
+        fields(record, "old", "key", "pin", "row", "snapshot", "signatures")
+        check(record["key"] == record["row"]["key"] and record["pin"] == endpoint(record["row"]))
+        self.advance({k: record[k] for k in ("old", "row", "snapshot", "signatures")})
+
+    def resume(self, trail, checkpoints=()):
+        # Не доверяем ключам из заголовка снимка. Восстанавливаем их от
+        # исходной восьмёрки, независимо сверяя и старую часть истории.
+        check(self.rotating and type(trail) is list and len(trail) <= CHECKPOINT_SIZE)
+        check(isinstance(checkpoints, (tuple, list)))
         genesis = self.history[self.root]
         verified = Network(dict(version=3, period=self.period, members=[self.members[k] for k in genesis]))
+        for page in checkpoints:
+            check(type(page) is dict and type(page.get("proof")) is list)
+            check(type(page.get("height")) is int and len(page["proof"]) == CHECKPOINT_SIZE)
+            check(len(text(page)) < LOCAL_LIMIT and page.get("base") == verified.view)
+            for record in page["proof"]:
+                verified.append_record(record)
+            check(verified.checkpoints[-1] == page)
         for record in trail:
-            fields(record, "old", "key", "pin", "row", "snapshot", "signatures")
-            check(record["key"] == record["row"]["key"] and record["pin"] == endpoint(record["row"]))
-            verified.advance({k: record[k] for k in ("old", "row", "snapshot", "signatures")})
+            verified.append_record(record)
         check(list(verified.history)[:len(self.history)] == list(self.history)[:len(verified.history)])
         staged = copy.deepcopy(self)
         for step in list(verified.steps.values())[len(self.steps):]:
@@ -226,8 +262,11 @@ class Network:
 
     def publication(self):
         check(self.rotating)
-        return dict(version=3, period=self.period, members=[self.members[k] for k in self.history[self.root]],
-                    bootstrap=self.trail())
+        result = dict(version=3, period=self.period, members=[self.members[k] for k in self.history[self.root]],
+                      bootstrap=self.trail())
+        if self.checkpoints:
+            result.update(checkpoints=self.checkpoints, head=self.view)
+        return result
 
     def epoch(self, now):
         return now // self.period if self.rotating else 0
@@ -344,6 +383,8 @@ async def query(net, transport, name, ticket=None, started=None):
         if "move" not in result:
             if net.steps:
                 result["trail"] = net.trail()
+                if net.checkpoints:
+                    result["checkpoints"] = net.checkpoints
             return result
         for step in result["move"]:
             net.advance(step)
@@ -379,7 +420,7 @@ async def query_view(net, transport, name, ticket, routes, deadline):
             reply = await asyncio.wait_for(attempt.call(key, message), remaining)
             if "moves" in reply or "move" in reply:
                 steps = reply["moves"] if "moves" in reply else [reply["move"]]
-                check(type(steps) is list and 0 < len(steps) <= MAX_CHANGES)
+                check(type(steps) is list and 0 < len(steps) <= CHECKPOINT_SIZE)
                 verified = copy.deepcopy(net)
                 for step in steps:
                     verified.advance(step)
@@ -470,13 +511,54 @@ async def query_view(net, transport, name, ticket, routes, deadline):
     return dict(state=state, votes=proof or [], reached=len(participants), reserves=len(participants.intersection(order[q:])))
 
 
-def client_network(config, cached=None):
-    net = Network({k: v for k, v in config.items() if k != "bootstrap"})
+def base_config(config):
+    return {k: v for k, v in config.items() if k not in ("bootstrap", "checkpoints", "head")}
+
+
+def read_config(raw):
+    # Файл от оператора или из установленной сборки. Сетевой ввод по-прежнему
+    # ограничен 32 КиБ. В выпуске ограничена каждая отдельная страница.
+    config = json.loads(raw, object_pairs_hook=distinct)
+    check(type(config) is dict and type(config.get("checkpoints", [])) is list)
+    header = {k: v for k, v in config.items() if k != "checkpoints"}
+    check(len(text(header)) <= LOCAL_LIMIT)
+    check(all(len(text(page)) < LOCAL_LIMIT for page in config.get("checkpoints", [])))
+    return config
+
+
+def client_network(config, cached=None, checkpoints=()):
+    net = Network(base_config(config))
+    check(("head" in config) == ("checkpoints" in config))
     if "bootstrap" in config:
-        net.resume(config["bootstrap"])
+        net.resume(config["bootstrap"], config.get("checkpoints", []))
+    if "head" in config:
+        check("bootstrap" in config and bool(net.checkpoints) and config["head"] == net.view)
     if cached is not None:
-        net.resume(cached)
+        net.resume(cached, checkpoints)
+    else:
+        check(not checkpoints)
     return net
+
+
+def read_request(stream):
+    def line():
+        return parse(stream.readline(LOCAL_LIMIT+1), LOCAL_LIMIT)
+    request = line()
+    count = request.pop("pages", 0)
+    check(type(count) is int and 0 <= count < 2**53)
+    if count:
+        check(request["op"] == "registry" and "checkpoints" not in request["value"])
+        request["value"]["checkpoints"] = [line() for _ in range(count)]
+    check(not stream.read(1))
+    return request
+
+
+def response_lines(result):
+    if result and "checkpoints" in result:
+        for page in result["checkpoints"]:
+            yield text(dict(checkpoint=page))
+        result = {k: v for k, v in result.items() if k != "checkpoints"}
+    yield text(result)
 
 
 async def refresh_entries(net, transport):
@@ -493,7 +575,7 @@ async def refresh_entries(net, transport):
                 reply = await transport.call(peer, dict(op="entrances", view=view))
                 fields(reply, "moves")
                 steps = reply["moves"]
-                check(type(steps) is list and 0 < len(steps) <= MAX_CHANGES)
+                check(type(steps) is list and 0 < len(steps) <= CHECKPOINT_SIZE)
                 updated = copy.deepcopy(net)
                 for step in steps:
                     updated.advance(step)
@@ -517,7 +599,7 @@ async def refresh_entries(net, transport):
         if net.view == view:
             break
         # Если последняя страница неполная, обычный запрос продолжит цепочку.
-        if len(net.steps) >= MAX_CHANGES or any(k in net.keys for k in hints):
+        if any(k in net.keys for k in hints):
             break
 
 
@@ -530,27 +612,27 @@ async def client_lookup(net, profile, name, ticket):
 
 def client():
     path = HERE/"name-network.json"
-    request = parse(sys.stdin.buffer.read(LOCAL_LIMIT+1), LOCAL_LIMIT)
+    request = read_request(sys.stdin.buffer)
     fields(request, "op", "profile", "value")
     check(request["profile"] in ("anon", "fast"))
     if request["op"] == "status" and not path.exists():
         return None
     check(path.is_file() and not path.is_symlink() and path.stat().st_uid == 0 and not path.stat().st_mode & 0o022)
-    check(path.stat().st_size <= LOCAL_LIMIT)
-    config = parse(path.read_bytes(), LOCAL_LIMIT)
+    config = read_config(path.read_bytes())
     if request["op"] == "status":
         net = client_network(config)
         return dict(root=net.root, keys=net.history[net.root], **({"period": net.period} if net.rotating else {}))
     check(request["op"] == "registry")
     q = request["value"]
-    fields(q, "root", "name", "ticket", *(["trail"] if "trail" in q else []))
-    net = client_network(config, q.get("trail"))
+    fields(q, "root", "name", "ticket", *(k for k in ("trail", "checkpoints") if k in q))
+    net = client_network(config, q.get("trail"), q.get("checkpoints", []))
     check(q["root"] == net.root)
     return asyncio.run(client_lookup(net, request["profile"], q["name"], q["ticket"]))
 
 
 if __name__ == "__main__":
     try:
-        print(text(client()))
+        for line in response_lines(client()):
+            print(line)
     except Exception:
         raise SystemExit("Реестр недоступен") from None

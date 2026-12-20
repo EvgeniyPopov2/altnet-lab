@@ -7,7 +7,8 @@ wait=workspace["wait"]
 driver=runpy.run_path(str(Path(__file__).with_name("ubuntu-password-driver.py")))
 click=driver["click"]
 external=sys.argv[3:]==["--external"]
-growth=sys.argv[3:]==["--network","--growth"]
+snapshots=sys.argv[3:]==["--network","--snapshots"]
+growth=snapshots or sys.argv[3:]==["--network","--growth"]
 network=growth or sys.argv[3:]==["--network"]
 target="aurora@mail.alt" if network else "evgeniy@mail.alt"
 if external:
@@ -137,6 +138,8 @@ try:
                     wait(status,phase,115)
                     if growth:
                         assert browser.panel("return !!win.document.querySelector('[data-verified-handover]')")
+                        if snapshots:
+                            assert browser.panel("return win.document.querySelector('[data-verified-checkpoints]')?.dataset.verifiedCheckpoints==='1' && win.document.querySelector('[data-verified-handover]').textContent.includes('13')")
                         from PIL import ImageGrab
                         browser.panel("win.document.querySelector('[data-verified-handover]').scrollIntoView({block:'center'});return true")
                         time.sleep(.5)
