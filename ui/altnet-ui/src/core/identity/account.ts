@@ -287,6 +287,24 @@ export async function movieShelfData(session:AccountSession,profile:Profile,mode
   try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}
   finally {key.fill(0);}
 }
+const readType="altnet-linked-part-v1+jws";
+function access(session:AccountSession,profile:Profile,by:string,reader:string,id:string,sent:boolean,expires:number){
+  const me=session.personas[profile];
+  const x=me.devices.find(d=>!d.revoked&&d.id===by)?.key;
+  requireValue(x&&reader!==by&&me.devices.some(d=>!d.revoked&&d.id===reader)&&typeof sent==="boolean"&&
+    /^[0-9a-f]{64}$/.test(id)&&Number.isSafeInteger(expires)&&expires>Date.now()&&expires<=Date.now()+8*86400000);
+  return {profile,owner:me.id,x,reader,id,sent,expires};
+}
+export function signRead(session:AccountSession,profile:Profile,reader:string,f:{id:string;sent:boolean;expires:number}){
+  const claims=access(session,profile,session.deviceIds[profile],reader,f.id,f.sent,f.expires);
+  return sign(readType,claims,owned(session).local.keys[profile]);
+}
+export async function checkRead(session:AccountSession,profile:Profile,f:{by:string;id:string;sent:boolean;expires:number;grant:string}){
+  const claims=access(session,profile,f.by,session.deviceIds[profile],f.id,f.sent,f.expires);
+  requireValue(JSON.stringify(await verify(readType,f.grant,claims.x))===JSON.stringify(claims));
+  owned(session);
+}
+
 export function fileExchange(session:AccountSession,profile:Profile,peer:Persona,device:string,check:()=>void){
   return attachmentCrypto(owned(session).local.keys[profile],
     {person:session.personas[profile],device:session.deviceIds[profile]},

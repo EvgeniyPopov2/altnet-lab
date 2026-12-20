@@ -41,6 +41,36 @@ def ident(value):
     return value
 
 
+def linked_reader(profile, peer, item, grant):
+    """Single-file delegation. peer comes only from the authenticated connection."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    require(isinstance(grant,str) and len(grant)<=1024)
+    def decode(text):
+        require(isinstance(text,str) and re.fullmatch(r"[a-zA-Z0-9_-]+",text))
+        raw=base64.urlsafe_b64decode(text+"="*(-len(text)%4))
+        require(base64.urlsafe_b64encode(raw).rstrip(b"=").decode()==text)
+        return raw
+    header,payload,signature=grant.split(".")
+    require(decode(header)==b'{"alg":"EdDSA","typ":"altnet-linked-part-v1+jws"}')
+    raw=decode(payload)
+    claim=json.loads(raw)
+    require(type(claim) is dict and list(claim)==["profile","owner","x","reader","id","sent","expires"])
+    require(json.dumps(claim,separators=(",",":")).encode()==raw)
+    now=int(time.time()*1000)
+    require(profile==claim["profile"] and ident(item)==claim["id"] and type(claim["sent"]) is bool and
+            type(claim["expires"]) is int and now<claim["expires"]<=now+8*86400000)
+    x=claim["x"]
+    public=Ed25519PublicKey.from_public_bytes(decode(x))
+    try:public.verify(decode(signature),(header+"."+payload).encode())
+    except InvalidSignature:raise ValueError() from None
+    by=hashlib.sha256(json.dumps(dict(crv="Ed25519",kty="OKP",x=x),separators=(",",":")).encode()).hexdigest()
+    def tag(device):
+        return hashlib.sha256(("AltNet attachment peer v1:"+ident(claim["owner"])+":"+ident(device)).encode()).hexdigest()
+    require(by!=claim["reader"] and tag(claim["reader"])==peer)
+    return tag(by),claim["sent"]
+
+
 def mesh():
     rows=json.loads(subprocess.check_output(["/usr/sbin/ip","-j","-6","address","show","up"],timeout=4))
     found=[]
@@ -834,6 +864,22 @@ class Vault:
         mode=request["mode"]
         if mode in ("capacity","stripeCapacity","sixCapacity","reserveCapacity"):
             return self.capacity(tag,request)
+        if "grant" in request:
+            # Both the reader's current lease and the original object's grant must exist.
+            require(mode=="forward" and set(request)<={"mode","id","grant","part","span","batch"})
+            i=ident(request["id"])
+            original,sent=linked_reader("fast",self.lease(tag)["peer"],i,request["grant"])
+            row=self.db.execute("""SELECT meta FROM objects JOIN grants USING(id)
+                WHERE id=? AND ready=1 AND until>? AND role=? AND (id NOT IN (SELECT id FROM orders)
+                OR EXISTS(SELECT 1 FROM leases WHERE tag=grants.tag AND until>?))""",
+                (i,int(time.time()),"proof" if sent else "read",int(time.time()))).fetchone()
+            require(row)
+            obj=json.loads(row[0])
+            require(obj["origin" if sent else "target"]==original)
+            if "part" not in request:
+                require(set(request)=={"mode","id","grant"})
+                return json.dumps(dict(lane=obj["lane"],lanes=obj["lanes"]) if obj["lanes"]>1 else {}).encode()
+            return self.blocks(i,request)
         role={"index":"read","forward":"read","proof":"proof","share":"repair","probe":"repair","refill":"repair"}[mode]
         rows=self.db.execute("""SELECT meta FROM objects JOIN grants USING(id)
           WHERE ready=1 AND until>? AND tag=? AND role=? AND (id NOT IN (SELECT id FROM orders) OR
@@ -883,8 +929,11 @@ class Vault:
         if mode=="probe":
             require(set(request)=={"mode","id","origin"})
             return str(row["lane"]).encode()
-        pos,span=request["part"],request.get("span",1)
         require(set(request)<={"mode","id","origin","part","span","batch"})
+        return self.blocks(i,request)
+
+    def blocks(self,i,request):
+        pos,span=request["part"],request.get("span",1)
         require(type(pos) is int and 0<=pos<16384 and type(span) is int and 1<=span<=8)
         blocks=self.db.execute("SELECT data,digest FROM blocks WHERE id=? AND pos>=? AND pos<? ORDER BY pos",
                                (i,pos,pos+span)).fetchall()

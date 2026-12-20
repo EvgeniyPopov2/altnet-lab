@@ -22,18 +22,19 @@ import {setPrivacyProfile} from "./src/core/settings/profile";
 import {SessionNotice} from "./src/components/identity/ReplicaSettings";
 import {openMail} from "./src/core/mail/mailbox";
 import {uid} from "./src/core/mail/organizer";
-import {captureChannels} from "./src/core/identity/deviceContent";
+import {captureChannels,captureLink} from "./src/core/identity/deviceContent";
 const root=createRoot(document.querySelector("#root"));
 const me=()=>account.getSnapshot().profiles.fast;
 const saved=kit=>root.render(<BackupNotice kit={kit} dismiss={()=>{}}/>);
-window.lab={account,me,uid,captureChannels,mail:()=>openMail('fast',me().id,me().deviceId,new AbortController().signal,()=>{}),open:async()=>{
+window.lab={account,me,uid,captureChannels,captureLink,mail:()=>openMail('fast',me().id,me().deviceId,new AbortController().signal,()=>{}),open:async()=>{
  await setPrivacyProfile("fast");await account.initialize();
 },devices:()=>root.render(<><SessionNotice persona={me()} profile="fast" open={()=>{}}/><IdentityDevices persona={me()} profile="fast"/></>),
  quick:()=>root.render(<QuickAccess setup closed={()=>root.render(<IdentityAccess locked saved={saved}/>)}/>),
  start:()=>root.render(<IdentityAccess locked={false} saved={saved}/>)};
 `;
+import {rawFixture} from "./raw-fixture.mjs";
 const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
- write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"}});
+ write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"},plugins:[rawFixture]});
 const secret=()=>randomBytes(18).toString("hex");
 const field=(p,k)=>p.locator('[name="'+k+'"]');
 const submit=(p,k)=>p.locator('[data-identity-action="enroll-'+k+'"]').click();
@@ -149,6 +150,10 @@ async function test(browser,width,theme){
      tag:"c1234567890abcde",channels:[{id:1,name:"Анонсы",min:"reader"}],
      posts:[{id:1,author:"Север",channel:1,text:"Утром встреча в студии"},{id:2,author:"Юг",channel:1,text:"Буду"}]}],inbox:[]},
      window.lab.me().id,()=>"Радиостанция"));
+   await window.lab.account.deviceSpace("fast",(s,d)=>window.lab.captureLink(s,d,{
+     id:"a".repeat(64),contact:"c".repeat(64),device:"b".repeat(64),sent:false,kind:"film",
+     cid:"cidv1-sha256-"+"d".repeat(64),scope:["c1234567890abcde",window.lab.me().id,d,1,1,1].join(":"),
+     caption:"Утром в студии",size:2*1024**3,expires:Date.now()+86400000},"A".repeat(43)));
    await mail.saveDraft({key:window.lab.uid(),updated:Date.now(),address:"",device:"",subject:"Проект",text:"Во вторник"});
    await mail.configure({...mail.snapshot().settings,snippets:false});
  });
@@ -167,6 +172,10 @@ async function test(browser,width,theme){
  await rooms.locator("input").fill("утром");
  await rooms.getByText(/Утром встреча/).waitFor();
  assert.equal(await rooms.getByText("Буду").count(),0);
+ await rooms.getByRole("button",{name:"Смотреть"}).waitFor();
+ await rooms.getByRole("button",{name:"Сохранить"}).waitFor();
+ await fits(b);
+ assert(await rooms.locator("[data-linked-file]").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
  if(browser.browserType().name()==="chromium")await rooms.screenshot({path:join(out,"channels-"+width+".png")});
  await a.locator("[data-login-alert]").getByText("Понятно").click();
  await a.locator("[data-login-alert]").waitFor({state:"detached"});

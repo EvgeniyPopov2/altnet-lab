@@ -28,6 +28,22 @@ class Storage(unittest.TestCase):
     def serve(self,request,peer=None):
         return store.serve("fast",self.base["owner"],peer or self.peer,request)
 
+    def test_linked_reads_never_turn_inbox_into_upload_or_list(self):
+        reader="6"*64
+        self.local("send",self.payload)
+        req=dict(id=self.file,mode="linked",grant="verified",part=0)
+        # Signature and lease verification are covered against real signatures in test-keeper.
+        with patch("keeper_service.linked_reader",return_value=(self.peer,False)):
+            self.assertEqual(self.serve(dict(req,span=2,batch=1),reader),self.payload)
+            with self.assertRaises(ValueError):self.serve(dict(req,list=True),reader)
+            with self.assertRaises(ValueError):self.serve(dict(req,mode="pick"),reader)
+            with self.assertRaises(ValueError):self.serve(dict(req,id="1"*64),reader)
+        with store.database("fast",self.base["owner"]) as db:
+            db.execute("UPDATE items SET outgoing=0")
+        for sent in (False,True):
+            with patch("keeper_service.linked_reader",return_value=(self.peer,sent)):
+                with self.assertRaises(ValueError):self.serve(req,reader)
+
     def test_stripes_repair_without_author_and_spare(self):
         members=[store.peer_key(str(n)*64,"9"*64) for n in range(1,5)]
         owner="f"*64

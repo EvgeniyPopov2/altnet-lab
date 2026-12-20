@@ -1,11 +1,12 @@
-import {useEffect,useRef,useState} from "react";
+import {lazy,Suspense,useEffect,useRef,useState} from "react";
 import {Download,Paperclip} from "lucide-react";
 import {accountService as account,type Profile,type ProfileView} from "../../core/identity/accountService";
-import {chunk,type Copy} from "../../core/identity/deviceContent";
+import {chunk,type FileView} from "../../core/identity/deviceContent";
 import {useReplica} from "./useReplica";
 import "./replica.css";
 
-export function CopyDownload({profile,file,index}:{profile:Profile;file:Copy;index?:number}){
+const LinkedDownload=lazy(()=>import("./LinkedDownload"));
+export function CopyDownload({profile,file,index}:{profile:Profile;file:FileView;index?:number}){
   const [busy,wait]=useState(false),[error,set]=useState("");
   const current=useRef(false);
   useEffect(()=>{current.current=true;return ()=>{current.current=false;};},[]);
@@ -22,6 +23,9 @@ export function CopyDownload({profile,file,index}:{profile:Profile;file:Copy;ind
     }catch{set("Не удалось проверить файл. Проверьте подключение устройства, срок хранения и доступность антивируса.");}
     finally{wait(false);}
   }
+  if(file.linked)return <Suspense fallback={<small>Открываем вложение…</small>}>
+    <LinkedDownload key={profile+file.id+file.by} profile={profile} file={file}/>
+  </Suspense>;
   return <div className="id-copy-download">
     {index===undefined&&<span><Paperclip size={14}/> {file.kind.toUpperCase()} · {Math.ceil(file.size/1024)} КиБ</span>}
     {ready?<button disabled={busy} type="button" onClick={()=>void save()}><Download size={15}/>{busy?"Проверяем…":"Проверить и сохранить"}</button>:

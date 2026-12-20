@@ -1,4 +1,4 @@
-import {captureChannels,captureFile,chunk} from "./deviceContent";
+import {captureChannels,captureFile,captureLink,chunk} from "./deviceContent";
 import * as nativeRecords from "../nativeWorkspaceRecords";
 import {fileDigest} from "./attachmentCrypto";
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
@@ -211,6 +211,73 @@ describe("личные устройства",()=>{
     expect((await b.deviceSpace(current)).files).toEqual([]);
     await expect(file()).rejects.toThrow();
     expect([...fake.keys()].filter(k=>k.includes("device-part"))).toHaveLength(0);
+  },30000);
+  it("ссылки на 3 ГиБ не занимают квоту копий и скрывают секреты от интерфейса",async()=>{
+    const a=client(),b=client();
+    await a.register(opts);await join(a,b);
+    await enable(a);await enable(b);
+    const secret="A".repeat(43),desc={id:contact,kind:"film" as const,contact,device:contact,scope:"dm",
+      size:3*1024**3,sent:false,cid:"cidv1-sha256-"+contact,expires,caption:"Архив записи"};
+    await a.deviceSpace(current,(s,d)=>{
+      s.media=true;
+      captureLink(s,d,desc,secret,[contact]);
+      captureLink(s,d,desc,secret,[contact]);
+      expect(Object.keys(s.links!)).toHaveLength(1);
+      expect(()=>captureLink(s,d,{...desc,id:"4".repeat(64),size:desc.size+1},secret)).toThrow();
+      expect(()=>captureLink(s,d,{...desc,id:"5".repeat(64),scope:"mail"},secret)).toThrow();
+    });
+    await send(b,a);await send(a,b);
+    expect((await b.deviceSpace(current)).files).toEqual([]);
+    await b.deviceSpace(current,s=>{s.media=true;});
+    await send(b,a);
+    const token=await send(a,b);
+    expect(token.length).toBeLessThan(220000);
+    expect(token).not.toContain(secret);
+    const received=(await b.deviceSpace(current)).files;
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({...desc,parts:0,linked:true});
+    expect(received[0]).not.toHaveProperty("grant");
+    expect(received[0]).not.toHaveProperty("contentKey");
+    expect(received[0]).not.toHaveProperty("holders");
+    expect([...fake.keys()].filter(k=>k.includes("device-part"))).toHaveLength(0);
+    expect([...fake.values()].join(" ")).not.toContain(secret);
+    expect([...fake.values()].join(" ")).not.toContain(desc.caption);
+    await expect(b.deviceAttachment(current,id(a),contact)).rejects.toThrow();
+    b.lock();await b.unlock(password);
+    await b.receiveOwnDevicePacket(current,id(a),token);
+    expect((await b.deviceSpace(current)).files).toHaveLength(1);
+    await b.deviceSpace(current,s=>{s.media=false;});
+    expect((await b.deviceSpace(current)).files).toHaveLength(0);
+  },30000);
+  it("открывает связанный файл только в проверенной паре и прекращает чтение при отключении",async()=>{
+    const a=client(),b=client(),peer=client();
+    await a.register(opts);await join(a,b);await peer.register({...opts,name:"Почта"});
+    const contact=me(peer).id,device=id(peer);
+    for(const c of [a,b]){
+      await c.trustContact(current,await peer.exportCard(current),contact);
+      await c.deviceSpace(current,s=>{s.enabled=s.media=true;});
+    }
+    const body=new TextEncoder().encode("single encrypted object");
+    const box=a.fileContact(current,contact,device).box;
+    const w=await box.writer(body.length,await fileDigest(body),"webm");
+    const bytes=await w.encrypt(body);
+    const {meta,contentKey}=await box.link(w.id,w.header,true);
+    await a.deviceSpace(current,(s,d)=>captureLink(s,d,{...meta,scope:"dm",sent:true,contact,device,caption:""},contentKey,[contact]));
+    await send(b,a);await send(a,b);
+    const open=()=>b.linkedRead(current,id(a),meta.id,contact,device,"dm");
+    const reader=await open();
+    expect(await reader.decrypt(0,bytes)).toEqual(body);
+    await b.deviceSpace(current,s=>{s.login=Date.now();});
+    await reader.refresh();
+    await expect(b.linkedRead(current,id(a),meta.id,contact,device,"mail")).rejects.toThrow();
+    await b.deviceSpace(current,s=>{s.media=false;});
+    await expect(reader.refresh()).rejects.toThrow();
+    await expect(open()).rejects.toThrow();
+    await b.deviceSpace(current,s=>{s.media=true;});
+    const resumed=await open();
+    await b.removeContact(current,contact);
+    await expect(resumed.refresh()).rejects.toThrow();
+    await expect(open()).rejects.toThrow();
   },30000);
   it("старое согласие и чужой автор не проходят проверку",()=>{
     const s:Space={v:1,epoch:"a".repeat(43),enabled:true,rev:1,login:1,clock:0,records:{},peers:{}};

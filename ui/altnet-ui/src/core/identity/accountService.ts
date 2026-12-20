@@ -3,7 +3,8 @@ import {active,applyEdit,checkedStore,emptyRooms,hasRoom,hosted,mergeLetter,same
   activate,boardFrom,enqueueText,readyPacket,receiveBatch,streamFor,type Board,type Batch,
   type Edit,type Packet,type Peer,type Store,type Mirror} from "../communities/rooms";
 import {changeKeeper,hello,keeperFor,makeMirror,mirrorReady,receiveMirror,sentMirror} from "../communities/keepers";
-import {captureChannels} from "./deviceContent";
+import {captureChannels,linkedFile} from "./deviceContent";
+import {linkedReader,type Descriptor} from "./attachmentCrypto";
 import {directory,readAnnouncement,readMemberships,type Membership} from "../communities/directory";
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
@@ -1543,6 +1544,34 @@ export class AccountService {
     };
     const storage=this.spaceStore??(typeof window!=="undefined"?window.localStorage:undefined);
     return space(live.session,profile,storage,guard);
+  }
+  async linkedRead(profile:Profile,by:string,id:string,issuer:string,device:string,scope:string){
+    const live=this.requireLive(),signal=this.begin(),session=live.session;
+    const {check}=this.fileContact(profile,issuer,device);
+    const guard=()=>{
+      check();
+      if(this.requireLive().session!==session||!session.personas[profile].devices.some(d=>d.id===by&&!d.revoked))throw Error(closed);
+    };
+    let copy=await this.replica(live,profile,signal);
+    const f=linkedFile(copy.s,by,id);
+    if(f.contact!==issuer||f.device!==device||f.scope!==scope)throw Error(closed);
+    await cryptoAccount.checkRead(session,profile,f);
+    const meta:Descriptor={id,cid:f.cid,size:f.size,kind:f.kind,expires:f.expires,
+      delivery:{scope,caption:f.caption,note:false}};
+    const decrypt=await linkedReader(meta,f.contentKey,guard);
+    async function refresh(this:AccountService){
+      guard();
+      if(meta.expires<=Date.now())throw Error(closed);
+      // A receipt can change the sealed replica while a video is playing.
+      try{copy.check();}catch{
+        const next=await this.replica(this.requireLive(),profile,signal);
+        if(JSON.stringify(linkedFile(next.s,by,id))!==JSON.stringify(f))throw Error(closed);
+        next.check();copy=next;
+      }
+      guard();
+    }
+    await refresh.call(this);
+    return {meta,decrypt,sent:f.sent,holders:f.holders,grant:f.grant,refresh:refresh.bind(this)};
   }
   async deviceAttachment(profile:Profile,by:string,id:string,index?:number){
     const live=this.requireLive(),signal=this.begin();

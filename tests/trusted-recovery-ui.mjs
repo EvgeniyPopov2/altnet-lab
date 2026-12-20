@@ -26,8 +26,9 @@ window.lab={account,me,open:async()=>{
 },devices:()=>root.render(<IdentityDevices persona={me()} profile="fast"/>),
  start:()=>root.render(<IdentityAccess locked={false} saved={saved}/>)};
 `;
+import {rawFixture} from "./raw-fixture.mjs";
 const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
- write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"}});
+ write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"},plugins:[rawFixture]});
 const secret=()=>randomBytes(18).toString("hex");
 const field=(p,k)=>p.locator('[name="'+k+'"]');
 const submit=(p,k)=>p.locator('[data-identity-action="rescue-'+k+'"]').click();

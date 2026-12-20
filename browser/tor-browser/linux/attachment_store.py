@@ -1,4 +1,4 @@
-"""Зашифрованные вложения. В сетевой запрос попадает только номер части и случайный идентификатор."""
+"""Зашифрованные вложения. Связанному устройству требуется подписанный допуск на один файл."""
 from contextlib import closing
 import hashlib
 import subprocess
@@ -473,6 +473,32 @@ def serve(profile, owner, peer, request):
         check("span" in request and request["batch"]==1)
         request={k:v for k,v in request.items() if k!="batch"}
     with closing(database(profile, owner)) as db:
+        if "grant" in request:
+            from keeper_service import linked_reader
+            check(request.get("mode") in ("forward","linked") and
+                  set(request)<={"id","mode","grant","span","part"})
+            item=ident(request["id"])
+            original,sent=linked_reader(profile,peer,item,request["grant"])
+            if request["mode"]=="forward":
+                now=int(time.time())
+                row=db.execute("""SELECT source,target,header FROM copies WHERE id=? AND complete=1 AND expires>?""",
+                               (item,now)).fetchone()
+                check(row and row[0 if sent else 1]==original)
+                if "part" not in request:
+                    check(set(request)=={"mode","id","grant"})
+                    _,policy,paused=preferences(db)
+                    check(not paused and (not db.execute("SELECT 1 FROM auto_copies WHERE id=?",(item,)).fetchone()
+                          or (not duty(db)["exhausted"] and environment(policy))))
+                    hint=indexed(db,item,row[2])
+                    return json.dumps({k:hint[k] for k in ("lane","lanes") if k in hint}).encode()
+                # Resolve the original pair from storage. No delegated listing or repair.
+                request={k:v for k,v in request.items() if k!="grant"}
+                request["origin"],peer=row[:2]
+            else:
+                # A contact's private downloads are never an upload source.
+                check("part" in request and not sent)
+                peer=original
+                request={k:v for k,v in request.items() if k not in ("grant","mode")}
         def get(q):
             return offline_request(db,peer,q) if "mode" in q else query(db,peer,True,q,remote=True)
         if "span" not in request:

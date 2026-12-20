@@ -35,7 +35,7 @@ export function ReplicaSettings({profile,persona}:Props){
         const enabled=e.currentTarget.checked;
         try{await account.deviceSpace(profile,s=>{s.media=enabled;});set("");}catch(e){set(message(e));}
       }}/>Добавить каналы и вложения</label>
-    <small>Включите на обоих устройствах. До 64 МиБ на профиль. Потоковое видео и большие передачи остаются на исходном устройстве.</small>
+    <small>Включите на обоих устройствах. Копии небольших файлов занимают до 64 МиБ на профиль. Видео и большие вложения до 3 ГиБ доступны по запросу, пока есть источник или достаточно хранителей.</small>
     <DeviceChannels profile={profile} owner={persona}/>
     {devices.map(d=>{
       const p=data?.peers[d.id];

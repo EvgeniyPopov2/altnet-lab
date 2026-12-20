@@ -1,14 +1,44 @@
 // Синтетический аккаунт в памяти одной ВМ. Пароль стенда совпадает на всех ВМ.
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {unlockAccount,lockAccount} from "../ui/altnet-ui/src/core/identity/account";
+import {createHash} from "node:crypto";
+import {readFileSync} from "node:fs";
+import {movieIndex} from "../ui/altnet-ui/src/core/identity/privateFilm";
+import {joinLanes} from "../ui/altnet-ui/src/core/identity/stripes";
+import {fileExchange,createAccount,checkRead,unlockAccount,lockAccount} from "../ui/altnet-ui/src/core/identity/account";
 import {space} from "../ui/altnet-ui/src/core/identity/deviceSpace";
 import {createInterface} from "node:readline";
 import {AccountService} from "../ui/altnet-ui/src/core/identity/accountService";
 import {captureChat,captureLook,collectMail,mergeMail} from "../ui/altnet-ui/src/core/identity/deviceSpace";
-import {captureChannels,captureFile,chunk} from "../ui/altnet-ui/src/core/identity/deviceContent";
-import {fileDigest} from "../ui/altnet-ui/src/core/identity/attachmentCrypto";
+import {captureChannels,captureFile,captureLink,chunk} from "../ui/altnet-ui/src/core/identity/deviceContent";
+import {fileDigest,PART,linkedReader} from "../ui/altnet-ui/src/core/identity/attachmentCrypto";
 import {defaults,uid} from "../ui/altnet-ui/src/core/mail/organizer";
+
+let writer,sourceSession,film,selected;
+const clips=new Map();
+let large=2*1024**3+12345;
+const dataAt=pos=>film?film.slice(pos*PART,(pos+8)*PART):new Uint8Array(Math.min(8*PART,large-pos*PART)).fill(65+(pos/8)%26);
+async function prepare(video){
+  if(video){
+    film=Uint8Array.from(readFileSync("test.film"));
+    large=film.length;
+    assert(large>PART*3&&large<16*1024**2);
+    movieIndex(film,large);
+  }
+  sourceSession=await unlockAccount(account.vault,password);
+  const target=await createAccount({name:"South",callsign:"T",deviceName:"Guest",password});
+  try{
+    const peer=target.session.personas.fast,device=target.session.deviceIds.fast;
+    const box=fileExchange(sourceSession,profile,peer,device,()=>{});
+    const digest=createHash("sha256");
+    for(let i=0;i*PART<large;i+=8)digest.update(dataAt(i));
+    writer=await box.writer(large,"cidv1-sha256-"+digest.digest("hex"),video?"film":"txt");
+    const {meta,contentKey}=await box.link(writer.id,writer.header,true);
+    await s.deviceSpace(profile,(state,by)=>captureLink(state,by,{...meta,scope:"dm",contact:peer.id,device,
+      sent:true,caption:"Длинная запись"},contentKey));
+    return {id:meta.id,size:meta.size,target:peer.id,dev:device,header:writer.header};
+  }finally{lockAccount(target.session);}
+}
 
 const storage=new Map();
 globalThis.BroadcastChannel=undefined;
@@ -57,6 +87,54 @@ async function run(q){
       });
       return true;
     }
+    case "prepare":return prepare(q.video);
+    case "generate":{
+      const b=Buffer.from(await writer.encrypt(dataAt(q.pos)));
+      if((q.pos+8)*PART>=large){lockAccount(sourceSession);writer=null;}
+      return b.toString("base64");
+    }
+    case "readGrant":
+    case "videoBlock":
+    case "consume":{
+      const session=await unlockAccount(account.vault,password);
+      try{
+        const st=await space(session,profile,window.localStorage,()=>{});
+        const f=Object.values(st.s.links).find(x=>x.id===q.id);
+        await checkRead(session,profile,f);
+        if(q.op==="readGrant")return f.grant;
+        const read=await linkedReader({id:f.id,cid:f.cid,kind:f.kind,size:f.size,expires:f.expires},f.contentKey,()=>{});
+        if(q.op==="videoBlock"){
+          const plain=await read(q.pos,Uint8Array.from(Buffer.from(q.block,"base64")).buffer);
+          clips.set(q.pos,plain);
+          if(q.pos===0){
+            const level=movieIndex(plain,f.size).levels.at(-1);
+            selected=[level.clips[0],level.clips[2]];
+          }
+          const need=new Set();
+          for(const clip of selected)for(let p=Math.floor(clip.offset/PART);p*PART<clip.offset+clip.size;p++)if(!clips.has(p))need.add(p);
+          if(need.size)return {next:[...need][0]};
+          const checked=selected.map(({offset,size})=>{
+            const result=Buffer.alloc(size);
+            for(let p=Math.floor(offset/PART);p*PART<offset+size;p++){
+              const start=Math.max(p*PART,offset);
+              result.set(clips.get(p).subarray(start-p*PART,Math.min(PART,offset+size-p*PART)),start-offset);
+            }
+            return result.toString("base64");
+          });
+          for(const b of clips.values())b.fill(0);
+          clips.clear();
+          return {checked};
+        }
+        const length=Math.min(PART,large-PART*q.pos);
+        const block=joinLanes(0,Buffer.from(q.a,"base64"),1,Buffer.from(q.b,"base64"),length+16);
+        const clear=await read(q.pos,block);
+        assert.equal(clear.length,length);
+        assert(clear.every(byte=>byte===65+Math.floor(q.pos/8)%26));
+        new Uint8Array(block)[0]^=1;
+        await assert.rejects(read(q.pos,block));
+        return clear.length;
+      }finally{lockAccount(session);}
+    }
     case "packet":return s.prepareOwnDevicePacket(profile,q.to);
     case "receive":
       await s.receiveOwnDevicePacket(profile,q.by,q.packet);
@@ -78,8 +156,15 @@ async function run(q){
         assert(mail.drafts.some(x=>x.subject==="Ответ "+i));
       }
       assert.equal(view.look.accent,"mint");
-      assert.equal(view.files.length,2);
-      for(const f of view.files){
+      const copies=view.files.filter(f=>!f.linked);
+      assert.equal(copies.length,2);
+      if(q.big){
+        const links=view.files.filter(f=>f.linked);
+        assert.equal(links.length,q.index===1?0:1);
+        for(const f of links)assert(f.parts===0&&(q.video?f.kind==="film":f.size===large)&&!("grant" in f)&&!("contentKey" in f));
+        assert.equal([...storage.keys()].filter(k=>k.includes("device-part")).length,6);
+      }
+      for(const f of copies){
         assert.equal(f.parts,2);
         assert(view.channels.some(r=>r.by===f.by&&r.posts[0]?.text==="История "+Number(f.id[0])));
         await assert.rejects(s.deviceAttachment(profile,f.by,f.id),/клиенте Ubuntu/);

@@ -1,4 +1,4 @@
-import {captureFile} from "./deviceContent";
+import {captureFile,captureLink} from "./deviceContent";
 import {packLetter,unpackLetter,type Routing} from "../mail/letter";
 import {keeperAvailability,parseKeeperIndex,type IndexRow} from "./keeperAvailability";
 import {readRanges,routeLoad,type ReadSlots} from "./rangeReader";
@@ -59,6 +59,31 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       // The transport commit already succeeded. Never re-send because a local copy could not be cached.
       if(typeof window!=="undefined"&&window.dispatchEvent)window.dispatchEvent(new Event("altnet:copy-paused"));
     }
+  }
+  type Linked=Awaited<ReturnType<typeof accountService.linkedRead>>;
+  async function rememberLink(id:string,header:string,sent:boolean,holders:string[]){
+    try{
+      guard();
+      const state=await accountService.deviceSpace(profile);
+      if(!state.enabled||!state.media)return;
+      const {meta,contentKey}=await box.link(id,header,sent);
+      if((meta.delivery?.scope??"dm")!==scope)return;
+      await accountService.deviceSpace(profile,(s,by)=>{
+        guard();
+        captureLink(s,by,{id,contact:issuer,device,scope,kind:meta.kind,size:meta.size,cid:meta.cid,
+          sent,caption:meta.delivery?.caption??"",expires:meta.expires},contentKey,holders);
+      });
+    }catch{
+      if(signal.aborted||session.aborted)return;
+      if(typeof window!=="undefined"&&window.dispatchEvent)window.dispatchEvent(new Event("altnet:copy-paused"));
+    }
+  }
+  async function linkOffers(items:Offer[]){
+    for(const f of items)if(f.kind==="film"||f.kind==="webm"||f.size>MAX_FILE){
+      const peers=f.sources??(helper&&!f.sent&&!f.saved?[helper]:[]);
+      await rememberLink(f.id,f.header,f.sent,f.helpers??await Promise.all(peers.map(peerTag)));
+    }
+    return items;
   }
   function network(){
     if((scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
@@ -258,15 +283,56 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     guard();
     return groups.flat();
   }
-  async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[],window=new DownloadWindow(guard,[session,signal]),more?:()=>Promise<Provider[]>):AsyncGenerator<{data:ArrayBuffer;part:number;span:number}>{
+  async function linkedSources(link:Linked){
+    await link.refresh();
+    // Never broadcast an object ID. Probe only known holders still trusted here.
+    const candidates=pool();
+    const tags=await Promise.all(candidates.map(peerTag));
+    const selected=candidates.filter((_,i)=>link.holders.includes(tags[i]));
+    const hits:Provider[]=[];
+    for(let i=0;i<selected.length;){
+      const width=slots?.()??2;
+      if(!width)throw Error("Передача приостановлена.");
+      const jobs=selected.slice(i,i+width).map(async p=>{
+        try{
+          const reply=await remote(p,"list",{id:link.meta.id,grant:link.grant,keeper:true});
+          if(reply.byteLength>80)return;
+          const hint=JSON.parse(decoder.decode(reply));
+          if(!hint||Array.isArray(hint)||typeof hint!=="object")return;
+          if(!Object.keys(hint).length)hits.push(p);
+          else if([3,6].includes(hint.lanes)&&Number.isInteger(hint.lane)&&hint.lane>=0&&hint.lane<hint.lanes)
+            hits.push({...p,lane:hint.lane,lanes:hint.lanes});
+        }catch{guard();}
+      });
+      await Promise.all(jobs);
+      await link.refresh();
+      i+=width;
+    }
+    return hits;
+  }
+  async function* blocks(id:string,from:number,total:number,wire:number,sources:Provider[]=[],window=new DownloadWindow(guard,[session,signal]),more?:()=>Promise<Provider[]>,link?:Linked):AsyncGenerator<{data:ArrayBuffer;part:number;span:number}>{
     const origin=await peerTag({id:issuer,device});
+    async function pull(p:Peer|undefined,part:number,span:number){
+      const req={id,part,...(span>1?{span}:{})};
+      if(link){
+        guard();
+        if(slots?.()===0)throw Error("Передача приостановлена.");
+        await link.refresh();
+        if(!p&&link.sent)throw Error("Нужны доступные хранители отправленного файла.");
+        const auth={...req,grant:link.grant,keeper:!!p};
+        const data=p?await remote(p,"pull",auth):await call("pull",auth);
+        await link.refresh();
+        return data;
+      }
+      return p?remote(p,"pull",{...req,origin}):call("pull",{...req,...(helper?{origin}:{})},!!helper);
+    }
     let options=sources.slice();
     let findFull=more&&options.length&&options.every(p=>p.lane===undefined)?more:undefined;
     const direct=helper??{id:issuer,device};
     if(automatic&&wire>=STRIPE_MIN&&options.some(p=>p.lane!==undefined)){
       const lanes=options.some(p=>p.lane!==undefined&&p.lanes===6)?6:3;
       const reads=readRanges({peers:options,lanes,from,total,window,slots,extend:more,check:guard,load:routeLoad(session,profile),
-        read:(p,part,span)=>remote(p,"pull",{id,part,...(span>1?{span}:{}),origin})});
+        read:(p,part,span)=>pull(p,part,span)});
       for await(const {part,span,pair,sources} of reads){
         guard();
         if(part!==from||sources.some(p=>!trusted(profile,p)))throw Error("Изменились права на получение.");
@@ -279,13 +345,12 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     }
     for(let part=from;part<total;){
       const span=profile==="anon"||total>342||options.some(p=>p.lane!==undefined)?window.span(total-part):1;
-      const req={id,part,...(span>1?{span}:{})};
       let data:ArrayBuffer;
       const length=Math.min(span*unit,wire-part*unit);
       let perBlock=unit;
       if(automatic&&options.some(p=>p.lane!==undefined)){
         const lanes=options.some(p=>p.lane!==undefined&&p.lanes===6)?6:3;
-        const {pair,failed}=await collectPair(options,span,p=>remote(p,"pull",{...req,origin}),lanes,profile==="fast"?2:1,window.times,window);
+        const {pair,failed}=await collectPair(options,span,p=>pull(p,part,span),lanes,profile==="fast"?2:1,window.times,window);
         guard();
         for(const p of failed)history.note(p,false,false);
         options=options.filter(p=>!failed.has(p));
@@ -312,8 +377,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
             continue;
           }
           try{
-            data=await window.measure(p??direct,length,()=>p?remote(p,"pull",{...req,origin}):
-              call("pull",{...req,...(helper?{origin}:{})},!!helper));
+            data=await window.measure(p??direct,length,()=>pull(p,part,span));
             break;
           }catch(error){
             guard();
@@ -370,12 +434,12 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     }:undefined;
     if(!direct&&automatic&&action==="list"&&first){
       const cached=preparedEntries();
-      if(cached.length&&await first(cached,true))return selected!;
+      if(cached.length&&await first(cached,true))return linkOffers(selected!);
       guard();
     }
     const index=direct!==true&&automatic&&action==="list"?await directory(first):[];
     guard();
-    if(selected)return selected;
+    if(selected)return linkOffers(selected);
     if(direct==="keepers"&&!index.length)return [];
     const rows:unknown=index.length?index:JSON.parse(decoder.decode(await call(action,via?{origin:await peerTag({id:issuer,device})}:{},via)));
     if(!Array.isArray(rows)||rows.length>(index.length?384:16))throw Error("Неверный список.");
@@ -399,7 +463,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     }
     guard();
     if(!direct&&index.length&&!items.length)return list(action,true);
-    return items;
+    return linkOffers(items);
   }
   const source={id:issuer,device};
   function permitted(){
@@ -649,6 +713,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
           await update("commit",{id,...job});
           record?.();
           draft="";
+          await rememberLink(id,header,true,"helpers" in job?job.helpers??[]:[]);
           return id;
         }finally{
           await flow.close();
@@ -671,13 +736,52 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         return encrypted.id;
       }finally{raw.fill(0);}
     },
-    async watch(offer:Offer){
+    async saveLinked(by:string,id:string,progress:Progress){
+      if(!automatic||helper)throw Error();
+      const link=await accountService.linkedRead(profile,by,id,issuer,device,scope);
+      const {meta,decrypt}=link;
+      const total=Math.ceil(meta.size/PART);
+      const verify=()=>{
+        guard();
+        if(meta.expires<=Date.now()||slots?.()===0)throw Error("Загрузка приостановлена.");
+      };
+      verify();
+      const stream=streamFile(profile,{id:issuer,device},verify);
+      try{
+        const sources=await linkedSources(link);
+        await stream.start(meta);
+        const window=new DownloadWindow(verify,[session,signal]);
+        let cursor=0;
+        for await(const row of blocks(id,0,total,meta.size+16*total,sources,window,undefined,link)){
+          if(row.part!==cursor)throw Error();
+          const bytes=new Uint8Array(Math.min(row.span*PART,meta.size-cursor*PART));
+          try{
+            for(let i=0;i<row.span;i++){
+              const part=await decrypt(cursor++,row.data.slice(i*unit,(i+1)*unit));
+              try{bytes.set(part,i*PART);}finally{part.fill(0);}
+            }
+            await stream.write(bytes.buffer);
+          }finally{if(bytes.byteLength)bytes.fill(0);}
+          progress("receive",cursor,total);
+        }
+        if(cursor!==total)throw Error();
+        progress("check");
+        // Finish only after the native CID, AV and reconstruction checks. Never append to the local inbox.
+        const checked=await stream.finish();
+        await link.refresh();
+        return await checked.save();
+      }finally{await stream.close();}
+    },
+    async watch(input:Offer|{by:string;id:string}){
       guard();
+      const link="by" in input?await accountService.linkedRead(profile,input.by,input.id,issuer,device,scope):undefined;
+      if(link&&(!automatic||helper))throw Error();
+      const offer:Offer="by" in input?{...link!.meta,saved:false,count:0,paused:false,sent:false,header:""}:input;
       const {id,header}=offer;
-      const meta=await box.inspect(id,header,false);
+      const meta=link?.meta??await box.inspect(id,header,false);
       if(offer.sent||meta.kind!=="film"||(meta.delivery?.scope??"dm")!==scope||meta.delivery?.note)throw Error();
       const total=Math.ceil(meta.size/PART),wire=meta.size+16*total;
-      const decrypt=await box.reader(meta);
+      const decrypt=link?.decrypt??await box.reader(meta);
       const verify=()=>{
         guard();
         if(meta.expires<=Date.now()||slots?.()===0)throw Error("Просмотр приостановлен.");
@@ -690,6 +794,11 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         sources!.filter(q=>q.lanes===p.lanes&&q.lane!==undefined).length<(p.lanes??3)));
       const refresh=async()=>{
         verify();
+        if(link){
+          sources=await linkedSources(link);
+          partial=false;
+          return sources;
+        }
         const known=sources??[];
         const all=await directory(undefined,known);
         verify();
@@ -722,7 +831,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
             }
             if(cursor<until){
               if(automatic&&!sources)await refresh();
-              for await(const row of blocks(id,cursor,until,wire,sources,window,partial?refresh:undefined)){
+              for await(const row of blocks(id,cursor,until,wire,sources,window,partial?refresh:undefined,link)){
                 if(row.part!==cursor)throw Error();
                 await consume(row.data,row.span);
               }
@@ -731,11 +840,20 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
             if(cursor!==until)throw Error();
             return buffer.buffer;
           }catch(error){buffer.fill(0);throw error;}
-        },raw=>flow.preview(raw),verify,close);
+        },async raw=>{
+          await link?.refresh();
+          const clean=await flow.preview(raw);
+          try{await link?.refresh();return clean;}catch(error){clean.fill(0);throw error;}
+        },verify,close);
         signal.addEventListener("abort",reader.dispose,{once:true});
         session.addEventListener("abort",reader.dispose,{once:true});
         return {suspend:scanner.suspend,part:(...args:Parameters<typeof reader.part>)=>
-          scanner.run(()=>reader.part(...args)),dispose(){
+          scanner.run(async()=>{
+            await link?.refresh();
+            const fragment=await reader.part(...args);
+            await link?.refresh();
+            return fragment;
+          }),dispose(){
           signal.removeEventListener("abort",reader.dispose);
           session.removeEventListener("abort",reader.dispose);
           reader.dispose();

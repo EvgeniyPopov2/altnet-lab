@@ -953,6 +953,43 @@ class Keeper(unittest.TestCase):
             for name in ("blocks","grants"):
                 self.assertEqual(self.v.db.execute("SELECT COUNT(*) FROM "+name).fetchone()[0],0)
 
+    def test_linked_reader_requires_signature_original_party_live_lease_and_one_id(self):
+        import base64
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        def encode(data):
+            return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+        def compact(data):
+            return json.dumps(data,separators=(",",":")).encode()
+        key=Ed25519PrivateKey.generate()
+        x=encode(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw))
+        by=hashlib.sha256(compact(dict(crv="Ed25519",kty="OKP",x=x))).hexdigest()
+        owner="a"*64
+        reader="6"*64
+        peer=store.peer_key(owner,reader)
+        now=int(time.time())
+        def grant(**kw):
+            claim=dict(profile="fast",owner=owner,x=x,reader=reader,id=self.id,sent=False,expires=(now+60)*1000)
+            claim.update(kw)
+            data=encode(compact(dict(alg="EdDSA",typ="altnet-linked-part-v1+jws")))+"."+encode(compact(claim))
+            return data+"."+encode(key.sign(data.encode()))
+        self.meta["target"]=store.peer_key(owner,by)
+        self.finish()
+        tag="4"*43
+        lookup=dict(mode="forward",id=self.id,grant=grant())
+        req=dict(lookup,part=0,span=3,batch=1)
+        with self.assertRaises(ValueError):self.v.read(tag,req)
+        self.v.authorize("9"*64,now+120,[dict(peer=peer,tag=tag,key="4"*64,inbound="5"*64,outbound="6"*64,caller="9"*64,routes=[])])
+        self.assertEqual(self.v.read(tag,req),self.data)
+        self.assertEqual(json.loads(self.v.read(tag,lookup)),dict(lane=3,lanes=6))
+        for bad in [grant(sent=True),grant(id="b"*64),grant(reader="7"*64),grant(profile="anon"),
+                    grant(expires=now*1000),grant(owner="b"*64),grant()+"A"]:
+            with self.assertRaises(ValueError):self.v.read(tag,dict(req,grant=bad))
+        with self.assertRaises(ValueError):self.v.read(tag,dict(req,mode="share"))
+        with self.assertRaises(ValueError):self.v.read(tag,dict(req,mode="index"))
+        self.v.authorize("9"*64,now+120,[])
+        with self.assertRaises(ValueError):self.v.read(tag,req)
+
     def test_roles_do_not_overlap(self):
         self.finish()
         for mode,who in (("probe","3"),("share","3"),("proof","2"),("forward","1")):

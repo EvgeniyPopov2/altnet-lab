@@ -1,6 +1,12 @@
-import {describe,expect,it,vi} from "vitest";
+import {afterEach,describe,expect,it,vi} from "vitest";
 import {movieIndex,privateFilm,previewSession} from "./privateFilm";
-import {PART} from "./attachmentCrypto";
+import {PART,linkedReader,attachmentCrypto,fileDigest} from "./attachmentCrypto";
+import {keypair} from "./accountCrypto";
+import {device} from "./accountRoster";
+import {fileTransfer,peerTag} from "./fileTransfer";
+import {accountService} from "./accountService";
+import * as bridge from "../nativeWorkspaceRecords";
+afterEach(()=>vi.restoreAllMocks());
 
 vi.mock("../sites/videoReader",()=>({videoReader:async(file:{read:(a:number,b:number)=>Promise<Uint8Array>})=>{
   const [height]=await file.read(0,1);
@@ -20,6 +26,68 @@ function fixture(){
 }
 
 describe("Защищённое видео",()=>{
+  it("запрашивает только нужные блоки по подписанному допуску и повторно проверяет права даже на кэше",async()=>{
+    async function endpoint(){
+      const key=await keypair(),d=await device(key.x,"Local");
+      return {key,person:{id:d.id,name:"Lab",callsign:"T",revision:1,profile:"fast" as const,fingerprint:d.id,devices:[d]},device:d.id};
+    }
+    const a=await endpoint(),b=await endpoint(),holder=await endpoint();
+    const box=attachmentCrypto(a.key,a,b,()=>{});
+    const raw=fixture(),writer=await box.writer(raw.length,await fileDigest(raw),"film");
+    const parts:ArrayBuffer[]=[];
+    for(let i=0;i<raw.length;i+=8*PART){
+      const encrypted=await writer.encrypt(raw.slice(i,i+8*PART));
+      for(let j=0;j<encrypted.byteLength;j+=PART+16)parts.push(encrypted.slice(j,j+PART+16));
+    }
+    const {meta,contentKey}=await box.link(writer.id,writer.header,true);
+    const ctrl=new AbortController();
+    const keeper={id:holder.device,device:holder.device};
+    const grant="test-read-only";
+    let granted=true,scanned=0,chunk=new Uint8Array();
+    const refresh=async()=>{if(!granted)throw Error("revoked");};
+    vi.spyOn(accountService,"fileContact").mockReturnValue({box,check:()=>{},owner:a.device,signal:ctrl.signal});
+    vi.spyOn(accountService,"linkedRead").mockResolvedValue({meta,grant,refresh,sent:true,
+      holders:[await peerTag(keeper)],decrypt:await linkedReader(meta,contentKey,()=>{})});
+    vi.spyOn(accountService,"getSnapshot").mockReturnValue({profiles:{fast:{contacts:[holder.person,b.person]}},
+      reputation:{fast:[{kind:"person",id:holder.device,mark:"trusted"}]}} as unknown as ReturnType<typeof accountService.getSnapshot>);
+    const calls:number[]=[];
+    const batch=async(bucket:string,[{key,value}]:{key:string;value:{device:string;grant?:string;keeper?:boolean;
+      part:number;span?:number;phase:string;bytes:ArrayBuffer}}[])=>{
+      expect(bucket).toBe("contact-attachments");
+      if(key==="flow"){
+        if(value.phase==="write"){chunk=new Uint8Array(value.bytes);return [true];}
+        if(value.phase==="poll"){scanned++;return [{size:chunk.length}];}
+        if(value.phase==="read")return [chunk.slice().buffer];
+        expect(["open","close"]).toContain(value.phase);
+        return [true];
+      }
+      expect(value.grant).toBe(grant);
+      expect(value.keeper).toBe(true);
+      expect(value.device).toBe(keeper.device);
+      if(key==="list")return [new TextEncoder().encode("{}").buffer];
+      expect(key).toBe("pull");
+      const out=new Uint8Array((value.span??1)*(PART+16));
+      for(let i=0;i<(value.span??1);i++){
+        const at=value.part+i;
+        calls.push(at);
+        out.set(new Uint8Array(parts[at]),i*(PART+16));
+      }
+      return [out.buffer];
+    };
+    vi.spyOn(bridge,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof bridge.workspaceRecords>);
+    const api=fileTransfer("fast",b.device,b.device,ctrl.signal,"dm",undefined,true);
+    const player=await api.watch({by:a.device,id:meta.id});
+    try{
+      expect(calls).toEqual([]);
+      expect((await player.part(0,0)).end).toBe(8);
+      expect((await player.part(40,0)).start).toBe(40);
+      expect(calls).toEqual([0,1,5,6]);
+      expect(scanned).toBe(2);
+      granted=false;
+      await expect(player.part(40,0)).rejects.toThrow("revoked");
+      expect(scanned).toBe(2);
+    }finally{player.dispose();ctrl.abort();}
+  });
   it("закрывает сканер в простое и запускает снова до проверки следующего фрагмента",async()=>{
     vi.useFakeTimers();
     const flow={beginPreview:vi.fn(async()=>{}),close:vi.fn(async()=>{})};

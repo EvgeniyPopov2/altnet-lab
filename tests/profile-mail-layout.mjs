@@ -37,9 +37,10 @@ window.lab.enableRotation=async()=>{
  root.render(<ProfileMail key="rotation" profile="anon" me={me}/>);
 };
 `;
+import {rawFixture} from "./raw-fixture.mjs";
 const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
  write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"},
- plugins:[{name:"fixture",setup(b){
+ plugins:[rawFixture,{name:"fixture",setup(b){
  b.onResolve({filter:/(identity\/fileTransfer|\/accountService|nativeWorkspaceRecords)$/},args=>({path:args.path,namespace:"test"}));
  b.onLoad({filter:/.*/,namespace:"test"},args=>({contents:args.path.endsWith("fileTransfer")?`
  export const helperDevices=()=>[{id:window.lab.issuer,device:window.lab.device,label:"Север · Ноутбук"}];

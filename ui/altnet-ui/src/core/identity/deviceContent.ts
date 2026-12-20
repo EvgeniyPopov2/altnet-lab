@@ -1,8 +1,8 @@
 import {base64url} from "jose";
-import {communityData,type AccountSession} from "./account";
+import {communityData,signRead,type AccountSession} from "./account";
 import type {Profile} from "./accountRoster";
 import {binaryString,boundedText,digest,fields,requireValue} from "./accountCrypto";
-import {fileDigest,kinds,MAX_FILE,MAIL_LIMIT,type FileKind} from "./attachmentCrypto";
+import {fileDigest,kinds,MAX_FILE,STREAM_LIMIT,MAIL_LIMIT,type FileKind} from "./attachmentCrypto";
 import type {Space,SpaceStore} from "./deviceSpace";
 import {canRead,type Store,type Content,type Role} from "../communities/rooms";
 import {validId,unpackLetter} from "../mail/letter";
@@ -21,13 +21,15 @@ type History={root:string;host:string;tag:string;title:string;channel:number;nam
 type Slice={n:number;by:string;key:string;value:History|null};
 export type FileInfo={id:string;contact:string;device:string;scope:string;kind:FileKind;size:number;cid:string;expires:number;sent:boolean;caption:string};
 export type Copy=FileInfo&{n:number;by:string;parts:number};
-export type ContentState={media?:boolean;channels?:Record<string,Slice>;files?:Record<string,Copy>};
+export type LinkedFile=FileInfo&{n:number;by:string;contentKey:string;grant:string;holders:string[]};
+export type FileView=Copy&{linked?:true;waiting?:true};
+export type ContentState={media?:boolean;links?:Record<string,LinkedFile>;channels?:Record<string,Slice>;files?:Record<string,Copy>};
 export type Progress={media?:boolean;got?:number;seen?:number};
-export type Extra={ack:number;after:number;rooms:Slice[];file?:{meta:Copy;part:number;body:string}};
+export type Extra={ack:number;after:number;rooms:Slice[];links?:LinkedFile[];file?:{meta:Copy;part:number;body:string}};
 const historyKey=(by:string,r:History)=>[by,r.tag,r.root,r.host,r.channel,r.group].join(":");
 const fileKey=(by:string,id:string)=>by+":"+id;
-const removed=(s:Space,f:Copy)=>f.scope==="mail"&&s.records["mail:"+f.id]?.value===null;
-const allowed=(s:Space,f:Copy)=>f.scope==="dm"||f.scope==="mail"?!removed(s,f):
+const removed=(s:Space,f:Copy|LinkedFile)=>f.scope==="mail"&&s.records["mail:"+f.id]?.value===null;
+const allowed=(s:Space,f:Copy|LinkedFile)=>f.scope==="dm"||f.scope==="mail"?!removed(s,f):
   Object.values(s.channels??{}).some(r=>r.by===f.by&&r.value&&
     f.scope.startsWith([r.value.tag,r.value.root,r.value.host,r.value.channel,""].join(":")));
 function verifyRoom(r:Slice,by:string){
@@ -107,8 +109,42 @@ export function captureFile(s:Space,by:string,file:FileInfo,data:Uint8Array<Arra
   (s.files??={})[k]=meta;
   pending.set(s,{meta,part:0,data});
 }
+function verifyLink(f:LinkedFile,by:string,local=false){
+  fields(f,["id","contact","device","scope","kind","size","cid","expires","sent","caption","n","by","contentKey","grant","holders"]);
+  requireValue(validId(by)&&f.by===by&&seq(f.n)&&f.n>0&&validId(f.id)&&validId(f.contact)&&validId(f.device)&&
+    (f.kind==="webm"||f.kind==="film"||f.kind==="txt"&&f.size>MAX_FILE)&&seq(f.size)&&f.size>0&&f.size<=STREAM_LIMIT&&
+    typeof f.cid==="string"&&/^cidv1-sha256-[a-f0-9]{64}$/.test(f.cid)&&
+    typeof f.scope==="string"&&(f.scope==="dm"||roomScope.test(f.scope))&&
+    typeof f.caption==="string"&&byteSize(f.caption)<=602&&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(f.caption)&&
+    typeof f.sent==="boolean"&&Number.isSafeInteger(f.expires)&&f.expires>0&&f.expires<=Date.now()+8*86400000&&
+    typeof f.grant==="string"&&(local?f.grant==="":/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]{86}$/.test(f.grant)&&f.grant.length<=1024),invalid);
+  binaryString(f.contentKey,32);
+  requireValue(Array.isArray(f.holders)&&f.holders.length<=12&&f.holders.every(validId)&&new Set(f.holders).size===f.holders.length,invalid);
+}
+
+export function captureLink(s:Space,by:string,file:FileInfo,contentKey:string,holders:string[]=[]){
+  if(!s.enabled||!s.media||file.expires<=Date.now())return;
+  const k=fileKey(by,file.id);
+  const prior=s.links?.[k];
+  const hints=Array.from(new Set([...holders,...(prior?.holders??[])])).slice(0,12);
+  if(prior&&hints.every(h=>prior.holders.includes(h)))return;
+  const f={...file,n:s.clock+1,by,contentKey,grant:"",holders:hints};
+  verifyLink(f,by,true);
+  if(!allowed(s,f))return;
+  requireValue(prior||Object.keys(s.links??{}).length<256,full);
+  (s.links??={})[k]=f;
+  s.clock++;
+}
+
+export function linkedFile(s:Space,by:string,id:string){
+  const f=s.links?.[fileKey(by,id)];
+  requireValue(s.enabled&&s.media&&!s.paused&&s.peers[by]?.media&&f&&allowed(s,f)&&f.expires>Date.now(),invalid);
+  verifyLink(f,by);
+  return f;
+}
+
 export function receiveContent(s:Space,p:Progress,by:string,q:Extra){
-  fields(q,["ack","after","rooms",...("file" in q?["file"]:[])]);
+  fields(q,["ack","after","rooms",...("file" in q?["file"]:[]),...("links" in q?["links"]:[])]);
   requireValue(seq(q.ack)&&q.ack<=s.clock&&seq(q.after)&&Array.isArray(q.rooms),invalid);
   p.seen=Math.max(p.seen??0,q.ack);
   if(q.after!==(p.got??0))return;
@@ -117,6 +153,18 @@ export function receiveContent(s:Space,p:Progress,by:string,q:Extra){
     verifyRoom(row,by);requireValue(row.n>last,invalid);
     (s.channels??={})[row.key]=row;
     last=row.n;
+  }
+  if("links" in q){
+    requireValue(!("file" in q)&&Array.isArray(q.links)&&q.links.length<=16,invalid);
+    for(const f of q.links){
+      verifyLink(f,by);
+      requireValue(f.n>last,invalid);
+      last=f.n;
+      if(f.expires<=Date.now()||!allowed(s,f))continue;
+      const k=fileKey(by,f.id),links=s.links??={};
+      requireValue(!!links[k]||Object.keys(links).length<256,full);
+      links[k]=f;
+    }
   }
   if("file" in q){
     fields(q.file,["meta","part","body"]);
@@ -138,12 +186,19 @@ export function receiveContent(s:Space,p:Progress,by:string,q:Extra){
 export function contentView(s:Space,device?:string,active?:(by:string)=>boolean){
   const visible=(by:string)=>s.enabled&&s.media&&by!==device&&(!active||active(by));
   const channels=Object.values(s.channels??{}).flatMap(r=>visible(r.by)&&r.value?[{...r.value,by:r.by}]:[]);
-  const files=Object.values(s.files??{}).filter(f=>visible(f.by)&&f.expires>Date.now()&&allowed(s,f));
+  const files:FileView[]=Object.values(s.files??{}).filter(f=>visible(f.by)&&f.expires>Date.now()&&allowed(s,f));
+  for(const f of Object.values(s.links??{})){
+    if(!visible(f.by)||s.paused||!s.peers[f.by]?.media||!allowed(s,f)||f.expires<=Date.now())continue;
+    const {id,by,contact,device,scope,kind,size,cid,sent,caption,expires,n}=f;
+    files.push({id,by,contact,device,scope,kind,size,cid,sent,caption,expires,n,parts:0,linked:true,...(sent&&!f.holders.length?{waiting:true as const}:{})});
+  }
   return {media:!!s.media,channels,files};
 }
 export function fileStorage(session:AccountSession,profile:Profile,store:SpaceStore|undefined,guard:()=>void,key:string,s:Space){
   const obsolete:Copy[]=[];
   function prune(){
+    for(const [k,f] of Object.entries(s.links??{}))if(f.expires<=Date.now()||!allowed(s,f)||
+      !session.personas[profile].devices.some(d=>d.id===f.by&&!d.revoked))delete s.links![k];
     for(const [k,f] of Object.entries(s.files??{}))if(f.expires<=Date.now()||!allowed(s,f)){
       delete s.files![k];obsolete.push(f);
     }
@@ -178,16 +233,28 @@ export function fileStorage(session:AccountSession,profile:Profile,store:SpaceSt
     for(const f of obsolete)for(let i=0;i<f.parts;i++){
       const slot=await name(f,i);guard();store.removeItem(slot);
     }
-  },async extra(by:string,p:Progress,budget:number):Promise<Extra>{
+  },async extra(by:string,p:Progress,budget:number,target:string):Promise<Extra>{
     const q:Extra={ack:p.got??0,after:p.seen??0,rooms:[]};
     if(!p.media)return q;
     const next=Object.values(s.files??{}).filter(f=>f.by===by&&f.n+f.parts>q.after+1).sort((a,b)=>a.n-b.n)[0];
+    const links=Object.values(s.links??{}).filter(f=>f.by===by&&by===session.deviceIds[profile]&&f.n>q.after&&(!next||f.n<next.n)).sort((a,b)=>a.n-b.n);
     const rows=Object.values(s.channels??{}).filter(r=>r.by===by&&r.n>q.after&&(!next||r.n<next.n)).sort((a,b)=>a.n-b.n);
     let left=budget-250;
     for(const r of rows){
+      if(links.length&&r.n>links[0].n)break;
       left-=byteSize(r)+1;
       if(left<0)return q;
       q.rooms.push(r);
+    }
+    if(links.length){
+      for(const f of links.slice(0,16)){
+        if(rows[q.rooms.length]?.n<f.n||left<byteSize(f)+1030)break;
+        const entry={...f,grant:await signRead(session,profile,target,f)};
+        guard();
+        left-=byteSize(entry)+1;
+        (q.links??=[]).push(entry);
+      }
+      return q;
     }
     if(next){
       const part=Math.max(0,q.after+1-next.n);

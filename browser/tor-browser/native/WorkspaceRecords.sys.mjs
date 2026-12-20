@@ -1460,7 +1460,10 @@ async function contactAttachment(msg,changes){
   if(["pull","read","reread","append","pick","seal","stage","share"].includes(action)&&(!Number.isSafeInteger(part)||part<0||part>=16384))throw Error();
   if(helper!==undefined&&(action!=="send"||!hex(helper)))throw Error();
   if(helpers!==undefined&&(!["send","commit"].includes(action)||!Array.isArray(helpers)||helpers.length>(stripe===true?12:2)||!helpers.every(hex)))throw Error();
-  const {poolLanes}=value;
+  const {poolLanes,grant}=value;
+  if(grant!==undefined&&(!["pull","list"].includes(action)||!hex(id)||origin!==undefined||
+     typeof grant!=="string"||grant.length>1024||!/^[-_A-Za-z0-9]+\.[-_A-Za-z0-9]+\.[-_A-Za-z0-9]{86}$/.test(grant)||
+     typeof value.keeper!=="boolean"||action==="list"&&!value.keeper))throw Error();
   if(poolLanes!==undefined&&(value.profile!=="fast"||!stripe||!Array.isArray(helpers)||
      !(poolLanes===3&&helpers.length>=6&&helpers.length<=8||poolLanes===6&&helpers.length>=11&&helpers.length<=12)))throw Error();
   if(stripe!==undefined&&(stripe!==true||!["send","commit"].includes(action)||!automatic))throw Error();
@@ -1513,7 +1516,8 @@ async function contactAttachment(msg,changes){
     if(action==="flow")return await advanceFileFlow(session,owner,check,value);
     if(["pull","list","offers","pick","proof","capacity","index","primeIndex","stripeCapacity","sixCapacity","reserveCapacity","probe","share"].includes(action)){
       if(voiceBusy()||(action==="primeIndex"&&profile!=="fast"))throw Error();
-      const query=action==="probe"?{mode:"probe",id,origin}:action==="share"?{mode:"share",id,origin,part,span}:
+      const query=grant!==undefined?{mode:value.keeper?"forward":"linked",id,grant,...(action==="pull"?{part,span}:{})}:
+        action==="probe"?{mode:"probe",id,origin}:action==="share"?{mode:"share",id,origin,part,span}:
         ["offers","capacity","index","primeIndex","stripeCapacity","sixCapacity","reserveCapacity"].includes(action)?{mode:action}:action==="proof"?{mode:"proof",id}:
         action==="pick"?{mode:"pick",id,part,span}:
         origin?{mode:"forward",origin,...(action==="pull"?{id,part,span}:{})}:

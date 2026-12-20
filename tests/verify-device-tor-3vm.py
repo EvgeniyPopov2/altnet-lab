@@ -86,7 +86,7 @@ def main(dist,out,installed_manifest=None,linked=False):
                 data=[receive(n,'replica')['info'] for n in nodes]
                 log(data)
                 if all(r['ok'] and r['login'] and r['peers']>=len(expect)-1 and (restart or r['alert']) and r['amber']
-                       and r['accent'] and expect.issubset(r['received']) and expect.issubset(r['mail']) and expect.issubset(r['checked']) for r,expect in zip(data,wanted)):
+                       and r['linked']==2 and r['partCount']==3 and r['accent'] and expect.issubset(r['received']) and expect.issubset(r['mail']) and expect.issubset(r['checked']) for r,expect in zip(data,wanted)):
                     if restart and not all(r['alert'] for r in data[:2]):
                         time.sleep(5)
                         continue
@@ -98,6 +98,7 @@ def main(dist,out,installed_manifest=None,linked=False):
         if linked:
             verify_replica()
             checks['chatMailDraftAccentAndAlert']=True
+            checks['twoSignedVideoReferencesPerDeviceNoBody']=True
         if installed:
             for n in nodes:guests[n].send(dict(op='showcase'))
             for n in nodes:receive(n,'done')

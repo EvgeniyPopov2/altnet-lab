@@ -60,6 +60,34 @@ function valid(meta: Descriptor) {
   return meta;
 }
 
+function params(meta:Descriptor,index:number) {
+  const iv=new Uint8Array(12);
+  new DataView(iv.buffer).setUint32(8,index);
+  return {name:"AES-GCM",iv,additionalData:bytes([meta.id,meta.cid,meta.size,meta.kind,index].join("|")),tagLength:128};
+}
+
+function partReader(meta:Descriptor,body:CryptoKey,guard:()=>void){
+  return async (i:number,encrypted:ArrayBuffer) => {
+    guard();
+    requireValue(Number.isSafeInteger(i)&&i>=0&&i*PART<meta.size&&meta.expires>Date.now()&&
+      encrypted.byteLength===Math.min(PART,meta.size-i*PART)+16);
+    const data=await crypto.subtle.decrypt(params(meta,i),body,encrypted);
+    try{guard();return new Uint8Array(data);}
+    catch(e){new Uint8Array(data).fill(0);throw e;}
+  };
+}
+
+export async function linkedReader(meta:Descriptor,encoded:string,guard:()=>void){
+  guard();valid(meta);
+  const raw=base64url.decode(encoded);
+  try{
+    requireValue(raw.length===32);
+    const body=await crypto.subtle.importKey("raw",Uint8Array.from(raw),"AES-GCM",false,["decrypt"]);
+    guard();
+    return partReader(meta,body,guard);
+  }finally{raw.fill(0);}
+}
+
 // Каждая отправка получает новый случайный идентификатор и ключ. Для заголовка
 // и тела используются разные назначения HKDF. Номер части однозначен в пределах ключа.
 export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, guard:()=>void) {
@@ -70,7 +98,7 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
     const [a,b]=send?[me,peer]:[peer,me];
     return [profile,a.person.id,a.device,b.person.id,b.device].join("|");
   }
-  async function key(send:boolean,id:string,purpose:"meta"|"body") {
+  async function key(send:boolean,id:string,purpose:"meta"|"body",transfer=false) {
     guard();
     requireValue(/^[a-f0-9]{64}$/.test(id));
     const raw=base64url.decode(secret.d);
@@ -81,13 +109,8 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
       const material=await crypto.subtle.importKey("raw",Uint8Array.from(shared),"HKDF",false,["deriveKey"]);
       return await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:bytes(id),
         info:bytes("AltNet attachment v1|"+purpose+"|"+binding(send))},material,
-        {name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+        {name:"AES-GCM",length:256},transfer&&purpose==="body",["encrypt","decrypt"]);
     } finally {raw.fill(0);scalar?.fill(0);shared?.fill(0);}
-  }
-  function params(meta:Descriptor,index:number) {
-    const iv=new Uint8Array(12);
-    new DataView(iv.buffer).setUint32(8,index);
-    return {name:"AES-GCM",iv,additionalData:bytes([meta.id,meta.cid,meta.size,meta.kind,index].join("|")),tagLength:128};
   }
   return {
     async writer(size:number,cid:string,kind:FileKind,delivery?:Delivery) {
@@ -141,14 +164,16 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
     },
     async reader(meta:Descriptor,outgoing=false) {
       const body=await key(outgoing,valid(meta).id,"body");
-      return async (i:number,encrypted:ArrayBuffer) => {
-        guard();
-        requireValue(Number.isSafeInteger(i)&&i>=0&&i*PART<meta.size&&meta.expires>Date.now()&&
-          encrypted.byteLength===Math.min(PART,meta.size-i*PART)+16);
-        const data=await crypto.subtle.decrypt(params(meta,i),body,encrypted);
-        guard();
-        return new Uint8Array(data);
-      };
+      return partReader(meta,body,guard);
+    },
+    // Только ключ тела одной проверенной передачи, внутри запечатанной реплики.
+    async link(id:string,header:string,outgoing:boolean){
+      const meta=await this.inspect(id,header,outgoing);
+      requireValue((meta.kind==="film"||meta.kind==="webm"||meta.kind==="txt"&&meta.size>MAX_FILE)&&
+        !meta.delivery?.note&&!meta.delivery?.scope.startsWith("mail"));
+      const body=await key(outgoing,id,"body",true);
+      const raw=new Uint8Array(await crypto.subtle.exportKey("raw",body));
+      try{guard();return {meta,contentKey:base64url.encode(raw)};}finally{raw.fill(0);}
     }
   };
 }

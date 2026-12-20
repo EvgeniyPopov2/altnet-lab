@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { keypair } from "./accountCrypto";
 import { device, type Persona } from "./accountRoster";
-import { attachmentCrypto, fileDigest, MAX_FILE, PART } from "./attachmentCrypto";
+import { attachmentCrypto, fileDigest, linkedReader, MAX_FILE, PART } from "./attachmentCrypto";
 import {clearKeeperAvailability,keeperAvailability,prioritizeViewing,refreshKeeperAvailability} from "./keeperAvailability";
 import { accountService } from "./accountService";
 import { fileTransfer,peerTag,type Held } from "./fileTransfer";
@@ -24,6 +24,71 @@ async function pair(){
 afterEach(()=>vi.restoreAllMocks());
 
 describe("Вложения для одного устройства",()=>{
+  it("выдаёт только ключ файла и сохраняет проверку тега, номера блока и остановки",async()=>{
+    const {sender,receiver}=await pair();
+    const bytes=new Uint8Array(PART+23).fill(71);
+    const writer=await sender.writer(bytes.length,await fileDigest(bytes),"webm");
+    const payload=await writer.encrypt(bytes);
+    const ref=await receiver.link(writer.id,writer.header,false);
+    expect(ref).toEqual(await sender.link(writer.id,writer.header,true));
+    const controller=new AbortController();
+    const read=await linkedReader(ref.meta,ref.contentKey,()=>controller.signal.throwIfAborted());
+    expect(await read(1,payload.slice(PART+16))).toEqual(bytes.slice(PART));
+    await expect(read(0,payload.slice(PART+16))).rejects.toThrow();
+    new Uint8Array(payload)[0]^=1;
+    await expect(read(0,payload.slice(0,PART+16))).rejects.toThrow();
+    controller.abort();
+    await expect(read(1,payload.slice(PART+16))).rejects.toThrow();
+    const small=await sender.encode(bytes,"txt");
+    await expect(receiver.link(small.id,small.header,false)).rejects.toThrow();
+    await expect(receiver.link(writer.id,small.header,false)).rejects.toThrow();
+  });
+
+  it.each(["ok","deny","revoked"] as const)("явное сохранение без второй локальной копии (%s)",async mode=>{
+    const {sender,receiver,a,b}=await pair();
+    const ctrl=new AbortController();
+    const input=new Uint8Array(PART+1234).fill(52);
+    const writer=await sender.writer(input.length,await fileDigest(input),"webm");
+    const payload=await writer.encrypt(input);
+    const {meta,contentKey}=await receiver.link(writer.id,writer.header,false);
+    const grant="test-receiver";
+    let allowed=true;
+    vi.spyOn(accountService,"fileContact").mockReturnValue({box:receiver,check:()=>{},owner:b.device,signal:ctrl.signal});
+    vi.spyOn(accountService,"linkedRead").mockResolvedValue({meta,grant,sent:false,holders:[],
+      decrypt:await linkedReader(meta,contentKey,()=>{}),refresh:async()=>{if(!allowed)throw Error("denied");}});
+    vi.spyOn(accountService,"getSnapshot").mockReturnValue({} as ReturnType<typeof accountService.getSnapshot>);
+    const calls:string[]=[];
+    const chunks:Uint8Array[]=[];
+    const batch=async(bucket:string,[{key,value}]:{key:string;value:{device:string;grant?:string;keeper?:boolean;
+      part:number;span?:number;phase:string;bytes:ArrayBuffer}}[])=>{
+      expect(bucket).toBe("contact-attachments");
+      if(key==="pull"){
+        expect(value.device).toBe(a.device);expect(value.keeper).toBe(false);expect(value.grant).toBe(grant);
+        return [payload.slice(value.part*(PART+16),(value.part+(value.span??1))*(PART+16))];
+      }
+      expect(key).toBe("flow");
+      calls.push(value.phase);
+      if(value.phase==="write")chunks.push(new Uint8Array(value.bytes.slice(0)));
+      if(value.phase==="poll"){
+        if(mode==="revoked")allowed=false;
+        if(mode==="deny")return [{blocked:true}];
+        return [{kind:meta.kind,cid:meta.cid,size:meta.size}];
+      }
+      if(value.phase==="save")return [{name:"altnet-0123456789abcdef.webm"}];
+      return [true];
+    };
+    vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+    const api=fileTransfer("anon",a.device,a.device,ctrl.signal,"dm",undefined,true);
+    const result=api.saveLinked(b.device,writer.id,()=>{});
+    if(mode==="ok")expect(await result).toMatch(/webm$/);
+    else await expect(result).rejects.toThrow();
+    expect(calls.includes("save")).toBe(mode==="ok");
+    expect(calls.at(-1)).toBe("close");
+    expect(chunks.reduce((n,x)=>n+x.length,0)).toEqual(meta.size);
+    expect(chunks.every(x=>x.every(byte=>byte===52))).toBe(true);
+    ctrl.abort();
+  });
+
   it("принимает квитанцию только от адресата и только для того же зашифрованного письма",async()=>{
     const {sender,receiver,a,b,c,guard}=await pair();
     const ctrl=new AbortController();

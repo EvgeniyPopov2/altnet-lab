@@ -3,9 +3,9 @@ import {invitation,signReputationV2,createAccount,createEnrollment,finishEnrollm
 const password="mailbox-only-fixture-81";
 let pending;
 
-import {communityData,unlockAccount} from "../ui/altnet-ui/src/core/identity/account.ts";
+import {communityData,unlockAccount,checkRead} from "../ui/altnet-ui/src/core/identity/account.ts";
 import {captureChat,captureLook,collectMail,space,viewSpace} from "../ui/altnet-ui/src/core/identity/deviceSpace.ts";
-import {captureChannels,captureFile} from "../ui/altnet-ui/src/core/identity/deviceContent.ts";
+import {captureChannels,captureFile,captureLink} from "../ui/altnet-ui/src/core/identity/deviceContent.ts";
 import {fileDigest} from "../ui/altnet-ui/src/core/identity/attachmentCrypto.ts";
 import {defaults} from "../ui/altnet-ui/src/core/mail/organizer.ts";
 // Only used inside the isolated VM guest. No archive or login keys leave this guest.
@@ -23,6 +23,9 @@ export async function replica(vault,index,encrypted,archive,parts={}){
         posts:[{channel:1,id:1,text:"Канал "+index,author:"Тест"}]}],inbox:[]},session.personas.anon.id,()=>"Станция");
       captureFile(s,device,{id,device:id,contact:id,kind:"txt",scope:"dm",sent:true,expires,
         size:data.length,cid:await fileDigest(data),caption:"Тест"},data);
+      captureLink(s,device,{id:String(index+3).repeat(64),device:id,contact:id,kind:"film",scope:"dm",
+        sent:true,expires,size:2*1024**3+index,cid:await fileDigest(data),caption:"Запись "+index},
+        btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_"));
       captureChat(s,device,[{id,contact:id,device:id,sent:true,expires,note:true,text:"Строка "+index}]);
       const book={rows:[{id,device:id,issuer:id,read:false,sent:false,expires,files:[],subject:"Письмо "+index,text:"Встреча"}],
         drafts:[{key:crypto.randomUUID(),updated:Date.now(),subject:"Ответ "+index,text:"Да",address:"",device:""}],settings:defaults()};
@@ -34,12 +37,18 @@ export async function replica(vault,index,encrypted,archive,parts={}){
     const v=viewSpace(s),rows=Object.values(s.records).map(r=>r.value);
     const mail=archive?JSON.parse(await communityData(session,"anon","read",archive,"profile-mail")):null;
     const checked=[];
-    for(const f of v.files){
+    const linked=[];
+    for(const f of Object.values(s.links??{})){
+      if(f.by===device)continue;
+      await checkRead(session,"anon",f);
+      if(f.size===2*1024**3+Number(f.contact[0])&&v.files.some(x=>x.linked&&x.id===f.id&&!x.parts&&!("contentKey" in x)&&!("grant" in x)))linked.push(Number(f.contact[0]));
+    }
+    for(const f of v.files.filter(x=>!x.linked)){
       const i=Number(f.id[0]);
-      const part=(await st.files.extra(f.by,{media:true},112000)).file;
+      const part=(await st.files.extra(f.by,{media:true},112000,device)).file;
       if(part?.body===btoa("Attachment "+i).replace(/=+$/,"")&&v.channels.some(r=>r.by===f.by&&r.posts[0].text==="Канал "+i))checked.push(i);
     }
-    return {checked,mail:[1,2,3].filter(i=>mail?.rows.some(r=>r.subject==="Письмо "+i)&&mail?.drafts.some(d=>d.subject==="Ответ "+i)),
+    return {checked,linked:linked.length,partCount:Object.keys(parts).length,mail:[1,2,3].filter(i=>mail?.rows.some(r=>r.subject==="Письмо "+i)&&mail?.drafts.some(d=>d.subject==="Ответ "+i)),
       ok:v.enabled,login:v.login>0,peers:Object.values(s.peers).filter(p=>p.login>0).length,
       accent:v.look?.accent==="amber",received:[1,2,3].filter(i=>v.lines.some(l=>l.text==="Строка "+i)&&
         rows.some(r=>r?.subject==="Письмо "+i)&&rows.some(r=>r?.subject==="Ответ "+i))};

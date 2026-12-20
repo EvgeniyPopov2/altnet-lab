@@ -20,6 +20,183 @@ assert os.getcwd().startswith("/dev/shm/altnet-names.")
 def ygg(ip):
  assert ipaddress.ip_address(ip) in ipaddress.ip_network("200::/7")
  return ip
+import hashlib,base64,shutil
+import attachment_store as store
+from pathlib import Path
+from contextlib import closing
+store.ROOT=Path.cwd()/"opaque"
+def route(q,listen):
+ host,remote=ygg(q["local"]),ygg(q["peer"])
+ with socket.socket(socket.AF_INET6,socket.SOCK_STREAM) as server:
+  server.settimeout(65)
+  server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+  server.bind((host,17938 if listen else 0))
+  if listen:
+   server.listen(1)
+   print(17938,flush=True)
+   conn,addr=server.accept()
+   assert addr[0]==remote
+  else:
+   server.connect((remote,17938))
+   conn=server.dup()
+  conn.settimeout(80)
+  return conn
+def distribute(q,client):
+ # Synthetic fixture, two surviving data lanes of three. Never store both on one VM.
+ f=q["file"]
+ i=f["id"]
+ size=f["size"]
+ count=(size+store.CHUNK-17)//(store.CHUNK-16)
+ lane=q["lane"]
+ assert lane in (0,1) and 2**31<size<2**31+2**16
+ assert shutil.disk_usage(".").free>1350*1024**2
+ owner=str(lane+5)*64
+ source=store.peer_key(q["owner"],q["source"])
+ target=store.peer_key(f["target"],f["dev"])
+ ttl=int(time.time())+600
+ width=store.width_of(3)
+ with closing(store.database("fast",owner)) as db,route(q,lane==1) as conn,conn.makefile("rb") as stream:
+  digest=hashlib.sha256(f["header"].encode())
+  other=digest.copy()
+  parity=digest.copy()
+  with db:
+   db.execute("INSERT INTO copies VALUES(?,?,?,?,?,?,?,0)",(i,source,target,f["header"],ttl,width*count,""))
+   for pos in range(0,count,8):
+    n=min(8,count-pos)
+    if lane:
+     packed=stream.read(n*width)
+     assert len(packed)==n*width
+    else:
+     reply=client(dict(op="generate",pos=pos))
+     assert reply["ok"]
+     buf=base64.b64decode(reply["data"],validate=True)
+     pieces=[store.split_block(buf[j*store.CHUNK:(j+1)*store.CHUNK]) for j in range(n)]
+     packed=b"".join(row[0] for row in pieces)
+     rest=b"".join(row[1] for row in pieces)
+     other.update(rest)
+     parity.update(b"".join(row[2] for row in pieces))
+     conn.sendall(rest)
+    digest.update(packed)
+    for j in range(n):
+     piece=packed[j*width:(j+1)*width]
+     db.execute("INSERT INTO sealed VALUES(?,?,?)",(i,pos+j,piece))
+     db.execute("INSERT INTO checksums VALUES(?,?,?)",(i,pos+j,hashlib.sha256(piece).digest()))
+   if not lane:conn.sendall(digest.digest()+other.digest()+parity.digest())
+   hashes=[digest.hexdigest(),other.hexdigest(),parity.hexdigest()] if not lane else [stream.read(32).hex() for _ in range(3)]
+   assert all(len(h)==64 for h in hashes) and hashes[lane]==digest.hexdigest()
+   assert db.execute("SELECT COUNT(*) FROM sealed WHERE id=?",(i,)).fetchone()[0]==count
+   db.execute("UPDATE copies SET digest=?,complete=1 WHERE id=?",(digest.hexdigest(),i))
+   # Only the read path is exercised, no repair plan or third holder is installed.
+   db.execute("INSERT INTO tickets(id,source,record,lane,expires) VALUES(?,?,?,?,?)",
+    (i,source,json.dumps({"plan":{"hashes":hashes}}),lane,ttl))
+ return dict(ok=True,data=width*count)
+def fetch(q,client):
+ f=q["file"]
+ who=store.peer_key(q["owner"],q["reader"])
+ if q["op"]=="serveRange":
+  def load(ask,peer=who):
+   return store.serve("fast",str(q["lane"]+5)*64,peer,ask)
+  with route(q,True) as conn:
+   ask=json.loads(conn.makefile("rb").readline(2048))
+   assert ask["id"]==f["id"] and ask["part"]==q["pos"]
+   lookup={k:v for k,v in ask.items() if k!="part"}
+   assert json.loads(load(lookup))==dict(lane=q["lane"],lanes=3)
+   for invalid,peer in ((ask,"9"*64),(dict(ask,id="9"*64),who),(dict(ask,mode="index"),who)):
+    try:load(invalid,peer)
+    except ValueError:pass
+    else:raise AssertionError()
+   data=load(ask)
+   assert len(data)==store.width_of(3)
+   conn.sendall(data)
+  return dict(ok=True,data=True)
+ grant=client(dict(op="readGrant",id=f["id"]))
+ assert grant["ok"]
+ ask=dict(mode="forward",id=f["id"],part=q["pos"],grant=grant["data"])
+ halves=[]
+ for peer in q["hosts"]:
+  with route(dict(q,peer=peer),False) as conn:
+   conn.sendall(json.dumps(ask).encode()+b"\n")
+   part=conn.makefile("rb").read(store.width_of(3))
+   assert len(part)==store.width_of(3)
+   halves.append(base64.b64encode(part).decode())
+ return client(dict(op="consume",id=f["id"],pos=q["pos"],a=halves[0],b=halves[1]))
+def video(q,client):
+ import struct
+ f=q["file"]
+ i=f["id"]
+ total=(f["size"]+196607)//196608
+ wire=f["size"]+16*total
+ assert wire<20*1024**2
+ base=dict(id=i,issuer=q["owner"],device=q["source"],profile="fast",owner="6"*64)
+ if q["op"]=="deposit":
+  with route(q,False) as conn:
+   for pos in range(0,total,8):
+    result=client(dict(op="generate",pos=pos))
+    assert result["ok"]
+    conn.sendall(base64.b64decode(result["data"],validate=True))
+  return dict(ok=True,data=wire)
+ if q["op"]=="keep":
+  with route(q,True) as conn:
+   received=conn.makefile("rb").read(wire)
+   assert len(received)==wire
+  digest=hashlib.sha256(f["header"].encode()+received).hexdigest()
+  assert store.local(dict(base,action="keep",target=store.peer_key(f["target"],f["dev"]),until=int(time.time())+600,
+                          header=f["header"],size=wire,digest=digest),b"")==b"0"
+  for pos in range(0,total,8):
+   assert store.local(dict(base,action="seal",part=pos),received[store.CHUNK*pos:store.CHUNK*(pos+8)])==b"ok"
+  return dict(ok=True,data=wire)
+ if q["op"]=="serveVideo":
+  peer=store.peer_key(q["owner"],q["reader"])
+  with route(q,True) as conn,conn.makefile("rb") as stream:
+   for _ in range(total+1):
+    raw=stream.readline(2048)
+    if not raw:break
+    ask=json.loads(raw)
+    assert ask["id"]==i and ask["mode"]=="forward" and "grant" in ask
+    part=store.serve("fast",base["owner"],peer,ask)
+    conn.sendall(part)
+  return dict(ok=True,data=True)
+ grant=client(dict(op="readGrant",id=i))
+ assert grant["ok"]
+ pos=0
+ seen=[]
+ with route(q,False) as conn,conn.makefile("rb") as stream:
+  while True:
+   assert 0<=pos<total and pos not in seen
+   seen.append(pos)
+   conn.sendall(json.dumps(dict(mode="forward",id=i,part=pos,grant=grant["data"])).encode()+b"\n")
+   block=stream.read(min(store.CHUNK,wire-pos*store.CHUNK))
+   result=client(dict(op="videoBlock",id=i,pos=pos,block=base64.b64encode(block).decode()))
+   assert result["ok"]
+   if "next" not in result["data"]:break
+   pos=result["data"]["next"]
+ assert len(seen)<total
+ checked=[]
+ path='/opt/altnet-browser/Browser/altnet-linux/document_cdr.py'
+ with subprocess.Popen([sys.executable,"-IBu",path,"--stream"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+      env={**os.environ,"HOME":os.getcwd(),"TMPDIR":os.getcwd()}) as p:
+  def step(data,payload=b""):
+   p.stdin.write(json.dumps(data).encode()+b"\n"+payload)
+   p.stdin.flush()
+   binary,n=struct.unpack(">BI",p.stdout.read(5))
+   buf=p.stdout.read(n)
+   return buf if binary else json.loads(buf)
+  try:
+   assert step(dict(kind="clip",receive=False,size=1))["ok"]
+   for encoded in result["data"]["checked"]:
+    chunk=base64.b64decode(encoded)
+    assert len(chunk)<8*196608 and step(dict(n=len(chunk)),chunk)["ok"]
+    length=step(dict(phase="poll"))["size"]
+    data=step(dict(phase="read"))
+    assert len(data)==length and data.startswith(b"\x1aE\xdf\xa3")
+    decoded=subprocess.check_output(["ffprobe","-v","error","-count_frames","-show_entries",
+         "stream=codec_type,nb_read_frames","-of","json","pipe:0"],input=data,timeout=30)
+    frames={s["codec_type"]:int(s["nb_read_frames"]) for s in json.loads(decoded)["streams"]}
+    assert frames["video"]>0 and frames["audio"]>0
+    checked.append(frames)
+  finally:p.terminate()
+ assert len(checked)==2 and not store.ROOT.exists()
+ return dict(ok=True,data=dict(ranges=seen,total=total,decoded=checked))
 with subprocess.Popen(["./node","codec.cjs"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                       stderr=subprocess.DEVNULL,text=True,env={**os.environ,"HOME":os.getcwd(),"TMPDIR":os.getcwd()}) as proc:
  def client(q):
@@ -53,15 +230,19 @@ with subprocess.Popen(["./node","codec.cjs"],stdin=subprocess.PIPE,stdout=subpro
      conn.connect((ygg(q["peer"]),q["port"]))
      conn.sendall(sealed["data"].encode("ascii")+b"\n")
     result=dict(ok=True,data=True)
+  elif op in ("deposit","keep","serveVideo","play"):result=video(q,client)
+  elif op=="split":result=distribute(q,client)
+  elif op in ("serveRange","getRange"):result=fetch(q,client)
   else:result=client(q)
   print(json.dumps(result),flush=True)
  proc.stdin.close()
  assert proc.wait(timeout=15)==0
 """
 
-def main(out):
+def main(out,big=False,video=False):
+    assert not (big and video)
     manifest=json.loads((out/"manifest.json").read_text())
-    report=out/"linked-ygg.json"
+    report=out/("video-ygg.json" if video else "linked-ygg.json")
     assert __debug__ and not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
         path=Path(d)
@@ -101,16 +282,55 @@ def main(out):
             assert cmd(i,"send",local=ips[i],peer=ips[j],port=port,to=identity[j]["device"])
             assert expect(agents[j].read(),j,mode)
         for i in range(3):assert cmd(i,"write")
-        for _ in range(3):
+        if video:
+            movie=out/"fixture/test.film"
+            assert movie.is_file() and not movie.is_symlink() and movie.stat().st_size<16*1024**2
+            with connections[0].open_sftp() as files:files.put(str(movie),homes[0]+"/test.film")
+        if big or video:obj=cmd(0,"prepare",video=video)
+        for _ in range(4 if big or video else 3):
             for i,j in [(0,1),(1,0),(0,2),(2,0),(1,2),(2,1)]:transfer(i,j)
-        for i in range(3):assert cmd(i,"restart")==identity[i]
+        for i in range(3):assert cmd(i,"restart",big=big or video,video=video)==identity[i]
         checks["threeWayChatMailDraftSettingsAndSignIns"]=True
         checks["unlockAndIsolation"]=True
         checks["allThreePinWrongCorrectFullLock"]=True
         checks["allThreeChannelsTwoPartsDigestFailClosed"]=True
+        if video:
+            data=dict(file=obj,owner=identity[0]["id"],source=identity[0]["device"],reader=identity[2]["device"])
+            agents[1].send(dict(op="keep",local=ips[1],peer=ips[0],**data))
+            assert agents[1].read()==17938
+            size=cmd(0,"deposit",local=ips[0],peer=ips[1],**data)
+            assert size==expect(agents[1].read(),1,"keep")
+            agents[1].send(dict(op="serveVideo",local=ips[1],peer=ips[2],**data))
+            assert agents[1].read()==17938
+            checks["video"]=cmd(2,"play",local=ips[2],peer=ips[1],**data)
+            assert expect(agents[1].read(),1,"serveVideo")
+            print("Checked video",checks["video"],flush=True)
         for agent in agents:agent.send(dict(op="scan"))
         for i,agent in enumerate(agents):assert expect(agent.read(),i,"scan")
         checks["installedCdrAndClamAVAllThree"]=True
+        if big:
+            print("Preparing two surviving lanes",flush=True)
+            data=dict(file=obj,owner=identity[0]["id"],source=identity[0]["device"],reader=identity[2]["device"])
+            for agent in agents:agent.stdout.channel.settimeout(650)
+            agents[1].send(dict(op="split",lane=1,local=ips[1],peer=ips[0],**data))
+            assert agents[1].read()==17938
+            size=cmd(0,"split",lane=0,local=ips[0],peer=ips[1],**data)
+            assert size==expect(agents[1].read(),1,"split") and size>1024**3
+            checks["bytesPerSurvivingHolder"]=size
+            checks["encryptedSourceBytes"]=obj["size"]
+            print("Both lanes stored",size,flush=True)
+            last=(obj["size"]-1)//196608
+            blocks=[]
+            for pos in (0,last,last//2,1):
+                for i in (0,1):
+                    agents[i].send(dict(op="serveRange",lane=i,local=ips[i],peer=ips[2],pos=pos,**data))
+                    assert agents[i].read()==17938
+                read=cmd(2,"getRange",local=ips[2],hosts=ips[:2],pos=pos,**data)
+                assert read==min(196608,obj["size"]-pos*196608)
+                for i in (0,1):assert expect(agents[i].read(),i,"serveRange")
+                blocks.append([pos,read])
+            checks["verifiedRandomAccess"]=blocks
+            checks["wrongReaderIdEnumerationAndTamperingRejected"]=True
         for i in (0,1):transfer(2,i,"delayed")
         lost=identity[2]["device"]
         assert cmd(0,"revoke",id=lost)
@@ -126,4 +346,4 @@ def main(out):
     print(checks)
 
 if __name__=="__main__":
-    main(Path(sys.argv[1]).resolve(strict=True))
+    main(Path(sys.argv[1]).resolve(strict=True),"--large" in sys.argv[2:],"--video" in sys.argv[2:])

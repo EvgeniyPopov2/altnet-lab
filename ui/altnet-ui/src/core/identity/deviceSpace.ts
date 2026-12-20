@@ -154,7 +154,7 @@ export function page(s:Space,device:string,target:string,budget=112000):Page{
 export async function fullPage(replica:Awaited<ReturnType<typeof space>>,target:string,budget:number){
   const {s,device,files}=replica;
   const data=page(s,device,target,budget);
-  if(s.enabled&&s.media&&!s.paused)data.extra=await files.extra(device,s.peers[target]??blank(),budget-size(data.changes));
+  if(s.enabled&&s.media&&!s.paused)data.extra=await files.extra(device,s.peers[target]??blank(),budget-size(data.changes),target);
   return data;
 }
 export function accept(s:Space,by:string,input:unknown){
