@@ -5,13 +5,14 @@ import {strict as assert} from "node:assert";
 import {accountService as account} from "../ui/altnet-ui/src/core/identity/accountService";
 import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
 import {card,history} from "../ui/altnet-ui/src/core/identity/accountRoster";
+import {unwrapParcel} from "../ui/altnet-ui/src/core/mail/routeDelivery";
 import {openMail} from "../ui/altnet-ui/src/core/mail/mailbox";
 import {address} from "../ui/altnet-ui/src/core/mail/letter";
 const input=createInterface({input:process.stdin,terminal:false})[Symbol.asyncIterator]();
 const receive=async()=>JSON.parse((await input.next()).value);
 const output=msg=>process.stdout.write(JSON.stringify(msg)+"\n");
 async function main(){
-  const {profile,n,discover,chain}=await receive();
+  const {profile,n,discover,chain,delivery}=await receive();
   const storage=new Map();
   let sealed;
   const localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
@@ -31,7 +32,7 @@ async function main(){
     await account.setMailName(profile,"evgeniy");
     collision=await account.exportCard(profile);
   }
-  const name=(chain?["north","keeper","transit","evgeniy"]:["north","keeper","evgeniy"])[n];
+  const name=(chain?["north","keeper","transit","evgeniy","backup"]:["north","keeper","evgeniy"])[n];
   await account.setMailName(profile,name);
   const me=account.getSnapshot().profiles[profile];
   assert.equal(me.mailName,name);
@@ -43,6 +44,7 @@ async function main(){
   await assert.rejects(history(card(historyChain,presentation.slice(0,-6)+"broken"),profile));
   output({id:me.id,device:me.deviceId,card:full,collision});
   const {people}=await receive();
+  const neighbors=delivery?[[1,4],[0,2],[1,3,4],[2],[0,2]][n]:[n-1,n+1].filter(i=>i>=0&&i<people.length);
   for(const [k,p] of people.entries()){
     if(k===n||!p)continue;
     await account.trustContact(profile,!chain&&!discover&&n===0&&k===1?p.collision:p.card,p.id);
@@ -52,10 +54,10 @@ async function main(){
   const open=()=>openMail(profile,me.id,me.deviceId,ctrl.signal,()=>{});
   const recipient="plans+evgeniy@mail.alt";
   if(chain){
-    assert.equal(people.length,4);
-    for(const [i,p] of people.entries())assert.equal(!!p,Math.abs(i-n)<=1);
+    assert.equal(people.length,delivery?5:4);
+    for(const [i,p] of people.entries())assert.equal(!!p,n===i||neighbors.includes(i));
     const contacts=account.getSnapshot().profiles[profile].contacts;
-    assert.equal(contacts.length,n===0||n===3?1:2);
+    assert.equal(contacts.length,neighbors.length);
     if(n===0)assert.deepEqual(account.mailOwners(profile,me.id,me.deviceId,"evgeniy"),[]);
   }
   if(discover&&!chain&&n!==1){
@@ -81,7 +83,8 @@ async function main(){
   let api=await open();
   if(chain){
     assert.equal(api.snapshot().settings.chainSearch,false);
-    await api.configure({...api.snapshot().settings,acceptSearch:n===3,relaySearch:n===1||n===2,chainSearch:n!==0});
+    await api.configure({...api.snapshot().settings,acceptSearch:n===3,relaySearch:n===1||n===2,chainSearch:n!==0,
+      chainMail:!!delivery&&(n===0||n===3),forwardMail:!!delivery&&[1,2,4].includes(n)});
     if(n===0)assert.throws(()=>api.lookup(recipient));
   }else if(discover){
     assert.ok(!api.snapshot().settings.acceptSearch&&!api.snapshot().settings.relaySearch);
@@ -89,13 +92,13 @@ async function main(){
   }
   const secret="Спрятанное письмо";
   const body="Письмо с проверкой\nзащищённого вложения.";
-  const content="Проверка номер 042\n";
+  const content="Проверка номер 042\n".repeat(delivery?9600:1);
   globalThis.labRecords={linuxSites:true,batch:async(bucket,[{key,value}])=>{
     const scan=bucket==="document-cdr";
     const bytes=scan?value:value.bytes;
     if(!scan){
       assert.equal(value.profile,profile);
-      if(bytes)for(const token of [secret,body,content,"evgeniy"])assert.ok(!Buffer.from(bytes).includes(token));
+      if(bytes)for(const token of [secret,body,content.slice(0,18),"evgeniy"])assert.ok(!Buffer.from(bytes).includes(token));
     }
     output({rpc:true,scan,key,fields:scan?{}:{...value,bytes:undefined},data:bytes?Buffer.from(bytes).toString("base64"):""});
     const reply=await receive();
@@ -110,7 +113,7 @@ async function main(){
   }
   output({ready:true});
   for(;;){
-    const {action,expected}=await receive();
+    const {action,expected,index}=await receive();
     if(chain&&action!=="stop"){
       const reopen=async()=>{
         privateArchive();
@@ -118,7 +121,79 @@ async function main(){
         await account.unlock(password);
         api=await open();
       };
-      if(action==="ask"){
+      if(delivery&&["sendRoute","reroute","relayData","receiveRoute","relayAck","confirmRoute"].includes(action)){
+        const jobs=()=>api.snapshot().routes;
+        const poll=async i=>api.poll(people[i].id,people[i].device);
+        if(action==="sendRoute"){
+          const b=api.lookup(recipient);
+          const target=account.getSnapshot().profiles[profile].contacts.find(p=>p.id===b.id);
+          assert.equal(target.devices.length,1);
+          const result=await api.send({address:recipient,boundId:b.id,device:target.devices[0].id,subject:secret,text:body},
+            [new File([content],"private-path.txt",{type:"text/plain"})]);
+          assert.ok(result.archived&&result.routed&&!result.helpers);
+          await reopen();
+          assert.equal(jobs()[0].id,result.id);
+          assert.deepEqual(jobs()[0].attempts.map(c=>c.peer.id),[people[1].id]);
+          assert.ok(!jobs()[0].confirmed);
+        }else if(action==="reroute"){
+          assert.deepEqual(await poll(1),{added:0,direct:false,failed:0});
+          await reopen();
+          assert.equal(jobs().length,1);
+          const job=jobs()[0];
+          assert.equal(job.id,api.snapshot().rows[0].id);
+          assert.deepEqual(job.attempts.map(c=>c.peer.id),[people[1].id,people[4].id]);
+          assert.ok(!job.confirmed);
+          const letters=[];
+          for(const c of job.attempts){
+            const link=fileTransfer(profile,c.peer.id,c.peer.device,ctrl.signal,"mail-route");
+            const offer=(await link.list("outbox")).find(o=>o.id===c.outer);
+            letters.push(await link.routeBytes(offer,()=>{}));
+          }
+          assert.deepEqual(letters[0],letters[1]);
+        }else if(action==="relayData"||action==="relayAck"){
+          assert.deepEqual(await poll(index),{added:0,direct:true,failed:0});
+          await reopen();
+          const [job]=jobs();
+          assert.equal(jobs().length,1);
+          assert.equal(api.snapshot().rows.length,0);
+          assert.equal(job.attempts.length,1);
+          assert.ok(job.back&&!job.to&&!job.confirmed);
+          if(action==="relayData"){
+            const c=job.attempts[0];
+            assert.equal(c.peer.id,people[n===2?3:2].id);
+            const link=fileTransfer(profile,c.peer.id,c.peer.device,ctrl.signal,"mail-route");
+            const offer=(await link.list("outbox")).find(o=>o.id===c.outer);
+            const data=await link.routeBytes(offer,()=>{});
+            const inner=unwrapParcel(data);
+            assert.equal(inner.id,job.id);
+            for(const word of [secret,body,content.slice(0,18),"evgeniy"])assert.ok(!Buffer.from(data).includes(word));
+            const prev=people[index];
+            await assert.rejects(account.fileContact(profile,prev.id,prev.device).box.inspect(inner.id,inner.header,false));
+          }else assert.ok(job.returned&&job.returned.peer.id===job.back.id);
+        }else if(action==="receiveRoute"){
+          await api.configure({...api.snapshot().settings,boxes:["plans"]});
+          assert.deepEqual(await poll(2),{added:1,direct:true,failed:0});
+          await reopen();
+          const [row]=api.snapshot().rows;
+          assert.ok(!row.read&&!row.sent&&row.subject===secret&&row.text===body&&row.via.to==="plans");
+          assert.equal(row.issuer,api.snapshot().searches[0].question.requester.id);
+          assert.equal((await poll(2)).added,0);
+          assert.equal(api.snapshot().rows.length,1);
+          const doc=await api.file(row,0);
+          assert.equal(doc.name,"altnet-1.txt");
+          assert.equal((await doc.text()).trim(),content.trim());
+        }else{
+          assert.ok(!jobs()[0].confirmed);
+          assert.deepEqual(await poll(4),{added:0,direct:true,failed:0});
+          await reopen();
+          assert.ok(jobs()[0].confirmed&&jobs()[0].attempts.length===2&&api.snapshot().rows[0].delivered);
+          assert.equal(api.snapshot().rows.length,1);
+        }
+        privateArchive();
+        assert.equal(await account.exportCard(other),untouched);
+        assert.equal(account.getSnapshot().profiles[other].contacts.length,0);
+        output({[action]:true,isolated:true,archive:true});
+      }else if(action==="ask"){
         await api.discovery.ask(recipient,people[1],2);
         await assert.rejects(api.discovery.ask(recipient,people[1],2));
         await reopen();
@@ -137,7 +212,7 @@ async function main(){
           assert.equal(row.back.id,people[n-1].id);
         }
         assert.ok(!row.proof&&!row.secret);
-        assert.equal(account.getSnapshot().profiles[profile].contacts.length,2);
+        assert.equal(account.getSnapshot().profiles[profile].contacts.length,neighbors.length);
         assert.equal(account.getSnapshot().profiles[other].contacts.length,0);
         output({routed:true,neighborsOnly:true,restored:true,noReplyKey:true});
       }else{
@@ -149,12 +224,12 @@ async function main(){
         assert.equal(row.peer.id,expected);
         assert.equal(row.secret,undefined);
         await assert.rejects(api.discovery.approve(row.question.nonce,p.id));
-        assert.equal(account.getSnapshot().profiles[profile].contacts.length,1);
+        assert.equal(account.getSnapshot().profiles[profile].contacts.length,neighbors.length);
         const peer=await api.discovery.approve(row.question.nonce,expected);
         assert.equal(peer.id,expected);
         await assert.rejects(api.discovery.approve(row.question.nonce,expected));
         await reopen();
-        assert.equal(account.getSnapshot().profiles[profile].contacts.length,2);
+        assert.equal(account.getSnapshot().profiles[profile].contacts.length,neighbors.length+1);
         assert.equal(account.getSnapshot().profiles[other].contacts.length,0);
         assert.equal(await account.exportCard(other),untouched);
         if(!incoming){

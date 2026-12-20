@@ -44,7 +44,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   if(!api?.linuxSites)throw Error("Для передачи нужен установленный клиент Ubuntu.");
   const guard=()=>{signal.throwIfAborted();check();backup?.check();};
   function network(){
-    if((scope==="mail"||scope==="mail-find")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
+    if((scope==="mail"||scope==="mail-find"||scope==="mail-route")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
   }
   async function call(action:Action,details:Record<string,unknown>={},via=false){
     guard();
@@ -369,7 +369,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if((via&&row.lane!==undefined)||typeof id!=="string"||items.some(x=>x.id===id))continue;
         const meta=await box.inspect(id,header,action==="outbox");
         if((meta.delivery?.scope??"dm")!==scope&&!(includeFind&&scope==="mail"&&action==="list"&&
-          direct===true&&meta.delivery?.scope==="mail-find"))continue;
+          direct===true&&(meta.delivery?.scope==="mail-find"||meta.delivery?.scope==="mail-route")))continue;
         const saved=action!=="list",count=saved?row.count:0;
         if(!Number.isSafeInteger(count)||count<0||count>Math.ceil(meta.size/PART))continue;
         const outgoing=action==="outbox";
@@ -600,7 +600,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     },
     async send(file:File|undefined,progress:Progress,caption="",prepared?:File,vod=false){
       guard();
-      if(scope==="mail"||scope==="mail-find")throw Error();
+      if(scope==="mail"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
       if(!file&&!caption.trim())throw Error("Пустое сообщение.");
       progress("prepare");
       const delivery=scope!=="dm"||caption?{scope,caption,note:!file}:undefined;
@@ -719,6 +719,99 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       }catch(error){close();throw error;}
     },
     // Служебные пакеты доступны только соседу. Никогда не попадают в почтовые вложения и к хранителям.
+    // Посредник снимает только внешнюю обёртку. Внутренний конверт остаётся зашифрованным.
+    async postRoute(data:Uint8Array<ArrayBuffer>,caption:string,verify:()=>void){
+      if(scope!=="mail-route")throw Error();
+      const encrypted=await box.encode(data,"txt",{scope,caption,note:false});
+      guard();network();verify();
+      await update("send",encrypted);
+      return encrypted.id;
+    },
+    async routeBytes(offer:Offer,verify:()=>void){
+      if(scope!=="mail-route"||offer.saved&&!offer.sent)throw Error();
+      const meta=await box.inspect(offer.id,offer.header,offer.sent);
+      if(meta.delivery?.scope!==scope)throw Error();
+      const decrypt=await box.reader(meta,offer.sent);
+      const data=new Uint8Array(meta.size);
+      try{
+        for(let i=0;i*PART<data.length;){
+          guard();network();verify();
+          const span=Math.min(slots?.()===1?1:4,Math.ceil(data.length/PART)-i);
+          const raw=await call(offer.sent?"reread":"pull",{id:meta.id,part:i,span});
+          if(raw.byteLength!==Math.min(span*unit,meta.size+16*Math.ceil(meta.size/PART)-i*unit))throw Error();
+          for(let j=0;j<span;j++){
+            const chunk=await decrypt(i+j,raw.slice(j*unit,(j+1)*unit));
+            try{data.set(chunk,(i+j)*PART);}finally{chunk.fill(0);}
+          }
+          i+=span;
+        }
+        if(await fileDigest(data)!==meta.cid)throw Error();
+        guard();verify();
+        return data;
+      }catch(e){data.fill(0);throw e;}
+    },
+    async sealedLetter(offer:Offer){
+      if(scope!=="mail"||!offer.sent||offer.kind!=="mail")throw Error();
+      const meta=await box.inspect(offer.id,offer.header,true);
+      if(meta.delivery?.scope!==scope)throw Error();
+      const count=Math.ceil(meta.size/PART);
+      const body=new Uint8Array(meta.size+count*16);
+      for(let part=0;part<count;part+=4){
+        network();
+        const span=Math.min(count-part,4);
+        const block=await call("reread",{id:meta.id,part,span});
+        if(block.byteLength!==Math.min(body.length-part*unit,span*unit))throw Error();
+        body.set(new Uint8Array(block),part*unit);
+      }
+      return {id:offer.id,header:offer.header,bytes:body.buffer};
+    },
+    async receiveSealed(id:string,header:string,body:ArrayBuffer,verify:()=>void){
+      if(scope!=="mail")throw Error();
+      const meta=await box.inspect(id,header,false);
+      const count=Math.ceil(meta.size/PART);
+      if(meta.kind!=="mail"||meta.delivery?.scope!==scope||body.byteLength!==meta.size+16*count)throw Error();
+      // Проверяем содержимое целиком до записи, иначе подмена последней части испортит докачку.
+      const decrypt=await box.reader(meta);
+      const data=new Uint8Array(meta.size);
+      try{
+        for(let i=0;i<count;i++){
+          guard();network();verify();
+          const piece=await decrypt(i,body.slice(i*unit,(i+1)*unit));
+          try{data.set(piece,i*PART);}finally{piece.fill(0);}
+        }
+        if(await fileDigest(data)!==meta.cid)throw Error();
+        const {letter}=await unpackLetter(data,guard);
+        const old=(await list("inbox")).find(o=>o.id===id);
+        guard();verify();
+        if(old&&(old.paused||old.header!==header))throw Error();
+        if(!old)await update("start",{id,header});
+        for(let i=old?.count??0;i<count;i+=4){
+          guard();network();verify();
+          await update("append",{id,part:i,bytes:body.slice(i*unit,(i+4)*unit)});
+        }
+        guard();verify();
+        return {letter,meta};
+      }finally{data.fill(0);}
+    },
+    async makeReceipt(id:string,header:string){
+      if(scope!=="mail")throw Error();
+      const meta=await box.inspect(id,header,false);
+      if(meta.kind!=="mail")throw Error();
+      return box.encode(bytes(await digest("altnet-mail-stored-v1|"+id+"|"+meta.cid+"|"+header)),"txt",
+        {scope:"mail-receipt",caption:"stored-v1",note:false});
+    },
+    async verifyReceipt(offer:Offer,id:string,header:string,body:ArrayBuffer){
+      if(scope!=="mail"||!offer.sent||offer.kind!=="mail")throw Error();
+      const letter=await box.inspect(offer.id,offer.header,true);
+      const meta=await box.inspect(id,header,false);
+      if(meta.delivery?.scope!=="mail-receipt")throw Error();
+      const data=await (await box.reader(meta))(0,body);
+      try{
+        if(await fileDigest(data)!==meta.cid||
+          fromBytes(data)!==await digest("altnet-mail-stored-v1|"+offer.id+"|"+letter.cid+"|"+offer.header))throw Error();
+      }finally{data.fill(0);}
+      guard();
+    },
     async postIntroduction(proof:string,until:number,verify:()=>void){
       if(scope!=="mail-find"||!proof||proof.length>FIND_LIMIT)throw Error();
       const raw=bytes(proof);
@@ -790,7 +883,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       return result;
     },
     async receive(offer:Offer,progress:Progress){
-      if(scope==="mail"||scope==="mail-find")throw Error();
+      if(scope==="mail"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
       const result=await retrieve(offer,progress);
       if("letter" in result)throw Error();
       return result;

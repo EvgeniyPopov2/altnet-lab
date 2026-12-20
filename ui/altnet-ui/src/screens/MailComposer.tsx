@@ -58,7 +58,8 @@ export default function MailComposer({profile,alias,initial,session,live,c,close
         return;
       }
       const result=await session.send(d,files,d,archiveId);
-      close(!result.archived?"Конверт уже в очереди. Не отправляйте повторно. Проверьте архив.":result.helpers?
+      close(!result.archived?"Конверт уже в очереди. Не отправляйте повторно. Проверьте архив.":result.routed?
+        "В очереди на пересылку. Дождитесь подтверждения получателя.":result.helpers?
         "В очереди. Проверьте хранение перед отключением.":"Хранитель не назначен. Оставайтесь в сети до получения письма.",result.id);
     });
   }

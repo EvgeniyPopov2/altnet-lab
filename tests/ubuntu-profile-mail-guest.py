@@ -140,6 +140,9 @@ try:
                 assert browser.panel("return !win.document.querySelector(args[0]).checked&&win.document.querySelector(args[0]).parentNode.textContent.includes('цепочки')",chain)
                 click(browser,chain)
                 checks["chainOptIn"]=browser.panel("const a=win.document.querySelectorAll(args[0]);return a[2].checked&&!a[1].checked",opt)
+                routes=".im-routing .im-toggle input"
+                click(browser,routes)
+                checks["chainMail"]=browser.panel("const a=win.document.querySelectorAll(args[0]);return a.length===2&&a[0].checked&&!a[1].checked",routes)
                 phase="add-subaddress"
                 click(browser,'.im-prefs input[aria-label="Имя ящика"]')
                 subprocess.run(["xdotool","type","--clearmodifiers","--delay","60","studio"],check=True,capture_output=True,timeout=10)
@@ -178,7 +181,7 @@ try:
                 phase="save"
                 click(browser,".pm-mail form fieldset .pm-line button:nth-child(2)")
                 wait(lambda:"Черновик зашифрован и сохранён" in browser.panel("return win.document.querySelector('.pm-mail form [role=status]')?.textContent||''"),phase,16)
-    assert len(checks)==(18 if external else 10) and all(checks.values())
+    assert len(checks)==(18 if external else 11) and all(checks.values())
     print(json.dumps(checks))
 except BaseException as ex:
     print(json.dumps(dict(phase=phase,error=type(ex).__name__,frames=[t.lineno for t in __import__("traceback").extract_tb(ex.__traceback__)[-9:]])))

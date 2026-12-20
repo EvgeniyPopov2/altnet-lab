@@ -37,8 +37,9 @@ async def main(stack):
     profile,n=cfg["profile"],cfg["n"]
     discover=cfg.get("discover",False)
     chain=cfg.get("chain",False)
+    delivery=cfg.get("delivery",False)
     fast=profile=="fast"
-    assert profile in ("fast","anon") and n in range(4 if chain else 3)
+    assert profile in ("fast","anon") and n in range(5 if delivery else 4 if chain else 3)
     root=Path.cwd()
     assert root==Path.home() and root==Path(os.environ["TMPDIR"])
     lib=runpy.run_path("worker.py")
@@ -55,7 +56,7 @@ async def main(stack):
         result=json.loads(await asyncio.to_thread(node.stdout.readline))
         if "error" in result:raise RuntimeError(result["error"],result["frames"])
         return result
-    identity=await js(dict(n=n,profile=profile,discover=discover,chain=chain))
+    identity=await js(dict(n=n,profile=profile,discover=discover,chain=chain,delivery=delivery))
     if fast:
         host=cfg["address"]
         assert ipaddress.ip_address(host) in sync.MESH
@@ -72,7 +73,7 @@ async def main(stack):
         conn.auth={}
         # Выделенный тестовый порт, штатная проверка TLS и устройств.
         if n!=2 or discover or chain:
-            srv=await asyncio.start_server(conn.receive,host,17916+int(chain and n==2),ssl=ctx,ssl_handshake_timeout=5)
+            srv=await asyncio.start_server(conn.receive,host,17916+int(chain and n in (2,4)),ssl=ctx,ssl_handshake_timeout=5)
             stack.callback(srv.close)
         dial=sync.Sync.open_peer
         ports={}
@@ -91,9 +92,10 @@ async def main(stack):
     setup=await read()
     people=setup["people"]
     assert people[n]==identity
+    adjacent=({1,4},{0,2},{1,3,4},{2},{0,2})[n] if delivery else {i for i in range(len(people)) if abs(n-i)==1}
     if chain:
-        assert all(bool(p)==(abs(i-n)<=1) for i,p in enumerate(people))
-        assert set(map(int,setup["pairs"]))=={i for i in range(4) if abs(n-i)==1}
+        assert all(bool(p)==(i==n or i in adjacent) for i,p in enumerate(people))
+        assert set(map(int,setup["pairs"]))==adjacent
     assert await js(dict(people=people))==dict(ready=True)
     def tag(i):
         return store.peer_key(people[i]["id"],people[i]["device"])
@@ -110,7 +112,7 @@ async def main(stack):
             p=people[j]
             key=bytes.fromhex(k)
             peer=dict(id=p["id"],dev=p["device"],key=key,own=False,route=tuple(setup["routes"][j]))
-            ports[peer["route"]]=17916+int(chain and j==2)
+            ports[peer["route"]]=17916+int(chain and j in (2,4))
             conn.peers[p["device"]]=peer
             conn.auth[sync.b64(sync.mac(key,"peer:"+p["device"]))]=peer
         emit(hosts={})
@@ -161,7 +163,7 @@ async def main(stack):
         value,key=req["fields"],req["key"]
         data=base64.b64decode(req["data"],validate=True)
         if req["scan"]:
-            assert n in (0,2) and key=="txt"
+            assert n in ((0,3) if delivery else (0,2)) and key=="txt"
             scanner=lib["app"]/"Browser/altnet-linux/document_cdr.py"
             clean=await asyncio.to_thread(subprocess.run,["/usr/bin/python3","-IB",str(scanner),"txt"],
                       input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=140,check=True)
@@ -175,24 +177,30 @@ async def main(stack):
         if not chain and n==2 and (remote==0 or discover and remote is None):
             assert key=="list"
             return None
-        assert remote is not None and abs(n-remote)==1
+        assert remote in adjacent
+        stopped=delivery and remote==1 and action in ("reroute","relayData","relayAck","confirmRoute") and key in ("list","index")
+        async def network(task):
+            return await asyncio.wait_for(task,12) if stopped else await task
         q=query(key,value,fast)
         for attempt in range(5):
             try:
                 if fast:
-                    ans=await keeper_client.retrieve(conn.copies,conn.peers[value["device"]],q)
+                    ans=await network(keeper_client.retrieve(conn.copies,conn.peers[value["device"]],q))
                 else:
                     b=bytearray()
                     def collect(**e):
                         assert e["type"]=="site"
                         b.extend(m.raw(e["chunk"]))
                     m.emit=collect
-                    await clients[remote].attachment(len(calls),q)
+                    await network(clients[remote].attachment(len(calls),q))
                     ans=bytes(b)
                 assert ans
                 calls.append(key)
                 return ans
             except Exception:
+                if stopped:
+                    calls.append("unreachable" if key=="list" else "index-offline")
+                    return None
                 if attempt==4:raise
                 await asyncio.sleep(3)
     emit(ready=True)
@@ -205,7 +213,10 @@ async def main(stack):
             assert node.wait(timeout=10)==0
             emit(stopped=True)
             return
-        if chain:
+        if delivery:
+            assert action in (("ask","accept","sendRoute","reroute","confirmRoute"),("forward","return","relayData"),
+                              ("forward","return","relayData","relayAck"),("answer","receiveRoute"),("relayData","relayAck"))[n]
+        elif chain:
             assert action in (("ask","accept"),("forward","return"),("forward","return"),("answer",))[n]
         else:
             assert action in (("send","proof"),("keep","permit"),("receive",))[n] or (

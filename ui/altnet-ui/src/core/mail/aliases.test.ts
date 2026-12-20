@@ -40,6 +40,7 @@ describe("Подписанный адрес профиля",()=>{
     const resolve=()=>local.mailOwners("anon",anon.id,anon.deviceId,"evgeniy");
     expect(resolve()).toEqual([]);
     await local.trustContact("anon",invitation(named.session,"anon"),id);
+    await expect(local.setMailName("anon","evgeniy")).rejects.toThrow("уже занято");
     expect(resolve().map(p=>p.id)).toEqual([id]);
     expect(()=>local.mailOwners("anon",fast.id,fast.deviceId,"evgeniy")).toThrow();
     active="fast";

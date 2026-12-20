@@ -10,6 +10,7 @@ export type Tag={key:string;name:string;color:string};
 export type Snippet={key:string;name:string;text:string};
 export type Settings={
   acceptSearch:boolean;relaySearch:boolean;chainSearch:boolean;
+  chainMail:boolean;forwardMail:boolean;mailQuota:number;
   theme:"inherit"|"midnight"|"paper"|"forest";density:"roomy"|"compact";pane:"right"|"single";
   pages:number;snippets:boolean;hover:boolean;group:boolean;sort:"date"|"unread"|"important"|"old";
   advance:"list"|"next"|"previous";readAfter:number;undo:number;hotkeys:boolean;sendArchive:boolean;
@@ -23,7 +24,7 @@ export type Storage={
   settings:Settings;drafts:Editing[];plans:Planned[];answered:Record<string,number>;
 };
 export const defaults=():Settings=>({
-  acceptSearch:false,relaySearch:false,chainSearch:false,
+  acceptSearch:false,relaySearch:false,chainSearch:false,chainMail:false,forwardMail:false,mailQuota:32,
   theme:"inherit",density:"roomy",pane:"right",pages:25,snippets:true,hover:true,group:true,sort:"date",
   advance:"list",readAfter:0,undo:5,hotkeys:false,sendArchive:false,font:"system",size:16,markup:true,
   autosave:true,quote:true,quick:true,signature:"",replySignature:"",signatures:[],templates:[],
@@ -47,6 +48,7 @@ function unique(list:string[],max:number){
 export function checkConfig(c:Settings){
   const basic=defaults();
   for(const [k,v] of Object.entries(basic))if(typeof v==="boolean")requireValue(typeof c[k as keyof Settings]==="boolean");
+  requireValue([16,32,64,128,256].includes(c.mailQuota));
   requireValue(["inherit","midnight","paper","forest"].includes(c.theme)&&["roomy","compact"].includes(c.density)&&
     ["right","single"].includes(c.pane)&&[10,25,50,100].includes(c.pages)&&["date","unread","important","old"].includes(c.sort)&&
     ["list","next","previous"].includes(c.advance)&&[-1,0,3,10,30].includes(c.readAfter)&&[0,5,10,20,30].includes(c.undo)&&

@@ -4,6 +4,7 @@ import {validMailName} from "../core/identity/mailClaim";
 import {accountService,type Profile,type ProfileView} from "../core/identity/accountService";
 import {address,shortAddress,validBox} from "../core/mail/letter";
 import {checkConfig,defaults,localDate,uid,type Settings,type Rule} from "../core/mail/organizer";
+import {routeUsage} from "../core/mail/routeDelivery";
 import type {MailBook} from "../core/mail/mailbox";
 
 const tabs=["Общие","Входящие","Ящики","Ярлыки","Фильтры и блокировка","Подписи","Шаблоны","Автоответчик","Оформление","Офлайн и уведомления","Клавиши"];
@@ -16,7 +17,9 @@ type Props={profile:Profile;me:ProfileView;book:MailBook;start:number;close:()=>
 export default function MailPreferences({profile,me,book,start,close,save,legacy}:Props){
   const [tab,go]=useState(start),[c,set]=useState(book.settings),[error,report]=useState("");
   const [alias,setAlias]=useState(me.mailName??"");
+  const taken=!!alias&&(me.contacts.some(p=>p.mailName===alias)||book.pins.some(p=>p.name===alias));
   async function signAddress(name:string){
+    if(name&&taken)return;
     wait(true);report("");
     try{
       await accountService.setMailName(profile,name);
@@ -91,10 +94,12 @@ export default function MailPreferences({profile,me,book,start,close,save,legacy
           {me.primary?<><div className="im-bar">
             <label className="im-alias"><input aria-label="Короткое имя почты" autoCapitalize="none" autoComplete="off" spellCheck={false}
               placeholder="evgeniy" maxLength={32} value={alias} onChange={e=>setAlias(e.target.value.replace(/[A-Z]/g,x=>x.toLowerCase()))}/>@mail.alt</label>
-            <button type="button" className="pm-primary" disabled={!validMailName(alias)||me.mailName===alias}
+            <button type="button" className="pm-primary" disabled={busy||taken||!validMailName(alias)||me.mailName===alias}
               onClick={()=>void signAddress(alias)}>Подписать адрес</button>
             {me.mailName&&<button type="button" onClick={()=>void signAddress("")}>Убрать адрес</button>}
           </div>
+          {taken&&<small role="alert">Такое имя уже занято в вашей адресной книге. Выберите другое имя.</small>}
+          <small>Единого реестра нет. Даже подписанное имя может совпасть у разных людей. При знакомстве сверяйте полный отпечаток ключа.</small>
           <small>3–32 знака. Начните с латинской буквы. Допустимы цифры, дефис и подчёркивание. Подпись меняет карточку сразу, отдельно от настроек.</small></>:
           <small>Изменить имя можно на основном устройстве.</small>}
         </div>
@@ -106,6 +111,15 @@ export default function MailPreferences({profile,me,book,start,close,save,legacy
           <small>При поиске через общего знакомого посредник видит запрос и ответ. Для пересылки владельцу нужна его полная карточка.</small>
           {toggle("chainSearch","Разрешить цепочки для выбранных действий")}
           <small>В цепочке запрос может прийти от незнакомого участника через доверенного соседа. При включённой помощи запрос с неизвестным именем может уйти одному из ваших доверенных контактов. Ответ зашифрован для инициатора. Хранение писем включается отдельно.</small>
+        </div>
+        <div className="im-setting im-routing">
+          <b>Доставка по цепочке</b>
+          {toggle("chainMail","Отправлять и принимать письма через доверенных участников")}
+          <small>Включите на обоих концах. Если сосед недоступен, почта попробует другой путь. Подтверждение приходит от устройства получателя. Прямое получение остаётся доступным.</small>
+          {toggle("forwardMail","Помогать пересылать чужие зашифрованные письма")}
+          <small>Только между доверенными соседями в этом профиле. Соседи видят размер и время передачи. Для пересылки нужна открытая почта или фоновая проверка.</small>
+          {select("mailQuota","Лимит пересылки, МиБ",[16,32,64,128,256])}
+          <small>Активные копии занимают около {(routeUsage(book.routes)/1048576).toFixed(2)} МиБ. Повторные попытки идут до 24 часов.</small>
         </div>
         <p>Дополнительные адреса привязаны к ключу этого профиля. У них общий отпечаток, поэтому адреса можно сопоставить. Для независимой личности используйте другой профиль.</p>
         {select("primary","Отправлять по умолчанию",["",...c.boxes],["Основной ящик",...c.boxes])}

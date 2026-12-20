@@ -11,6 +11,7 @@ export const PART = 192 * 1024;
 export const MAX_FILE = 64 * 1024 * 1024;
 export const STREAM_LIMIT = 3*1024**3;
 export const MAIL_LIMIT=10*1024*1024+64*1024;
+export const MAIL_PACKET_LIMIT=MAIL_LIMIT+8192;
 export const kinds = {mail:"application/vnd.altnet.letter",film:"application/vnd.altnet.video",webm:"video/webm",png:"image/png", pdf:"application/pdf", txt:"text/plain", zip:"application/zip"} as const;
 export type FileKind = keyof typeof kinds;
 type Endpoint = { person: Persona; device: string };
@@ -38,7 +39,10 @@ function valid(meta: Descriptor) {
   if(meta.delivery){
     fields(meta.delivery,["scope","caption","note"]);
     const {scope,caption,note}=meta.delivery;
-    requireValue(typeof scope==="string" && (scope==="mail"||scope==="mail-find"||scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
+    requireValue(typeof scope==="string" && (scope==="mail"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt"||scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
+    if(scope==="mail-route")requireValue(meta.kind==="txt"&&meta.size<=MAIL_PACKET_LIMIT&&note===false&&
+      typeof caption==="string"&&/^r1:[da]:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}:[0-9]{13}:[1-5]$/.test(caption));
+    if(scope==="mail-receipt")requireValue(meta.kind==="txt"&&meta.size===64&&note===false&&caption==="stored-v1");
     if(scope==="mail-find")requireValue(meta.kind==="txt"&&meta.size<=FIND_LIMIT&&note===false&&
       typeof caption==="string"&&/^find:[0-9]{13}:[a-f0-9]{64}$/.test(caption));
     requireValue(typeof caption==="string" && bytes(JSON.stringify(caption)).length<=600 &&

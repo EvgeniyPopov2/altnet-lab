@@ -32,7 +32,7 @@ function Entry({session,row,done}:{session:MailSession;row:Search;done?:Done}){
     <b>{incoming?"Вас ищут":row.state==="waiting"?"Ожидаем ответ":row.state==="conflict"?"Совпадение имён":"Найден получатель"} · {q.name}@mail.alt</b>
     <small>Через {via?.label??short(q.via.id)} · до {stamp(q.until)}</small>
     {q.chain&&<small>Цепочка до {q.chain.limit} посредников. Ответ шифруется для отправителя запроса.
-      Для самого письма нужен отдельный маршрут или общий хранитель.</small>}
+      Для доставки по цепочке включите её у обоих участников в настройках ящиков. Посредники должны разрешить пересылку.</small>}
     {row.state==="conflict"&&<p>Ключи различаются. Для отправки используйте проверенный полный адрес.</p>}
     {(canAccept||row.state==="waiting")&&<details>
       <summary>Мой отпечаток для сверки</summary>

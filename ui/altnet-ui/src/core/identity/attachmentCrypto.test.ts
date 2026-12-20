@@ -24,6 +24,48 @@ async function pair(){
 afterEach(()=>vi.restoreAllMocks());
 
 describe("Вложения для одного устройства",()=>{
+  it("принимает квитанцию только от адресата и только для того же зашифрованного письма",async()=>{
+    const {sender,receiver,a,b,c,guard}=await pair();
+    const ctrl=new AbortController();
+    const native=vi.fn();
+    vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch:native} as unknown as ReturnType<typeof records.workspaceRecords>);
+    const auth=vi.spyOn(accountService,"fileContact");
+    const api=(box:typeof sender,owner:string,peer:string)=>{
+      auth.mockReturnValue({box,check:guard,owner,signal:ctrl.signal});
+      return fileTransfer("anon",peer,peer,ctrl.signal,"mail");
+    };
+    const source=api(sender,a.device,b.device),target=api(receiver,b.device,a.device);
+    const sealed=async()=>{
+      const raw=await sender.encode(new TextEncoder().encode("Проверка"),"mail",{scope:"mail",caption:"v1",note:false});
+      return {...await sender.inspect(raw.id,raw.header,true),header:raw.header,count:1,saved:true,paused:false,sent:true};
+    };
+    const letter=await sealed(),other=await sealed();
+    const ack=await target.makeReceipt(letter.id,letter.header);
+    await source.verifyReceipt(letter,ack.id,ack.header,ack.bytes);
+    await expect(source.verifyReceipt(other,ack.id,ack.header,ack.bytes)).rejects.toThrow();
+    const invalid=ack.bytes.slice(0);
+    new Uint8Array(invalid)[0]^=1;
+    await expect(source.verifyReceipt(letter,ack.id,ack.header,invalid)).rejects.toThrow();
+    const fake=await attachmentCrypto(c.secret,c,a,guard).encode(new Uint8Array(64),"txt",
+      {scope:"mail-receipt",caption:"stored-v1",note:false});
+    await expect(source.verifyReceipt(letter,fake.id,fake.header,fake.bytes)).rejects.toThrow();
+    expect(native).not.toHaveBeenCalled();
+  });
+
+  it("отвергает повреждённую последнюю часть до создания локальной копии письма",async()=>{
+    const {sender,receiver,a,b,guard}=await pair();
+    const ctrl=new AbortController(),batch=vi.fn();
+    vi.spyOn(records,"workspaceRecords").mockReturnValue({linuxSites:true,batch} as unknown as ReturnType<typeof records.workspaceRecords>);
+    vi.spyOn(accountService,"fileContact").mockReturnValue({box:receiver,check:guard,owner:b.device,signal:ctrl.signal});
+    const target=fileTransfer("anon",a.device,a.device,ctrl.signal,"mail");
+    const raw=await sender.encode(new Uint8Array(PART*4+10),"mail",{scope:"mail",caption:"v1",note:false});
+    new Uint8Array(raw.bytes)[raw.bytes.byteLength-1]^=1;
+    const verify=vi.fn();
+    await expect(target.receiveSealed(raw.id,raw.header,raw.bytes,verify)).rejects.toThrow();
+    expect(verify).toHaveBeenCalledTimes(5);
+    expect(batch).not.toHaveBeenCalled();
+  });
+
   it("подписывает описание и привязывает ключ к маршруту, сторонам и направлению",async()=>{
     const {a,b,c,sender,receiver,guard}=await pair();
     const raw=new TextEncoder().encode("Только для Б");

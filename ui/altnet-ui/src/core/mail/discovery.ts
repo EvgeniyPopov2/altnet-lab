@@ -13,7 +13,7 @@ export type Search={
   question:Challenge;state:"waiting"|"incoming"|"found"|"forwarded"|"conflict"|"closed";
   peer?:MailPeer;display?:string;proof?:string;
   // Обратный сосед и одноразовый секрет существуют только в локальном зашифрованном архиве.
-  back?:MailPeer;secret?:string;terminal?:boolean;
+  back?:MailPeer;secret?:string;terminal?:boolean;linked?:MailPeer;
 };
 const MAX_REQUESTS=24;
 export function checkSearches(rows:Search[],profile:Profile){
@@ -142,7 +142,7 @@ export function mailDiscovery({profile,self,signal,check,snapshot,update,slots}:
       };
       verify();
       await link(back).postIntroduction(pack(packet),q.until,verify);
-      await close(row);
+      await store({question:q,state:"closed",...(snapshot().settings.forwardMail?{back,linked:row.peer}:{})},row);
       return;
     }
     if(row.state!=="waiting"||!row.secret||!samePeer(q.requester,self)||!samePeer(q.via,from))return;
@@ -314,13 +314,13 @@ export function mailDiscovery({profile,self,signal,check,snapshot,update,slots}:
       const answer=await accountService.signMailIntroduction("answer",row.question);
       const wire=q.chain?pack({kind:"return",nonce:q.nonce,sealed:await sealAnswer(q.chain,answer)}):answer;
       await link(q.via).postIntroduction(wire,q.until,verify);
-      await close(row);
+      await store({question:row.question,state:"closed",linked:sender},row);
     }else{
       await update(b=>{
         verify();
         requireValue(owners(q.name).some(p=>p.id===persona.id));
         const pins=b.pins.some(p=>p.name===q.name)?b.pins:[...b.pins,{name:q.name,id:persona.id}];
-        return {...b,pins,searches:current().map(r=>r===row?{question:row.question,state:"closed"}:r)};
+        return {...b,pins,searches:current().map(r=>r===row?{question:row.question,state:"closed",linked:sender}:r)};
       });
     }
     return sender;

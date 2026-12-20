@@ -120,6 +120,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
   const all=useMemo(()=>book.rows.filter(r=>box==="*"||myBox(r)===box),[book.rows,box]);
   const group=useMemo(()=>threads(all.filter(normal)),[all]);
   const row=all.find(r=>r.id===active);
+  const delivery=row?.sent?book.routes.find(r=>r.to&&r.id===row.id):undefined;
   const history=(r:Row)=>c.group&&normal(r)?group(r):[r];
   const remind=(r:Row)=>!!c.remind&&normal(r)&&matchesFolder(r,"inbox",time)&&group(r)[0]===r&&time-sentAt(r)>=c.remind*86400000;
   const score=(r:Row)=>Number(remind(r))*2+Number(c.sort==="unread"?!r.read:c.sort==="important"&&r.important);
@@ -375,7 +376,11 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
               <button disabled={busy||!live||row.expires<=time} onClick={()=>file(row,i)}>Проверить {i+1} и скачать</button>)}
           </div>)}
           {(row.sent||!!row.files.length)&&<small>{row.expires<=time?"Срок получения истёк":"Доступно для получения до "+stamp(row.expires)}</small>}
-          {row.sent&&<button disabled={busy||!live||row.expires<=time} onClick={()=>void act(async()=>{
+          {row.delivered?<small role="status">Доставлено на устройство. Прочтение не подтверждается.</small>:
+          delivery?<small role="status">{
+            delivery.until<=time?"Время пересылки истекло. Подтверждения нет.":delivery.attempts.length?
+            "Ждём подтверждения получателя. Маршрутов опробовано — "+delivery.attempts.length:"Пока нет доступного посредника."}</small>:
+          row.sent&&<button disabled={busy||!live||row.expires<=time} onClick={()=>void act(async()=>{
             const p=await session.proof(row);
             say(p.copies>=p.required?"Хранение подтверждено. Это не подтверждает прочтение.":p.assigned?"Пока недостаточно копий. Оставайтесь в сети.":"Выдача только с этого устройства.");
           })}><CheckCheck/>Проверить хранение</button>}

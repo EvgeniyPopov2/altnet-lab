@@ -454,6 +454,8 @@ export class AccountService {
   }
   async setMailName(profile:Profile,name:string){
     checkProfile(profile);
+    if(name&&this.getSnapshot().profiles?.[profile].contacts.some(p=>p.mailName===name))
+      throw Error("Такое имя уже занято в вашей адресной книге.");
     if(nativePanel() && await this.edit(profile,{op:"mailName",name}))return;
     await this.mutate(session=>cryptoAccount.setMailName(session,profile,name));
   }
