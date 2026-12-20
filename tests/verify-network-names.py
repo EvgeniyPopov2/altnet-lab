@@ -520,7 +520,7 @@ def finish_turnover(out,connections,submit,ui,published,result,before):
     return result
 
 
-def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False,archive=False):
+def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False,archive=False,recovery=None):
     renew = renew or snapshots or archive
     assert not (growth or renew) or rotate
     assert not (growth and renew)
@@ -528,6 +528,8 @@ def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False,archive=Fal
     # Порт 17923 принадлежит хранилищу. До создания onion-адресов и запуска
     # служб проверяем весь набор, включая поздно вступающих добровольцев.
     ports=[17916,17917,17918,17919,17920,17921,17922,17924,17925]
+    if recovery:
+        ports=[17920,17921,17922]
     result=dict(package=sha,automatic=rotate,validators=sum(counts))
     with ExitStack() as stack:
         connections=[stack.enter_context(closing(ssh(i))) for i in (1,2,3)]
@@ -582,6 +584,8 @@ def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False,archive=Fal
         assert len({a.read() for a in services})==1
         time.sleep(10 if renew else 8 if growth else 3)
         assert all(a.call("status")==[0]*count for a,count in zip(services,initial))
+        if recovery:
+            return recovery(out,stack,connections,homes,services,result,config)
         users=[Agent(stack,c,h,client) for c,h in zip(connections,homes)]
         people=[a.read() for a in users]
         step("validators ready")
@@ -764,7 +768,7 @@ def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False,archive=Fal
         step("verified")
     return result
 
-def native(out,c,config,permit,result):
+def native(out,c,config,permit,result,restore_kit=None):
     # Отдельный каталог для открытого состава конкретного испытания. Не меняем доверие рабочей установки.
     def system(code,timeout=60):
         return run(c,"sudo -n python3 -IB -c "+shlex.quote(intro+code),timeout)
@@ -788,12 +792,13 @@ print(home)
         private=run(c,"umask 077; mktemp -d /dev/shm/altnet-gecko-profile.XXXXXXXX")
         assert re.fullmatch('/dev/shm/altnet-gecko-profile[.][a-zA-Z0-9]{8}',private)
         try:
+            guest="ubuntu-mail-recovery-guest.py" if restore_kit else "ubuntu-profile-mail-guest.py"
             with c.open_sftp() as sf:
-                for script in ('ubuntu-workspace.py','tor-native-ui.py','ubuntu-password-driver.py','ubuntu-profile-mail-guest.py'):
+                for script in ('ubuntu-workspace.py','tor-native-ui.py','ubuntu-password-driver.py',guest):
                     sf.put(str(repo/'tests'/script),private+'/'+script)
             cmd=(f"cd {private} && env HOME={private} TMPDIR={private} XDG_CONFIG_HOME={private}/config "
                  f"XDG_CACHE_HOME={private}/cache timeout 440 xvfb-run -a -s '-screen 0 1440x1000x24' "
-                 f"python3 -IBu ubuntu-profile-mail-guest.py {private} {dst}/app/altnet-browser --network"
+                 f"python3 -IBu {guest} {private} {dst}/app/altnet-browser --network"
                  +(" --snapshots" if result.get("checkpoints") else " --growth" if result.get("replacementSigned") else ""))
             i,o,e=c.exec_command(cmd,timeout=460)
             def receive():
@@ -805,6 +810,12 @@ print(home)
             def ack(value):
                 i.write((value+"\n").encode())
                 i.flush()
+            if restore_kit:
+                ack(json.dumps(restore_kit))
+                status=receive()
+                assert len(status)==4 and all(status.values()) and o.channel.recv_exit_status()==0
+                result["nativeRecovery"]=status
+                return
             first=receive()
             if result["automatic"]:
                 assert first=={"automatic":True}

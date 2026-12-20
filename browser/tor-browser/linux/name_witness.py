@@ -23,7 +23,7 @@ if __name__ == "__main__":
 from network_names import (LIMIT, LOCAL_LIMIT, client_network, Network, Transport, check, decode, encode, fields,
                            is_hash, parse, signed, text, opened, endpoint, hashed, transition,
                            CHECKPOINT_SIZE, ROSTER_PAGE, PROBE_WORKERS, HANDOVER, PROBE, NOMINATION, verify_group,
-                           HISTORY_BATCH, RECEIPT_BATCH, compact_move, expand_move,
+                           CONTROL, successor, control_request, HISTORY_BATCH, RECEIPT_BATCH, compact_move, expand_move,
                            compact_receipt, expand_receipt, base_config, read_config)
 
 
@@ -145,6 +145,49 @@ def snapshot_hash(records):
     return hashed(text(sorted((name, data[0]) for name, data in records.items())))
 
 
+def control_digest(records, chains):
+    if not chains:
+        return snapshot_hash(records)
+    # Состав подтверждает не только имена, но и все уже состоявшиеся отзывы.
+    check(all(name in records and records[name][0] == owner for name, (owner, _) in chains.items()))
+    return hashed(text(["altnet-mail-control-snapshot-v1", snapshot_hash(records),
+                        sorted((name, hashed(text(chain))) for name, (_, chain) in chains.items())]))
+
+
+def extend_control(chains, name, owner, token):
+    check(is_hash(name) and is_hash(owner))
+    bound, prior = chains.get(name, (owner, []))
+    check(owner == bound)
+    chain = [*prior, token]
+    successor(owner, chain)
+    chains[name] = (owner, chain)
+
+
+def read_controls(db, net):
+    events = {}
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mail_control'").fetchone():
+        return events
+    mark, count = "", 0
+    for seq, view, name, owner, token in db.execute(
+            "SELECT seq,view,name,owner,token FROM mail_control ORDER BY seq"):
+        check(view in net.history and seq == count + 1)
+        mark = hashed(text([mark, view, name, owner, token]))
+        count += 1
+        events.setdefault(view, []).append((name, owner, token))
+    check(db.execute("SELECT total,mark FROM mail_tip").fetchall() == [(count, mark)])
+    return events
+
+
+def store_controls(db, view, events):
+    check(db.in_transaction)
+    total, mark = db.execute("SELECT total,mark FROM mail_tip").fetchone()
+    for name, owner, token in events:
+        total += 1
+        mark = hashed(text([mark, view, name, owner, token]))
+        db.execute("INSERT INTO mail_control VALUES(?,?,?,?,?)", (total, view, name, owner, token))
+    db.execute("UPDATE mail_tip SET total=?,mark=?", (total, mark))
+
+
 def closed_interval(net, page):
     # Ровно одна копия подписей. Данные страницы восстанавливаются из
     # решений в исходном порядке. Последнее решение связывает весь интервал.
@@ -221,17 +264,24 @@ def read_archive(db, net, upgrade=False):
         raw_bytes += len(text(proof))
         stored_bytes += len(raw)
     records, expected = {}, []
+    controls, updates = {}, read_controls(db, net)
     digest = snapshot_hash(records)
     for height, (view, step) in enumerate(net.steps.items(), 1):
         if view in archive:
             archive[view].sort()
             records.update((n, saved[n]) for n in archive[view])
-            digest = snapshot_hash(records)
+        for event in updates.get(view, []):
+            extend_control(controls, *event)
+        if view in archive or view in updates:
+            digest = control_digest(records, controls)
         check(digest == step["snapshot"])
         if height % CHECKPOINT_SIZE == 0:
             page = net.checkpoints[height // CHECKPOINT_SIZE - 1]
             expected.append((height, page["head"], len(records), page))
             raw_bytes += len(text(page))
+    for event in updates.get(net.view, []):
+        extend_control(controls, *event)
+    net.mail_controls = controls
     check(len(records) == len(saved))
     if schema == 0:
         check(len(net.steps) <= CHECKPOINT_SIZE)
@@ -292,6 +342,11 @@ class Witness:
 
     def load_pool(self):
         self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS mail_control(seq INTEGER PRIMARY KEY, view TEXT NOT NULL, name TEXT NOT NULL,
+          owner TEXT NOT NULL, token TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS mail_changes ON mail_control(view,seq);
+        CREATE TABLE IF NOT EXISTS mail_tip(total INTEGER PRIMARY KEY, mark TEXT NOT NULL);
+        INSERT INTO mail_tip SELECT 0,'' WHERE NOT EXISTS (SELECT 1 FROM mail_tip) AND NOT EXISTS (SELECT 1 FROM mail_control);
         CREATE TABLE IF NOT EXISTS reliability(key TEXT PRIMARY KEY, history TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS learned(key TEXT PRIMARY KEY, view TEXT NOT NULL, row TEXT NOT NULL, proof TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS reserve(view TEXT, key TEXT, proof TEXT NOT NULL, PRIMARY KEY(view,key));
@@ -302,6 +357,8 @@ class Witness:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.saved, self.archive, _, _ = read_archive(self.db, self.net, upgrade=True)
+        self.controls = self.net.mail_controls
+        del self.net.mail_controls
         for key, view, raw, proof in self.db.execute("SELECT key,view,row,proof FROM learned"):
             row = parse(raw)
             check(row["key"] == key and view in self.net.history)
@@ -317,6 +374,7 @@ class Witness:
 
     def reset_watch(self):
         self.health, self.ready, self.offer = {}, set(), None
+        self.positions = {}
         self.last_poll = None
         self.current = True
         self.seal = self.db.execute("SELECT proposal,signature FROM seals WHERE view=?", (self.net.view,)).fetchone()
@@ -335,9 +393,8 @@ class Witness:
     def nomination(self, key):
         return hashed(text([self.net.view, endpoint(self.net.members[key])]))
 
-    @staticmethod
-    def digest(records):
-        return snapshot_hash(records)
+    def digest(self, records):
+        return control_digest(records, self.controls)
 
     def checkpoint(self):
         # Учитываем только окончательные подписи одного состава. Один неполный
@@ -360,6 +417,9 @@ class Witness:
         check(len({data[0] for data in records.values()}) == len(records))
         complete = all(name in records and records[name][0] == owner
                        for name, owner in self.db.execute("SELECT name,owner FROM log"))
+        # Индекс мог быть утерян. Пока не восстановлена привязка всех
+        # действующих отзывов к зарегистрированным именам, голосовать нельзя.
+        complete = complete and all(n in records and records[n][0] == o for n, (o, _) in self.controls.items())
         self.cache = (stamp, self.digest(records) if complete else None, records)
         return self.cache[1:]
 
@@ -385,7 +445,9 @@ class Witness:
             check(snapshot == step["snapshot"])
             self.commit_step(step, records)
 
-    def commit_step(self, step, records):
+    def commit_step(self, step, records, controls=None):
+        if controls is None:
+            controls = self.controls
         check(self.db.in_transaction)
         added = sorted(records.keys() - self.saved.keys())
         self.db.executemany("INSERT INTO saved VALUES(?,?,?)",
@@ -401,7 +463,7 @@ class Witness:
             staged = copy.deepcopy(self.net)
             staged.advance(step)
             page = staged.checkpoints[-1]
-            check(page["snapshot"] == self.digest(records))
+            check(page["snapshot"] == control_digest(records, controls))
             close_interval(self.db, staged, page, len(records))
         # Допуски предыдущих составов уже недействительны. Решения о
         # переходах и собственные запреты повторного голосования сохраняются.
@@ -412,6 +474,7 @@ class Witness:
         self.db.commit()
         self.archive[self.net.view] = added
         self.saved = records
+        self.controls = controls
         self.net.advance(step)
         self.reset_watch()
         self.current = False
@@ -467,11 +530,28 @@ class Witness:
             if not more:
                 break
         check(len({data[0] for data in records.values()}) == len(records))
-        check(self.digest(records) == step["snapshot"])
+        controls, extra = self.controls.copy(), []
+        if control_digest(records, controls) != step["snapshot"]:
+            cursor = 0
+            while True:
+                page = await transport.call(peer, dict(op="controls", version=view, offset=cursor))
+                extra.extend(self.merge_controls(view, records, controls, page))
+                cursor += len(page)
+                check(cursor <= 63 * len(records))
+                if len(page) < 32:
+                    break
+        check(control_digest(records, controls) == step["snapshot"])
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             check(all(n in records and records[n][0] == o for n, o in self.db.execute("SELECT name,owner FROM log")))
-            self.commit_step(step, records)
+            # Повторно сверяем состояние после сетевой паузы.
+            check(self.net.view == view and all(n in controls and controls[n][1][:len(chain)] == chain
+                                               for n, (_, chain) in self.controls.items()))
+            check(not self.seal or self.offer["snapshot"] == step["snapshot"])
+            for name, owner, token in extra:
+                if token not in self.controls.get(name, (owner, []))[1]:
+                    store_controls(self.db, view, [(name, owner, token)])
+            self.commit_step(step, records, controls)
 
     def learn(self, entry):
         # Один сосед может доставить решение, но не может самостоятельно добавить маршрут.
@@ -713,8 +793,71 @@ class Witness:
             votes.setdefault((self.net.ballot(token)["net"], owner), []).append(token)
         return next((v[:self.net.q] for v in votes.values() if len(v) >= self.net.q), [])
 
+    def control(self, mark, request):
+        check(self.net.rotating and self.key in self.net.keys and self.current and not self.seal)
+        control_request(self.net, mark, request)
+        owner, chain = request["owner"], request["chain"]
+        proof = self.answer(mark)
+        check(proof and self.net.ballot(proof[0])["owner"] == owner)
+        bound, current = self.controls.get(mark, (owner, []))
+        check(owner == bound)
+        if chain and chain != current:
+            # Строгое продолжение. Первая подпись старой копии не может
+            # переписать уже принятую цепочку даже с тем же корневым ключом.
+            check(len(chain) > len(current) and chain[:len(current)] == current)
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                store_controls(self.db, self.net.view, [(mark, owner, t) for t in chain[len(current):]])
+            self.controls[mark] = owner, chain
+            current = chain
+        return signed(self.signer, CONTROL, dict(net=self.net.view, name=mark, owner=owner, witness=self.key,
+                      nonce=request["nonce"], writer=successor(owner, current) if current else "",
+                      head=hashed(text(current)) if current else ""))
+
+    def control_page(self, view, offset):
+        check(view in self.net.history and type(offset) is int and 0 <= offset < 2**53)
+        return self.db.execute("SELECT name,owner,token FROM mail_control WHERE view=? ORDER BY seq LIMIT 32 OFFSET ?",
+                               (view, offset)).fetchall()
+
+    def merge_controls(self, view, records, state, page):
+        check(self.net.view == view and type(page) is list and len(page) <= 32)
+        added = []
+        for row in page:
+            check(type(row) is list and len(row) == 3)
+            name, owner, token = row
+            check(name in records and records[name][0] == owner)
+            if name in state and token in state[name][1]:
+                continue
+            extend_control(state, name, owner, token)
+            added.append(row)
+        return added
+
+    async def sync_controls(self, transport, peer, view, count):
+        check(type(count) is int and 0 <= count < 2**53)
+        offset = self.positions.get(peer, 0)
+        if self.seal or not count or offset >= count:
+            return
+        page = await transport.call(peer, dict(op="controls", version=view, offset=offset))
+        check(view == self.net.view and not self.seal)
+        state = self.controls.copy()
+        added = self.merge_controls(view, self.checkpoint()[1], state, page)
+        if added:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                store_controls(self.db, view, added)
+            self.controls = state
+        self.positions[peer] = offset + len(page)
+
     def handle(self, request, now, member=False):
         op = request["op"]
+        if op == "control":
+            fields(request, "op", "name", "view", "request")
+            check(request["view"] == self.net.view)
+            return self.control(request["name"], request["request"])
+        if op == "controls":
+            fields(request, "op", "version", "offset")
+            check(member)
+            return self.control_page(request["version"], request["offset"])
         compact = "compact" in request and op in ("receipts", "entrances")
         if compact:
             check(type(request["compact"]) is int and request["compact"] == 1)
@@ -780,7 +923,8 @@ class Witness:
             reply = self.monitor(request["nonce"])
             for field in ("endorse", "ratings"):
                 reply[field] = {k: reply[field][k] for k in known if k in reply[field]}
-            return dict(reply, entry=self.recommend(known, after), introductions=self.introductions(known, after))
+            total = self.db.execute("SELECT COUNT(*) FROM mail_control WHERE view=?", (self.net.view,)).fetchone()[0]
+            return dict(reply, controls=total, entry=self.recommend(known, after), introductions=self.introductions(known, after))
         if "view" in request:
             request = {k: v for k, v in request.items() if k != "view"}
         if op == "get":
@@ -869,6 +1013,11 @@ async def probe_pool(witness, transport, view):
             if merged is None:
                 merged = {k: response[k] for k in ("view", "snapshot", "offer", "seal", "proof")}
                 merged.update(endorse={}, ratings={}, pages=pages)
+                if key in voters and response.get("controls") and response["snapshot"] != witness.checkpoint()[0]:
+                    try:
+                        await witness.sync_controls(transport, key, view, response["controls"])
+                    except (ValueError, KeyError, TypeError, InvalidSignature, OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+                        pass
             elif any(merged[k] != response[k] for k in ("snapshot", "offer", "seal")):
                 # На границе перехода не смешиваем разновременные голоса.
                 break
@@ -1004,7 +1153,7 @@ async def serve(path, net):
                 request = parse(raw)
                 # Вернувшемуся узлу сообщаем решение о его выводе. Приватный
                 # обмен журналами и наблюдения ему больше недоступны.
-                if request.get("op") in ("sync", "receipts"):
+                if request.get("op") in ("sync", "receipts", "controls"):
                     check(identity in net.keys or identity in witness.vetted or identity in witness.ready)
                 if identity in net.retired and request.get("op") == "monitor":
                     reply = dict(move=net.steps[request["view"]])

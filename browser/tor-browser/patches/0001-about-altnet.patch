@@ -1145,7 +1145,7 @@ index 0000000..8184a09
 +}
 diff --git a/browser/components/abouttor/WorkspaceRecords.sys.mjs b/browser/components/abouttor/WorkspaceRecords.sys.mjs
 new file mode 100644
-index 0000000..d60c260
+index 0000000..15e7915
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecords.sys.mjs
 @@ -0,0 +1,2408 @@
@@ -2557,7 +2557,7 @@ index 0000000..d60c260
 +      if(line.length>65536)throw Error();
 +      await proc.stdin.write(line);
 +    }
-+    await writePart({op,profile,pages:pages.length,value:online?{name:value.name,root:value.root,ticket:value.ticket,trail,origin:value.origin}:null});
++    await writePart({op,profile,pages:pages.length,value:online?{name:value.name,root:value.root,ticket:value.ticket,trail,origin:value.origin,control:value.control}:null});
 +    for(const part of pages)await writePart(part);
 +    await proc.stdin.close();
 +    const checkpoints=[];

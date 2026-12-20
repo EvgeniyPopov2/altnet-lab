@@ -789,6 +789,129 @@ class TestAutoNames(unittest.TestCase):
         signatures = [signed(keys[k], HANDOVER, dict(witness=k, change=head)) for k in net.keys[:5]]
         w.install(dict(old=old, row=row, snapshot=snapshot, signatures=signatures))
 
+    def recovery_fixture(self):
+        from network_names import SUCCESSION, AUTHORIZE
+        self.grow(1)
+        self.client.profile = "fast"
+        mark = name_hash("arctic")
+        owner = hashed(text(dict(crv="Ed25519", kty="OKP", x=public(self.root))))
+        keys = {x.key:x.signer for x in self.w}
+        answer = asyncio.run(query(self.net,self.client,"arctic",self.ticket()))
+        self.assertEqual(answer["state"],"confirmed")
+        self.sync()
+
+        def change(signer, prior=()):
+            writer, future = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+            link = signed(signer, SUCCESSION, dict(i=len(prior)+1, key=public(signer),
+                          writer=public(writer), next=public(future)))
+            chain = [*prior, link]
+            nonce = hashed(public(future))
+            grant = dict(net=self.net.root, name=mark, owner=owner, writer=public(writer),
+                         nonce=nonce, head=hashed(text(chain)))
+            return dict(owner=owner,nonce=nonce,chain=chain,authorization=signed(writer, AUTHORIZE, grant)), future
+        return mark, keys, change
+
+    def test_mail_successor_requires_latest_kit_and_survives_restart(self):
+        from network_names import control_lookup, successor, control_vote
+        mark, _, change = self.recovery_fixture()
+        one, new_key = change(self.root)
+        two, _ = change(new_key, one["chain"])
+        lookup = dict(one, chain=[], authorization=None)
+        def verify(request):
+            reply = asyncio.run(control_lookup(self.net,self.client,"arctic",request))
+            return reply["controls"]
+        self.assertEqual(len(verify(one)),5)
+        self.assertEqual(len(verify(one)),5)
+        self.assertFalse(verify(change(self.root)[0]))
+        self.assertEqual(len(verify(two)),5)
+        self.assertFalse(verify(one))
+        for i in range(8):
+            w = self.w[i]
+            w.close()
+            self.w[i] = self.client.peers[w.key] = Witness(self.paths[i],Network(self.config))
+            self.assertEqual(self.w[i].controls[mark][1],two["chain"])
+        self.assertFalse(verify(one))
+        votes = verify(lookup)
+        self.assertEqual(len(votes),5)
+        writer = successor(two["owner"],two["chain"])
+        for token in votes:
+            self.assertTrue(any(token==w.control(mark,lookup) and control_vote(self.net,w.key,mark,lookup,token)
+                                == (writer,hashed(text(two["chain"]))) for w in self.w[:8]))
+        self.client.offline.update(self.net.keys[4:])
+        self.assertFalse(verify(lookup))
+
+    def test_mail_split_quorum_cannot_choose_between_conflicting_restores(self):
+        from network_names import control_lookup
+        mark, _, change = self.recovery_fixture()
+        one, _ = change(self.root)
+        two, _ = change(self.root)
+        def collect(request):
+            return asyncio.run(control_lookup(self.net,self.client,"arctic",request))["controls"]
+        self.client.offline = set(self.net.keys[4:])
+        self.assertFalse(collect(one))
+        self.client.offline = set(self.net.keys[:4])
+        self.assertFalse(collect(two))
+        self.client.offline.clear()
+        for request in [one, two, dict(one, chain=[], authorization=None)]:
+            self.assertFalse(collect(request))
+        for w in self.w[:8]:
+            self.assertEqual(len(w.answer(mark)),5)
+            self.assertEqual(w.controls[mark][0],one["owner"])
+
+    def test_mail_rejects_foreign_grant_fork_and_tampered_log(self):
+        mark, _, change = self.recovery_fixture()
+        one, _ = change(self.root)
+        w = self.w[0]
+        for request in [dict(one,owner=hashed("other")),dict(one,nonce=hashed("stale")),
+                        dict(one,authorization=change(self.root)[0]["authorization"]),
+                        change(self.device)[0],change(self.root,one["chain"])[0]]:
+            with self.assertRaises((ValueError,InvalidSignature)):
+                w.control(mark,request)
+        with self.assertRaises(ValueError):
+            w.control(name_hash("other"),one)
+        with self.assertRaises(ValueError):
+            w.handle(dict(op="controls",version=self.net.view,offset=0),self.now)
+        self.assertFalse(w.controls)
+        w.control(mark,one)
+        with w.db:
+            w.db.execute("DELETE FROM mail_control")
+        w.close()
+        with self.assertRaises(ValueError):
+            Witness(self.paths[0],Network(self.config))
+
+    def test_mail_controls_join_signed_handover(self):
+        import json
+        mark, keys, change = self.recovery_fixture()
+        w, warm, cold = self.w[0],self.w[1],self.w[-1]
+        one, _ = change(self.root)
+        old = w.checkpoint()[0]
+        w.control(mark,one)
+        self.assertNotEqual(old,w.checkpoint()[0])
+        class Member:
+            async def call(self, key, job):
+                return json.loads(text(w.handle(job,0,member=True)))
+        asyncio.run(warm.sync_controls(Member(),w.key,w.net.view,1))
+        self.assertEqual(warm.checkpoint()[0],w.checkpoint()[0])
+        view = w.net.view
+        self.append_change(w,keys,1)
+        step = w.net.steps[view]
+        class Missing(Member):
+            async def call(self, key, job):
+                return [] if job["op"]=="controls" else await super().call(key,job)
+        with self.assertRaises(ValueError):
+            asyncio.run(cold.catch_up(Missing(),w.key,step))
+        self.assertEqual(cold.net.view,view)
+        self.assertFalse(cold.controls)
+        asyncio.run(cold.catch_up(Member(),w.key,step))
+        self.assertEqual(cold.controls,w.controls)
+        self.assertEqual(cold.checkpoint()[0],w.checkpoint()[0])
+        for i in range(2,13):
+            self.append_change(cold,keys,i)
+        cold.close()
+        cold = self.w[-1] = Witness(self.paths[-1],Network(self.config))
+        self.assertEqual(cold.controls[mark],(one["owner"],one["chain"]))
+        self.assertEqual(len(cold.answer(mark)),5)
+
     def test_ten_closed_intervals_and_cold_sync(self):
         from network_names import LIMIT, expand_move
         self.grow(1)

@@ -4,6 +4,7 @@ import * as transfer from "../identity/fileTransfer";
 import {address,destination,packLetter,unpackLetter} from "./letter";
 import {applyRules,canRespond,checkConfig,defaults,matchesFolder,matchesSearch,threads,type Editing} from "./organizer";
 import {openMail,type Row} from "./mailbox";
+import * as registry from "./networkNames";
 
 const owner="1".repeat(64),device="2".repeat(64),issuer="3".repeat(64),peer="4".repeat(64);
 const now=Date.now(),day=86400000;
@@ -100,6 +101,25 @@ describe("Защищённая очередь почты",()=>{
     await active.configure(defaults());
     vi.mocked(transfer.helperDevices).mockReturnValue([]);
     await expect(active.send(d,[])).rejects.toThrow();
+    expect(transmit).not.toHaveBeenCalled();
+  });
+  it("останавливает немедленную и отложенную отправку на отозванную карточку до передачи конверта",async()=>{
+    vi.spyOn(accountService,"mailOwners").mockReturnValue([{id:issuer,name:"Маяк",revision:2}]);
+    const d={...draft,address:"team+evgeniy@mail.alt",boundId:issuer};
+    vi.spyOn(registry,"loadNetwork").mockResolvedValue({period:60,root:owner,keys:[],
+      records:[{owner:issuer,name:"evgeniy",votes:[]},{owner,name:"sender",votes:[]}]});
+    const control=vi.fn().mockRejectedValue(new Error("Эта карточка заменена."));
+    const create=registry.networkNames;
+    vi.spyOn(registry,"networkNames").mockImplementation((...params)=>({...create(...params),control}));
+    const api=await open();
+    await api.pinAddress(d.address,issuer);
+    await expect(api.send(d,[])).rejects.toThrow("заменена");
+    expect(control).toHaveBeenCalledWith("evgeniy",issuer);
+    await api.schedule(d,now+1000);
+    vi.setSystemTime(now+2000);
+    control.mockResolvedValueOnce(true);
+    await expect(api.dispatch()).rejects.toThrow();
+    expect(control).toHaveBeenLastCalledWith("sender",owner);
     expect(transmit).not.toHaveBeenCalled();
   });
   it("сверяет закрепление повторно в момент отправки по расписанию",async()=>{

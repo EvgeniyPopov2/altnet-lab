@@ -240,6 +240,53 @@ export async function loadNetwork(profile:Profile,stored?:NetworkBook|Archive){
   return {...anchor,records,...(trail.length?{trail}:{}),...(checkpoints.length?{checkpoints}:{}),...(origin?{origin}:{})};
 }
 
+// Свежие подписи действующего состава нужны отдельно от бессрочного
+// свидетельства имени. Старый ответ не подходит даже для того же владельца.
+export async function confirmMailWriter(profile:Profile,net:NetworkBook,name:string,owner:string,
+                                         check:()=>void,service:Pick<typeof accountService,"mailControl">,code?:string){
+  check();
+  const api=workspaceRecords();
+  requireValue(api?.globalNames&&net.period&&validMailName(name)&&
+    net.records.some(r=>r.name===name&&r.owner===owner),"Сначала проверьте владельца имени в реестре.");
+  const versions=await compositions(net,net.trail??[],net.checkpoints);
+  const [view,keys]=Array.from(versions.entries()).at(-1)!;
+  const nonce=await digest(base64url.encode(crypto.getRandomValues(new Uint8Array(32))));
+  const {request:control,writer,restored}=await service.mailControl(profile,net.root,name,owner,nonce,code);
+  const skip=prefix(net.origin,net.checkpoints??[]);
+  const start=performance.now();
+  check();
+  const [reply]=await api.batch("name-registry",[{op:"registry",key:profile,value:{
+    root:net.root,name,ticket:null,trail:net.trail??[],checkpoints:net.checkpoints?.slice(skip)??[],
+    ...(net.origin?{origin:net.origin}:{}),control,
+  }}]);
+  check();
+  fields(reply,["controls"]);
+  requireValue(Array.isArray(reply.controls)&&reply.controls.length===5&&performance.now()-start<104000,
+    "Нет пяти свежих подтверждений. Обновите сведения об имени и повторите проверку.");
+  const mark=await label(name),seen=new Set<string>();
+  let head:string|undefined,active:string|undefined;
+  for(const token of reply.controls){
+    requireValue(typeof token==="string"&&token.length<1600,invalid);
+    const {witness}=readUnverified(token) as {witness:string};
+    requireValue(keys.includes(witness)&&!seen.has(witness),invalid);
+    const v=await verify("altnet-mail-control-v1+jws",token,witness);
+    fields(v,["net","name","owner","nonce","witness","writer","head"]);
+    requireValue(v.net===view&&v.name===mark&&v.owner===owner&&v.nonce===nonce&&v.witness===witness&&
+      typeof v.head==="string"&&typeof v.writer==="string"&&
+      (head===undefined||head===v.head&&active===v.writer),invalid);
+    if(v.writer){binaryString(v.writer,32);requireValue(validId(v.head),invalid);}
+    else requireValue(v.head==="",invalid);
+    head=v.head;active=v.writer;seen.add(witness);
+  }
+  if(code!==undefined)requireValue(head===await digest(JSON.stringify(control.chain)),invalid);
+  requireValue(!active||active===writer,"Эта карточка заменена. Обновите её перед отправкой.");
+  requireValue(active||!restored,"Завершите восстановление имени на этом устройстве.");
+  const fresh=await service.mailControl(profile,net.root,name,owner,nonce);
+  requireValue(fresh.writer===writer,"Карточка изменилась во время проверки.");
+  check();
+  return !!active;
+}
+
 export function networkNames(profile:Profile,owner:string,check:()=>void,snapshot:()=>MailBook,
                              update:(edit:(b:MailBook)=>MailBook)=>Promise<void>){
   let pending=false;
@@ -307,5 +354,16 @@ export function networkNames(profile:Profile,owner:string,check:()=>void,snapsho
       return record.owner;
     }finally{pending=false;}
   }
-  return {request};
+  async function control(name:string,id:string,code?:string){
+    const net=snapshot().network;
+    requireValue(net&&!pending&&(!code||id===owner),"Сначала проверьте имя и дождитесь завершения запроса.");
+    pending=true;
+    try{
+      return await confirmMailWriter(profile,net,name,id,()=>{
+        check();
+        requireValue(snapshot().network===net,invalid);
+      },accountService,code);
+    }finally{pending=false;}
+  }
+  return {request,control};
 }

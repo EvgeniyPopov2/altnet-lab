@@ -1406,7 +1406,7 @@ async function nameRegistryCommand(msg,changes){
       if(line.length>65536)throw Error();
       await proc.stdin.write(line);
     }
-    await writePart({op,profile,pages:pages.length,value:online?{name:value.name,root:value.root,ticket:value.ticket,trail,origin:value.origin}:null});
+    await writePart({op,profile,pages:pages.length,value:online?{name:value.name,root:value.root,ticket:value.ticket,trail,origin:value.origin,control:value.control}:null});
     for(const part of pages)await writePart(part);
     await proc.stdin.close();
     const checkpoints=[];

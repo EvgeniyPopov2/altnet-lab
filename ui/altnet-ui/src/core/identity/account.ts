@@ -1,6 +1,6 @@
 import { attachmentCrypto } from "./attachmentCrypto";
 import { base64url } from "jose";
-import { binaryString, boundedText, digest, envelope, fields, fingerprint, headerOf, hexFingerprint, keypair, lockOf, open, passwordLock, random, record, recoveryKey, requireValue, seal, sign, unpack, verify } from "./accountCrypto";
+import { binaryString, boundedText, digest, envelope, fields, fingerprint, headerOf, hexFingerprint, keypair, lockOf, open, passwordLock, random, readUnverified, record, recoveryKey, requireValue, seal, sign, unpack, verify } from "./accountCrypto";
 import type { Lock, SecretKey } from "./accountCrypto";
 import { AIR_ROUTE, type AirEndpoint, card, device, history, profiles, signedCard, updateInvitation, validateLabels } from "./accountRoster";
 import type { Device, Persona, Profile, Roster } from "./accountRoster";
@@ -23,7 +23,7 @@ const REQUEST_PRIVATE="alt-enroll-v2.", RESPONSE_PRIVATE="alt-approved-v2.";
 const REQUEST_SEAL="altnet-enrollment-request-v2+jwe", RESPONSE_SEAL="altnet-enrollment-response-v2+jwe";
 const REQUEST="alt-enroll-v1.", RESPONSE="alt-approved-v1.", ENROLL_SIGNATURE="altnet-device-enroll+jws", APPROVAL="altnet-enrollment-approval+jws";
 type Both<T> = Record<Profile,T>;
-type Local = {v:1; nameAuthority?:Both<string>; cards:Both<string>; keys:Both<SecretKey>; writers:Both<SecretKey>|null; capsule:string|null; storageKey:string};
+type Local = {v:1; successions?:Both<string[]>; nameAuthority?:Both<string>; cards:Both<string>; keys:Both<SecretKey>; writers:Both<SecretKey>|null; capsule:string|null; storageKey:string};
 export type AccountSession = {personas:Both<Persona>; deviceIds:Both<string>};
 export type AccountResult = {session:AccountSession; vault:string};
 type Private = {local:Local; lock:Lock};
@@ -57,6 +57,7 @@ async function sessionFor(local:Local, lock:Lock):Promise<AccountSession> {
   for (const p of profiles) {
     checkKeyPair(local.keys[p]);
     requireValue(docs[p].roster.devices.some(d=>!d.revoked && d.id===deviceIds[p]),"Это устройство отозвано.");
+    if(local.successions)await verifySuccession(docs[p].roster.root,local.successions[p],docs[p].roster.writer);
     if (local.writers) { checkKeyPair(local.writers[p]); requireValue(local.writers[p].x===docs[p].roster.writer); }
   }
   requireValue(docs.fast.roster.root!==docs.anon.roster.root && deviceIds.fast!==deviceIds.anon);
@@ -77,7 +78,8 @@ export function isPrimaryAccount(session:AccountSession) { return Boolean(owned(
 /** Experimental native verifier only; never exposes recovery material. */
 export function sameOrdinaryRecoveryState(oldSession:AccountSession,newSession:AccountSession) {
   const before=owned(oldSession).local,after=owned(newSession).local;
-  return Boolean(before.writers)===Boolean(after.writers) && before.capsule===after.capsule;
+  return Boolean(before.writers)===Boolean(after.writers) && before.capsule===after.capsule &&
+    profiles.every(p=>JSON.stringify(before.successions?.[p])===JSON.stringify(after.successions?.[p]));
 }
 const NAME_AUTHORITY="altnet-name-authority-v3+jws";
 // Корневые ключи остаются в процедуре создания или восстановления профиля.
@@ -310,15 +312,62 @@ export async function openReputationData(session:AccountSession,ciphertext:strin
   try { return await open(REPUTATION_DATA,ciphertext,key); } finally { key.fill(0); }
 }
 export type CreateOptions = {name:string;callsign:string;fastName?:string;fastCallsign?:string;deviceName:string;password:string;fastCertSha256?:string};
-type Offline = {v:1;roots:Both<SecretKey>};
+const SUCCESSION="altnet-mail-succession-v1+jws";
+type RecoveryKeys={keys:Both<SecretKey>;links:Both<string[]>};
+
+async function verifySuccession(root:string,links:string[],writer:string){
+  requireValue(Array.isArray(links)&&links.length>0&&links.length<=63);
+  const known=new Set([root]);
+  let key=root,last="";
+  for(const [index,token] of links.entries()){
+    requireValue(typeof token==="string"&&token.length<=460);
+    const link=await verify(SUCCESSION,token,key);
+    fields(link,["i","key","writer","next"]);
+    binaryString(link.writer,32);
+    binaryString(link.next,32);
+    requireValue(link.i===index+1&&link.key===key&&link.writer!==link.next&&
+      !known.has(link.writer)&&!known.has(link.next),"Повреждена история восстановления почты.");
+    known.add(link.writer);known.add(link.next);
+    key=link.next;last=link.writer;
+  }
+  requireValue(last===writer,"Ключ управления не соответствует истории восстановления.");
+  return key;
+}
+
+export function canRestoreMail(session:AccountSession,profile:Profile){
+  const local=owned(session).local;
+  return !!local.writers&&!!local.successions?.[profile].length;
+}
+
+// На проверяющие уходит только открытая цепочка одного профиля.
+// Закрытый ключ следующего восстановления запечатан отдельным кодом.
+export async function activateMail(session:AccountSession,profile:Profile,net:string,name:string,nonce:string,code:string){
+  const {local,writers,capsule}=primary(session);
+  const chain=local.successions?.[profile];
+  requireValue(chain&&validMailName(name)&&/^[a-f0-9]{64}$/.test(net)&&/^[a-f0-9]{64}$/.test(nonce),
+    "Нужна восстановленная основная карточка.");
+  const {roots,recovery}=await readRoots(capsule,code);
+  const owner=session.personas[profile].id,writer=writers[profile].x;
+  requireValue(recovery&&await fingerprint(roots[profile].x)===owner&&
+    recovery.keys[profile].x===await verifySuccession(roots[profile].x,chain,writer),
+    "Нужен новый код этой резервной копии.");
+  owned(session);
+  const authorization=await sign("altnet-mail-activate-v1+jws",{
+    net,name:await digest("altnet-mail-name-v2/"+name),owner,writer,nonce,head:await digest(JSON.stringify(chain)),
+  },writers[profile]);
+  owned(session);
+  return {owner,nonce,chain:[...chain],authorization};
+}
+
+type Offline = {v:1;roots:Both<SecretKey>;recovery?:RecoveryKeys};
 async function personaDevice(profile:Profile, x:string, label:string, cert?:string) {
   // Anonymous aliases use only the independently random public key of this persona.
   const alias=profile==="anon" ? "Устройство "+(await fingerprint(x)).slice(0,10).toUpperCase() : label;
   return device(x,alias,profile==="fast"?cert:undefined);
 }
-async function protectRoots(roots:Both<SecretKey>,code:string) {
+async function protectRoots(roots:Both<SecretKey>,code:string,recovery?:RecoveryKeys) {
   const key=recoveryKey(code);
-  try { return await seal(CAPSULE,JSON.stringify({v:1,roots}),key); } finally { key.fill(0); }
+  try { return await seal(CAPSULE,JSON.stringify({v:1,roots,recovery}),key); } finally { key.fill(0); }
 }
 async function readRoots(capsule:string,code:string):Promise<Offline> {
   const key=recoveryKey(code);
@@ -556,7 +605,7 @@ export async function bindFastCertificate(session:AccountSession,sha256:string) 
   const fast=await revise(local.cards.fast,writers.fast,row=>({...row,devices:row.devices.map(d=>d.id===session.deviceIds.fast?{...d,certSha256}:d)}));
   return result({...local,cards:{...local.cards,fast}},lock);
 }
-export type RecoveryOptions = {backup:string;recoveryCode:string;password:string;deviceName:string;fastCertSha256?:string;knownInvitations?:Partial<Both<string>>};
+export type RecoveryOptions = {backup:string;recoveryCode:string;password:string;deviceName:string;fastCertSha256?:string;knownInvitations?:Partial<Both<string>>;latestCards?:Partial<Both<string>>};
 export async function recoverAccount(opts:RecoveryOptions) {
   boundedText(opts.deviceName,64,"Название устройства");
   const key=recoveryKey(opts.recoveryCode);
@@ -566,19 +615,41 @@ export async function recoverAccount(opts:RecoveryOptions) {
   requireValue((payload.v===1 || payload.v===2) && typeof payload.capsule==="string");
   requireValue(payload.v!==2 || typeof payload.book==="string");
   fields(payload.cards,["anon","fast"]); const previous=payload.cards;
-  const {roots}=await readRoots(payload.capsule,opts.recoveryCode);
+  const {roots,recovery}=await readRoots(payload.capsule,opts.recoveryCode);
+  const next=await both(keypair);
   const [writers,keys,lock]=await Promise.all([both(keypair),both(keypair),passwordLock(opts.password)]);
   const cards=await both(async p=>{
-    const prior=previous[p]; requireValue(typeof prior==="string");
+    const saved=previous[p]; requireValue(typeof saved==="string");
     const expected=opts.knownInvitations?.[p];
+    const prior=opts.latestCards?.[p]||saved;
     if (expected) await updateInvitation(expected,prior,p);
     const doc=await history(prior,p); requireValue(doc.roster.root===roots[p].x);
+    if(prior!==saved){
+      // A newer public card may extend a backup but cannot authorize a recovery.
+      await updateInvitation(saved,prior,p);
+      const base=await history(saved,p);
+      for(const token of doc.chain.slice(base.chain.length)){
+        const row=readUnverified(token);
+        requireValue(record(row)&&row.kind==="edit","После этой копии уже было восстановление. Используйте последний комплект.");
+      }
+    }
     const added=await personaDevice(p,keys[p].x,opts.deviceName,opts.fastCertSha256);
     return revise(prior,roots[p],r=>({...r,kind:"recover",writer:writers[p].x,
       devices:[...r.devices.map(d=>({...d,revoked:true})),added]}),undefined,writers[p]);
   });
-  const recoveryCode="ALT-R1-"+random(), capsule=await protectRoots(roots,recoveryCode);
-  const account=await result({v:1,cards,keys,writers,capsule,storageKey:random(),nameAuthority:await nameAuthority(roots,keys)},lock);
+  const links=await both(async p=>{
+    const signer=recovery?recovery.keys[p]:roots[p];
+    const prior=recovery?.links[p]??[];
+    if(recovery){
+      const card=previous[p]; requireValue(typeof card==="string");
+      const base=await history(card,p);
+      requireValue(await verifySuccession(roots[p].x,prior,base.roster.writer)===signer.x);
+    }
+    const token=await sign(SUCCESSION,{i:prior.length+1,key:signer.x,writer:writers[p].x,next:next[p].x},signer);
+    return [...prior,token];
+  });
+  const recoveryCode="ALT-R1-"+random(), capsule=await protectRoots(roots,recoveryCode,{keys:next,links});
+  const account=await result({v:1,cards,keys,writers,capsule,storageKey:random(),successions:links,nameAuthority:await nameAuthority(roots,keys)},lock);
   const transferredBook=payload.v===2 ? payload.book as string : undefined;
   return {...account,recoveryCode,backup:await exportBackup(account.session,recoveryCode,transferredBook),transferredBook};
 }

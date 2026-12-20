@@ -40,10 +40,10 @@ type Session = cryptoAccount.AccountSession;
 type Invite = Awaited<ReturnType<typeof cryptoAccount.inspectInvitation>>;
 export type DeviceView = {id: string; label: string; key: string; revoked: boolean; peerCert?: string};
 export type ContactPreview = {id:string; displayName:string; callsign:string; fingerprint:string; revision:number; devices:DeviceView[];mailName?:string;showcase?:Showcase};
-export type ProfileView = ContactPreview & {deviceId:string; primary:boolean; contacts:ContactPreview[]};
+export type ProfileView = ContactPreview & {canRestoreMail?:boolean; deviceId:string; primary:boolean; contacts:ContactPreview[]};
 export type AccountSnapshot = {status:"loading"|"absent"|"locked"|"unlocked"|"error"; profiles?:Record<Profile, ProfileView>; reputation?: ReputationBook; sharedReputation?:Record<Profile,{kind:ReputationKind;id:string}[]>; receivedReputationCount?:Record<Profile,number>; receivedReputation?:Record<Profile,{id:string;sender:string;history:boolean}[]>; reputationDeliveryError?:string; accountRevision?:number; airRevision?:number; error?:string};
 export type Registration = {name:string; callsign:string; fastName:string; fastCallsign:string; deviceName:string; password:string};
-export type Recovery = {backup:string; recoveryCode:string; password:string; deviceName:string};
+export type Recovery = {latestCards?:cryptoAccount.RecoveryOptions["latestCards"];backup:string; recoveryCode:string; password:string; deviceName:string};
 type BookEntry = {token:string; removed:boolean; trustedSince?:number};
 type Book = Record<Profile, BookEntry[]> & { reputation?: ReputationBook; receivedReputation?:ReputationInbox; ownReputationV2?:ReputationEvents; deviceSync?:DeviceSyncJournal };
 type Loaded = {session: Session; row: StoredAccount; book: Book; cards: Record<Profile, Invite[]>; sharedReputation:Record<Profile,{kind:ReputationKind;id:string}[]>};
@@ -172,7 +172,7 @@ export class AccountService {
     if (this.live && this.live.session !== live.session) cryptoAccount.lockAccount(this.live.session);
     this.live = live;
     const profiles = {} as Record<Profile,ProfileView>;
-    for (const p of names) profiles[p] = {...view(live.session.personas[p]), deviceId:live.session.deviceIds[p], primary:cryptoAccount.isPrimaryAccount(live.session),
+    for (const p of names) profiles[p] = {...view(live.session.personas[p]), ...(cryptoAccount.canRestoreMail(live.session,p)?{canRestoreMail:true}:{}), deviceId:live.session.deviceIds[p], primary:cryptoAccount.isPrimaryAccount(live.session),
       contacts:live.cards[p].filter((_, i) => !live.book[p][i].removed).map(view)};
     const reputation = validateReputation(live.book.reputation ?? {anon:[],fast:[]});
     const airIdentity=JSON.stringify([live.session.deviceIds.fast, cryptoAccount.invitation(live.session,"fast"), live.book.fast, fastPartners(live).map(c=>c.id)]);
@@ -380,7 +380,7 @@ export class AccountService {
   async recover(input: Recovery) {
     const signal = this.begin(); await this.emptyOnly(signal);
     const {backup,recoveryCode,password,deviceName} = input;
-    const made = await cryptoAccount.recoverAccount({backup,recoveryCode,password,deviceName,fastCertSha256:await nativeCertificate()});
+    const made = await cryptoAccount.recoverAccount({backup,recoveryCode,password,deviceName,latestCards:input.latestCards,fastCertSha256:await nativeCertificate()});
     const book:Book=made.transferredBook===undefined ? empty() : JSON.parse(made.transferredBook);
     await this.save(made.session,made.vault,book,0,signal);
     return {backup:made.backup,recoveryCode:made.recoveryCode};
@@ -465,6 +465,10 @@ export class AccountService {
       if(global||registry!==undefined){
         const {inspectRegistry,registryGuard}=await import("../mail/nameRegistry");
         registryGuard(global??await inspectRegistry(registry,profile),name,me.id);
+        if(global?.period){
+          const {confirmMailWriter}=await import("../mail/networkNames");
+          await confirmMailWriter(profile,global,name,me.id,archive.check,this);
+        }
         confirmed=true;
       }
       archive.check();
@@ -608,6 +612,22 @@ export class AccountService {
       !pin.test(row.device) || !["pending","accepted","rejected","unknown"].includes(row.state)))
       throw Error("Некорректный ответ о доставке.");
     return result as {device:string;state:"pending"|"accepted"|"rejected"|"unknown"}[];
+  }
+  async mailControl(profile:Profile,root:string,name:string,id:string,nonce:string,code?:string){
+    const activate=code!==undefined;
+    const live=this.requireLive(),signal=this.begin();
+    checkProfile(profile);
+    if(this.syncProfile()!==profile)throw Error(closed);
+    const mine=live.session.personas[profile].id===id;
+    const token=mine?cryptoAccount.invitation(live.session,profile):
+      live.cards[profile].find((c,i)=>c.id===id&&c.mailName===name&&!live.book[profile][i].removed)?.token;
+    if(!token||activate&&!mine)throw Error("Проверьте карточку владельца.");
+    const {roster}=await cardHistory(token,profile);
+    const request=activate?await cryptoAccount.activateMail(live.session,profile,root,name,nonce,code):
+      {owner:id,nonce,chain:[] as string[],authorization:null};
+    await this.fresh(live,signal);
+    if(this.syncProfile()!==profile)throw Error(closed);
+    return {request,writer:roster.writer,restored:mine&&cryptoAccount.canRestoreMail(live.session,profile)};
   }
   async claimNetworkName(profile:Profile,root:string,name:string,automatic=false){
     const live=this.requireLive(),signal=this.begin();

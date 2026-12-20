@@ -148,6 +148,13 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
   async function send(draft:Draft,files:File[],saved?:Draft,archiveId?:string,auto=false){
     budget();
     const {issuer,via}=route(draft),target=draft.device;
+    const alias=shortDestination(draft.address)?.name;
+    if(alias&&book.network?.period){
+      await names.control(alias,issuer);
+      if(route(draft).issuer!==issuer)throw Error("Изменился получатель.");
+    }
+    const mine=book.network?.records.find(r=>r.owner===owner);
+    if(mine&&book.network?.period)await names.control(mine.name,owner);
     const chain=book.settings.chainMail&&!auto;
     const api=peer(issuer,target,!chain);
     const verifyDestination=()=>{

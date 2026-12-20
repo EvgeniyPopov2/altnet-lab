@@ -15,6 +15,7 @@ import sys
 import time
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 HERE = Path(__file__).resolve().parent
@@ -748,6 +749,89 @@ async def refresh_entries(net, transport):
             break
 
 
+CONTROL = "altnet-mail-control-v1+jws"
+SUCCESSION = "altnet-mail-succession-v1+jws"
+AUTHORIZE = "altnet-mail-activate-v1+jws"
+
+
+def successor(owner, chain):
+    # Первый переход разрешает исходный корень профиля. Каждый следующий
+    # требует отдельного закрытого ключа из предыдущей резервной копии.
+    check(is_hash(owner) and type(chain) is list and 0 < len(chain) <= 63)
+    expected, used = None, set()
+    for i, token in enumerate(chain, 1):
+        check(type(token) is str and len(token) <= 460)
+        link = opened(token, SUCCESSION, "key", None if expected is None else [expected])
+        fields(link, "i", "key", "writer", "next")
+        check(type(link["i"]) is int and link["i"] == i)
+        if i == 1:
+            check(hashed(text(dict(crv="Ed25519", kty="OKP", x=link["key"]))) == owner)
+            used.add(link["key"])
+        for x in (link["writer"], link["next"]):
+            check(len(decode(x)) == 32 and x not in used)
+            used.add(x)
+        expected = link["next"]
+    return link["writer"]
+
+
+def control_request(net, name, request):
+    fields(request, "owner", "nonce", "chain", "authorization")
+    owner, nonce, chain = request["owner"], request["nonce"], request["chain"]
+    check(is_hash(name) and is_hash(owner) and is_hash(nonce) and type(chain) is list)
+    if not chain:
+        check(request["authorization"] is None)
+        return
+    writer = successor(owner, chain)
+    grant = opened(request["authorization"], AUTHORIZE, "writer", [writer])
+    check(grant == dict(net=net.root, name=name, owner=owner, writer=writer, nonce=nonce, head=hashed(text(chain))))
+
+
+def control_vote(net, key, mark, request, token):
+    v = opened(token, CONTROL, "witness", [key])
+    fields(v, "net", "name", "owner", "nonce", "witness", "writer", "head")
+    check(v["net"] == net.view and v["name"] == mark and v["owner"] == request["owner"]
+          and v["nonce"] == request["nonce"] and key in net.keys)
+    check((v["writer"] == "" and v["head"] == "") or
+          (len(decode(v["writer"])) == 32 and is_hash(v["head"])))
+    return v["writer"], v["head"]
+
+
+async def control_lookup(net, transport, name, request):
+    mark = name_hash(name)
+    control_request(net, mark, request)
+    deadline = time.monotonic() + 94
+    groups, reached = {}, set()
+    # Ни одна старая квитанция не подтверждает, что ключ ещё действует.
+    # Опрос всех мест важен и для доставки пропущенных обновлений.
+    async def ask(key, route):
+        try:
+            msg = dict(op="control", view=net.view, name=mark, request=request)
+            token = await route.call(key, msg)
+            state = control_vote(net, key, mark, request, token)
+            groups.setdefault(state, {})[key] = token
+            reached.add(key)
+        except (ValueError, KeyError, TypeError, InvalidSignature, OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+            return
+    for attempt in range(3 if transport.profile == "anon" else 2):
+        if attempt:
+            await asyncio.sleep(.6)
+        route = Transport(net, "anon") if attempt and transport.profile == "anon" and isinstance(transport, Transport) else transport
+        tasks = [asyncio.create_task(ask(k, route)) for k in net.keys if k not in reached]
+        try:
+            for task in asyncio.as_completed(tasks, timeout=max(0, deadline-time.monotonic())):
+                await task
+                for votes in groups.values():
+                    if len(votes) >= net.q:
+                        return dict(controls=list(votes.values())[:net.q])
+        except asyncio.TimeoutError:
+            break
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+    return dict(controls=[])
+
+
 async def client_lookup(net, profile, name, ticket):
     started = time.monotonic()
     if net.candidates():
@@ -772,9 +856,12 @@ def client():
         return result
     check(request["op"] == "registry")
     q = request["value"]
-    fields(q, "root", "name", "ticket", *(k for k in ("trail", "checkpoints", "origin") if k in q))
+    fields(q, "root", "name", "ticket", *(k for k in ("trail", "checkpoints", "origin", "control") if k in q))
     net = client_network(config, q.get("trail"), q.get("checkpoints", []), q.get("origin"))
     check(q["root"] == net.root)
+    if "control" in q:
+        check(q["ticket"] is None and net.rotating)
+        return asyncio.run(control_lookup(net, Transport(net, request["profile"]), q["name"], q["control"]))
     result = asyncio.run(client_lookup(net, request["profile"], q["name"], q["ticket"]))
     if "origin" in q:
         check(q["origin"] is not None)

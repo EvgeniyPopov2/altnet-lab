@@ -136,6 +136,11 @@
 .im .im-options .im-alias input{flex:1 1 110px}
 .im .im-claim button{align-self:flex-start}
 .im .im-claim details{min-width:0}
+.im .im-return,.im .im-return form{display:grid;min-width:0;gap:10px;grid-template-columns:minmax(0,1fr)}
+.im .im-return{border-block-start:1px solid var(--line);margin-top:5px;padding-block:12px 4px}
+.im .im-return button{justify-self:start;max-width:100%;height:auto;white-space:normal}
+.im .im-return input[type=password]{width:100%;min-width:0}
+.im .im-return [role=status]{color:var(--accent)}
 .im .im-claim summary{font-size:13px;color:var(--accent);cursor:pointer}
 .im .im-claim details code{display:block;margin-block:8px}
 .im .im-requests .im-claim{max-width:100%;overflow-wrap:anywhere}

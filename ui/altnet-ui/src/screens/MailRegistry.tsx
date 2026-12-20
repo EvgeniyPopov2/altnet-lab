@@ -20,10 +20,21 @@ function GlobalNames({me,profile,session,name}:Props){
   const net=session.snapshot().network!;
   const owner=registeredOwner(net,name),own=net.records.find(r=>r.owner===me.id);
   const device=me.devices.find(d=>d.id===me.deviceId&&!d.revoked);
-  const locked=busy||!validMailName(name)||!!owner;
+  const [notice,showNotice]=useState<{name:string;text:string}>();
+  async function protect(code?:string){
+    if(busy||owner!==me.id)return;
+    wait(true);say("");showNotice(undefined);
+    try{
+      const changed=await session.names.control(name,me.id,code);
+      showNotice({name,text:changed?"Пять проверяющих подтвердили действующий ключ. "+
+        (me.mailName===name?"Имя восстановлено.":"Теперь подпишите адрес в карточке."):"Пять проверяющих подтвердили, что замены ключа не было."});
+    }catch(e){say(messageError(e));}
+    finally{wait(false);}
+  }
+  const locked=busy||!validMailName(name);
   async function run(register:boolean){
-    if(locked||register&&(confirming!==name||!!own))return;
-    confirm("");
+    if(locked||register&&(confirming!==name||!!owner||!!own))return;
+    confirm("");showNotice(undefined);
     wait(true);say("");
     try{await session.names.request(name,register);}
     catch(e){say(messageError(e));}
@@ -31,7 +42,7 @@ function GlobalNames({me,profile,session,name}:Props){
   }
   return <div className="im-setting im-claim" data-network-names="">
     <div className="im-bar"><ShieldCheck aria-hidden="true"/><b>Реестр AltNet</b><small>{net.period?"5 из 7":"4 из 6"} · {profile==="anon"?"Tor":"Yggdrasil"}</small></div>
-    <small>Одно постоянное имя на профиль. Его нельзя перенести, сменить или освободить удалением из карточки. Проверка доступности передаёт хеш имени.</small>
+    <small>Одно постоянное имя на профиль. После замены устройства имя остаётся у прежнего профиля. Удаление из карточки его не освобождает. Проверка доступности передаёт хеш имени.</small>
     {!!net.period&&<small data-auto-admission="">Автоматический допуск · из восьми проверяющих семь подписывают заявки. Состав меняется {net.period===60?"каждую минуту на стенде":"ежедневно"}.</small>}
     {!!verifiedChanges(net)&&<small data-verified-handover="" role="status">
       Замены проверяющих подтверждены · {verifiedChanges(net)}. Прежние имена сохранены.
@@ -42,10 +53,10 @@ function GlobalNames({me,profile,session,name}:Props){
     {own&&<strong>Ваше имя · {own.name}@mail.alt</strong>}
     <div className="im-bar">
       <button type="button" disabled={locked} onClick={()=>void run(false)}>Проверить имя</button>
-      {me.primary&&<button type="button" className="pm-primary" disabled={locked||!!own}
+      {me.primary&&<button type="button" className="pm-primary" disabled={locked||!!owner||!!own}
         onClick={()=>{say("");confirm(name);}}>Зарегистрировать имя</button>}
     </div>
-    {!locked&&!own&&confirming===name&&<div role="group" aria-label="Подтверждение регистрации" data-confirm-name="">
+    {!locked&&!owner&&!own&&confirming===name&&<div role="group" aria-label="Подтверждение регистрации" data-confirm-name="">
       <strong><bdi>{name}@mail.alt</bdi></strong>
       <p>Закрепить адрес навсегда за текущим профилем? Проверяющие получат отпечаток профиля и открытые ключи профиля и устройства.</p>
       <div className="im-bar">
@@ -59,6 +70,26 @@ function GlobalNames({me,profile,session,name}:Props){
       {owner===me.id&&name!==me.mailName&&<small>Нажмите «Подписать адрес», чтобы обновить карточку.</small>}
     </div>}
     {error&&<small role="alert">{error}</small>}
+    {me.primary&&net.period&&<section className="im-return" key={me.deviceId+name} aria-label="Защита имени">
+      <b>{me.canRestoreMail?"Вернуть имя на это устройство":"Защита имени"}</b>
+      {!me.canRestoreMail&&<small>Перед переносом откройте «Профиль → Устройства» и сохраните свежую копию. Держите код отдельно. На новом устройстве выберите восстановление.</small>}
+      {me.canRestoreMail&&!owner&&<small>Введите прежнее имя выше и нажмите «Проверить имя». Повторная регистрация не нужна.</small>}
+      {me.canRestoreMail&&owner===me.id&&<form data-mail-recovery="" onSubmit={e=>{
+        e.preventDefault();
+        const code=String(new FormData(e.currentTarget).get("restore")??"").trim();
+        e.currentTarget.reset();
+        if(code)void protect(code);
+      }}>
+        <small>Прежние карточки перестанут подходить для доставки по этому имени в обновлённых клиентах. Новую полную карточку передайте контактам. Код остаётся здесь.</small>
+        <label>Новый код восстановления
+          <input required name="restore" type="password" autoComplete="off" spellCheck={false} maxLength={54} placeholder="ALT-R1-…"/>
+        </label>
+        <label className="im-toggle"><input required type="checkbox"/>Сохранил новую копию и код отдельно</label>
+        <button className="pm-primary" type="submit" disabled={busy}>Подтвердить перенос</button>
+      </form>}
+      {owner===me.id&&<button type="button" disabled={busy} onClick={()=>void protect()}>Проверить ключ устройства</button>}
+      {notice?.name===name&&<small role="status">{notice.text}</small>}
+    </section>}
     <details><summary>Сеть и допуск</summary>
       <small>Код сети из установленной сборки</small><code dir="ltr">{net.root}</code>
       {net.period?<small>Допуск запрашивается при регистрации. В сеть уходят только подписанные открытые данные этого профиля и хеш имени. Действуют ограничения частоты регистраций.</small>:device&&me.primary&&<>

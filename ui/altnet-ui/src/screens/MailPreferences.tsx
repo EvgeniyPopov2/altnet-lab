@@ -7,6 +7,7 @@ import {checkConfig,defaults,localDate,uid,type Settings,type Rule} from "../cor
 import {routeUsage} from "../core/mail/routeDelivery";
 import {registeredOwner,registryGuard} from "../core/mail/nameRegistry";
 import MailRegistry from "./MailRegistry";
+import {messageError} from "../core/mail/presentation";
 import type {MailBook,MailSession} from "../core/mail/mailbox";
 
 const tabs=["Общие","Входящие","Ящики","Ярлыки","Фильтры и блокировка","Подписи","Шаблоны","Автоответчик","Оформление","Офлайн и уведомления","Клавиши"];
@@ -30,7 +31,7 @@ export default function MailPreferences({profile,me,book,session,start,close,sav
       await accountService.setMailName(profile,name);
       setAlias(name);
       report("Проверьте адрес в карточке. Для обновления у контактов нужна её новая полная версия.");
-    }catch{report("Не удалось обновить карточку. Проверьте основной профиль и подтверждение.");}
+    }catch(e){report(messageError(e));}
     finally{wait(false);}
   }
   const [box,setBox]=useState(""),[tag,setTag]=useState(""),[blocked,block]=useState("");

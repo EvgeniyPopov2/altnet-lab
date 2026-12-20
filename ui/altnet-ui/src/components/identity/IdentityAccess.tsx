@@ -56,11 +56,18 @@ export default function IdentityAccess({ locked, saved }: {locked:boolean; saved
       <header><ShieldCheck/><h2>Восстановление из копии</h2></header>
       <p>Вы восстановите владение обеими карточками с прежними идентификаторами. Это устройство получит новые ключи. В новой истории все прежние устройства будут отмечены как отозванные. Другие участники и устройства узнают об этом только после получения обновлённой карточки.</p>
       <p>Свежие копии восстанавливают контакты и личные отметки на момент сохранения. В старых копиях их может не быть. Переписка хранится отдельно. Старая пара «файл и код» сохраняет возможность восстановления, поэтому храните её в безопасности.</p>
+      <p>Если у вас было имя @mail.alt, сохраните новую копию и код. В настройках почты откройте «Ящики», проверьте прежнее имя и подтвердите перенос новым кодом. Повторите отдельно для второго профиля, если в нём тоже было имя.</p>
       <IdentityForm action="restore" label="Восстановить учётную запись" run={async v => saved(await accountService.recover({
         backup:backup.trim(), recoveryCode:v.recoveryCode.trim(), deviceName:v.deviceName, password:v.password,
+        latestCards:{fast:v.latestFast.trim(),anon:v.latestAnon.trim()},
       }))}>
         <ImportText label="Зашифрованная копия" name="backup" value={backup} onChange={setBackup}/>
         <Field name="recoveryCode" label="Отдельный код восстановления" secret/>
+        <details><summary>Карточка менялась после создания копии?</summary>
+          <p>Если копия старше последнего изменения, запросите у проверенного контакта свою последнюю полную карточку. Так он сможет проверить переход без разрыва истории. Поля можно оставить пустыми.</p>
+          <label className="id-field">Быстрый профиль<textarea name="latestFast" rows={2} maxLength={6291456} spellCheck={false}/></label>
+          <label className="id-field">Анонимный профиль<textarea name="latestAnon" rows={2} maxLength={6291456} spellCheck={false}/></label>
+        </details>
         <Field name="deviceName" hint="Это название увидят контакты быстрой карточки. В анонимной карточке у устройства будет отдельный псевдоним." label="Название этого устройства" maxLength={64}/><PasswordPair/>
         <label className="id-check"><input type="checkbox" required/>Отозвать прежние устройства при восстановлении</label>
       </IdentityForm></>}
