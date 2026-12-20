@@ -21,6 +21,9 @@ if __name__ == "__main__":
     sys.path.insert(0, str(HERE))
 
 N, Q = 6, 4
+AUTO = "altnet-name-authority-v3+jws"
+REQUEST = "altnet-name-request-v3+jws"
+ROTATED = "altnet-name-witness-v3+jws"
 CLAIM = "altnet-name-request-v2+jws"
 VOTE = "altnet-name-witness-v2+jws"
 WINDOW = 900
@@ -93,15 +96,24 @@ def opened(token, kind, role, keys=None):
 
 class Network:
     def __init__(self, config):
-        fields(config, "version", "members")
+        self.rotating = config.get("version") == 3
+        fields(config, "version", "members", *(["period"] if self.rotating else []))
+        self.period = config.get("period", 0)
+        check(type(config["version"]) is int and config["version"] in (2, 3))
+        if self.rotating:
+            check(type(self.period) is int and self.period in (60, 86400))
+        self.size, self.q = (8, 5) if self.rotating else (N, Q)
+        self.vote_type = ROTATED if self.rotating else VOTE
         rows = config["members"]
-        check(config["version"] == 2 and type(rows) is list and len(rows) == N)
+        check(type(rows) is list and len(rows) == self.size)
         self.members = {}
         pins = set()
         for row in rows:
             fields(row, "key", "tls", "host", "port", "onion")
             check(len(decode(row["key"])) == 32 and row["key"] not in self.members)
-            check(ipaddress.IPv6Address(row["host"]) in ipaddress.IPv6Network("200::/8"))
+            host = row["host"]
+            check(type(host) is str and "%" not in host and ipaddress.IPv6Address(host) in ipaddress.IPv6Network("200::/8"))
+            check(str(ipaddress.IPv6Address(host)) == host)
             check(type(row["port"]) is int and 1024 <= row["port"] < 65535)
             check(re.fullmatch(r"[a-z2-7]{56}\.onion", row["onion"]))
             cert = decode(row["tls"])
@@ -109,11 +121,20 @@ class Network:
             check(cert not in pins)
             pins.add(cert)
             self.members[row["key"]] = row
-        check(len({(r["host"], r["port"]) for r in rows}) == N)
-        check(len({r["onion"] for r in rows}) == N)
+        check(len({(r["host"], r["port"]) for r in rows}) == self.size)
+        check(len({r["onion"] for r in rows}) == self.size)
         self.keys = sorted(self.members)
-        self.root = hashed(text(["altnet-global-names-v2", self.keys]))
+        identity = (["altnet-global-names-v3", self.period, self.keys] if self.rotating
+                    else ["altnet-global-names-v2", self.keys])
+        self.root = hashed(text(identity))
         self.anchors = "".join(ssl.DER_cert_to_PEM_cert(c) for c in pins)
+
+    def epoch(self, now):
+        return now // self.period if self.rotating else 0
+
+    def active(self, key, epoch):
+        # На каждом шаге один другой ключ переходит в режим чтения и синхронизации.
+        return key in self.members and (not self.rotating or self.keys[epoch % self.size] != key)
 
     def context(self, path=None, server=False):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
@@ -129,22 +150,30 @@ class Network:
         return ctx
 
     def ballot(self, token):
-        v = opened(token, VOTE, "witness", self.members)
-        fields(v, "net", "witness", "name", "owner", "until", "seq")
+        v = opened(token, self.vote_type, "witness", self.members)
+        fields(v, "net", "witness", "name", "owner", "until", "seq", *(["epoch"] if self.rotating else []))
+        if self.rotating:
+            check(type(v["epoch"]) is int and 0 <= v["epoch"] < 2**53 and self.active(v["witness"], v["epoch"]))
         check(v["net"] == self.root and is_hash(v["name"]) and is_hash(v["owner"]))
         check(type(v["until"]) is int and 0 <= v["until"] < 2**53)
         check(type(v["seq"]) is int and 0 <= v["seq"] < 2**53 and bool(v["seq"]) != bool(v["until"]))
         return v
 
     def ticket(self, token, now):
-        v = opened(token, CLAIM, "device")
-        fields(v, "net", "device", "name", "owner", "until")
+        v = opened(token, REQUEST if self.rotating else CLAIM, "device")
+        fields(v, "net", "device", "name", "owner", "until", *(["authority"] if self.rotating else []))
+        if self.rotating:
+            # Ни имя в карточке, ни список устройств, ни второй профиль для допуска не нужны.
+            cert = opened(v["authority"], AUTO, "root")
+            fields(cert, "root", "device")
+            check(cert["device"] == v["device"])
+            check(hashed(text(dict(crv="Ed25519", kty="OKP", x=cert["root"]))) == v["owner"])
         check(v["net"] == self.root and is_hash(v["name"]) and is_hash(v["owner"]))
         check(type(v["until"]) is int and now < v["until"] <= now + WINDOW + 60)
         return v
 
     def attest(self, tokens, claim):
-        check(type(tokens) is list and len(tokens) == Q)
+        check(type(tokens) is list and len(tokens) == self.q)
         seen = set()
         for token in tokens:
             v = self.ballot(token)
@@ -209,21 +238,23 @@ async def query(net, transport, name, ticket=None):
     claim = net.ticket(ticket, int(time.time())) if ticket else None
     if claim:
         check(claim["name"] == mark)
-    # Состав кворума неизменен. Порядок первых четырёх проверяющих зависит от имени.
-    order = sorted(net.keys, key=lambda k: hashed(mark + k))
+    q = net.q
+    epoch = net.epoch(int(time.time()))
+    # Участники прошлых смен по-прежнему могут сообщить ранее подписанное решение.
+    order = sorted(net.keys, key=lambda k: (not net.active(k, epoch), hashed(mark + k)))
     permanent, temporary = {}, {}
     participants, used, denied = set(), set(), set()
 
     def certificate():
         for votes in permanent.values():
-            if len(votes) >= Q:
-                return list(votes.values())[:Q]
+            if len(votes) >= q:
+                return list(votes.values())[:q]
 
     async def ask(key, message, attempt):
         try:
             reply = await attempt.call(key, message)
             fields(reply, "votes", "state")
-            check(type(reply["votes"]) is list and len(reply["votes"]) <= Q)
+            check(type(reply["votes"]) is list and len(reply["votes"]) <= q)
             for raw in reply["votes"]:
                 v = net.ballot(raw)
                 check(v["name"] == mark)
@@ -252,8 +283,8 @@ async def query(net, transport, name, ticket=None):
                 failed.add(key)
             return result
 
-        pending = {asyncio.create_task(send(k)) for k in order[:Q]}
-        spares = order[Q:]
+        pending = {asyncio.create_task(send(k)) for k in order[:q]}
+        spares = order[q:]
         try:
             while pending:
                 finished, pending = await asyncio.wait(pending, timeout=1.5 if spares else None,
@@ -263,7 +294,7 @@ async def query(net, transport, name, ticket=None):
                 if spares and (not pending or not finished or any(not t.result() for t in finished)):
                     pending.update(asyncio.create_task(send(k)) for k in spares)
                     spares.clear()
-            if failed and not done() and len(denied) < Q and len(used) < Q:
+            if failed and not done() and len(denied) < q and len(used) < q:
                 await asyncio.sleep(0.6)
                 attempt = transport
                 if isinstance(transport, Transport) and transport.profile == "anon":
@@ -284,12 +315,12 @@ async def query(net, transport, name, ticket=None):
         return {**temporary, **permanent.get(claim["owner"], {})} if claim else {}
 
     await collect(dict(op="request", ticket=ticket) if claim else dict(op="get", name=mark),
-                  lambda: certificate() or len(approvals()) >= Q)
-    if claim and not certificate() and len(approvals()) >= Q:
-        await collect(dict(op="commit", ticket=ticket, proof=list(approvals().values())[:Q]), certificate)
+                  lambda: certificate() or len(approvals()) >= q)
+    if claim and not certificate() and len(approvals()) >= q:
+        await collect(dict(op="commit", ticket=ticket, proof=list(approvals().values())[:q]), certificate)
     proof = certificate()
-    state = "confirmed" if proof else "used" if len(used) >= Q else "denied" if len(denied) >= Q else "pending"
-    return dict(state=state, votes=proof or [], reached=len(participants), reserves=len(participants.intersection(order[Q:])))
+    state = "confirmed" if proof else "used" if len(used) >= q else "denied" if len(denied) >= q else "pending"
+    return dict(state=state, votes=proof or [], reached=len(participants), reserves=len(participants.intersection(order[q:])))
 
 
 def client():
@@ -302,7 +333,7 @@ def client():
     check(path.is_file() and not path.is_symlink() and path.stat().st_uid == 0 and not path.stat().st_mode & 0o022)
     net = Network(parse(path.read_bytes()))
     if request["op"] == "status":
-        return dict(root=net.root, keys=net.keys)
+        return dict(root=net.root, keys=net.keys, **({"period": net.period} if net.rotating else {}))
     check(request["op"] == "registry")
     q = request["value"]
     fields(q, "root", "name", "ticket")

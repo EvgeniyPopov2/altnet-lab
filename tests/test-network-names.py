@@ -9,7 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"browser/tor-browser/linux"))
 from name_witness import Witness, grant, initialize, public
-from network_names import CLAIM, Network, hashed, name_hash, query, signed
+from network_names import AUTO, REQUEST, ROTATED, CLAIM, Network, hashed, name_hash, query, signed, text
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
@@ -190,6 +191,133 @@ class TestNetworkNames(unittest.TestCase):
                        dict(key=self.rows[0]["key"]),dict(tls=self.rows[0]["tls"])):
             with self.assertRaises(ValueError):
                 Network(dict(version=2,members=self.rows[:-1]+[{**self.rows[-1],**update}]))
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Служба проверяющего требует права файлов Linux")
+class TestAutoNames(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.paths = [Path(tmp.name)/str(i) for i in range(8)]
+        self.rows = [dict(**initialize(p), host=f"200::{i+1}", port=17916, onion="a"*55+chr(97+i)+".onion")
+                     for i,p in enumerate(self.paths)]
+        self.net = Network(dict(version=3, period=60, members=self.rows))
+        self.w = [Witness(p, self.net) for p in self.paths]
+        self.addCleanup(lambda: [w.close() for w in self.w])
+        self.client = Local({w.key:w for w in self.w})
+        self.now = int(time.time())
+        self.root, self.device = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+
+    def ticket(self, name="arctic", root=None, device=None, now=None, **changes):
+        root, device = root or self.root, device or self.device
+        cert = dict(root=public(root),device=public(device))
+        owner = hashed(text(dict(crv="Ed25519",kty="OKP",x=cert["root"])))
+        claim = dict(net=self.net.root, name=name_hash(name), owner=owner, device=public(device),
+                     until=(now or self.now)+800, authority=signed(root,AUTO,cert))
+        claim.update(changes)
+        return signed(device, REQUEST, claim)
+
+    def test_admission_without_manual_grant(self):
+        ticket = self.ticket()
+        result = asyncio.run(query(self.net,self.client,"arctic",ticket))
+        self.assertEqual(len(result["votes"]),5)
+        self.assertEqual(asyncio.run(query(self.net,self.client,"other",self.ticket("other")))["state"],"used")
+        with self.assertRaises(ValueError):
+            grant(self.paths[0],self.net,hashed("manual"),public(self.device),self.now)
+
+    def test_root_binding_and_invalid_signature(self):
+        good = self.net.ticket(self.ticket(),self.now)
+        for token in [self.ticket(owner=hashed("victim")), self.ticket(net=hashed("foreign")),
+                      self.ticket(device=Ed25519PrivateKey.generate(),authority=good["authority"]),
+                      self.ticket(authority=good["authority"][:-5]+"abcxy"), self.ticket(until=self.now-1)]:
+            with self.assertRaises((ValueError,InvalidSignature)):
+                self.w[0].handle(dict(op="request",ticket=token),self.now)
+        self.assertEqual(self.w[0].db.execute("SELECT count(*) FROM grants").fetchone()[0],0)
+
+    def test_rotation_and_history_across_restart(self):
+        first = self.now
+        current = [w for w in self.w if self.net.active(w.key,self.net.epoch(first))]
+        idle = next(w for w in self.w if w not in current)
+        self.assertEqual(len(current),7)
+        request = dict(op="request", ticket=self.ticket())
+        self.assertEqual(idle.handle(request,first)["state"],"standby")
+        active = [w for w in current if self.net.active(w.key,self.net.epoch(first+60))]
+        retiring = next(w for w in current if w not in active)
+        proof = [w.handle(request,first)["votes"][0] for w in [retiring]+active[:4]]
+        commit = dict(op="commit", ticket=request["ticket"], proof=proof)
+        self.assertEqual(retiring.handle(commit,first+60)["state"],"standby")
+        signed_votes = [w.handle(commit,first+60)["votes"][0] for w in [idle]+active[:4]]
+        self.assertEqual(len({self.net.ballot(s)["witness"] for s in signed_votes}),5)
+        i = self.w.index(idle)
+        idle.close()
+        self.w[i] = Witness(self.paths[i],self.net)
+        self.assertEqual(self.w[i].page(0)[0][1],signed_votes[0])
+        for w in active[:4]:
+            self.w[i].absorb(w.key,w.page(0))
+        self.assertEqual(set(self.w[i].answer(name_hash("arctic"))),set(signed_votes))
+
+    def test_inactive_signature_and_pool_substitution(self):
+        w = self.w[0]
+        epoch = self.net.keys.index(w.key)
+        bad = signed(w.signer,ROTATED,w.value(name_hash("arctic"),hashed("someone"),0,1,epoch))
+        with self.assertRaises(ValueError):
+            self.net.ballot(bad)
+        different = Network(dict(version=3, period=86400, members=self.rows))
+        with self.assertRaises(ValueError):
+            different.ticket(self.ticket(),self.now)
+        with self.assertRaises(ValueError):
+            Network(dict(version=3, period=60, members=self.rows[:-1]+[self.rows[0]]))
+        with self.assertRaises(ValueError):
+            Network(dict(version=3, period=1, members=self.rows))
+
+    def test_auto_limits_across_restart(self):
+        i = next(i for i,w in enumerate(self.w) if self.net.active(w.key,self.net.epoch(self.now)))
+        w = self.w[i]
+        for j in range(4):
+            q = dict(op="request",ticket=self.ticket("arctic"+str(j),Ed25519PrivateKey.generate(),Ed25519PrivateKey.generate()))
+            self.assertEqual(w.handle(q,self.now)["state"],"ready")
+            self.assertEqual(w.handle(q,self.now)["state"],"ready")
+        w.close()
+        self.w[i] = Witness(self.paths[i],self.net)
+        q = dict(op="request",ticket=self.ticket())
+        self.assertEqual(self.w[i].handle(q,self.now)["state"],"denied")
+        self.assertEqual(self.w[i].handle(q,self.now+480)["state"],"ready")
+
+    def test_complete_cycle_and_all_two_failure_pairs(self):
+        from itertools import combinations
+        counts = dict.fromkeys(self.net.keys, 0)
+        base = self.net.epoch(self.now)
+        for epoch in range(base, base+8):
+            active = {k for k in counts if self.net.active(k,epoch)}
+            self.assertEqual(len(active),7)
+            for k in active:
+                counts[k] += 1
+            for missing in combinations(self.net.keys,2):
+                self.assertGreaterEqual(len(active.difference(missing)),self.net.q)
+        self.assertEqual(set(counts.values()),{7})
+        quorums = list(combinations(self.net.keys,self.net.q))
+        self.assertEqual(len(quorums),56)
+        self.assertEqual(min(len(set(a).intersection(b)) for a,b in combinations(quorums,2)),2)
+
+    def test_daily_admission_count_and_expiry(self):
+        w = next(w for w in self.w if self.net.active(w.key,self.net.epoch(self.now)))
+        for j in range(32):
+            now = self.now+480*(j//4)
+            ticket = self.ticket("daily"+str(j),Ed25519PrivateKey.generate(),Ed25519PrivateKey.generate(),now)
+            self.assertEqual(w.handle(dict(op="request",ticket=ticket),now)["state"],"ready")
+        for elapsed, state in [(480*8,"denied"),(86400,"ready")]:
+            now = self.now + elapsed
+            q = dict(op="request",ticket=self.ticket(now=now))
+            self.assertEqual(w.handle(q,now)["state"],state)
+
+    def test_partition_and_competing_owners(self):
+        k = self.net.keys
+        self.client.offline = set(k[:4])
+        self.assertEqual(asyncio.run(query(self.net,self.client,"arctic",self.ticket()))["state"],"pending")
+        self.client.offline = set(k[4:])
+        second = self.ticket(root=Ed25519PrivateKey.generate(),device=Ed25519PrivateKey.generate())
+        self.assertEqual(asyncio.run(query(self.net,self.client,"arctic",second))["state"],"pending")
+        self.assertFalse(any(w.page(0) for w in self.w))
 
 
 if __name__=="__main__":

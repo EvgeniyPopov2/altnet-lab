@@ -609,11 +609,11 @@ export class AccountService {
       throw Error("Некорректный ответ о доставке.");
     return result as {device:string;state:"pending"|"accepted"|"rejected"|"unknown"}[];
   }
-  async claimNetworkName(profile:Profile,root:string,name:string){
+  async claimNetworkName(profile:Profile,root:string,name:string,automatic=false){
     const live=this.requireLive(),signal=this.begin();
     checkProfile(profile);
     if(this.syncProfile()!==profile)throw Error(closed);
-    const token=await cryptoAccount.claimNetworkName(live.session,profile,root,name);
+    const token=await cryptoAccount.claimNetworkName(live.session,profile,root,name,automatic);
     await this.fresh(live,signal);
     if(this.syncProfile()!==profile)throw Error(closed);
     return token;

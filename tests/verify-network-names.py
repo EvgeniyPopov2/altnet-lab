@@ -16,7 +16,7 @@ base = "/opt/altnet-browser/Browser/altnet-linux"
 intro = f"import sys,os,json,time;sys.path.insert(0,{base!r});os.umask(0o077)\n"
 
 # Один случайный клиент авторизации, только на node1. Личные ключи не запрашиваем.
-# Управляющее соединение держит по два временных onion без Detach. При закрытии они исчезают.
+# Управляющее соединение держит временные onion без Detach. При закрытии они исчезают.
 control = intro + r"""
 import base64,socket,select
 from pathlib import Path
@@ -34,7 +34,7 @@ send(base64.b32encode(key.public_key().public_bytes(s.Encoding.Raw,s.PublicForma
 public=json.loads(sys.stdin.readline()).encode()
 assert __import__('re').fullmatch(b'[A-Z2-7]{52}',public)
 hosts=[]
-for port in (17916,17917):
+for port in range(17916,17916+count):
  reply=command(stream,b'ADD_ONION NEW:ED25519-V3 Flags=V3Auth,DiscardPK MaxStreams=8 ClientAuthV3='+public+b' Port=443,127.0.0.1:'+str(port).encode())
  hosts.append(next(line[10:].decode()+'.onion' for line in reply.splitlines() if line.startswith(b'ServiceID=')))
 send(hosts)
@@ -75,11 +75,11 @@ def stop(k):
  p.terminate()
  p.wait(8)
 active={}
-send([dict(**json.loads(subprocess.check_output(script(k,'init'))),host=mesh_address()[1],port=17916+k) for k in range(2)])
+send([dict(**json.loads(subprocess.check_output(script(k,'init'))),host=mesh_address()[1],port=17916+k) for k in range(count)])
 conf.write_text(sys.stdin.readline())
 net=Network(parse(conf.read_bytes()))
 try:
- for k in range(2):start(k)
+ for k in range(count):start(k)
  send(net.root)
  while select.select([sys.stdin],[],[],930)[0]:
   line=sys.stdin.readline()
@@ -88,13 +88,22 @@ try:
   op=q['op']
   if op=='done':break
   if op=='grant':
-   for k in range(2):grant(root/str(k),net,q['owner'],q['device'],int(time.time()))
+   for k in range(count):grant(root/str(k),net,q['owner'],q['device'],int(time.time()))
+  elif op=='pause':
+   stop(q["seat"])
+  elif op=='recover':
+   k=q["seat"]
+   assert k not in active
+   index=root/str(k)/'replica.sqlite'
+   assert index.is_file()
+   index.rename(index.with_suffix('.before'))
+   start(k)
   elif op=='stop':
-   for k in range(2):stop(k)
+   for k in range(count):stop(k)
   elif op=='restore':
    assert not active
    # Модель утраты двух индексов, подписывающие журналы не трогаем.
-   for k in range(2):
+   for k in range(count):
     index=root/str(k)/'replica.sqlite'
     assert index.is_file()
     index.rename(index.with_suffix('.before'))
@@ -119,11 +128,14 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 def send(v):print(text(v),flush=True)
 net=Network(parse(Path("network.json").read_bytes()))
 key=Ed25519PrivateKey.generate()
-owner=hashed(public(key))
+root=Ed25519PrivateKey.generate()
+owner=hashed(text(dict(crv="Ed25519",kty="OKP",x=public(root))))
+auth=signed(root,AUTO,dict(root=public(root),device=public(key)))
 send(dict(owner=owner,device=public(key)))
 for line in sys.stdin:
  q=json.loads(line)
  if q["op"]=="done":break
+ if q['op']=='clock':send(int(time.time()));continue
  if q["op"]=="probe":
   async def probe():
    t=Transport(net,q["profile"])
@@ -137,11 +149,13 @@ for line in sys.stdin:
   send(asyncio.run(probe()))
   continue
  name=q['name']
- token=signed(key,CLAIM,dict(net=net.root,owner=owner,device=public(key),name=name_hash(name),
-                              until=int(time.time())+WINDOW)) if q["op"]=="register" else None
+ body=dict(net=net.root,owner=owner,device=public(key),name=name_hash(name),until=int(time.time())+WINDOW)
+ if net.rotating:body["authority"]=auth
+ token=signed(key,REQUEST if net.rotating else CLAIM,body) if q["op"]=="register" else None
  result=asyncio.run(query(net,Transport(net,q["profile"]),name,token))
  votes=[net.ballot(t) for t in result.pop("votes")]
- send(dict(**result,owners=list(set(v["owner"] for v in votes)),votes=len(votes)))
+ send(dict(**result,owners=list(set(v["owner"] for v in votes)),votes=len(votes),
+           epochs=[v.get("epoch",0) for v in votes]))
 """
 
 class Agent:
@@ -181,8 +195,9 @@ def step(msg):
     print(msg,flush=True)
 
 
-def trial(out,sha,ui):
-    result=dict(package=sha)
+def trial(out,sha,ui,rotate):
+    counts=[2,3,3] if rotate else [2,2,2]
+    result=dict(package=sha,automatic=rotate,validators=sum(counts))
     with ExitStack() as stack:
         connections=[stack.enter_context(closing(ssh(i))) for i in (1,2,3)]
         homes=[]
@@ -192,58 +207,79 @@ def trial(out,sha,ui):
             assert re.fullmatch('/dev/shm/altnet-names[.][a-zA-Z0-9]{8}',home)
             homes.append(home)
             stack.callback(cleanup,c,home)
-        tor=[Agent(stack,c,h,control,True) for c,h in zip(connections,homes)]
+        def agents(source, privileged=False):
+            return [Agent(stack,c,h,"count="+str(count)+"\n"+source,privileged)
+                    for c,h,count in zip(connections,homes,counts)]
+        tor=agents(control, True)
         auth=[a.read() for a in tor][0]
         for a in tor:a.send(auth)
         hosts=[host for a in tor for host in a.read()]
-        assert len(set(hosts))==6
+        assert len(set(hosts))==sum(counts)
         for i,a in enumerate(tor):
             a.send(hosts if not i else [])
             assert a.read()
         began=time.monotonic()
         step("private onions ready")
-        services=[Agent(stack,c,h,supervisor) for c,h in zip(connections,homes)]
+        services=agents(supervisor)
         members=[row for a in services for row in a.read()]
         for host,row in zip(hosts,members):row["onion"]=host
-        config=dict(version=2,members=members)
+        config=dict(version=3,period=60,members=members) if rotate else dict(version=2,members=members)
         for a in services:a.send(config)
         assert len({a.read() for a in services})==1
         time.sleep(3)
-        assert all(a.call("status")==[0,0] for a in services)
+        assert all(a.call("status")==[0]*count for a,count in zip(services,counts))
         users=[Agent(stack,c,h,client) for c,h in zip(connections,homes)]
         people=[a.read() for a in users]
-        step("six validators ready")
+        step("validators ready")
         def permit(p):
+            assert not rotate
             for a in services:assert a.call("grant",**p)
         def submit(user,name="evgeniy",op="register",profile="fast"):
             return users[user].call(op,name=name,profile=profile)
-        for _ in range(3):
-            rejected=submit(1)
-            if rejected["state"]=="denied":break
-        if rejected["state"]!="denied":step(submit(1,op="probe"))
-        assert rejected["state"]=="denied",rejected["reached"]
-        permit(people[1])
-        permit(people[2])
-        result["admission"]=True
-        # Четыре голоса на трёх ВМ. Хотя бы на одной есть два основных проверяющих.
+        if not rotate:
+            for _ in range(3):
+                rejected=submit(1)
+                if rejected["state"]=="denied":break
+            assert rejected["state"]=="denied",rejected["reached"]
+            permit(people[1])
+            permit(people[2])
         sys.path.insert(0,str(repo/"browser/tor-browser/linux"))
-        from network_names import hashed,name_hash
-        order=sorted(range(6),key=lambda i:hashed(name_hash("evgeniy")+members[i]["key"]))
-        offline=next(i for i in (2,1,0) if i*2 in order[:4] and i*2+1 in order[:4])
-        other=next(i for i in (1,2) if i!=offline)
-        assert services[offline].call("stop")
+        from network_names import Network,hashed,name_hash
+        net=Network(config)
+        if rotate:
+            # Отключаем две действующие службы до заявки. Выбираем их по порядку обращения.
+            now=users[1].call("clock")
+            if now%60>42:time.sleep(62-now%60)
+            epoch=net.epoch(users[1].call("clock"))
+            order=sorted(range(8),key=lambda i:(not net.active(members[i]["key"],epoch),
+                         hashed(name_hash("evgeniy")+members[i]["key"])))
+            both=[]
+            for i,count in enumerate(counts):
+                both.extend([(i,k) for k in range(count)])
+            removed=[both[j] for j in order[:2]]
+            for i,k in removed:assert services[i].call("pause",seat=k)
+            offline,other=0,1
+        else:
+            order=sorted(range(6),key=lambda i:hashed(name_hash("evgeniy")+members[i]["key"]))
+            offline=next(i for i in (2,1,0) if i*2 in order[:4] and i*2+1 in order[:4])
+            other=next(i for i in (1,2) if i!=offline)
+            assert services[offline].call("stop")
         step("two witnesses stopped")
         r=submit(1)
-        assert r["votes"]==4 and r["owners"]==[people[1]["owner"]] and r["reserves"]==2,r["state"]
-        result.update(offline=offline+1,spares=r["reserves"],quorum=r["votes"])
+        assert r["votes"]==net.q and r["owners"]==[people[1]["owner"]] and r["reserves"]>=2,r["state"]
+        result["admission"]=True
+        result.update(offline=2,spares=r["reserves"],quorum=r["votes"])
         assert submit(1,"another")["state"]=="used"
         assert submit(2)["owners"]==r["owners"]
         result.update(onePerProfile=True,noTakeover=True)
-        assert services[offline].call("restore")
+        if rotate:
+            for i,k in removed:assert services[i].call("recover",seat=k)
+        else:
+            assert services[offline].call("restore")
         deadline=time.monotonic()+110
         while time.monotonic()<deadline:
             time.sleep(4)
-            if all(a.call('status')==[1,1] for a in services):break
+            if all(a.call("status")==[1]*count for a,count in zip(services,counts)):break
         else:raise TimeoutError("index rebuild")
         step("two replicas recovered")
         result["recovered"]=True
@@ -254,7 +290,17 @@ def trial(out,sha,ui):
         result["minorityReadOnly"]=True
         step("minority read-only")
         for i in (other,offline):assert services[i].call("restore")
-        time.sleep(max(5,60-(time.monotonic()-began)))
+        time.sleep(max(5,65-(time.monotonic()-began)))
+        if rotate:
+            now=users[0].call("clock")
+            if net.epoch(now)==epoch:time.sleep(62-now%60)
+            # Участник без имени успешно получает его после смены состава.
+            fresh=submit(0,"boreal")
+            assert fresh["votes"]==net.q and fresh["owners"]==[people[0]["owner"]]
+            assert min(fresh["epochs"])>max(r["epochs"]) and min(fresh["epochs"])%8!=epoch%8
+            assert submit(2)["owners"]==r["owners"]
+            result["rotationPreservedNames"]=True
+            step("new validators active, original name retained")
         for _ in range(3):
             torResult=submit(0,op="get",profile="anon")
             if torResult["owners"]==r["owners"]:break
@@ -262,10 +308,19 @@ def trial(out,sha,ui):
         result["sameOwnerViaTor"]=True
         step("Tor and Yggdrasil agree")
         if ui:
+            # Временные onion-адреса только что созданы. Один найденный адрес достаточен
+            # для чтения, но для новой записи нужно дождаться публикации остальных.
+            for attempt in range(5):
+                probes=submit(0,op="probe",profile="anon")
+                ready=sum(item in ("record","unknown") for item in probes)
+                step(f"onion endpoints ready {ready}/{sum(counts)}")
+                if ready>=net.q+1:break
+                if attempt<4:time.sleep(6)
+            result["reachableOnions"]=ready
             result["expected"]=r["owners"][0]
             native(out,connections[0],config,permit,result)
             check=submit(2,"aurora","get")
-            assert check["votes"]==4 and check["owners"]==[result.pop("registeredOwner")] and check["owners"]!=r["owners"]
+            assert check["votes"]==net.q and check["owners"]==[result.pop("registeredOwner")] and check["owners"]!=r["owners"]
             result["torRegistrationSeenFast"]=True
         step("verified")
     return result
@@ -310,15 +365,21 @@ print(home)
             def ack(value):
                 i.write((value+"\n").encode())
                 i.flush()
-            approval=receive()["grant"]
-            result["registeredOwner"]=approval["owner"]
-            permit(approval)
-            ack("approved")
+            first=receive()
+            if result["automatic"]:
+                assert first=={"automatic":True}
+                ack("automatic")
+            else:
+                approval=first["grant"]
+                result["registeredOwner"]=approval["owner"]
+                permit(approval)
+                ack("approved")
             step("native admission")
             record=receive()["match"]
             assert record==result.pop("expected")
             ack("match")
             step("native lookup")
+            if result["automatic"]:result["registeredOwner"]=receive()["owner"]
             status=receive()
             assert len(status)==13 and all(status.values()) and o.channel.recv_exit_status()==0
             result["native"]=status
@@ -339,14 +400,15 @@ shutil.rmtree(p)""")
 
 
 if __name__=="__main__":
-    if not __debug__ or len(sys.argv) not in (2,3) or sys.argv[2:] not in ([],["--ui"]):
-        raise SystemExit("Нужен каталог проверки и необязательный --ui")
+    if not __debug__ or len(sys.argv)<2 or set(sys.argv[2:])-{"--ui","--legacy"}:
+        raise SystemExit("Нужен каталог проверки, дополнительно можно указать --ui и --legacy")
     out=Path(sys.argv[1]).resolve(strict=True)
     sha=json.loads((out/"manifest.json").read_text())["package"]
     assert re.fullmatch("[a-f0-9]{64}",sha)
     with tempfile.TemporaryDirectory(dir=out) as folder:
         (Path(folder)/"node-v24.13.0-linux-x64.tar.xz").hardlink_to(out/"node-v24.13.0-linux-x64.tar.xz")
         lab["prepare"](Path(folder))
-        report=trial(out,sha,"--ui" in sys.argv)
-    (out/("network-ui.json" if "--ui" in sys.argv else "network.json")).write_text(json.dumps(report,indent=2))
+        report=trial(out,sha,"--ui" in sys.argv,"--legacy" not in sys.argv)
+    suffix="-legacy" if "--legacy" in sys.argv else ""
+    (out/(("network-ui" if "--ui" in sys.argv else "network")+suffix+".json")).write_text(json.dumps(report,indent=2))
     print("ok")

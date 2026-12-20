@@ -13,7 +13,7 @@ const css=readFileSync(join(assets,readdirSync(assets).find(n=>/^index-.*\.css$/
 const fixture=String.raw`
 import {createRoot} from "react-dom/client";
 import ProfileMail from "./src/screens/ProfileMail";
-import {fingerprint,keypair} from "./src/core/identity/accountCrypto";
+import {digest,fingerprint,keypair} from "./src/core/identity/accountCrypto";
 const id="a".repeat(64),device="b".repeat(64),issuer="c".repeat(64);
 const me={id,primary:true,mailName:"mayak",callsign:"Маяк",deviceId:"d".repeat(64),devices:[{id:"d".repeat(64),label:"Тест",key:""}],contacts:[{id:issuer,mailName:"evgeniy",callsign:"Север",devices:[{id:device,label:"Ноутбук"}]}]};
 const root=createRoot(document.querySelector("#root"));
@@ -28,6 +28,14 @@ window.lab.addWitnesses=async()=>{
  }
 };
 window.lab.draw("anon");
+window.lab.enableRotation=async()=>{
+ const keys=(await Promise.all(Array.from({length:8},async()=>(await keypair()).x))).sort();
+ const period=86400;
+ const code=await digest(JSON.stringify(["altnet-global-names-v3",period,keys]));
+ window.lab.registry={root:code,keys,period};
+ window.lab.profiles={};
+ root.render(<ProfileMail key="rotation" profile="anon" me={me}/>);
+};
 `;
 const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
  write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"},
@@ -51,7 +59,7 @@ const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},plat
  const lab=window.lab;
  return {data:lab.profiles[p]??JSON.stringify({owner,device,v:1,deleted:{},rows:p==="anon"?lab.rows:[]}),
  check:()=>signal.throwIfAborted(),save:async s=>{lab.profiles[p]=s}}}};`:
- 'export const workspaceRecords=()=>({linuxSites:true});'}));
+ 'export const workspaceRecords=()=>({linuxSites:true,globalNames:!!window.lab.registry,batch:async()=>[window.lab.registry]});'}));
  }}]});
 for(const engine of [chromium,firefox]){
  const browser=await engine.launch({headless:true});
@@ -276,6 +284,23 @@ for(const engine of [chromium,firefox]){
   await to.fill("evgeniy@mail.alt");
   assert.ok(await button("Проверить имя в реестре").isVisible());
   assert.ok(await button("Отправить").isDisabled());
+  await page.evaluate(()=>window.lab.enableRotation());
+  await text("Карта экспедиции").waitFor();
+  await button("Настройки почты").click();
+  await settingsTab("Ящики");
+  await page.locator("[data-auto-admission]").waitFor({state:"attached"});
+  assert.equal(await page.locator("[data-name-registry]").count(),0);
+  assert.equal(await page.locator("[data-network-names] details code").count(),1);
+  await page.getByLabel("Короткое имя почты").fill("astra");
+  assert.ok(await button("Подписать адрес").isDisabled());
+  await button("Зарегистрировать имя").click();
+  const confirm=page.locator("[data-confirm-name]");
+  await confirm.evaluate(el=>el.scrollIntoView({block:"center"}));
+  assert.equal(await confirm.locator("bdi").innerText(),"astra@mail.alt");
+  await shot("rotation");
+  await confirm.getByRole("button",{name:"Отмена"}).click();
+  assert.equal(await confirm.count(),0);
+  assert.ok(await button("Подписать адрес").isDisabled());
   assert.deepEqual(errors,[]);
   console.log(engine.name(),width,"OK");
   await page.close();

@@ -5,7 +5,7 @@ import {workspaceRecords} from "../nativeWorkspaceRecords";
 import {validId} from "./letter";
 import type {MailBook} from "./mailbox";
 
-type Root={root:string;keys:string[]};
+type Root={root:string;keys:string[];period?:number};
 type RecordProof={name:string;owner:string;votes:string[]};
 export type NetworkBook=Root&{records:RecordProof[]};
 const invalid="Не удалось проверить подписи общего реестра.";
@@ -13,17 +13,20 @@ const scope="altnet-name-witness-v2+jws";
 const label=(name:string)=>digest("altnet-mail-name-v2/"+name);
 
 export async function inspectRoot(config:Root){
-  fields(config,["keys","root"]);
-  requireValue(Array.isArray(config.keys)&&config.keys.length===6&&new Set(config.keys).size===6,invalid);
+  const rotation=config.period!==undefined;
+  fields(config,rotation?["keys","root","period"]:["keys","root"]);
+  requireValue(!rotation||config.period===60||config.period===86400,invalid);
+  const size=rotation?8:6;
+  requireValue(Array.isArray(config.keys)&&config.keys.length===size&&new Set(config.keys).size===size,invalid);
   config.keys.forEach(key=>binaryString(key,32));
   const keys=[...config.keys].sort();
-  const root=await digest(JSON.stringify(["altnet-global-names-v2",keys]));
+  const root=await digest(JSON.stringify(rotation?["altnet-global-names-v3",config.period,keys]:["altnet-global-names-v2",keys]));
   requireValue(root===config.root,invalid);
-  return {keys,root};
+  return rotation?{keys,root,period:config.period}:{keys,root};
 }
 
 export async function inspectProof(net:Root,name:string,votes:string[]):Promise<RecordProof>{
-  requireValue(validMailName(name)&&Array.isArray(votes)&&votes.length===4,invalid);
+  requireValue(validMailName(name)&&Array.isArray(votes)&&votes.length===(net.period?5:4),invalid);
   const mark=await label(name);
   const seen=new Set<string>();
   let owner="";
@@ -31,8 +34,10 @@ export async function inspectProof(net:Root,name:string,votes:string[]):Promise<
     requireValue(typeof token==="string"&&token.length<1600,invalid);
     const {witness}=readUnverified(token) as {witness:string};
     requireValue(net.keys.includes(witness)&&!seen.has(witness),invalid);
-    const v=await verify(scope,token,witness);
-    fields(v,["net","witness","name","owner","until","seq"]);
+    const v=await verify(net.period?"altnet-name-witness-v3+jws":scope,token,witness);
+    fields(v,["net","witness","name","owner","until","seq",...(net.period?["epoch"]:[])]);
+    if(net.period)requireValue(typeof v.epoch==="number"&&Number.isSafeInteger(v.epoch)&&
+      v.epoch>=0&&net.keys[v.epoch%net.keys.length]!==witness,invalid);
     requireValue(v.net===net.root&&v.witness===witness&&v.name===mark&&v.until===0&&
       typeof v.seq==="number"&&Number.isSafeInteger(v.seq)&&v.seq>0&&typeof v.owner==="string"&&
       validId(v.owner)&&(!owner||v.owner===owner),invalid);
@@ -75,14 +80,14 @@ export function networkNames(profile:Profile,owner:string,check:()=>void,snapsho
     }
     pending=true;
     try{
-      const ticket=register?await accountService.claimNetworkName(profile,net.root,name):null;
+      const ticket=register?await accountService.claimNetworkName(profile,net.root,name,!!net.period):null;
       check();
       const [reply]=await api.batch("name-registry",[{op:"registry",key:profile,value:{root:net.root,name,ticket}}]);
       check();
       fields(reply,["state","votes","reached","reserves"]);
-      if(reply.state==="denied")throw Error("Для регистрации нужен допуск четырёх проверяющих.");
+      if(reply.state==="denied")throw Error(net.period?"Проверяющие временно ограничили выдачу допусков. Повторите попытку позже.":"Для регистрации нужен допуск четырёх проверяющих.");
       if(reply.state==="used")throw Error("У профиля уже есть зарегистрированное имя.");
-      if(reply.state!=="confirmed")throw Error("Четырёх подписей пока нет. Повторите проверку позже. Имя может быть занято.");
+      if(reply.state!=="confirmed")throw Error("Подписей пока недостаточно. Повторите проверку позже. Имя может быть занято.");
       const record=await inspectProof(net,name,reply.votes as string[]);
       await update(book=>{
         check();

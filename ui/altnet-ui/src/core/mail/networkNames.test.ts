@@ -1,5 +1,6 @@
 import {afterEach,describe,expect,it,vi} from "vitest";
-import {digest,keypair,sign} from "../identity/accountCrypto";
+import {digest,keypair,sign,fingerprint,readUnverified,verify,lockOf,open,seal} from "../identity/accountCrypto";
+import {createAccount,unlockAccount,lockAccount,claimNetworkName,recoverAccount,exportBackup} from "../identity/account";
 import * as native from "../nativeWorkspaceRecords";
 import {inspectProof,inspectRoot,loadNetwork,networkNames} from "./networkNames";
 import {registryGuard} from "./nameRegistry";
@@ -20,6 +21,66 @@ async function setup(){
 afterEach(()=>vi.restoreAllMocks());
 
 describe("Общий реестр сети",()=>{
+  it("автодопуск подтверждает ключ профиля, включая перезапуск и восстановление",async()=>{
+    const options={name:"Мира",callsign:"Астра",deviceName:"Станция",password:"длинный пароль 1234"};
+    const made=await createAccount(options);
+    const unlocked=await unlockAccount(made.vault,options.password);
+    const restored=await recoverAccount({...options,backup:made.backup,recoveryCode:made.recoveryCode});
+    for(const session of [made.session,unlocked,restored.session]){
+      for(const p of ["fast","anon"] as const){
+        const token=await claimNetworkName(session,p,"1".repeat(64),"arctic",true);
+        expect(token.length).toBeLessThan(1600);
+        const t=readUnverified(token) as {authority:string;device:string;owner:string};
+        expect(await verify("altnet-name-request-v3+jws",token,t.device)).toEqual(t);
+        const cert=readUnverified(t.authority) as {root:string;device:string};
+        expect(await verify("altnet-name-authority-v3+jws",t.authority,cert.root)).toEqual({root:cert.root,device:t.device});
+        expect(await fingerprint(cert.root)).toBe(t.owner);
+        expect(t.owner).toBe(session.personas[p].id);
+        expect(await fingerprint(t.device)).toBe(session.deviceIds[p]);
+        expect(Object.keys(t).sort()).toEqual(["authority","device","name","net","owner","until"]);
+      }
+      lockAccount(session);
+      await expect(claimNetworkName(session,"fast","1".repeat(64),"arctic",true)).rejects.toThrow();
+    }
+  });
+  it("выдаёт допуск старому профилю только после локальной проверки кода при резервном копировании",async()=>{
+    const password="пароль проверки старого профиля";
+    const made=await createAccount({name:"Мира",callsign:"Астра",deviceName:"Станция",password});
+    const typ="altnet-account-v1+jwe";
+    const lock=await lockOf(typ,made.vault,password);
+    const local=JSON.parse(await open(typ,made.vault,lock.key,true));
+    delete local.nameAuthority;
+    lockAccount(made.session);
+    const vault=await seal(typ,JSON.stringify(local),lock.key,lock.salt);
+    const old=await unlockAccount(vault,password);
+    const claim=()=>claimNetworkName(old,"anon","1".repeat(64),"arctic",true);
+    try{
+      await expect(claim()).rejects.toThrow("резервную копию");
+      await expect(exportBackup(old,"неверный код")).rejects.toThrow();
+      await expect(claim()).rejects.toThrow("резервную копию");
+      await exportBackup(old,made.recoveryCode);
+      const token=await claim();
+      expect((readUnverified(token) as {owner:string}).owner).toBe(old.personas.anon.id);
+    }finally{lockAccount(old);}
+  });
+  it("после смены допускает старые решения, но не голос отдыхающего участника",async()=>{
+    const signers=await Promise.all(Array.from({length:8},()=>keypair()));
+    const keys=signers.map(k=>k.x).sort(),period=86400;
+    const root=await digest(JSON.stringify(["altnet-global-names-v3",period,keys]));
+    const net=await inspectRoot({keys,period,root});
+    await expect(inspectRoot({...net,period:60})).rejects.toThrow();
+    const name="arctic",mark=await digest("altnet-mail-name-v2/"+name);
+    const vote=(index:number,epoch:number)=>sign("altnet-name-witness-v3+jws",{
+      net:root,witness:keys[index],epoch,owner:"1".repeat(64),name:mark,until:0,seq:1
+    },signers.find(k=>k.x===keys[index])!);
+    const votes=await Promise.all([1,2,3,4,5].map(i=>vote(i,8)));
+    const proof=await inspectProof(net,name,votes);
+    await expect(inspectProof(net,name,votes.slice(0,4))).rejects.toThrow();
+    await expect(inspectProof(net,name,[await vote(0,8),...votes.slice(1)])).rejects.toThrow();
+    const api=vi.spyOn(native,"workspaceRecords");
+    api.mockReturnValue({globalNames:true,batch:async()=>[net]});
+    expect((await loadNetwork("anon",{...net,records:[proof]}))?.records[0]).toEqual(proof);
+  });
   it("доверяет только составу установленного клиента и перепроверяет подписи после открытия",async()=>{
     const {net,owner,name,votes}=await setup();
     const api=vi.spyOn(native,"workspaceRecords");

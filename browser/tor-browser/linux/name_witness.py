@@ -17,7 +17,7 @@ from cryptography.x509.oid import NameOID
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from network_names import (LIMIT, Q, VOTE, Network, Transport, check, decode, encode, fields,
+from network_names import (LIMIT, Network, Transport, check, decode, encode, fields,
                            is_hash, parse, signed, text)
 
 
@@ -81,7 +81,7 @@ def guard(path, net):
 
 def grant(path, net, owner, device, now):
     # После независимой сверки карточки разрешение привязано к одному ключу на 48 часов.
-    check(is_hash(owner) and len(decode(device)) == 32)
+    check(not net.rotating and is_hash(owner) and len(decode(device)) == 32)
     db, _ = guard(path, net)
     try:
         with db:
@@ -95,6 +95,20 @@ def grant(path, net, owner, device, now):
         db.close()
 
 
+def admit(db, owner, device, now):
+    # Вызывается внутри той же транзакции, что временный или окончательный голос.
+    # Повторный запрос с той же парой не расходует квоту и не продлевает срок.
+    db.execute("DELETE FROM grants WHERE issued<?", (now-172800,))
+    row = db.execute("SELECT owner,device,issued FROM grants WHERE owner=? OR device=?", (owner, device)).fetchone()
+    if row:
+        return row[:2] == (owner, device) and row[2] <= now
+    for seconds, maximum in ((300, 4), (86400, 32)):
+        if db.execute("SELECT count(*) FROM grants WHERE issued>?", (now-seconds,)).fetchone()[0] >= maximum:
+            return False
+    db.execute("INSERT INTO grants VALUES(?,?,?)", (owner, device, now))
+    return True
+
+
 class Witness:
     def __init__(self, path, net):
         self.net = net
@@ -102,7 +116,8 @@ class Witness:
         self.signer = ser.load_pem_private_key((path/"vote.pem").read_bytes(), password=None)
         check(public(self.signer) == self.key)
         for seq, name, owner, token in self.db.execute("SELECT seq,name,owner,token FROM log"):
-            check(net.ballot(token) == self.value(name, owner, 0, seq))
+            v = net.ballot(token)
+            check(v == self.value(name, owner, 0, seq, v.get("epoch", 0)))
         self.restore(path)
 
     def restore(self, path):
@@ -144,8 +159,9 @@ class Witness:
         self.copy.close()
         self.db.close()
 
-    def value(self, name, owner, until, seq=0):
-        return dict(net=self.net.root, witness=self.key, name=name, owner=owner, until=until, seq=seq)
+    def value(self, name, owner, until, seq=0, epoch=0):
+        return dict(net=self.net.root, witness=self.key, name=name, owner=owner, until=until, seq=seq,
+                    **({"epoch": epoch} if self.net.rotating else {}))
 
     def cursor(self, key):
         return self.copy.execute("SELECT coalesce(max(seq),0) FROM votes WHERE witness=?", (key,)).fetchone()[0]
@@ -174,7 +190,7 @@ class Witness:
         votes = {}
         for owner, token in rows:
             votes.setdefault(owner, []).append(token)
-        return next((v[:Q] for v in votes.values() if len(v) >= Q), [])
+        return next((v[:self.net.q] for v in votes.values() if len(v) >= self.net.q), [])
 
     def handle(self, request, now, member=False):
         op = request["op"]
@@ -208,8 +224,14 @@ class Witness:
                 return dict(state="unknown", votes=[])
             if db.execute("SELECT 1 FROM log WHERE owner=?", (owner,)).fetchone():
                 return dict(state="used", votes=[])
-            if not db.execute("SELECT 1 FROM grants WHERE owner=? AND device=? AND issued BETWEEN ? AND ?",
-                              (owner, claim["device"], now-172800, now)).fetchone():
+            epoch = self.net.epoch(now)
+            if not self.net.active(self.key, epoch):
+                return dict(state="standby", votes=[])
+            if op == "commit":
+                self.net.attest(request["proof"], claim)
+            if not self.net.rotating and not db.execute(
+                    "SELECT 1 FROM grants WHERE owner=? AND device=? AND issued BETWEEN ? AND ?",
+                    (owner, claim["device"], now-172800, now)).fetchone():
                 return dict(state="denied", votes=[])
             db.execute("DELETE FROM locks WHERE until<=?", (now,))
             if op == "request":
@@ -217,16 +239,20 @@ class Witness:
                 if lock:
                     if lock[:2] != (name, owner) or lock[2] > until:
                         return dict(state="busy", votes=[])
-                    if lock[2] == until:
+                    if lock[2] == until and self.net.ballot(lock[3]).get("epoch", 0) == epoch:
                         return dict(state="ready", votes=[lock[3]])
                     # Только свежая подпись того же допущенного владельца для того же имени.
+                if self.net.rotating and not admit(db, owner, claim["device"], now):
+                    return dict(state="denied", votes=[])
+                if lock:
                     db.execute("DELETE FROM locks WHERE name=? AND owner=?", (name, owner))
-                token = signed(self.signer, VOTE, self.value(name, owner, until))
+                token = signed(self.signer, self.net.vote_type, self.value(name, owner, until, epoch=epoch))
                 db.execute("INSERT INTO locks VALUES(?,?,?,?)", (name, owner, until, token))
                 return dict(state="ready", votes=[token])
-            self.net.attest(request["proof"], claim)
+            if self.net.rotating and not admit(db, owner, claim["device"], now):
+                return dict(state="denied", votes=[])
             seq = db.execute("SELECT coalesce(max(seq),0)+1 FROM log").fetchone()[0]
-            token = signed(self.signer, VOTE, self.value(name, owner, 0, seq))
+            token = signed(self.signer, self.net.vote_type, self.value(name, owner, 0, seq, epoch))
             db.execute("INSERT INTO log(name,owner,token) VALUES(?,?,?)", (name, owner, token))
             db.execute("DELETE FROM locks WHERE owner=? OR name=?", (owner, name))
         # Никакой подписи наружу до успешной фиксации транзакции.
@@ -319,7 +345,7 @@ def main():
         for file in ("guard", "replica"):
             check((path/(file+".sqlite")).is_file())
         db = sqlite3.connect("file:"+str(path/"replica.sqlite")+"?mode=ro", uri=True)
-        names = db.execute("SELECT count(*) FROM (SELECT name,owner FROM votes GROUP BY name,owner HAVING count(*)>=?)", (Q,))
+        names = db.execute("SELECT count(*) FROM (SELECT name,owner FROM votes GROUP BY name,owner HAVING count(*)>=?)", (net.q,))
         print(text(dict(network=net.root, confirmed=names.fetchone()[0])))
         db.close()
 

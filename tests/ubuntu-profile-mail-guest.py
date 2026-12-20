@@ -113,9 +113,15 @@ try:
                     phase="network-discover"
                     selector="[data-network-names]"
                     see(selector)
-                    key=browser.panel("return win.document.querySelector(args[0]+' details code:last-child').textContent",selector)
-                    print(json.dumps({"grant":json.loads(key)}),flush=True)
-                    assert sys.stdin.readline().strip()=="approved"
+                    automatic=browser.panel("return !!win.document.querySelector(args[0]+' [data-auto-admission]')",selector)
+                    if automatic:
+                        assert browser.panel("return win.document.querySelectorAll(args[0]+' details code').length===1",selector)
+                        print(json.dumps({"automatic":True}),flush=True)
+                        assert sys.stdin.readline().strip()=="automatic"
+                    else:
+                        key=browser.panel("return win.document.querySelector(args[0]+' details code:last-child').textContent",selector)
+                        print(json.dumps({"grant":json.loads(key)}),flush=True)
+                        assert sys.stdin.readline().strip()=="approved"
                     phase="network-lookup"
                     click(browser,'.im-claim input')
                     subprocess.run(["xdotool","type","--clearmodifiers","--delay","45","evgeniy"],check=True,capture_output=True,timeout=12)
@@ -123,7 +129,7 @@ try:
                     def status():
                         error=browser.panel("return win.document.querySelector(args[0]+' [role=alert]')?.textContent||''",selector)
                         if error:
-                            labels=["Четырёх подписей","Для регистрации нужен допуск","Не удалось проверить подписи","У профиля уже","Нужно основное","Проверьте имя","Сначала","Хранилище","Не удалось","Профиль","Некоррект"]
+                            labels=["Подписей пока недостаточно","Для регистрации нужен допуск","Не удалось проверить подписи","У профиля уже","Нужно основное","Проверьте имя","Сначала","Хранилище","Не удалось","Профиль","Некоррект"]
                             checks["errorKind"]=next((i for i,prefix in enumerate(labels) if error.startswith(prefix)),len(labels))
                             raise RuntimeError("Реестр отклонил запрос")
                         return browser.panel("return win.document.querySelector(args[0]+' [role=status] code')?.textContent||''",selector)
@@ -140,7 +146,11 @@ try:
                     assert browser.panel("return win.document.querySelector(args[0]+' bdi').textContent===args[1]",confirm,target)
                     click(browser,confirm+" button.pm-primary")
                     wait(status,phase,115)
-                    assert status()==json.loads(key)["owner"]
+                    if automatic:
+                        assert browser.panel("return win.document.querySelector(args[0]+' [role=status] b').textContent.includes('пятью')",selector)
+                        print(json.dumps({"owner":status()}),flush=True)
+                    else:
+                        assert status()==json.loads(key)["owner"]
                     assert browser.panel("return !win.document.querySelector('.im-claim .pm-primary').disabled")
                     checks["ownerBound"]=True
                     phase="network-sign"

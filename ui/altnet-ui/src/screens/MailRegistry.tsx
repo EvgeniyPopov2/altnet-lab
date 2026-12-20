@@ -29,8 +29,9 @@ function GlobalNames({me,profile,session,name}:Props){
     finally{wait(false);}
   }
   return <div className="im-setting im-claim" data-network-names="">
-    <div className="im-bar"><ShieldCheck aria-hidden="true"/><b>Реестр AltNet</b><small>4 из 6 · {profile==="anon"?"Tor":"Yggdrasil"}</small></div>
+    <div className="im-bar"><ShieldCheck aria-hidden="true"/><b>Реестр AltNet</b><small>{net.period?"5 из 7":"4 из 6"} · {profile==="anon"?"Tor":"Yggdrasil"}</small></div>
     <small>Одно постоянное имя на профиль. Его нельзя перенести, сменить или освободить удалением из карточки. Проверка доступности передаёт хеш имени.</small>
+    {!!net.period&&<small data-auto-admission="">Автоматический допуск · из восьми проверяющих семь подписывают заявки. Состав меняется {net.period===60?"каждую минуту на стенде":"ежедневно"}.</small>}
     {own&&<strong>Ваше имя · {own.name}@mail.alt</strong>}
     <div className="im-bar">
       <button type="button" disabled={locked} onClick={()=>void run(false)}>Проверить имя</button>
@@ -39,21 +40,21 @@ function GlobalNames({me,profile,session,name}:Props){
     </div>
     {!locked&&!own&&confirming===name&&<div role="group" aria-label="Подтверждение регистрации" data-confirm-name="">
       <strong><bdi>{name}@mail.alt</bdi></strong>
-      <p>Закрепить адрес навсегда за текущим профилем? Проверяющие получат отпечаток профиля и публичный ключ устройства.</p>
+      <p>Закрепить адрес навсегда за текущим профилем? Проверяющие получат отпечаток профиля и открытые ключи профиля и устройства.</p>
       <div className="im-bar">
         <button type="button" onClick={()=>confirm("")}>Отмена</button>
         <button type="button" className="pm-primary" onClick={()=>void run(true)}>Закрепить навсегда</button>
       </div>
     </div>}
     {busy&&<small role="status">Ждём подписи. При задержке подключим резерв.</small>}
-    {owner&&<div role="status"><b>{owner===me.id?"Подтверждено четырьмя подписями":"Такое имя уже занято в реестре"}</b>
+    {owner&&<div role="status"><b>{owner===me.id?(net.period?"Подтверждено пятью подписями":"Подтверждено четырьмя подписями"):"Такое имя уже занято в реестре"}</b>
       <code dir="ltr">{owner}</code>
       {owner===me.id&&name!==me.mailName&&<small>Нажмите «Подписать адрес», чтобы обновить карточку.</small>}
     </div>}
     {error&&<small role="alert">{error}</small>}
     <details><summary>Сеть и допуск</summary>
       <small>Код сети из установленной сборки</small><code dir="ltr">{net.root}</code>
-      {device&&me.primary&&<>
+      {net.period?<small>Допуск запрашивается при регистрации. В сеть уходят только подписанные открытые данные этого профиля и хеш имени. Действуют ограничения частоты регистраций.</small>:device&&me.primary&&<>
         <small>Для допуска сверяйте профиль и устройство с независимыми проверяющими. Эти данные связывают устройство с профилем. Передавайте их только проверяющим своего профиля.</small>
         <code dir="ltr">{JSON.stringify({owner:me.id,device:device.key})}</code>
       </>}

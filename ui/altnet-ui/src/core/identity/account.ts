@@ -23,7 +23,7 @@ const REQUEST_PRIVATE="alt-enroll-v2.", RESPONSE_PRIVATE="alt-approved-v2.";
 const REQUEST_SEAL="altnet-enrollment-request-v2+jwe", RESPONSE_SEAL="altnet-enrollment-response-v2+jwe";
 const REQUEST="alt-enroll-v1.", RESPONSE="alt-approved-v1.", ENROLL_SIGNATURE="altnet-device-enroll+jws", APPROVAL="altnet-enrollment-approval+jws";
 type Both<T> = Record<Profile,T>;
-type Local = {v:1; cards:Both<string>; keys:Both<SecretKey>; writers:Both<SecretKey>|null; capsule:string|null; storageKey:string};
+type Local = {v:1; nameAuthority?:Both<string>; cards:Both<string>; keys:Both<SecretKey>; writers:Both<SecretKey>|null; capsule:string|null; storageKey:string};
 export type AccountSession = {personas:Both<Persona>; deviceIds:Both<string>};
 export type AccountResult = {session:AccountSession; vault:string};
 type Private = {local:Local; lock:Lock};
@@ -79,13 +79,28 @@ export function sameOrdinaryRecoveryState(oldSession:AccountSession,newSession:A
   const before=owned(oldSession).local,after=owned(newSession).local;
   return Boolean(before.writers)===Boolean(after.writers) && before.capsule===after.capsule;
 }
-export async function claimNetworkName(session:AccountSession,profile:Profile,net:string,name:string){
+const NAME_AUTHORITY="altnet-name-authority-v3+jws";
+// Корневые ключи остаются в процедуре создания или восстановления профиля.
+// Для допуска достаточно подписи открытого ключа основного устройства.
+function nameAuthority(roots:Both<SecretKey>,keys:Both<SecretKey>){
+  return both(p=>sign(NAME_AUTHORITY,{root:roots[p].x,device:keys[p].x},roots[p]));
+}
+export async function claimNetworkName(session:AccountSession,profile:Profile,net:string,name:string,automatic=false){
   const {local}=owned(session);
   requireValue(local.writers&&validMailName(name)&&/^[a-f0-9]{64}$/.test(net));
   const key=local.keys[profile];
   const claim={net,name:await digest("altnet-mail-name-v2/"+name),owner:session.personas[profile].id,
     device:key.x,until:Math.floor(Date.now()/1000)+900};
-  const token=await sign("altnet-name-request-v2+jws",claim,key);
+  let token:string;
+  if(automatic){
+    const authority=local.nameAuthority?.[profile];
+    requireValue(authority,"Для старого профиля сначала создайте резервную копию в настройках профиля. Затем повторите регистрацию в этом сеансе.");
+    const {roster}=await history(local.cards[profile],profile);
+    const cert=await verify(NAME_AUTHORITY,authority,roster.root);
+    fields(cert,["root","device"]);
+    requireValue(cert.root===roster.root&&cert.device===key.x);
+    token=await sign("altnet-name-request-v3+jws",{...claim,authority},key);
+  }else token=await sign("altnet-name-request-v2+jws",claim,key);
   owned(session);
   return token;
 }
@@ -314,6 +329,11 @@ export async function exportBackup(session:AccountSession,code:string,book?:stri
   const {local,capsule}=primary(session);
   const {roots}=await readRoots(capsule,code);
   for (const p of profiles) requireValue(await fingerprint(roots[p].x)===session.personas[p].id);
+  if(!local.nameAuthority){
+    const authority=await nameAuthority(roots,local.keys);
+    owned(session);
+    local.nameAuthority=authority;
+  }
   const key=recoveryKey(code);
   try { return await seal(BACKUP,JSON.stringify(book===undefined
     ? {v:1,capsule,cards:local.cards} : {v:2,capsule,cards:local.cards,book}),key); } finally { key.fill(0); }
@@ -346,7 +366,7 @@ export async function createAccount(opts:CreateOptions) {
   });
   const recoveryCode="ALT-R1-"+random();
   const capsule=await protectRoots(roots,recoveryCode);
-  const account=await result({v:1,cards,keys,writers,capsule,storageKey:random()},lock);
+  const account=await result({v:1,cards,keys,writers,capsule,storageKey:random(),nameAuthority:await nameAuthority(roots,keys)},lock);
   return {...account,recoveryCode,backup:await exportBackup(account.session,recoveryCode)};
 }
 
@@ -558,7 +578,7 @@ export async function recoverAccount(opts:RecoveryOptions) {
       devices:[...r.devices.map(d=>({...d,revoked:true})),added]}),undefined,writers[p]);
   });
   const recoveryCode="ALT-R1-"+random(), capsule=await protectRoots(roots,recoveryCode);
-  const account=await result({v:1,cards,keys,writers,capsule,storageKey:random()},lock);
+  const account=await result({v:1,cards,keys,writers,capsule,storageKey:random(),nameAuthority:await nameAuthority(roots,keys)},lock);
   const transferredBook=payload.v===2 ? payload.book as string : undefined;
   return {...account,recoveryCode,backup:await exportBackup(account.session,recoveryCode,transferredBook),transferredBook};
 }
