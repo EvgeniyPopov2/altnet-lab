@@ -2259,7 +2259,7 @@ const listenRecords = async msg => {
             before.vault !== next.vault || before.book !== next.book) {closeExternalMail();voice.release(); closeAir();}
       }
     } else if (role === "panel" && bucket === "external-mail") {
-      reply = {inner,id,ok:true,value:await externalMail(msg,changes)};
+      throw Error("Internal mail only");
     } else if (role === "panel" && bucket === "bridge-settings") {
       reply = {inner,id,ok:true,value:await bridgeSettings(msg,changes)};
     } else if (role === "panel" && bucket === "tor-replica-settings") {

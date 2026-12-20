@@ -113,7 +113,7 @@ export function seedMailStore(now = Date.now()): MailStoreV1 {
   };
 }
 
-export function loadMailStore(now = Date.now()): MailStoreV1 | null {
+export function loadMailStore(now = Date.now(), readOnly = false): MailStoreV1 | null {
   const ls = getLS();
   if (!ls) return null;
   const raw = ls.getItem(LS_KEY);
@@ -123,7 +123,7 @@ export function loadMailStore(now = Date.now()): MailStoreV1 | null {
   if (!parsed) return null;
 
   const cleaned = gcMailStoreByTTL(parsed, now);
-  if (cleaned !== parsed) {
+  if (!readOnly && cleaned !== parsed) {
     try {
       ls.setItem(LS_KEY, JSON.stringify(cleaned));
     } catch {

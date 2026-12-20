@@ -74,8 +74,10 @@ def exercise(gateway):
             assert call("open",token)["folders"]
             subject="QA "+variant
             assert call("send",token,to=box["email"],subject=subject,text=variant)["accepted"]
-            messages=call("list",token)
-            item=next(h for h in messages["items"] if h["subject"]==subject)
+            messages=call("list",token,query=subject)
+            assert messages["count"]==1 and len(messages["items"])==1
+            item=messages["items"][0]
+            assert item["subject"]==subject and item["sender"]==box["email"]
             assert call("read",token,uid=item["uid"],validity=messages["validity"])["text"]==variant
             report[variant]=True
     return report

@@ -1,4 +1,4 @@
-// Изолированная вёрстка настоящего раздела. Заменены только данные ящика и сеть.
+// Изолированный UI. Реальные экран, архив, планировщик и настройки. Заглушки только на границе служб.
 import {createRequire} from "node:module";
 import {resolve,join} from "node:path";
 import {readFileSync,readdirSync} from "node:fs";
@@ -14,43 +14,32 @@ const fixture=String.raw`
 import {createRoot} from "react-dom/client";
 import ProfileMail from "./src/screens/ProfileMail";
 const id="a".repeat(64),device="b".repeat(64),issuer="c".repeat(64);
-const me={id,deviceId:"d".repeat(64),contacts:[{id:issuer,callsign:"Север",devices:[{id:device,label:"Ноутбук"}]}]};
-window.lab={me,device,issuer};
+const me={id,callsign:"Маяк",deviceId:"d".repeat(64),contacts:[{id:issuer,callsign:"Север",devices:[{id:device,label:"Ноутбук"}]}]};
 const root=createRoot(document.querySelector("#root"));
-window.lab.requests=0;
-window.lab.fast=()=>root.render(<ProfileMail key="fast" profile="fast" me={me}/>);
-root.render(<ProfileMail key="anon" profile="anon" me={me}/>);
-`;
-const box=String.raw`
-export const sentAt=r=>r.expires-7*86400000;
-export async function openMail(profile,owner,device,signal,notify){
- const lab=window.lab;
- const b={rows:[{id:"f".repeat(64),issuer:lab.issuer,device:lab.device,subject:"Карта экспедиции",text:"Сверим маршрут в субботу?\n<img src=x>",sent:false,read:false,expires:Date.now()+7*86400000,files:[{kind:"pdf",size:246800}]}]};
- function update(){notify({...b});}
- update();
- return {poll:async()=>({added:0,direct:true,failed:0}),save:async draft=>{b.draft=draft;update();},
- mark:async id=>{b.rows[0].read=true;update();},
- send:async d=>{const id="e".repeat(64);b.rows.unshift({...b.rows[0],subject:d.subject,text:d.text,files:[],sent:true,id});update();return {archived:true,helpers:1,id};},
- file:async()=>new File(["test"],"demo.pdf"),proof:async()=>({copies:1,required:1})};
-}
+const rows=["Карта экспедиции","Маршрут вдоль берега","Встреча в Эфире","Точки на карте"].map((subject,i)=>({
+ id:String(i+1).repeat(64),subject,issuer,device,text:["Сверим маршрут в субботу?\nВ 10 у маяка.\n<img src=x>","До маяка можно дойти пешком.","Будем на связи в четверг.","Отправлю координаты вечером."][i],
+ sent:false,read:i>1,star:i===1,expires:Date.now()+7*86400000-i*6800000,files:i?[]:[{kind:"pdf",size:246800}]}));
+window.lab={me,device,issuer,rows,outbox:[],profiles:{},draw:p=>root.render(<ProfileMail key={p} profile={p} me={me}/>)};
+window.lab.draw("anon");
 `;
 const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
  write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"},
  plugins:[{name:"fixture",setup(b){
- b.onResolve({filter:/(mail\/mailbox|identity\/fileTransfer|identity\/accountService|nativeWorkspaceRecords)$/},args=>({path:args.path,namespace:"test"}));
- b.onLoad({filter:/.*/,namespace:"test"},args=>({contents:args.path.endsWith("mailbox")?box:args.path.endsWith("fileTransfer")?
- 'export const helperDevices=()=>[{id:window.lab.issuer,device:window.lab.device,label:"Север · Ноутбук"}];':
- args.path.endsWith("accountService")?'export const accountService={mailArchive:async()=>({data:null,check(){},save:async()=>{}})};':
- `export const workspaceRecords=()=>({linuxSites:true,async batch(bucket,[{key,value}]){
-   if(key==="close")return [true];
-   window.lab.requests++;
-   const item={subject:"Летняя экспедиция",sender:"friend@example.org",uid:1,date:"03.06.2026"};
-   if(key==="open"||key==="list")return [{session:"mock",expires:Date.now()+600000,items:[item],offset:0,count:1,validity:3,
-     folder:value.folder??"INBOX",move:true,query:value.query??"",folders:[{key:"INBOX",label:"Входящие",kind:"inbox"},{key:"Sent",label:"Отправленные",kind:"sent"}]}];
-   if(key==="read")return [{...item,text:"Завтра в 10? <img src=x>",files:[]}];
-   if(key==="send")return [{accepted:true}];
-   throw Error();
- }});`}));
+ b.onResolve({filter:/(identity\/fileTransfer|identity\/accountService|nativeWorkspaceRecords)$/},args=>({path:args.path,namespace:"test"}));
+ b.onLoad({filter:/.*/,namespace:"test"},args=>({contents:args.path.endsWith("fileTransfer")?`
+ export const helperDevices=()=>[{id:window.lab.issuer,device:window.lab.device,label:"Север · Ноутбук"}];
+ export function fileTransfer(){
+ const l=window.lab;
+ return {list:async k=>k==="outbox"?l.outbox:k==="inbox"?l.rows:[],readLetter:async()=>({file:new File(["test"],"demo.pdf")}),
+ proofs:async()=>1,sendLetter:async(subject,text,files,via)=>{
+ const id="e".repeat(64);l.outbox.push({id,expires:Date.now()+7*86400000,helpers:["one"]});return {id,letter:{subject,text,via,files:[]}};}};
+ }`:
+ args.path.endsWith("accountService")?`
+ export const accountService={mailArchive:async(p,owner,device,signal)=>{
+ const lab=window.lab;
+ return {data:lab.profiles[p]??JSON.stringify({owner,device,v:1,deleted:{},rows:p==="anon"?lab.rows:[]}),
+ check:()=>signal.throwIfAborted(),save:async s=>{lab.profiles[p]=s}}}};`:
+ 'export const workspaceRecords=()=>({linuxSites:true});'}));
  }}]});
 for(const engine of [chromium,firefox]){
  const browser=await engine.launch({headless:true});
@@ -58,99 +47,121 @@ for(const engine of [chromium,firefox]){
  for(const [width,height,theme] of [[360,760,"pulse"],[760,850,"folio"],[1280,790,"pulse"]]){
   const page=await browser.newPage({viewport:{width,height}});
   const errors=[];
-  page.on("pageerror",err=>errors.push(err.message));
-  page.setDefaultTimeout(5000);
+  page.on("pageerror",err=>{errors.push(err.message);console.error(err.message);});
+  page.setDefaultTimeout(7500);
   await page.route("**/*",route=>route.request().url()==="https://mail.test/"?
    route.fulfill({contentType:"text/html",body:'<!doctype html><html data-appearance="'+theme+'"><body class="altnet-client-layout" data-appearance="'+theme+'"><div id="root" style="height:100vh;width:100vw;padding:12px"></div></body></html>'}):route.abort());
   await page.goto("https://mail.test/");
   await page.addStyleTag({content:css});
   await page.addScriptTag({content:js.outputFiles[0].text});
   const shot=async label=>{
-   const dims=await page.locator(".pm-mail").evaluate(el=>[el.clientWidth,el.scrollWidth,...[...el.querySelectorAll("article,aside")].map(x=>x.scrollWidth-x.clientWidth)]);
-   assert.ok(dims[0]===dims[1]&&dims[2]<3&&dims[3]<3,JSON.stringify({width,label,dims}));
+   await page.evaluate(async()=>{await Promise.all(document.getAnimations().filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})));});
+   if(label==="compose")assert.ok(await page.locator("form").evaluate(f=>f.clientWidth>Math.min(700,window.innerWidth*.7)));
+   if(label==="themes")assert.equal(await page.locator(".im-prefs nav button").first().evaluate(b=>getComputedStyle(b).color),"rgb(241, 255, 248)");
+   const dims=await page.locator(".pm-mail").evaluate(el=>[el,...el.querySelectorAll("header,article,aside,.im-prefs,.im-scroll,nav,form")].filter(x=>x.clientWidth).map(x=>[x.tagName,x.scrollWidth-x.clientWidth]));
    if(engine===chromium)await page.screenshot({path:join(out,label+"-"+width+".png")});
+   assert.ok(dims.every(([,n])=>n<3),JSON.stringify({width,label,dims}));
   };
-  await page.getByText("Карта экспедиции",{exact:true}).first().waitFor();
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const text=s=>page.getByText(s,{exact:true}).first();
+  const settingsTab=name=>width<=600?page.getByLabel("Раздел настроек").selectOption({label:name}):button(name).click();
+  const folder=async key=>{
+   if(width<800)await button("Папки").click();
+   await page.locator("[data-folder="+key+"]").click();
+  };
+  await text("Карта экспедиции").waitFor();
   await shot("list");
+  assert.ok((await button("Копировать адрес").getAttribute("title")).endsWith("@mail.alt"));
   await page.locator(".pm-item").first().click();
-  await page.getByText("Ответить").waitFor();
+  await button("Ответить").waitFor();
   assert.equal(await page.locator(".pm-mail img").count(),0);
   await page.getByText(/Проверить 1/).click();
   await page.getByRole("link",{name:/Сохранить/}).waitFor();
   await shot("read");
-  await page.getByText("Ответить").click();
+  await button("Ответить").click();
   await page.getByLabel("Текст письма").fill("Договорились, встречаемся в 10.");
-  await page.getByText("Сохранить",{exact:true}).click();
-  await page.getByText("Черновик зашифрован и сохранён.").waitFor();
+  await button("Сохранить").click();
+  await text("Черновик зашифрован и сохранён.").waitFor();
   await shot("compose");
-  await page.getByText("Отправить",{exact:true}).click();
-  await page.getByText("Проверить хранение").click();
+  await button("Отправить").click();
+  await button("Отменить отправку").click();
+  assert.equal(await page.evaluate(()=>window.lab.outbox.length),0);
+  await button("Закрыть письмо").click();
+  await button("Настройки почты").click();
+  await page.getByLabel("Время на отмену отправки").selectOption("0");
+  await shot("settings");
+  await settingsTab("Ящики");
+  await page.getByLabel("Имя ящика").fill("studio");
+  await button("Добавить ящик").click();
+  await settingsTab("Ярлыки");
+  await page.getByLabel("Новый ярлык").fill("Планы");
+  await button("Создать ярлык").click();
+  await settingsTab("Фильтры и блокировка");
+  await page.getByLabel("Тема или текст содержит").fill("маяк");
+  await button("Добавить фильтр").click();
+  await settingsTab("Шаблоны");
+  await button("Создать шаблон").click();
+  await page.getByLabel("Название",{exact:true}).fill("Подтверждение");
+  await page.getByLabel("Содержимое").fill("Принято.");
+  await settingsTab("Подписи");
+  await button("Создать подпись").click();
+  await page.getByLabel("Название",{exact:true}).fill("Личная");
+  await page.getByLabel("Содержимое").fill("С уважением, Маяк");
+  await page.getByLabel("Новые письма").selectOption({label:"Личная"});
+  await settingsTab("Автоответчик");
+  await page.getByLabel("Отвечать во время отсутствия").check();
+  await page.getByLabel("Текст ответа").fill("Буду через час");
+  await settingsTab("Оформление");
+  await button("Хвойный лес").click();
+  await shot("themes");
+  await button("Сохранить").click();
+  await text("Настройки сохранены.").waitFor();
+  await folder("drafts");
+  await page.locator(".pm-item").click();
+  await button("Отправить").click();
+  await button("Проверить хранение").click();
   await page.getByText(/Хранение подтверждено/).waitFor();
-  await page.getByText("К списку").click();
-  await page.getByText("Написать",{exact:true}).click();
-  await page.getByLabel("Кому",{exact:true}).fill("test@example.org");
+  await button("К списку").click();
+  await folder("inbox");
+  await page.getByLabel("Выбрать Карта экспедиции").check();
+  await page.getByLabel("Назначить ярлык").selectOption({label:"Планы"});
+  await page.locator(".im-tag").first().waitFor();
+  await page.locator(".pm-item").first().click();
+  await button("В корзину").click();
+  await folder("trash");
+  await page.locator(".pm-item").click();
+  await button("Восстановить").click();
+  await folder("inbox");
+  await button("Написать").click();
+  const to=page.getByLabel("Кому",{exact:true});
+  const body=page.getByLabel("Текст письма");
+  assert.ok((await body.inputValue()).includes("С уважением, Маяк"));
+  await page.getByLabel("Шаблон",{exact:true}).selectOption({label:"Подтверждение"});
+  assert.ok((await body.inputValue()).includes("Принято."));
+  await page.getByRole("combobox",{name:/От кого/}).selectOption("studio");
+  await to.fill("team+"+"c".repeat(64)+"@mail.alt");
+  await page.getByLabel("Тема",{exact:true}).fill("Запланированное");
+  await button("Запланировать отправку").click();
+  await button("Запланировать").click();
+  await button("Вернуть в черновики").click();
+  await text("Запланированное").click();
+  assert.equal(await to.inputValue(),"team+"+"c".repeat(64)+"@mail.alt");
+  await to.fill("test@example.org");
   await page.getByText(/Обычная почта не подключена/).waitFor();
-  assert.ok(await page.getByText("Отправить",{exact:true}).isDisabled());
+  assert.ok(await button("Отправить").isDisabled());
+  await page.evaluate(()=>window.lab.draw("fast"));
+  await page.getByText(/Yggdrasil/).waitFor();
   assert.equal(await page.locator("[data-external-mail]").count(),0);
-  await page.evaluate(()=>window.lab.fast());
-  await page.locator("[data-external-mail]").click();
-  await page.locator("[data-mail-field=email]").waitFor();
-  await shot("external-add");
-  for(const [provider,domain] of [["gmail","gmail.com"],["yandex","yandex.com"],["microsoft","office365.com"]]){
-    await page.locator("[data-mail-auth]").selectOption(provider);
-    for(const service of ["imap","smtp"]){
-      const field=page.locator("[data-mail-field="+service+"]");
-      assert.equal(await field.isEditable(),false);
-      assert.equal(await field.inputValue(),provider==="microsoft"?(service==="imap"?"outlook.office365.com":"smtp-mail.outlook.com"):service+"."+domain);
-    }
-    if(provider==="microsoft"){
-      await page.locator("[data-mail-microsoft]").selectOption("smtp.office365.com");
-      await page.locator("[data-mail-field=email]").fill("alias@outlook.com");
-      assert.equal(await page.locator("[data-mail-field=smtp]").inputValue(),"smtp.office365.com");
-    }
-    const form=await page.locator(".em-setup").evaluate(el=>({
-      display:getComputedStyle(el).display,
-      save:el.querySelector("[data-mail-save]").getBoundingClientRect().bottom,
-      fields:[...el.querySelectorAll("input,select")].map(x=>x.clientWidth)
-    }));
-    assert.equal(form.display,"grid");
-    assert.ok(form.fields.every(w=>w>=230));
-    if(width>=1200)assert.ok(form.save<height);
-    await shot("oauth-"+provider);
-  }
-  await page.locator("[data-mail-auth]").selectOption("password");
-  for(const [k,v] of Object.entries({email:"reader@example.org",imap:"imap.example.org",smtp:"smtp.example.org",gateway:"201:db8::1"}))
-    await page.locator("[data-mail-field="+k+"]").fill(v);
-  await page.locator("[data-mail-save]").click();
-  await page.locator("[data-mail-connect]").waitFor();
-  assert.equal(await page.evaluate(()=>window.lab.requests),0);
-  await page.locator("[data-mail-connect]").click();
-  await page.locator("[data-mail-search]").fill("Завтра");
-  await page.locator("[data-mail-find]").click();
-  await page.getByText(/Сбросить поиск/).waitFor();
-  await shot("external-folders");
-  await page.locator(".em-mail aside .pm-item").click();
-  await page.locator("[data-mail-classify]").click();
-  await page.locator("[data-mail-spam]").click();
-  await page.locator(".em-mail aside .pm-item").click();
-  await page.getByText(/Не спам ·/).waitFor();
-  await page.getByText("Ответить",{exact:true}).waitFor();
-  assert.equal(await page.locator(".em-mail img").count(),0);
-  await shot("external-read");
-  await page.getByText("Ответить",{exact:true}).click();
-  assert.equal(await page.locator("[data-mail-to]").inputValue(),"friend@example.org");
-  await page.locator("[data-mail-text]").fill("Встретимся завтра?");
-  await shot("external-write");
-  await page.locator("[data-mail-save-draft]").click();
-  await page.locator(".em-mail aside .pm-item").click();
-  assert.equal(await page.locator("[data-mail-text]").inputValue(),"Встретимся завтра?");
-  await page.locator("[data-mail-send]").click();
-  await page.getByText(/SMTP-сервер принял/).waitFor();
-  await page.locator(".em-mail aside .pm-item").click();
-  assert.equal(await page.locator("[data-local-body]").innerText(),"Встретимся завтра?");
-  await page.locator("[data-mail-logout]").click();
-  await page.locator("[data-mail-connect]").waitFor();
-  assert.equal(await page.evaluate(()=>window.lab.requests),5);
+  assert.equal(await page.locator(".pm-item").count(),0);
+  await page.evaluate(()=>window.lab.draw("anon"));
+  await text("Карта экспедиции").waitFor();
+  assert.equal(await page.locator(".pm-mail").getAttribute("data-theme"),"forest");
+  await page.getByLabel("Поиск в папке").fill("has:file");
+  assert.equal(await page.locator(".pm-item").count(),1);
+  await page.getByLabel("Поиск в папке").fill("is:unread subject:Маршрут");
+  await text("Маршрут вдоль берега").waitFor();
+  assert.ok(await page.evaluate(()=>JSON.parse(window.lab.profiles.anon).settings.vacation.enabled));
+  assert.equal(await page.evaluate(()=>window.lab.outbox.length),1);
   assert.deepEqual(errors,[]);
   console.log(engine.name(),width,"OK");
   await page.close();

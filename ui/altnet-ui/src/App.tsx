@@ -766,9 +766,12 @@ export default function App() {
         <ContactAirWindow enabled={profile==="fast" && !panic}/>
 
         <div className="altnet-main flex-1 p-4 overflow-hidden">
+          {!panic && account.status==="unlocked" && account.profiles &&
+            <ProfileMail visible={section==="mail"} profile={profile} me={account.profiles[profile]} key={profile+account.profiles[profile].deviceId} />}
           <AnimatePresence mode="wait">
             <motion.main
               ref={sectionFrame}
+              style={section==="mail" && !panic && account.status==="unlocked" && account.profiles ? {display:"none"} : undefined}
               key={section}
               className="h-full min-h-0"
               initial={{ opacity: 0, y: 8 }}
@@ -823,9 +826,7 @@ export default function App() {
               </Suspense>}
               {section === "explore" && <ExploreDiscover key={communities.scope} hub={communities} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>}
 
-              {section === "mail" && (!panic && account.status==="unlocked" && account.profiles ?
-                <ProfileMail profile={profile} me={account.profiles[profile]} key={profile+account.profiles[profile].deviceId} /> :
-                <p role="status">Для доступа к почте разблокируйте профиль AltNet.</p>)}
+              {section === "mail" && <p role="status">Для доступа к почте разблокируйте профиль AltNet.</p>}
 
               {section === "reputation" && <Reputation key={profile} profile={profile} />}
 

@@ -625,10 +625,15 @@ export class AccountService {
     return {data,check,save:async(text:string)=>{
       check();
       const encrypted=await cryptoAccount.communityData(session,profile,"write",text,kind);
-      check();
-      if(window.localStorage.getItem(key)!==raw)throw Error("Архив изменился. Откройте почту заново.");
-      window.localStorage.setItem(key,encrypted);
-      raw=encrypted;
+      const commit=()=>{
+        check();
+        if(window.localStorage.getItem(key)!==raw)throw Error("Архив изменился. Откройте почту заново.");
+        window.localStorage.setItem(key,encrypted);
+        raw=encrypted;
+      };
+      // Одно задание может одновременно проснуться в двух окнах одного профиля.
+      if(globalThis.navigator?.locks)await navigator.locks.request(key,{signal},commit);
+      else commit();
     }};
   }
   // Локальные группы не включаются в карточки, синхронизацию или поручения.

@@ -28,3 +28,15 @@
   .security-coach[data-expanded="false"] .security-coach-events { display:none; }
   .security-coach[data-expanded="true"] .security-coach-events { margin-top:8px; }
 }
+
+@media(min-width:640px){
+  .altnet-shell:has(.im.pm-mail:not([hidden])) .security-coach{
+    transform:none!important;
+    bottom:12px;
+    max-height:50dvh;
+    overflow:auto;
+  }
+  .altnet-shell:has(.im.pm-mail:not([hidden])) .security-coach-header{margin-bottom:0}
+  .altnet-shell:has(.im.pm-mail:not([hidden])) :is(.security-coach-drag,.security-coach-actions button:first-child,.security-coach[data-expanded=false] .security-coach-events){display:none}
+  .altnet-shell:has(.im.pm-mail:not([hidden])) .security-coach-toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:32px;flex:1;font-size:13px;font-weight:650}
+}

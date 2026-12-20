@@ -50,8 +50,13 @@ try:
                     see("[data-identity-action=lock]")
                     page("mail")
                     phase="read-saved-draft"
-                    see(".pm-mail aside .pm-line button")
-                    click(browser,".pm-mail aside .pm-line button")
+                    see(".pm-mail [data-folder=drafts]")
+                    if browser.panel("return !!win.document.querySelector('.pm-mail .im-menu').clientWidth"):
+                        click(browser,".pm-mail .im-menu")
+                    checks["boxRestored"]=browser.panel("""return [...win.document.querySelectorAll('.pm-mail [aria-label="Ящик"] option')].some(o=>o.value==="studio")""")
+                    click(browser,".pm-mail [data-folder=drafts]")
+                    see(".pm-mail aside .pm-item")
+                    click(browser,".pm-mail aside .pm-item")
                     see(".pm-mail textarea")
                     assert browser.panel("return win.document.querySelector('.pm-mail textarea').value===args[0]",marker)
                     checks["draftRestored"]=True
@@ -90,7 +95,33 @@ try:
                 phase="mailbox"
                 page("mail")
                 see(".pm-mail header button.pm-primary:not(:disabled)")
-                checks["native"]=browser.panel("return !!win.altNetRecords?.linuxSites && win.document.querySelector('.pm-mail header button[title]').title.endsWith('@anon.alt')")
+                checks["native"]=browser.panel("return !!win.altNetRecords?.linuxSites && win.document.querySelector('.pm-mail header button[title]').title.endsWith('@mail.alt') && !win.document.querySelector('[data-external-mail]')")
+                phase="settings"
+                click(browser,'.pm-mail header [aria-label="Настройки почты"]')
+                see(".im-prefs nav")
+                if browser.panel("return !!win.document.querySelector('.im-sections').clientWidth"):
+                    click(browser,'.im-sections')
+                    time.sleep(.5)
+                    subprocess.run(["xdotool","key","--clearmodifiers","--delay","160","Home","Down","Down","Return"],check=True,capture_output=True,timeout=10)
+                else:
+                    click(browser,'.im-prefs nav button:nth-child(3)')
+                see('.im-prefs input[aria-label="Имя ящика"]')
+                click(browser,'.im-prefs input[aria-label="Имя ящика"]')
+                subprocess.run(["xdotool","type","--clearmodifiers","--delay","60","studio"],check=True,capture_output=True,timeout=10)
+                wait(lambda:browser.panel("""return win.document.querySelector('.im-prefs input[aria-label="Имя ящика"]').value==="studio" """),"alias",5)
+                click(browser,".im-options .im-bar input + button")
+                phase="settings-add"
+                wait(lambda:browser.panel("return [...win.document.querySelectorAll('.im-options code')].some(c=>c.textContent.startsWith('studio+'))"),phase,8)
+                click(browser,".im-prefs footer button.pm-primary")
+                see(".pm-mail header button.pm-primary")
+                phase="expand"
+                assert browser.script(workspace["WINDOW"]+"""
+                  const expand=w.document.getElementById('altnet-workspace-expand');
+                  if(!expand||expand.hidden)return false;
+                  expand.doCommand();return true;
+                """)
+                wait(lambda:browser.panel("return win.document.querySelector('.pm-mail').clientWidth>940"),phase,12)
+                checks["expanded"]=True
                 click(browser,".pm-mail header button.pm-primary")
                 see(".pm-mail textarea")
                 phase="write"
@@ -105,8 +136,8 @@ try:
                 checks["externalBlocked"]=browser.panel("return win.document.querySelector('.pm-mail button[type=submit]').disabled")
                 phase="save"
                 click(browser,".pm-mail form fieldset .pm-line button:nth-child(2)")
-                wait(lambda:"Черновик зашифрован и сохранён" in browser.panel("return win.document.querySelector('.pm-mail [role=status]')?.textContent||''"),phase,16)
-    assert len(checks)==(18 if external else 4) and all(checks.values())
+                wait(lambda:"Черновик зашифрован и сохранён" in browser.panel("return win.document.querySelector('.pm-mail form [role=status]')?.textContent||''"),phase,16)
+    assert len(checks)==(18 if external else 6) and all(checks.values())
     print(json.dumps(checks))
 except BaseException as ex:
     print(json.dumps(dict(phase=phase,error=type(ex).__name__,frames=[t.lineno for t in __import__("traceback").extract_tb(ex.__traceback__)[-9:]])))

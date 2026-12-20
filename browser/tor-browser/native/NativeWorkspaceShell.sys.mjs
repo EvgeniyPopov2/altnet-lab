@@ -283,16 +283,22 @@ export function createWorkspaceShell(window) {
     });
     actions.append(button);
   }
-  header.append(title, close);
+  const expand = element("toolbarbutton", { id: "altnet-workspace-expand", label: "Развернуть", tooltiptext: "Развернуть AltNet на всю рабочую область" });
+  header.append(title, expand, close);
   panel.append(header, connection, actions, client);
   root.insertBefore(panel, tabs);
   root.insertBefore(splitter, tabs);
   toolbar.insertBefore(toggle, toolbar.firstChild);
   const oldPosition = root.style.position;
   root.style.position = "relative";
-  let requestedOpen = true, destroyed = false;
+  let requestedOpen = true, destroyed = false, expanded = false;
   const update = () => {
-    const narrow = window.innerWidth < MIN_WIDTH;
+    const small = window.innerWidth < MIN_WIDTH;
+    const narrow = small || expanded;
+    expand.hidden = small;
+    expand.setAttribute("aria-pressed", String(expanded));
+    expand.setAttribute("label", expanded ? "В панель" : "Развернуть");
+    expand.setAttribute("tooltiptext", expanded ? "Вернуть боковую панель AltNet" : "Развернуть AltNet на всю рабочую область");
     const visible = requestedOpen;
     panel.style.position = narrow ? "absolute" : "";
     panel.style.inset = narrow ? "0" : "";
@@ -304,8 +310,12 @@ export function createWorkspaceShell(window) {
     toggle.setAttribute("aria-expanded", String(visible));
     toggle.setAttribute("tooltiptext", "Показать или скрыть рабочую область AltNet");
   };
-  const onToggle = () => { requestedOpen = !requestedOpen; update(); };
-  const onClose = () => { requestedOpen = false; update(); };
+  const onToggle = () => { requestedOpen = !requestedOpen; expanded = false; update(); };
+  const onClose = () => { requestedOpen = false; expanded = false; update(); };
+  const onExpand = () => { expanded = !expanded; update(); };
+  const onSelect = () => { if (expanded) { expanded = false; update(); } };
+  expand.addEventListener("command", onExpand);
+  window.gBrowser?.tabContainer?.addEventListener("TabSelect", onSelect);
   toggle.addEventListener("command", onToggle);
   close.addEventListener("command", onClose);
   window.addEventListener("resize", update);
@@ -332,6 +342,8 @@ export function createWorkspaceShell(window) {
       root.style.position = oldPosition;
       toggle.removeEventListener("command", onToggle);
       close.removeEventListener("command", onClose);
+      expand.removeEventListener("command", onExpand);
+      window.gBrowser?.tabContainer?.removeEventListener("TabSelect", onSelect);
       toggle.remove(); splitter.remove(); panel.remove();
     },
   });

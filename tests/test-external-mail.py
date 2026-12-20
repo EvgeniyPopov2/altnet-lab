@@ -187,6 +187,25 @@ class ExternalMail(unittest.TestCase):
         with self.assertRaises(worker["imaplib"].IMAP4.error):
             worker["login_imap"](client,box["email"],"temp-access","yandex")
 
+    def test_only_exact_yandex_device_alias_is_canonicalized(self):
+        from unittest.mock import MagicMock
+        cfg=dict(box,auth="yandex",clientId="a"*32,imap="imap.yandex.com",smtp="smtp.yandex.com")
+        post=MagicMock()
+        data=dict(expires_in=600,device_code="test-device",user_code="1234abcd",interval=5)
+        short="https://ya.ru/device"
+        with patch.dict(worker["authorize"].__globals__,dict(identity_post=post)):
+            post.return_value=dict(data,verification_url=short)
+            ticket=worker["authorize"](cfg,dict(op="authorize"))
+            self.assertEqual(ticket["site"],"https://oauth.yandex.ru/device")
+            post.assert_called_once_with(cfg,"/device/code",dict(client_id=cfg["clientId"],scope="mail:imap_full mail:smtp"))
+            for url in (short+"/",short+"?next=test",short+"#test","http://ya.ru/device",
+                        "https://ya.ru.test/device","https://ya.ru@other.test/device","https://ya.ru:443/device"):
+                post.return_value=dict(data,verification_url=url)
+                with self.assertRaises(ValueError):worker["authorize"](cfg,dict(op="authorize"))
+            post.return_value=dict(data,verification_uri=short)
+            with self.assertRaises(ValueError):
+                worker["authorize"](dict(box,auth="domain",clientId="test-only"),dict(op="authorize"))
+
     def test_google_public_client_and_long_yandex_token(self):
         from unittest.mock import MagicMock
         cfg=dict(box,auth="gmail",clientId="123456.apps.googleusercontent.com",

@@ -5,21 +5,28 @@ import {workspaceRecords} from "../nativeWorkspaceRecords";
 
 export const MAIL_FILES=4, MAIL_BYTES=10*1024*1024;
 type Kind="png"|"pdf"|"txt"|"zip";
-export type Letter={subject:string;text:string;files:{kind:Kind;size:number}[]};
-export type Draft={address:string;device:string;subject:string;text:string};
+export type Routing={from:string;to:string;reply:string;auto:boolean};
+export type Letter={via?:Routing;subject:string;text:string;files:{kind:Kind;size:number}[]};
+export type Draft={from?:string;reply?:string;address:string;device:string;subject:string;text:string};
 const supported:Kind[]=["png","pdf","txt","zip"];
 const encoder=new TextEncoder();
 const decoder=new TextDecoder("utf-8",{fatal:true});
 export const validId=(s:unknown):s is string=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
-export function address(profile:Profile,id:string){
+export const validBox=(s:unknown):s is string=>typeof s==="string"&&/^[a-z][a-z0-9_-]{0,23}$/.test(s);
+export function address(profile:Profile,id:string,box=""){
   if(!validId(id)||(profile!=="anon"&&profile!=="fast"))throw Error("Некорректный адрес профиля.");
-  return id+"@"+profile+".alt";
+  if(box!==""&&!validBox(box))throw Error("Некорректное имя ящика.");
+  return (box?box+"+":"")+id+"@mail.alt";
+}
+export function destination(profile:Profile,value:string){
+  const email=value.trim().toLowerCase();
+  const [box,id]=email.includes("+")?[email.split("+")[0],email.split("+")[1].slice(0,64)]:["",email.slice(0,64)];
+  if(!validId(id)||(address(profile,id,box)!==email&&email!==id+"@"+profile+".alt"))
+    throw Error("Выберите контакт текущего профиля. Обычная почта не подключена.");
+  return {id,box};
 }
 export function recipient(profile:Profile,value:string){
-  const email=value.trim().toLowerCase();
-  const id=email.slice(0,64);
-  if(!validId(id)||address(profile,id)!==email)throw Error("Выберите контакт текущего профиля. Внешняя почта не подключена.");
-  return id;
+  return destination(profile,value).id;
 }
 function requireLetter(ok:unknown):asserts ok {
   if(!ok)throw Error("Письмо повреждено или имеет неизвестный формат.");
@@ -32,6 +39,9 @@ function strings(subject:unknown,text:unknown){
 }
 export function checkLetter(l:Letter){
   strings(l.subject,l.text);
+  const v=l.via;
+  if(v!==undefined)requireLetter(v&&Object.keys(v).length===4&&typeof v.auto==="boolean"&&
+    (v.from===""||validBox(v.from))&&(v.to===""||validBox(v.to))&&(v.reply===""||validId(v.reply)));
   requireLetter(Array.isArray(l.files)&&l.files.length<=MAIL_FILES&&l.files.every(f=>f&&
     Object.keys(f).length===2&&supported.includes(f.kind)&&Number.isSafeInteger(f.size)&&f.size>0));
   const size=l.files.reduce((n,f)=>n+f.size,0);
@@ -40,7 +50,7 @@ export function checkLetter(l:Letter){
 }
 
 // Весь конверт подписан и зашифрован как единое целое. Имена, пути и даты файлов не отправляются.
-export async function packLetter(subject:string,text:string,files:File[],check:()=>void){
+export async function packLetter(subject:string,text:string,files:File[],check:()=>void,via?:Routing){
   subject=subject.trim();
   text=text.replace(/\r\n?/g,"\n");
   strings(subject,text);
@@ -49,6 +59,8 @@ export async function packLetter(subject:string,text:string,files:File[],check:(
     throw Error("До четырёх вложений, вместе до 10 МиБ.");
   const clean:File[]=[];
   const letter:Letter={subject,text,files:[]};
+  // Новые поля находятся только внутри шифрованного конверта.
+  if(via&&(via.from||via.to||via.reply||via.auto))letter.via=via;
   for(const file of files){
     check();
     const result=(await prepareAttachment(file)).file;
@@ -60,7 +72,7 @@ export async function packLetter(subject:string,text:string,files:File[],check:(
     letter.files.push({kind,size:result.size});
     checkLetter(letter);
   }
-  const header=encoder.encode(JSON.stringify({v:1,...letter}));
+  const header=encoder.encode(JSON.stringify({v:letter.via?2:1,...letter}));
   if(header.length>65532)throw Error("Сократите текст письма до 63 КиБ.");
   const data=new Uint8Array(4+header.length+checkLetter(letter));
   try{
@@ -85,8 +97,10 @@ export async function unpackLetter(data:Uint8Array<ArrayBuffer>,check:()=>void,i
   const end=4+new DataView(data.buffer,data.byteOffset).getUint32(0);
   requireLetter(end<=65536&&end<=data.length);
   const value=JSON.parse(decoder.decode(data.subarray(4,end)));
-  requireLetter(value?.v===1&&Object.keys(value).length===4);
+  requireLetter((value?.v===1&&Object.keys(value).length===4)||
+    (value?.v===2&&!!value.via&&Object.keys(value).length===5));
   const letter:Letter={subject:value.subject,text:value.text,files:value.files};
+  if(value.v===2)letter.via=value.via;
   requireLetter(end+checkLetter(letter)===data.length);
   if(index===undefined)return {letter};
   requireLetter(Number.isSafeInteger(index)&&index>=0&&index<letter.files.length);

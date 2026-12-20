@@ -116,7 +116,7 @@ async def serve():
                     "id.mail.test":("/oauth2/device_authorization","/oauth2/token","test-altnet","imap smtp",
                                     "verification_uri","https://id.mail.test/activate"),
                     "oauth.yandex.ru":("/device/code","/token","a"*32,"mail:imap_full mail:smtp",
-                                       "verification_url","https://oauth.yandex.ru/device"),
+                                       "verification_url","https://ya.ru/device"),
                     "login.microsoftonline.com":("/common/oauth2/v2.0/devicecode","/common/oauth2/v2.0/token",
                            "01234567-0000-0000-0000-000000000001",
                            "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send",

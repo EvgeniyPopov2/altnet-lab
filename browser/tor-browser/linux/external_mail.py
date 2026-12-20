@@ -234,6 +234,10 @@ def authorize(box,req):
     if not start:return token_result(data,mode)
     interval=uint(data.get("interval",5))
     site=data["verification_url" if mode=="yandex" else "verification_uri"]
+    # Яндекс также возвращает короткую ссылку. Не следуем редиректам
+    # и показываем пользователю только закреплённый адрес входа.
+    if mode=="yandex" and site=="https://ya.ru/device":
+        site="https://oauth.yandex.ru/device"
     check(interval<=60 and site in sites)
     check(re.fullmatch(r"[!-~]{8,4096}",data["device_code"]) and
           re.fullmatch(r"[a-zA-Z0-9-]{4,24}",data["user_code"]))

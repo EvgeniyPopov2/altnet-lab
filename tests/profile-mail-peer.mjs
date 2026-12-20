@@ -61,7 +61,8 @@ async function main(){
     const [a,,b]=people;
     if(action==="stop")return;
     if(action==="send"){
-      const result=await api.send({address:address(profile,b.id),device:b.device,subject:secret,text:body},
+      await api.configure({...api.snapshot().settings,boxes:["studio"]});
+      const result=await api.send({address:address(profile,b.id,"plans"),from:"studio",device:b.device,subject:secret,text:body},
         [new File([content],"private-path.txt",{type:"text/plain"})]);
       assert.ok(result.archived&&result.helpers===1);
       privateArchive();
@@ -82,17 +83,24 @@ async function main(){
       output({confirmed:true});
     }else{
       assert.equal(action,"receive");
+      await api.configure({...api.snapshot().settings,boxes:["plans"],tags:[{key:"one",name:"Поход",color:"#87acce"}],
+        rules:[{key:"rule",sender:a.id,match:"Спрятанное",files:true,label:"one",action:"important"}]});
       const first=await api.poll(a.id,a.device);
       assert.deepEqual(first,{added:1,direct:false,failed:0});
       const [r]=api.snapshot().rows;
       assert.ok(!r.read&&!r.sent&&r.text===body&&r.subject===secret&&r.issuer===a.id&&r.device===a.device);
+      assert.deepEqual(r.via,{from:"studio",to:"plans",reply:"",auto:false});
+      assert.ok(r.important&&r.labels[0]==="one");
       await api.mark(r.id);
+      await api.saveDraft({key:"saved",address:address(profile,a.id,"studio"),from:"plans",device:a.device,subject:secret,text:body,updated:Date.now()});
       privateArchive();
       account.lock();
       await assert.rejects(api.file(r,0));
       await account.unlock(password);
       const resumed=await open();
-      assert.ok(resumed.snapshot().rows[0].read);
+      assert.ok(resumed.snapshot().rows[0].read&&resumed.snapshot().settings.boxes[0]==="plans");
+      assert.equal(resumed.snapshot().drafts[0].text,body);
+      assert.equal(resumed.snapshot().rows[0].labels[0],"one");
       assert.equal((await resumed.poll(a.id,a.device)).added,0);
       assert.equal(resumed.snapshot().rows.length,1);
       const file=await resumed.file(r,0);
@@ -104,7 +112,7 @@ async function main(){
       await account.setReputation(profile,"person",a.id,"blocked");
       await assert.rejects(resumed.file(r,0));
       await assert.rejects(resumed.poll(a.id,a.device));
-      output({received:true,attachment:true,archive:true,noDuplicates:true,lock:true,isolated:true,blocked:true,paused:true});
+      output({received:true,subaddress:true,filter:true,draft:true,attachment:true,archive:true,noDuplicates:true,lock:true,isolated:true,blocked:true,paused:true});
     }
   }
 }

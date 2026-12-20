@@ -72,6 +72,12 @@ class BundledWorkspacePackageTests(unittest.TestCase):
             self.assertEqual(source, (ROOT / "browser/tor-browser/native" / name).read_text(encoding="utf-8"))
             self.assertIn(f'+    "{name}",', patch)
 
+    def test_workspace_exposes_only_internal_mail(self):
+        handler = (ROOT / "browser/tor-browser/native/WorkspaceRecords.sys.mjs").read_text(encoding="utf-8")
+        branch = handler.split('role === "panel" && bucket === "external-mail") {', 1)[1].split('}', 1)[0].strip()
+        self.assertEqual(branch, 'throw Error("Internal mail only");')
+        self.assertNotIn("await externalMail(", handler)
+
     def test_unknown_assets_are_rejected_before_copy(self):
         with tempfile.TemporaryDirectory(prefix="altnet-package-test-", dir=os.environ.get("TEMP")) as tmp:
             root = Path(tmp); browser = root / "Browser"; browser.mkdir()

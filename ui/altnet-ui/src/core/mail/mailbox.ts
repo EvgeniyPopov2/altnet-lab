@@ -2,10 +2,13 @@ import {accountService,type Profile} from "../identity/accountService";
 import {fileTransfer,helperDevices,type Offer} from "../identity/fileTransfer";
 import type {ReadSlots} from "../identity/rangeReader";
 import {PART} from "../identity/attachmentCrypto";
-import {checkLetter,recipient,validId,type Letter,type Draft} from "./letter";
+import {address,checkLetter,destination,validId,type Letter,type Draft} from "./letter";
 
-export type Row=Letter&{id:string;issuer:string;device:string;sent:boolean;read:boolean;expires:number};
-type Book={v:1;owner:string;device:string;rows:Row[];deleted:Record<string,number>;draft?:Draft};
+import {applyRules,canRespond,checkStorage,defaults,myBox,theirBox,uid,
+  type Editing,type Mark,type Planned,type Settings,type Storage} from "./organizer";
+
+export type Row=Letter&Mark&{id:string;issuer:string;device:string;sent:boolean;read:boolean;expires:number};
+type Book=Storage&{v:1;owner:string;device:string;rows:Row[];deleted:Record<string,number>};
 export type CheckResult={added:number;failed:number;direct:boolean};
 const week=7*86400000;
 export const sentAt=(row:Row)=>row.expires-week;
@@ -19,14 +22,18 @@ function validate(book:Book,owner:string,device:string){
     if(!validId(r.id)||!validId(r.issuer)||!validId(r.device)||!Number.isSafeInteger(r.expires)||
       typeof r.sent!=="boolean"||typeof r.read!=="boolean")throw Error("Проверьте архив почты.");
   }
-  const d=book.draft;
-  if(d&&(![d.subject,d.text,d.address,d.device].every(s=>typeof s==="string")||d.subject.length>160||
-     d.text.length>24000||d.address.length>120||d.device&&!validId(d.device)))throw Error("Повреждён черновик.");
+  checkStorage(book);
 }
 export async function openMail(profile:Profile,owner:string,device:string,signal:AbortSignal,notify:(b:Book)=>void,slots?:ReadSlots){
   const archive=await accountService.mailArchive(profile,owner,device,signal);
-  let book:Book=archive.data===null?{v:1,owner,device,rows:[],deleted:{}}:JSON.parse(archive.data);
+  const raw:Partial<Book>&{draft?:Draft}=archive.data===null?{v:1,owner,device,rows:[],deleted:{}}:JSON.parse(archive.data);
+  const {draft,...data}=raw;
+  const bookDefaults:Storage={settings:defaults(),drafts:[],plans:[],answered:{}};
+  let book={...bookDefaults,...data} as Book;
+  if(draft)book.drafts.push({...draft,key:uid(),updated:Date.now()});
   validate(book,owner,device);
+  // При сбое в момент передачи неизвестно, успела ли служба сохранить конверт.
+  book.plans=book.plans.map(p=>p.state==="sending"?{...p,state:"uncertain"}:p);
   archive.check();
   notify(book);
   let writing=Promise.resolve();
@@ -54,34 +61,117 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
     return fileTransfer(profile,issuer,target,signal,"mail",undefined,true,slots);
   }
   const known=(id:string)=>!!book.deleted[id]||book.rows.some(r=>r.id===id);
-  const append=(row:Row,clear?:Draft)=>update(b=>known(row.id)?b:
-    {...b,rows:[row,...b.rows].sort((a,b)=>b.expires-a.expires),draft:clear&&b.draft?.address===clear.address&&b.draft.device===clear.device&&b.draft.subject===clear.subject&&b.draft.text===clear.text?undefined:b.draft});
+  function route(d:Draft){
+    const target=destination(profile,d.address);
+    if(!validId(d.device)||d.from&&!book.settings.boxes.includes(d.from))throw Error("Проверьте ящик и устройство.");
+    if(book.settings.blocked.includes(target.id))throw Error("Сначала разблокируйте контакт.");
+    return {issuer:target.id,via:{from:d.from??"",to:target.box,reply:d.reply??"",auto:false}};
+  }
+  const append=(row:Row,saved?:Draft,archiveId?:string)=>update(b=>{
+    if(known(row.id))return b;
+    const r=applyRules(row,b.settings);
+    const now=Date.now();
+    const next={...b,rows:[r,...b.rows.map(item=>item.id===archiveId?{...item,folder:"archive" as const}:item)]
+      .sort((a,b)=>b.expires-a.expires)};
+    if(saved){
+      const key=(saved as Editing).key;
+      next.drafts=b.drafts.filter(d=>d.key!==key||d.updated!==(saved as Editing).updated);
+      next.plans=b.plans.filter(p=>p.draft.key!==key);
+    }
+    if(canRespond(r,b.settings,b.answered[r.issuer],now)&&b.plans.length+b.drafts.length<500){
+      const v=b.settings.vacation;
+      const reply:Editing={key:uid(),updated:now,subject:v.subject,text:v.text,reply:r.id,from:myBox(r),
+        address:address(profile,r.issuer,theirBox(r)),device:r.device};
+      next.plans=[...b.plans,{draft:reply,at:now,auto:true,state:"waiting"}];
+      next.answered={...Object.fromEntries(Object.entries(b.answered).filter(([,at])=>now-at<4*86400000)),[r.issuer]:now};
+    }
+    return next;
+  });
+  async function send(draft:Draft,files:File[],saved?:Draft,archiveId?:string,auto=false){
+    budget();
+    const {issuer,via}=route(draft),target=draft.device;
+    const api=peer(issuer,target);
+    const {id,letter}=await api.sendLetter(draft.subject,draft.text,files,{...via,auto});
+    // Сбой локального архива после записи конверта не разрешает повторную отправку.
+    archive.check();
+    try{
+      const offer=(await api.list("outbox")).find(o=>o.id===id);
+      if(!offer)throw Error();
+      await append({...letter,id,issuer,device:target,read:true,sent:true,expires:offer.expires},saved,archiveId);
+      return {id,helpers:offer.helpers?.length??0,archived:true};
+    }catch{
+      archive.check();
+      return {id,helpers:0,archived:false};
+    }
+  }
+  async function dispatch(){
+    if(slots?.()===0)return;
+    let job:Planned|undefined;
+    await update(b=>{
+      const now=Date.now();
+      const p=b.plans.find(p=>p.state==="waiting"&&p.at<=now);
+      if(!p)return b;
+      if(p.auto){
+        const source=b.rows.find(r=>r.id===p.draft.reply);
+        const v=b.settings.vacation;
+        if(!source||!canRespond(source,b.settings,0,now)||v.text!==p.draft.text||v.subject!==p.draft.subject)
+          return {...b,plans:b.plans.filter(x=>x!==p)};
+      }
+      job=p;
+      return {...b,plans:b.plans.map(x=>x===p?{...x,state:"sending" as const}:x)};
+    });
+    if(!job)return;
+    const {draft,auto,archive:archiveId}=job;
+    try{
+      const result=await send(draft,[],draft,archiveId,auto);
+      if(result.archived)return result;
+    }catch{archive.check();}
+    await update(b=>({...b,plans:b.plans.map(p=>p.draft.key===draft.key?{...p,state:"uncertain"}:p)}));
+    throw Error("Статус отправки не подтверждён. Сверьте «Отправленные» и «Запланированные». Автоповтора не будет.");
+  }
   return {
-    snapshot:()=>book,
-    save:(draft?:Draft)=>update(b=>({...b,draft})),
+    snapshot:()=>book,send,dispatch,
+    configure:(settings:Settings,reapply=false)=>update(b=>{
+      const rows=b.rows.map(r=>{
+        const labels=r.labels?.filter(key=>settings.tags.some(t=>t.key===key));
+        const next=labels?{...r,labels}:r;
+        return reapply?applyRules(next,settings):next;
+      });
+      return {...b,settings,rows,plans:b.plans.filter(p=>!p.auto||p.state!=="waiting"||
+        (settings.vacation.enabled&&settings.vacation.since===b.settings.vacation.since))};
+    }),
+    saveDraft:(draft:Editing)=>update(b=>({...b,drafts:[draft,...b.drafts.filter(d=>d.key!==draft.key)]})),
+    discard:(key:string)=>update(b=>({...b,drafts:b.drafts.filter(d=>d.key!==key)})),
+    schedule:(draft:Editing,at:number,archiveId?:string)=>update(b=>{
+      route(draft);
+      if(at<=Date.now())throw Error("Выберите время в будущем.");
+      if(!helperDevices(profile,[]).some(p=>p.id===destination(profile,draft.address).id&&p.device===draft.device))
+        throw Error("Выберите проверенный контакт.");
+      return {...b,drafts:b.drafts.filter(d=>d.key!==draft.key),
+        plans:[...b.plans,{draft,at,state:"waiting" as const,archive:archiveId}].sort((a,b)=>a.at-b.at)};
+    }),
+    unschedule:(key:string,discard=false)=>update(b=>{
+      const p=b.plans.find(x=>x.draft.key===key);
+      if(!p||p.state==="sending")throw Error("Письмо уже передаётся.");
+      return {...b,plans:b.plans.filter(x=>x!==p),drafts:discard?b.drafts:[p.draft,...b.drafts]};
+    }),
+    change:(ids:string[],patch:Mark&{read?:boolean},toggleLabel?:string)=>update(b=>{
+      const chosen=new Set(ids);
+      return {...b,rows:b.rows.map(r=>{
+        if(!chosen.has(r.id))return r;
+        if(!toggleLabel)return {...r,...patch};
+        if(!b.settings.tags.some(t=>t.key===toggleLabel))throw Error("Ярлык уже удалён.");
+        const labels=new Set(r.labels);
+        if(labels.has(toggleLabel))labels.delete(toggleLabel);else labels.add(toggleLabel);
+        return {...r,...patch,labels:[...labels]};
+      })};
+    }),
     mark:(id:string)=>update(b=>({...b,rows:b.rows.map(r=>r.id===id?{...r,read:true}:r)})),
     async remove(row:Row){
       await update(b=>({...b,rows:b.rows.filter(r=>r.id!==row.id),deleted:{...b.deleted,[row.id]:row.expires}}));
       if(row.expires>Date.now()){
         try{await peer(row.issuer,row.device).forget(row.id);}
         catch{throw Error("Удалено из архива. Зашифрованная очередь может сохраниться до конца срока.");}
-      }
-    },
-    async send(draft:Draft,files:File[],saved?:Draft){
-      budget();
-      const issuer=recipient(profile,draft.address),target=draft.device;
-      const api=peer(issuer,target);
-      const {id,letter}=await api.sendLetter(draft.subject,draft.text,files);
-      // После записи в нативную очередь сбой архива не должен вызывать повторную отправку.
-      archive.check();
-      try{
-        const offer=(await api.list("outbox")).find(o=>o.id===id);
-        if(!offer)throw Error();
-        await append({...letter,id,issuer,device:target,read:true,sent:true,expires:offer.expires},saved);
-        return {id,helpers:offer.helpers?.length??0,archived:true};
-      }catch{
-        archive.check();
-        return {id,helpers:0,archived:false};
       }
     },
     async proof(row:Row){
@@ -109,7 +199,7 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
       const api=peer(issuer,target);
       budget();
       const result={added:0,failed:0,direct:false};
-      const incoming=await api.list("inbox");
+      const incoming=book.settings.blocked.includes(issuer)?[]:await api.list("inbox");
       const outgoing=await api.list("outbox");
       for(const offer of outgoing){
         if(!known(offer.id)){
@@ -117,9 +207,11 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
           await append({...letter,id:offer.id,issuer,device:target,read:true,sent:true,expires:offer.expires});
         }
       }
+      if(book.settings.blocked.includes(issuer))return result;
       async function receive(offers:Offer[]){
         for(const entry of offers){
           budget();
+          if(book.settings.blocked.includes(issuer))return;
           if(known(entry.id))continue;
           const local=incoming.find(o=>o.id===entry.id);
           if(local?.paused||local&&local.header!==entry.header)continue;

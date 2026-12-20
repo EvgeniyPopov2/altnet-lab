@@ -1,4 +1,4 @@
-import {packLetter,unpackLetter} from "../mail/letter";
+import {packLetter,unpackLetter,type Routing} from "../mail/letter";
 import {keeperAvailability,parseKeeperIndex,type IndexRow} from "./keeperAvailability";
 import {readRanges,routeLoad,type ReadSlots} from "./rangeReader";
 import {DownloadWindow,InterruptedRead} from "./downloadWindow";
@@ -716,10 +716,10 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         }};
       }catch(error){close();throw error;}
     },
-    async sendLetter(subject:string,text:string,files:File[]){
+    async sendLetter(subject:string,text:string,files:File[],via?:Routing){
       if(scope!=="mail")throw Error();
       guard();
-      const {data,letter}=await packLetter(subject,text,files,guard);
+      const {data,letter}=await packLetter(subject,text,files,guard,via);
       try{
         const encrypted=await box.encode(data,"mail",{scope,caption:"v1",note:false});
         const {job,record}=await assign(encrypted.bytes.byteLength,encrypted.id);
