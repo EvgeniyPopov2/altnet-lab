@@ -7,7 +7,8 @@ wait=workspace["wait"]
 driver=runpy.run_path(str(Path(__file__).with_name("ubuntu-password-driver.py")))
 click=driver["click"]
 external=sys.argv[3:]==["--external"]
-network=sys.argv[3:]==["--network"]
+growth=sys.argv[3:]==["--network","--growth"]
+network=growth or sys.argv[3:]==["--network"]
 target="aurora@mail.alt" if network else "evgeniy@mail.alt"
 if external:
     exercise=runpy.run_path(str(Path(__file__).with_name("ubuntu-external-mail-guest.py")))["exercise"]
@@ -134,6 +135,12 @@ try:
                             raise RuntimeError("Реестр отклонил запрос")
                         return browser.panel("return win.document.querySelector(args[0]+' [role=status] code')?.textContent||''",selector)
                     wait(status,phase,115)
+                    if growth:
+                        assert browser.panel("return !!win.document.querySelector('[data-verified-handover]')")
+                        from PIL import ImageGrab
+                        browser.panel("win.document.querySelector('[data-verified-handover]').scrollIntoView({block:'center'});return true")
+                        time.sleep(.5)
+                        ImageGrab.grab().save(base/"handover.png")
                     print(json.dumps({"match":status()}),flush=True)
                     assert sys.stdin.readline().strip()=="match"
                     phase="network-claim"

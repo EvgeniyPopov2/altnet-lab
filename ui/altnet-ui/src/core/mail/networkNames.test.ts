@@ -63,6 +63,35 @@ describe("Общий реестр сети",()=>{
       expect((readUnverified(token) as {owner:string}).owner).toBe(old.personas.anon.id);
     }finally{lockAccount(old);}
   });
+  it("проверяет переход от восьми исходных ключей, исключает подмену и смешение подписей",async()=>{
+    const signers=await Promise.all(Array.from({length:9},()=>keypair()));
+    const keys=signers.slice(0,8).map(k=>k.x).sort(),period=60;
+    const root=await digest(JSON.stringify(["altnet-global-names-v3",period,keys]));
+    const net=await inspectRoot({keys,period,root});
+    const old=keys[7],key=signers[8].x,pin="a".repeat(64),snapshot="c".repeat(64);
+    const change=await digest(JSON.stringify(["altnet-name-handover-v1",root,old,key,pin,snapshot]));
+    const signatures=await Promise.all(keys.slice(0,5).map(witness=>sign("altnet-name-handover-v1+jws",
+      {change,witness},signers.find(k=>k.x===witness)!)));
+    const step={old,key,pin,snapshot,signatures};
+    const name="orbit",owner="b".repeat(64),mark=await digest("altnet-mail-name-v2/"+name);
+    const next=[...keys.slice(0,7),key].sort();
+    const epoch=next.findIndex(k=>k!==key);
+    const vote=(witness:string,view:string)=>sign("altnet-name-witness-v3+jws",
+      {net:view,witness,name:mark,owner,until:0,seq:1,epoch},signers.find(k=>k.x===witness)!);
+    const votes=await Promise.all([key,...next.filter(k=>k!==key&&k!==next[epoch]).slice(0,4)].map(k=>vote(k,change)));
+    const proof=await inspectProof(net,name,votes,[step]);
+    expect(proof.owner).toBe(owner);
+    for(const trail of [[],[step,step],[{...step,pin:owner}],[{...step,snapshot:pin}],
+      [{...step,signatures:Array(5).fill(signatures[0])}],[{...step,signatures:signatures.slice(1)}]]){
+      await expect(inspectProof(net,name,votes,trail)).rejects.toThrow();
+    }
+    await expect(inspectProof(net,name,[await vote(old,change),...votes.slice(1)],[step])).rejects.toThrow();
+    await expect(inspectProof(net,name,[await vote(key,change),await vote(keys[3],root),...votes.slice(2)],[step])).rejects.toThrow();
+    vi.spyOn(native,"workspaceRecords").mockReturnValue({globalNames:true,batch:async()=>[net]});
+    const book={...net,trail:[step],records:[proof]};
+    expect((await loadNetwork("anon",book))?.records).toEqual([proof]);
+    await expect(loadNetwork("fast",{...book,trail:[]})).rejects.toThrow();
+  });
   it("после смены допускает старые решения, но не голос отдыхающего участника",async()=>{
     const signers=await Promise.all(Array.from({length:8},()=>keypair()));
     const keys=signers.map(k=>k.x).sort(),period=86400;

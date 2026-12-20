@@ -32,6 +32,9 @@ function GlobalNames({me,profile,session,name}:Props){
     <div className="im-bar"><ShieldCheck aria-hidden="true"/><b>Реестр AltNet</b><small>{net.period?"5 из 7":"4 из 6"} · {profile==="anon"?"Tor":"Yggdrasil"}</small></div>
     <small>Одно постоянное имя на профиль. Его нельзя перенести, сменить или освободить удалением из карточки. Проверка доступности передаёт хеш имени.</small>
     {!!net.period&&<small data-auto-admission="">Автоматический допуск · из восьми проверяющих семь подписывают заявки. Состав меняется {net.period===60?"каждую минуту на стенде":"ежедневно"}.</small>}
+    {!!net.trail?.length&&<small data-verified-handover="" role="status">
+      Замены проверяющих подтверждены · {net.trail.length}. Прежние имена сохранены.
+    </small>}
     {own&&<strong>Ваше имя · {own.name}@mail.alt</strong>}
     <div className="im-bar">
       <button type="button" disabled={locked} onClick={()=>void run(false)}>Проверить имя</button>
@@ -48,7 +51,7 @@ function GlobalNames({me,profile,session,name}:Props){
     </div>}
     {busy&&<small role="status">Ждём подписи. При задержке подключим резерв.</small>}
     {owner&&<div role="status"><b>{owner===me.id?(net.period?"Подтверждено пятью подписями":"Подтверждено четырьмя подписями"):"Такое имя уже занято в реестре"}</b>
-      <code dir="ltr">{owner}</code>
+      <br/><code dir="ltr">{owner}</code>
       {owner===me.id&&name!==me.mailName&&<small>Нажмите «Подписать адрес», чтобы обновить карточку.</small>}
     </div>}
     {error&&<small role="alert">{error}</small>}

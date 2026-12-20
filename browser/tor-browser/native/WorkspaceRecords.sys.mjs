@@ -1399,7 +1399,7 @@ async function nameRegistryCommand(msg,changes){
     await proc.stdin.write(JSON.stringify({op,profile,value:online?{name:value.name,root:value.root,ticket:value.ticket}:null}));
     await proc.stdin.close();
     let result="",chunk;
-    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>10000)throw Error();}
+    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>32768)throw Error();}
     if((await proc.wait()).exitCode!==0)throw Error();
     check();
     return [JSON.parse(result)];

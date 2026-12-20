@@ -217,6 +217,241 @@ class TestAutoNames(unittest.TestCase):
         claim.update(changes)
         return signed(device, REQUEST, claim)
 
+    def grow(self, extra=2):
+        paths = [self.paths[0].parent/str(i+8) for i in range(extra)]
+        rows = [dict(**initialize(p), host=f"200::{i+9}", port=17916, onion="b"*55+chr(97+i)+".onion")
+                for i,p in enumerate(paths)]
+        self.config = dict(version=3, period=60, members=self.rows, candidates=rows)
+        for w in self.w:
+            w.close()
+        self.paths.extend(paths)
+        self.w = [Witness(p, Network(self.config)) for p in self.paths]
+        self.client.peers = {w.key:w for w in self.w}
+        self.assertEqual(self.net.root, self.w[0].net.root)
+
+    def sync(self):
+        for w in self.w:
+            for origin in self.w:
+                w.absorb(origin.key, origin.page(w.cursor(origin.key)))
+
+    def poll(self, now, offline=()):
+        live = [w for w in self.w if w not in offline and w.key not in w.net.retired]
+        reports = {w.key:w.monitor(hashed("sample")) for w in live}
+        for w in live:
+            w.evaluate(reports, now)
+
+    def handover(self, old, start=0):
+        for t in range(start, start+32, 2):
+            self.poll(t, [old])
+        leader = next(w for w in self.w if old.key in w.net.retired)
+        step = list(leader.net.steps.values())[-1]
+        for w in self.w:
+            if old.key not in w.net.retired:
+                w.install(step)
+        self.poll(start+34, [old])
+        return step
+
+    def test_quorum_enroll_and_two_replacements(self):
+        self.grow()
+        result = asyncio.run(query(self.net,self.client,"arctic",self.ticket()))
+        self.sync()
+        for t in range(0,12,2):
+            self.poll(t)
+        self.assertTrue(all(len(w.ready)==2 for w in self.w[:8]))
+        for w in self.w[8:]:
+            self.assertEqual(w.handle(dict(op="request",ticket=self.ticket("other",Ed25519PrivateKey.generate(),
+                             Ed25519PrivateKey.generate())),self.now)["state"],"standby")
+        old = next(w for w in self.w if w.page(0))
+        first = self.handover(old,12)
+        self.client.offline.add(old.key)
+        guest = self.ticket("second",Ed25519PrivateKey.generate(),Ed25519PrivateKey.generate())
+        newer = asyncio.run(query(self.net,self.client,"second",guest))
+        self.assertEqual(len(newer["trail"]),1)
+        self.assertEqual(len(newer["votes"]),5)
+        self.sync()
+        other = next(w for w in self.w[:8] if w != old and w.page(0))
+        self.handover(other,50)
+        self.client.offline.add(other.key)
+        cold = Network(dict(version=3,period=60,members=self.rows))
+        chain = self.w[-1].handle(dict(op="get",name=name_hash("arctic")),self.now)
+        self.assertEqual(len(chain["moves"]),2)
+        self.assertLess(len(text(chain)),32768)
+        for name, saved in [("arctic", result), ("second", newer)]:
+            answer = asyncio.run(query(cold,self.client,name))
+            self.assertEqual(len(answer["trail"]),2)
+            self.assertEqual(cold.ballot(answer["votes"][0])["owner"],cold.ballot(saved["votes"][0])["owner"])
+        self.assertEqual(asyncio.run(query(cold,self.client,"third",self.ticket("third")))["state"],"used")
+        self.assertTrue(first["row"]["key"] in cold.keys)
+        self.assertNotIn(old.key,cold.keys)
+
+    def test_quorum_distribution_and_persistent_discovery(self):
+        self.grow(1)
+        for t in range(0,14,2):
+            self.poll(t)
+        issuer = self.w[0]
+        entry = issuer.recommend([])
+        self.assertIsNone(issuer.recommend([entry["row"]["key"]]))
+        config = dict(version=3,period=60,members=self.rows)
+        # Отдельный узел стартует только с исходным составом.
+        self.w[1].close()
+        with sqlite3.connect(self.paths[1]/"guard.sqlite") as db:
+            db.execute("DELETE FROM reserve")
+        self.w[1] = reader = Witness(self.paths[1],Network(config))
+        for bad in [dict(row=dict(entry["row"],host="200::99")),
+                    dict(signatures=entry["signatures"][:1]*5),dict(signatures=entry["signatures"][:4])]:
+            with self.assertRaises((ValueError,InvalidSignature)):
+                reader.learn(dict(entry,**bad))
+        self.assertEqual(len(reader.net.members),8)
+        reader.learn(entry)
+        self.assertNotIn(entry["row"]["key"],reader.net.keys)
+        reader.close()
+        self.w[1] = reader = Witness(self.paths[1],Network(config))
+        self.assertEqual(reader.recommend([]),entry)
+        self.assertEqual(reader.net.candidates(),[entry["row"]["key"]])
+
+    def test_isolated_retry_retains_successful_path_for_commit(self):
+        from unittest.mock import patch
+        client = self.client
+        calls, paths = {}, {}
+        class Isolated:
+            def __init__(self, net, profile):
+                self.profile = profile
+
+            async def call(self, key, message):
+                if self.profile != "anon":
+                    raise AssertionError("Смена профиля")
+                if message["op"] == "request":
+                    calls[key] = calls.get(key, 0) + 1
+                    if calls[key] <= 2:
+                        raise ConnectionError
+                    paths[key] = self
+                if message["op"] == "commit" and paths.get(key) is not self:
+                    raise ConnectionError
+                return await client.call(key, message)
+
+        with patch("network_names.Transport", Isolated):
+            reply = asyncio.run(query(self.net,Isolated(self.net,"anon"),"arctic",self.ticket()))
+        self.assertEqual(len(reply["votes"]),5)
+        self.assertEqual(max(calls.values()),3)
+
+    def test_production_outage_and_probation_boundaries(self):
+        # Продвигаем только время независимых опросов. Сетевой код, проверка
+        # подписей кандидата и приём в резерв используют обычные настройки.
+        folder = self.paths[0].parent/"production"
+        folder.mkdir()
+        paths = [folder/str(i) for i in range(9)]
+        rows = [dict(**initialize(p), host=f"200::{i+1}", port=17916, onion="c"*55+chr(97+i)+".onion")
+                for i,p in enumerate(paths)]
+        config = dict(version=3, period=86400, members=rows[:8], candidates=rows[8:])
+        peers = [Witness(p,Network(config)) for p in paths]
+        self.addCleanup(lambda: [w.close() for w in peers])
+        active, lost, candidate = peers[0], peers[1], peers[8]
+        reports = {w.key:w.monitor(hashed("sample")) for w in peers if w!=lost}
+        day = 86400
+        for t in range(0, day, 180):
+            active.evaluate(reports,t)
+        self.assertFalse(active.endorse)
+        for w in peers[:8]:
+            if w!=lost:
+                w.evaluate(reports,0)
+                for t in range(180,day+1,180):
+                    w.evaluate(reports,t)
+        reports = {w.key:w.monitor(hashed("sample")) for w in peers if w!=lost}
+        for t in range(day+180,7*day,180):
+            active.evaluate(reports,t)
+        self.assertIn(candidate.key,active.ready)
+        self.assertIsNone(active.offer)
+        active.evaluate(reports,7*day)
+        self.assertEqual(active.offer["old"],lost.key)
+        self.assertFalse(active.seal)
+        reports[lost.key]=lost.monitor(hashed("sample"))
+        active.evaluate(reports,7*day+30)
+        self.assertIsNone(active.offer)
+
+    def test_lagging_candidate_and_tampered_snapshot(self):
+        self.grow(1)
+        asyncio.run(query(self.net,self.client,"arctic",self.ticket()))
+        candidate = self.w[-1]
+        for w in self.w[:-1]:
+            for origin in self.w[:-1]:
+                w.absorb(origin.key,origin.page(w.cursor(origin.key)))
+        for t in range(0,46,2):
+            self.poll(t,self.w[:1])
+        self.assertFalse(any(w.ready or w.seal or w.net.steps for w in self.w))
+        self.sync()
+        step = self.handover(self.w[0],46)
+        self.assertEqual(candidate.net.view,self.w[1].net.view)
+        # Даже настоящий сертификат перехода не позволяет начать голосовать
+        # с отсутствующими записями.
+        path=self.paths[-1].parent/"empty"
+        row=dict(**initialize(path),host="200::99",port=17916,onion="d"*56+".onion")
+        empty=Witness(path,Network(dict(self.config,candidates=self.config["candidates"]+[row])))
+        self.addCleanup(empty.close)
+        with self.assertRaises(ValueError):
+            empty.install(step)
+        self.assertEqual(empty.net.view,self.net.root)
+        self.assertEqual(empty.db.execute("SELECT count(*) FROM changes").fetchone()[0],0)
+
+    def test_no_promotion_on_flap_sleep_or_partition(self):
+        self.grow()
+        for t in [0,4,8,12,16,20,99,103]:
+            self.poll(t,self.w[:1])
+        self.poll(107)
+        for t in range(110,150,3):
+            self.poll(t,self.w[:4])
+        self.assertFalse(any(w.net.steps or w.seal for w in self.w))
+
+    def test_reject_substitution_and_duplicate_signers(self):
+        self.grow()
+        step = self.handover(self.w[2])
+        net = Network(dict(version=3,period=60,members=self.rows))
+        for bad in [dict(row=dict(step["row"],port=12345)),dict(snapshot=hashed("fake")),
+                    dict(signatures=step["signatures"][:4]),dict(signatures=step["signatures"][:1]*5)]:
+            with self.assertRaises((ValueError,InvalidSignature)):
+                net.advance(dict(step,**bad))
+        net.advance(step)
+        with self.assertRaises(ValueError):
+            net.advance(step)
+
+    def test_incomplete_replica_and_seal_after_restart(self):
+        self.grow(1)
+        result = asyncio.run(query(self.net,self.client,"arctic",self.ticket()))
+        self.assertEqual(len(result["votes"]),5)
+        self.assertTrue(any(w.checkpoint()[0] is None for w in self.w))
+        for t in range(0,40,2):
+            self.poll(t, self.w[:1])
+        self.assertFalse(any(w.seal for w in self.w))
+        self.sync()
+        for t in range(40,54,2):
+            self.poll(t,self.w[:1])
+            if any(w.seal for w in self.w):
+                break
+        i = next(i for i,w in enumerate(self.w) if w.seal)
+        self.w[i].close()
+        self.w[i] = w = Witness(self.paths[i],Network(self.config))
+        self.assertTrue(w.seal)
+        self.assertEqual(w.handle(dict(op="request",ticket=self.ticket("other",Ed25519PrivateKey.generate(),
+                         Ed25519PrivateKey.generate())),self.now)["state"],"standby")
+        with self.assertRaises(sqlite3.IntegrityError):
+            w.seal_once(w.offer)
+
+    def test_durable_records_survive_replica_loss(self):
+        self.grow(1)
+        result = asyncio.run(query(self.net,self.client,"arctic",self.ticket()))
+        self.sync()
+        step = self.handover(self.w[0])
+        self.w[-1].close()
+        (self.paths[-1]/"replica.sqlite").unlink()
+        self.w[-1] = w = Witness(self.paths[-1],Network(self.config))
+        self.assertEqual(set(w.answer(name_hash("arctic"))),set(result["votes"]))
+        self.assertTrue(w.key in w.net.keys and step["old"] in w.net.retired)
+        self.assertEqual(w.handle(dict(view=w.net.view,op="request",ticket=self.ticket("another")),self.now)["state"],"used")
+        with w.db:
+            w.db.execute("DELETE FROM saved")
+        w.close()
+        with self.assertRaises(ValueError):
+            Witness(self.paths[-1],Network(self.config))
+
     def test_admission_without_manual_grant(self):
         ticket = self.ticket()
         result = asyncio.run(query(self.net,self.client,"arctic",ticket))

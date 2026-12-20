@@ -1,6 +1,7 @@
 """Общий реестр имён, проверка ответов и транспорт установленного клиента Ubuntu."""
 import asyncio
 import base64
+import copy
 import hashlib
 import ipaddress
 import json
@@ -28,6 +29,10 @@ CLAIM = "altnet-name-request-v2+jws"
 VOTE = "altnet-name-witness-v2+jws"
 WINDOW = 900
 LIMIT = 32768
+MAX_CHANGES = 12
+HANDOVER = "altnet-name-handover-v1+jws"
+PROBE = "altnet-name-probe-v1+jws"
+NOMINATION = "altnet-name-reserve-v1+jws"
 
 
 def check(ok):
@@ -94,10 +99,31 @@ def opened(token, kind, role, keys=None):
     return v
 
 
+def endpoint(row):
+    return hashed(text([row[k] for k in ("key", "tls", "host", "port", "onion")]))
+
+
+def transition(parent, old, row, snapshot):
+    return hashed(text(["altnet-name-handover-v1", parent, old, row["key"], endpoint(row), snapshot]))
+
+
+def verify_group(kind, change, signatures, keys):
+    check(type(signatures) is list and len(signatures) == 5)
+    seen = set()
+    for token in signatures:
+        v = opened(token, kind, "witness", keys)
+        check(v == dict(witness=v["witness"], change=change) and v["witness"] not in seen)
+        seen.add(v["witness"])
+
+
 class Network:
     def __init__(self, config):
         self.rotating = config.get("version") == 3
-        fields(config, "version", "members", *(["period"] if self.rotating else []))
+        extra = self.rotating and "candidates" in config
+        fields(config, "version", "members", *(["period"] if self.rotating else []),
+               *(["candidates"] if extra else []))
+        candidates = config.get("candidates", [])
+        check(type(candidates) is list and len(candidates) <= MAX_CHANGES)
         self.period = config.get("period", 0)
         check(type(config["version"]) is int and config["version"] in (2, 3))
         if self.rotating:
@@ -106,6 +132,8 @@ class Network:
         self.vote_type = ROTATED if self.rotating else VOTE
         rows = config["members"]
         check(type(rows) is list and len(rows) == self.size)
+        genesis = sorted(r["key"] for r in rows)
+        rows = rows + candidates
         self.members = {}
         pins = set()
         for row in rows:
@@ -121,20 +149,71 @@ class Network:
             check(cert not in pins)
             pins.add(cert)
             self.members[row["key"]] = row
-        check(len({(r["host"], r["port"]) for r in rows}) == self.size)
-        check(len({r["onion"] for r in rows}) == self.size)
-        self.keys = sorted(self.members)
+        check(len({(r["host"], r["port"]) for r in rows}) == len(rows))
+        check(len({r["onion"] for r in rows}) == len(rows))
+        self.keys = genesis
+        for row in candidates:
+            check(len(text(row)) <= 1500)
         identity = (["altnet-global-names-v3", self.period, self.keys] if self.rotating
                     else ["altnet-global-names-v2", self.keys])
         self.root = hashed(text(identity))
         self.anchors = "".join(ssl.DER_cert_to_PEM_cert(c) for c in pins)
 
+        self.view = self.root
+        self.history = {self.view: self.keys}
+        self.steps = {}
+        self.retired = set()
+
+    def candidates(self):
+        return sorted(set(self.members) - set(self.keys) - self.retired)
+
+    def verify_step(self, step):
+        fields(step, "old", "row", "snapshot", "signatures")
+        old, row, snapshot = step["old"], step["row"], step["snapshot"]
+        check(self.rotating and len(self.steps) < MAX_CHANGES and old in self.keys and is_hash(snapshot))
+        key = row["key"]
+        check(key not in self.keys and key not in self.retired)
+        change = transition(self.view, old, row, snapshot)
+        verify_group(HANDOVER, change, step["signatures"], self.keys)
+        self.validate_row(row)
+        return change
+
+    def validate_row(self, row):
+        key = row["key"]
+        check(self.rotating and len(text(row)) <= 1500)
+        if key in self.members:
+            check(self.members[key] == row)
+        else:
+            genesis = self.history[self.root]
+            Network(dict(version=3, period=self.period, members=[self.members[k] for k in genesis],
+                         candidates=[r for k, r in self.members.items() if k not in genesis]+[row]))
+
+    def remember(self, row):
+        if row["key"] not in self.members:
+            self.members[row["key"]] = row
+            self.anchors += ssl.DER_cert_to_PEM_cert(decode(row["tls"]))
+
+    def advance(self, step):
+        change = self.verify_step(step)
+        row = step["row"]
+        self.remember(row)
+        self.steps[self.view] = step
+        self.view = change
+        self.retired.add(step["old"])
+        self.keys = sorted([k for k in self.keys if k != step["old"]] + [row["key"]])
+        self.history[change] = self.keys
+
+    def trail(self):
+        return [dict(old=s["old"], key=s["row"]["key"], pin=endpoint(s["row"]),
+                     snapshot=s["snapshot"], signatures=s["signatures"]) for s in self.steps.values()]
+
     def epoch(self, now):
         return now // self.period if self.rotating else 0
 
-    def active(self, key, epoch):
+    def active(self, key, epoch, view=None):
         # На каждом шаге один другой ключ переходит в режим чтения и синхронизации.
-        return key in self.members and (not self.rotating or self.keys[epoch % self.size] != key)
+        keys = self.history[self.view if view is None else view]
+        return key in keys and (not self.rotating or keys[epoch % self.size] != key)
 
     def context(self, path=None, server=False):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
@@ -152,9 +231,10 @@ class Network:
     def ballot(self, token):
         v = opened(token, self.vote_type, "witness", self.members)
         fields(v, "net", "witness", "name", "owner", "until", "seq", *(["epoch"] if self.rotating else []))
+        check(v["net"] in self.history)
         if self.rotating:
-            check(type(v["epoch"]) is int and 0 <= v["epoch"] < 2**53 and self.active(v["witness"], v["epoch"]))
-        check(v["net"] == self.root and is_hash(v["name"]) and is_hash(v["owner"]))
+            check(type(v["epoch"]) is int and 0 <= v["epoch"] < 2**53 and self.active(v["witness"], v["epoch"], v["net"]))
+        check(is_hash(v["name"]) and is_hash(v["owner"]))
         check(type(v["until"]) is int and 0 <= v["until"] < 2**53)
         check(type(v["seq"]) is int and 0 <= v["seq"] < 2**53 and bool(v["seq"]) != bool(v["until"]))
         return v
@@ -177,7 +257,7 @@ class Network:
         seen = set()
         for token in tokens:
             v = self.ballot(token)
-            check(v["name"] == claim["name"] and v["owner"] == claim["owner"])
+            check(v["net"] == self.view and v["name"] == claim["name"] and v["owner"] == claim["owner"])
             check(v["until"] in (0, claim["until"]) and v["witness"] not in seen)
             seen.add(v["witness"])
 
@@ -234,6 +314,23 @@ class Transport:
 
 
 async def query(net, transport, name, ticket=None):
+    # Привязка маршрута живёт только до завершения одной заявки одного профиля.
+    routes = {}
+    deadline = time.monotonic() + 97
+    while True:
+        result = await query_view(net, transport, name, ticket, routes, deadline)
+        if "move" not in result:
+            if net.steps:
+                result["trail"] = net.trail()
+            return result
+        for step in result["move"]:
+            net.advance(step)
+            for route in {transport, *routes.values()}:
+                if isinstance(route, Transport):
+                    route.ctx.load_verify_locations(cadata=decode(step["row"]["tls"]))
+
+
+async def query_view(net, transport, name, ticket, routes, deadline):
     mark = name_hash(name)
     claim = net.ticket(ticket, int(time.time())) if ticket else None
     if claim:
@@ -242,7 +339,7 @@ async def query(net, transport, name, ticket=None):
     epoch = net.epoch(int(time.time()))
     # Участники прошлых смен по-прежнему могут сообщить ранее подписанное решение.
     order = sorted(net.keys, key=lambda k: (not net.active(k, epoch), hashed(mark + k)))
-    permanent, temporary = {}, {}
+    permanent, temporary, moves = {}, {}, []
     participants, used, denied = set(), set(), set()
 
     def certificate():
@@ -252,17 +349,32 @@ async def query(net, transport, name, ticket=None):
 
     async def ask(key, message, attempt):
         try:
-            reply = await attempt.call(key, message)
+            if net.steps:
+                message = dict(message, view=net.view)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            reply = await asyncio.wait_for(attempt.call(key, message), remaining)
+            if "moves" in reply or "move" in reply:
+                steps = reply["moves"] if "moves" in reply else [reply["move"]]
+                check(type(steps) is list and 0 < len(steps) <= MAX_CHANGES)
+                verified = copy.deepcopy(net)
+                for step in steps:
+                    verified.advance(step)
+                routes[key] = attempt
+                moves.append(steps)
+                return True
             fields(reply, "votes", "state")
             check(type(reply["votes"]) is list and len(reply["votes"]) <= q)
             for raw in reply["votes"]:
                 v = net.ballot(raw)
                 check(v["name"] == mark)
                 if v["until"]:
-                    check(claim and claim["owner"] == v["owner"] and v["until"] == claim["until"])
+                    check(v["net"] == net.view and claim and claim["owner"] == v["owner"] and v["until"] == claim["until"])
                     temporary[v["witness"]] = raw
                 else:
-                    permanent.setdefault(v["owner"], {})[v["witness"]] = raw
+                    permanent.setdefault((v["net"], v["owner"]), {})[v["witness"]] = raw
+            routes[key] = attempt
             participants.add(key)
             if reply["state"] == "used":
                 used.add(key)
@@ -273,12 +385,12 @@ async def query(net, transport, name, ticket=None):
             return None
 
     async def collect(request, done):
-        # Повторяем один раз только оборванные маршруты. Не продлеваем заявку и
-        # не считаем два ответа одного проверяющего разными голосами.
+        # Повторяем только оборванные маршруты. Не продлеваем заявку, не
+        # суммируем повторные ответы и не переключаемся между профилями.
         failed = set()
 
-        async def send(key):
-            result = await ask(key, request, transport)
+        async def send(key, retry=None):
+            result = await ask(key, request, retry or routes.get(key, transport))
             if result is None:
                 failed.add(key)
             return result
@@ -294,16 +406,16 @@ async def query(net, transport, name, ticket=None):
                 if spares and (not pending or not finished or any(not t.result() for t in finished)):
                     pending.update(asyncio.create_task(send(k)) for k in spares)
                     spares.clear()
-            if failed and not done() and len(denied) < q and len(used) < q:
-                await asyncio.sleep(0.6)
-                attempt = transport
-                if isinstance(transport, Transport) and transport.profile == "anon":
-                    attempt = Transport(net, "anon")
-                pending = {asyncio.create_task(ask(k, request, attempt)) for k in failed}
-                end = time.monotonic() + 18
-                while pending and time.monotonic() < end:
-                    _, pending = await asyncio.wait(pending, timeout=max(0, end-time.monotonic()),
-                                                    return_when=asyncio.FIRST_COMPLETED)
+            anonymous = isinstance(transport, Transport) and transport.profile == "anon"
+            for delay in ([0.6, 1.2, 2.4] if anonymous else [0.6]):
+                if not failed or done() or len(denied) >= q or len(used) >= q or time.monotonic()+delay >= deadline:
+                    break
+                await asyncio.sleep(delay)
+                attempt = Transport(net, "anon") if anonymous else transport
+                retry, failed = failed, set()
+                pending = {asyncio.create_task(send(k, attempt)) for k in retry}
+                while pending:
+                    _, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                     if done():
                         return
         finally:
@@ -312,12 +424,16 @@ async def query(net, transport, name, ticket=None):
             await asyncio.gather(*pending, return_exceptions=True)
 
     def approvals():
-        return {**temporary, **permanent.get(claim["owner"], {})} if claim else {}
+        return {**temporary, **permanent.get((net.view, claim["owner"]), {})} if claim else {}
 
     await collect(dict(op="request", ticket=ticket) if claim else dict(op="get", name=mark),
-                  lambda: certificate() or len(approvals()) >= q)
+                  lambda: moves or certificate() or len(approvals()) >= q)
+    if moves:
+        return dict(move=moves[0])
     if claim and not certificate() and len(approvals()) >= q:
-        await collect(dict(op="commit", ticket=ticket, proof=list(approvals().values())[:q]), certificate)
+        await collect(dict(op="commit", ticket=ticket, proof=list(approvals().values())[:q]), lambda: moves or certificate())
+        if moves:
+            return dict(move=moves[0])
     proof = certificate()
     state = "confirmed" if proof else "used" if len(used) >= q else "denied" if len(denied) >= q else "pending"
     return dict(state=state, votes=proof or [], reached=len(participants), reserves=len(participants.intersection(order[q:])))

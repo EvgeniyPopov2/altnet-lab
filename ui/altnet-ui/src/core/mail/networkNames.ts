@@ -7,7 +7,8 @@ import type {MailBook} from "./mailbox";
 
 type Root={root:string;keys:string[];period?:number};
 type RecordProof={name:string;owner:string;votes:string[]};
-export type NetworkBook=Root&{records:RecordProof[]};
+type Change={old:string;key:string;pin:string;snapshot:string;signatures:string[]};
+export type NetworkBook=Root&{records:RecordProof[];trail?:Change[]};
 const invalid="Не удалось проверить подписи общего реестра.";
 const scope="altnet-name-witness-v2+jws";
 const label=(name:string)=>digest("altnet-mail-name-v2/"+name);
@@ -25,20 +26,57 @@ export async function inspectRoot(config:Root){
   return rotation?{keys,root,period:config.period}:{keys,root};
 }
 
-export async function inspectProof(net:Root,name:string,votes:string[]):Promise<RecordProof>{
+// Цепочка хранится один раз на профиль. Отпечаток маршрутов не содержит адресов служб.
+async function compositions(net:Root,trail:Change[]){
+  requireValue(Array.isArray(trail)&&trail.length<=12&&(!trail.length||net.period),invalid);
+  const versions=new Map([[net.root,net.keys]]);
+  const known=new Set(net.keys);
+  let keys=net.keys, parent=net.root;
+  for(const entry of trail){
+    fields(entry,["old","key","pin","snapshot","signatures"]);
+    const {old,key,pin,snapshot,signatures}=entry;
+    binaryString(key,32);
+    requireValue(keys.includes(old)&&!known.has(key)&&validId(pin)&&validId(snapshot)&&
+      Array.isArray(signatures)&&signatures.length===5,invalid);
+    const change=await digest(JSON.stringify(["altnet-name-handover-v1",parent,old,key,pin,snapshot]));
+    const seen=new Set<string>();
+    for(const token of signatures){
+      requireValue(typeof token==="string"&&token.length<1600,invalid);
+      const {witness}=readUnverified(token) as {witness:string};
+      requireValue(keys.includes(witness)&&!seen.has(witness),invalid);
+      const v=await verify("altnet-name-handover-v1+jws",token,witness);
+      fields(v,["witness","change"]);
+      requireValue(v.witness===witness&&v.change===change,invalid);
+      seen.add(witness);
+    }
+    keys=[...keys.filter(k=>k!==old),key].sort();
+    known.add(key);
+    parent=change;
+    versions.set(parent,keys);
+  }
+  return versions;
+}
+
+export async function inspectProof(net:Root,name:string,votes:string[],trail:Change[]=[]):Promise<RecordProof>{
+  return checkRecord(net,name,votes,await compositions(net,trail));
+}
+
+async function checkRecord(net:Root,name:string,votes:string[],versions:Map<string,string[]>):Promise<RecordProof>{
   requireValue(validMailName(name)&&Array.isArray(votes)&&votes.length===(net.period?5:4),invalid);
   const mark=await label(name);
   const seen=new Set<string>();
-  let owner="";
+  let owner="",view="";
   for(const token of votes){
     requireValue(typeof token==="string"&&token.length<1600,invalid);
-    const {witness}=readUnverified(token) as {witness:string};
-    requireValue(net.keys.includes(witness)&&!seen.has(witness),invalid);
+    const {witness,net:version}=readUnverified(token) as {witness:string;net:string};
+    const keys=versions.get(version);
+    requireValue(keys&&keys.includes(witness)&&!seen.has(witness)&&(!view||view===version),invalid);
+    view=version;
     const v=await verify(net.period?"altnet-name-witness-v3+jws":scope,token,witness);
     fields(v,["net","witness","name","owner","until","seq",...(net.period?["epoch"]:[])]);
     if(net.period)requireValue(typeof v.epoch==="number"&&Number.isSafeInteger(v.epoch)&&
-      v.epoch>=0&&net.keys[v.epoch%net.keys.length]!==witness,invalid);
-    requireValue(v.net===net.root&&v.witness===witness&&v.name===mark&&v.until===0&&
+      v.epoch>=0&&keys[v.epoch%keys.length]!==witness,invalid);
+    requireValue(v.net===view&&v.witness===witness&&v.name===mark&&v.until===0&&
       typeof v.seq==="number"&&Number.isSafeInteger(v.seq)&&v.seq>0&&typeof v.owner==="string"&&
       validId(v.owner)&&(!owner||v.owner===owner),invalid);
     seen.add(witness);
@@ -55,15 +93,17 @@ export async function loadNetwork(profile:Profile,stored?:NetworkBook){
   requireValue(response,"Общий реестр отсутствует в этой сборке. Проверьте обновление.");
   const anchor=await inspectRoot(response as Root);
   const records:RecordProof[]=[];
+  const trail=stored?.trail??[];
+  const versions=await compositions(anchor,trail);
   if(stored!==undefined){
     requireValue(stored.root===anchor.root&&Array.isArray(stored.records)&&stored.records.length<=256,invalid);
     for(const entry of stored.records){
-      const checked=await inspectProof(anchor,entry.name,entry.votes);
+      const checked=await checkRecord(anchor,entry.name,entry.votes,versions);
       requireValue(!records.some(r=>r.name===checked.name||r.owner===checked.owner),invalid);
       records.push(checked);
     }
   }
-  return {...anchor,records};
+  return {...anchor,records,...(trail.length?{trail}:{})};
 }
 
 export function networkNames(profile:Profile,owner:string,check:()=>void,snapshot:()=>MailBook,
@@ -84,11 +124,16 @@ export function networkNames(profile:Profile,owner:string,check:()=>void,snapsho
       check();
       const [reply]=await api.batch("name-registry",[{op:"registry",key:profile,value:{root:net.root,name,ticket}}]);
       check();
-      fields(reply,["state","votes","reached","reserves"]);
+      const moved=reply&&typeof reply==="object"&&Object.hasOwn(reply,"trail");
+      fields(reply,["state","votes","reached","reserves",...(moved?["trail"]:[])]);
       if(reply.state==="denied")throw Error(net.period?"Проверяющие временно ограничили выдачу допусков. Повторите попытку позже.":"Для регистрации нужен допуск четырёх проверяющих.");
       if(reply.state==="used")throw Error("У профиля уже есть зарегистрированное имя.");
       if(reply.state!=="confirmed")throw Error("Подписей пока недостаточно. Повторите проверку позже. Имя может быть занято.");
-      const record=await inspectProof(net,name,reply.votes as string[]);
+      const trail=moved?reply.trail as Change[]:[];
+      const versions=await compositions(net,trail);
+      const record=await checkRecord(net,name,reply.votes as string[],versions);
+      const previous=await compositions(net,net.trail??[]);
+      requireValue([...previous.keys()].every(id=>versions.has(id)),"Проверяющий отстал от последней смены. Повторите позже.");
       await update(book=>{
         check();
         const active=book.network;
@@ -97,7 +142,8 @@ export function networkNames(profile:Profile,owner:string,check:()=>void,snapsho
         // Удаляется только кеш публичных доказательств, привязки и собственное имя сохраняются.
         const rest=active.records.filter(r=>r.name!==name);
         const records=[record,...rest.filter(r=>r.owner===owner),...rest.filter(r=>r.owner!==owner)].slice(0,256);
-        return {...book,network:{...active,records}};
+        requireValue((active.trail?.length??0)<=trail.length,invalid);
+        return {...book,network:{...active,records,...(trail.length?{trail}:{})}};
       });
       return record.owner;
     }finally{pending=false;}

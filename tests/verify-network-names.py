@@ -89,6 +89,12 @@ try:
   if op=='done':break
   if op=='grant':
    for k in range(count):grant(root/str(k),net,q['owner'],q['device'],int(time.time()))
+  elif op=='pool':
+   send({k:json.loads(subprocess.check_output(script(k,'status'))) for k in active})
+   continue
+  elif op=='resume':
+   assert q["seat"] not in active
+   start(q["seat"])
   elif op=='pause':
    stop(q["seat"])
   elif op=='recover':
@@ -126,7 +132,10 @@ from network_names import *
 from name_witness import public
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 def send(v):print(text(v),flush=True)
-net=Network(parse(Path("network.json").read_bytes()))
+base=parse(Path("network.json").read_bytes())
+original=[r["key"] for r in base["members"]]
+base.pop("candidates",None)
+net=Network(base)
 key=Ed25519PrivateKey.generate()
 root=Ed25519PrivateKey.generate()
 owner=hashed(text(dict(crv="Ed25519",kty="OKP",x=public(root))))
@@ -141,11 +150,13 @@ for line in sys.stdin:
    t=Transport(net,q["profile"])
    async def call(k):
     try:
-     answer=await t.call(k,dict(op="get",name=name_hash("evgeniy")))
+     message=dict(op="get",name=name_hash("evgeniy"))
+     if net.steps:message["view"]=net.view
+     answer=await t.call(k,message)
      return answer["state"]
     except Exception as e:
      return [type(e).__name__,getattr(e,"errno",None),getattr(e,"verify_message",None)]
-   return await asyncio.gather(*(call(k) for k in net.members))
+   return await asyncio.gather(*(call(k) for k in net.keys))
   send(asyncio.run(probe()))
   continue
  name=q['name']
@@ -154,7 +165,9 @@ for line in sys.stdin:
  token=signed(key,REQUEST if net.rotating else CLAIM,body) if q["op"]=="register" else None
  result=asyncio.run(query(net,Transport(net,q["profile"]),name,token))
  votes=[net.ballot(t) for t in result.pop("votes")]
- send(dict(**result,owners=list(set(v["owner"] for v in votes)),votes=len(votes),
+ result.pop("trail",None)
+ send(dict(**result,indices=[original.index(v["witness"]) for v in votes if v["witness"] in original],
+           newVotes=sum(v["witness"] not in original for v in votes),owners=list(set(v["owner"] for v in votes)),votes=len(votes),
            epochs=[v.get("epoch",0) for v in votes]))
 """
 
@@ -195,8 +208,9 @@ def step(msg):
     print(msg,flush=True)
 
 
-def trial(out,sha,ui,rotate):
-    counts=[2,3,3] if rotate else [2,2,2]
+def trial(out,sha,ui,rotate,growth=False):
+    assert not growth or rotate
+    counts=[3,3,4] if growth else [2,3,3] if rotate else [2,2,2]
     result=dict(package=sha,automatic=rotate,validators=sum(counts))
     with ExitStack() as stack:
         connections=[stack.enter_context(closing(ssh(i))) for i in (1,2,3)]
@@ -224,9 +238,13 @@ def trial(out,sha,ui,rotate):
         members=[row for a in services for row in a.read()]
         for host,row in zip(hosts,members):row["onion"]=host
         config=dict(version=3,period=60,members=members) if rotate else dict(version=2,members=members)
-        for a in services:a.send(config)
+        if growth:
+            config.update(members=members[:8],candidates=members[8:])
+        for i,a in enumerate(services):
+            # На node2 три проверяющих знают только восемь исходных ключей.
+            a.send({k:v for k,v in config.items() if not (growth and i==1 and k=="candidates")})
         assert len({a.read() for a in services})==1
-        time.sleep(3)
+        time.sleep(8 if growth else 3)
         assert all(a.call("status")==[0]*count for a,count in zip(services,counts))
         users=[Agent(stack,c,h,client) for c,h in zip(connections,homes)]
         people=[a.read() for a in users]
@@ -301,24 +319,106 @@ def trial(out,sha,ui,rotate):
             assert submit(2)["owners"]==r["owners"]
             result["rotationPreservedNames"]=True
             step("new validators active, original name retained")
+        if growth:
+            def details():
+                return {(i,int(k)):s for i,a in enumerate(services) for k,s in a.call("pool").items()}
+
+            def wait_pool(check, why, timeout=100):
+                limit=time.monotonic()+timeout
+                while time.monotonic()<limit:
+                    rows=details()
+                    if check(rows):return rows
+                    time.sleep(2)
+                raise TimeoutError(why,rows)
+
+            def stable(rows, num, names):
+                return all(s["changes"]==num and s["confirmed"]>=names for s in rows.values())
+
+            states=wait_pool(lambda rows: stable(rows,0,2) and
+                             all(rows[pos]["reserves"]==2 for pos in both[:8]),"admission")
+            assert all(not states[pos]["voting"] for pos in both[8:])
+            result.update(reservesAdmitted=2,noPrematurePromotion=True,learnedWithoutConfig=counts[1])
+            step("two candidates admitted after replication")
+            # Убираем узел, реально выдавший одно из пяти подтверждений первого имени.
+            old=both[r["indices"][0]]
+            first=both[8+int(members[8]["key"]>members[9]["key"])]
+            assert services[old[0]].call("pause",seat=old[1])
+            lost=time.monotonic()
+            time.sleep(6)
+            assert all(not s["changes"] for s in details().values())
+            states=wait_pool(lambda rows: stable(rows,1,2),"first replacement")
+            result["handoverSeconds"]=round(time.monotonic()-lost,1)
+            assert states[first]["voting"] and sum(s["voting"] for s in states.values())==8
+            for name,owner in [("evgeniy",people[1]["owner"]),("boreal",people[0]["owner"])]:
+                assert submit(2,name,"get")["owners"]==[owner]
+            assert submit(2,"evgeniy")["owners"]==r["owners"]
+            assert submit(1,"another")["state"]=="used"
+            step("former owners checked while old voter offline")
+            # Проверка возврата устаревшего процесса с его исходным журналом.
+            assert services[old[0]].call("resume",seat=old[1])
+            states=wait_pool(lambda rows: stable(rows,1,2) and rows[old]["retired"],"stale voter")
+            assert not states[old]["voting"]
+            result.update(retiredReadOnly=True,oldBindingsPreserved=True)
+            current=sorted((members[both.index(pos)]["key"],pos) for pos,s in states.items() if s["voting"])
+            # Для нового имени оставляем ровно пять активных подписантов, включая замену.
+            for _ in range(40):
+                now=users[2].call("clock")
+                if current[(now//60)%8][1]!=first and now%60<45:break
+                time.sleep(2)
+            else:raise TimeoutError("active candidate")
+            pause=[pos for j,(_,pos) in enumerate(current) if j!=(now//60)%8 and pos!=first][:2]
+            for i,k in pause:assert services[i].call("pause",seat=k)
+            record=submit(2,"glacier")
+            assert record["owners"]==[people[2]["owner"]] and record["votes"]==5 and record["newVotes"]==1,record["state"]
+            for i,k in pause:assert services[i].call("resume",seat=k)
+            result.update(replacementSigned=True)
+            step("new voter supplied a necessary fifth signature")
+            states=wait_pool(lambda rows: all(s["retired"] or (s["confirmed"]>=3 and
+                        (not s["voting"] or s["reserves"]==1)) for s in rows.values()),"refill")
+            # Проверяем восстановление защищённых копий при потере служебного индекса.
+            i,k=first
+            assert services[i].call("pause",seat=k)
+            assert services[i].call("recover",seat=k)
+            wait_pool(lambda rows: rows[first]["confirmed"]>=3 and rows[first]["changes"]==1,"recovered replacement")
+            result.update(replacementRecovered=True,reserveRefilled=True)
+            step("replacement restarted with new index")
+            # Второй исходный проверяющий исчезает. Теперь замена уже входит в
+            # состав, который решает судьбу следующего места.
+            second=next(pos for pos in both[:8] if pos!=old)
+            assert services[second[0]].call("pause",seat=second[1])
+            lost=time.monotonic()
+            rows=wait_pool(lambda rows: all(s["retired"] or (s["changes"]==2 and s["confirmed"]>=3)
+                                            for s in rows.values()),"second replacement")
+            result["nextHandoverSeconds"]=round(time.monotonic()-lost,1)
+            assert sum(s["voting"] for s in rows.values())==8 and all(rows[pos]["voting"] for pos in both[8:])
+            for name,owner in [("evgeniy",people[1]["owner"]),("boreal",people[0]["owner"]),
+                               ("glacier",people[2]["owner"])]:
+                match=submit(2,name,"get")
+                assert match["owners"]==[owner] and match["votes"]==5
+            result.update(changes=2,bindingsAfterSecond=3)
+            step("second replacement verified, three original bindings retained")
         for _ in range(3):
             torResult=submit(0,op="get",profile="anon")
             if torResult["owners"]==r["owners"]:break
         else:raise AssertionError("Tor lookup")
         result["sameOwnerViaTor"]=True
         step("Tor and Yggdrasil agree")
+        if growth:
+            (out/"network-core-growth.json").write_text(json.dumps(result,indent=2))
         if ui:
             # Временные onion-адреса только что созданы. Один найденный адрес достаточен
             # для чтения, но для новой записи нужно дождаться публикации остальных.
             for attempt in range(5):
                 probes=submit(0,op="probe",profile="anon")
                 ready=sum(item in ("record","unknown") for item in probes)
-                step(f"onion endpoints ready {ready}/{sum(counts)}")
+                reasons=[v[0] for v in probes if isinstance(v,list)]
+                failures={k:reasons.count(k) for k in set(reasons)}
+                step(f"onion endpoints ready {ready}/{len(net.keys)}, errors {failures}")
                 if ready>=net.q+1:break
                 if attempt<4:time.sleep(6)
             result["reachableOnions"]=ready
             result["expected"]=r["owners"][0]
-            native(out,connections[0],config,permit,result)
+            native(out,connections[0],{k:v for k,v in config.items() if k!="candidates"},permit,result)
             check=submit(2,"aurora","get")
             assert check["votes"]==net.q and check["owners"]==[result.pop("registeredOwner")] and check["owners"]!=r["owners"]
             result["torRegistrationSeenFast"]=True
@@ -354,7 +454,8 @@ print(home)
                     sf.put(str(repo/'tests'/script),private+'/'+script)
             cmd=(f"cd {private} && env HOME={private} TMPDIR={private} XDG_CONFIG_HOME={private}/config "
                  f"XDG_CACHE_HOME={private}/cache timeout 440 xvfb-run -a -s '-screen 0 1440x1000x24' "
-                 f"python3 -IBu ubuntu-profile-mail-guest.py {private} {dst}/app/altnet-browser --network")
+                 f"python3 -IBu ubuntu-profile-mail-guest.py {private} {dst}/app/altnet-browser --network"
+                 +(" --growth" if result.get("replacementSigned") else ""))
             i,o,e=c.exec_command(cmd,timeout=460)
             def receive():
                 raw=o.readline()
@@ -379,6 +480,9 @@ print(home)
             assert record==result.pop("expected")
             ack("match")
             step("native lookup")
+            if result.get("replacementSigned"):
+                with c.open_sftp() as sf:
+                    sf.get(private+"/handover.png",str(out/"handover.png"))
             if result["automatic"]:result["registeredOwner"]=receive()["owner"]
             status=receive()
             assert len(status)==13 and all(status.values()) and o.channel.recv_exit_status()==0
@@ -400,15 +504,15 @@ shutil.rmtree(p)""")
 
 
 if __name__=="__main__":
-    if not __debug__ or len(sys.argv)<2 or set(sys.argv[2:])-{"--ui","--legacy"}:
-        raise SystemExit("Нужен каталог проверки, дополнительно можно указать --ui и --legacy")
+    if not __debug__ or len(sys.argv)<2 or set(sys.argv[2:])-{"--ui","--legacy","--growth"}:
+        raise SystemExit("Нужен каталог проверки, дополнительно можно указать --ui, --growth или --legacy")
     out=Path(sys.argv[1]).resolve(strict=True)
     sha=json.loads((out/"manifest.json").read_text())["package"]
     assert re.fullmatch("[a-f0-9]{64}",sha)
     with tempfile.TemporaryDirectory(dir=out) as folder:
         (Path(folder)/"node-v24.13.0-linux-x64.tar.xz").hardlink_to(out/"node-v24.13.0-linux-x64.tar.xz")
         lab["prepare"](Path(folder))
-        report=trial(out,sha,"--ui" in sys.argv,"--legacy" not in sys.argv)
-    suffix="-legacy" if "--legacy" in sys.argv else ""
+        report=trial(out,sha,"--ui" in sys.argv,"--legacy" not in sys.argv,"--growth" in sys.argv)
+    suffix="-legacy" if "--legacy" in sys.argv else "-growth" if "--growth" in sys.argv else ""
     (out/(("network-ui" if "--ui" in sys.argv else "network")+suffix+".json")).write_text(json.dumps(report,indent=2))
     print("ok")
