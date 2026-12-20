@@ -7,7 +7,8 @@ import type {MailBook} from "./mailbox";
 
 type Root={root:string;keys:string[];period?:number};
 type RecordProof={name:string;owner:string;votes:string[]};
-type Change={old:string;key:string;pin:string;snapshot:string;signatures:string[]};
+type Entry={key:string;tls:string;host:string;port:number;onion:string};
+type Change={old:string;key:string;pin:string;snapshot:string;signatures:string[];row?:Entry};
 export type NetworkBook=Root&{records:RecordProof[];trail?:Change[]};
 const invalid="Не удалось проверить подписи общего реестра.";
 const scope="altnet-name-witness-v2+jws";
@@ -26,16 +27,26 @@ export async function inspectRoot(config:Root){
   return rotation?{keys,root,period:config.period}:{keys,root};
 }
 
-// Цепочка хранится один раз на профиль. Отпечаток маршрутов не содержит адресов служб.
+// Старые записи содержат лишь отпечаток. Полная цепочка маршрутов хранится
+// только в закрытой почте того профиля, который её получил.
 async function compositions(net:Root,trail:Change[]){
   requireValue(Array.isArray(trail)&&trail.length<=12&&(!trail.length||net.period),invalid);
   const versions=new Map([[net.root,net.keys]]);
   const known=new Set(net.keys);
   let keys=net.keys, parent=net.root;
   for(const entry of trail){
-    fields(entry,["old","key","pin","snapshot","signatures"]);
+    fields(entry,["old","key","pin","snapshot","signatures",...(Object.hasOwn(entry,"row")?["row"]:[])]);
     const {old,key,pin,snapshot,signatures}=entry;
     binaryString(key,32);
+    if(Object.hasOwn(entry,"row")){
+      const row=entry.row;
+      fields(row,["key","tls","host","port","onion"]);
+      requireValue(row.key===key&&typeof row.host==="string"&&/^2[0-9a-f]{2}:[0-9a-f:]+$/.test(row.host)&&
+        typeof row.port==="number"&&Number.isInteger(row.port)&&row.port>=1024&&row.port<65535&&
+        typeof row.onion==="string"&&/^[a-z2-7]{56}\.onion$/.test(row.onion)&&
+        typeof row.tls==="string"&&/^[A-Za-z0-9_-]{1,1400}$/.test(row.tls),invalid);
+      requireValue(await digest(JSON.stringify([key,row.tls,row.host,row.port,row.onion]))===pin,invalid);
+    }
     requireValue(keys.includes(old)&&!known.has(key)&&validId(pin)&&validId(snapshot)&&
       Array.isArray(signatures)&&signatures.length===5,invalid);
     const change=await digest(JSON.stringify(["altnet-name-handover-v1",parent,old,key,pin,snapshot]));
@@ -122,18 +133,29 @@ export function networkNames(profile:Profile,owner:string,check:()=>void,snapsho
     try{
       const ticket=register?await accountService.claimNetworkName(profile,net.root,name,!!net.period):null;
       check();
-      const [reply]=await api.batch("name-registry",[{op:"registry",key:profile,value:{root:net.root,name,ticket}}]);
+      const cached=net.trail?.length&&net.trail.every(entry=>entry.row)?{trail:net.trail}:{};
+      const [reply]=await api.batch("name-registry",[{op:"registry",key:profile,value:{root:net.root,name,ticket,...cached}}]);
       check();
       const moved=reply&&typeof reply==="object"&&Object.hasOwn(reply,"trail");
       fields(reply,["state","votes","reached","reserves",...(moved?["trail"]:[])]);
+      const trail=moved?reply.trail as Change[]:[];
+      const versions=await compositions(net,trail);
+      const previous=await compositions(net,net.trail??[]);
+      requireValue([...previous.keys()].every(id=>versions.has(id)),"Проверяющий отстал от последней смены. Повторите позже.");
+      if(net.trail?.some(entry=>entry.row))requireValue(trail.every(entry=>entry.row),invalid);
+      // Даже запрос свободного имени может быть последним контактом со старым составом.
+      if(reply.state!=="confirmed"&&trail.length&&trail.every(entry=>entry.row)&&
+         (trail.length>previous.size-1||!net.trail?.every(entry=>entry.row))){
+        await update(book=>{
+          check();
+          requireValue(book.network===net,invalid);
+          return {...book,network:{...net,trail}};
+        });
+      }
       if(reply.state==="denied")throw Error(net.period?"Проверяющие временно ограничили выдачу допусков. Повторите попытку позже.":"Для регистрации нужен допуск четырёх проверяющих.");
       if(reply.state==="used")throw Error("У профиля уже есть зарегистрированное имя.");
       if(reply.state!=="confirmed")throw Error("Подписей пока недостаточно. Повторите проверку позже. Имя может быть занято.");
-      const trail=moved?reply.trail as Change[]:[];
-      const versions=await compositions(net,trail);
       const record=await checkRecord(net,name,reply.votes as string[],versions);
-      const previous=await compositions(net,net.trail??[]);
-      requireValue([...previous.keys()].every(id=>versions.has(id)),"Проверяющий отстал от последней смены. Повторите позже.");
       await update(book=>{
         check();
         const active=book.network;

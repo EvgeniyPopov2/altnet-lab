@@ -29,6 +29,7 @@ CLAIM = "altnet-name-request-v2+jws"
 VOTE = "altnet-name-witness-v2+jws"
 WINDOW = 900
 LIMIT = 32768
+LOCAL_LIMIT = 65536
 MAX_CHANGES = 12
 HANDOVER = "altnet-name-handover-v1+jws"
 PROBE = "altnet-name-probe-v1+jws"
@@ -50,8 +51,8 @@ def distinct(pairs):
     return result
 
 
-def parse(raw):
-    check(len(raw) <= LIMIT)
+def parse(raw, limit=LIMIT):
+    check(len(raw) <= limit)
     return json.loads(raw, object_pairs_hook=distinct)
 
 
@@ -204,8 +205,29 @@ class Network:
         self.history[change] = self.keys
 
     def trail(self):
-        return [dict(old=s["old"], key=s["row"]["key"], pin=endpoint(s["row"]),
+        return [dict(old=s["old"], key=s["row"]["key"], pin=endpoint(s["row"]), row=s["row"],
                      snapshot=s["snapshot"], signatures=s["signatures"]) for s in self.steps.values()]
+
+    def resume(self, trail):
+        # История может прийти из более старой сборки или из закрытого профиля.
+        # На общей части проверяем не только длину, но и каждое решение.
+        check(self.rotating and type(trail) is list and len(trail) <= MAX_CHANGES)
+        genesis = self.history[self.root]
+        verified = Network(dict(version=3, period=self.period, members=[self.members[k] for k in genesis]))
+        for record in trail:
+            fields(record, "old", "key", "pin", "row", "snapshot", "signatures")
+            check(record["key"] == record["row"]["key"] and record["pin"] == endpoint(record["row"]))
+            verified.advance({k: record[k] for k in ("old", "row", "snapshot", "signatures")})
+        check(list(verified.history)[:len(self.history)] == list(self.history)[:len(verified.history)])
+        staged = copy.deepcopy(self)
+        for step in list(verified.steps.values())[len(self.steps):]:
+            staged.advance(step)
+        self.__dict__.update(staged.__dict__)
+
+    def publication(self):
+        check(self.rotating)
+        return dict(version=3, period=self.period, members=[self.members[k] for k in self.history[self.root]],
+                    bootstrap=self.trail())
 
     def epoch(self, now):
         return now // self.period if self.rotating else 0
@@ -313,10 +335,10 @@ class Transport:
         return await asyncio.wait_for(self.fetch(self.net.members[key], request), timeout)
 
 
-async def query(net, transport, name, ticket=None):
+async def query(net, transport, name, ticket=None, started=None):
     # Привязка маршрута живёт только до завершения одной заявки одного профиля.
     routes = {}
-    deadline = time.monotonic() + 97
+    deadline = (time.monotonic() if started is None else started) + 97
     while True:
         result = await query_view(net, transport, name, ticket, routes, deadline)
         if "move" not in result:
@@ -380,17 +402,22 @@ async def query_view(net, transport, name, ticket, routes, deadline):
                 used.add(key)
             if reply["state"] == "denied":
                 denied.add(key)
+            if claim and reply["state"] == "standby" and net.active(key, epoch):
+                return "standby"
             return bool(reply["votes"])
         except Exception:
             return None
 
     async def collect(request, done):
-        # Повторяем только оборванные маршруты. Не продлеваем заявку, не
-        # суммируем повторные ответы и не переключаемся между профилями.
-        failed = set()
+        # Действующий подписант может ждать первого опроса нового состава.
+        # Повторяем ту же заявку по тому же маршруту без продления срока.
+        failed, waiting = set(), set()
 
         async def send(key, retry=None):
             result = await ask(key, request, retry or routes.get(key, transport))
+            if result == "standby":
+                waiting.add(key)
+                return False
             if result is None:
                 failed.add(key)
             return result
@@ -407,13 +434,17 @@ async def query_view(net, transport, name, ticket, routes, deadline):
                     pending.update(asyncio.create_task(send(k)) for k in spares)
                     spares.clear()
             anonymous = isinstance(transport, Transport) and transport.profile == "anon"
-            for delay in ([0.6, 1.2, 2.4] if anonymous else [0.6]):
-                if not failed or done() or len(denied) >= q or len(used) >= q or time.monotonic()+delay >= deadline:
+            for i, delay in enumerate((0.6, 1.2, 2.4)):
+                if i and not anonymous:
+                    failed.clear()
+                if not (failed or waiting) or done() or len(denied) >= q or len(used) >= q or time.monotonic()+delay >= deadline:
                     break
                 await asyncio.sleep(delay)
-                attempt = Transport(net, "anon") if anonymous else transport
+                attempt = Transport(net, "anon") if anonymous and failed else transport
                 retry, failed = failed, set()
+                ready, waiting = waiting, set()
                 pending = {asyncio.create_task(send(k, attempt)) for k in retry}
+                pending.update(asyncio.create_task(send(k)) for k in ready)
                 while pending:
                     _, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                     if done():
@@ -439,22 +470,83 @@ async def query_view(net, transport, name, ticket, routes, deadline):
     return dict(state=state, votes=proof or [], reached=len(participants), reserves=len(participants.intersection(order[q:])))
 
 
+def client_network(config, cached=None):
+    net = Network({k: v for k, v in config.items() if k != "bootstrap"})
+    if "bootstrap" in config:
+        net.resume(config["bootstrap"])
+    if cached is not None:
+        net.resume(cached)
+    return net
+
+
+async def refresh_entries(net, transport):
+    # Резервные точки из проверенного выпуска получают только код состава.
+    # Чужие адреса не используются до проверки каждой пятёрки подписей.
+    hints = net.candidates()
+    if not net.rotating or not hints:
+        return
+    deadline = time.monotonic() + (20 if transport.profile == "anon" else 6)
+    while hints and time.monotonic() < deadline:
+        view = net.view
+        async def lookup(peer):
+            try:
+                reply = await transport.call(peer, dict(op="entrances", view=view))
+                fields(reply, "moves")
+                steps = reply["moves"]
+                check(type(steps) is list and 0 < len(steps) <= MAX_CHANGES)
+                updated = copy.deepcopy(net)
+                for step in steps:
+                    updated.advance(step)
+                return updated
+            except Exception:
+                return None
+
+        tasks = [asyncio.create_task(lookup(k)) for k in hints]
+        try:
+            for task in asyncio.as_completed(tasks, timeout=max(0, deadline-time.monotonic())):
+                updated = await task
+                if updated:
+                    net.__dict__.update(updated.__dict__)
+                    break
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if net.view == view:
+            break
+        # Если последняя страница неполная, обычный запрос продолжит цепочку.
+        if len(net.steps) >= MAX_CHANGES or any(k in net.keys for k in hints):
+            break
+
+
+async def client_lookup(net, profile, name, ticket):
+    started = time.monotonic()
+    if net.candidates():
+        await refresh_entries(net, Transport(net, profile))
+    return await query(net, Transport(net, profile), name, ticket, started)
+
+
 def client():
     path = HERE/"name-network.json"
-    request = parse(sys.stdin.buffer.read(8193))
+    request = parse(sys.stdin.buffer.read(LOCAL_LIMIT+1), LOCAL_LIMIT)
     fields(request, "op", "profile", "value")
     check(request["profile"] in ("anon", "fast"))
     if request["op"] == "status" and not path.exists():
         return None
     check(path.is_file() and not path.is_symlink() and path.stat().st_uid == 0 and not path.stat().st_mode & 0o022)
-    net = Network(parse(path.read_bytes()))
+    check(path.stat().st_size <= LOCAL_LIMIT)
+    config = parse(path.read_bytes(), LOCAL_LIMIT)
     if request["op"] == "status":
-        return dict(root=net.root, keys=net.keys, **({"period": net.period} if net.rotating else {}))
+        net = client_network(config)
+        return dict(root=net.root, keys=net.history[net.root], **({"period": net.period} if net.rotating else {}))
     check(request["op"] == "registry")
     q = request["value"]
-    fields(q, "root", "name", "ticket")
+    fields(q, "root", "name", "ticket", *(["trail"] if "trail" in q else []))
+    net = client_network(config, q.get("trail"))
     check(q["root"] == net.root)
-    return asyncio.run(query(net, Transport(net, request["profile"]), q["name"], q["ticket"]))
+    return asyncio.run(client_lookup(net, request["profile"], q["name"], q["ticket"]))
 
 
 if __name__ == "__main__":

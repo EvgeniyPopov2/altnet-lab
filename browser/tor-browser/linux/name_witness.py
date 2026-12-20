@@ -18,7 +18,7 @@ from cryptography.x509.oid import NameOID
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from network_names import (LIMIT, Network, Transport, check, decode, encode, fields,
+from network_names import (LIMIT, LOCAL_LIMIT, client_network, Network, Transport, check, decode, encode, fields,
                            is_hash, parse, signed, text, opened, endpoint, hashed, transition,
                            MAX_CHANGES, HANDOVER, PROBE, NOMINATION, verify_group)
 
@@ -117,6 +117,8 @@ class Witness:
         self.db, self.key = guard(path, net)
         self.signer = ser.load_pem_private_key((path/"vote.pem").read_bytes(), password=None)
         check(public(self.signer) == self.key)
+        self.vetted = set(net.candidates())
+        self.ratings = {}
         self.load_pool()
         for seq, name, owner, token in self.db.execute("SELECT seq,name,owner,token FROM log"):
             v = net.ballot(token)
@@ -125,6 +127,7 @@ class Witness:
 
     def load_pool(self):
         self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS reliability(key TEXT PRIMARY KEY, history TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS learned(key TEXT PRIMARY KEY, view TEXT NOT NULL, row TEXT NOT NULL, proof TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS reserve(view TEXT, key TEXT, proof TEXT NOT NULL, PRIMARY KEY(view,key));
         CREATE TABLE IF NOT EXISTS seals(view TEXT PRIMARY KEY, proposal TEXT NOT NULL, signature TEXT NOT NULL);
@@ -141,6 +144,7 @@ class Witness:
             self.net.validate_row(row)
             self.net.remember(row)
         self.saved = {}
+        self.archive = {}
         for name, owner, raw in self.db.execute("SELECT * FROM saved"):
             proof = parse(raw)
             check(len(proof) == self.net.q)
@@ -152,6 +156,9 @@ class Witness:
                 views.add(v["net"])
             check(len(seen) == self.net.q and len(views) == 1 and self.net.view not in views)
             self.saved[name] = (owner, proof)
+            self.archive.setdefault(views.pop(), []).append(name)
+        for names in self.archive.values():
+            names.sort()
         if self.net.steps:
             check(self.digest(self.saved) == list(self.net.steps.values())[-1]["snapshot"])
         else:
@@ -227,14 +234,69 @@ class Witness:
             self.db.execute("BEGIN IMMEDIATE")
             snapshot, records = self.checkpoint()
             check(snapshot == step["snapshot"])
-            self.db.executemany("INSERT INTO saved VALUES(?,?,?)",
-                                ((n, o, text(p)) for n, (o, p) in records.items() if n not in self.saved))
-            self.db.execute("INSERT INTO changes VALUES(?,?)", (len(self.net.steps)+1, text(step)))
-            self.db.execute("DELETE FROM locks")
+            self.commit_step(step, records)
+
+    def commit_step(self, step, records):
+        check(self.db.in_transaction)
+        added = sorted(records.keys() - self.saved.keys())
+        self.db.executemany("INSERT INTO saved VALUES(?,?,?)",
+                            ((n, records[n][0], text(records[n][1])) for n in added))
+        self.db.execute("INSERT INTO changes VALUES(?,?)", (len(self.net.steps)+1, text(step)))
+        self.db.execute("DELETE FROM locks")
+        self.db.commit()
+        self.archive[self.net.view] = added
         self.saved = records
         self.net.advance(step)
         self.reset_watch()
         self.current = False
+
+    def receipt_page(self, view, offset):
+        # Защищённые свидетельства остаются у новых составов и после потери
+        # воспроизводимого индекса. Старый секретный ключ для передачи не нужен.
+        check(view in self.net.steps and type(offset) is int and 0 <= offset < 2**53)
+        names = self.archive.get(view, ())
+        return [self.saved[n][1] for n in names[offset:offset+4]]
+
+    def verify_receipt(self, proof):
+        check(type(proof) is list and len(proof) == self.net.q)
+        pair, seen = None, set()
+        for token in proof:
+            vote = self.net.ballot(token)
+            check(vote["net"] == self.net.view and vote["until"] == 0 and vote["witness"] not in seen)
+            seen.add(vote["witness"])
+            match = vote["name"], vote["owner"]
+            check(pair is None or pair == match)
+            pair = match
+        return pair
+
+    async def catch_up(self, transport, peer, step):
+        # Копия с одного узла допустима лишь с пятью исходными подписями
+        # каждой записи и совпадением подписанного снимка целиком.
+        self.net.verify_step(step)
+        if self.checkpoint()[0] == step["snapshot"]:
+            self.install(step)
+            return
+        view = self.net.view
+        records = dict(self.saved)
+        previous = ""
+        offset = 0
+        while True:
+            page = await transport.call(peer, dict(op="receipts", version=view, offset=offset))
+            check(view == self.net.view and type(page) is list and len(page) <= 4)
+            for proof in page:
+                name, owner = self.verify_receipt(proof)
+                check(name > previous and name not in records)
+                records[name] = (owner, proof)
+                previous = name
+                offset += 1
+            if len(page) < 4:
+                break
+        check(len({data[0] for data in records.values()}) == len(records))
+        check(self.digest(records) == step["snapshot"])
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            check(all(n in records and records[n][0] == o for n, o in self.db.execute("SELECT name,owner FROM log")))
+            self.commit_step(step, records)
 
     def learn(self, entry):
         # Один сосед может доставить решение, но не может самостоятельно добавить маршрут.
@@ -257,10 +319,81 @@ class Witness:
                                    (self.net.view, key)).fetchone()
             return dict(row=self.net.members[key], signatures=parse(raw))
 
+    def observe(self, reports, snapshot):
+        # Оценки пользователей и публикаций не связаны с ключами служб.
+        # Одна локальная выборка на опрос, окно ограничено и переживает рестарт.
+        if not snapshot:
+            self.ratings = {}
+            return
+        window = 12 if self.net.period == 60 else 2880
+        self.ratings = {}
+        with self.db:
+            for key in self.net.candidates():
+                mark = "0" if key not in reports else "2" if reports[key]["snapshot"] == snapshot else "1"
+                row = self.db.execute("SELECT history FROM reliability WHERE key=?", (key,)).fetchone()
+                before = row[0] if row else ""
+                history = (before+mark)[-window:]
+                if history != before:
+                    self.db.execute("INSERT OR REPLACE INTO reliability VALUES(?,?)", (key, history))
+                online = len(history) - history.count("0")
+                availability = 100*online // len(history)
+                consistency = 100*history.count("2") // max(1, online)
+                if availability >= 90 and consistency >= 90:
+                    self.ratings[key] = (availability+consistency)//2
+
+    def introductions(self, known):
+        # Представлять добровольца могут только те, кто независимо закрепил
+        # его ключ и маршруты. Автоматически полученные рекомендации не пересылаются.
+        return [dict(row=self.net.members[k], token=self.endorse[k])
+                for k in sorted(self.vetted.intersection(self.endorse).difference(known))[:2]]
+
+    def discover(self, reports):
+        if self.key not in self.net.keys:
+            return
+        proposed = {}
+        for peer, report in reports.items():
+            items = report.get("introductions")
+            if peer not in self.net.keys or type(items) is not list or len(items) > 2:
+                continue
+            for item in items:
+                try:
+                    fields(item, "row", "token")
+                    row = item["row"]
+                    if row["key"] in self.net.members:
+                        continue
+                    digest = hashed(text([self.net.view, endpoint(row)]))
+                    check(opened(item["token"], NOMINATION, "witness", [peer]) ==
+                          dict(witness=peer, change=digest))
+                    proposed.setdefault(digest, (row, set()))[1].add(peer)
+                except (KeyError, ValueError, TypeError, InvalidSignature):
+                    continue
+        for row, sponsors in proposed.values():
+            if len(sponsors) < 2:
+                continue
+            try:
+                self.net.validate_row(row)
+                self.net.remember(row)
+            except (KeyError, ValueError, TypeError):
+                continue
+
+    def rank(self, key, voters):
+        # Самооценка кандидата не учитывается. При разных локальных оценках
+        # учитываем медиану наблюдений действующих служб, затем порядок ключей.
+        scores = []
+        for v in voters.values():
+            ratings = v.get("ratings")
+            if type(ratings) is dict:
+                score = ratings.get(key)
+                if type(score) is int and 90 <= score <= 100:
+                    scores.append(score)
+        if len(scores) < self.net.q:
+            return 0
+        return sorted(scores)[(len(scores)-1)//2]
+
     def monitor(self, challenge):
         check(is_hash(challenge))
         return dict(view=self.net.view, snapshot=self.checkpoint()[0], offer=self.offer,
-                    seal=self.seal[1] if self.seal else None, endorse=self.endorse,
+                    seal=self.seal[1] if self.seal else None, endorse=self.endorse, ratings=self.ratings,
                     proof=signed(self.signer, PROBE, dict(witness=self.key, nonce=challenge)))
 
     def evaluate(self, reports, now):
@@ -279,7 +412,8 @@ class Witness:
             return
         self.current = len(set(reports).intersection(net.keys)) >= net.q
         snapshot, _ = self.checkpoint()
-        eligible = [k for k in net.candidates() if k in reports and snapshot
+        self.observe(reports, snapshot)
+        eligible = [k for k in net.candidates() if k in self.ratings and k in reports and snapshot
                     and reports[k]["snapshot"] == snapshot and now-self.health[k][1] >= probation]
         self.endorse = {k: signed(self.signer, NOMINATION, dict(witness=self.key, change=self.nomination(k)))
                         for k in eligible}
@@ -290,10 +424,14 @@ class Witness:
             signatures = self.matching(voters, NOMINATION, self.nomination(key), key)
             if len(signatures) >= net.q:
                 with self.db:
+                    if key not in self.vetted:
+                        self.db.execute("INSERT OR IGNORE INTO learned VALUES(?,?,?,?)",
+                                        (key, net.view, text(net.members[key]), text(signatures[:net.q])))
                     self.db.execute("INSERT INTO reserve VALUES(?,?,?)", (net.view, key, text(signatures[:net.q])))
                 self.ready.add(key)
         missing = [k for k in net.keys if k not in reports and now-self.health[k][1] >= outage]
-        replacements = [k for k in eligible if k in self.ready]
+        ranked = [(self.rank(k, voters), k) for k in eligible if k in self.ready]
+        replacements = [k for score, k in sorted(ranked, key=lambda x: (-x[0], x[1])) if score]
         if not self.seal:
             self.offer = None
             if not missing or not replacements:
@@ -397,6 +535,10 @@ class Witness:
 
     def handle(self, request, now, member=False):
         op = request["op"]
+        if op == "receipts":
+            fields(request, "op", "version", "offset")
+            check(member)
+            return self.receipt_page(request["version"], request["offset"])
         if op == "sync":
             fields(request, "op", "after", "source")
             after, source = request["after"], request["source"]
@@ -409,6 +551,11 @@ class Witness:
             check(member and self.net.rotating)
             fields(request, "op", "view", "nonce", "known")
         view = request.get("view", self.net.root)
+        if op == "entrances":
+            fields(request, "op", "view")
+            check(self.net.rotating)
+            if view == self.net.view:
+                return dict(moves=[])
         if view != self.net.view:
             check(view in self.net.steps)
             if op == "monitor":
@@ -425,7 +572,8 @@ class Witness:
             check(steps)
             return dict(moves=steps)
         if op == "monitor":
-            return dict(self.monitor(request["nonce"]), entry=self.recommend(request["known"]))
+            return dict(self.monitor(request["nonce"]), entry=self.recommend(request["known"]),
+                        introductions=self.introductions(request["known"]))
         if "view" in request:
             request = {k: v for k, v in request.items() if k != "view"}
         if op == "get":
@@ -513,9 +661,9 @@ async def supervise(witness, transport, refresh):
                 continue
             if "move" in reply:
                 try:
-                    witness.install(reply["move"])
+                    await witness.catch_up(transport, key, reply["move"])
                     break
-                except (ValueError, KeyError, TypeError, InvalidSignature):
+                except (ValueError, KeyError, TypeError, InvalidSignature, OSError, asyncio.IncompleteReadError):
                     continue
             if reply.get("entry") and key in net.keys:
                 try:
@@ -523,11 +671,16 @@ async def supervise(witness, transport, refresh):
                 except (ValueError, KeyError, TypeError, InvalidSignature):
                     pass
             reports[key] = reply
+        if view == net.view:
+            witness.discover(reports)
         refresh()
         witness.current = view == net.view and len(set(reports).intersection(net.keys)) >= net.q
         if view == net.view:
             witness.evaluate(reports, time.monotonic())
-        await asyncio.sleep(2 if net.period == 60 else 30)
+        # После подтверждённого перехода сразу проверяем связность нового
+        # состава. Пока не ответило большинство, голосовать по-прежнему нельзя.
+        if view == net.view:
+            await asyncio.sleep(2 if net.period == 60 else 30)
 
 
 async def replicate(witness, transport):
@@ -553,7 +706,8 @@ async def replicate(witness, transport):
                 continue
         return False
     while witness.key not in witness.net.retired:
-        keys = (set(witness.net.keys) | witness.net.retired) - {witness.key}
+        # Для прежних составов подлинники уже сохранены в защищённом журнале.
+        keys = set(witness.net.keys) - {witness.key}
         backlog = await asyncio.gather(*(pull(k) for k in keys))
         await asyncio.sleep(2 if any(backlog) or witness.net.period == 60 else 30)
 
@@ -597,6 +751,8 @@ async def serve(path, net):
                 request = parse(raw)
                 # Вернувшемуся узлу сообщаем решение о его выводе. Приватный
                 # обмен журналами и наблюдения ему больше недоступны.
+                if request.get("op") in ("sync", "receipts"):
+                    check(identity in net.keys or identity in witness.vetted or identity in witness.ready)
                 if identity in net.retired and request.get("op") == "monitor":
                     reply = dict(move=net.steps[request["view"]])
                 else:
@@ -620,10 +776,20 @@ async def serve(path, net):
         witness.close()
 
 
+def service_network(config):
+    # Из выпуска заимствуем проверенные адреса. Право голоса появляется лишь
+    # после загрузки и сверки всех снимков в собственном журнале.
+    checked = client_network(config)
+    base = Network({k: v for k, v in config.items() if k != "bootstrap"})
+    for step in checked.steps.values():
+        base.remember(step["row"])
+    return base
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("op", choices=["init", "serve", "grant", "status"])
+    parser.add_argument("op", choices=["init", "serve", "grant", "status", "export"])
     parser.add_argument("directory", type=Path)
     parser.add_argument("--network", type=Path, default=Path(__file__).with_name("name-network.json"))
     args = parser.parse_args()
@@ -631,7 +797,8 @@ def main():
     if args.op == "init":
         print(text(initialize(path)))
         return
-    net = Network(parse(args.network.read_bytes()))
+    check(args.network.stat().st_size <= LOCAL_LIMIT)
+    net = service_network(parse(args.network.read_bytes(), LOCAL_LIMIT))
     if args.op == "serve":
         asyncio.run(serve(path, net))
     elif args.op == "grant":
@@ -644,16 +811,27 @@ def main():
         for file in ("guard", "replica"):
             check((path/(file+".sqlite")).is_file())
         db = sqlite3.connect("file:"+str(path/"replica.sqlite")+"?mode=ro", uri=True)
-        names = db.execute("SELECT count(*) FROM (SELECT name,owner FROM votes GROUP BY name,owner HAVING count(*)>=?)", (net.q,))
+        db.execute("ATTACH DATABASE ? AS secure", ("file:"+str(path/"guard.sqlite")+"?mode=ro",))
+        names = db.execute("""SELECT count(*) FROM (
+            SELECT name,owner FROM votes GROUP BY name,owner HAVING count(*)>=?
+            UNION SELECT name,owner FROM secure.saved)""", (net.q,)).fetchone()[0]
         log = sqlite3.connect("file:"+str(path/"guard.sqlite")+"?mode=ro", uri=True)
         for raw, in log.execute("SELECT step FROM changes ORDER BY version"):
             net.advance(parse(raw))
+        if args.op == "export":
+            print(text(net.publication()))
+            log.close()
+            db.close()
+            return
         key = log.execute("SELECT key FROM identity").fetchone()[0]
+        learned = log.execute("SELECT count(*) FROM learned").fetchone()[0]
+        samples = log.execute("SELECT count(*) FROM reliability").fetchone()[0]
         ready = log.execute("SELECT count(*) FROM reserve WHERE view=?", (net.view,)).fetchone()[0]
         saved = log.execute("SELECT count(*) FROM saved").fetchone()[0]
         log.close()
-        print(text(dict(network=net.root, confirmed=max(saved, names.fetchone()[0]), changes=len(net.steps),
-                        reserves=ready, voting=key in net.keys, retired=key in net.retired)))
+        print(text(dict(network=net.root, confirmed=names, archived=saved, changes=len(net.steps),
+                        reserves=ready, learned=learned, observed=samples,
+                        voting=key in net.keys, retired=key in net.retired)))
         db.close()
 
 

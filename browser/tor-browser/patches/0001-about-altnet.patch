@@ -1145,10 +1145,10 @@ index 0000000..8184a09
 +}
 diff --git a/browser/components/abouttor/WorkspaceRecords.sys.mjs b/browser/components/abouttor/WorkspaceRecords.sys.mjs
 new file mode 100644
-index 0000000..1a7f4a8
+index 0000000..55df9e9
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecords.sys.mjs
-@@ -0,0 +1,2381 @@
+@@ -0,0 +1,2385 @@
 +/* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 +import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 +import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
@@ -2547,10 +2547,14 @@ index 0000000..1a7f4a8
 +      catch{void proc.kill();}
 +    }
 +    check();watch();
-+    await proc.stdin.write(JSON.stringify({op,profile,value:online?{name:value.name,root:value.root,ticket:value.ticket}:null}));
++    const trail=online?value.trail:undefined;
++    if(trail!==undefined&&(!Array.isArray(trail)||trail.length>12))throw Error();
++    const input=JSON.stringify({op,profile,value:online?{name:value.name,root:value.root,ticket:value.ticket,trail}:null});
++    if(input.length>65536)throw Error();
++    await proc.stdin.write(input);
 +    await proc.stdin.close();
 +    let result="",chunk;
-+    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>32768)throw Error();}
++    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>65536)throw Error();}
 +    if((await proc.wait()).exitCode!==0)throw Error();
 +    check();
 +    return [JSON.parse(result)];

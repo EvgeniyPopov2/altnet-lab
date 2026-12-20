@@ -1396,10 +1396,14 @@ async function nameRegistryCommand(msg,changes){
       catch{void proc.kill();}
     }
     check();watch();
-    await proc.stdin.write(JSON.stringify({op,profile,value:online?{name:value.name,root:value.root,ticket:value.ticket}:null}));
+    const trail=online?value.trail:undefined;
+    if(trail!==undefined&&(!Array.isArray(trail)||trail.length>12))throw Error();
+    const input=JSON.stringify({op,profile,value:online?{name:value.name,root:value.root,ticket:value.ticket,trail}:null});
+    if(input.length>65536)throw Error();
+    await proc.stdin.write(input);
     await proc.stdin.close();
     let result="",chunk;
-    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>32768)throw Error();}
+    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>65536)throw Error();}
     if((await proc.wait()).exitCode!==0)throw Error();
     check();
     return [JSON.parse(result)];

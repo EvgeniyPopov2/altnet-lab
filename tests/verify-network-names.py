@@ -65,7 +65,8 @@ root=Path.cwd()
 conf=root/'network.json'
 def send(v):print(json.dumps(v),flush=True)
 def script(k,op):
- return ['python3','-IB',str(Path(names.__file__).with_name('name_witness.py')),op,str(root/str(k)),'--network',str(conf)]
+ cfg=root/str(k)/'approved.json'
+ return ['python3','-IB',str(Path(names.__file__).with_name('name_witness.py')),op,str(root/str(k)),'--network',str(cfg if cfg.is_file() else conf)]
 def start(k):
  p=subprocess.Popen(script(k,'serve'),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL)
  active[k]=p
@@ -76,10 +77,19 @@ def stop(k):
  p.wait(8)
 active={}
 send([dict(**json.loads(subprocess.check_output(script(k,'init'))),host=mesh_address()[1],port=17916+k) for k in range(count)])
-conf.write_text(sys.stdin.readline())
+config=json.loads(sys.stdin.readline())
+future=config.pop("future",None)
+conf.write_text(json.dumps(config))
 net=Network(parse(conf.read_bytes()))
+if hidden and future:
+ approved=dict(config,candidates=config["candidates"]+[future])
+ (root/"3"/"approved.json").write_text(json.dumps(approved))
+if hidden:
+ limited=dict(version=3,period=60,members=list(net.members.values())[:8])
+ for k in range(hidden):
+  (root/str(k)/"approved.json").write_text(json.dumps(limited))
 try:
- for k in range(count):start(k)
+ for k in range(count-int(bool(future and not hidden))):start(k)
  send(net.root)
  while select.select([sys.stdin],[],[],930)[0]:
   line=sys.stdin.readline()
@@ -89,6 +99,18 @@ try:
   if op=='done':break
   if op=='grant':
    for k in range(count):grant(root/str(k),net,q['owner'],q['device'],int(time.time()))
+  elif op=='late':
+   k=count-1
+   assert not hidden and future and k not in active
+   (root/str(k)/'approved.json').write_text(json.dumps(dict(q["release"],candidates=[future])))
+   start(k)
+   for _ in range(100):
+    if (root/str(k)/'replica.sqlite').exists():break
+    assert active[k].poll() is None
+    time.sleep(.1)
+  elif op=='export':
+   send(json.loads(subprocess.check_output(script(q["seat"],'export'))))
+   continue
   elif op=='pool':
    send({k:json.loads(subprocess.check_output(script(k,'status'))) for k in active})
    continue
@@ -134,7 +156,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 def send(v):print(text(v),flush=True)
 base=parse(Path("network.json").read_bytes())
 original=[r["key"] for r in base["members"]]
-base.pop("candidates",None)
+seeds=base.pop("candidates",[])
 net=Network(base)
 key=Ed25519PrivateKey.generate()
 root=Ed25519PrivateKey.generate()
@@ -145,6 +167,19 @@ for line in sys.stdin:
  q=json.loads(line)
  if q["op"]=="done":break
  if q['op']=='clock':send(int(time.time()));continue
+ if q["op"]=="save":
+  Path("verified.json").write_text(text(net.trail()))
+  send(len(net.steps));continue
+ if q["op"]=="restore":
+  net=client_network(base,parse(Path("verified.json").read_bytes()))
+  send(len(net.steps));continue
+ if q["op"]=="load":
+  net=client_network(q["config"])
+  send(len(net.steps));continue
+ if q["op"]=="seed":
+  net=Network(dict(base,candidates=seeds[:1]))
+  asyncio.run(refresh_entries(net,Transport(net,q["profile"])))
+  assert len(net.steps)==8
  if q["op"]=="probe":
   async def probe():
    t=Transport(net,q["profile"])
@@ -166,7 +201,7 @@ for line in sys.stdin:
  result=asyncio.run(query(net,Transport(net,q["profile"]),name,token))
  votes=[net.ballot(t) for t in result.pop("votes")]
  result.pop("trail",None)
- send(dict(**result,indices=[original.index(v["witness"]) for v in votes if v["witness"] in original],
+ send(dict(**result,depth=len(net.steps),indices=[original.index(v["witness"]) for v in votes if v["witness"] in original],
            newVotes=sum(v["witness"] not in original for v in votes),owners=list(set(v["owner"] for v in votes)),votes=len(votes),
            epochs=[v.get("epoch",0) for v in votes]))
 """
@@ -208,9 +243,102 @@ def step(msg):
     print(msg,flush=True)
 
 
-def trial(out,sha,ui,rotate,growth=False):
-    assert not growth or rotate
-    counts=[3,3,4] if growth else [2,3,3] if rotate else [2,2,2]
+def turnover(out,config,services,users,counts,connections,people,result,submit,ui):
+    """Два наблюдателя знают адреса добровольцев. Остальные получают их по сети."""
+    from network_names import client_network
+    genesis=[(i,j) for i in range(3) for j in range((2,3,3)[i])]
+    late=(0,counts[0]-1)
+    new=[(i,j) for i,count in enumerate(counts) for j in range((2,3,3)[i],count) if (i,j)!=late]
+    def pool():
+        for a in services:a.send(dict(op="pool"))
+        return {(i,int(k)):s for i,a in enumerate(services) for k,s in a.read().items()}
+    def wait_for(check, phase, seconds=120):
+        limit=time.monotonic()+seconds
+        while time.monotonic()<limit:
+            stats=pool()
+            if check(stats):return stats
+            time.sleep(2)
+        raise TimeoutError(phase,[(k,s["changes"],s["reserves"],s["learned"],s["observed"],
+                                  s["confirmed"]) for k,s in stats.items()])
+
+    rows=wait_for(lambda data: all(data[pos]["reserves"]==8 for pos in genesis),"nomination",190)
+    assert all(rows[p]["learned"]==8 for p in genesis[2:])
+    assert all(not rows[p]["voting"] for p in new)
+    result.update(sponsors=2,autoDiscoveries=6,candidates=8)
+    step("eight candidates endorsed by independent quorum, six services learned all eight")
+    before=submit(1)
+    assert before["votes"]==5 and before["owners"]==[people[1]["owner"]]
+    wait_for(lambda data: all(s["confirmed"]==1 for s in data.values()),"replication")
+    elapsed=[]
+    for number,(i,k) in enumerate(genesis,1):
+        assert services[i].call("pause",seat=k)
+        start=time.monotonic()
+        rows=wait_for(lambda data: all(s["changes"]==number and s["confirmed"]==1 for s in data.values()),
+                      "swap "+str(number))
+        elapsed.append(round(time.monotonic()-start,1))
+        assert sum(s["voting"] for s in rows.values())==8
+        assert sum(rows[p]["voting"] for p in new)==number
+        read=submit(0,op="get")
+        assert read["votes"]==5 and read["owners"]==before["owners"]
+        if number==1:
+            assert submit(1,op="get")["owners"]==before["owners"]
+            assert users[1].call("save")==1
+        step(f"replacement {number}/8 verified in {elapsed[-1]} s")
+    assert set(rows)==set(new)
+    result.update(swaps=elapsed,allFoundersOffline=True)
+    # Исходные адреса теперь недоступны. Прежняя цепочка содержит только одну замену.
+    assert users[1].call("restore")==1
+    cached=submit(1,op="get")
+    assert cached["owners"]==before["owners"] and cached["depth"]==8
+    assert submit(1,"another")["state"]=="used"
+    assert submit(2,op="seed")["owners"]==before["owners"]
+    assert submit(2,"evgeniy")["owners"]==before["owners"]
+    fresh=submit(2,"renewed")
+    assert fresh["newVotes"]==5 and fresh["owners"]==[people[2]["owner"]], (
+        fresh["state"],fresh["reached"],fresh["depth"],fresh["newVotes"])
+    assert submit(0,"renewed","get")["owners"]==fresh["owners"]
+    result.update(cachedEntry=True,seedEntry=True,replacementSigned=True,oldOwnerRetained=True,
+                  noTakeover=True,onePerProfile=True,newVotes=fresh["newVotes"])
+    step("saved route and clean seed worked, five new signatures")
+    i,k=new[0]
+    published=services[i].call("export",seat=k)
+    assert published["members"]==sorted(config["members"],key=lambda row:row["key"])
+    assert len(published["bootstrap"])==8
+    assert set(client_network(published).keys)=={row["key"] for row in config["candidates"]}
+    assert users[0].call("load",config=published)==8
+    result.update(signedExport=True)
+    # Новая служба впервые запускается с пустым журналом. Прежних узлов уже нет.
+    assert services[0].call("late",release=published)
+    def caught_up(rows):
+        node=rows[late]
+        return (node["changes"]==8 and node["archived"]==1 and node["confirmed"]==2
+                and all(rows[p]["reserves"]==1 for p in new))
+    rows=wait_for(caught_up,"joining without founders",160)
+    assert not rows[late]["voting"]
+    assert services[0].call("pause",seat=late[1])
+    assert services[0].call("resume",seat=late[1])
+    wait_for(caught_up,"restart after bootstrap",60)
+    result.update(archiveOnEmptyDisk=True,postRestartNames=2,newReserve=True)
+    step("new standby restored original and new names, including after restart")
+    (out/"turnover-core.json").write_text(json.dumps(result,indent=2))
+    match=submit(0,op="get",profile="anon")
+    assert match["owners"]==before["owners"]
+    result.update(sameOwnerViaTor=True)
+    step("Tor agrees with Yggdrasil using new endpoints only")
+    if ui:
+        result["expected"]=before["owners"][0]
+        native(out,connections[0],published,None,result)
+        read=submit(2,"aurora","get")
+        assert read["newVotes"]==5 and read["owners"]==[result.pop("registeredOwner")]
+        result["torRegistrationSeenFast"]=True
+        step("new registration in Tor UI verified over Yggdrasil")
+    return result
+
+
+def trial(out,sha,ui,rotate,growth=False,renew=False):
+    assert not (growth or renew) or rotate
+    assert not (growth and renew)
+    counts=[7,5,5] if renew else [3,3,4] if growth else [2,3,3] if rotate else [2,2,2]
     result=dict(package=sha,automatic=rotate,validators=sum(counts))
     with ExitStack() as stack:
         connections=[stack.enter_context(closing(ssh(i))) for i in (1,2,3)]
@@ -222,8 +350,8 @@ def trial(out,sha,ui,rotate,growth=False):
             homes.append(home)
             stack.callback(cleanup,c,home)
         def agents(source, privileged=False):
-            return [Agent(stack,c,h,"count="+str(count)+"\n"+source,privileged)
-                    for c,h,count in zip(connections,homes,counts)]
+            return [Agent(stack,c,h,f"count={count}\nhidden={3 if renew and i else 0}\n"+source,privileged)
+                    for i,(c,h,count) in enumerate(zip(connections,homes,counts))]
         tor=agents(control, True)
         auth=[a.read() for a in tor][0]
         for a in tor:a.send(auth)
@@ -237,15 +365,23 @@ def trial(out,sha,ui,rotate,growth=False):
         services=agents(supervisor)
         members=[row for a in services for row in a.read()]
         for host,row in zip(hosts,members):row["onion"]=host
+        if renew:
+            future=members.pop(6)
+            founders,reserve=[],[]
+            for idx,row in enumerate(members):
+                (founders if idx in (0,1,6,7,8,11,12,13) else reserve).append(row)
+            members=founders+reserve
         config=dict(version=3,period=60,members=members) if rotate else dict(version=2,members=members)
-        if growth:
+        if growth or renew:
             config.update(members=members[:8],candidates=members[8:])
         for i,a in enumerate(services):
             # На node2 три проверяющих знают только восемь исходных ключей.
-            a.send({k:v for k,v in config.items() if not (growth and i==1 and k=="candidates")})
+            approved={k:v for k,v in config.items() if not (growth and i==1 and k=="candidates")}
+            if renew:approved["future"]=future
+            a.send(approved)
         assert len({a.read() for a in services})==1
-        time.sleep(8 if growth else 3)
-        assert all(a.call("status")==[0]*count for a,count in zip(services,counts))
+        time.sleep(10 if renew else 8 if growth else 3)
+        assert all(a.call("status")==[0]*(count-int(renew and i==0)) for i,(a,count) in enumerate(zip(services,counts)))
         users=[Agent(stack,c,h,client) for c,h in zip(connections,homes)]
         people=[a.read() for a in users]
         step("validators ready")
@@ -264,6 +400,8 @@ def trial(out,sha,ui,rotate,growth=False):
         sys.path.insert(0,str(repo/"browser/tor-browser/linux"))
         from network_names import Network,hashed,name_hash
         net=Network(config)
+        if renew:
+            return turnover(out,config,services,users,counts,connections,people,result,submit,ui)
         if rotate:
             # Отключаем две действующие службы до заявки. Выбираем их по порядку обращения.
             now=users[1].call("clock")
@@ -341,14 +479,14 @@ def trial(out,sha,ui,rotate,growth=False):
             step("two candidates admitted after replication")
             # Убираем узел, реально выдавший одно из пяти подтверждений первого имени.
             old=both[r["indices"][0]]
-            first=both[8+int(members[8]["key"]>members[9]["key"])]
             assert services[old[0]].call("pause",seat=old[1])
             lost=time.monotonic()
             time.sleep(6)
             assert all(not s["changes"] for s in details().values())
             states=wait_pool(lambda rows: stable(rows,1,2),"first replacement")
             result["handoverSeconds"]=round(time.monotonic()-lost,1)
-            assert states[first]["voting"] and sum(s["voting"] for s in states.values())==8
+            first,=[pos for pos in both[8:] if states[pos]["voting"]]
+            assert sum(s["voting"] for s in states.values())==8
             for name,owner in [("evgeniy",people[1]["owner"]),("boreal",people[0]["owner"])]:
                 assert submit(2,name,"get")["owners"]==[owner]
             assert submit(2,"evgeniy")["owners"]==r["owners"]
@@ -435,7 +573,7 @@ from network_names import *
 source=Path('/opt/altnet-browser')
 assert source.resolve()==source and source.stat().st_uid==0
 config="""+repr(config)+"""
-Network(config)
+client_network(config)
 home=Path(tempfile.mkdtemp(prefix='.altnet-test-names.',dir='/opt'))
 app=home/'app'
 shutil.copytree(source,app,copy_function=os.link)
@@ -504,15 +642,15 @@ shutil.rmtree(p)""")
 
 
 if __name__=="__main__":
-    if not __debug__ or len(sys.argv)<2 or set(sys.argv[2:])-{"--ui","--legacy","--growth"}:
-        raise SystemExit("Нужен каталог проверки, дополнительно можно указать --ui, --growth или --legacy")
+    if not __debug__ or len(sys.argv)<2 or set(sys.argv[2:])-{"--ui","--legacy","--growth","--renew"}:
+        raise SystemExit("Нужен каталог проверки, дополнительно можно указать --ui, --growth, --renew или --legacy")
     out=Path(sys.argv[1]).resolve(strict=True)
     sha=json.loads((out/"manifest.json").read_text())["package"]
     assert re.fullmatch("[a-f0-9]{64}",sha)
     with tempfile.TemporaryDirectory(dir=out) as folder:
         (Path(folder)/"node-v24.13.0-linux-x64.tar.xz").hardlink_to(out/"node-v24.13.0-linux-x64.tar.xz")
         lab["prepare"](Path(folder))
-        report=trial(out,sha,"--ui" in sys.argv,"--legacy" not in sys.argv,"--growth" in sys.argv)
-    suffix="-legacy" if "--legacy" in sys.argv else "-growth" if "--growth" in sys.argv else ""
+        report=trial(out,sha,"--ui" in sys.argv,"--legacy" not in sys.argv,"--growth" in sys.argv,"--renew" in sys.argv)
+    suffix="-renew" if "--renew" in sys.argv else "-legacy" if "--legacy" in sys.argv else "-growth" if "--growth" in sys.argv else ""
     (out/(("network-ui" if "--ui" in sys.argv else "network")+suffix+".json")).write_text(json.dumps(report,indent=2))
     print("ok")

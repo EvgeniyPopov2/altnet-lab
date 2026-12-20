@@ -309,6 +309,255 @@ class TestAutoNames(unittest.TestCase):
         self.assertEqual(reader.recommend([]),entry)
         self.assertEqual(reader.net.candidates(),[entry["row"]["key"]])
 
+    def test_two_independent_nominations_required(self):
+        self.grow(1)
+        for t in range(0,8,2):
+            self.poll(t)
+        reader = self.w[4]
+        reader.close()
+        self.w[4] = reader = Witness(self.paths[4],Network(dict(version=3,period=60,members=self.rows)))
+        a,b = self.w[:2]
+        first,second = a.introductions([]),b.introductions([])
+        self.assertEqual(len(first),1)
+        reader.discover({a.key:dict(introductions=first),b.key:dict(introductions=first)})
+        self.assertFalse(reader.net.candidates())
+        bad = dict(second[0], row=dict(second[0]["row"], port=20000))
+        reader.discover({a.key:dict(introductions=first),b.key:dict(introductions=[bad])})
+        self.assertFalse(reader.net.candidates())
+        reader.discover({a.key:dict(introductions=first),b.key:dict(introductions=second)})
+        self.assertEqual(reader.net.candidates(),[self.w[8].key])
+        self.assertFalse(reader.ready)
+        self.assertEqual(reader.introductions([]),[])
+        for t in range(8,20,2):
+            self.poll(t)
+        self.assertEqual(reader.ready,{self.w[8].key})
+        reader.close()
+        self.w[4] = reader = Witness(self.paths[4],Network(dict(version=3,period=60,members=self.rows)))
+        self.assertEqual(reader.ready,{self.w[8].key})
+        self.assertEqual(reader.introductions([]),[])
+
+    def test_ranking_penalizes_stale_replica_and_flapping(self):
+        self.grow()
+        weak, strong = sorted(self.w[8:],key=lambda w:w.key)
+        old = self.w[1]
+        for t in range(0,16,2):
+            self.poll(t,[old])
+        # Небольшой сбой кандидата с первым ключом. Второй участник стабильнее.
+        self.poll(16,[old,weak])
+        for t in range(18,34,2):
+            self.poll(t,[old])
+        # В живой службе кандидат получает сертификат перехода через опрос.
+        issuer = self.w[0]
+        self.assertIn(old.key,issuer.net.retired)
+        transition = issuer.net.steps[self.net.root]
+        self.assertEqual(transition["row"]["key"],strong.key)
+        strong.install(transition)
+        self.assertIn(old.key,strong.net.retired)
+        self.assertIn(strong.key,strong.net.keys)
+        self.assertNotIn(weak.key,strong.net.keys)
+
+    def test_service_history_persists_without_profile_ratings(self):
+        self.grow(1)
+        reader = self.w[0]
+        candidate = self.w[8].key
+        snapshot = reader.checkpoint()[0]
+        for _ in range(5):
+            reader.observe({candidate:{"snapshot":hashed("fork")}},snapshot)
+        reader.close()
+        self.w[0] = reader = Witness(self.paths[0],Network(self.config))
+        for _ in range(4):
+            reader.observe({candidate:{"snapshot":snapshot}},snapshot)
+        self.assertNotIn(candidate,reader.ratings)
+        for _ in range(12):
+            reader.observe({candidate:{"snapshot":snapshot}},snapshot)
+        self.assertEqual(reader.ratings[candidate],100)
+        for _ in range(3):
+            reader.observe({},snapshot)
+        self.assertNotIn(candidate,reader.ratings)
+        self.assertEqual(len(reader.db.execute("SELECT history FROM reliability").fetchone()[0]),12)
+
+    def test_secure_entry_refresh_and_export_after_full_turnover(self):
+        from network_names import client_network, refresh_entries
+        import copy
+        self.grow(8)
+        cached = None
+        first = asyncio.run(query(self.net,self.client,"arctic",self.ticket()))
+        self.sync()
+        config = dict(version=3,period=60,members=self.rows)
+        original = set(self.net.keys)
+        for i, old in enumerate(self.w[:8]):
+            self.handover(old, 42*i)
+            self.client.offline.add(old.key)
+            if i==3:
+                cached = self.w[-1].net.trail()
+        latest = self.w[-1].net
+        self.assertFalse(original.intersection(latest.keys))
+        self.assertEqual(len(latest.steps),8)
+        rebuilt=client_network(latest.publication(),cached)
+        self.assertEqual(rebuilt.view,latest.view)
+        self.assertEqual(client_network(config,latest.trail()).keys,latest.keys)
+        via_cache=client_network(config,cached)
+        self.assertEqual(asyncio.run(query(via_cache,self.client,"arctic"))["state"],"confirmed")
+        self.assertEqual(via_cache.view,latest.view)
+        class Hints(Local):
+            profile="fast"
+            async def call(self,key,request):
+                assert set(request)=={"op","view"} and request["op"]=="entrances"
+                return await super().call(key,request)
+        cold=client_network(dict(config,candidates=self.config["candidates"][:1]))
+        asyncio.run(refresh_entries(cold,Hints(self.client.peers)))
+        self.assertEqual(cold.view,latest.view)
+        old_vote=cold.ballot(first["votes"][0])
+        self.assertIn(old_vote["witness"],original)
+        for damage in ("pin","signatures","row","old"):
+            chain=copy.deepcopy(latest.trail())
+            if damage=="row":
+                chain[-1][damage]["port"]+=1
+            elif damage=="signatures":
+                chain[-1][damage].pop()
+            else:
+                chain[-1][damage]=hashed("alien")
+            before=via_cache.view
+            with self.assertRaises((ValueError,InvalidSignature)):
+                via_cache.resume(chain)
+            self.assertEqual(via_cache.view,before)
+
+        # Чистый диск, первоначальные службы недоступны, только новый выпуск.
+        from name_witness import service_network
+        path = self.paths[0].parent/"joining"
+        row = dict(**initialize(path), host="200::99", port=17916, onion="e"*56+".onion")
+        config = dict(latest.publication(), candidates=[row])
+        provider, now = self.w[-1], self.now
+        class Archive:
+            async def call(self, key, msg):
+                assert key == provider.key and msg["op"] == "receipts"
+                return provider.handle(msg, now, True)
+        class Truncated:
+            async def call(self, key, msg):
+                return []
+        class Duplicate(Archive):
+            async def call(self, key, msg):
+                batch = copy.deepcopy(await super().call(key, msg))
+                batch[0][1] = batch[0][0]
+                return batch
+        empty = Witness(path, service_network(config))
+        try:
+            self.assertEqual(empty.net.view, latest.root)
+            first_step = next(iter(latest.steps.values()))
+            for peer in (Truncated(), Duplicate()):
+                with self.assertRaises(ValueError):
+                    asyncio.run(empty.catch_up(peer, provider.key, first_step))
+                self.assertEqual(empty.net.view, latest.root)
+            with self.assertRaises(ValueError):
+                provider.handle(dict(op="receipts", version=latest.root, offset=0), now)
+            for step in latest.steps.values():
+                asyncio.run(empty.catch_up(Archive(), provider.key, step))
+            self.assertEqual(empty.net.view, latest.view)
+            self.assertNotIn(empty.key, empty.net.keys)
+        finally:
+            empty.close()
+        again = Witness(path, service_network(config))
+        self.addCleanup(again.close)
+        self.assertEqual(again.net.view, latest.view)
+        self.assertEqual(len(again.answer(name_hash("arctic"))), 5)
+        self.assertEqual(again.receipt_page(latest.root, 0), provider.receipt_page(latest.root, 0))
+
+    def test_paginated_history_and_maximum_client_chain(self):
+        from unittest.mock import patch
+        from name_witness import service_network
+        from network_names import client_network, LOCAL_LIMIT, LIMIT, MAX_CHANGES
+        self.grow(MAX_CHANGES)
+        # Пять регистраций пересекают границу страницы и окно выдачи допусков.
+        for i in range(5):
+            now = self.now + 301*(i//4)
+            with patch("time.time", return_value=now):
+                name = f"winter{i}"
+                ticket = self.ticket(name, Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate(), now)
+                self.assertEqual(asyncio.run(query(self.net, self.client, name, ticket))["state"], "confirmed")
+        self.sync()
+        provider = self.w[-1]
+        step = self.handover(self.w[0])
+        path = self.paths[0].parent/"spare"
+        row = dict(**initialize(path), host="200::99", port=17916, onion="c"*56+".onion")
+        config = dict(provider.net.publication(), candidates=[row])
+        newcomer = Witness(path, service_network(config))
+        self.addCleanup(newcomer.close)
+        sizes = []
+        class Receipts:
+            async def call(self, key, msg):
+                page = provider.handle(msg, 0, True)
+                sizes.append((msg["offset"], len(page)))
+                assert len(text(page)) < LIMIT
+                return page
+        asyncio.run(newcomer.catch_up(Receipts(), provider.key, step))
+        self.assertEqual(sizes, [(0, 4), (4, 1)])
+        self.assertEqual(len(newcomer.saved), 5)
+        for i in range(1, MAX_CHANGES):
+            old = next(w for w in self.w if w.key in provider.net.keys)
+            self.handover(old, 42*i)
+        release = provider.net.publication()
+        self.assertLess(len(text(release)), LOCAL_LIMIT)
+        current = client_network(release)
+        self.assertEqual(len(current.steps), MAX_CHANGES)
+        self.assertFalse(set(self.net.keys).intersection(current.keys))
+        self.client.offline.update(current.retired)
+        reply = asyncio.run(query(current, self.client, "winter4"))
+        self.assertEqual(len(reply["votes"]), 5)
+        self.assertLess(len(text(reply)), LOCAL_LIMIT)
+        # Размер локальной истории не повышает лимит отдельного сетевого ответа.
+        answer = provider.handle(dict(op="entrances", view=self.net.root), self.now)
+        self.assertLess(len(text(answer)), LIMIT)
+        self.assertTrue(0 < len(answer["moves"]) <= MAX_CHANGES)
+        # Маленькие сертификаты могут поместиться в одну страницу. Принудительно
+        # сужаем окно и проверяем продолжение через единственный новый адрес.
+        from network_names import refresh_entries
+        seed = release["bootstrap"][-1]["row"]
+        cold = Network(dict(version=3, period=60, members=self.rows, candidates=[seed]))
+        pages = []
+        class SingleSeed:
+            profile = "fast"
+            async def call(self, key, msg):
+                assert key == seed["key"] and set(msg) == {"op", "view"}
+                page = provider.handle(msg, 0)
+                assert len(text(page)) < 8192
+                pages.append(msg["view"])
+                return page
+        with patch("name_witness.LIMIT", 8192):
+            asyncio.run(refresh_entries(cold, SingleSeed()))
+        self.assertGreater(len(pages), 1)
+        self.assertEqual(len(set(pages)), len(pages))
+        self.assertEqual(cold.view, current.view)
+
+    def test_register_during_first_poll_after_turnover(self):
+        from unittest.mock import patch
+        self.grow(1)
+        old = self.w[0]
+        self.handover(old)
+        self.client.offline.add(old.key)
+        live = self.w[-1].net
+        # Журнал перехода уже записан, но подписанты ещё не видели кворум.
+        for w in self.w:
+            w.current = False
+        client, now = self.client, self.now
+        tickets, delays = set(), []
+        class Warming:
+            async def call(self, key, request):
+                tickets.add(request["ticket"])
+                return await client.call(key, request)
+        async def monitor(delay):
+            delays.append(delay)
+            if len(delays) == 2:
+                for w in self.w:
+                    w.current = True
+        token = self.ticket()
+        with patch("time.time", return_value=now), patch("asyncio.sleep", monitor):
+            answer = asyncio.run(query(live, Warming(), "arctic", token))
+        self.assertEqual(delays, [0.6, 1.2])
+        self.assertEqual(tickets, {token})
+        self.assertEqual(len(answer["votes"]), live.q)
+        for key in live.keys:
+            self.assertLessEqual(len(client.peers[key].page(0)), 1)
+
     def test_isolated_retry_retains_successful_path_for_commit(self):
         from unittest.mock import patch
         client = self.client

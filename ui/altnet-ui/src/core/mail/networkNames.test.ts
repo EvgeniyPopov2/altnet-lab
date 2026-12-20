@@ -92,6 +92,37 @@ describe("Общий реестр сети",()=>{
     expect((await loadNetwork("anon",book))?.records).toEqual([proof]);
     await expect(loadNetwork("fast",{...book,trail:[]})).rejects.toThrow();
   });
+  it("сохраняет подтверждённые маршруты даже при пустом поиске и восстанавливает их после входа",async()=>{
+    const signers=await Promise.all(Array.from({length:9},()=>keypair()));
+    const keys=signers.slice(0,8).map(k=>k.x).sort(),period=60;
+    const root=await digest(JSON.stringify(["altnet-global-names-v3",period,keys]));
+    const net=await inspectRoot({keys,period,root});
+    const old=keys[7],key=signers[8].x,snapshot="c".repeat(64);
+    const row={key,tls:"AA",host:"200::11",port:17920,onion:"a".repeat(56)+".onion"};
+    const pin=await digest(JSON.stringify(Object.values(row)));
+    const change=await digest(JSON.stringify(["altnet-name-handover-v1",root,old,key,pin,snapshot]));
+    const signatures=await Promise.all(keys.slice(0,5).map(witness=>sign("altnet-name-handover-v1+jws",
+      {change,witness},signers.find(k=>k.x===witness)!)));
+    const trail=[{old,key,pin,snapshot,signatures,row}];
+    const pending={state:"pending",reached:5,reserves:0,votes:[],trail};
+    const batch=vi.fn(async()=>[pending] as unknown[]);
+    vi.spyOn(native,"workspaceRecords").mockReturnValue({globalNames:true,batch});
+    let book={network:{...net,records:[]},pins:[]} as unknown as MailBook;
+    const api=networkNames("fast","1".repeat(64),()=>{},()=>book,async edit=>{book=edit(book);});
+    await expect(api.request("orion",false)).rejects.toThrow("Подписей пока недостаточно");
+    expect(book.network?.trail).toEqual(trail);
+    batch.mockResolvedValueOnce([net]);
+    const opened=await loadNetwork("fast",book.network);
+    expect(opened?.trail).toEqual(trail);
+    await expect(api.request("other",false)).rejects.toThrow();
+    expect(batch).toHaveBeenLastCalledWith("name-registry",[{op:"registry",key:"fast",value:{
+      root,name:"other",ticket:null,trail}}]);
+    batch.mockResolvedValueOnce([net]);
+    await expect(loadNetwork("fast",{...net,records:[],trail:[{...trail[0],row:{...row,port:17921}}]})).rejects.toThrow();
+    batch.mockResolvedValueOnce([{...pending,trail:[]}]);
+    await expect(api.request("orion",false)).rejects.toThrow("отстал");
+    expect(book.network?.trail).toEqual(trail);
+  });
   it("после смены допускает старые решения, но не голос отдыхающего участника",async()=>{
     const signers=await Promise.all(Array.from({length:8},()=>keypair()));
     const keys=signers.map(k=>k.x).sort(),period=86400;
