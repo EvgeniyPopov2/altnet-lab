@@ -44,7 +44,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   if(!api?.linuxSites)throw Error("Для передачи нужен установленный клиент Ubuntu.");
   const guard=()=>{signal.throwIfAborted();check();backup?.check();};
   function network(){
-    if((scope==="mail"||scope==="mail-find"||scope==="mail-route")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
+    if((scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
   }
   async function call(action:Action,details:Record<string,unknown>={},via=false){
     guard();
@@ -369,7 +369,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if((via&&row.lane!==undefined)||typeof id!=="string"||items.some(x=>x.id===id))continue;
         const meta=await box.inspect(id,header,action==="outbox");
         if((meta.delivery?.scope??"dm")!==scope&&!(includeFind&&scope==="mail"&&action==="list"&&
-          direct===true&&(meta.delivery?.scope==="mail-find"||meta.delivery?.scope==="mail-route")))continue;
+          direct===true&&(meta.delivery?.scope==="mail-find"||meta.delivery?.scope==="mail-route"||meta.delivery?.scope==="mail-registry")))continue;
         const saved=action!=="list",count=saved?row.count:0;
         if(!Number.isSafeInteger(count)||count<0||count>Math.ceil(meta.size/PART))continue;
         const outgoing=action==="outbox";
@@ -600,7 +600,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     },
     async send(file:File|undefined,progress:Progress,caption="",prepared?:File,vod=false){
       guard();
-      if(scope==="mail"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
+      if(scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
       if(!file&&!caption.trim())throw Error("Пустое сообщение.");
       progress("prepare");
       const delivery=scope!=="dm"||caption?{scope,caption,note:!file}:undefined;
@@ -812,15 +812,19 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       }finally{data.fill(0);}
       guard();
     },
-    async postIntroduction(proof:string,until:number,verify:()=>void){
-      if(scope!=="mail-find"||!proof||proof.length>FIND_LIMIT)throw Error();
+    async postIntroduction(proof:string,until:number,verify:()=>void,slot?:"q"|"r"){
+      if((slot?scope!=="mail-registry":scope!=="mail-find")||!proof||proof.length>(slot?12288:FIND_LIMIT))throw Error();
       const raw=bytes(proof);
       try{
-        const caption="find:"+until+":"+await digest(proof);
+        const prefix=slot?"names-"+slot+":":"find:";
+        const caption=prefix+until+":"+await digest(proof);
         let pending=0;
         for(const row of await list("outbox")){
-          if(Number(row.delivery!.caption.split(":")[1])<=Date.now())await update("forget",{id:row.id});
-          else if(row.delivery!.caption===caption)return;
+          if(row.delivery!.caption===caption)return;
+          if(Number(row.delivery!.caption.split(":")[1])<=Date.now()||slot&&row.delivery!.caption.startsWith(prefix)){
+            guard();network();verify();
+            await update("forget",{id:row.id});
+          }
           else pending++;
         }
         if(pending>=4)throw Error("У этого посредника уже четыре активных запроса. Повторите позже.");
@@ -831,7 +835,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       }finally{raw.fill(0);}
     },
     async readIntroduction(offer:Offer){
-      if(scope!=="mail-find"||offer.sent||offer.saved)throw Error();
+      if((scope!=="mail-find"&&scope!=="mail-registry")||offer.sent||offer.saved)throw Error();
       const {id,header}=offer;
       const meta=await box.inspect(id,header,false);
       if(meta.delivery?.scope!==scope||meta.size>FIND_LIMIT)throw Error();
@@ -883,7 +887,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       return result;
     },
     async receive(offer:Offer,progress:Progress){
-      if(scope==="mail"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
+      if(scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
       const result=await retrieve(offer,progress);
       if("letter" in result)throw Error();
       return result;

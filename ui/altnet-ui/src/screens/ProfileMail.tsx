@@ -4,6 +4,7 @@ import {QueueContext} from "../components/downloadContext";
 import type {Profile,ProfileView} from "../core/identity/accountService";
 import {helperDevices} from "../core/identity/fileTransfer";
 import {workspaceRecords} from "../core/nativeWorkspaceRecords";
+import {registeredOwner} from "../core/mail/nameRegistry";
 import {address,shortAddress} from "../core/mail/letter";
 import {openMail,sentAt,type MailBook,type MailSession,type Row} from "../core/mail/mailbox";
 import {myBox,theirBox,threads,localDate,visible as normal,matchesFolder,matchesSearch,uid,type Editing,type Mark} from "../core/mail/organizer";
@@ -115,8 +116,12 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
   const mounted=useRef(true);
   const name=(key:string)=>me.contacts.find(p=>p.id===key)?.callsign??short(key);
   const currentBox=box==="*"?c.primary:box;
-  const self=me.mailName?shortAddress(me.mailName,currentBox):address(profile,me.id,currentBox);
-  const alias=(id:string)=>me.contacts.find(p=>p.id===id)?.mailName;
+  const alias=(id:string)=>{
+    const value=(id===me.id?me:me.contacts.find(p=>p.id===id))?.mailName;
+    return value&&(!book.registry||registeredOwner(book.registry,value)===id)?value:undefined;
+  };
+  const ownName=alias(me.id);
+  const self=ownName?shortAddress(ownName,currentBox):address(profile,me.id,currentBox);
   const all=useMemo(()=>book.rows.filter(r=>box==="*"||myBox(r)===box),[book.rows,box]);
   const group=useMemo(()=>threads(all.filter(normal)),[all]);
   const row=all.find(r=>r.id===active);
@@ -239,7 +244,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
   if(prefs===20)return <section className="pm-mail im"><button onClick={()=>settings(2)}>← К настройкам</button>
     <p>Локальный архив · только чтение</p><div className="im-scroll">
     {loadMailStore(Date.now(),true)?.messages.map(m=><details key={m.id}><summary>{m.subject}</summary><p>{m.from}</p><pre>{m.body}</pre></details>)}</div></section>;
-  if(prefs>=0)return <section className="pm-mail im"><MailPreferences {...{me,profile,book}} start={prefs} close={()=>settings(-1)} legacy={()=>settings(20)}
+  if(prefs>=0)return <section className="pm-mail im"><MailPreferences {...{me,profile,book,session}} start={prefs} close={()=>settings(-1)} legacy={()=>settings(20)}
     save={async(s,reapply)=>{await session.configure(s,reapply);settings(-1);
       if(box!=="*"&&box&&!s.boxes.includes(box))switchBox("*");
       if(folder.startsWith("tag:")&&!s.tags.some(t=>"tag:"+t.key===folder))navigate("inbox");
@@ -274,7 +279,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
       <div className="im-brand"><h2>Почта</h2><small><LockKeyhole/>{route(profile)}<span>· {live?"сквозное шифрование":"локальный архив"}</span></small></div>
       <button className="im-address" title={self} aria-label="Копировать адрес" onClick={()=>void act(async()=>{
         await navigator.clipboard.writeText(self);say("Адрес профиля скопирован.");
-      })}><Copy/><span>{me.mailName?self:(currentBox?currentBox+"+…"+me.id.slice(-6):short(me.id))+"@mail.alt"}</span></button>
+      })}><Copy/><span>{ownName?self:(currentBox?currentBox+"+…"+me.id.slice(-6):short(me.id))+"@mail.alt"}</span></button>
       {!draft&&<>
         <button aria-label="Проверить почту" title="Проверить почту" disabled={!live||polling} onClick={refresh}><RefreshCw className={polling?"im-spin":""}/></button>
         <button aria-label="Настройки почты" title="Настройки почты" onClick={()=>showPrefs(0)}><Settings2/></button>

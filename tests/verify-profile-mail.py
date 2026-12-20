@@ -41,13 +41,13 @@ def stage(c,home,code,tar):
   with sf.open(home+'/mail.cjs','wb') as f:f.write(code)
  assert run(c,f'cd {home} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',120)=='v24.13.0'
 
-def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False):
+def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,registry=False):
  # Для цепочки без общего контакта нужны четыре независимых хранилища и четыре ключа.
- # Участники 0 и 2 на одной ВМ, каждое ребро проходит между разными ВМ.
- chain=chain or delivery
+ # У реестра два проверяющих на node2. Все проверяемые сетевые связи идут между разными ВМ.
+ chain=chain or delivery or registry
  fast=profile=='fast'
  # У node3 всего 2 ГиБ. Не запускаем рядом с получателем вторую пару процессов Tor.
- nodes=(1,2,1,3,3 if fast else 2) if delivery else (1,2,1,3) if chain else (1,2,3)
+ nodes=(1,2,2,3,1) if registry else (1,2,1,3,3 if fast else 2) if delivery else (1,2,1,3) if chain else (1,2,3)
  members=range(len(nodes))
  with ExitStack() as stack:
   x=[]
@@ -67,7 +67,7 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False):
    i,o,e=c.exec_command(cmd,timeout=920)
    stack.callback(i.channel.shutdown_write)
    x[n-1]=(i,o,e)
-   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host,discover=discover,chain=chain,delivery=delivery))+'\n').encode());i.flush()
+   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host,discover=discover,chain=chain,delivery=delivery,registry=registry))+'\n').encode());i.flush()
   def send(j,**msg):
    i=x[j][0]
    i.write((json.dumps(msg)+'\n').encode());i.flush()
@@ -82,19 +82,19 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False):
   print(profile,'cards ready',flush=True)
   people=[r['person'] for r in info]
   pairs=[{} for _ in members]
-  edges=[(0,1),(1,2),(2,3),(0,4),(4,2)] if delivery else zip(members,members[1:])
+  edges=[(0,1),(0,2),(0,3),(3,4),(1,4),(2,4)] if registry else [(0,1),(1,2),(2,3),(0,4),(4,2)] if delivery else zip(members,members[1:])
   for i,j in edges:
    pairs[i][j]=pairs[j][i]=secrets.token_hex(32)
   def config(j):
    def neighbors(rows):
     return [None if (chain or discover) and i!=j and i not in pairs[j] else item for i,item in enumerate(rows)]
-   send(j,people=neighbors(people),pairs=pairs[j],routes=neighbors([r.get('route') for r in info]),
+   send(j,people=people if registry else neighbors(people),pairs=pairs[j],routes=neighbors([r.get('route') for r in info]),
         certs=neighbors([r.get('cert') for r in info]),public=neighbors([r.get('public') for r in info]))
   online=members if discover or chain else (0,1)
   for j in online:config(j)
   hosts=[recv(i)['hosts'] if i in online else {} for i in members]
   if not fast:
-   assert [len(h) for h in hosts]==([2,2,3,1,2] if delivery else [1,2,2,1] if chain else [1,2,int(discover)])
+   assert [len(h) for h in hosts]==([3,2,2,2,3] if registry else [2,2,3,1,2] if delivery else [1,2,2,1] if chain else [1,2,int(discover)])
    print('onions ready',flush=True)
    time.sleep(35)
   for j in online:
@@ -105,8 +105,40 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False):
    send(j,action=action,**kw)
    r=recv(j)
    if action=='stop':assert r['stopped'] and x[j][1].channel.recv_exit_status()==0
+   elif registry:result[str(len(result))]=dict(action=action,participant=j,**r)
    else:result[(action+str(j)) if chain else action]=r
    print(profile,j+1,action,r,flush=True)
+  if registry:
+   go(3,'claim')
+   send(3,action="isolate")
+   assert recv(3)==dict(isolated=True)
+   try:
+    go(0,'claim')
+    go(0,'outage')
+    assert 'unreachable' in result['2']['calls']
+    go(1,'pollName',index=0);go(2,'pollName',index=0)
+    go(0,'pollName',index=1,expected='one');go(0,'pollName',index=2,expected='pending')
+    go(1,'pollName',index=0);go(2,'pollName',index=0)
+    go(0,'pollName',index=1,expected='two');go(0,'pollName',index=2)
+    go(0,'checkName')
+   finally:
+    send(3,action="join")
+    assert recv(3)==dict(joined=True)
+   go(3,'isolated');go(3,'pollName',index=0);go(3,'checkName')
+   go(4,'query');go(3,'pollName',index=4);go(4,'pollName',index=3);go(4,'checkName')
+   go(4,'deny');go(1,'pollName',index=4);go(4,'pollName',index=1);go(4,'denied')
+   for j in (1,2,3):
+    go(j,'allowName');go(j,'pollName',index=4)
+   for j in (1,2,3):go(4,'pollName',index=j)
+   for j in (1,2,3):go(j,'pollName',index=4)
+   for j in (1,2,3):go(4,'pollName',index=j)
+   go(4,'ordinary')
+   for j in members:go(j,'stop')
+   assert all('list' in x['calls'] for x in result.values() if x['action']=='pollName')
+   assert sum(x['calls'].count('pull') for x in result.values())>=24
+   report=dict(profile=profile,package=sha,vmByParticipant=nodes,quorum=3,witnesses=4,trial=result)
+   with (out/('registry-'+profile+'.json')).open('x') as f:json.dump(report,f,indent=2)
+   return
   if chain:
    go(0,'ask')
    go(1,'forward')
@@ -165,11 +197,11 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False):
  with (out/('mail-'+profile+'.json')).open('x') as f:json.dump(report,f,indent=2)
 
 if __name__=="__main__":
- if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ("--discover","--chain","--delivery")) or sys.argv[2] not in ("anon","fast"):
-  raise SystemExit("Укажите каталог с manifest.json, маршрут anon или fast и при необходимости --discover, --chain или --delivery.")
+ if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ("--discover","--chain","--delivery","--registry")) or sys.argv[2] not in ("anon","fast"):
+  raise SystemExit("Укажите каталог с manifest.json, маршрут anon или fast и при необходимости --discover, --chain, --delivery или --registry.")
  out=Path(sys.argv[1]).resolve(strict=True)
  profile=sys.argv[2]
- report_prefix='delivery-' if '--delivery' in sys.argv else 'chain-' if '--chain' in sys.argv else 'mail-'
+ report_prefix='registry-' if '--registry' in sys.argv else 'delivery-' if '--delivery' in sys.argv else 'chain-' if '--chain' in sys.argv else 'mail-'
  assert not (out/(report_prefix+profile+'.json')).exists()
  sha=json.loads((out/'manifest.json').read_text())['package']
  assert re.fullmatch('[a-f0-9]{64}',sha)
@@ -177,4 +209,4 @@ if __name__=="__main__":
  with tempfile.TemporaryDirectory(dir=out) as folder:
   (Path(folder)/tar.name).hardlink_to(tar)
   lab['prepare'](Path(folder))
-  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv,"--chain" in sys.argv,"--delivery" in sys.argv)
+  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv,"--chain" in sys.argv,"--delivery" in sys.argv,"--registry" in sys.argv)

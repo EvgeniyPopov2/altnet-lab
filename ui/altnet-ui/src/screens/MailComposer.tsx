@@ -3,7 +3,8 @@ import {Bold,CalendarClock,Eye,Italic,Paperclip,PenLine,Quote,Save,Send,Trash2,X
 import {helperDevices} from "../core/identity/fileTransfer";
 import type {Profile} from "../core/identity/accountService";
 import {attachmentAccept,attachmentHint} from "../core/security/cdr";
-import {address,MAIL_BYTES,MAIL_FILES} from "../core/mail/letter";
+import {registeredOwner} from "../core/mail/nameRegistry";
+import {address,shortDestination,MAIL_BYTES,MAIL_FILES} from "../core/mail/letter";
 import {localDate,type Editing,type Settings} from "../core/mail/organizer";
 import type {MailSession} from "../core/mail/mailbox";
 
@@ -33,6 +34,8 @@ export default function MailComposer({profile,alias,initial,session,live,c,close
     }catch(e){return {list:[],reason:messageError(e)};}
   }
   const {target,list:choices,reason}=resolve(d.address),peer=choices.find(p=>p.device===d.device);
+  const registry=session.snapshot().registry;
+  const aliasQuery=registry&&/^[a-z0-9+_@.-]{1,120}$/.test(d.address)?shortDestination(d.address)?.name:undefined;
   const search=live&&!target&&session.discovery.canAsk(d.address);
   const changed=target?.alias&&d.boundId&&target.id!==d.boundId;
   const valid=!!peer&&target?.pinned&&(!target.alias||d.boundId===target.id)&&live&&(!d.from||c.boxes.includes(d.from))&&!!d.subject.trim()&&!!(d.text.trim()||files.length);
@@ -114,6 +117,12 @@ export default function MailComposer({profile,alias,initial,session,live,c,close
         change({address:email,device:list.length===1?list[0].device:"",reply:undefined,boundId:target?.alias?target.id:undefined});
       }}/></label>
       {d.address&&!peer&&!search&&<small>{choices.length?"Выберите устройство контакта выше.":reason??"Нужен проверенный контакт этого профиля."}</small>}
+      {registry&&aliasQuery&&!registeredOwner(registry,aliasQuery)&&<div className="im-bar">
+        <button type="button" disabled={!live||busy} onClick={()=>void act(async()=>{
+          await session.registry.request(aliasQuery,false);
+          say("Проверяем имя через участников реестра. Ответ поступит при проверке почты.");
+        })}>Проверить имя в реестре</button><small>Имя будет видно группе проверки.</small>
+      </div>}
       {search&&<SearchAddress key={d.address} profile={profile} session={session} address={d.address}
         done={peer=>set(prev=>({...prev,boundId:peer.id,device:peer.device,updated:Date.now()}))}/>}
       {target?.alias&&<div className="im-setting im-claim" role="status">

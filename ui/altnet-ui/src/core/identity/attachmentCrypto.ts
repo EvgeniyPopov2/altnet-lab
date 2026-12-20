@@ -39,10 +39,12 @@ function valid(meta: Descriptor) {
   if(meta.delivery){
     fields(meta.delivery,["scope","caption","note"]);
     const {scope,caption,note}=meta.delivery;
-    requireValue(typeof scope==="string" && (scope==="mail"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt"||scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
+    requireValue(typeof scope==="string" && (scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt"||scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
     if(scope==="mail-route")requireValue(meta.kind==="txt"&&meta.size<=MAIL_PACKET_LIMIT&&note===false&&
       typeof caption==="string"&&/^r1:[da]:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}:[0-9]{13}:[1-5]$/.test(caption));
     if(scope==="mail-receipt")requireValue(meta.kind==="txt"&&meta.size===64&&note===false&&caption==="stored-v1");
+    if(scope==="mail-registry")requireValue(meta.kind==="txt"&&meta.size<=12288&&note===false&&
+      typeof caption==="string"&&/^names-[qr]:[0-9]{13}:[a-f0-9]{64}$/.test(caption));
     if(scope==="mail-find")requireValue(meta.kind==="txt"&&meta.size<=FIND_LIMIT&&note===false&&
       typeof caption==="string"&&/^find:[0-9]{13}:[a-f0-9]{64}$/.test(caption));
     requireValue(typeof caption==="string" && bytes(JSON.stringify(caption)).length<=600 &&

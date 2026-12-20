@@ -6,6 +6,7 @@ import { AIR_ROUTE, type AirEndpoint, card, device, history, profiles, signedCar
 import type { Device, Persona, Profile, Roster } from "./accountRoster";
 import {makeIntroduction,type Challenge,type Introduction} from "./mailIntroduction";
 import {validMailName} from "./mailClaim";
+import {signNameVote,type NameVote} from "./nameVote";
 import {showcase,type Showcase} from "./profileShowcase";
 import {makeReputationStatement, REPUTATION_STATEMENT_TYPE} from "./reputationStatement";
 import {makeReputationV2Event, REPUTATION_V2_TYPE, type ReputationV2Subject} from "./reputationV2";
@@ -77,6 +78,14 @@ export function isPrimaryAccount(session:AccountSession) { return Boolean(owned(
 export function sameOrdinaryRecoveryState(oldSession:AccountSession,newSession:AccountSession) {
   const before=owned(oldSession).local,after=owned(newSession).local;
   return Boolean(before.writers)===Boolean(after.writers) && before.capsule===after.capsule;
+}
+export async function endorseName(session:AccountSession,vote:NameVote){
+  const {local}=owned(session);
+  const p=vote.profile;
+  requireValue(session.personas[p].id===vote.witness&&session.deviceIds[p]===vote.device);
+  const token=await signNameVote(vote,local.keys[p]);
+  owned(session);
+  return token;
 }
 export async function signMailIntroduction(session:AccountSession,kind:Introduction["kind"],q:Challenge){
   const {local}=owned(session);

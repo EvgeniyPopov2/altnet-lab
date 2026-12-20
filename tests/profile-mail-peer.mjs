@@ -6,13 +6,15 @@ import {accountService as account} from "../ui/altnet-ui/src/core/identity/accou
 import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
 import {card,history} from "../ui/altnet-ui/src/core/identity/accountRoster";
 import {unwrapParcel} from "../ui/altnet-ui/src/core/mail/routeDelivery";
+import {makeRoster} from "../ui/altnet-ui/src/core/identity/nameVote";
+import {registeredOwner,registryProgress} from "../ui/altnet-ui/src/core/mail/nameRegistry";
 import {openMail} from "../ui/altnet-ui/src/core/mail/mailbox";
 import {address} from "../ui/altnet-ui/src/core/mail/letter";
 const input=createInterface({input:process.stdin,terminal:false})[Symbol.asyncIterator]();
 const receive=async()=>JSON.parse((await input.next()).value);
 const output=msg=>process.stdout.write(JSON.stringify(msg)+"\n");
 async function main(){
-  const {profile,n,discover,chain,delivery}=await receive();
+  const {profile,n,discover,chain,delivery,registry}=await receive();
   const storage=new Map();
   let sealed;
   const localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
@@ -32,7 +34,7 @@ async function main(){
     await account.setMailName(profile,"evgeniy");
     collision=await account.exportCard(profile);
   }
-  const name=(chain?["north","keeper","transit","evgeniy","backup"]:["north","keeper","evgeniy"])[n];
+  const name=registry?["evgeniy","one","two","evgeniy","five"][n]:(chain?["north","keeper","transit","evgeniy","backup"]:["north","keeper","evgeniy"])[n];
   await account.setMailName(profile,name);
   const me=account.getSnapshot().profiles[profile];
   assert.equal(me.mailName,name);
@@ -53,7 +55,7 @@ async function main(){
   const ctrl=new AbortController();
   const open=()=>openMail(profile,me.id,me.deviceId,ctrl.signal,()=>{});
   const recipient="plans+evgeniy@mail.alt";
-  if(chain){
+  if(chain&&!registry){
     assert.equal(people.length,delivery?5:4);
     for(const [i,p] of people.entries())assert.equal(!!p,n===i||neighbors.includes(i));
     const contacts=account.getSnapshot().profiles[profile].contacts;
@@ -81,7 +83,13 @@ async function main(){
     await account.unlock(password);
   }
   let api=await open();
-  if(chain){
+  if(registry){
+    const members=people.slice(0,4).map(p=>api.registry.candidates().find(c=>c.id===p.id));
+    const {domain}=await makeRoster(profile,members);
+    await assert.rejects(api.registry.connect(members,"x"));
+    await api.registry.connect(members,domain);
+    await assert.rejects(api.registry.connect(members,domain));
+  }else if(chain){
     assert.equal(api.snapshot().settings.chainSearch,false);
     await api.configure({...api.snapshot().settings,acceptSearch:n===3,relaySearch:n===1||n===2,chainSearch:n!==0,
       chainMail:!!delivery&&(n===0||n===3),forwardMail:!!delivery&&[1,2,4].includes(n)});
@@ -114,6 +122,89 @@ async function main(){
   output({ready:true});
   for(;;){
     const {action,expected,index}=await receive();
+    if(registry&&action!=="stop"){
+      const name="evgeniy",address=name+"@mail.alt";
+      const r=()=>api.snapshot().registry;
+      const owner=()=>registeredOwner(r(),name);
+      const status=()=>registryProgress(r(),me.id);
+      if(action==="claim"){
+        assert.throws(()=>api.lookup(address));
+        await api.registry.request(name,true);
+        assert.equal(status().ready,1);
+        assert.equal(status().bound,0);
+        assert.ok(!owner());
+        await assert.rejects(account.setMailName(profile,name));
+      }else if(action==="query"){
+        assert.throws(()=>api.lookup(address));
+        await api.registry.request(name,false);
+      }else if(action==="pollName"){
+        const p=people[index];
+        assert.equal(await api.registry.refresh(p),0);
+        if(expected==="one")assert.equal(status().ready,2);
+        if(expected==="pending")assert.equal(status().bound,1);
+        if(expected==="two")assert.equal(status().bound,2);
+        if(["one","pending","two"].includes(expected))assert.ok(!owner());
+      }else if(action==="outage"){
+        await assert.rejects(api.registry.refresh(people[3]));
+        assert.equal(status().ready,1);
+        assert.equal(status().bound,0);
+      }else if(action==="isolated"){
+        assert.equal(status().ready,1);
+        assert.equal(status().bound,0);
+        assert.ok(!owner());
+        assert.throws(()=>api.lookup(address));
+      }else if(action==="checkName"){
+        assert.equal(owner(),people[0].id);
+        if(n===0){
+          assert.equal(status().bound,3);
+          await assert.rejects(api.registry.request("bulk",true));
+          await assert.rejects(account.setMailName(profile,"bulk"));
+          await account.setMailName(profile,name);
+        }else{
+          await assert.rejects(api.registry.request(name,true));
+          await assert.rejects(account.setMailName(profile,name));
+          assert.equal(api.lookup(address).id,people[0].id);
+          await assert.rejects(api.pinAddress(address,people[3].id));
+          await api.pinAddress(address,people[0].id);
+        }
+      }else if(action==="deny"){
+        assert.equal(n,4);
+        await api.registry.request("bulk",true);
+        assert.equal(status().ready,0);
+      }else if(action==="denied"){
+        assert.equal(n,4);
+        assert.equal(status().ready,0);
+        assert.equal(status().bound,0);
+        assert.ok(!registeredOwner(r(),"bulk"));
+      }else if(action==="allowName"){
+        assert.ok([1,2,3].includes(n));
+        await api.registry.admit(people[4].id,true);
+        assert.ok(r().admit.includes(people[4].id));
+      }else if(action==="ordinary"){
+        assert.equal(n,4);
+        assert.equal(registeredOwner(r(),"bulk"),me.id);
+        assert.equal(status().bound,3);
+        await account.setMailName(profile,"bulk");
+        await assert.rejects(api.registry.request("another",true));
+        await assert.rejects(account.setMailName(profile,"another"));
+      }else assert.fail("unknown registry step");
+      privateArchive();
+      const domain=r().domain;
+      account.lock();
+      assert.throws(()=>api.lookup(address));
+      await account.unlock(password);
+      api=await open();
+      assert.equal(r().domain,domain);
+      if(action==="ordinary")assert.equal(registeredOwner(r(),"bulk"),me.id);
+      if(action==="checkName"){
+        assert.equal(owner(),people[0].id);
+        if(n!==0)assert.ok(api.lookup(address).pinned);
+      }
+      assert.equal(await account.exportCard(other),untouched);
+      assert.equal(account.getSnapshot().profiles[other].contacts.length,0);
+      output({[action]:true,isolatedProfile:true,restored:true});
+      continue;
+    }
     if(chain&&action!=="stop"){
       const reopen=async()=>{
         privateArchive();

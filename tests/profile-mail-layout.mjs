@@ -13,13 +13,20 @@ const css=readFileSync(join(assets,readdirSync(assets).find(n=>/^index-.*\.css$/
 const fixture=String.raw`
 import {createRoot} from "react-dom/client";
 import ProfileMail from "./src/screens/ProfileMail";
+import {fingerprint,keypair} from "./src/core/identity/accountCrypto";
 const id="a".repeat(64),device="b".repeat(64),issuer="c".repeat(64);
-const me={id,primary:true,mailName:"mayak",callsign:"Маяк",deviceId:"d".repeat(64),contacts:[{id:issuer,mailName:"evgeniy",callsign:"Север",devices:[{id:device,label:"Ноутбук"}]}]};
+const me={id,primary:true,mailName:"mayak",callsign:"Маяк",deviceId:"d".repeat(64),devices:[{id:"d".repeat(64),label:"Тест",key:""}],contacts:[{id:issuer,mailName:"evgeniy",callsign:"Север",devices:[{id:device,label:"Ноутбук"}]}]};
 const root=createRoot(document.querySelector("#root"));
 const rows=["Карта экспедиции","Маршрут вдоль берега","Встреча в Эфире","Точки на карте"].map((subject,i)=>({
  id:String(i+1).repeat(64),subject,issuer,device,text:["Сверим маршрут в субботу?\nВ 10 у маяка.\n<img src=x>","До маяка можно дойти пешком.","Будем на связи в четверг.","Отправлю координаты вечером."][i],
  sent:false,read:i>1,star:i===1,expires:Date.now()+7*86400000-i*6800000,files:i?[]:[{kind:"pdf",size:246800}]}));
 window.lab={me,device,issuer,rows,outbox:[],profiles:{},draw:p=>root.render(<ProfileMail key={p} profile={p} me={me}/>)};
+window.lab.addWitnesses=async()=>{
+ for(const [i,callsign] of ["Юг","Запад","Восток","Центр"].entries()){
+  const {x:key}=await keypair();
+  me.contacts.push({id:String(i+1).repeat(64),callsign,devices:[{id:await fingerprint(key),key,label:"Ноутбук"}]});
+ }
+};
 window.lab.draw("anon");
 `;
 const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
@@ -37,8 +44,8 @@ const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},plat
  args.path.endsWith("accountService")?`
  export const accountService={
  signMailIntroduction:async()=>"test",
- getSnapshot:()=>({profiles:{anon:{contacts:[{id:window.lab.issuer,devices:[{id:window.lab.device}]}]}},
-   reputation:{anon:[{id:window.lab.issuer,kind:"person",mark:"trusted"}]}}),
+ getSnapshot:()=>({profiles:{anon:window.lab.me},
+   reputation:{anon:window.lab.me.contacts.map(p=>({id:p.id,kind:"person",mark:"trusted"}))}}),
  mailOwners:(p,owner,device,name)=>p==="anon"&&name==="evgeniy"?[{id:window.lab.issuer,name:"Север"}]:[],
  mailArchive:async(p,owner,device,signal)=>{
  const lab=window.lab;
@@ -117,6 +124,11 @@ for(const engine of [chromium,firefox]){
    await opt.check();
   }
   await shot("alias");
+  await button("Настроить реестр").click();
+  assert.ok(await button("Получить код группы").isDisabled());
+  await page.locator("[data-name-registry]").evaluate(e=>e.scrollIntoView({block:"center"}));
+  await shot("registry");
+  await button("Свернуть").click();
   await page.getByLabel("Имя ящика").fill("studio");
   await button("Добавить ящик").click();
   await settingsTab("Ярлыки");
@@ -230,6 +242,40 @@ for(const engine of [chromium,firefox]){
   await text("Маршрут вдоль берега").waitFor();
   assert.ok(await page.evaluate(()=>JSON.parse(window.lab.profiles.anon).settings.vacation.enabled));
   assert.equal(await page.evaluate(()=>window.lab.outbox.length),1);
+  await page.evaluate(()=>window.lab.addWitnesses());
+  await button("Настройки почты").click();
+  await settingsTab("Ящики");
+  await button("Настроить реестр").click();
+  const reg=page.locator("[data-name-registry]");
+  for(const name of ["Юг","Запад","Восток","Центр"])await reg.getByRole("checkbox",{name:new RegExp("^"+name)}).check();
+  await button("Получить код группы").click();
+  await reg.getByText("Я сверил код группы").waitFor();
+  const domain=await reg.locator("code").innerText();
+  assert.match(domain,/^[a-f0-9]{64}$/);
+  assert.ok(await button("Подключить реестр").isDisabled());
+  await reg.getByLabel("Я сверил код группы").check();
+  await button("Подключить реестр").click();
+  await reg.getByText(/Нужно 3 из 4/).waitFor();
+  await reg.locator("summary").click();
+  await reg.evaluate(e=>e.scrollIntoView({block:"center"}));
+  await shot("registry-ready");
+  await page.getByLabel("Короткое имя почты").fill("newname");
+  assert.ok(await button("Подписать адрес").isDisabled());
+  page.once("dialog",d=>d.accept());
+  await button("Зарегистрировать имя").click();
+  await reg.getByText(/Согласий — 0 из 3/).waitFor();
+  await page.waitForFunction(()=>window.lab.asks===5);
+  const registry=await page.evaluate(()=>JSON.parse(window.lab.profiles.anon).registry);
+  assert.equal(registry.domain,domain);
+  assert.equal(registry.task.name,"newname");
+  assert.equal(registry.members.length,4);
+  assert.equal(registry.votes.length,0);
+  await button("Отмена").click();
+  assert.ok((await button("Копировать адрес").getAttribute("title")).includes("a".repeat(64)));
+  await button("Написать").click();
+  await to.fill("evgeniy@mail.alt");
+  assert.ok(await button("Проверить имя в реестре").isVisible());
+  assert.ok(await button("Отправить").isDisabled());
   assert.deepEqual(errors,[]);
   console.log(engine.name(),width,"OK");
   await page.close();

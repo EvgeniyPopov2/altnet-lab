@@ -36,10 +36,11 @@ async def main(stack):
     cfg=await read()
     profile,n=cfg["profile"],cfg["n"]
     discover=cfg.get("discover",False)
+    registry=cfg.get("registry",False)
     chain=cfg.get("chain",False)
     delivery=cfg.get("delivery",False)
     fast=profile=="fast"
-    assert profile in ("fast","anon") and n in range(5 if delivery else 4 if chain else 3)
+    assert profile in ("fast","anon") and n in range(5 if delivery or registry else 4 if chain else 3)
     root=Path.cwd()
     assert root==Path.home() and root==Path(os.environ["TMPDIR"])
     lib=runpy.run_path("worker.py")
@@ -56,7 +57,7 @@ async def main(stack):
         result=json.loads(await asyncio.to_thread(node.stdout.readline))
         if "error" in result:raise RuntimeError(result["error"],result["frames"])
         return result
-    identity=await js(dict(n=n,profile=profile,discover=discover,chain=chain,delivery=delivery))
+    identity=await js(dict(n=n,profile=profile,discover=discover,chain=chain,delivery=delivery,registry=registry))
     if fast:
         host=cfg["address"]
         assert ipaddress.ip_address(host) in sync.MESH
@@ -93,7 +94,10 @@ async def main(stack):
     people=setup["people"]
     assert people[n]==identity
     adjacent=({1,4},{0,2},{1,3,4},{2},{0,2})[n] if delivery else {i for i in range(len(people)) if abs(n-i)==1}
-    if chain:
+    if registry:
+        adjacent=({1,2,3},{0,4},{0,4},{0,4},{1,2,3})[n]
+        assert all(people) and set(map(int,setup["pairs"]))==adjacent
+    elif chain:
         assert all(bool(p)==(i==n or i in adjacent) for i,p in enumerate(people))
         assert set(map(int,setup["pairs"]))==adjacent
     assert await js(dict(people=people))==dict(ready=True)
@@ -178,7 +182,8 @@ async def main(stack):
             assert key=="list"
             return None
         assert remote in adjacent
-        stopped=delivery and remote==1 and action in ("reroute","relayData","relayAck","confirmRoute") and key in ("list","index")
+        stopped=(delivery and remote==1 and action in ("reroute","relayData","relayAck","confirmRoute") and key in ("list","index")
+                 or registry and n==0 and remote==3 and action=="outage" and key=="list")
         async def network(task):
             return await asyncio.wait_for(task,12) if stopped else await task
         q=query(key,value,fast)
@@ -213,7 +218,19 @@ async def main(stack):
             assert node.wait(timeout=10)==0
             emit(stopped=True)
             return
-        if delivery:
+        if registry and action=="isolate":
+            # Приостанавливается только тестовая служба, в том числе её сетевой обработчик.
+            # Управление стендом и сеть Ubuntu остаются доступными.
+            import select
+            assert n==3
+            emit(isolated=True)
+            assert select.select([sys.stdin],[],[],600)[0]
+            assert json.loads(sys.stdin.readline())==dict(action="join")
+            emit(joined=True)
+            continue
+        if registry:
+            assert action in ("claim","query","outage","pollName","checkName","isolated","deny","denied","allowName","ordinary")
+        elif delivery:
             assert action in (("ask","accept","sendRoute","reroute","confirmRoute"),("forward","return","relayData"),
                               ("forward","return","relayData","relayAck"),("answer","receiveRoute"),("relayData","relayAck"))[n]
         elif chain:

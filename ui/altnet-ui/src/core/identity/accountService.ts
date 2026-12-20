@@ -454,7 +454,22 @@ export class AccountService {
   }
   async setMailName(profile:Profile,name:string){
     checkProfile(profile);
-    if(name&&this.getSnapshot().profiles?.[profile].contacts.some(p=>p.mailName===name))
+    const me=this.getSnapshot().profiles?.[profile];
+    let confirmed=false;
+    if(name&&me&&typeof window!=="undefined"){
+      const archive=await this.mailArchive(profile,me.id,me.deviceId,this.begin());
+      if(archive.data){
+        const {registry,pins}=JSON.parse(archive.data);
+        if(pins?.some((p:{name:string})=>p.name===name))throw Error("Это имя закреплено за другим ключом.");
+        if(registry!==undefined){
+          const {inspectRegistry,registryGuard}=await import("../mail/nameRegistry");
+          registryGuard(await inspectRegistry(registry,profile),name,me.id);
+          confirmed=true;
+        }
+      }
+      archive.check();
+    }
+    if(name&&!confirmed&&me?.contacts.some(p=>p.mailName===name))
       throw Error("Такое имя уже занято в вашей адресной книге.");
     if(nativePanel() && await this.edit(profile,{op:"mailName",name}))return;
     await this.mutate(session=>cryptoAccount.setMailName(session,profile,name));
@@ -593,6 +608,15 @@ export class AccountService {
       !pin.test(row.device) || !["pending","accepted","rejected","unknown"].includes(row.state)))
       throw Error("Некорректный ответ о доставке.");
     return result as {device:string;state:"pending"|"accepted"|"rejected"|"unknown"}[];
+  }
+  async endorseName(vote:import("./nameVote").NameVote){
+    const live=this.requireLive(),signal=this.begin();
+    checkProfile(vote.profile);
+    if(this.syncProfile()!==vote.profile)throw Error(closed);
+    const token=await cryptoAccount.endorseName(live.session,vote);
+    await this.fresh(live,signal);
+    if(this.syncProfile()!==vote.profile)throw Error(closed);
+    return token;
   }
   async signMailIntroduction(kind:Introduction["kind"],query:Challenge){
     const live=this.requireLive(),signal=this.begin();

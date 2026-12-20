@@ -5,23 +5,27 @@ import {accountService,type Profile,type ProfileView} from "../core/identity/acc
 import {address,shortAddress,validBox} from "../core/mail/letter";
 import {checkConfig,defaults,localDate,uid,type Settings,type Rule} from "../core/mail/organizer";
 import {routeUsage} from "../core/mail/routeDelivery";
-import type {MailBook} from "../core/mail/mailbox";
+import {registeredOwner,registryGuard} from "../core/mail/nameRegistry";
+import MailRegistry from "./MailRegistry";
+import type {MailBook,MailSession} from "../core/mail/mailbox";
 
 const tabs=["Общие","Входящие","Ящики","Ярлыки","Фильтры и блокировка","Подписи","Шаблоны","Автоответчик","Оформление","Офлайн и уведомления","Клавиши"];
 const actions={label:"Добавить ярлык",star:"Отметить звездой",important:"Сделать важным",archive:"В архив",spam:"В спам",read:"Прочитано"};
 const blankRule=():Rule=>({key:uid(),match:"",sender:"",label:"",files:false,action:"star"});
 const themes={inherit:"Как в AltNet",midnight:"Полночь",paper:"Бумага",forest:"Хвойный лес"};
 
-type Props={profile:Profile;me:ProfileView;book:MailBook;start:number;close:()=>void;
+type Props={profile:Profile;me:ProfileView;book:MailBook;session:MailSession;start:number;close:()=>void;
   save:(s:Settings,apply:boolean)=>Promise<void>;legacy:()=>void};
-export default function MailPreferences({profile,me,book,start,close,save,legacy}:Props){
+export default function MailPreferences({profile,me,book,session,start,close,save,legacy}:Props){
   const [tab,go]=useState(start),[c,set]=useState(book.settings),[error,report]=useState("");
   const [alias,setAlias]=useState(me.mailName??"");
-  const taken=!!alias&&(me.contacts.some(p=>p.mailName===alias)||book.pins.some(p=>p.name===alias));
+  const verified=book.registry&&registeredOwner(book.registry,alias)===me.id;
+  const taken=!!alias&&(!verified&&me.contacts.some(p=>p.mailName===alias)||book.pins.some(p=>p.name===alias));
   async function signAddress(name:string){
     if(name&&taken)return;
     wait(true);report("");
     try{
+      if(name)registryGuard(session.snapshot().registry,name,me.id);
       await accountService.setMailName(profile,name);
       setAlias(name);
       report("Проверьте адрес в карточке. Для обновления у контактов нужна её новая полная версия.");
@@ -94,15 +98,16 @@ export default function MailPreferences({profile,me,book,start,close,save,legacy
           {me.primary?<><div className="im-bar">
             <label className="im-alias"><input aria-label="Короткое имя почты" autoCapitalize="none" autoComplete="off" spellCheck={false}
               placeholder="evgeniy" maxLength={32} value={alias} onChange={e=>setAlias(e.target.value.replace(/[A-Z]/g,x=>x.toLowerCase()))}/>@mail.alt</label>
-            <button type="button" className="pm-primary" disabled={busy||taken||!validMailName(alias)||me.mailName===alias}
+            <button type="button" className="pm-primary" disabled={busy||taken||!!book.registry&&!verified||!validMailName(alias)||me.mailName===alias}
               onClick={()=>void signAddress(alias)}>Подписать адрес</button>
             {me.mailName&&<button type="button" onClick={()=>void signAddress("")}>Убрать адрес</button>}
           </div>
           {taken&&<small role="alert">Такое имя уже занято в вашей адресной книге. Выберите другое имя.</small>}
-          <small>Единого реестра нет. Даже подписанное имя может совпасть у разных людей. При знакомстве сверяйте полный отпечаток ключа.</small>
+          <small>{book.registry?"Сначала закрепите имя в реестре ниже. При знакомстве сверяйте полный отпечаток ключа.":"Без общего реестра подписанные имена могут совпасть. При знакомстве сверяйте полный отпечаток ключа."}</small>
           <small>3–32 знака. Начните с латинской буквы. Допустимы цифры, дефис и подчёркивание. Подпись меняет карточку сразу, отдельно от настроек.</small></>:
           <small>Изменить имя можно на основном устройстве.</small>}
         </div>
+        <MailRegistry {...{profile,me,session}} name={alias}/>
         <div className="im-setting">
           <b>Знакомства через почту</b>
           {toggle("acceptSearch","Принимать запросы по моему короткому адресу")}
@@ -130,7 +135,7 @@ export default function MailPreferences({profile,me,book,start,close,save,legacy
               if(book.plans.some(p=>p.draft.from===key))return report("Сначала отмените запланированные письма этого ящика.");
               patch({boxes:c.boxes.filter(x=>x!==key),primary:c.primary===key?"":c.primary});
             }}><X/></button>}</div>
-          {me.mailName&&<div className="im-bar"><code>{shortAddress(me.mailName,key)}</code>
+          {me.mailName&&(!book.registry||registeredOwner(book.registry,me.mailName)===me.id)&&<div className="im-bar"><code>{shortAddress(me.mailName,key)}</code>
             <button aria-label="Копировать короткий адрес" onClick={()=>void navigator.clipboard.writeText(shortAddress(me.mailName!,key))
               .then(()=>report("Скопировано."),()=>report("Скопируйте адрес вручную."))}><Copy/></button></div>}
           <code>{address(profile,me.id,key)}</code>
