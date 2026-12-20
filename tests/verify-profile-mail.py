@@ -41,13 +41,17 @@ def stage(c,home,code,tar):
   with sf.open(home+'/mail.cjs','wb') as f:f.write(code)
  assert run(c,f'cd {home} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',120)=='v24.13.0'
 
-def trial(profile,out,sha,tar,code,discover=False):
+def trial(profile,out,sha,tar,code,discover=False,chain=False):
+ # Для цепочки без общего контакта нужны четыре независимых хранилища и четыре ключа.
+ # Участники 0 и 2 на одной ВМ, каждое ребро проходит между разными ВМ.
+ nodes=(1,2,1,3) if chain else (1,2,3)
+ members=range(len(nodes))
  fast=profile=='fast'
  with ExitStack() as stack:
   x=[]
   tasks=[]
   pool=stack.enter_context(concurrent.futures.ThreadPoolExecutor(3))
-  for n in (1,2,3):
+  for n in nodes:
    c=stack.enter_context(closing(ssh(n)))
    home=run(c,"mktemp -d /dev/shm/altnet-six.XXXXXXXX")
    assert re.fullmatch('/dev/shm/altnet-six[.][a-zA-Z0-9]{8}',home)
@@ -61,7 +65,7 @@ def trial(profile,out,sha,tar,code,discover=False):
    i,o,e=c.exec_command(cmd,timeout=920)
    stack.callback(i.channel.shutdown_write)
    x[n-1]=(i,o,e)
-   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host,discover=discover))+'\n').encode());i.flush()
+   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host,discover=discover,chain=chain))+'\n').encode());i.flush()
   def send(j,**msg):
    i=x[j][0]
    i.write((json.dumps(msg)+'\n').encode());i.flush()
@@ -72,35 +76,48 @@ def trial(profile,out,sha,tar,code,discover=False):
    r=json.loads(line)
    if 'error' in r:raise RuntimeError(j,r)
    return r
-  info=[recv(i) for i in range(3)]
+  info=[recv(i) for i in members]
   print(profile,'cards ready',flush=True)
   people=[r['person'] for r in info]
-  pairs=[{} for _ in range(3)]
-  for i,j in [(0,1),(1,2)]:
+  pairs=[{} for _ in members]
+  for i,j in zip(members,members[1:]):
    pairs[i][j]=pairs[j][i]=secrets.token_hex(32)
   def config(j):
    def neighbors(rows):
-    return [None if discover and abs(i-j)==2 else item for i,item in enumerate(rows)]
+    return [None if (chain or discover) and abs(i-j)>1 else item for i,item in enumerate(rows)]
    send(j,people=neighbors(people),pairs=pairs[j],routes=neighbors([r.get('route') for r in info]),
         certs=neighbors([r.get('cert') for r in info]),public=neighbors([r.get('public') for r in info]))
-  config(0);config(1)
-  if discover:config(2)
-  online=(0,1,2) if discover else (0,1)
-  hosts=[recv(i)['hosts'] for i in online]+([] if discover else [{}])
+  online=members if discover or chain else (0,1)
+  for j in online:config(j)
+  hosts=[recv(i)['hosts'] if i in online else {} for i in members]
   if not fast:
-   assert [len(h) for h in hosts]==[1,2,int(discover)]
+   assert [len(h) for h in hosts]==([1,2,2,1] if chain else [1,2,int(discover)])
    print('onions ready',flush=True)
    time.sleep(35)
   for j in online:
-   send(j,hosts=[{} if abs(i-j)==2 else h for i,h in enumerate(hosts)])
+   send(j,hosts=[{str(j):h[str(j)]} if str(j) in h else {} for h in hosts])
    assert recv(j)==dict(ready=True)
   result={}
   def go(j,action,**kw):
    send(j,action=action,**kw)
    r=recv(j)
    if action=='stop':assert r['stopped'] and x[j][1].channel.recv_exit_status()==0
-   else:result[action]=r
+   else:result[(action+str(j)) if chain else action]=r
    print(profile,j+1,action,r,flush=True)
+  if chain:
+   go(0,'ask')
+   go(1,'forward')
+   go(2,'forward')
+   go(3,'answer',expected=people[0]['id'])
+   go(2,'return')
+   go(1,'return')
+   go(0,'accept',expected=people[3]['id'])
+   for step in ('forward1','forward2','answer3','return2','return1','accept0'):
+    assert {'list','pull'}<=set(result[step]['calls'])
+   for j in members:go(j,'stop')
+   report=dict(profile=profile,package=sha,vmByParticipant=nodes,chain=True,trial=result)
+   with (out/('chain-'+profile+'.json')).open('x') as f:json.dump(report,f,indent=2)
+   return
   go(1,'permit')
   if discover:
    go(0,'ask')
@@ -129,15 +146,16 @@ def trial(profile,out,sha,tar,code,discover=False):
  with (out/('mail-'+profile+'.json')).open('x') as f:json.dump(report,f,indent=2)
 
 if __name__=="__main__":
- if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3]!="--discover") or sys.argv[2] not in ("anon","fast"):
-  raise SystemExit("Укажите каталог испытаний с manifest.json и маршрут anon или fast.")
+ if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ("--discover","--chain")) or sys.argv[2] not in ("anon","fast"):
+  raise SystemExit("Укажите каталог с manifest.json, маршрут anon или fast и при необходимости --discover или --chain.")
  out=Path(sys.argv[1]).resolve(strict=True)
  profile=sys.argv[2]
- assert not (out/('mail-'+profile+'.json')).exists()
+ report_prefix='chain-' if '--chain' in sys.argv else 'mail-'
+ assert not (out/(report_prefix+profile+'.json')).exists()
  sha=json.loads((out/'manifest.json').read_text())['package']
  assert re.fullmatch('[a-f0-9]{64}',sha)
  tar=out/'node-v24.13.0-linux-x64.tar.xz'
  with tempfile.TemporaryDirectory(dir=out) as folder:
   (Path(folder)/tar.name).hardlink_to(tar)
   lab['prepare'](Path(folder))
-  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv)
+  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv,"--chain" in sys.argv)

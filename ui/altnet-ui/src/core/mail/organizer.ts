@@ -9,7 +9,7 @@ export type Rule={key:string;sender:string;match:string;files:boolean;label:stri
 export type Tag={key:string;name:string;color:string};
 export type Snippet={key:string;name:string;text:string};
 export type Settings={
-  acceptSearch:boolean;relaySearch:boolean;
+  acceptSearch:boolean;relaySearch:boolean;chainSearch:boolean;
   theme:"inherit"|"midnight"|"paper"|"forest";density:"roomy"|"compact";pane:"right"|"single";
   pages:number;snippets:boolean;hover:boolean;group:boolean;sort:"date"|"unread"|"important"|"old";
   advance:"list"|"next"|"previous";readAfter:number;undo:number;hotkeys:boolean;sendArchive:boolean;
@@ -23,7 +23,7 @@ export type Storage={
   settings:Settings;drafts:Editing[];plans:Planned[];answered:Record<string,number>;
 };
 export const defaults=():Settings=>({
-  acceptSearch:false,relaySearch:false,
+  acceptSearch:false,relaySearch:false,chainSearch:false,
   theme:"inherit",density:"roomy",pane:"right",pages:25,snippets:true,hover:true,group:true,sort:"date",
   advance:"list",readAfter:0,undo:5,hotkeys:false,sendArchive:false,font:"system",size:16,markup:true,
   autosave:true,quote:true,quick:true,signature:"",replySignature:"",signatures:[],templates:[],

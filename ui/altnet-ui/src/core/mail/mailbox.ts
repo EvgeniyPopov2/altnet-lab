@@ -37,7 +37,7 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
   const {draft,...data}=raw;
   const bookDefaults:Storage={settings:defaults(),drafts:[],plans:[],answered:{}};
   let book={...bookDefaults,pins:[],searches:[],...data} as Book;
-  book.settings={...{acceptSearch:false,relaySearch:false},...book.settings};
+  book.settings={...{acceptSearch:false,relaySearch:false,chainSearch:false},...book.settings};
   checkSearches(book.searches,profile);
   book.searches=book.searches.filter(r=>r.question.until>Date.now());
   if(draft)book.drafts.push({...draft,key:uid(),updated:Date.now()});
@@ -179,6 +179,8 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
         return reapply?applyRules(next,settings):next;
       });
       const searches=b.searches.map(r=>!settings.acceptSearch&&r.state==="incoming"||
+        r.question.chain&&!settings.chainSearch&&(r.state==="forwarded"||r.state==="incoming")||
+        r.back&&settings.blocked.includes(r.back.id)||settings.blocked.includes(r.question.requester.id)||
         !settings.relaySearch&&r.state==="forwarded"||settings.blocked.includes(r.question.via.id)||
         r.peer&&settings.blocked.includes(r.peer.id)?{question:r.question,state:"closed" as const}:r);
       return {...b,settings,rows,searches,plans:b.plans.filter(p=>!p.auto||p.state!=="waiting"||

@@ -36,8 +36,9 @@ async def main(stack):
     cfg=await read()
     profile,n=cfg["profile"],cfg["n"]
     discover=cfg.get("discover",False)
+    chain=cfg.get("chain",False)
     fast=profile=="fast"
-    assert profile in ("fast","anon") and n in (0,1,2)
+    assert profile in ("fast","anon") and n in range(4 if chain else 3)
     root=Path.cwd()
     assert root==Path.home() and root==Path(os.environ["TMPDIR"])
     lib=runpy.run_path("worker.py")
@@ -54,7 +55,7 @@ async def main(stack):
         result=json.loads(await asyncio.to_thread(node.stdout.readline))
         if "error" in result:raise RuntimeError(result["error"],result["frames"])
         return result
-    identity=await js(dict(n=n,profile=profile,discover=discover))
+    identity=await js(dict(n=n,profile=profile,discover=discover,chain=chain))
     if fast:
         host=cfg["address"]
         assert ipaddress.ip_address(host) in sync.MESH
@@ -70,11 +71,15 @@ async def main(stack):
         conn.copies=lib["FastCopies"](conn,{})
         conn.auth={}
         # Выделенный тестовый порт, штатная проверка TLS и устройств.
-        if n!=2 or discover:
-            srv=await asyncio.start_server(conn.receive,host,17916,ssl=ctx,ssl_handshake_timeout=5)
+        if n!=2 or discover or chain:
+            srv=await asyncio.start_server(conn.receive,host,17916+int(chain and n==2),ssl=ctx,ssl_handshake_timeout=5)
             stack.callback(srv.close)
         dial=sync.Sync.open_peer
-        conn.open_peer=MethodType(FunctionType(dial.__code__,dict(dial.__globals__,PORT=17916)),conn)
+        ports={}
+        async def open_peer(chosen):
+            port=ports[tuple(chosen)]
+            return await MethodType(FunctionType(dial.__code__,dict(dial.__globals__,PORT=port)),conn)(chosen)
+        conn.open_peer=open_peer
         emit(person=identity,route=[host,sync.pin(cert)])
     else:
         import reputation_mailbox as m
@@ -86,11 +91,14 @@ async def main(stack):
     setup=await read()
     people=setup["people"]
     assert people[n]==identity
+    if chain:
+        assert all(bool(p)==(abs(i-n)<=1) for i,p in enumerate(people))
+        assert set(map(int,setup["pairs"]))=={i for i in range(4) if abs(n-i)==1}
     assert await js(dict(people=people))==dict(ready=True)
     def tag(i):
         return store.peer_key(people[i]["id"],people[i]["device"])
     def allow():
-        if n==1:
+        if n==1 and not chain:
             val=dict(profile=profile,owner=identity["id"],issuer=people[0]["id"],device=people[0]["device"])
             store.local(dict(**val,action="settings",quota=64,mode=2,paused=False,background=100),b"")
             store.local(dict(**val,action="held",automatic=True),b"")
@@ -102,6 +110,7 @@ async def main(stack):
             p=people[j]
             key=bytes.fromhex(k)
             peer=dict(id=p["id"],dev=p["device"],key=key,own=False,route=tuple(setup["routes"][j]))
+            ports[peer["route"]]=17916+int(chain and j==2)
             conn.peers[p["device"]]=peer
             conn.auth[sync.b64(sync.mac(key,"peer:"+p["device"]))]=peer
         emit(hosts={})
@@ -115,7 +124,7 @@ async def main(stack):
         stack.callback(auth.close)
         hosts={}
         peers={}
-        if n!=2 or discover:
+        if n!=2 or discover or chain:
             offline=await m.started(stack,'offline',alive)
         async def service(i):
             peer=m.raw(setup["certs"][i])
@@ -123,7 +132,7 @@ async def main(stack):
             srv.set_alpn_protocols([m.ATTACHMENTS,m.RECEIPTS])
             ctx.set_alpn_protocols([m.ATTACHMENTS,m.RECEIPTS])
             peers[i]=(ctx,peer)
-            if n==2 and not discover:return
+            if n==2 and not discover and not chain:return
             public=m.auth_key(setup["public"][i])
             onion=m.PersonalOnion(online.controller,public,lambda _h,_k,a:a==public,current,lambda:None,
                                   offline_controller=offline.controller)
@@ -136,7 +145,7 @@ async def main(stack):
             server=await m.serve_onion_listener(onion.listener.dup(),srv,peer,current=current,save_verified=reject,showcase=handle)
             stack.callback(server.close)
             hosts[i]=onion.host
-        for i in ([0,2] if n==1 else [1]):await service(i)
+        for i in setup["pairs"]:await service(int(i))
         assert await m.circuit(online,current)
         emit(hosts=hosts)
         routes=(await read())["hosts"]
@@ -163,10 +172,10 @@ async def main(stack):
             return store.local(dict(value,owner=identity["id"],action=key),data)
         assert not data
         remote=next((i for i,p in enumerate(people) if p and value["device"]==p["device"] and value["issuer"]==p["id"]),None)
-        if n==2 and (remote==0 or discover and remote is None):
+        if not chain and n==2 and (remote==0 or discover and remote is None):
             assert key=="list"
             return None
-        assert n==1 or remote==1
+        assert remote is not None and abs(n-remote)==1
         q=query(key,value,fast)
         for attempt in range(5):
             try:
@@ -196,8 +205,11 @@ async def main(stack):
             assert node.wait(timeout=10)==0
             emit(stopped=True)
             return
-        assert action in (("send","proof"),("keep","permit"),("receive",))[n] or (
-            discover and action in (("ask","accept"),("relayAsk","relayAnswer"),("answer",))[n])
+        if chain:
+            assert action in (("ask","accept"),("forward","return"),("forward","return"),("answer",))[n]
+        else:
+            assert action in (("send","proof"),("keep","permit"),("receive",))[n] or (
+                discover and action in (("ask","accept"),("relayAsk","relayAnswer"),("answer",))[n])
         if action=="permit":
             allow()
             emit(granted=True)

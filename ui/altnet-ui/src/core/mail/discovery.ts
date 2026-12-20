@@ -1,7 +1,8 @@
 import {accountService,type Profile} from "../identity/accountService";
 import {fileTransfer,helperDevices,type Offer} from "../identity/fileTransfer";
 import {trusted} from "../identity/custodians";
-import {hexFingerprint,random,requireValue} from "../identity/accountCrypto";
+import {checkAnswer,createChain,entryFor,openAnswer,sealAnswer,validateReplyKey} from "../identity/mailChain";
+import {binaryString,fields,hexFingerprint,random,requireValue} from "../identity/accountCrypto";
 import {checkChallenge,FIND_LIMIT,FIND_WINDOW,inspectIntroduction,matchesChallenge,samePeer,
   type Challenge,type MailPeer} from "../identity/mailIntroduction";
 import {shortDestination} from "./letter";
@@ -11,18 +12,45 @@ import type {ReadSlots} from "../identity/rangeReader";
 export type Search={
   question:Challenge;state:"waiting"|"incoming"|"found"|"forwarded"|"conflict"|"closed";
   peer?:MailPeer;display?:string;proof?:string;
+  // Обратный сосед и одноразовый секрет существуют только в локальном зашифрованном архиве.
+  back?:MailPeer;secret?:string;terminal?:boolean;
 };
 const MAX_REQUESTS=24;
 export function checkSearches(rows:Search[],profile:Profile){
   requireValue(Array.isArray(rows)&&rows.length<=MAX_REQUESTS);
   for(const row of rows){
+    if(row?.secret!==undefined){
+      binaryString(row.secret,32);
+      requireValue(!!row.question?.chain&&row.state==="waiting");
+    }
     requireValue(row&&row.question?.profile===profile&&Number.isSafeInteger(row.question.until)&&
       ["waiting","incoming","found","forwarded","conflict","closed"].includes(row.state)&&
       (!row.proof||typeof row.proof==="string"&&row.proof.length<=FIND_LIMIT));
   }
 }
-function questionOf({profile,name,nonce,until,via,requester}:Challenge):Challenge{
-  return {profile,name,nonce,until,via,requester};
+function questionOf({profile,name,nonce,until,via,requester,chain}:Challenge):Challenge{
+  return {profile,name,nonce,until,via,requester,...(chain?{chain}:{})};
+}
+type Packet={kind:"find"|"deliver";hops:number;proof:string;salt?:string}|{kind:"return";nonce:string;sealed:string};
+function pack(packet:Packet){
+  const wire=JSON.stringify(packet);
+  requireValue(wire.length<=FIND_LIMIT,"Карточка слишком велика для цепочки. Передайте её лично.");
+  return wire;
+}
+function unpack(wire:string):Packet{
+  requireValue(wire.length<=FIND_LIMIT);
+  const packet=JSON.parse(wire);
+  if(packet?.kind==="return"){
+    fields(packet,["kind","nonce","sealed"]);
+    binaryString(packet.nonce,24);requireValue(typeof packet.sealed==="string");checkAnswer(packet.sealed);
+  }else{
+    const first=packet?.hops===0;
+    fields(packet,first?["kind","hops","proof","salt"]:["kind","hops","proof"]);
+    if(first)binaryString(packet.salt,24);
+    requireValue((packet.kind==="find"||packet.kind==="deliver")&&typeof packet.proof==="string"&&
+      typeof packet.hops==="number"&&Number.isSafeInteger(packet.hops)&&packet.hops>=0);
+  }
+  return packet as Packet;
 }
 type Context={profile:Profile;self:MailPeer;signal:AbortSignal;check:()=>void;
   snapshot:()=>MailBook;update:(edit:(b:MailBook)=>MailBook)=>Promise<void>;slots?:ReadSlots};
@@ -65,16 +93,19 @@ export function mailDiscovery({profile,self,signal,check,snapshot,update,slots}:
     requireValue(!peers.some(p=>p.id!==id)&&(!pin||!id||pin.id===id),
       "Имя уже занято или отличается закреплённый ключ. Используйте полный адрес.");
   }
-  async function ask(address:string,peer:MailPeer){
+  async function ask(address:string,peer:MailPeer,limit=1){
     const via={id:peer.id,device:peer.device};
     guard(via);
     const target=shortDestination(address);
     requireValue(target,"Введите короткий адрес @mail.alt.");
     const {name}=target;
     unique(name);
-    const q:Challenge={profile,via,name,requester:self,nonce:random(24),until:Date.now()+FIND_WINDOW};
-    const proof=await accountService.signMailIntroduction("ask",q);
-    const row:Search={question:q,state:"waiting"};
+    const nonce=random(24);
+    const path=limit===1?undefined:await createChain(via,nonce,limit);
+    const q:Challenge={profile,via,name,requester:self,nonce,until:Date.now()+FIND_WINDOW,...(path?{chain:path.chain}:{})};
+    const signed=await accountService.signMailIntroduction("ask",q);
+    const proof=path?pack({kind:"find",hops:0,proof:signed,salt:path.salt}):signed;
+    const row:Search={question:q,state:"waiting",...(path?{secret:path.secret}:{})};
     await update(b=>{
       guard(via);unique(name);
       const list=current();
@@ -91,8 +122,95 @@ export function mailDiscovery({profile,self,signal,check,snapshot,update,slots}:
     }
   }
 
+  function routeAllowed(back:MailPeer,next:MailPeer,q:Challenge,terminal:boolean){
+    guard(back);guard(next);checkChallenge(q,profile);
+    const settings=snapshot().settings;
+    const matches=owners(q.name);
+    requireValue(settings.chainSearch&&settings.relaySearch&&!blocked(q.requester.id)&&next.id!==back.id&&
+      (terminal?matches.length===1&&matches[0].id===next.id:matches.length===0));
+  }
+  async function returnPacket(from:MailPeer,packet:Extract<Packet,{kind:"return"}>){
+    const row=get(packet.nonce);
+    if(!row?.question.chain)return;
+    const q=row.question;
+    guard(from);
+    if(row.state==="forwarded"&&row.back&&row.peer&&samePeer(from,row.peer)){
+      const back=row.back;
+      const verify=()=>{
+        requireValue(get(q.nonce)===row);
+        routeAllowed(back,from,q,!!row.terminal);
+      };
+      verify();
+      await link(back).postIntroduction(pack(packet),q.until,verify);
+      await close(row);
+      return;
+    }
+    if(row.state!=="waiting"||!row.secret||!samePeer(q.requester,self)||!samePeer(q.via,from))return;
+    const proof=await openAnswer(row.question.chain,row.secret,packet.sealed);
+    const result=await inspectIntroduction(proof,profile,q.via);
+    checkChallenge(q,profile);guard(from);
+    if(get(q.nonce)!==row||result.q.kind!=="answer"||!matchesChallenge(q,result.q)||
+       blocked(result.sender.id)||result.sender.id===self.id)return;
+    try{unique(q.name,result.sender.id);}catch{await store({question:q,state:"conflict"},row);return;}
+    // Секрет больше не нужен. При подтверждении подпись и закреплённый ключ проверяются заново.
+    await store({question:q,state:"found",peer:result.sender,display:result.persona.name,proof},row);
+  }
+  async function routePacket(from:MailPeer,packet:Packet){
+    if(packet.kind==="return")return returnPacket(from,packet);
+    const first=packet.hops===0;
+    const terminal=packet.kind==="deliver";
+    const {q,persona,sender,head}=await inspectIntroduction(packet.proof,profile,first?self:{id:from.id,device:from.device});
+    guard(from);
+    if(!q.chain||q.kind!=="ask"||!snapshot().settings.chainSearch||get(q.nonce)||current().length>=MAX_REQUESTS||
+       sender.id===self.id||blocked(sender.id)||first!==samePeer(sender,from)||
+       packet.hops>q.chain.limit||terminal&&first||!terminal&&packet.hops===q.chain.limit)return;
+    if(first){
+      if(!packet.salt||await entryFor(self,q.nonce,packet.salt)!==q.chain.entry)return;
+      await accountService.verifyMailSource(profile,from,head);
+    }
+    const question=questionOf(q);
+    const matches=owners(q.name);
+    if(terminal){
+      if(!snapshot().settings.acceptSearch||matches.length!==1||matches[0].id!==self.id)return;
+      await validateReplyKey(q.chain);
+      guard(from);
+      if(blocked(sender.id)||!snapshot().settings.chainSearch||!snapshot().settings.acceptSearch)return;
+      await store({question,state:"incoming",peer:sender,display:persona.name,proof:packet.proof});
+      return;
+    }
+    if(!snapshot().settings.relaySearch||matches.length>1)return;
+    const target=matches[0]?.id;
+    const nextIsOwner=!!target;
+    if(!nextIsOwner&&packet.hops+1>=q.chain.limit)return;
+    // Только один следующий участник. Не передаём соседям список кандидатов и историю переходов.
+    const candidates=new Map<string,MailPeer>();
+    for(const p of helperDevices(profile,[])){
+      if(p.id===from.id||p.id===sender.id||(target&&p.id!==target)||candidates.has(p.id)||!permitted(p))continue;
+      candidates.set(p.id,{id:p.id,device:p.device});
+    }
+    if(!candidates.size)return;
+    const peer=[...candidates.values()][crypto.getRandomValues(new Uint32Array(1))[0]%candidates.size];
+    const back={id:from.id,device:from.device};
+    const row:Search={question,back,peer,terminal:nextIsOwner,state:"forwarded"};
+    const verify=()=>{
+      requireValue(get(q.nonce)===row);
+      routeAllowed(back,peer,q,nextIsOwner);
+    };
+    const out=pack({kind:nextIsOwner?"deliver":"find",hops:packet.hops+1,proof:packet.proof});
+    routeAllowed(back,peer,q,nextIsOwner);
+    await store(row);
+    try{
+      verify();
+      await link(peer).postIntroduction(out,q.until,verify);
+    }catch(error){
+      if(get(q.nonce)===row)await update(b=>({...b,searches:b.searches.filter(r=>r!==row)}));
+      throw error;
+    }
+  }
+
   // Посредник работает только между своими проверенными соседями, без разглашения списка.
   async function process(from:MailPeer,proof:string){
+    if(proof.startsWith("{"))return routePacket(from,unpack(proof));
     const {q,persona,sender,head}=await inspectIntroduction(proof,profile);
     const question=questionOf(q),old=get(q.nonce);
     guard(from);
@@ -174,14 +292,15 @@ export function mailDiscovery({profile,self,signal,check,snapshot,update,slots}:
   async function approve(nonce:string,fingerprint:string){
     const row=get(nonce);
     requireValue(row?.proof&&row.peer&&(row.state==="incoming"||row.state==="found"),"Нет действующего запроса.");
-    const {q,sender,persona}=await inspectIntroduction(row.proof,profile);
+    const {q,sender,persona}=await inspectIntroduction(row.proof,profile,row.question.chain?row.question.via:undefined);
     const incoming=row.state==="incoming";
     const verify=()=>{
       checkChallenge(q,profile);guard(q.via);
       requireValue(get(nonce)===row&&samePeer(sender,row.peer!)&&matchesChallenge(q,row.question)&&
         !blocked(sender.id)&&sender.id!==self.id&&hexFingerprint(fingerprint)===sender.id,"Сверьте отпечаток контакта.");
       if(incoming){
-        requireValue(q.kind==="ask"&&snapshot().settings.acceptSearch&&owners(q.name).some(p=>p.id===self.id));
+        requireValue(q.kind==="ask"&&snapshot().settings.acceptSearch&&(!q.chain||snapshot().settings.chainSearch)&&
+          owners(q.name).some(p=>p.id===self.id));
       }else{
         requireValue(q.kind==="answer"&&samePeer(self,q.requester));
         unique(q.name,sender.id);
@@ -193,7 +312,8 @@ export function mailDiscovery({profile,self,signal,check,snapshot,update,slots}:
     requireValue(helperDevices(profile,[]).some(p=>samePeer(p,sender)),"Устройство недоступно.");
     if(incoming){
       const answer=await accountService.signMailIntroduction("answer",row.question);
-      await link(q.via).postIntroduction(answer,q.until,verify);
+      const wire=q.chain?pack({kind:"return",nonce:q.nonce,sealed:await sealAnswer(q.chain,answer)}):answer;
+      await link(q.via).postIntroduction(wire,q.until,verify);
       await close(row);
     }else{
       await update(b=>{

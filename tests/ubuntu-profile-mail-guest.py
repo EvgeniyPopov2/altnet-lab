@@ -136,6 +136,10 @@ try:
                 click(browser,opt)
                 checks["searchOptIn"]=browser.panel("""const a=win.document.querySelectorAll(args[0]);
                   return a.length>=2&&a[0].checked&&!a[1].checked&&a[0].parentNode.textContent.includes("Принимать запросы")""",opt)
+                chain=".im-prefs .im-options .im-toggle:nth-last-of-type(1) input"
+                assert browser.panel("return !win.document.querySelector(args[0]).checked&&win.document.querySelector(args[0]).parentNode.textContent.includes('цепочки')",chain)
+                click(browser,chain)
+                checks["chainOptIn"]=browser.panel("const a=win.document.querySelectorAll(args[0]);return a[2].checked&&!a[1].checked",opt)
                 phase="add-subaddress"
                 click(browser,'.im-prefs input[aria-label="Имя ящика"]')
                 subprocess.run(["xdotool","type","--clearmodifiers","--delay","60","studio"],check=True,capture_output=True,timeout=10)
@@ -158,7 +162,7 @@ try:
                 phase="no-trusted-peers"
                 click(browser,".pm-mail fieldset label input")
                 subprocess.run(["xdotool","type","--clearmodifiers","--delay","55","unknown@mail.alt"],check=True,capture_output=True,timeout=10)
-                wait(lambda:browser.panel("return win.document.querySelector('.pm-mail fieldset').innerText.includes('Для поиска нужен общий знакомый')"),phase,8)
+                wait(lambda:browser.panel("return win.document.querySelector('.pm-mail fieldset').innerText.includes('Для поиска нужен доверенный контакт')"),phase,8)
                 checks["noPublicLookup"]=browser.panel("return win.document.querySelector('.pm-mail button[type=submit]').disabled")
                 subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","BackSpace"],check=True,capture_output=True,timeout=10)
                 phase="write"
@@ -174,7 +178,7 @@ try:
                 phase="save"
                 click(browser,".pm-mail form fieldset .pm-line button:nth-child(2)")
                 wait(lambda:"Черновик зашифрован и сохранён" in browser.panel("return win.document.querySelector('.pm-mail form [role=status]')?.textContent||''"),phase,16)
-    assert len(checks)==(18 if external else 9) and all(checks.values())
+    assert len(checks)==(18 if external else 10) and all(checks.values())
     print(json.dumps(checks))
 except BaseException as ex:
     print(json.dumps(dict(phase=phase,error=type(ex).__name__,frames=[t.lineno for t in __import__("traceback").extract_tb(ex.__traceback__)[-9:]])))

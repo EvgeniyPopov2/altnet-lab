@@ -99,7 +99,7 @@ for(const engine of [chromium,firefox]){
   await page.getByLabel("Короткое имя почты").fill("еvgeniy");
   assert.ok(await button("Подписать адрес").isDisabled());
   await page.getByLabel("Короткое имя почты").fill("mayak");
-  for(const name of ["Принимать запросы по моему короткому адресу","Помогать доверенным контактам находить друг друга"]){
+  for(const name of ["Принимать запросы по моему короткому адресу","Помогать доверенным контактам находить друг друга","Разрешить цепочки для выбранных действий"]){
    const opt=page.getByLabel(name);
    assert.ok(!await opt.isChecked());
    await opt.check();
@@ -155,10 +155,16 @@ for(const engine of [chromium,firefox]){
   await page.getByRole("combobox",{name:/От кого/}).selectOption("studio");
   await to.fill("unknown@mail.alt");
   assert.ok(await button("Найти получателя").isDisabled());
+  const how=page.getByLabel("Как искать");
+  assert.equal(await how.inputValue(),"1");
+  await how.selectOption("3");
   await page.getByLabel("Посредник").selectOption({index:1});
+  await shot("chain");
   await button("Найти получателя").click();
   await page.getByText(/Ожидаем ответ/).waitFor();
   assert.equal(await page.evaluate(()=>window.lab.asks),1);
+  assert.equal(await page.evaluate(()=>JSON.parse(window.lab.profiles.anon).searches[0].question.chain.limit),3);
+  assert.ok(await page.evaluate(()=>JSON.parse(window.lab.profiles.anon).settings.chainSearch));
   assert.ok(await button("Отправить").isDisabled());
   const identity=page.locator(".im-claim details");
   await identity.locator("summary").click();

@@ -2,6 +2,7 @@ import {useState} from "react";
 import {ArrowLeft,RefreshCw,Search as Find,ShieldCheck} from "lucide-react";
 import {helperDevices} from "../core/identity/fileTransfer";
 import {trusted} from "../core/identity/custodians";
+import {MAX_RELAYS} from "../core/identity/mailChain";
 import type {MailPeer} from "../core/identity/mailIntroduction";
 import type {Profile} from "../core/identity/accountService";
 import type {MailSession} from "../core/mail/mailbox";
@@ -30,6 +31,8 @@ function Entry({session,row,done}:{session:MailSession;row:Search;done?:Done}){
   return <div className="im-setting im-claim">
     <b>{incoming?"Вас ищут":row.state==="waiting"?"Ожидаем ответ":row.state==="conflict"?"Совпадение имён":"Найден получатель"} · {q.name}@mail.alt</b>
     <small>Через {via?.label??short(q.via.id)} · до {stamp(q.until)}</small>
+    {q.chain&&<small>Цепочка до {q.chain.limit} посредников. Ответ шифруется для отправителя запроса.
+      Для самого письма нужен отдельный маршрут или общий хранитель.</small>}
     {row.state==="conflict"&&<p>Ключи различаются. Для отправки используйте проверенный полный адрес.</p>}
     {(canAccept||row.state==="waiting")&&<details>
       <summary>Мой отпечаток для сверки</summary>
@@ -50,6 +53,7 @@ function Entry({session,row,done}:{session:MailSession;row:Search;done?:Done}){
   </div>;
 }
 export function SearchAddress({profile,session,address,done}:Props&{address:string;done:Done}){
+  const [limit,depth]=useState(1);
   const [selected,select]=useState(""),[busy,wait]=useState(false),[msg,say]=useState("");
   let name:string|undefined;
   try{name=shortDestination(address)?.name;}catch{return null;}
@@ -60,10 +64,16 @@ export function SearchAddress({profile,session,address,done}:Props&{address:stri
   const contacts=helperDevices(profile,[]).filter(p=>!book.settings.blocked.includes(p.id)&&trusted(profile,p));
   const contact=contacts.find(p=>p.id+"|"+p.device===selected);
   if(result)return <Entry key={result.question.nonce} {...{session,done}} row={result}/>;
-  if(!contacts.length)return <small>Для поиска нужен общий знакомый с отметкой «Доверяю» и доступным маршрутом.</small>;
+  if(!contacts.length)return <small>Для поиска нужен доверенный контакт с доступным маршрутом в этом профиле.</small>;
   return <div className="im-setting im-claim">
-    <b>Поиск через знакомого</b>
-    <small>Только выбранный посредник получит запрос. Он увидит имя получателя и сможет передать ему вашу карточку без витрины и адреса почты. Срок запроса — 12 часов.</small>
+    <b>Поиск по короткому адресу</b>
+    <label>Как искать<select aria-label="Как искать" value={limit} onChange={e=>depth(Number(e.target.value))}>
+      <option value="1">Через общего знакомого</option>
+      {Array.from({length:MAX_RELAYS-1},(_,i)=><option key={i} value={i+2}>По цепочке · до {i+2} посредников</option>)}
+    </select></label>
+    <small>{limit===1?"Только выбранный посредник получит запрос и увидит ответ.":
+      "Каждый посредник выбирает одного доверенного соседа. По пути видно искомое имя и вашу базовую карточку. Карточку из ответа сможете открыть только вы."}
+      {" "}Запрос действует 12 часов. Ваши письма, витрина и адресная книга в него не входят.</small>
     <select aria-label="Посредник" value={selected} onChange={e=>select(e.target.value)}>
       <option value="">Выберите доверенный контакт</option>
       {contacts.map(p=><option key={p.id+p.device} value={p.id+"|"+p.device}>{p.label} · {short(p.id)}</option>)}
@@ -71,7 +81,7 @@ export function SearchAddress({profile,session,address,done}:Props&{address:stri
     <button type="button" disabled={!contact||busy} onClick={async()=>{
       if(!contact)return;
       wait(true);say("");
-      try{await session.discovery.ask(address,contact);}catch(e){say(messageError(e));}finally{wait(false);}
+      try{await session.discovery.ask(address,contact,limit);}catch(e){say(messageError(e));}finally{wait(false);}
     }}><Find/>Найти получателя</button>
     {msg&&<small role="alert">{msg}</small>}
   </div>;
