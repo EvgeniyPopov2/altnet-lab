@@ -39,6 +39,7 @@ import CallWindow, { type CallWindowModel } from "./components/rtc/CallWindow";
 import VoiceVideoSettingsModal from "./components/settings/VoiceVideoSettingsModal";
 import { accountService } from "./core/identity/accountService";
 import IdentityPanel, { IdentityWelcome } from "./components/identity/IdentityPanel";
+import {SessionNotice} from "./components/identity/ReplicaSettings";
 import { VerifiedContact } from "./components/identity/IdentityContacts";
 import { ProfileMark } from "./components/identity/ProfileCard";
 import type { ContactPreview } from "./core/identity/accountService";
@@ -911,6 +912,8 @@ export default function App() {
 
       {/* Voice & Video Settings */}
       <VoiceVideoSettingsModal open={voiceVideoOpen} profile={profile} onClose={() => setVoiceVideoOpen(false)} />
+      {!panic&&account.status==="unlocked"&&account.profiles&&<SessionNotice key={profile+account.profiles[profile].deviceId}
+        profile={profile} persona={account.profiles[profile]} open={()=>{openProfile();window.setTimeout(()=>document.querySelector("[data-private-replica]")?.scrollIntoView({block:"center"}),400);}}/>}
       <AppearanceDialog dialog={themeDialog} value={appearance} select={selectAppearance} accent={accent} selectAccent={selectAccent}/>
     </div></DownloadScope></MotionConfig>
   );

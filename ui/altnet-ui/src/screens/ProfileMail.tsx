@@ -26,6 +26,7 @@ const route=(profile:Profile)=>profile==="anon"?"Tor":"Yggdrasil";
 export default function ProfileMail({profile,me,visible=true}:Props){
   const queue=useContext(QueueContext);
   const [book,setBook]=useState<MailBook>(),[session,setSession]=useState<MailSession>();
+  const [syncError,warnSync]=useState("");
   const [status,info]=useState(""),[polling,setPolling]=useState(false),[error,fail]=useState("");
   const refresh=useRef(()=>{}),cursor=useRef(0),working=useRef(false);
   const live=!!workspaceRecords()?.linuxSites;
@@ -41,6 +42,14 @@ export default function ProfileMail({profile,me,visible=true}:Props){
       .catch(e=>{if(!signal.aborted)fail(messageError(e));});
     return ()=>controller.abort();
   },[profile,id,deviceId,queue,me.revision]);
+  useEffect(()=>{
+    if(!session||!session.syncDevices)return;
+    let active=true;
+    const sync=()=>{void session.syncDevices().then(()=>{if(active)warnSync("");}).catch(e=>{if(active)warnSync("Обмен почтой · "+messageError(e));});};
+    sync();
+    window.addEventListener("altnet:private-replica",sync);
+    return ()=>{active=false;window.removeEventListener("altnet:private-replica",sync);};
+  },[session]);
   const interval=book?.settings.interval??0,background=book?.settings.background;
   useEffect(()=>{
     if(!live||!session||(!visible&&!background))return;
@@ -101,7 +110,7 @@ export default function ProfileMail({profile,me,visible=true}:Props){
     return ()=>{done=true;window.clearTimeout(timer);};
   },[session,live,due,book?.plans]);
   if(!session||!book)return visible?<p role="status">{error||"Открываем защищённую почту…"}</p>:null;
-  return <Mailbox {...{me,profile,visible,session,book,polling,status,live}} refresh={()=>refresh.current()}/>;
+  return <Mailbox {...{me,profile,visible,session,book,polling,live}} status={syncError||status} refresh={()=>refresh.current()}/>;
 }
 type MailProps=Props&{book:MailBook;session:MailSession;live:boolean;polling:boolean;status:string;refresh:()=>void};
 function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:MailProps){
@@ -126,6 +135,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
   const all=useMemo(()=>book.rows.filter(r=>box==="*"||myBox(r)===box),[book.rows,box]);
   const group=useMemo(()=>threads(all.filter(normal)),[all]);
   const row=all.find(r=>r.id===active);
+  const copied=row&&book.copies?.includes(row.id);
   const delivery=row?.sent?book.routes.find(r=>r.to&&r.id===row.id):undefined;
   const history=(r:Row)=>c.group&&normal(r)?group(r):[r];
   const remind=(r:Row)=>!!c.remind&&normal(r)&&matchesFolder(r,"inbox",time)&&group(r)[0]===r&&time-sentAt(r)>=c.remind*86400000;
@@ -376,13 +386,14 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
           {history(row).filter(r=>r!==row).map(r=><details key={r.id}><summary>{r.sent?"Я":name(r.issuer)} · {stamp(sentAt(r))} · {r.subject}</summary>
             <MailText text={r.text} c={c}/><button onClick={()=>open(r.id)}>Открыть письмо</button></details>)}
           <MailText text={row.text} c={c}/>
+          {copied&&<small>Копия с другого устройства.{row.files.length>0&&" Вложения доступны на исходном устройстве."}</small>}
           {row.files.map((f,i)=><div className="im-setting" key={i}>
             <span><Paperclip/> {f.kind.toUpperCase()} · {size(f.size)}</span>
-            {!row.sent&&(ready?.id===row.id&&ready.index===i?<a download={ready.file.name} href={ready.url}><Download/> Сохранить {ready.file.name}</a>:
+            {!copied&&!row.sent&&(ready?.id===row.id&&ready.index===i?<a download={ready.file.name} href={ready.url}><Download/> Сохранить {ready.file.name}</a>:
               <button disabled={busy||!live||row.expires<=time} onClick={()=>file(row,i)}>Проверить {i+1} и скачать</button>)}
           </div>)}
-          {(row.sent||!!row.files.length)&&<small>{row.expires<=time?"Срок получения истёк":"Доступно для получения до "+stamp(row.expires)}</small>}
-          {row.delivered?<small role="status">Доставлено на устройство. Прочтение не подтверждается.</small>:
+          {!copied&&(row.sent||!!row.files.length)&&<small>{row.expires<=time?"Срок получения истёк":"Доступно для получения до "+stamp(row.expires)}</small>}
+          {copied?null:row.delivered?<small role="status">Доставлено на устройство. Прочтение не подтверждается.</small>:
           delivery?<small role="status">{
             delivery.until<=time?"Время пересылки истекло. Подтверждения нет.":delivery.attempts.length?
             "Ждём подтверждения получателя. Маршрутов опробовано — "+delivery.attempts.length:"Пока нет доступного посредника."}</small>:

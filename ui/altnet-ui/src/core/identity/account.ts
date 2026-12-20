@@ -24,7 +24,7 @@ const REQUEST_PRIVATE="alt-enroll-v2.", RESPONSE_PRIVATE="alt-approved-v2.";
 const REQUEST_SEAL="altnet-enrollment-request-v2+jwe", RESPONSE_SEAL="altnet-enrollment-response-v2+jwe";
 const REQUEST="alt-enroll-v1.", RESPONSE="alt-approved-v1.", ENROLL_SIGNATURE="altnet-device-enroll+jws", APPROVAL="altnet-enrollment-approval+jws";
 type Both<T> = Record<Profile,T>;
-type Local = {v:1; successions?:Both<string[]>; nameAuthority?:Both<string>; cards:Both<string>; keys:Both<SecretKey>; writers:Both<SecretKey>|null; capsule:string|null; storageKey:string};
+type Local = {v:1; pairs?:Both<string>[]; successions?:Both<string[]>; nameAuthority?:Both<string>; cards:Both<string>; keys:Both<SecretKey>; writers:Both<SecretKey>|null; capsule:string|null; storageKey:string};
 export type AccountSession = {personas:Both<Persona>; deviceIds:Both<string>};
 export type AccountResult = {session:AccountSession; vault:string};
 type Private = {local:Local; lock:Lock};
@@ -298,7 +298,7 @@ export async function roomExchange(session:AccountSession,profile:Profile,peer:P
   owned(session);
   return result;
 }
-export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"|"channel-history"|"keeper-groups"|"profile-mail"|"external-mail"|"recovery-parts"="communities") {
+export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"|"channel-history"|"keeper-groups"|"profile-mail"|"external-mail"|"recovery-parts"|"device-space"="communities") {
   const key=base64url.decode(owned(session).local.storageKey);
   const type="altnet-"+kind+"-"+profile+"-v1+jwe";
   try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}
@@ -497,7 +497,10 @@ export async function approveEnrollment(session:AccountSession,request:string,ob
   const cards=existing.fast ? local.cards : await both(async p=>
     revise(local.cards[p],writers[p],r=>({...r,devices:[...r.devices,added[p]]})));
 
-  const account=await result({...local,cards},lock);
+  // Связь между карточками остаётся только в закрытом хранилище основного устройства.
+  const pairs=[...(local.pairs??[])];
+  if(!pairs.some(p=>p.fast===added.fast.id&&p.anon===added.anon.id))pairs.push({fast:added.fast.id,anon:added.anon.id});
+  const account=await result({...local,cards,pairs},lock);
   // One private pairing exchange binds both persona cards to the exact receiver's request.
   const claims={request:pairingCode,anon:await digest(cards.anon),fast:await digest(cards.fast)};
   if (book===undefined) {
@@ -595,6 +598,21 @@ export async function renameAccount(session:AccountSession,opts:{profile?:Profil
   const {local,writers,lock}=primary(session);
   const cards=await both(async p=>opts.profile && opts.profile!==p ? local.cards[p] :
     revise(local.cards[p],writers[p],roster=>({...roster,name:opts.name,callsign:opts.callsign}),view));
+  return result({...local,cards},lock);
+}
+export function pairedDevices(session:AccountSession,profile:Profile){
+  return (owned(session).local.pairs??[]).map(row=>row[profile]);
+}
+export async function revokePair(session:AccountSession,profile:Profile,id:string){
+  const {local,writers,lock}=primary(session);
+  const target=local.pairs?.find(p=>p[profile]===id);
+  requireValue(target,"Для старого подключения отзовите доступ в каждой карточке отдельно.");
+  requireValue(session.personas[profile].devices.some(d=>d.id===id&&!d.revoked),"Доступ уже отозван.");
+  const cards=await both(async p=>{
+    const d=session.personas[p].devices.find(d=>d.id===target[p]);
+    requireValue(d&&d.id!==session.deviceIds[p]);
+    return d.revoked?local.cards[p]:revise(local.cards[p],writers[p],row=>({...row,devices:row.devices.map(v=>v.id===d.id?{...v,revoked:true}:v)}));
+  });
   return result({...local,cards},lock);
 }
 export async function revokeDevice(session:AccountSession,profile:Profile,id:string) {

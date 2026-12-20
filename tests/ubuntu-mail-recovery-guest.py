@@ -63,7 +63,8 @@ try:
                     phase="accept"
                     click(b,".id-panel .id-tabs button:last-child")
                     see("[data-identity-action=enroll-finish]")
-                    put(dict(password=password,response=info["response"],expectedFastFingerprint=info["owner"]))
+                    put(dict(response=info["response"]))
+                    put(dict(password=password,expectedFastFingerprint=info["owner"]))
                     click(b,"[data-identity-action=enroll-finish]")
                 else:
                     if kit.get("contacts"):

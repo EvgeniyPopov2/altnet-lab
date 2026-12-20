@@ -34,15 +34,22 @@ export function useAppearance() {
       if (event.key === key || event.key === null) setAppearance(read());
       if (event.key === accentKey || event.key === null) setAccent(readAccent());
     };
+    const receive=(e:Event)=>{
+      const v=(e as CustomEvent<{appearance:Appearance;accent:Accent}>).detail;
+      setAppearance(v?.appearance??read());setAccent(v?.accent??readAccent());
+    };
+    window.addEventListener("altnet:look-received",receive);
     window.addEventListener("storage", sync);
-    return () => window.removeEventListener("storage", sync);
+    return () => {window.removeEventListener("storage", sync);window.removeEventListener("altnet:look-received",receive);};
   }, []);
   function select(value: Appearance) {
     setAppearance(value);
+    window.dispatchEvent(new CustomEvent("altnet:look-edited",{detail:{appearance:value,accent}}));
     try { localStorage.setItem(key, value); } catch { /* Выбор доступен до закрытия окна. */ }
   }
   function selectAccent(value: Accent) {
     setAccent(value);
+    window.dispatchEvent(new CustomEvent("altnet:look-edited",{detail:{appearance,accent:value}}));
     try { localStorage.setItem(accentKey, value); } catch { /* Выбор доступен до закрытия окна. */ }
   }
   return [appearance, select, accent, selectAccent] as const;

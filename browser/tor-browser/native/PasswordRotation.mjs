@@ -185,6 +185,26 @@ export async function editMailbox({db,expected,guard,ask,failedRollback,action,g
 const mailboxes=new WeakMap();
 export function backgroundMailbox(vault){return mailboxes.get(vault);}
 // Пароля и функций панели в области видимости выданного сеанса нет.
+function replicaTransaction(guard){
+  let key,prior,pending;
+  const access=(...args)=>{
+    guard();
+    if(typeof ChromeUtils==="undefined")return null;
+    return ChromeUtils.importESModule("moz-src:///browser/components/abouttor/WorkspaceRecords.sys.mjs").deviceReplicaRecord(...args);
+  };
+  return {
+    getItem(name){
+      if(key===undefined){key=name;prior=access(name);}
+      requireState(key===name&&access(name)===prior);
+      return pending??prior;
+    },
+    setItem(name,value){requireState(key===name);pending=value;},
+    flush(){
+      if(pending!==undefined)access(key,prior,pending);
+      if(key!==undefined)requireState(access(key)===(pending??prior));
+    }
+  };
+}
 function makeSession(db,initial,session,reader,deviceRows,replicaScope) {
   const controller=new AbortController(),pending=new Set();
   const check=()=>{
@@ -222,7 +242,7 @@ function makeSession(db,initial,session,reader,deviceRows,replicaScope) {
     },
   });
   let busy=false;
-  const versions=new Map();
+
   mailboxes.set(vault,Object.freeze({
     replicaScope,
     async verifyAttachment(car,cid,ids){
@@ -241,11 +261,10 @@ function makeSession(db,initial,session,reader,deviceRows,replicaScope) {
       try{
         const state=await loadMail(reader),peer=state.peers[index],previous=initial.account;
         requireState(activeOwnPair(session,peer));
-        if(!token && known && versions.get(index)?.row===previous && versions.get(index).version===known){
-          return {...versions.get(index),row:undefined,packet:null,changed:false};
-        }
+        // История и настройки могут измениться без изменения строки учётной записи.
+        const replica=replicaTransaction(()=>{check();guard();});
         check();guard();
-        const result=await AccountService.stageTorDevice(session,previous,peer.device,token,known,controller.signal);
+        const result=await AccountService.stageTorDevice(session,previous,peer.device,token,known,controller.signal,replica);
         const {row,version,review,packet}=result;
         check();guard();
         let restart=false;
@@ -279,7 +298,7 @@ function makeSession(db,initial,session,reader,deviceRows,replicaScope) {
         }
         check();guard();
         if(result.rejected)return {changed:true,rejected:true,restart:true};
-        versions.set(index,{row,version,review});
+        replica.flush();
         return {changed:row!==previous,version,review,packet,restart};
       }finally{if(updated)lockAccount(updated);busy=false;}
     },
@@ -370,6 +389,7 @@ export async function editStoredAccount({db,expected,guard,ask,failedRollback,pr
   guard();
   if(password===null)return "cancelled";
   let proposed;
+  const replica=replicaTransaction(guard);
   const staged=new AccountService({
     async read(){guard();return proposed??row;},
     async write(revision,next) {
@@ -380,7 +400,7 @@ export async function editStoredAccount({db,expected,guard,ask,failedRollback,pr
       proposed=validateStored(command.vaultOnly?{...row,revision:next.revision,vault:next.vault}:next);
       requireState(proposed && (command.vaultOnly || command.data.op==="deviceReceive" || proposed.vault===row.vault));
     },
-  },certificate,()=>profile);
+  },certificate,()=>profile,replica);
   try {
     try { await staged.unlock(password); }
     catch {guard();return "unavailable";}
@@ -426,6 +446,7 @@ export async function editStoredAccount({db,expected,guard,ask,failedRollback,pr
           return out;
         }catch(error){if(out!==bytes)out.fill(0);throw error;}
       }:undefined));
+    replica.flush();
     if(proposed.vault!==row.vault||proposed.book!==row.book)identityChanged();
     if(resume)await resume(await openStoredTorSession({db,expected:proposed.revision,guard,password}));
     return response??"changed";

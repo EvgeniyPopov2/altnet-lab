@@ -22,8 +22,12 @@ def wait(fn,predicate,label,timeout=300):
 
 def run(args):
     config=json.loads(args.connections.read_text(encoding="utf-8-sig"))
-    native=runpy.run_path(str(Path(__file__).with_name("device-sync-stage.py"))) if getattr(args,"dist",None) else None
-    if native:
+    installed=json.loads(args.installed_manifest.read_text()) if getattr(args,"installed_manifest",None) else None
+    native=runpy.run_path(str(Path(__file__).with_name("device-sync-stage.py"))) if installed or getattr(args,"dist",None) else None
+    if installed:
+        files={k:Path(__file__).with_name(k).read_bytes() for k in (
+            "ubuntu-workspace.py","ubuntu-password-driver.py","tor-native-ui.py","ubuntu-identity-guest.py","ubuntu-voice-room.py")}
+    elif native:
         files=native["bundle"](args.dist)
     else:
         overlays=json.loads(args.overlays.read_text(encoding="utf-8"))
@@ -37,12 +41,13 @@ def run(args):
             ep=(native["DeviceEndpoint"] if native else mesh["Endpoint"])(name,{"authTimeout":90,"bannerTimeout":60,**config[name]},via)
             stack.callback(ep.close);ep.ssh.get_transport().set_keepalive(15)
             if native:
-                ep.launch(files)
-                report["buildSha256"]=ep.stage.hashes["omni.ja"]
+                ep.launch(files,installed=installed)
+                report["buildSha256"]=installed["package"] if installed else ep.stage.hashes["omni.ja"]
             else:ep.start("/opt/altnet-browser/altnet-browser",contact_air=True,overlay=overlays[name])
             return ep
         a=connect("node1");b=connect("node2",a.ssh.get_transport() if config["node2"].get("privateHost") else None)
         p1,p2,p3=[secrets.token_urlsafe(24) for _ in range(3)]
+        if installed:p3=p1
         id1=mesh["provision"](a,"Источник",p1);id2=mesh["provision"](b,"Общий контакт",p2)
         print("этап: два профиля созданы",flush=True)
         card1=a.cmd("export");card2=b.cmd("export")
@@ -65,6 +70,8 @@ def run(args):
         assert own_a["device"]!=own_c["device"]
         # Relay must know both authenticated devices; each still uses its own key.
         new_card=a.cmd("export");assert b.cmd("trust",token=new_card,expected=id1,wrong=id2)
+        if installed:
+            assert a.cmd("linked_enable") and c.cmd("linked_enable")
         assert a.cmd("device_sync_auto",enabled=True);assert c.cmd("device_sync_auto",enabled=True)
         print("этап: автоматический обмен включён",flush=True)
         wait(lambda:a.cmd("device_sync_auto_status",device=own_c["device"]),lambda s:s.get("route")=="connected","маршрут node1-node3")
@@ -73,6 +80,9 @@ def run(args):
         print("этап: маршрут найден через Yggdrasil",flush=True)
         # Identical separately signed initial books must not make a false conflict.
         wait(lambda:a.cmd("device_sync_auto_status",device=own_c["device"]),lambda s:s.get("state")=="accepted","первая доставка")
+        if installed:
+            for ep in (a,c):wait(lambda:ep.cmd("linked_notice"),bool,"уведомление о входе",90)
+            checks["bothLoginAlerts"]=True
         assert a.cmd("device_sync_conflicts")==0 and c.cmd("device_sync_conflicts")==0
         checks["identicalBaselineNoFalseConflict"]=True
         print("этап: исходные данные доставлены",flush=True)
@@ -87,10 +97,15 @@ def run(args):
         wait(lambda:a.cmd("device_sync_auto_status",device=own_c["device"]),lambda s:s.get("state")=="pending","очередь офлайн")
         assert c.cmd("online");assert c.cmd("unlock",password=p3)==id1
         wait(lambda:c.cmd("reputation_read",profile="fast"),lambda rows:any(r["label"]=="Пока устройство выключено" for r in rows),"получение после входа")
+        if installed:
+            wait(lambda:a.cmd("linked_notice"),bool,"уведомление при возвращении",90)
         checks["offlineQueueAndReturn"]=True
         print("этап: офлайн и возвращение",flush=True)
         c.cmd("restart");assert c.cmd("unlock",password=p3)==id1
         assert any(r["label"]=="Пока устройство выключено" for r in c.cmd("reputation_read",profile="fast"))
+        if installed:
+            wait(lambda:a.cmd("linked_notice"),bool,"уведомление после перезапуска",100)
+            checks["repeatUnlockNotification"]=True
         checks["restartPreservesState"]=True
         print("этап: перезапуск проверен",flush=True)
         # Stop both automatic routes before making independent edits.
@@ -111,7 +126,7 @@ def run(args):
         if native:
             assert c.cmd("offline")
             a.cmd("persona",profile="fast")
-            assert any(d["id"]==own_c["device"] and d["revoked"] for d in a.cmd("revoke",id=own_c["device"]))
+            assert any(d["id"]==own_c["device"] and d["revoked"] for d in a.cmd("revoke",id=own_c["device"],both=bool(installed)))
             updated=a.cmd("export")
             b.cmd("persona",profile="fast")
             assert b.cmd("trust",token=updated,expected=id1,wrong=id2)
@@ -130,4 +145,5 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("connections",type=Path);p.add_argument("overlays",type=Path,nargs="?");p.add_argument("out",type=Path)
     p.add_argument("--dist",type=Path,help="Fresh UI build for isolated QR and native sync acceptance")
+    p.add_argument("--installed-manifest",type=Path)
     run(p.parse_args())

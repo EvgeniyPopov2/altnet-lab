@@ -57,6 +57,7 @@ export async function describeEdit(raw,profile) {
         "Конец кода сопряжения — "+data.pairingCode.slice(-8);
       break;
     }
+    case "revokePair": detail="Отозвать доступ устройства одновременно к обеим карточкам?\n"+id();break;
     case "revoke": detail="Отозвать доступ устройства к этой карточке?\n"+id();break;
     case "bind": keys();check(profile==="fast");detail="Привязать местный сертификат звонков к быстрой карточке?";break;
     case "trust":
@@ -82,7 +83,7 @@ export async function describeEdit(raw,profile) {
     default: throw Error("Неизвестное действие");
   }
   const prefix=profile==="anon"?"Анонимная карточка":"Быстрая карточка";
-  return {data:Object.freeze(data),description:prefix+"\n"+detail,vaultOnly:["mailName","rename","approve","revoke","bind"].includes(data.op)};
+  return {data:Object.freeze(data),description:prefix+"\n"+detail,vaultOnly:["mailName","rename","approve","revoke","revokePair","bind"].includes(data.op)};
 }
 
 export async function performEdit(service,{data:d}) {
@@ -103,6 +104,7 @@ export async function performEdit(service,{data:d}) {
       check(/^alt-approved-v2\.[\w.-]+$/.test(response));
       return response;
     }
+    case "revokePair": return service.revokePair(d.profile,d.id);
     case "revoke": return service.revokeDevice(d.profile,d.id);
     case "bind": return service.bindFastCertificate();
     case "trust": return service.trustContact(d.profile,d.token,d.fingerprint);

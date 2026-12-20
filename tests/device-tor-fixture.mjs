@@ -2,6 +2,37 @@ import {digest} from "../ui/altnet-ui/src/core/identity/accountCrypto.ts";
 import {invitation,signReputationV2,createAccount,createEnrollment,finishEnrollment,approveEnrollment,sealAccountData,sealReputationData,lockAccount,renameAccount} from "../ui/altnet-ui/src/core/identity/account.ts";
 const password="mailbox-only-fixture-81";
 let pending;
+
+import {communityData,unlockAccount} from "../ui/altnet-ui/src/core/identity/account.ts";
+import {captureChat,captureLook,collectMail,space,viewSpace} from "../ui/altnet-ui/src/core/identity/deviceSpace.ts";
+import {defaults} from "../ui/altnet-ui/src/core/mail/organizer.ts";
+// Only used inside the isolated VM guest. No archive or login keys leave this guest.
+export async function replica(vault,index,encrypted,archive){
+  const session=await unlockAccount(vault,password);
+  let name,value=encrypted;
+  try{
+    const st=await space(session,"anon",{getItem:k=>{name=k;return value;},setItem:(k,v)=>{value=v;}},()=>{});
+    const {s,device}=st;
+    if(index){
+      const id=String(index).repeat(64),expires=Date.now()+86400000;
+      s.enabled=true;
+      captureChat(s,device,[{id,contact:id,device:id,sent:true,expires,note:true,text:"Строка "+index}]);
+      const book={rows:[{id,device:id,issuer:id,read:false,sent:false,expires,files:[],subject:"Письмо "+index,text:"Встреча"}],
+        drafts:[{key:crypto.randomUUID(),updated:Date.now(),subject:"Ответ "+index,text:"Да",address:"",device:""}],settings:defaults()};
+      collectMail(s,device,book);
+      if(index===1)captureLook(s,device,{appearance:"pulse",accent:"amber"});
+      await st.save();
+      return {name,value};
+    }
+    const v=viewSpace(s),rows=Object.values(s.records).map(r=>r.value);
+    const mail=archive?JSON.parse(await communityData(session,"anon","read",archive,"profile-mail")):null;
+    return {mail:[1,2,3].filter(i=>mail?.rows.some(r=>r.subject==="Письмо "+i)&&mail?.drafts.some(d=>d.subject==="Ответ "+i)),
+      ok:v.enabled,login:v.login>0,peers:Object.values(s.peers).filter(p=>p.login>0).length,
+      accent:v.look?.accent==="amber",received:[1,2,3].filter(i=>v.lines.some(l=>l.text==="Строка "+i)&&
+        rows.some(r=>r?.subject==="Письмо "+i)&&rows.some(r=>r?.subject==="Ответ "+i))};
+  }finally{lockAccount(session);}
+}
+
 export async function begin(){
   pending=await createEnrollment({password,deviceName:"Синхронизация"});
   return {request:pending.request,code:pending.pairingCode};

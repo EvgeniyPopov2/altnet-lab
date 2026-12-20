@@ -1,3 +1,4 @@
+import {CameraReader} from "./PairCamera";
 import { useEffect, useRef, useState } from "react";
 import { invitationParts, readInvitationPart, type Scan } from "../../core/identity/invitationQr";
 import { deviceQrParts,readDevicePart,type PairingStep } from "../../core/identity/devicePairingQr";
@@ -13,6 +14,7 @@ export function DeviceQr({step,value}:{step:PairingStep;value:string}) {
 export default function InvitationQr({value,step}: {value:string;step?:PairingStep}) {
   const [parts,setParts] = useState<string[]>([]);
   const [index,setIndex] = useState(0);
+  const [auto,play]=useState(false);
   const [rendered,setRendered] = useState<{part:string;url:string}>();
   const part=parts[index];
   // Never label a previous PNG with the new index between render and effect.
@@ -32,6 +34,11 @@ export default function InvitationQr({value,step}: {value:string;step?:PairingSt
       .then(url => {if (active) setRendered({part,url});}).catch(() => {if (active) setError("Не удалось построить QR-код.");});
     return () => {active=false;};
   },[part]);
+  useEffect(()=>{
+    if(!auto||!image||!step||parts.length<2)return;
+    const timer=window.setTimeout(()=>setIndex(i=>(i+1)%parts.length),1050);
+    return ()=>clearTimeout(timer);
+  },[image,auto,step,parts.length]);
   return <div>{error && <p role="status">{error}</p>}
     {step && parts.length>0 && <p>Передайте все части на второе устройство. Порядок снимков не важен. Для большой книги удобнее файл.</p>}
     {image && <img width={parts[index]?.length>480?360:260} style={{maxWidth:"100%",height:"auto"}} src={image}
@@ -39,6 +46,7 @@ export default function InvitationQr({value,step}: {value:string;step?:PairingSt
     {parts.length>1 && <div className={step?"id-actions":undefined} aria-label="Части QR-кода"><button type="button" disabled={!index || !image} onClick={()=>setIndex(index-1)}>Назад</button>
       <span aria-live="polite"> {index+1} из {parts.length} </span>
       <button data-qr-next type="button" disabled={!image || index+1>=parts.length} onClick={()=>setIndex(index+1)}>Далее</button></div>}
+    {step&&parts.length>1&&<button type="button" className="id-file" onClick={()=>play(!auto)}>{auto?"Приостановить":"Показывать по очереди"}</button>}
     {step && image && <a download={"altnet-"+step+"-"+(index+1)+".png"} href={image}>Сохранить эту часть</a>}</div>;
 }
 
@@ -89,6 +97,13 @@ export function InvitationQrReader({onRead,step}:{onRead:(value:string)=>void;st
   }
   return <div className={step?"id-pair-reader":undefined} data-device-reader={step}><label className={step?"id-file":undefined}>Прочитать QR с изображения<input type="file" accept="image/png,image/jpeg,image/webp" multiple disabled={busy}
     onChange={e=>{const files=Array.from(e.currentTarget.files ?? []);e.currentTarget.value="";if(files.length) void read(files);}}/></label>
+    {step&&!busy&&<CameraReader consume={async code=>{
+      const result=await readDevicePart(code,scan.current,step);
+      scan.current=result.scan;
+      if(result.value!==null){onRead(result.value);setStatus("QR-код прочитан.");return true;}
+      if(result.scan)setStatus("Считано "+result.scan.chunks.size+" из "+result.scan.count);
+      return false;
+    }}/>}
     {status && <p role="status">{status}</p>}{scan.current && <button type="button" disabled={busy}
       onClick={()=>{scan.current=null;setStatus("");}}>Начать заново</button>}</div>;
 }

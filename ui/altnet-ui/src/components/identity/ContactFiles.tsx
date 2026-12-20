@@ -1,3 +1,5 @@
+import {useReplica} from "./useReplica";
+import {captureChat} from "../../core/identity/deviceSpace";
 import {prioritizeViewing} from "../../core/identity/keeperAvailability";
 import LocalSiteFrame from "../LocalSiteFrame";
 import type {MediaLoader} from "../../core/sites/ipfsSitePackage";
@@ -60,7 +62,17 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
   const [renewal,setRenewal]=useState("");
   const [safety,describe]=useState<Record<string,{text:string;at:number}>>({});
   const channel=scope!=="dm";
+  const replica=useReplica(profile);
   const [rows,setRows]=useState<Offer[]>([]), [notice,inform]=useState("");
+  const sharing=thread&&scope==="dm"&&replica.data?.enabled;
+  useEffect(()=>{
+    if(!sharing||!rows.length)return;
+    const lines=rows.filter(r=>r.delivery?.scope==="dm"&&r.delivery.caption&&(r.sent||r.saved||r.delivery.note))
+      .map(r=>({id:r.id,contact:issuer,device,sent:r.sent,expires:r.expires,note:r.delivery!.note,text:r.delivery!.caption}));
+    if(lines.length)void accountService.deviceSpace(profile,(s,by)=>captureChat(s,by,lines))
+      .catch(()=>inform("Не удалось сохранить историю для других устройств."));
+  },[profile,device,issuer,sharing,rows]);
+  const mirrored=sharing?replica.data?.lines.filter(x=>x.contact===issuer&&x.device===device&&!rows.some(r=>r.id===x.id))??[]:[];
   const [offline,setOffline]=useState(false), [busy,setBusy]=useState("");
   const [progress,setProgress]=useState<ProgressState>();
   const [local,setLocal]=useState<{id:string;result:LocalSave}>();
@@ -299,7 +311,13 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       <progress value={progress.stage==="check"?undefined:progress.current} max={progress.total}/>
     </div>}
     {notice&&<p role="status">{notice}</p>}
-    {!rows.length&&!busy&&!offline&&<small>Вложений пока нет</small>}
+    {mirrored.length>0&&<div className="cf-history" aria-label="На других устройствах">
+      {mirrored.sort((a,b)=>a.expires-b.expires).map(item=><div key={item.id} className="cf-row" data-synced-message="">
+        <div><strong>{item.sent?"От вас":"Для вас"}</strong>
+          <p dir="auto">{item.text}</p><small>С другого устройства{item.note?"":" · вложение осталось там"}</small></div>
+      </div>)}
+    </div>}
+    {!rows.length&&!mirrored.length&&!busy&&!offline&&<small>Вложений пока нет</small>}
     <div className="cf-history">{[...rows].sort((a,b)=>a.expires-b.expires).map(item=>{
       const done=item.count*PART>=item.size;
       const receiving=busy===item.id&&progress?.stage==="receive";

@@ -1,3 +1,4 @@
+import {CheckQr,CheckInput} from "./PairCamera";
 import {HelpEntry,RecentCards} from "./RecoveryTeam";
 import { DeviceQr, InvitationQrReader } from "./InvitationQr";
 import { useState } from "react";
@@ -87,13 +88,14 @@ function Enrollment() {
       const values = await accountService.createEnrollment({deviceName:v.deviceName,password:v.password});
       setIssued(values); setPending(values.pending);
     }}>
+      <p>Можно ввести тот же пароль, что и на основном устройстве. Он останется здесь. Ключи AltNet создаст автоматически. Изменение пароля действует только на этом устройстве.</p>
       <Field name="deviceName" hint="Это название увидят контакты быстрой карточки. В анонимной карточке у устройства будет отдельный псевдоним." label="Название нового устройства" maxLength={64}/><PasswordPair/>
     </IdentityForm>}
     {step === "create" && issued && <>
       <p>Передайте запрос на основное устройство. Секретный код отправьте отдельно по защищённому каналу и никому больше не показывайте. Кто получит и запрос, и код, сможет связать оба профиля. Закрытую часть сохраните здесь до получения ответа.</p>
       <DeviceQr step="request" value={issued.request}/>
       <Material name="request" label="Запрос на подключение" value={issued.request} filename="altnet-device-request.txt"/>
-      <details name="pair-material"><summary>Показать секретный код</summary><Material name="pairingCode" label="Секретный код для передачи отдельно" value={issued.pairingCode} secret/></details>
+      <details name="pair-material"><summary>Показать секретный код</summary><Material name="pairingCode" label="Секретный код для передачи отдельно" value={issued.pairingCode} secret/><CheckQr step="request" bound={issued.request} code={issued.pairingCode}/></details>
       <Material name="pending" label="Закрытая часть для этого устройства" value={issued.pending} filename="altnet-pending.altnet"/>
       <button className="id-primary" type="button" onClick={()=>setStep("finish")}>У меня есть ответ</button></>}
     {step === "finish" && <><p>Если запрос создан старой версией AltNet, запрос и ответ раскрывают связь обоих профилей: передавайте их только по защищённому каналу. Для нового запроса обновите оба устройства.</p><IdentityForm action="enroll-finish" label="Завершить подключение" run={v =>
@@ -101,7 +103,7 @@ function Enrollment() {
       <ImportText name="pending" label="Закрытая часть запроса" value={pending} onChange={setPending}/>
       <ImportText name="response" label="Подписанный ответ" value={response} onChange={setResponse}/>
       <InvitationQrReader step="response" onRead={setResponse}/>
-      <Field name="expectedFastFingerprint" label="Отпечаток быстрой карточки основного устройства" hint="Получите полный отпечаток независимо от файла ответа."/>
+      <CheckInput key={response} name="expectedFastFingerprint" label="Отпечаток быстрой карточки с основного устройства" step="response" bound={response.trim()}/>
       <Field name="password" label="Пароль нового устройства" password="current"/>
     </IdentityForm></>}
   </>;

@@ -6,9 +6,10 @@ lab=runpy.run_path(str(tests/'verify-mailbox-3vm.py'))
 qa=lab['qa']
 nodes=lab['nodes']
 
-def main(dist,out,installed_manifest=None):
+def main(dist,out,installed_manifest=None,linked=False):
     assert __debug__ and not out.exists() and out.parent.resolve()==dist.parent.resolve()==qa['QA'].resolve()
     installed=json.loads(installed_manifest.read_text(encoding='utf-8')) if installed_manifest else None
+    if linked:assert installed
     files=lab['build'](dist.resolve(),installed=installed is not None)
     lab['devices'](files)
     h=runpy.run_path(str(qa['WORK']/'air-reserve-history/install_release.py'))
@@ -57,11 +58,11 @@ def main(dist,out,installed_manifest=None):
             guests[n]=qa['GeckoGuest'](stages[n],'ubuntu-mailbox-guest.py',installed=installed)
         a,b,c=nodes
         req=[receive(n,'request')['request'] for n in nodes]
-        guests[a].send({'requests':req[1:]})
+        guests[a].send({'requests':req[1:],'linked':linked})
         own=receive(a,'saved')
         devices={a:own['device']}
         for i,n in enumerate([b,c]):
-            guests[n].send(dict(index=i+2,response=own['replies'][i],id=own['id']))
+            guests[n].send(dict(index=i+2,linked=linked,response=own['replies'][i],id=own['id']))
             devices[n]=receive(n,'saved')['device']
         assert len(set(devices.values()))==3
         for n in nodes:receive(n,'ready')
@@ -71,11 +72,32 @@ def main(dist,out,installed_manifest=None):
         until(nodes,lambda rows:all(r['marks']==[i+1] and r['enabled']==int(i!=0) and r['vote']==r['contact']==(i==1) for i,r in enumerate(rows)),40)
         checks['consentBothSides']=True
         action(a,'on',b);action(a,'on',c)
+        if linked:
+            action(b,'on',c);action(c,'on',b)
         log('armed')
         def synced(rows):
             return all(r['phase']=='listening' and r['marks']==[1,2,3] and r['contact'] and r['vote'] and r['confirmed']==r['enabled']>0 and not r['review'] for r in rows)
         until(nodes,synced)
         checks['twoWayThreeDevices']=True
+        def verify_replica(restart=False):
+            wanted=[{1,2,3}]*3
+            for _ in range(12):
+                for n in nodes:guests[n].send(dict(op='replica'))
+                data=[receive(n,'replica')['info'] for n in nodes]
+                log(data)
+                if all(r['ok'] and r['login'] and r['peers']>=len(expect)-1 and (restart or r['alert']) and r['amber']
+                       and r['accent'] and expect.issubset(r['received']) and expect.issubset(r['mail']) for r,expect in zip(data,wanted)):
+                    if restart and not all(r['alert'] for r in data[:2]):
+                        time.sleep(5)
+                        continue
+                    for n in nodes:guests[n].send(dict(op='dismiss'))
+                    for n in nodes:receive(n,'done')
+                    return
+                time.sleep(5)
+            raise AssertionError('device history missing')
+        if linked:
+            verify_replica()
+            checks['chatMailDraftAccentAndAlert']=True
         if installed:
             for n in nodes:guests[n].send(dict(op='showcase'))
             for n in nodes:receive(n,'done')
@@ -84,11 +106,19 @@ def main(dist,out,installed_manifest=None):
         action(c,'lock')
         checks['lockStoppedWorker']=True
         action(b,'mark')
-        until([a,b],lambda rows:synced(rows) and all(r['custom'] for r in rows))
+        # Во время блокировки третьего устройства оно не может подтвердить новый пакет.
+        if linked:
+            until([a,b],lambda rows:all(r['phase']=='listening' and r['confirmed']>=1 and r['custom']
+                                        and not r['errors'] and not r['review'] for r in rows))
+        else:
+            until([a,b],lambda rows:synced(rows) and all(r['custom'] for r in rows))
         checks['remainingPairWorks']=True
         action(c,'restart')
         until(nodes,lambda rows:synced(rows) and all(r['custom'] for r in rows))
         checks['catchUpAfterRestart']=True
+        if linked:
+            verify_replica(True)
+            checks['replicaAfterRestart']=True
         if installed:
             action(c,'showcase')
             checks['showcaseAfterRestart']=True
@@ -131,4 +161,5 @@ if __name__=='__main__':
     parser.add_argument('dist',type=Path)
     parser.add_argument('out',type=Path)
     parser.add_argument('--installed-manifest',type=Path)
+    parser.add_argument('--linked',action='store_true')
     main(**vars(parser.parse_args()))

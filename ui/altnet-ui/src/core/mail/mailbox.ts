@@ -1,3 +1,4 @@
+import {collectMail,mergeMail} from "../identity/deviceSpace";
 import {accountService,type Profile} from "../identity/accountService";
 import {fileTransfer,helperDevices,type Offer} from "../identity/fileTransfer";
 import type {ReadSlots} from "../identity/rangeReader";
@@ -15,12 +16,13 @@ import {applyRules,canRespond,checkStorage,defaults,myBox,theirBox,uid,
 export type Row=Letter&Mark&{id:string;issuer:string;device:string;sent:boolean;read:boolean;expires:number;delivered?:true};
 type Pin={name:string;id:string};
 type Target={id:string;box:string;alias?:string;display?:string;pinned:boolean};
-type Book=Storage&{v:1;registry?:Registry;network?:NetworkBook;routes:MailRoute[];searches:Search[];pins:Pin[];owner:string;device:string;rows:Row[];deleted:Record<string,number>};
+type Book=Storage&{v:1;copies?:string[];registry?:Registry;network?:NetworkBook;routes:MailRoute[];searches:Search[];pins:Pin[];owner:string;device:string;rows:Row[];deleted:Record<string,number>};
 export type CheckResult={added:number;failed:number;direct:boolean};
 const week=7*86400000;
 export const sentAt=(row:Row)=>row.expires-week;
 function validate(book:Book,owner:string,device:string){
   if(book?.v!==1||book.owner!==owner||book.device!==device||!Array.isArray(book.rows)||
+    book.copies!==undefined&&(!Array.isArray(book.copies)||book.copies.some(id=>!validId(id)))||
     typeof book.deleted!=="object"||!book.deleted||Array.isArray(book.deleted)||
     Object.entries(book.deleted).some(([id,t])=>!validId(id)||!Number.isSafeInteger(t))||
     new Set(book.rows.map(r=>r.id)).size!==book.rows.length)throw Error("Архив не соответствует устройству.");
@@ -57,11 +59,14 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
   notify(book);
   let writing=Promise.resolve();
   let encoded:{source:NetworkBook;value:Awaited<ReturnType<typeof packNetwork>>}|undefined;
-  function update(edit:(b:Book)=>Book){
+  let pendingEdit:Book|undefined;
+  function update(edit:(b:Book)=>Book|Promise<Book>,remote=false){
     const job=writing.then(async()=>{
       archive.check();
-      const next=edit(book);
+      const next=await edit(book);
+      archive.check();
       if(next===book)return;
+      if(next.copies)next.copies=next.copies.filter(id=>next.rows.some(r=>r.id===id));
       next.deleted=Object.fromEntries(Object.entries(next.deleted).filter(([,until])=>until>Date.now()));
       next.routes=next.routes.filter(r=>r.until>Date.now());
       next.searches=next.searches.filter(r=>r.question.until>Date.now());
@@ -75,8 +80,17 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
         await archive.save(JSON.stringify({...next,network:encoded.value}));
       }else await archive.save(JSON.stringify(next));
       archive.check();
+      const before=book;
       book=next;
       notify(book);
+      if(!remote&&accountService.deviceSpace){
+        // Архив уже сохранён. Не повторяем отправку при сбое репликации.
+        try{
+          const from=pendingEdit??before;
+          await accountService.deviceSpace(profile,(s,by)=>collectMail(s,by,next,from));
+          pendingEdit=undefined;
+        }catch{pendingEdit??=before;}
+      }
     });
     writing=job.catch(()=>{});
     return job;
@@ -204,6 +218,18 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
   }
   return {
     snapshot:()=>book,send,dispatch,lookup,pinAddress,discovery,registry,names,
+    syncDevices:()=>update(async b=>{
+      if(!accountService.deviceSpace)return b;
+      let merged=b;
+      await accountService.deviceSpace(profile,(s,by)=>{
+        if(pendingEdit)collectMail(s,by,b,pendingEdit);
+        collectMail(s,by,b);
+        merged=mergeMail(s,b);
+        validate(merged,owner,device);
+      });
+      pendingEdit=undefined;
+      return merged;
+    },true),
     async configure(settings:Settings,reapply=false){
       const dropped:MailRoute[]=[];
       await update(b=>{

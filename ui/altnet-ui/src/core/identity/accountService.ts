@@ -6,6 +6,7 @@ import {directory,readMemberships,type Membership} from "../communities/director
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
 import * as cryptoAccount from "./account";
+import {accept as acceptSpace,page as spacePage,space,viewSpace,type Space,type SpaceStore} from "./deviceSpace";
 import type {FinishHelp,Helper,RecoveryMode} from "./recoveryParts";
 type RecoveryEntry={owner:string;mode:RecoveryMode;plan:string;created:number;callsign:string;packet:string};
 import type {Challenge,Introduction,MailPeer} from "./mailIntroduction";
@@ -42,7 +43,7 @@ type Session = cryptoAccount.AccountSession;
 type Invite = Awaited<ReturnType<typeof cryptoAccount.inspectInvitation>>;
 export type DeviceView = {id: string; label: string; key: string; revoked: boolean; peerCert?: string};
 export type ContactPreview = {id:string; displayName:string; callsign:string; fingerprint:string; revision:number; devices:DeviceView[];mailName?:string;showcase?:Showcase};
-export type ProfileView = ContactPreview & {canRestoreMail?:boolean; deviceId:string; primary:boolean; contacts:ContactPreview[]};
+export type ProfileView = ContactPreview & {paired?:string[];canRestoreMail?:boolean; deviceId:string; primary:boolean; contacts:ContactPreview[]};
 export type AccountSnapshot = {status:"loading"|"absent"|"locked"|"unlocked"|"error"; profiles?:Record<Profile, ProfileView>; reputation?: ReputationBook; sharedReputation?:Record<Profile,{kind:ReputationKind;id:string}[]>; receivedReputationCount?:Record<Profile,number>; receivedReputation?:Record<Profile,{id:string;sender:string;history:boolean}[]>; reputationDeliveryError?:string; accountRevision?:number; airRevision?:number; error?:string};
 export type Registration = {name:string; callsign:string; fastName:string; fastCallsign:string; deviceName:string; password:string};
 export type Recovery = {latestCards?:cryptoAccount.RecoveryOptions["latestCards"];backup:string; recoveryCode:string; password:string; deviceName:string};
@@ -139,7 +140,9 @@ export class AccountService {
   private preparedReputation?:{live:Loaded; contact:string; token:string; signal:AbortSignal};
   private readonly readCertificate:typeof nativeCertificate;
   private readonly syncProfile:()=>Profile;
-  constructor(store = accountStore(), readCertificate = nativeCertificate,syncProfile:()=>Profile=getPrivacyProfile) {
+  private readonly spaceStore?:SpaceStore;
+  constructor(store = accountStore(), readCertificate = nativeCertificate,syncProfile:()=>Profile=getPrivacyProfile,spaceStore?:SpaceStore) {
+    this.spaceStore=spaceStore;
     this.store = store;
     this.readCertificate = readCertificate;
     this.syncProfile = syncProfile;
@@ -170,11 +173,14 @@ export class AccountService {
       throw new Error("Учётная запись изменилась. Откройте её заново.");
     }
   }
+  private entered=0;
+  lastUnlock(){return this.entered;}
   private setLive(live: Loaded) {
+    if(!this.live)this.entered=Date.now();
     if (this.live && this.live.session !== live.session) cryptoAccount.lockAccount(this.live.session);
     this.live = live;
     const profiles = {} as Record<Profile,ProfileView>;
-    for (const p of names) profiles[p] = {...view(live.session.personas[p]), ...(cryptoAccount.canRestoreMail(live.session,p)?{canRestoreMail:true}:{}), deviceId:live.session.deviceIds[p], primary:cryptoAccount.isPrimaryAccount(live.session),
+    for (const p of names) profiles[p] = {...view(live.session.personas[p]), paired:cryptoAccount.pairedDevices(live.session,p), ...(cryptoAccount.canRestoreMail(live.session,p)?{canRestoreMail:true}:{}), deviceId:live.session.deviceIds[p], primary:cryptoAccount.isPrimaryAccount(live.session),
       contacts:live.cards[p].filter((_, i) => !live.book[p][i].removed).map(view)};
     const reputation = validateReputation(live.book.reputation ?? {anon:[],fast:[]});
     const airIdentity=JSON.stringify([live.session.deviceIds.fast, cryptoAccount.invitation(live.session,"fast"), live.book.fast, fastPartners(live).map(c=>c.id)]);
@@ -1196,6 +1202,11 @@ export class AccountService {
     this.guard(signal);
     await this.save(next.session,next.vault,live.book,live,signal);
   }
+  async revokePair(profile:Profile,deviceId:string){
+    checkProfile(profile);
+    if(nativePanel()&&await this.edit(profile,{op:"revokePair",id:deviceId}))return;
+    await this.mutate(session=>cryptoAccount.revokePair(session,profile,deviceId));
+  }
   async revokeDevice(profile:Profile, deviceId:string) {
     checkProfile(profile);
     if(nativePanel() && await this.edit(profile,{op:"revoke",id:deviceId}))return;
@@ -1425,13 +1436,13 @@ export class AccountService {
   }
 
   /** Только для фонового сеанса. Работаем с копией ключей и временной книгой. */
-  static async stageTorDevice(session:Session,row:StoredAccount,device:string,token:string|null,known:string|null,signal:AbortSignal) {
+  static async stageTorDevice(session:Session,row:StoredAccount,device:string,token:string|null,known:string|null,signal:AbortSignal,storage?:SpaceStore) {
     signal.throwIfAborted();
     let staged=row;
     const service=new AccountService({
       async read(){signal.throwIfAborted();return staged;},
       async write(expected,next){signal.throwIfAborted();if(expected!==staged.revision)throw Error(closed);staged=next;},
-    },nativeCertificate,()=>"anon");
+    },nativeCertificate,()=>"anon",storage);
     const copy=await cryptoAccount.reopenEditedAccount(session,row.vault);
     try {
       service.setLive(await readBook(copy,row));
@@ -1488,7 +1499,37 @@ export class AccountService {
     return result;
   }
 
-  /** Подготовить пакет для ручной передачи. */
+  private spaceWrites:Promise<void>=Promise.resolve();
+  private async replica(live:Loaded,profile:Profile,signal:AbortSignal){
+    const guard=()=>{
+      this.guard(signal);
+      if(this.live!==live||this.syncProfile()!==profile)throw Error(closed);
+    };
+    const storage=this.spaceStore??(typeof window!=="undefined"?window.localStorage:undefined);
+    return space(live.session,profile,storage,guard);
+  }
+  async deviceSpace(profile:Profile,edit?:(s:Space,device:string)=>void){
+    const signal=this.begin(),initial=this.requireLive(),device=initial.session.deviceIds[profile];
+    const work=this.spaceWrites.then(async()=>{
+      for(let tries=0;;tries++){
+        const live=this.requireLive();
+        if(live.session.deviceIds[profile]!==device)throw Error(closed);
+        const replica=await this.replica(live,profile,signal);
+        if(edit){
+          edit(replica.s,device);
+          try{await replica.save();}
+          catch(error){
+            if(tries<2&&error instanceof Error&&error.message.startsWith("История устройств изменилась"))continue;
+            throw error;
+          }
+        }
+        return viewSpace(replica.s);
+      }
+    });
+    this.spaceWrites=work.then(()=>{},()=>{});
+    return work;
+  }
+
   async prepareOwnDevicePacket(profile:Profile,recipient:string,renewLocal=false) {
     return (await this.prepareOwnDevicePacketForQueue(profile,recipient,renewLocal)).packet;
   }
@@ -1514,10 +1555,15 @@ export class AccountService {
       const key=await cryptoAccount.ownDeviceSyncKey(live.session,profile,recipient);
       try {
         const {sealDeviceSyncPacket}=await import("./deviceSyncPacket");
-        const packet=await sealDeviceSyncPacket(profile,cryptoAccount.invitation(live.session,profile),live.session.deviceIds[profile],
+        const replica=await this.replica(live,profile,signal);
+        const card=cryptoAccount.invitation(live.session,profile);
+        const own=live.book.ownReputationV2?.[profile]??[];
+        const bytes=new TextEncoder().encode(JSON.stringify([card,reconciled.documents,own])).length;
+        const packet=await sealDeviceSyncPacket(profile,card,live.session.deviceIds[profile],
           recipient,reconciled.documents,key,claims=>cryptoAccount.signOwnDeviceSyncPacket(live.session,profile,claims),
-          live.book.ownReputationV2?.[profile]??[]);
+          own,replica.exists?spacePage(replica.s,replica.device,recipient,Math.min(112000,157000-bytes)):undefined);
         const version=await this.ownVersionFor(live,profile);
+        replica.check();
         await this.fresh(live,signal);
         if(this.syncProfile()!==profile)throw Error("Профиль изменился.");
         return {packet,version};
@@ -1556,6 +1602,11 @@ export class AccountService {
         }
       } finally {key.fill(0);}
       if(received.sender!==sender)throw Error("Пакет относится к другому устройству.");
+      const addition="space" in received?received.space:undefined;
+      if(addition!==undefined){
+        const copy=await this.replica(live,profile,signal);
+        acceptSpace(copy.s,sender,addition);
+      }
       const ownerCard=received.updatedCard ?? cryptoAccount.invitation(live.session,profile);
       const advanced=received.updatedCard ? await cryptoAccount.advanceOwnCard(live.session,profile,received.updatedCard) : null;
       try {
@@ -1643,6 +1694,7 @@ export class AccountService {
       if(this.syncProfile()!==profile)throw Error("Профиль изменился.");
       await this.commit(advanced?.session ?? live.session,advanced?.vault ?? live.row.vault,{...live.book,[profile]:contacts,reputation:nextMarks,receivedReputation:nextInbox,
         ownReputationV2:ownHistory,deviceSync:{...journal,[profile]:documents}},live,signal);
+      if(addition!==undefined)await this.deviceSpace(profile,s=>acceptSpace(s,sender,addition));
       return {sender:received.sender,conflicts:entries.filter(e=>e.state==="conflict"),incomplete:entries.filter(e=>e.state==="incomplete")};
       } catch(error) {
         if(!advanced?.vault)throw error;
@@ -1750,13 +1802,15 @@ export class AccountService {
     if(this.syncProfile()!==profile)throw Error("Профиль изменился.");
     return version;
   }
-  private ownVersionFor(live:Loaded,profile:Profile) {
+  private async ownVersionFor(live:Loaded,profile:Profile) {
     const contacts=live.book[profile].map((row,i)=>({id:live.cards[profile][i].id,...row})).sort((a,b)=>a.id.localeCompare(b.id));
     const marks=[...(live.book.reputation?.[profile]??[])].sort((a,b)=>(a.kind+":"+a.id).localeCompare(b.kind+":"+b.id));
     const received=[...(live.book.receivedReputation?.[profile]??[])].sort((a,b)=>a.id.localeCompare(b.id));
     const own=[...(live.book.ownReputationV2?.[profile]??[])].sort();
     const journal=[...(live.book.deviceSync?.[profile]??[])].sort();
-    return digest(JSON.stringify({profile,card:cryptoAccount.invitation(live.session,profile),contacts,marks,received,own,journal}));
+    const replica=await this.replica(live,profile,this.begin());
+    const space=replica.exists?replica.s:undefined;
+    return digest(JSON.stringify({profile,card:cryptoAccount.invitation(live.session,profile),contacts,marks,received,own,journal,space}));
   }
 }
 export const accountService = new AccountService();

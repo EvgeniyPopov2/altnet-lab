@@ -128,10 +128,18 @@ def seed():
     send(status='saved',**save_identity(browser,setup))
 
 def save_identity(browser,setup):
+    linked=setup.pop("linked",False)
     item=browser.script(ws['WINDOW']+"""
-        const f=w.__seedMail;delete w.__seedMail;
+        const f=w.__seedMail;if(!arguments[1])delete w.__seedMail;
         return arguments[0].requests?f.primary(arguments[0].requests):
-            f.secondary(arguments[0].response,arguments[0].id,arguments[0].index);""",setup)
+            f.secondary(arguments[0].response,arguments[0].id,arguments[0].index);""",setup,linked)
+    if linked:
+        row=browser.script(ws['WINDOW']+"""
+          const f=w.__seedMail;delete w.__seedMail;
+          return f.replica(arguments[0],arguments[1],null);
+        """,item['row']['vault'],setup.get('index',1))
+        assert browser.panel("win.localStorage.setItem(args[0],args[1]);return win.localStorage.getItem(args[0])===args[1];",row['name'],row['value'])
+        Path(os.environ["HOME"]).joinpath("synthetic-slot").write_text(row["name"])
     assert browser.panel("return (await win.altNetRecords.batch('altnet-account-v1',[{op:'put',key:'current',value:{expected:0,next:args[0]}}]))[0]===true;",item.pop('row'))
     return item
 
@@ -169,6 +177,32 @@ def run():
                         if not locked:m['lock']()
                         if op=='finish':return
                         break
+                    if op=='replica':
+                        phase='replica'
+                        slot=Path(os.environ["HOME"]).joinpath("synthetic-slot").read_text()
+                        sealed=browser.panel("""return {
+                            value:win.localStorage.getItem(args[0]),
+                            mail:win.localStorage.getItem(args[0].replace('device-space','profile-mail')),
+                            vault:(await win.altNetRecords.batch('altnet-account-v1',[{op:'read',key:'current'}]))[0].vault,
+                            alert:!!win.document.querySelector('[data-login-alert]'),
+                            amber:win.document.documentElement.dataset.accent==='amber'
+                        };""",slot)
+                        m['begin_identity'](browser,(root/'device-fixture.js').read_text(encoding='utf-8'))
+                        info=browser.script(ws['WINDOW']+"""
+                          const f=w.__seedMail;delete w.__seedMail;
+                          return f.replica(arguments[0],0,arguments[1],arguments[2]);
+                        """,sealed['vault'],sealed['value'],sealed['mail'])
+                        send(status='replica',info={**info,'alert':sealed['alert'],'amber':sealed['amber']})
+                        continue
+                    if op=='dismiss':
+                        phase='dismiss'
+                        for _ in range(3):
+                            if not m['visible']("[data-login-alert]"):break
+                            click(browser,"[data-login-alert] button:last-child")
+                            time.sleep(.6)
+                        wait(lambda:not m['visible']("[data-login-alert]"),phase,15)
+                        send(status='done')
+                        continue
                     if op=='check':
                         current=check()
                         startup=m['mailbox_sample']() if ctx['managed'] and current['phase']=='bridge' else None

@@ -218,6 +218,18 @@ class Panel:
         raise RuntimeError("Unexpected QR count")
 
     def handle(self, op, data):
+        if op=="linked_enable":
+            self.home();self.fast()
+            selector="[data-space-switch]"
+            self.wait(selector)
+            self.click(selector)
+            wait(lambda:self.b.panel("return !!win.document.querySelector(args[0])?.checked;",selector),"история",20)
+            return True
+        if op=="linked_notice":
+            if not self.visible("[data-login-alert]"):return False
+            self.click("[data-login-alert] button:last-child")
+            wait(lambda:not self.visible("[data-login-alert]"),"прочитанное уведомление",15)
+            return True
         if op in ("device_sync_auto","device_sync_auto_status","device_sync_conflicts","device_sync_resolve"):
             self.home();self.fast();self.wait(".id-device-sync summary")
             if not self.b.panel("return win.document.querySelector('.id-device-sync').open;"):
@@ -395,8 +407,13 @@ class Panel:
                     ('.rep-composer input[maxlength="120"]',data["label"]),
                 ):
                     tap(self.b,selector)
-                    self.b.script('Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(arguments[0]);',value)
-                    subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","ctrl+v"],check=True)
+                    # Не зависеть от задержек clipboard в соседнем профиле Xvfb.
+                    self.b.panel("""
+                        const el=win.document.querySelector(args[0]);
+                        win.Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,"value").set.call(el,args[1]);
+                        el.dispatchEvent(new win.Event("input",Cu.cloneInto({bubbles:true},win)));
+                        return true;
+                    """,selector,value)
                     wait(lambda:self.b.panel("return win.document.querySelector(args[0]).value===args[1];",selector,value),
                          "поле личной отметки",30)
                 selector=".rep-composer select"
@@ -1402,7 +1419,9 @@ class Panel:
             if "images" in data or data["request"].startswith("alt-enroll-v2."):
                 self.field("secretCode",data["code"])
             self.action("enroll-preview")
-            self.field("pairingCode",data["code"])
+            if "images" in data or data["request"].startswith("alt-enroll-v2."):
+                self.click("form:has([data-identity-action=enroll-approve]) input[type=checkbox]")
+            else:self.field("pairingCode",data["code"])
             self.action("enroll-approve")
             if "images" in data:return self.pairing_images("response")
             return self.value("response")
@@ -1419,7 +1438,10 @@ class Panel:
             key = data["id"]
             assert re.fullmatch("[a-f0-9]{64}",key)
             self.click('[data-identity-device="'+key+'"] button')
-            self.action("revoke")
+            if data.get("both"):
+                self.click("form:has([data-identity-action=revoke-pair]) input[type=checkbox]")
+                tap(self.b,"[data-identity-action=revoke-pair]")
+            else:self.action("revoke")
             wait(lambda:any(d["id"]==key and d["revoked"] for d in self.devices()),"отозванное устройство")
             return self.devices()
         if op == "peer_devices":

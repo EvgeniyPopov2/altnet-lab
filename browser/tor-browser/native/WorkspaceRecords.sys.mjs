@@ -123,6 +123,15 @@ function binaryText(text) {
   for (let i = 0; i < bytes.length; i += 8192) parts.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
   return parts.join("");
 }
+// Только зашифрованная реплика конкретного устройства. Страница не получает
+// привилегированный объект, ключи Tor и доступ к другим записям.
+export function deviceReplicaRecord(key,expected,next) {
+  if(!/^altnet\.device-space\.v1\.[a-f0-9]{64}$/.test(key))throw Error("Некорректная запись устройства");
+  const old=localOperation("panel","get",key);
+  if(next===undefined)return old;
+  if(old!==expected || typeof next!=="string" || next.length>3200000)throw Error("История устройств изменилась");
+  localOperation("panel","set",key,next);
+}
 function localOperation(role, op, name, value) {
   if (role === "viewer" && (op !== "get" || typeof name !== "string" || !name.startsWith("altnet.sites.published."))) throw new Error("Недоступно");
   if(name===PROFILE_KEY||name===PANIC_KEY){

@@ -1,4 +1,4 @@
-/** Изолированный зашифрованный формат; доставка и сохранение не подключены. */
+/** Подпись охватывает контакты и необязательную страницу истории в том же зашифрованном пакете. */
 import {digest,fields,open,readUnverified,requireValue,seal,unpack,verify} from "./accountCrypto";
 import {base64url} from "jose";
 import {history,type Profile} from "./accountRoster";
@@ -50,7 +50,7 @@ function validCompact(value:string) {
 
 /** Секрет должен быть выведен только для пары действующих устройств выбранного профиля. */
 export async function sealDeviceSyncPacket(profile:Profile,card:string,sender:string,recipient:string,
-  documents:readonly string[],key:Uint8Array,signer:(claims:DeviceSyncClaims)=>Promise<string>,ownHistory:readonly string[]=[]) {
+  documents:readonly string[],key:Uint8Array,signer:(claims:DeviceSyncClaims)=>Promise<string>,ownHistory:readonly string[]=[],space?:unknown) {
   validKey(key); requireValue(Array.isArray(unpack(CARD,card)));
   const owner=await history(card,profile);
   requireValue(sender!==recipient && owner.roster.devices.some(d=>d.id===sender && !d.revoked) &&
@@ -59,14 +59,15 @@ export async function sealDeviceSyncPacket(profile:Profile,card:string,sender:st
   const ownEvents=await validateOwnHistory(profile,card,ownHistory);
   // Reject malformed, forged or cross-profile events before producing a packet.
   await evaluateDeviceSync(profile,card,ordered);
-  const claims:DeviceSyncClaims={v:2,profile,owner:owner.persona.id,sender,recipient,card:await digest(card),documents:await digest(JSON.stringify({events:ordered,own:ownEvents}))};
+  const addition=space===undefined?{}:{space};
+  const claims:DeviceSyncClaims={v:2,profile,owner:owner.persona.id,sender,recipient,card:await digest(card),documents:await digest(JSON.stringify({events:ordered,own:ownEvents,...addition}))};
   validateDeviceSyncClaims(claims);
   const signature=await signer(claims);
   const senderKey=owner.roster.devices.find(d=>d.id===sender)!.key;
   const signed=await verify(DEVICE_SYNC_PACKET_TYPE,signature,senderKey);
   requireValue(JSON.stringify(readUnverified(signature))===JSON.stringify(claims) && JSON.stringify(signed)===JSON.stringify(claims));
   const secret=Uint8Array.from(key);
-  try {return PREFIX+await seal(JWE,JSON.stringify({card,documents:ordered,own:ownEvents,signature}),secret);}
+  try {return PREFIX+await seal(JWE,JSON.stringify({card,documents:ordered,own:ownEvents,...addition,signature}),secret);}
   finally {secret.fill(0);}
 }
 
@@ -83,7 +84,8 @@ export async function inspectDeviceSyncEnvelope(token:string,profile:Profile,cur
   const secret=Uint8Array.from(key); let data:unknown;
   try {data=JSON.parse(await open(JWE,token.slice(PREFIX.length),secret));}
   finally {secret.fill(0);}
-  fields(data,["card","documents","own","signature"]);
+  const addition=data&&typeof data==="object"&&"space" in data?{space:data.space}:{};
+  fields(data,["card","documents","own","signature",...Object.keys(addition)]);
   requireValue(typeof data.card==="string" && Array.isArray(data.documents) && Array.isArray(data.own) && typeof data.signature==="string" && Array.isArray(unpack(CARD,data.card)));
   const ordered=validDocuments(data.documents);
   requireValue(JSON.stringify(ordered)===JSON.stringify(data.documents));
@@ -106,13 +108,13 @@ export async function inspectDeviceSyncEnvelope(token:string,profile:Profile,cur
   const verified=await verify(DEVICE_SYNC_PACKET_TYPE,data.signature,sender.key); validateDeviceSyncClaims(verified);
   requireValue(JSON.stringify(candidate)===JSON.stringify(verified));
   const ownEvents=validDocuments(data.own);
-  requireValue(JSON.stringify(ownEvents)===JSON.stringify(data.own) && candidate.documents===await digest(JSON.stringify({events:ordered,own:ownEvents})));
-  return {sender:sender.id,documents:ordered,ownHistory:ownEvents,updatedCard:newer?data.card:null,effectiveCard};
+  requireValue(JSON.stringify(ownEvents)===JSON.stringify(data.own) && candidate.documents===await digest(JSON.stringify({events:ordered,own:ownEvents,...addition})));
+  return {...addition,sender:sender.id,documents:ordered,ownHistory:ownEvents,updatedCard:newer?data.card:null,effectiveCard};
 }
 export async function openDeviceSyncPacket(token:string,profile:Profile,currentCard:string,recipient:string,key:Uint8Array) {
   const verified=await inspectDeviceSyncEnvelope(token,profile,currentCard,recipient,key);
   const {sender,documents:ordered,ownHistory,updatedCard,effectiveCard}=verified;
   const ownEvents=await validateOwnHistory(profile,effectiveCard,ownHistory);
   const entries=await evaluateDeviceSync(profile,effectiveCard,ordered);
-  return {sender,documents:ordered,ownHistory:ownEvents,entries,updatedCard};
+  return {sender,documents:ordered,ownHistory:ownEvents,entries,updatedCard,...("space" in verified?{space:verified.space}:{})};
 }
