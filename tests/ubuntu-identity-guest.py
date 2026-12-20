@@ -218,12 +218,46 @@ class Panel:
         raise RuntimeError("Unexpected QR count")
 
     def handle(self, op, data):
+        if op=="linked_quick":
+            self.home();self.fast()
+            base='[data-quick-method="pin"]'
+            self.wait(base)
+            def submit(pin,setup=False):
+                self.b.panel("""
+                  const f=win.document.querySelector('[data-quick-method="pin"]');
+                  f.elements.namedItem("pin").value=args[0];
+                  if(args[1]){
+                    f.elements.namedItem("repeat").value=args[0];
+                    f.elements.namedItem("password").value=args[1];
+                  }
+                  f.querySelector("button").click();
+                  return true;""",pin,data["password"] if setup else "")
+            submit(data["pin"],True)
+            self.wait("[data-screen-lock]")
+            self.click("[data-screen-lock]")
+            self.wait("[data-identity-state=locked]")
+            self.wait(base)
+            submit(data["pin"]+"1")
+            wait(lambda:self.b.panel("return !!win.document.querySelector('.id-quick [role=status]')?.textContent.includes('Осталось попыток');"),
+                 "отклонение неверного PIN",35)
+            assert not self.visible("[data-identity-state=unlocked]")
+            submit(data["pin"])
+            self.wait("[data-identity-state=unlocked]")
+            self.fast()
+            self.wait("[data-screen-lock]")
+            self.action("lock")
+            self.wait("[data-identity-state=locked]")
+            assert not self.visible(base)
+            return self.handle("unlock",{"password":data["password"]})
         if op=="linked_enable":
             self.home();self.fast()
             selector="[data-space-switch]"
             self.wait(selector)
             self.click(selector)
             wait(lambda:self.b.panel("return !!win.document.querySelector(args[0])?.checked;",selector),"история",20)
+            selector="[data-media-switch]"
+            self.click(selector)
+            wait(lambda:self.b.panel("return !!win.document.querySelector(args[0])?.checked;",selector),"вложения",20)
             return True
         if op=="linked_notice":
             if not self.visible("[data-login-alert]"):return False

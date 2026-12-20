@@ -1,4 +1,5 @@
 /** Реплика открытой карточки. В пакет попадает только разрешённая часть данных. */
+import {contentView,fileStorage,receiveContent,type ContentState,type Extra,type Progress} from "./deviceContent";
 import {digest,fields,random,requireValue} from "./accountCrypto";
 import type {Profile} from "./accountRoster";
 import {communityData,type AccountSession} from "./account";
@@ -6,7 +7,7 @@ import {checkLetter,validId} from "../mail/letter";
 import {checkConfig,checkDraft,defaults,type Editing,type Settings} from "../mail/organizer";
 import type {MailBook,Row} from "../mail/mailbox";
 
-export type SpaceStore=Pick<Storage,"getItem"|"setItem">;
+export type SpaceStore=Pick<Storage,"getItem"|"setItem">&Partial<Pick<Storage,"removeItem">>;
 export type Looks={appearance:"pulse"|"folio";accent:"default"|"amber"|"blue"|"violet"|"mint"};
 export type ChatLine={id:string;contact:string;device:string;sent:boolean;text:string;expires:number;note:boolean};
 export const changeEvent="altnet:private-replica";
@@ -15,9 +16,9 @@ const prefs=["theme","density","pane","pages","snippets","hover","group","sort",
   "boxes","primary","tags"] as const;
 type Options=Pick<Settings,typeof prefs[number]>;
 type Item={k:string;n:number;by:string;value:Row|Editing|ChatLine|Options|Looks|null};
-type Peer={epoch:string;through:number;ack:number;want:boolean;rev:number;login:number;read:number};
-export type Space={v:1;rev:number;epoch:string;enabled:boolean;login:number;clock:number;paused?:string[];records:Record<string,Item>;peers:Record<string,Peer>};
-type Page={forRev:number;rev:number;epoch:string;enabled:boolean;login:number;forEpoch:string;ack:number;after:number;changes:Item[]};
+type Peer=Progress&{epoch:string;through:number;ack:number;want:boolean;rev:number;login:number;read:number};
+export type Space=ContentState&{v:1;rev:number;epoch:string;enabled:boolean;login:number;clock:number;paused?:string[];records:Record<string,Item>;peers:Record<string,Peer>};
+type Page={extra?:Extra;forRev:number;rev:number;epoch:string;enabled:boolean;login:number;forEpoch:string;ack:number;after:number;changes:Item[]};
 const fresh=():Space=>({v:1,rev:0,epoch:random(),enabled:false,login:0,clock:0,records:{},peers:{}});
 const blank=():Peer=>({epoch:"",through:0,ack:0,want:false,rev:0,login:0,read:0});
 const isSeq=(n:number)=>Number.isSafeInteger(n)&&n>=0&&n<2**48;
@@ -132,8 +133,8 @@ export function captureChat(s:Space,device:string,lines:ChatLine[]){
 export function captureLook(s:Space,device:string,value:Looks){
   if(s.enabled)put(s,device,"look",value);
 }
-export function viewSpace(s:Space){
-  return {enabled:s.enabled,login:s.login,look:s.enabled?s.records.look?.value as Looks|undefined:undefined,
+export function viewSpace(s:Space,device?:string,active?:(by:string)=>boolean){
+  return {...contentView(s,device,active),enabled:s.enabled,login:s.login,look:s.enabled?s.records.look?.value as Looks|undefined:undefined,
     peers:s.peers,lines:s.enabled?Object.values(s.records).filter(x=>x.k.startsWith("dm:")).map(x=>x.value as ChatLine)
       .filter(x=>x.expires>Date.now()):[],count:Object.keys(s.records).length};
 }
@@ -150,8 +151,14 @@ export function page(s:Space,device:string,target:string,budget=112000):Page{
   }
   return data;
 }
+export async function fullPage(replica:Awaited<ReturnType<typeof space>>,target:string,budget:number){
+  const {s,device,files}=replica;
+  const data=page(s,device,target,budget);
+  if(s.enabled&&s.media&&!s.paused)data.extra=await files.extra(device,s.peers[target]??blank(),budget-size(data.changes));
+  return data;
+}
 export function accept(s:Space,by:string,input:unknown){
-  fields(input,["forRev","rev","epoch","enabled","login","forEpoch","ack","after","changes"]);
+  fields(input,["forRev","rev","epoch","enabled","login","forEpoch","ack","after","changes",...(input&&typeof input==="object"&&"extra" in input?["extra"]:[])]);
   const q=input as Page;
   requireValue(id(q.epoch)&&(q.forEpoch===""||id(q.forEpoch))&&[q.forRev,q.rev,q.after,q.ack].every(isSeq)&&
     Number.isSafeInteger(q.login)&&q.login>=0&&q.login<Date.now()+5*60000&&typeof q.enabled==="boolean"&&
@@ -160,13 +167,15 @@ export function accept(s:Space,by:string,input:unknown){
   const p={...old};
   if(p.epoch!==q.epoch){
     if(old.epoch&&q.login<=old.login)return;
-    p.epoch=q.epoch;p.through=0;p.ack=0;p.rev=0;
+    p.epoch=q.epoch;p.through=0;p.ack=0;p.rev=0;p.got=0;p.seen=0;
   }
   if(q.rev<p.rev)return;
+  p.media=!!q.extra&&q.enabled;
   p.rev=q.rev;p.login=Math.max(p.login,q.login);p.want=q.enabled;
   if(q.forEpoch===s.epoch&&q.forRev===s.rev){
     requireValue(q.ack<=s.clock,fail);
     p.ack=Math.max(p.ack,q.ack);
+    if(s.enabled&&s.media&&q.enabled&&q.extra)receiveContent(s,p,by,q.extra);
     if(s.enabled&&q.after<=p.through){
       let last=q.after;
       for(const row of q.changes){
@@ -196,14 +205,19 @@ export async function space(session:AccountSession,profile:Profile,store:SpaceSt
   const initial=JSON.stringify(s),enabled=s.enabled;
   for(const [k,item] of Object.entries(s.records))if(k.startsWith("dm:")&&(item.value as ChatLine).expires<=Date.now())delete s.records[k];
   function check(){guard();requireValue(!store||store.getItem(key)===raw,"История устройств изменилась. Повторите обмен.");}
-  return {s,device,exists:raw!==null,check,async save(){
-    if(enabled!==s.enabled)s.rev++;
+  const media=s.media,files=fileStorage(session,profile,store,guard,key,s);
+  return {s,device,files,exists:raw!==null,check,async save(){
+    if(enabled!==s.enabled||!!media!==!!s.media)s.rev++;
+    files.prune();
     const body=JSON.stringify(s);
     if(body===initial&&raw!==null)return;
     requireValue(store&&size(s)<=2200000,big);
+    check();
+    await files.flush();
     const sealed=await communityData(session,profile,"write",body,"device-space");
     check();
     store.setItem(key,sealed);
+    await files.clean();
     if(typeof window!=="undefined"&&typeof CustomEvent==="function")window.dispatchEvent(new CustomEvent(changeEvent));
   }};
 }

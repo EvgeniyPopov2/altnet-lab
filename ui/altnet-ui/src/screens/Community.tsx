@@ -8,6 +8,7 @@ import type {Communities} from "../core/communities/useCommunities";
 import {ProfileMark,type OpenSite} from "../components/identity/ProfileCard";
 import ReputationControl from "../components/identity/ReputationControl";
 import {signPalettes} from "../design/callSigns";
+import {DeviceChannels} from "../components/identity/DeviceCopies";
 import RoomChannels from "./RoomChannels";
 import {roles,type Packet} from "../core/communities/rooms";
 import "./community.css";
@@ -176,6 +177,7 @@ export function CommunityRoom({row,hub,explore,video,contact,site}:{
     </article>
     {editing&&row.mine&&hub.owner.primary&&<CommunityEditor key={hub.owner.revision} profile={hub.profile} owner={hub.owner} edit={row}
       cancel={()=>edit(false)} done={id=>{edit(false);if(!id)explore();}}/>}
+    <DeviceChannels profile={hub.profile} owner={hub.owner} root={row.person.id} tag={row.tag}/>
     <RoomChannels key={hub.scope+row.id} hub={hub} row={row} owner={hub.owner}/>
     <article className="an-card">
       <header><BookOpen size={18}/><h2>Публикация владельца</h2></header>

@@ -79,12 +79,12 @@ export function readUnverified(token: string): unknown {
   for (const part of parts) requireValue(/^[A-Za-z0-9_-]+$/.test(part) && base64url.encode(base64url.decode(part))===part);
   return JSON.parse(fromBytes(base64url.decode(parts[1])));
 }
-export async function passwordLock(password: string, salt = random(16)): Promise<Lock> {
+export async function passwordLock(password: string, salt = random(16), forWrapping=false): Promise<Lock> {
   requireValue(typeof password === "string" && password.length >= 12 && password.length <= 256, "Пароль должен содержать от 12 до 256 символов.");
   binaryString(salt, 16);
   const material = await crypto.subtle.importKey("raw", bytes(password), "PBKDF2", false, ["deriveKey"]);
   const key = await crypto.subtle.deriveKey({ name:"PBKDF2", salt:Uint8Array.from(base64url.decode(salt)), iterations:ITERATIONS, hash:"SHA-256" },
-    material, { name:"AES-GCM", length:256 }, false, ["encrypt","decrypt"]);
+    material, { name:"AES-GCM", length:256 }, forWrapping, ["encrypt","decrypt"]);
   return { key, salt };
 }
 export function headerOf(token: string, typ: string, withPassword: boolean) {

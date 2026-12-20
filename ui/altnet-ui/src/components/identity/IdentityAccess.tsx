@@ -1,3 +1,4 @@
+import QuickAccess from "./QuickAccess";
 import {CheckQr,CheckInput} from "./PairCamera";
 import {HelpEntry,RecentCards} from "./RecoveryTeam";
 import { DeviceQr, InvitationQrReader } from "./InvitationQr";
@@ -27,6 +28,7 @@ export default function IdentityAccess({ locked, saved }: {locked:boolean; saved
   if (locked) return <section className="id-panel" aria-label="Вход в AltNet">
     <header><LockKeyhole/><h2>Открыть учётную запись</h2></header>
     <p>Один пароль открывает обе карточки на этом устройстве.</p>
+    <QuickAccess/>
     <IdentityForm action="unlock" label="Войти" run={v => accountService.unlock(v.password)}>
       <Field name="password" label="Пароль" password="current"/></IdentityForm>
     <details><summary>Забыли пароль?</summary><p>Откройте AltNet на новом устройстве или в отдельной чистой установке. В разделе «Профиль» выберите «Восстановить из копии». Понадобятся резервный файл и отдельный код. Если помощь настроена заранее, выберите «Восстановить с помощью». Сохраните текущую установку и локальную переписку.</p></details>

@@ -1,4 +1,5 @@
 import {useReplica} from "./useReplica";
+import {CopyDownload} from "./DeviceCopies";
 import {captureChat} from "../../core/identity/deviceSpace";
 import {prioritizeViewing} from "../../core/identity/keeperAvailability";
 import LocalSiteFrame from "../LocalSiteFrame";
@@ -73,6 +74,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       .catch(()=>inform("Не удалось сохранить историю для других устройств."));
   },[profile,device,issuer,sharing,rows]);
   const mirrored=sharing?replica.data?.lines.filter(x=>x.contact===issuer&&x.device===device&&!rows.some(r=>r.id===x.id))??[]:[];
+  const copies=replica.data?.files.filter(f=>f.scope===scope&&f.contact===issuer&&f.device===device&&!rows.some(r=>r.id===f.id))??[];
   const [offline,setOffline]=useState(false), [busy,setBusy]=useState("");
   const [progress,setProgress]=useState<ProgressState>();
   const [local,setLocal]=useState<{id:string;result:LocalSave}>();
@@ -314,10 +316,14 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     {mirrored.length>0&&<div className="cf-history" aria-label="На других устройствах">
       {mirrored.sort((a,b)=>a.expires-b.expires).map(item=><div key={item.id} className="cf-row" data-synced-message="">
         <div><strong>{item.sent?"От вас":"Для вас"}</strong>
-          <p dir="auto">{item.text}</p><small>С другого устройства{item.note?"":" · вложение осталось там"}</small></div>
+          <p dir="auto">{item.text}</p><small>С другого устройства{item.note||copies.some(f=>f.id===item.id)?"":" · вложение ещё не получено"}</small></div>
       </div>)}
     </div>}
-    {!rows.length&&!mirrored.length&&!busy&&!offline&&<small>Вложений пока нет</small>}
+    {copies.map(f=><div className="cf-row" key={f.by+f.id}>
+      <div><small>{f.sent?"От вас":"Для вас"} · с другого устройства</small>
+        {!!f.caption&&!mirrored.some(m=>m.id===f.id)&&<p dir="auto">{f.caption}</p>}
+        <CopyDownload profile={profile} file={f}/></div></div>)}
+    {!copies.length&&!rows.length&&!mirrored.length&&!busy&&!offline&&<small>Вложений пока нет</small>}
     <div className="cf-history">{[...rows].sort((a,b)=>a.expires-b.expires).map(item=>{
       const done=item.count*PART>=item.size;
       const receiving=busy===item.id&&progress?.stage==="receive";

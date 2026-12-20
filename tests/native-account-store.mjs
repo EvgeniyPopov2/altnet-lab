@@ -25,6 +25,42 @@ function host() {
   vm.runInContext("localDatabase = () => db; localOperation = () => panic;",ctx);
   return {sqlite,ctx,run: code=>vm.runInContext(code,ctx)};
 }
+test("Linux fingerprint requires matching system result and original foreground panel",async()=>{
+  const {sqlite,ctx,run}=host();
+  try{
+    ctx.crypto=globalThis.crypto;
+    ctx.enc=bytes=>Buffer.from(bytes).toString("base64url");
+    run(`
+      const testWindow={crypto},testPanel={ownerDocument:{defaultView:testWindow}};
+      let matched=true,foreground=true,panicState=false;
+      const message={target:testPanel,data:{inner:4,gesture:true}};
+      this.Services={focus:{activeWindow:testWindow}};
+      this.ChromeUtils={base64URLEncode:enc,importESModule:()=>({Subprocess:{call:async args=>{
+        if(args.command!=="/usr/bin/fprintd-verify"||args.arguments.length)throw Error();
+        let done=false;
+        return {stdin:{close(){}},stdout:{readString(){
+          if(done)return "";
+          done=true;return matched?"Verify result: verify-match (done)":"Verify result: verify-no-match (done)";
+        }},wait:()=>({exitCode:0}),kill(){}};
+      }}})};
+      hasAccountRecord=()=>true;
+      voiceReady=()=>foreground;
+      readPolicy=()=>({panic:panicState});
+    `);
+    const add=()=>run("localFingerprint(message,[{op:'add',key:''}])");
+    const verify=()=>run("localFingerprint(message,[{op:'read',key:token}])");
+    run("message.data.gesture=false");await assert.rejects(add());
+    run("message.data.gesture=true;matched=false");await assert.rejects(add());
+    run("matched=true");
+    const [factor]=await add();
+    ctx.token=ctx.enc(new Uint8Array(factor,0,32));
+    assert.deepEqual((await verify())[0],factor);
+    run("foreground=false");await assert.rejects(verify());
+    run("foreground=true;panicState=true");await assert.rejects(verify());
+    run("panicState=false;message.data.inner++");await assert.rejects(verify());
+    assert.throws(()=>run("deviceReplicaRecord('altnet.device-part.v1.invalid')"));
+  }finally{sqlite.close();}
+});
 test("native SQLite preserves former entries, rejects stale/invalid writes, and closes legacy gate on error", () => {
   const {sqlite,ctx,run}=host();
   try {

@@ -1,4 +1,4 @@
-import {describe,expect,it} from "vitest";
+import {describe,expect,it,vi} from "vitest";
 import {base64url} from "jose";
 import {createAccount,invitation,lockAccount,ownDeviceSyncKey,ownTorMeeting,unlockAccount} from "./account";
 import {AccountService,readBook} from "./accountService";
@@ -58,7 +58,9 @@ describe("Автообмен анонимных профилей через Tor"
     const row=(await a.read())!,peer=(await b.read())!;
     const A=await unlockAccount(row.vault,password),B=await unlockAccount(peer.vault,password);
     const ctl=new AbortController(),stage=AccountService.stageTorDevice;
-    const offer=await stage(A,row,bid,null,null,ctl.signal);
+    // Privileged Gecko workers have no DOM timer globals. The temporary service must still close.
+    vi.stubGlobal("clearTimeout",undefined);
+    const offer=await stage(A,row,bid,null,null,ctl.signal).finally(()=>vi.unstubAllGlobals());
     expect(offer.packet).toMatch(/^alt-device-sync-v2\./);
     expect(offer.packet).not.toContain("Карта");
     await expect(stage(B,peer,aid,offer.packet+"x",null,ctl.signal)).rejects.toThrow();

@@ -12,3 +12,13 @@
 .id-replica footer details{margin:0;padding:0;border:0}
 .id-replica footer details[open]{flex-basis:100%}
 .id-camera{display:grid;justify-items:center;gap:9px;padding-block:8px}.id-camera video{width:min(100%,390px);max-height:42vh;border-radius:12px}
+
+.id-copy-rooms{margin:12px auto;width:100%;max-width:48rem;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:14px;padding:12px;text-align:left;overflow-wrap:anywhere;box-sizing:border-box;font-size:14px}
+.id-copy-rooms summary{cursor:pointer;font-weight:600;line-height:1.55}
+.id-copy-rooms details{padding:10px 0;border-top:1px solid color-mix(in srgb,currentColor 14%,transparent)}
+.id-copy-rooms p{font-size:14px;line-height:1.5;margin:6px 0}
+.id-copy-rooms input{width:100%;padding:8px;margin:6px 0 12px;color:inherit;background:transparent;border:1px solid currentColor;border-radius:8px;box-sizing:border-box}
+.id-copy-rooms small{font-weight:400;opacity:.8}
+.id-copy-download,.id-copy-download button{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px}
+.id-copy-download button{cursor:pointer;color:inherit;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:9px;padding:7px 10px;background:color-mix(in srgb,currentColor 6%,transparent)}
+.id-copy-download button:hover{background:color-mix(in srgb,currentColor 12%,transparent)}

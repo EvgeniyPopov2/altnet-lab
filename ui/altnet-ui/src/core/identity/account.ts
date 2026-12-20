@@ -242,7 +242,10 @@ export async function fastSyncKeys(session:AccountSession, contacts:Persona[]) {
   } finally {secret.fill(0);}
 }
 export async function unlockAccount(vault:string,password:string) {
-  const lock=await lockOf(VAULT,vault,password);
+  return unlockWithKey(vault,await lockOf(VAULT,vault,password));
+}
+export async function unlockWithKey(vault:string,lock:Lock) {
+  requireValue(!lock.key.extractable&&headerOf(vault,VAULT,true).salt===lock.salt);
   return sessionFor(JSON.parse(await open(VAULT,vault,lock.key,true)),lock);
 }
 // Перечитываем результат нативной правки без передачи пароля в панель.
@@ -298,7 +301,7 @@ export async function roomExchange(session:AccountSession,profile:Profile,peer:P
   owned(session);
   return result;
 }
-export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"|"channel-history"|"keeper-groups"|"profile-mail"|"external-mail"|"recovery-parts"|"device-space"="communities") {
+export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"|"channel-history"|"keeper-groups"|"profile-mail"|"external-mail"|"recovery-parts"|"device-space"|"device-part"="communities") {
   const key=base64url.decode(owned(session).local.storageKey);
   const type="altnet-"+kind+"-"+profile+"-v1+jwe";
   try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}

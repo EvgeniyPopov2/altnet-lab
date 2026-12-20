@@ -1,12 +1,14 @@
+import {QuickLock,type Method} from "./quickLock";
 import {active,applyEdit,checkedStore,emptyRooms,hasRoom,hosted,mergeLetter,samePeer,snapshotFor,
   activate,boardFrom,enqueueText,readyPacket,receiveBatch,streamFor,type Board,type Batch,
   type Edit,type Packet,type Peer,type Store,type Mirror} from "../communities/rooms";
 import {changeKeeper,hello,keeperFor,makeMirror,mirrorReady,receiveMirror,sentMirror} from "../communities/keepers";
-import {directory,readMemberships,type Membership} from "../communities/directory";
+import {captureChannels} from "./deviceContent";
+import {directory,readAnnouncement,readMemberships,type Membership} from "../communities/directory";
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
 import * as cryptoAccount from "./account";
-import {accept as acceptSpace,page as spacePage,space,viewSpace,type Space,type SpaceStore} from "./deviceSpace";
+import {accept as acceptSpace,fullPage,space,viewSpace,type Space,type SpaceStore} from "./deviceSpace";
 import type {FinishHelp,Helper,RecoveryMode} from "./recoveryParts";
 type RecoveryEntry={owner:string;mode:RecoveryMode;plan:string;created:number;callsign:string;packet:string};
 import type {Challenge,Introduction,MailPeer} from "./mailIntroduction";
@@ -228,7 +230,25 @@ export class AccountService {
     }
     return this.reading;
   };
+  private readonly quick=new QuickLock();
+  quickStatus=()=>this.quick.status();
+  disableQuick=()=>this.quick.clear();
+  async configureQuick(password:string,pin?:string){
+    const live=this.requireLive(),signal=this.begin();
+    if(nativePanel()&&this.syncProfile()!=="fast")throw Error("Для хранилища Tor нужен полный пароль.");
+    await this.quick.configure(live.row.vault,password,pin,signal,()=>this.fresh(live,signal));
+  }
+  lockScreen=()=>{
+    this.requireLive();
+    if(nativePanel()&&this.syncProfile()!=="fast")throw Error("Для хранилища Tor нужен полный пароль.");
+    this.quick.suspend();
+    this.closeAccount();
+  };
   lock = () => {
+    this.quick.clear();
+    this.closeAccount();
+  };
+  private closeAccount() {
     this.anonymousViews=[];
     this.generation.abort();
     this.preparedReputation=undefined;
@@ -358,19 +378,23 @@ export class AccountService {
     await this.save(made.session,made.vault,empty(),0,signal);
     return {backup:made.backup,recoveryCode:made.recoveryCode};
   }
-  async unlock(password:string) {
+  async unlock(password:string,method?:Method) {
     const signal = this.begin(); this.watch();
     if(this.opening)throw Error("Вход уже выполняется.");
     this.opening=signal;
     let session:Session|undefined, revision:number|null=null;
     try {
+      if(this.live)throw Error("Сеанс уже открыт.");
+      if(method&&nativePanel()&&this.syncProfile()!=="fast")throw Error("Введите пароль хранилища Tor.");
+      const key=method?await this.quick.release(method,password,signal):undefined;
+      this.guard(signal);
       revision=nativePanel()?await requestAccountUnlock():null;
       this.guard(signal);
       const row = await this.store.read();
       this.guard(signal);
       if (!row) throw new Error("Учётная запись ещё не создана.");
       if(revision!==null && row.revision!==revision)throw Error("Учётная запись изменилась во время входа.");
-      session = await cryptoAccount.unlockAccount(row.vault,password);
+      session = key?await cryptoAccount.unlockWithKey(row.vault,key):await cryptoAccount.unlockAccount(row.vault,password);
       const live = await readBook(session,row);
       this.guard(signal);
       const current = await this.store.read();
@@ -378,6 +402,7 @@ export class AccountService {
       if (current?.revision !== row.revision || current.vault !== row.vault || current.book !== row.book ||
           current.reputation !== row.reputation || (revision!==null && !torSessionOpen()))
         throw new Error("Хранилище изменилось во время открытия.");
+      if(!method)this.quick.clear();
       this.setLive(live);
     } catch(error) {
       if(session)cryptoAccount.lockAccount(session);
@@ -986,6 +1011,16 @@ export class AccountService {
       const visible={...state,inbox:state.inbox.filter(l=>{
         try{contact(l);return true;}catch{return false;}
       })};
+      if(updated!==null&&(!command||state!==old)){
+        await this.deviceSpace(profile,(s,by)=>{
+          guard();
+          captureChannels(s,by,visible,owner,(id,tag)=>{
+            const p=id===owner?(person.primary?person:undefined):person.contacts.find(c=>c.id===id);
+            return p?.showcase?.items.map(readAnnouncement).find(a=>a?.tag===tag)?.name;
+          });
+        }).catch(()=>window.dispatchEvent(new Event("altnet:copy-paused")));
+        guard();
+      }
       if(!envelope)return {state:visible};
       const {token,peer,tag,packet}=envelope;
       const automatic=packet.kind==="mirror"||packet.kind==="chat"||packet.kind==="board"&&packet.chat!==undefined;
@@ -1198,6 +1233,7 @@ export class AccountService {
   async changePassword(currentPassword:string, newPassword:string) {
     if (nativePanel()) throw Error("Для изменения пароля используйте системное окно AltNet.");
     const signal=this.begin(), live=this.requireLive();
+    this.quick.clear();
     const next=await cryptoAccount.changeAccountPassword(live.session,live.row.vault,currentPassword,newPassword);
     this.guard(signal);
     await this.save(next.session,next.vault,live.book,live,signal);
@@ -1508,6 +1544,22 @@ export class AccountService {
     const storage=this.spaceStore??(typeof window!=="undefined"?window.localStorage:undefined);
     return space(live.session,profile,storage,guard);
   }
+  async deviceAttachment(profile:Profile,by:string,id:string,index?:number){
+    const live=this.requireLive(),signal=this.begin();
+    const linked=()=>live.session.personas[profile].devices.some(d=>d.id===by&&!d.revoked&&by!==live.session.deviceIds[profile]);
+    if(!linked())throw Error(closed);
+    const copy=await this.replica(live,profile,signal);
+    const file=await copy.files.download(by,id,index);
+    await this.fresh(live,signal);
+    // An unrelated acknowledgement may have arrived during scanning. Revalidate this file and consent.
+    const current=await this.replica(live,profile,signal);
+    const k=by+":"+id,f=current.s.files?.[k];
+    current.check();
+    if(!current.s.enabled||!current.s.media||!f||f.expires<=Date.now()||
+       JSON.stringify(f)!==JSON.stringify(copy.s.files?.[k])||
+       f.scope==="mail"&&JSON.stringify(current.s.records["mail:"+id]?.value)!==JSON.stringify(copy.s.records["mail:"+id]?.value))throw Error(closed);
+    return file;
+  }
   async deviceSpace(profile:Profile,edit?:(s:Space,device:string)=>void){
     const signal=this.begin(),initial=this.requireLive(),device=initial.session.deviceIds[profile];
     const work=this.spaceWrites.then(async()=>{
@@ -1523,7 +1575,7 @@ export class AccountService {
             throw error;
           }
         }
-        return viewSpace(replica.s);
+        return viewSpace(replica.s,device,by=>live.session.personas[profile].devices.some(d=>d.id===by&&!d.revoked));
       }
     });
     this.spaceWrites=work.then(()=>{},()=>{});
@@ -1561,7 +1613,7 @@ export class AccountService {
         const bytes=new TextEncoder().encode(JSON.stringify([card,reconciled.documents,own])).length;
         const packet=await sealDeviceSyncPacket(profile,card,live.session.deviceIds[profile],
           recipient,reconciled.documents,key,claims=>cryptoAccount.signOwnDeviceSyncPacket(live.session,profile,claims),
-          own,replica.exists?spacePage(replica.s,replica.device,recipient,Math.min(112000,157000-bytes)):undefined);
+          own,replica.exists?await fullPage(replica,recipient,Math.min(112000,157000-bytes)):undefined);
         const version=await this.ownVersionFor(live,profile);
         replica.check();
         await this.fresh(live,signal);

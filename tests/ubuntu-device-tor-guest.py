@@ -139,6 +139,7 @@ def save_identity(browser,setup):
           return f.replica(arguments[0],arguments[1],null);
         """,item['row']['vault'],setup.get('index',1))
         assert browser.panel("win.localStorage.setItem(args[0],args[1]);return win.localStorage.getItem(args[0])===args[1];",row['name'],row['value'])
+        assert browser.panel("for(const [k,v] of Object.entries(args[0]))win.localStorage.setItem(k,v);return true;",row["parts"])
         Path(os.environ["HOME"]).joinpath("synthetic-slot").write_text(row["name"])
     assert browser.panel("return (await win.altNetRecords.batch('altnet-account-v1',[{op:'put',key:'current',value:{expected:0,next:args[0]}}]))[0]===true;",item.pop('row'))
     return item
@@ -181,6 +182,8 @@ def run():
                         phase='replica'
                         slot=Path(os.environ["HOME"]).joinpath("synthetic-slot").read_text()
                         sealed=browser.panel("""return {
+                            parts:Object.fromEntries(Array.from({length:win.localStorage.length},(_,i)=>win.localStorage.key(i))
+                              .filter(k=>k?.startsWith("altnet.device-part.v1.")).map(k=>[k,win.localStorage.getItem(k)])),
                             value:win.localStorage.getItem(args[0]),
                             mail:win.localStorage.getItem(args[0].replace('device-space','profile-mail')),
                             vault:(await win.altNetRecords.batch('altnet-account-v1',[{op:'read',key:'current'}]))[0].vault,
@@ -190,8 +193,8 @@ def run():
                         m['begin_identity'](browser,(root/'device-fixture.js').read_text(encoding='utf-8'))
                         info=browser.script(ws['WINDOW']+"""
                           const f=w.__seedMail;delete w.__seedMail;
-                          return f.replica(arguments[0],0,arguments[1],arguments[2]);
-                        """,sealed['vault'],sealed['value'],sealed['mail'])
+                          return f.replica(arguments[0],0,arguments[1],arguments[2],arguments[3]);
+                        """,sealed['vault'],sealed['value'],sealed['mail'],sealed['parts'])
                         send(status='replica',info={**info,'alert':sealed['alert'],'amber':sealed['amber']})
                         continue
                     if op=='dismiss':

@@ -1,5 +1,9 @@
+import {captureChannels,captureFile,chunk} from "./deviceContent";
+import * as nativeRecords from "../nativeWorkspaceRecords";
+import {fileDigest} from "./attachmentCrypto";
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-import {AccountService,type Profile} from "./accountService";
+import {packLetter} from "../mail/letter";
+import {accountService,AccountService,type Profile} from "./accountService";
 import type {AccountStore,StoredAccount} from "./accountStore";
 import {accept,captureChat,captureLook,collectMail,mergeMail,page,type Space} from "./deviceSpace";
 import {defaults,checkStorage,uid} from "../mail/organizer";
@@ -15,7 +19,7 @@ beforeEach(()=>{
     getItem:(k:string)=>fake.get(k)??null,setItem:(k:string,v:string)=>fake.set(k,v),removeItem:(k:string)=>fake.delete(k)}}));
   vi.stubGlobal("BroadcastChannel",undefined);
 });
-afterEach(()=>{vi.unstubAllGlobals();});
+afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();});
 function client(){
   let stored:StoredAccount|null=null;
   const store:AccountStore={read:async()=>structuredClone(stored),write:async(rev,next,signal)=>{
@@ -112,6 +116,102 @@ describe("личные устройства",()=>{
     s.enabled=true;collectMail(s,by,edited);
     expect(mergeMail(s,edited).drafts[0].text).toBe("Изменено в паузе");
   });
+  it("экран, таймер, пароль, паника и пять ошибок",async()=>{
+    const a=client();
+    await a.register(opts);
+    const identity=id(a);
+    await expect(a.configureQuick(password+"!", "127203")).rejects.toThrow();
+    await expect(a.configureQuick(password,"123")).rejects.toThrow();
+    expect(a.quickStatus().until).toBe(0);
+    await a.configureQuick(password,"127203");
+    a.lockScreen();
+    expect(a.getSnapshot().profiles).toBeUndefined();
+    await expect(a.unlock("999998","pin")).rejects.toThrow();
+    await a.unlock("127203","pin");
+    expect(id(a)).toBe(identity);
+    a.lockScreen();
+    for(let i=0;i<5;i++)await expect(a.unlock("999998","pin")).rejects.toThrow();
+    await expect(a.unlock("127203","pin")).rejects.toThrow();
+    await a.unlock(password);await a.configureQuick(password,"127203");a.lockScreen();
+    const clock=vi.spyOn(Date,"now").mockReturnValue(Date.now()+16*60000);
+    try{await expect(a.unlock("127203","pin")).rejects.toThrow();}finally{clock.mockRestore();}
+    await a.unlock(password);await a.configureQuick(password,"127203");a.lockScreen();
+    window.dispatchEvent(new Event("altnet:security-error"));
+    await expect(a.unlock("127203","pin")).rejects.toThrow();
+    await a.unlock(password);await a.configureQuick(password,"127203");a.lock();
+    await expect(a.unlock("127203","pin")).rejects.toThrow();
+    await a.unlock(password);expect(id(a)).toBe(identity);
+  },30000);
+  it("копии по согласию, докачка, удаление, проверка и изоляция отозванного устройства",async()=>{
+    const a=client(),b=client();
+    await a.register(opts);await join(a,b);
+    await enable(a);await enable(b);
+    const data=new Uint8Array(chunk+12).fill(65),cid=await fileDigest(data);
+    const root=me(a).id,source=id(a);
+    const room={tag:"c0123456789abcde",seq:2,members:[],channels:[{id:1,name:"Альфа",min:"reader" as const}],
+      posts:[{id:1,channel:1,author:"Я",text:"План на завтра"}]};
+    await a.deviceSpace(current,(s,d)=>{
+      s.media=true;
+      captureChannels(s,d,{hosted:[room],inbox:[],sent:0},root,()=>"Станция");
+      captureFile(s,d,{id:contact,kind:"txt",size:data.length,contact,device:contact,scope:"dm",sent:true,caption:"Тест",expires,cid},data);
+    });
+    await send(b,a);await send(a,b);
+    expect((await b.deviceSpace(current)).files).toEqual([]);
+    await b.deviceSpace(current,s=>{s.media=true;});
+    await send(b,a);
+    const first=await send(a,b);
+    expect((await b.deviceSpace(current)).files[0].parts).toBe(1);
+    expect((await b.deviceSpace(current)).channels[0].posts).toEqual(room.posts);
+    await b.receiveOwnDevicePacket(current,source,first);
+    await expect(b.deviceAttachment(current,source,contact)).rejects.toThrow();
+    b.lock();await b.unlock(password);
+    await send(b,a);await send(a,b);
+    expect((await b.deviceSpace(current)).files[0].parts).toBe(2);
+    expect(Array.from(fake.values()).join()).not.toContain("План на завтра");
+    const api=vi.fn().mockResolvedValue(["blocked"]);
+    const bridge=vi.spyOn(nativeRecords,"workspaceRecords").mockReturnValue({linuxSites:true,batch:api});
+    await expect(b.deviceAttachment(current,source,contact)).rejects.toThrow("не пройдена");
+    api.mockResolvedValue([data.buffer]);
+    expect((await b.deviceAttachment(current,source,contact)).size).toBe(data.length);
+    bridge.mockRestore();
+    current="anon";expect((await b.deviceSpace(current)).files).toEqual([]);current="fast";
+    await a.deviceSpace(current,(s,d)=>captureChannels(s,d,{hosted:[],inbox:[],sent:0},root,()=>"Станция"));
+    await send(b,a);await send(a,b);
+    expect((await b.deviceSpace(current)).channels).toEqual([]);
+    const names=[...fake.keys()].filter(k=>k.startsWith("altnet.device-part."));
+    expect(names).toHaveLength(4);
+    fake.set(names[3],fake.get(names[1])!);
+    await expect(b.deviceAttachment(current,source,contact)).rejects.toThrow();
+    await a.revokePair(current,id(b));
+    await expect(a.prepareOwnDevicePacket(current,id(b))).rejects.toThrow();
+  },30000);
+  it("письмо с очищенным файлом, повторная проверка и удаление на обоих устройствах",async()=>{
+    const a=client(),b=client();
+    await a.register(opts);await join(a,b);
+    for(const device of [a,b])await device.deviceSpace(current,s=>{s.enabled=true;s.media=true;});
+    const scan=vi.fn().mockResolvedValueOnce([new TextEncoder().encode("safe").buffer]).mockResolvedValueOnce(["blocked"])
+      .mockResolvedValueOnce([new TextEncoder().encode("rechecked").buffer]);
+    vi.spyOn(nativeRecords,"workspaceRecords").mockReturnValue({linuxSites:true,batch:scan});
+    vi.spyOn(accountService,"uploadSignal").mockReturnValue(new AbortController().signal);
+    const {letter,data}=await packLetter("Файл","Текст",[new File(["secret"],"hidden.txt",{type:"text/plain"})],()=>{});
+    const src=empty(),cid=await fileDigest(data);
+    src.rows.push({id:contact,issuer:contact,device:contact,sent:false,read:false,expires,...letter});
+    await a.deviceSpace(current,(s,d)=>{
+      captureFile(s,d,{id:contact,kind:"mail",contact,device:contact,scope:"mail",sent:false,
+        cid,caption:"v1",size:data.length,expires},data);
+      collectMail(s,d,src);
+    });
+    data.fill(0);
+    await send(b,a);await send(a,b);
+    const file=()=>b.deviceAttachment(current,id(a),contact,0);
+    await expect(file()).rejects.toThrow("не выдан");
+    expect(await (await file()).text()).toBe("rechecked");
+    expect(scan).toHaveBeenCalledTimes(3);
+    await a.deviceSpace(current,(s,d)=>collectMail(s,d,empty(),src));await send(a,b);
+    expect((await b.deviceSpace(current)).files).toEqual([]);
+    await expect(file()).rejects.toThrow();
+    expect([...fake.keys()].filter(k=>k.includes("device-part"))).toHaveLength(0);
+  },30000);
   it("старое согласие и чужой автор не проходят проверку",()=>{
     const s:Space={v:1,epoch:"a".repeat(43),enabled:true,rev:1,login:1,clock:0,records:{},peers:{}};
     const t={...s,epoch:"b".repeat(43),peers:{},records:{}};

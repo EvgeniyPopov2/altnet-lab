@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { ArrowRight, KeyRound, LockKeyhole, Pencil, Radio, VenetianMask } from "lucide-react";
 import { accountService, type AccountSnapshot } from "../../core/identity/accountService";
 import type { PrivacyProfile } from "../../core/policy/types";
+import QuickAccess from "./QuickAccess";
 import IdentityAccess, { BackupNotice, type RecoveryKit } from "./IdentityAccess";
 import IdentityContacts from "./IdentityContacts";
 import IdentityDevices from "./IdentityDevices";
@@ -58,6 +59,7 @@ export default function IdentityPanel({ account, profile, changeProfile, invitat
         {profile==="anon" && torOpen && <p className="id-note" role="status" data-tor-vault="open">Хранилище ключей Tor открыто на этом устройстве.</p>}
       </section>
       <IdentityContacts key={"contacts-"+profile+persona.id+invitation.sequence} profile={profile} persona={persona} initialCard={invitation.value} onInvitationHandled={onInvitationHandled} onOpenSite={onOpenSite}/>
+      {(!nativePanel()||profile==="fast")?<QuickAccess setup closed={()=>setBackup(null)}/>:<p className="id-note">Для хранилища Tor нужен полный пароль. Быстрый вход доступен в быстрой карточке.</p>}
       <section className="id-panel" aria-label="Пароль учётной записи">
         <h3>Пароль учётной записи</h3>
         <p>Пароль открывает обе карточки на этом устройстве.</p>

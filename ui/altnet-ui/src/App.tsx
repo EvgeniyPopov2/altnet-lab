@@ -39,6 +39,7 @@ import CallWindow, { type CallWindowModel } from "./components/rtc/CallWindow";
 import VoiceVideoSettingsModal from "./components/settings/VoiceVideoSettingsModal";
 import { accountService } from "./core/identity/accountService";
 import IdentityPanel, { IdentityWelcome } from "./components/identity/IdentityPanel";
+import {DeviceChannels} from "./components/identity/DeviceCopies";
 import {SessionNotice} from "./components/identity/ReplicaSettings";
 import { VerifiedContact } from "./components/identity/IdentityContacts";
 import { ProfileMark } from "./components/identity/ProfileCard";
@@ -800,7 +801,8 @@ export default function App() {
               {section==="servers"&&!selectedServer&&<div className="an-explore cm-empty"><Compass size={32}/>
                 <h1>{serverList.length?"Выберите сервер":"Мои серверы"}</h1>
                 <p>Откройте «Путешествия», чтобы найти сообщество или создать своё.</p>
-                <button className="cm-btn cm-primary" onClick={openExplore}>Найти сообщество</button></div>}
+                <button className="cm-btn cm-primary" onClick={openExplore}>Найти сообщество</button>
+                {communities.owner&&<DeviceChannels key={communities.scope} profile={profile} owner={communities.owner}/>}</div>}
               {section==="servers"&&selectedServer?.community&&<CommunityRoom key={communities.scope+selectedServer.id}
                 row={selectedServer.community} hub={communities} explore={openExplore} video={()=>openVideo(selectedServer.id)}
                 contact={()=>{setTrustedDmId(selectedServer.community!.person.id);openMessages();setMobilePanelOpen(false);}}

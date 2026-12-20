@@ -86,7 +86,7 @@ def main(dist,out,installed_manifest=None,linked=False):
                 data=[receive(n,'replica')['info'] for n in nodes]
                 log(data)
                 if all(r['ok'] and r['login'] and r['peers']>=len(expect)-1 and (restart or r['alert']) and r['amber']
-                       and r['accent'] and expect.issubset(r['received']) and expect.issubset(r['mail']) for r,expect in zip(data,wanted)):
+                       and r['accent'] and expect.issubset(r['received']) and expect.issubset(r['mail']) and expect.issubset(r['checked']) for r,expect in zip(data,wanted)):
                     if restart and not all(r['alert'] for r in data[:2]):
                         time.sleep(5)
                         continue
@@ -119,6 +119,7 @@ def main(dist,out,installed_manifest=None,linked=False):
         if linked:
             verify_replica(True)
             checks['replicaAfterRestart']=True
+            checks['allChannelPostsAndFileContentsAfterRestart']=True
         if installed:
             action(c,'showcase')
             checks['showcaseAfterRestart']=True
@@ -129,6 +130,11 @@ def main(dist,out,installed_manifest=None,linked=False):
         action(a,'restart')
         until([a,b],lambda rows:synced(rows) and rows[0]['enabled']==1 and all(r['custom'] for r in rows))
         checks['disabledAfterRestart']=True
+        if linked:
+            # The last restart can put a new sign-in notification over the lock button.
+            # Acknowledge it with a real click before checking the final lock in every guest.
+            for n in nodes:guests[n].send(dict(op='dismiss'))
+            for n in nodes:receive(n,'done')
         for n in nodes:guests[n].send({'op':'finish'})
         for n in nodes:receive(n,'finished');guests[n].finish()
         checks['allClosed']=True

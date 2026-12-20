@@ -187,6 +187,8 @@ export function backgroundMailbox(vault){return mailboxes.get(vault);}
 // Пароля и функций панели в области видимости выданного сеанса нет.
 function replicaTransaction(guard){
   let key,prior,pending;
+  const parts=new Map(),dropped=new Set();
+  const part=name=>/^altnet\.device-part\.v1\.[a-f0-9]{64}$/.test(name);
   const access=(...args)=>{
     guard();
     if(typeof ChromeUtils==="undefined")return null;
@@ -194,13 +196,23 @@ function replicaTransaction(guard){
   };
   return {
     getItem(name){
+      if(part(name))return parts.get(name)??access(name);
       if(key===undefined){key=name;prior=access(name);}
       requireState(key===name&&access(name)===prior);
       return pending??prior;
     },
-    setItem(name,value){requireState(key===name);pending=value;},
+    setItem(name,value){
+      if(part(name)){requireState(parts.size<2);parts.set(name,value);return;}
+      requireState(key===name);pending=value;
+    },
+    removeItem(name){requireState(part(name));dropped.add(name);},
     flush(){
-      if(pending!==undefined)access(key,prior,pending);
+      if(pending!==undefined){
+        requireState(access(key)===prior);
+        for(const [name,value] of parts)access(name,access(name),value);
+        access(key,prior,pending);
+        for(const name of dropped)access(name,access(name),null);
+      }
       if(key!==undefined)requireState(access(key)===(pending??prior));
     }
   };

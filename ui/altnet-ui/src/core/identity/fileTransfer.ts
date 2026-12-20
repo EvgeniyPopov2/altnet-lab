@@ -1,3 +1,4 @@
+import {captureFile} from "./deviceContent";
 import {packLetter,unpackLetter,type Routing} from "../mail/letter";
 import {keeperAvailability,parseKeeperIndex,type IndexRow} from "./keeperAvailability";
 import {readRanges,routeLoad,type ReadSlots} from "./rangeReader";
@@ -43,6 +44,22 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   const api=workspaceRecords();
   if(!api?.linuxSites)throw Error("Для передачи нужен установленный клиент Ubuntu.");
   const guard=()=>{signal.throwIfAborted();check();backup?.check();};
+  async function mirror(source:Descriptor|{id:string;header:string},data:Uint8Array<ArrayBuffer>,sent:boolean){
+    if(!data.length)return;
+    try{
+      guard();
+      const meta="header" in source?await box.inspect(source.id,source.header,true):source;
+      if(meta.delivery?.note||meta.kind==="film"||meta.kind==="webm")return;
+      await accountService.deviceSpace(profile,(s,by)=>{
+        guard();
+        captureFile(s,by,{id:meta.id,contact:issuer,device,scope,kind:meta.kind,size:meta.size,cid:meta.cid,
+          sent,caption:meta.delivery?.caption??"",expires:meta.expires},data);
+      });
+    }catch{
+      // The transport commit already succeeded. Never re-send because a local copy could not be cached.
+      if(typeof window!=="undefined"&&window.dispatchEvent)window.dispatchEvent(new Event("altnet:copy-paused"));
+    }
+  }
   function network(){
     if((scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
   }
@@ -507,7 +524,11 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       }
       if(await fileDigest(data)!==meta.cid)throw Error("Контрольная сумма вложения не совпадает.");
       guard();
-      if(meta.kind==="mail")return await unpackLetter(data,guard,index);
+      if(meta.kind==="mail"){
+        const message=await unpackLetter(data,guard,index);
+        if(message.letter.files.length)await mirror(meta,data,false);
+        guard();return message;
+      }
       progress("check",total,total);
       // Входящий файл никогда не становится ссылкой на скачивание до локальной
       // проверки. Сканирование и пересборка выполняются даже при полном кэше.
@@ -516,6 +537,8 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       if(clean==="blocked")throw Error("Проверка отклонила вложение. Файл не выдан.");
       if(!(clean instanceof ArrayBuffer)||!clean.byteLength||clean.byteLength>MAX_FILE)
         throw Error("Нет подтверждения локальной проверки. Проверьте базы ClamAV.");
+      await mirror(meta,data,false);
+      guard();
       return new File([clean],"altnet-"+id.slice(0,8)+"."+meta.kind,{type:kinds[meta.kind],lastModified:0});
     }finally{if(stream&&!keep)await stream.close();if(data.byteLength)data.fill(0);}
   }
@@ -644,6 +667,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         const {job,record}=await assign(encrypted.bytes.byteLength,encrypted.id);
         await update("send",{...encrypted,...job});
         record?.();
+        if(copy)await mirror(encrypted,raw,true);
         return encrypted.id;
       }finally{raw.fill(0);}
     },
@@ -790,6 +814,8 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
           await update("append",{id,part:i,bytes:body.slice(i*unit,(i+4)*unit)});
         }
         guard();verify();
+        if(letter.files.length)await mirror(meta,data,false);
+        guard();verify();
         return {letter,meta};
       }finally{data.fill(0);}
     },
@@ -861,6 +887,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         verifyDestination?.();
         await update("send",{...encrypted,...job});
         record?.();
+        if(letter.files.length)await mirror(encrypted,data,true);
         return {id:encrypted.id,letter};
       }finally{data.fill(0);}
     },
@@ -877,7 +904,9 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
           try{data.set(block,part*PART);}finally{block.fill(0);}
         }
         if(await fileDigest(data)!==meta.cid)throw Error();
-        return (await unpackLetter(data,guard)).letter;
+        const {letter}=await unpackLetter(data,guard);
+        if(letter.files.length)await mirror(meta,data,true);
+        guard();return letter;
       }finally{data.fill(0);}
     },
     async readLetter(offer:Offer,index?:number){

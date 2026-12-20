@@ -15,12 +15,13 @@ test=prior["test"]
 run=test["run"]
 
 actor=test["intro"]+r"""
-import socket,ipaddress,subprocess
+import socket,ipaddress,subprocess,os
+assert os.getcwd().startswith("/dev/shm/altnet-names.")
 def ygg(ip):
  assert ipaddress.ip_address(ip) in ipaddress.ip_network("200::/7")
  return ip
 with subprocess.Popen(["./node","codec.cjs"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                      stderr=subprocess.DEVNULL,text=True) as proc:
+                      stderr=subprocess.DEVNULL,text=True,env={**os.environ,"HOME":os.getcwd(),"TMPDIR":os.getcwd()}) as proc:
  def client(q):
   proc.stdin.write(json.dumps(q)+"\n")
   proc.stdin.flush()
@@ -105,6 +106,11 @@ def main(out):
         for i in range(3):assert cmd(i,"restart")==identity[i]
         checks["threeWayChatMailDraftSettingsAndSignIns"]=True
         checks["unlockAndIsolation"]=True
+        checks["allThreePinWrongCorrectFullLock"]=True
+        checks["allThreeChannelsTwoPartsDigestFailClosed"]=True
+        for agent in agents:agent.send(dict(op="scan"))
+        for i,agent in enumerate(agents):assert expect(agent.read(),i,"scan")
+        checks["installedCdrAndClamAVAllThree"]=True
         for i in (0,1):transfer(2,i,"delayed")
         lost=identity[2]["device"]
         assert cmd(0,"revoke",id=lost)

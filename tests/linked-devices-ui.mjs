@@ -16,17 +16,20 @@ const fixture=`
 import {createRoot} from "react-dom/client";
 import {accountService as account} from "./src/core/identity/accountService";
 import IdentityDevices from "./src/components/identity/IdentityDevices";
+import QuickAccess from "./src/components/identity/QuickAccess";
 import IdentityAccess,{BackupNotice} from "./src/components/identity/IdentityAccess";
 import {setPrivacyProfile} from "./src/core/settings/profile";
 import {SessionNotice} from "./src/components/identity/ReplicaSettings";
 import {openMail} from "./src/core/mail/mailbox";
 import {uid} from "./src/core/mail/organizer";
+import {captureChannels} from "./src/core/identity/deviceContent";
 const root=createRoot(document.querySelector("#root"));
 const me=()=>account.getSnapshot().profiles.fast;
 const saved=kit=>root.render(<BackupNotice kit={kit} dismiss={()=>{}}/>);
-window.lab={account,me,uid,mail:()=>openMail('fast',me().id,me().deviceId,new AbortController().signal,()=>{}),open:async()=>{
+window.lab={account,me,uid,captureChannels,mail:()=>openMail('fast',me().id,me().deviceId,new AbortController().signal,()=>{}),open:async()=>{
  await setPrivacyProfile("fast");await account.initialize();
 },devices:()=>root.render(<><SessionNotice persona={me()} profile="fast" open={()=>{}}/><IdentityDevices persona={me()} profile="fast"/></>),
+ quick:()=>root.render(<QuickAccess setup closed={()=>root.render(<IdentityAccess locked saved={saved}/>)}/>),
  start:()=>root.render(<IdentityAccess locked={false} saved={saved}/>)};
 `;
 const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
@@ -133,12 +136,19 @@ async function test(browser,width,theme){
   await p.locator("[data-space-switch]").click();
   await p.locator("[data-space-switch]:checked").waitFor();
   await p.waitForFunction(async()=>(await window.lab.account.deviceSpace("fast")).enabled);
+  await p.locator("[data-media-switch]").click();
+  await p.locator("[data-media-switch]:checked").waitFor();
+  await p.waitForFunction(async()=>(await window.lab.account.deviceSpace("fast")).media);
   await fits(p);
  }
  const [aId,bId]=await Promise.all([a,b].map(p=>p.evaluate(()=>window.lab.me().deviceId)));
  assert(aId!==bId&&await b.evaluate(owner=>window.lab.me().id===owner,owner));
  await a.evaluate(async()=>{
    const mail=await window.lab.mail();
+   await window.lab.account.deviceSpace("fast",(s,d)=>window.lab.captureChannels(s,d,{hosted:[{
+     tag:"c1234567890abcde",channels:[{id:1,name:"Анонсы",min:"reader"}],
+     posts:[{id:1,author:"Север",channel:1,text:"Утром встреча в студии"},{id:2,author:"Юг",channel:1,text:"Буду"}]}],inbox:[]},
+     window.lab.me().id,()=>"Радиостанция"));
    await mail.saveDraft({key:window.lab.uid(),updated:Date.now(),address:"",device:"",subject:"Проект",text:"Во вторник"});
    await mail.configure({...mail.snapshot().settings,snippets:false});
  });
@@ -152,6 +162,12 @@ async function test(browser,width,theme){
    await mail.syncDevices();
    const s=mail.snapshot();return s.drafts[0]?.text==="Во вторник"&&!s.settings.snippets;
  }));
+ const rooms=b.locator("[data-copied-channels]");
+ await rooms.locator("summary").first().click();
+ await rooms.locator("input").fill("утром");
+ await rooms.getByText(/Утром встреча/).waitFor();
+ assert.equal(await rooms.getByText("Буду").count(),0);
+ if(browser.browserType().name()==="chromium")await rooms.screenshot({path:join(out,"channels-"+width+".png")});
  await a.locator("[data-login-alert]").getByText("Понятно").click();
  await a.locator("[data-login-alert]").waitFor({state:"detached"});
  await a.locator("[data-exchange-options]").click();
@@ -160,6 +176,38 @@ async function test(browser,width,theme){
  await a.locator("form:has([data-identity-action=revoke-pair]) input[type=checkbox]").check();
  await a.locator("[data-identity-action=revoke-pair]").click();
  await a.waitForFunction(id=>window.lab.me().devices.find(d=>d.id===id).revoked,bId);
+ await b.evaluate(()=>window.lab.quick());
+ const pin=String(100000+randomBytes(4).readUInt32LE()%900000);
+ const form=b.locator('[data-quick-method="pin"]');
+ await field(form,"password").fill(password);
+ for(const name of ["pin","repeat"])await field(form,name).fill(pin);
+ await form.locator("button").click();
+ await b.locator("[data-screen-lock]").waitFor();
+ await fits(b);
+ await b.locator("[data-screen-lock]").click();
+ if(browser.browserType().name()==="chromium")await b.locator(".id-panel").screenshot({path:join(out,"quick-"+width+".png")});
+ await field(form,"pin").fill(pin+"1");
+ await form.locator("button").click();
+ await b.getByText(/Осталось попыток/).waitFor();
+ await field(form,"pin").fill(pin);await form.locator("button").click();
+ await b.waitForFunction(()=>window.lab.account.getSnapshot().status==="unlocked");
+ assert.equal(await b.evaluate(()=>window.lab.me().deviceId),bId);
+ if(camera){
+   const cdp=await b.context().newCDPSession(b);
+   await cdp.send("WebAuthn.enable");
+   await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{protocol:"ctap2",ctap2Version:"ctap2_1",
+     transport:"internal",hasResidentKey:true,hasUserVerification:true,isUserVerified:true,hasPrf:true,hasHmacSecret:true,
+     automaticPresenceSimulation:true}});
+   await b.evaluate(()=>window.lab.quick());
+   await b.locator(".id-quick summary").click();
+   const bio=b.locator('[data-quick-method="bio"]');
+   await field(bio,"password").fill(password);await bio.locator("button").click();
+   await b.waitForFunction(()=>window.lab.account.quickStatus().bio);
+   await b.locator("[data-screen-lock]").click();
+   await bio.locator("button").click();
+   await b.waitForFunction(()=>window.lab.account.getSnapshot().status==="unlocked");
+   console.log("Virtual platform authenticator PRF OK");
+ }
  assert.equal(errors.length,0);
  await Promise.all([a.context().close(),b.context().close()]);
  console.log(camera?"video frames":"PNG",req,res);

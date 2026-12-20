@@ -1,5 +1,6 @@
 import {useContext,useEffect,useMemo,useRef,useState} from "react";
 import {Archive,ArchiveRestore,ArrowLeft,Ban,CalendarClock,CheckCheck,ChevronLeft,ChevronRight,Clock3,Copy,Download,FilePenLine,Flag,Forward,Inbox,LockKeyhole,Mail,MailOpen,Menu,Paperclip,PenLine,Plus,RefreshCw,Reply,Search,Send,Settings2,ShieldCheck,SlidersHorizontal,Star,Tag,Trash2,X} from "lucide-react";
+import {MailCopy} from "../components/identity/DeviceCopies";
 import {QueueContext} from "../components/downloadContext";
 import type {Profile,ProfileView} from "../core/identity/accountService";
 import {helperDevices} from "../core/identity/fileTransfer";
@@ -386,9 +387,10 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
           {history(row).filter(r=>r!==row).map(r=><details key={r.id}><summary>{r.sent?"Я":name(r.issuer)} · {stamp(sentAt(r))} · {r.subject}</summary>
             <MailText text={r.text} c={c}/><button onClick={()=>open(r.id)}>Открыть письмо</button></details>)}
           <MailText text={row.text} c={c}/>
-          {copied&&<small>Копия с другого устройства.{row.files.length>0&&" Вложения доступны на исходном устройстве."}</small>}
+          {copied&&<small>Копия с другого устройства.</small>}
           {row.files.map((f,i)=><div className="im-setting" key={i}>
             <span><Paperclip/> {f.kind.toUpperCase()} · {size(f.size)}</span>
+            {copied&&<MailCopy key={row.id+i} profile={profile} id={row.id} index={i}/>}
             {!copied&&!row.sent&&(ready?.id===row.id&&ready.index===i?<a download={ready.file.name} href={ready.url}><Download/> Сохранить {ready.file.name}</a>:
               <button disabled={busy||!live||row.expires<=time} onClick={()=>file(row,i)}>Проверить {i+1} и скачать</button>)}
           </div>)}

@@ -5,28 +5,41 @@ let pending;
 
 import {communityData,unlockAccount} from "../ui/altnet-ui/src/core/identity/account.ts";
 import {captureChat,captureLook,collectMail,space,viewSpace} from "../ui/altnet-ui/src/core/identity/deviceSpace.ts";
+import {captureChannels,captureFile} from "../ui/altnet-ui/src/core/identity/deviceContent.ts";
+import {fileDigest} from "../ui/altnet-ui/src/core/identity/attachmentCrypto.ts";
 import {defaults} from "../ui/altnet-ui/src/core/mail/organizer.ts";
 // Only used inside the isolated VM guest. No archive or login keys leave this guest.
-export async function replica(vault,index,encrypted,archive){
+export async function replica(vault,index,encrypted,archive,parts={}){
   const session=await unlockAccount(vault,password);
   let name,value=encrypted;
   try{
-    const st=await space(session,"anon",{getItem:k=>{name=k;return value;},setItem:(k,v)=>{value=v;}},()=>{});
+    const st=await space(session,"anon",{getItem:k=>{if(k.includes("device-part"))return parts[k]??null;name=k;return value;},setItem:(k,v)=>{if(k.includes("device-part"))parts[k]=v;else value=v;}},()=>{});
     const {s,device}=st;
     if(index){
       const id=String(index).repeat(64),expires=Date.now()+86400000;
-      s.enabled=true;
+      s.enabled=true;s.media=true;
+      const data=new TextEncoder().encode("Attachment "+index);
+      captureChannels(s,device,{hosted:[{tag:"c"+id.slice(0,15),channels:[{id:1,name:"Зал",min:"reader"}],
+        posts:[{channel:1,id:1,text:"Канал "+index,author:"Тест"}]}],inbox:[]},session.personas.anon.id,()=>"Станция");
+      captureFile(s,device,{id,device:id,contact:id,kind:"txt",scope:"dm",sent:true,expires,
+        size:data.length,cid:await fileDigest(data),caption:"Тест"},data);
       captureChat(s,device,[{id,contact:id,device:id,sent:true,expires,note:true,text:"Строка "+index}]);
       const book={rows:[{id,device:id,issuer:id,read:false,sent:false,expires,files:[],subject:"Письмо "+index,text:"Встреча"}],
         drafts:[{key:crypto.randomUUID(),updated:Date.now(),subject:"Ответ "+index,text:"Да",address:"",device:""}],settings:defaults()};
       collectMail(s,device,book);
       if(index===1)captureLook(s,device,{appearance:"pulse",accent:"amber"});
       await st.save();
-      return {name,value};
+      return {name,value,parts};
     }
     const v=viewSpace(s),rows=Object.values(s.records).map(r=>r.value);
     const mail=archive?JSON.parse(await communityData(session,"anon","read",archive,"profile-mail")):null;
-    return {mail:[1,2,3].filter(i=>mail?.rows.some(r=>r.subject==="Письмо "+i)&&mail?.drafts.some(d=>d.subject==="Ответ "+i)),
+    const checked=[];
+    for(const f of v.files){
+      const i=Number(f.id[0]);
+      const part=(await st.files.extra(f.by,{media:true},112000)).file;
+      if(part?.body===btoa("Attachment "+i).replace(/=+$/,"")&&v.channels.some(r=>r.by===f.by&&r.posts[0].text==="Канал "+i))checked.push(i);
+    }
+    return {checked,mail:[1,2,3].filter(i=>mail?.rows.some(r=>r.subject==="Письмо "+i)&&mail?.drafts.some(d=>d.subject==="Ответ "+i)),
       ok:v.enabled,login:v.login>0,peers:Object.values(s.peers).filter(p=>p.login>0).length,
       accent:v.look?.accent==="amber",received:[1,2,3].filter(i=>v.lines.some(l=>l.text==="Строка "+i)&&
         rows.some(r=>r?.subject==="Письмо "+i)&&rows.some(r=>r?.subject==="Ответ "+i))};

@@ -50,6 +50,10 @@ def run(args):
         if installed:p3=p1
         id1=mesh["provision"](a,"Источник",p1);id2=mesh["provision"](b,"Общий контакт",p2)
         print("этап: два профиля созданы",flush=True)
+        if installed:
+            assert b.cmd("linked_quick",password=p2,pin=str(100000+secrets.randbelow(900000)))==id2
+            checks["nativePinRejectResumeLockPassword"]=True
+            print("PIN, полная блокировка и возврат по паролю проверены",flush=True)
         card1=a.cmd("export");card2=b.cmd("export")
         assert a.cmd("trust",token=card2,expected=id2,wrong=id1)
         assert b.cmd("trust",token=card1,expected=id1,wrong=id2)

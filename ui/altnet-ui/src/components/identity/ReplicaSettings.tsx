@@ -4,6 +4,7 @@ import {accountService as account,type Profile,type ProfileView} from "../../cor
 import {changeEvent,captureLook,type Looks} from "../../core/identity/deviceSpace";
 import "./replica.css";
 
+import {DeviceChannels} from "./DeviceCopies";
 import {useReplica} from "./useReplica";
 type Props={profile:Profile;persona:ProfileView};
 const message=(e:unknown)=>e instanceof Error?e.message:"Не удалось проверить другие устройства.";
@@ -29,12 +30,20 @@ export function ReplicaSettings({profile,persona}:Props){
       }catch(e){set(message(e));}
     }}/>Синхронизировать переписку, почту и оформление</label>
     <small>{devices.length?"Включите на обоих устройствах. Уведомления о входах придут при обмене.":"Подключите своё устройство, чтобы видеть его входы."}</small>
+    <label className="id-check"><input type="checkbox" data-media-switch="" disabled={!data?.enabled} checked={!!data?.enabled&&data.media}
+      onChange={async e=>{
+        const enabled=e.currentTarget.checked;
+        try{await account.deviceSpace(profile,s=>{s.media=enabled;});set("");}catch(e){set(message(e));}
+      }}/>Добавить каналы и вложения</label>
+    <small>Включите на обоих устройствах. До 64 МиБ на профиль. Потоковое видео и большие передачи остаются на исходном устройстве.</small>
+    <DeviceChannels profile={profile} owner={persona}/>
     {devices.map(d=>{
       const p=data?.peers[d.id];
       const sharing=p?.want&&data?.enabled;
       return <div key={d.id} className="id-session"><b>{d.label}</b>
         <small>{p?.login?"Последний вход · "+when(p.login):"Вход ещё не подтверждён"}</small>
         <small className="id-sharing" data-active={!!sharing}>{sharing?"Обмен историей разрешён":!data?.enabled?"История отключена здесь":"Ожидаем подтверждения"}</small>
+        {sharing&&data?.media&&<small>{p?.media?"Каналы и файлы подключены":"Ждём разрешения на каналы и вложения"}</small>}
       </div>;
     })}
     <footer>
@@ -43,7 +52,7 @@ export function ReplicaSettings({profile,persona}:Props){
         if(target){target.open=true;target.querySelector("summary")?.focus();target.scrollIntoView({block:"start"});}
       }}>Настроить обмен</button>}
       <details><summary>Что передаётся</summary>
-        <p>Тексты открытых личных диалогов до истечения срока хранения, письма, черновики, ярлыки, подписи и оформление. Файлы, автоматические действия и сетевые разрешения остаются здесь.</p>
+        <p>Тексты открытых личных диалогов до истечения срока хранения, письма, черновики, ярлыки, подписи и оформление. По отдельному согласию — история доступных каналов, новые вложения писем, отправленные и проверенные полученные файлы. Срок получения сохраняется. Права и автоматические действия остаются здесь.</p>
         <p>Для трёх и более устройств настройте каждую пару. В ручном режиме сначала передайте пакеты в обе стороны.</p>
         <p>Можно использовать один пароль. Его смена действует только на этом устройстве. AltNet создаёт отдельные ключи автоматически.</p>
       </details>
@@ -55,6 +64,13 @@ export function SessionNotice({profile,persona,open}:{open:()=>void}&Props){
   const {data}=useReplica(profile);
   const [error,fail]=useState("");
   const issued=useRef(false);
+  useEffect(()=>{
+    if(!data?.enabled||!data.media)return;
+    const paused=()=>fail("Не удалось сохранить копию. Проверьте свободное место и лимит вложений.");
+    window.addEventListener("altnet:copy-paused",paused);
+    void account.rooms(profile,persona.id).catch(()=>fail("Проверьте доступ к истории каналов."));
+    return ()=>window.removeEventListener("altnet:copy-paused",paused);
+  },[profile,persona.id,persona.revision,data?.enabled,data?.media]);
   useEffect(()=>{
     if(issued.current)return;
     issued.current=true;

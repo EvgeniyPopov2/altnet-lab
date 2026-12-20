@@ -1148,7 +1148,7 @@ new file mode 100644
 index 0000000..15e7915
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecords.sys.mjs
-@@ -0,0 +1,2417 @@
+@@ -0,0 +1,2463 @@
 +/* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 +import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 +import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
@@ -1277,10 +1277,12 @@ index 0000000..15e7915
 +// Только зашифрованная реплика конкретного устройства. Страница не получает
 +// привилегированный объект, ключи Tor и доступ к другим записям.
 +export function deviceReplicaRecord(key,expected,next) {
-+  if(!/^altnet\.device-space\.v1\.[a-f0-9]{64}$/.test(key))throw Error("Некорректная запись устройства");
++  const part=/^altnet\.device-part\.v1\.[a-f0-9]{64}$/.test(key);
++  if(!part&&!/^altnet\.device-space\.v1\.[a-f0-9]{64}$/.test(key))throw Error("Некорректная запись устройства");
 +  const old=localOperation("panel","get",key);
 +  if(next===undefined)return old;
-+  if(old!==expected || typeof next!=="string" || next.length>3200000)throw Error("История устройств изменилась");
++  if(part&&next===null&&old===expected)return localOperation("panel","remove",key);
++  if(old!==expected || typeof next!=="string" || next.length>(part?120000:3200000))throw Error("История устройств изменилась");
 +  localOperation("panel","set",key,next);
 +}
 +function localOperation(role, op, name, value) {
@@ -3475,6 +3477,48 @@ index 0000000..15e7915
 +  }
 +}
 +
++// Only a foreground trusted click may request the system's current-user fingerprint check.
++// Retain a random factor only in this window. Never receive fingerprint data or a username.
++const fingerprints=new WeakMap();
++let checkingFinger=false;
++async function localFingerprint(msg,changes) {
++  const panel=msg.target,win=panel.ownerDocument.defaultView;
++  const {inner,gesture}=msg.data;
++  const {op,key}=changes?.[0]??{};
++  function check(){
++    if(!voiceReady(msg)||gesture!==true||Services.focus.activeWindow!==win||securityBusy||securityFailed||
++       passwordChange||privateSession||stopping||!hasAccountRecord()||readPolicy()?.panic)throw Error();
++  }
++  check();
++  const prior=fingerprints.get(panel);
++  if(checkingFinger||changes.length!==1||!(op==="add"&&key===""||op==="read"&&prior?.inner===inner&&
++      key===prior.id&&Date.now()<prior.until))throw Error();
++  checkingFinger=true;
++  try{
++    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
++    const proc=await Subprocess.call({command:"/usr/bin/fprintd-verify",arguments:[],
++      environment:{LANG:"C",LC_ALL:"C",PATH:"/usr/bin:/bin"},environmentAppend:false});
++    let timedOut=false;
++    const timer=setTimeout(()=>{timedOut=true;void proc.kill();},20000);
++    try{
++      await proc.stdin.close();
++      let line="",chunk;
++      while((chunk=await proc.stdout.readString())){
++        line+=chunk;
++        if(line.length>4096)throw Error();
++      }
++      if((await proc.wait()).exitCode!==0||timedOut||!/^Verify result: verify-match \(done\)\r?$/m.test(line))throw Error();
++      check();
++      if(op==="add"){
++        const bytes=win.crypto.getRandomValues(new Uint8Array(64));
++        const id=ChromeUtils.base64URLEncode(bytes.slice(0,32).buffer,{pad:false});
++        fingerprints.set(panel,{id,bytes,inner,until:Date.now()+8*3600000});
++      }
++      return [fingerprints.get(panel).bytes.slice().buffer];
++    }finally{clearTimeout(timer);await proc.kill();}
++  }finally{checkingFinger=false;}
++}
++
 +const listenRecords = async msg => {
 +  const inner = msg.data?.inner, id = msg.data?.id;
 +  if (!Number.isSafeInteger(id)) return;
@@ -3493,6 +3537,8 @@ index 0000000..15e7915
 +        if (!before || before.revision !== expected || !encryptedAccountField(before.reputation) || !encryptedAccountField(next.reputation) ||
 +            before.vault !== next.vault || before.book !== next.book) {closeExternalMail();voice.release(); closeAir();}
 +      }
++    } else if (role === "panel" && bucket === "local-fingerprint") {
++      reply = {inner,id,ok:true,value:await localFingerprint(msg,changes)};
 +    } else if (role === "panel" && bucket === "name-registry") {
 +      reply = {inner,id,ok:true,value:await nameRegistryCommand(msg,changes)};
 +    } else if (role === "panel" && bucket === "external-mail") {
