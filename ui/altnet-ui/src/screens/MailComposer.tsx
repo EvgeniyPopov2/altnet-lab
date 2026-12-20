@@ -34,7 +34,7 @@ export default function MailComposer({profile,alias,initial,session,live,c,close
     }catch(e){return {list:[],reason:messageError(e)};}
   }
   const {target,list:choices,reason}=resolve(d.address),peer=choices.find(p=>p.device===d.device);
-  const registry=session.snapshot().registry;
+  const registry=session.snapshot().network??session.snapshot().registry;
   const aliasQuery=registry&&/^[a-z0-9+_@.-]{1,120}$/.test(d.address)?shortDestination(d.address)?.name:undefined;
   const search=live&&!target&&session.discovery.canAsk(d.address);
   const changed=target?.alias&&d.boundId&&target.id!==d.boundId;
@@ -119,9 +119,14 @@ export default function MailComposer({profile,alias,initial,session,live,c,close
       {d.address&&!peer&&!search&&<small>{choices.length?"Выберите устройство контакта выше.":reason??"Нужен проверенный контакт этого профиля."}</small>}
       {registry&&aliasQuery&&!registeredOwner(registry,aliasQuery)&&<div className="im-bar">
         <button type="button" disabled={!live||busy} onClick={()=>void act(async()=>{
-          await session.registry.request(aliasQuery,false);
-          say("Проверяем имя через участников реестра. Ответ поступит при проверке почты.");
-        })}>Проверить имя в реестре</button><small>Имя будет видно группе проверки.</small>
+          if(session.snapshot().network){
+            await session.names.request(aliasQuery,false);
+            say("Имя подтверждено. Сверьте ключ в карточке получателя.");
+          }else{
+            await session.registry.request(aliasQuery,false);
+            say("Проверяем имя через участников реестра. Ответ поступит при проверке почты.");
+          }
+        })}>Проверить имя в реестре</button><small>Проверяющие увидят запрос имени.</small>
       </div>}
       {search&&<SearchAddress key={d.address} profile={profile} session={session} address={d.address}
         done={peer=>set(prev=>({...prev,boundId:peer.id,device:peer.device,updated:Date.now()}))}/>}

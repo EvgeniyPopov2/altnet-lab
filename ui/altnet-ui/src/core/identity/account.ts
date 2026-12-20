@@ -79,6 +79,16 @@ export function sameOrdinaryRecoveryState(oldSession:AccountSession,newSession:A
   const before=owned(oldSession).local,after=owned(newSession).local;
   return Boolean(before.writers)===Boolean(after.writers) && before.capsule===after.capsule;
 }
+export async function claimNetworkName(session:AccountSession,profile:Profile,net:string,name:string){
+  const {local}=owned(session);
+  requireValue(local.writers&&validMailName(name)&&/^[a-f0-9]{64}$/.test(net));
+  const key=local.keys[profile];
+  const claim={net,name:await digest("altnet-mail-name-v2/"+name),owner:session.personas[profile].id,
+    device:key.x,until:Math.floor(Date.now()/1000)+900};
+  const token=await sign("altnet-name-request-v2+jws",claim,key);
+  owned(session);
+  return token;
+}
 export async function endorseName(session:AccountSession,vote:NameVote){
   const {local}=owned(session);
   const p=vote.profile;

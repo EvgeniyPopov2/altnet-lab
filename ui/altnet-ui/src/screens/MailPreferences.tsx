@@ -19,13 +19,14 @@ type Props={profile:Profile;me:ProfileView;book:MailBook;session:MailSession;sta
 export default function MailPreferences({profile,me,book,session,start,close,save,legacy}:Props){
   const [tab,go]=useState(start),[c,set]=useState(book.settings),[error,report]=useState("");
   const [alias,setAlias]=useState(me.mailName??"");
-  const verified=book.registry&&registeredOwner(book.registry,alias)===me.id;
+  const source=book.network??book.registry;
+  const verified=source&&registeredOwner(source,alias)===me.id;
   const taken=!!alias&&(!verified&&me.contacts.some(p=>p.mailName===alias)||book.pins.some(p=>p.name===alias));
   async function signAddress(name:string){
     if(name&&taken)return;
     wait(true);report("");
     try{
-      if(name)registryGuard(session.snapshot().registry,name,me.id);
+      if(name)registryGuard(session.snapshot().network??session.snapshot().registry,name,me.id);
       await accountService.setMailName(profile,name);
       setAlias(name);
       report("Проверьте адрес в карточке. Для обновления у контактов нужна её новая полная версия.");
@@ -94,16 +95,16 @@ export default function MailPreferences({profile,me,book,session,start,close,sav
       {tab===2&&<>
         <div className="im-setting im-claim">
           <b>Короткий адрес</b>
-          <small>Действует у контактов с вашей полной карточкой. Одинаковые имена в разных профилях могут связать ваши личности.</small>
+          <small>{book.network?"Имя общее для всей сети. Получателям понадобится обновлённая карточка.":"Локальные имена в разных группах и профилях могут совпасть."}</small>
           {me.primary?<><div className="im-bar">
             <label className="im-alias"><input aria-label="Короткое имя почты" autoCapitalize="none" autoComplete="off" spellCheck={false}
               placeholder="evgeniy" maxLength={32} value={alias} onChange={e=>setAlias(e.target.value.replace(/[A-Z]/g,x=>x.toLowerCase()))}/>@mail.alt</label>
-            <button type="button" className="pm-primary" disabled={busy||taken||!!book.registry&&!verified||!validMailName(alias)||me.mailName===alias}
+            <button type="button" className="pm-primary" disabled={busy||taken||!!source&&!verified||!validMailName(alias)||me.mailName===alias}
               onClick={()=>void signAddress(alias)}>Подписать адрес</button>
             {me.mailName&&<button type="button" onClick={()=>void signAddress("")}>Убрать адрес</button>}
           </div>
           {taken&&<small role="alert">Такое имя уже занято в вашей адресной книге. Выберите другое имя.</small>}
-          <small>{book.registry?"Сначала закрепите имя в реестре ниже. При знакомстве сверяйте полный отпечаток ключа.":"Без общего реестра подписанные имена могут совпасть. При знакомстве сверяйте полный отпечаток ключа."}</small>
+          <small>{source?"Сначала закрепите имя в реестре ниже. При знакомстве сверяйте полный отпечаток ключа.":"Без общего реестра подписанные имена могут совпасть. При знакомстве сверяйте полный отпечаток ключа."}</small>
           <small>3–32 знака. Начните с латинской буквы. Допустимы цифры, дефис и подчёркивание. Подпись меняет карточку сразу, отдельно от настроек.</small></>:
           <small>Изменить имя можно на основном устройстве.</small>}
         </div>
@@ -135,7 +136,7 @@ export default function MailPreferences({profile,me,book,session,start,close,sav
               if(book.plans.some(p=>p.draft.from===key))return report("Сначала отмените запланированные письма этого ящика.");
               patch({boxes:c.boxes.filter(x=>x!==key),primary:c.primary===key?"":c.primary});
             }}><X/></button>}</div>
-          {me.mailName&&(!book.registry||registeredOwner(book.registry,me.mailName)===me.id)&&<div className="im-bar"><code>{shortAddress(me.mailName,key)}</code>
+          {me.mailName&&(!source||registeredOwner(source,me.mailName)===me.id)&&<div className="im-bar"><code>{shortAddress(me.mailName,key)}</code>
             <button aria-label="Копировать короткий адрес" onClick={()=>void navigator.clipboard.writeText(shortAddress(me.mailName!,key))
               .then(()=>report("Скопировано."),()=>report("Скопируйте адрес вручную."))}><Copy/></button></div>}
           <code>{address(profile,me.id,key)}</code>

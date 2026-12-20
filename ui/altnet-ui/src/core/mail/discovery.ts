@@ -60,7 +60,7 @@ export function mailDiscovery({profile,self,signal,check,snapshot,update,slots}:
   const current=()=>snapshot().searches.filter(r=>r.question.until>Date.now());
   const get=(nonce:string)=>current().find(r=>r.question.nonce===nonce);
   const owners=(name:string)=>{
-    const r=snapshot().registry,id=r&&registeredOwner(r,name);
+    const r=snapshot().network??snapshot().registry,id=r&&registeredOwner(r,name);
     return accountService.mailOwners(profile,self.id,self.device,name).filter(p=>!id||p.id===id);
   };
   const blocked=(id:string)=>snapshot().settings.blocked.includes(id)||
@@ -92,7 +92,7 @@ export function mailDiscovery({profile,self,signal,check,snapshot,update,slots}:
   }
   const close=(row:Search)=>store({question:row.question,state:"closed"},row);
   function unique(name:string,id?:string){
-    registryGuard(snapshot().registry,name,id);
+    registryGuard(snapshot().network??snapshot().registry,name,id);
     const peers=owners(name);
     const pin=snapshot().pins.find(p=>p.name===name);
     requireValue(!peers.some(p=>p.id!==id)&&(!pin||!id||pin.id===id),
@@ -304,7 +304,7 @@ export function mailDiscovery({profile,self,signal,check,snapshot,update,slots}:
       requireValue(get(nonce)===row&&samePeer(sender,row.peer!)&&matchesChallenge(q,row.question)&&
         !blocked(sender.id)&&sender.id!==self.id&&hexFingerprint(fingerprint)===sender.id,"Сверьте отпечаток контакта.");
       if(incoming){
-        registryGuard(snapshot().registry,q.name,self.id);
+        registryGuard(snapshot().network??snapshot().registry,q.name,self.id);
         requireValue(q.kind==="ask"&&snapshot().settings.acceptSearch&&(!q.chain||snapshot().settings.chainSearch)&&
           owners(q.name).some(p=>p.id===self.id));
       }else{
@@ -335,7 +335,7 @@ export function mailDiscovery({profile,self,signal,check,snapshot,update,slots}:
     try{
       check();
       const name=shortDestination(address)?.name;
-      if(name)registryGuard(snapshot().registry,name);
+      if(name)registryGuard(snapshot().network??snapshot().registry,name);
       return !!name&&owners(name).length===0;
     }catch{return false;}
   }

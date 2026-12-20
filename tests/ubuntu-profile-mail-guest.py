@@ -7,6 +7,8 @@ wait=workspace["wait"]
 driver=runpy.run_path(str(Path(__file__).with_name("ubuntu-password-driver.py")))
 click=driver["click"]
 external=sys.argv[3:]==["--external"]
+network=sys.argv[3:]==["--network"]
+target="aurora@mail.alt" if network else "evgeniy@mail.alt"
 if external:
     exercise=runpy.run_path(str(Path(__file__).with_name("ubuntu-external-mail-guest.py")))["exercise"]
     driver["external_config"]=json.loads(sys.stdin.readline())
@@ -53,7 +55,7 @@ try:
                     see(".pm-mail [data-folder=drafts]")
                     if browser.panel("return !!win.document.querySelector('.pm-mail .im-menu').clientWidth"):
                         click(browser,".pm-mail .im-menu")
-                    checks["aliasRestored"]=browser.panel("""return win.document.querySelector('.pm-mail .im-address').title==="evgeniy@mail.alt" """)
+                    checks["aliasRestored"]=browser.panel("""return win.document.querySelector('.pm-mail .im-address').title===args[0] """,target)
                     checks["boxRestored"]=browser.panel("""return [...win.document.querySelectorAll('.pm-mail [aria-label="Ящик"] option')].some(o=>o.value==="studio")""")
                     click(browser,".pm-mail [data-folder=drafts]")
                     see(".pm-mail aside .pm-item")
@@ -107,11 +109,47 @@ try:
                 else:
                     click(browser,'.im-prefs nav button:nth-child(3)')
                 see('.im-prefs input[aria-label="Имя ящика"]')
-                phase="sign-alias"
-                click(browser,'.im-claim input')
-                subprocess.run(["xdotool","type","--clearmodifiers","--delay","60","evgeniy"],check=True,capture_output=True,timeout=10)
+                if network:
+                    phase="network-discover"
+                    selector="[data-network-names]"
+                    see(selector)
+                    key=browser.panel("return win.document.querySelector(args[0]+' details code:last-child').textContent",selector)
+                    print(json.dumps({"grant":json.loads(key)}),flush=True)
+                    assert sys.stdin.readline().strip()=="approved"
+                    phase="network-lookup"
+                    click(browser,'.im-claim input')
+                    subprocess.run(["xdotool","type","--clearmodifiers","--delay","45","evgeniy"],check=True,capture_output=True,timeout=12)
+                    click(browser,selector+" .im-bar button:not(.pm-primary)")
+                    def status():
+                        error=browser.panel("return win.document.querySelector(args[0]+' [role=alert]')?.textContent||''",selector)
+                        if error:
+                            labels=["Четырёх подписей","Для регистрации нужен допуск","Не удалось проверить подписи","У профиля уже","Нужно основное","Проверьте имя","Сначала","Хранилище","Не удалось","Профиль","Некоррект"]
+                            checks["errorKind"]=next((i for i,prefix in enumerate(labels) if error.startswith(prefix)),len(labels))
+                            raise RuntimeError("Реестр отклонил запрос")
+                        return browser.panel("return win.document.querySelector(args[0]+' [role=status] code')?.textContent||''",selector)
+                    wait(status,phase,115)
+                    print(json.dumps({"match":status()}),flush=True)
+                    assert sys.stdin.readline().strip()=="match"
+                    phase="network-claim"
+                    click(browser,'.im-claim input')
+                    subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","BackSpace"],check=True,capture_output=True,timeout=8)
+                    subprocess.run(["xdotool","type","--clearmodifiers","--delay","45","aurora"],check=True,capture_output=True,timeout=8)
+                    click(browser,selector+" button.pm-primary")
+                    confirm=selector+" [data-confirm-name]"
+                    see(confirm)
+                    assert browser.panel("return win.document.querySelector(args[0]+' bdi').textContent===args[1]",confirm,target)
+                    click(browser,confirm+" button.pm-primary")
+                    wait(status,phase,115)
+                    assert status()==json.loads(key)["owner"]
+                    assert browser.panel("return !win.document.querySelector('.im-claim .pm-primary').disabled")
+                    checks["ownerBound"]=True
+                    phase="network-sign"
+                else:
+                    phase="sign-alias"
+                    click(browser,'.im-claim input')
+                    subprocess.run(["xdotool","type","--clearmodifiers","--delay","60","evgeniy"],check=True,capture_output=True,timeout=10)
                 assert browser.script(workspace["WINDOW"]+"""
-                  const value=arguments[0];
+                  const value=arguments[0],address=arguments[1];
                   const observer=dialog=>{
                     if(dialog.document.documentURI!=="chrome://global/content/commonDialog.xhtml")return;
                     const input=dialog.document.getElementById("password1Textbox");
@@ -120,16 +158,16 @@ try:
                     dialog.setTimeout(()=>{
                       const prompt=String(dialog.Dialog.args.text??dialog.document.documentElement.textContent);
                       const form=dialog.document.getElementById("commonDialog");
-                      if(!prompt.includes("evgeniy@mail.alt")){form.cancelDialog();return;}
+                      if(!prompt.includes(address)){form.cancelDialog();return;}
                       input.value=value;
                       form.acceptDialog();
                     },200);
                   };
                   Services.obs.addObserver(observer,"common-dialog-loaded");
                   return true;
-                """,password)
+                """,password,target)
                 click(browser,'.im-claim .pm-primary')
-                wait(lambda:browser.panel("""return [...win.document.querySelectorAll('.im-options code')].some(c=>c.textContent==="evgeniy@mail.alt")"""),phase,45)
+                wait(lambda:browser.panel("""return [...win.document.querySelectorAll('.im-options code')].some(c=>c.textContent===args[0])""",target),phase,45)
                 phase="search-opt-in"
                 opt=".im-prefs .im-options .im-toggle input"
                 assert browser.panel("return [...win.document.querySelectorAll(args[0])].filter(o=>o.checked).length===0",opt)
@@ -143,11 +181,14 @@ try:
                 routes=".im-routing .im-toggle input"
                 click(browser,routes)
                 checks["chainMail"]=browser.panel("const a=win.document.querySelectorAll(args[0]);return a.length===2&&a[0].checked&&!a[1].checked",routes)
-                phase="name-registry"
-                click(browser,"[data-name-registry] button")
-                checks["registrySetup"]=browser.panel("""const r=win.document.querySelector('[data-name-registry]');
-                  return r.innerText.includes('Свернуть')&&[...r.querySelectorAll('button')].some(b=>b.disabled&&b.innerText.includes('Получить код группы'))""")
-                click(browser,"[data-name-registry] button")
+                if network:
+                    checks["registrySetup"]=browser.panel("return !!win.document.querySelector('[data-network-names]')")
+                else:
+                    phase="name-registry"
+                    click(browser,"[data-name-registry] button")
+                    checks["registrySetup"]=browser.panel("""const r=win.document.querySelector('[data-name-registry]');
+                      return r.innerText.includes('Свернуть')&&[...r.querySelectorAll('button')].some(b=>b.disabled&&b.innerText.includes('Получить код группы'))""")
+                    click(browser,"[data-name-registry] button")
                 phase="add-subaddress"
                 click(browser,'.im-prefs input[aria-label="Имя ящика"]')
                 subprocess.run(["xdotool","type","--clearmodifiers","--delay","60","studio"],check=True,capture_output=True,timeout=10)
@@ -170,7 +211,13 @@ try:
                 phase="no-trusted-peers"
                 click(browser,".pm-mail fieldset label input")
                 subprocess.run(["xdotool","type","--clearmodifiers","--delay","55","unknown@mail.alt"],check=True,capture_output=True,timeout=10)
-                wait(lambda:browser.panel("return win.document.querySelector('.pm-mail fieldset').innerText.includes('Для поиска нужен доверенный контакт')"),phase,8)
+                if network:
+                    wait(lambda:browser.panel("""const f=win.document.querySelector('.pm-mail fieldset');
+                      return f.innerText.includes('Сначала проверьте имя в реестре')&&
+                        [...f.querySelectorAll('button')].some(b=>b.innerText.includes('Проверить имя в реестре'))&&
+                        !f.innerText.includes('Как искать')"""),phase,8)
+                else:
+                    wait(lambda:browser.panel("return win.document.querySelector('.pm-mail fieldset').innerText.includes('Для поиска нужен доверенный контакт')"),phase,8)
                 checks["noPublicLookup"]=browser.panel("return win.document.querySelector('.pm-mail button[type=submit]').disabled")
                 subprocess.run(["xdotool","key","--clearmodifiers","ctrl+a","BackSpace"],check=True,capture_output=True,timeout=10)
                 phase="write"
@@ -186,8 +233,8 @@ try:
                 phase="save"
                 click(browser,".pm-mail form fieldset .pm-line button:nth-child(2)")
                 wait(lambda:"Черновик зашифрован и сохранён" in browser.panel("return win.document.querySelector('.pm-mail form [role=status]')?.textContent||''"),phase,16)
-    assert len(checks)==(18 if external else 12) and all(checks.values())
+    assert len(checks)==(18 if external else 13 if network else 12) and all(checks.values())
     print(json.dumps(checks))
 except BaseException as ex:
-    print(json.dumps(dict(phase=phase,error=type(ex).__name__,frames=[t.lineno for t in __import__("traceback").extract_tb(ex.__traceback__)[-9:]])))
+    print(json.dumps(dict(phase=phase,error=type(ex).__name__,kind=checks.get("errorKind"),frames=[t.lineno for t in __import__("traceback").extract_tb(ex.__traceback__)[-9:]])))
     sys.exit(1)

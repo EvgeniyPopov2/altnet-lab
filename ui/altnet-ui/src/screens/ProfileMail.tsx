@@ -118,7 +118,8 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
   const currentBox=box==="*"?c.primary:box;
   const alias=(id:string)=>{
     const value=(id===me.id?me:me.contacts.find(p=>p.id===id))?.mailName;
-    return value&&(!book.registry||registeredOwner(book.registry,value)===id)?value:undefined;
+    const source=book.network??book.registry;
+    return value&&(!source||registeredOwner(source,value)===id)?value:undefined;
   };
   const ownName=alias(me.id);
   const self=ownName?shortAddress(ownName,currentBox):address(profile,me.id,currentBox);

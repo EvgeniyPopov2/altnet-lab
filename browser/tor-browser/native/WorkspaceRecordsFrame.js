@@ -28,6 +28,7 @@ if (!this.altNetRecordsFrameLoaded) {
     Object.defineProperty(Cu.waiveXrays(storage),"length",{get:Cu.exportFunction(()=>local("length"),win)});
     Object.defineProperty(page,"localStorage",{value:storage, configurable:false});
     const api = Cu.createObjectIn(win);
+    Object.defineProperty(Cu.waiveXrays(api),"globalNames",{value:Services.appinfo.OS === "Linux"});
     Object.defineProperty(Cu.waiveXrays(api),"linuxSites",{value:Services.appinfo.OS === "Linux"});
     Cu.exportFunction((bucket, changes) => {
       if (!current() || typeof bucket !== "string") throw new Error("Закрытая страница");
@@ -37,7 +38,7 @@ if (!this.altNetRecordsFrameLoaded) {
         const timer = win.setTimeout(()=>{
           pending.delete(id);
           reject(new win.Error("Хранилище не ответило"));
-        },bucket === "bridge-settings" && Cu.waiveXrays(changes)?.[0]?.op === "import" ? 620000 : bucket === "external-mail" ? 720000 : bucket === "document-cdr" ? 240000 : (bucket === "site-transport" || bucket === "media-storage" || bucket === "contact-attachments") ? 135000 : 30000);
+        },bucket === "bridge-settings" && Cu.waiveXrays(changes)?.[0]?.op === "import" ? 620000 : bucket === "external-mail" ? 720000 : bucket === "document-cdr" ? 240000 : (bucket === "site-transport" || bucket === "media-storage" || bucket === "contact-attachments" || bucket === "name-registry") ? 135000 : 30000);
         pending.set(id,{win,inner,resolve,reject,timer});
         try { sendAsyncMessage("AltNet:Records",{inner,id,bucket,changes:Cu.waiveXrays(changes),
           gesture:win.windowUtils.isHandlingUserInput===true && win.navigator.userActivation?.isActive===true}); }

@@ -90,7 +90,7 @@ def add(out, name, data, mode):
     out.addfile(info, io.BytesIO(data))
 
 
-def build(source, target, dist, transport_peers=None, bridge_seed=None, gpgv="gpgv"):
+def build(source, target, dist, transport_peers=None, bridge_seed=None, gpgv="gpgv", name_network=None):
     shell_icons, chrome_icons = linux_brand_assets(dist)
     with source.open("rb") as stream:
         digest = hashlib.sha256()
@@ -170,6 +170,14 @@ def build(source, target, dist, transport_peers=None, bridge_seed=None, gpgv="gp
                 add(out,prefix,bundle,0o644)
                 add(out,prefix+".asc",signature.read_bytes(),0o644)
             add(out,"Browser/altnet-linux/entry_control.py",(linux/"entry_control.py").read_bytes(),0o644)
+            for name in ("network_names.py", "name_witness.py"):
+                add(out, "Browser/altnet-linux/"+name, (linux/name).read_bytes(), 0o644)
+            if name_network is not None:
+                # Только согласованный публичный состав выпуска. Ключей подписания в пакете нет.
+                names = runpy.run_path(str(linux/"network_names.py"))
+                raw = name_network.read_bytes()
+                names["Network"](names["parse"](raw))
+                add(out, "Browser/altnet-linux/name-network.json", raw, 0o644)
             add(out,"Browser/altnet-linux/check_transport.py",(linux/"check_transport.py").read_bytes(),0o644)
             for unit in ("altnet-onion-entry.service","altnet-entry-control.socket","altnet-entry-control@.service","altnet-air-tor.socket","altnet-air-tor@.service"):
                 add(out,"network/"+unit,(ROOT/"systemd"/unit).read_bytes().replace(b"\r\n",b"\n"),0o644)
@@ -188,12 +196,13 @@ if __name__ == "__main__":
     ap.add_argument("--dist", type=Path, default=ROOT / "ui/altnet-ui/dist")
     ap.add_argument("--transport-peers", type=Path, help="JSON со входными TLS-пирами дистрибутива и закреплёнными ключами Yggdrasil")
     ap.add_argument("--bridge-seed",type=Path,help="Подписанный Linux Tor Expert Bundle и .asc рядом для первого автономного запуска")
+    ap.add_argument("--name-network", type=Path, help="Согласованный публичный состав сети имён для всех клиентов выпуска")
     ap.add_argument("--gpgv",default="gpgv")
     args = ap.parse_args()
     with tempfile.NamedTemporaryFile(dir=args.output.parent, delete=False) as tmp:
         stage = Path(tmp.name)
     try:
-        build(args.source, stage, args.dist, args.transport_peers,args.bridge_seed,args.gpgv)
+        build(args.source, stage, args.dist, args.transport_peers,args.bridge_seed,args.gpgv,args.name_network)
         stage.replace(args.output)
     finally:
         stage.unlink(missing_ok=True)

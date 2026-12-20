@@ -1,0 +1,352 @@
+"""Общий реестр на трёх ВМ. Только для выделенного стенда с закреплёнными SSH-ключами."""
+from contextlib import ExitStack, closing
+from pathlib import Path
+import json
+import re
+import runpy
+import shlex
+import sys
+import tempfile
+import time
+
+repo = Path(__file__).resolve().parents[1]
+lab = runpy.run_path(str(repo/"tests/verify-attachment-six.py"))
+ssh, run = lab["ssh"], lab["run"]
+base = "/opt/altnet-browser/Browser/altnet-linux"
+intro = f"import sys,os,json,time;sys.path.insert(0,{base!r});os.umask(0o077)\n"
+
+# Один случайный клиент авторизации, только на node1. Личные ключи не запрашиваем.
+# Управляющее соединение держит по два временных onion без Detach. При закрытии они исчезают.
+control = intro + r"""
+import base64,socket,select
+from pathlib import Path
+from bridge_tor import command
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from cryptography.hazmat.primitives import serialization as s
+def send(v):print(json.dumps(v),flush=True)
+sock=socket.socket(socket.AF_UNIX)
+sock.settimeout(8)
+sock.connect('/run/tor/control')
+stream=sock.makefile('rwb',buffering=0)
+command(stream,b'AUTHENTICATE '+Path('/run/tor/control.authcookie').read_bytes().hex().encode())
+key=X25519PrivateKey.generate()
+send(base64.b32encode(key.public_key().public_bytes(s.Encoding.Raw,s.PublicFormat.Raw)).decode().rstrip('='))
+public=json.loads(sys.stdin.readline()).encode()
+assert __import__('re').fullmatch(b'[A-Z2-7]{52}',public)
+hosts=[]
+for port in (17916,17917):
+ reply=command(stream,b'ADD_ONION NEW:ED25519-V3 Flags=V3Auth,DiscardPK MaxStreams=8 ClientAuthV3='+public+b' Port=443,127.0.0.1:'+str(port).encode())
+ hosts.append(next(line[10:].decode()+'.onion' for line in reply.splitlines() if line.startswith(b'ServiceID=')))
+send(hosts)
+added=[]
+try:
+ for host in json.loads(sys.stdin.readline()):
+  assert __import__('re').fullmatch(r'[a-z2-7]{56}\.onion',host)
+  name=host[:-6].encode()
+  secret=key.private_bytes(s.Encoding.Raw,s.PrivateFormat.Raw,s.NoEncryption())
+  stream.write(b'ONION_CLIENT_AUTH_ADD '+name+b' x25519:'+base64.b64encode(secret)+b'\r\n')
+  assert stream.readline(4096)[:3] in (b'250',b'252')
+  added.append(name)
+ send(True)
+ if select.select([sys.stdin],[],[],960)[0]:sys.stdin.readline()
+finally:
+ for name in added:command(stream,b'ONION_CLIENT_AUTH_REMOVE '+name)
+ stream.close()
+ sock.close()
+"""
+
+supervisor = intro + r"""
+import subprocess,select
+from pathlib import Path
+from name_witness import Witness, grant, Network, parse
+from contact_air import mesh_address
+import network_names as names
+root=Path.cwd()
+conf=root/'network.json'
+def send(v):print(json.dumps(v),flush=True)
+def script(k,op):
+ return ['python3','-IB',str(Path(names.__file__).with_name('name_witness.py')),op,str(root/str(k)),'--network',str(conf)]
+def start(k):
+ p=subprocess.Popen(script(k,'serve'),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL)
+ active[k]=p
+def stop(k):
+ p=active.pop(k)
+ assert p.poll() is None
+ p.terminate()
+ p.wait(8)
+active={}
+send([dict(**json.loads(subprocess.check_output(script(k,'init'))),host=mesh_address()[1],port=17916+k) for k in range(2)])
+conf.write_text(sys.stdin.readline())
+net=Network(parse(conf.read_bytes()))
+try:
+ for k in range(2):start(k)
+ send(net.root)
+ while select.select([sys.stdin],[],[],930)[0]:
+  line=sys.stdin.readline()
+  if not line:break
+  q=json.loads(line)
+  op=q['op']
+  if op=='done':break
+  if op=='grant':
+   for k in range(2):grant(root/str(k),net,q['owner'],q['device'],int(time.time()))
+  elif op=='stop':
+   for k in range(2):stop(k)
+  elif op=='restore':
+   assert not active
+   # Модель утраты двух индексов, подписывающие журналы не трогаем.
+   for k in range(2):
+    index=root/str(k)/'replica.sqlite'
+    assert index.is_file()
+    index.rename(index.with_suffix('.before'))
+    start(k)
+  elif op=='status':
+   for p in active.values():assert p.poll() is None
+   send([json.loads(subprocess.check_output(script(k,'status')))['confirmed'] for k in active])
+   continue
+  else:raise ValueError()
+  send(True)
+finally:
+ for p in active.values():
+  if p.poll() is None:p.terminate()
+  p.wait(8)
+"""
+
+# Синтетическое устройство создаётся на ВМ. Секреты не передаются координатору.
+client = intro + r"""
+from network_names import *
+from name_witness import public
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+def send(v):print(text(v),flush=True)
+net=Network(parse(Path("network.json").read_bytes()))
+key=Ed25519PrivateKey.generate()
+owner=hashed(public(key))
+send(dict(owner=owner,device=public(key)))
+for line in sys.stdin:
+ q=json.loads(line)
+ if q["op"]=="done":break
+ if q["op"]=="probe":
+  async def probe():
+   t=Transport(net,q["profile"])
+   async def call(k):
+    try:
+     answer=await t.call(k,dict(op="get",name=name_hash("evgeniy")))
+     return answer["state"]
+    except Exception as e:
+     return [type(e).__name__,getattr(e,"errno",None),getattr(e,"verify_message",None)]
+   return await asyncio.gather(*(call(k) for k in net.members))
+  send(asyncio.run(probe()))
+  continue
+ name=q['name']
+ token=signed(key,CLAIM,dict(net=net.root,owner=owner,device=public(key),name=name_hash(name),
+                              until=int(time.time())+WINDOW)) if q["op"]=="register" else None
+ result=asyncio.run(query(net,Transport(net,q["profile"]),name,token))
+ votes=[net.ballot(t) for t in result.pop("votes")]
+ send(dict(**result,owners=list(set(v["owner"] for v in votes)),votes=len(votes)))
+"""
+
+class Agent:
+    def __init__(self, stack, c, home, script, privileged=False):
+        self.stdin,self.stdout,self.stderr = c.exec_command("cd "+home+" && "+("sudo -n " if privileged else "")+
+            "python3 -IBu -c "+shlex.quote(script),timeout=150)
+        stack.callback(self.close)
+    def send(self,data):
+        self.stdin.write((json.dumps(data)+"\n").encode())
+        self.stdin.flush()
+    def read(self):
+        raw=self.stdout.readline()
+        if not raw:
+            lines=self.stderr.read().decode(errors="replace").splitlines()
+            raise RuntimeError("agent stopped", [s.strip()[:95] for s in lines if s.lstrip().startswith("File ")][-4:],
+                               lines[-1].split(":")[0][:36] if lines else "EOF")
+        return json.loads(raw)
+    def call(self,op,**kw):
+        self.send(dict(op=op,**kw))
+        return self.read()
+    def close(self):
+        self.stdin.channel.shutdown_write()
+        rc=self.stdout.channel.recv_exit_status()
+        if rc:print("agent exit",rc,flush=True)
+
+
+def cleanup(c,home):
+    lab["py"](c, f"""from pathlib import Path
+import os,shutil
+p=Path({home!r})
+assert p.resolve(strict=True)==p and p.parent==Path('/dev/shm') and p.name.startswith('altnet-names.')
+assert p.stat().st_uid==os.getuid() and not p.stat().st_mode&0o077
+shutil.rmtree(p)""")
+
+
+def step(msg):
+    print(msg,flush=True)
+
+
+def trial(out,sha,ui):
+    result=dict(package=sha)
+    with ExitStack() as stack:
+        connections=[stack.enter_context(closing(ssh(i))) for i in (1,2,3)]
+        homes=[]
+        for i,c in enumerate(connections):
+            assert run(c,"hostname;cat /opt/altnet-browser/BUILD-SHA256").splitlines()==["node"+str(i+1),sha]
+            home=run(c,"umask 077; mktemp -d /dev/shm/altnet-names.XXXXXXXX")
+            assert re.fullmatch('/dev/shm/altnet-names[.][a-zA-Z0-9]{8}',home)
+            homes.append(home)
+            stack.callback(cleanup,c,home)
+        tor=[Agent(stack,c,h,control,True) for c,h in zip(connections,homes)]
+        auth=[a.read() for a in tor][0]
+        for a in tor:a.send(auth)
+        hosts=[host for a in tor for host in a.read()]
+        assert len(set(hosts))==6
+        for i,a in enumerate(tor):
+            a.send(hosts if not i else [])
+            assert a.read()
+        began=time.monotonic()
+        step("private onions ready")
+        services=[Agent(stack,c,h,supervisor) for c,h in zip(connections,homes)]
+        members=[row for a in services for row in a.read()]
+        for host,row in zip(hosts,members):row["onion"]=host
+        config=dict(version=2,members=members)
+        for a in services:a.send(config)
+        assert len({a.read() for a in services})==1
+        time.sleep(3)
+        assert all(a.call("status")==[0,0] for a in services)
+        users=[Agent(stack,c,h,client) for c,h in zip(connections,homes)]
+        people=[a.read() for a in users]
+        step("six validators ready")
+        def permit(p):
+            for a in services:assert a.call("grant",**p)
+        def submit(user,name="evgeniy",op="register",profile="fast"):
+            return users[user].call(op,name=name,profile=profile)
+        for _ in range(3):
+            rejected=submit(1)
+            if rejected["state"]=="denied":break
+        if rejected["state"]!="denied":step(submit(1,op="probe"))
+        assert rejected["state"]=="denied",rejected["reached"]
+        permit(people[1])
+        permit(people[2])
+        result["admission"]=True
+        # Четыре голоса на трёх ВМ. Хотя бы на одной есть два основных проверяющих.
+        sys.path.insert(0,str(repo/"browser/tor-browser/linux"))
+        from network_names import hashed,name_hash
+        order=sorted(range(6),key=lambda i:hashed(name_hash("evgeniy")+members[i]["key"]))
+        offline=next(i for i in (2,1,0) if i*2 in order[:4] and i*2+1 in order[:4])
+        other=next(i for i in (1,2) if i!=offline)
+        assert services[offline].call("stop")
+        step("two witnesses stopped")
+        r=submit(1)
+        assert r["votes"]==4 and r["owners"]==[people[1]["owner"]] and r["reserves"]==2,r["state"]
+        result.update(offline=offline+1,spares=r["reserves"],quorum=r["votes"])
+        assert submit(1,"another")["state"]=="used"
+        assert submit(2)["owners"]==r["owners"]
+        result.update(onePerProfile=True,noTakeover=True)
+        assert services[offline].call("restore")
+        deadline=time.monotonic()+110
+        while time.monotonic()<deadline:
+            time.sleep(4)
+            if all(a.call('status')==[1,1] for a in services):break
+        else:raise TimeoutError("index rebuild")
+        step("two replicas recovered")
+        result["recovered"]=True
+        # Потеря большинства не должна давать право на новую регистрацию.
+        for i in (other,offline):assert services[i].call("stop")
+        assert submit(2,"pending")["state"]=="pending"
+        assert submit(0,op="get")["owners"]==r["owners"]
+        result["minorityReadOnly"]=True
+        step("minority read-only")
+        for i in (other,offline):assert services[i].call("restore")
+        time.sleep(max(5,60-(time.monotonic()-began)))
+        for _ in range(3):
+            torResult=submit(0,op="get",profile="anon")
+            if torResult["owners"]==r["owners"]:break
+        else:raise AssertionError("Tor lookup")
+        result["sameOwnerViaTor"]=True
+        step("Tor and Yggdrasil agree")
+        if ui:
+            result["expected"]=r["owners"][0]
+            native(out,connections[0],config,permit,result)
+            check=submit(2,"aurora","get")
+            assert check["votes"]==4 and check["owners"]==[result.pop("registeredOwner")] and check["owners"]!=r["owners"]
+            result["torRegistrationSeenFast"]=True
+        step("verified")
+    return result
+
+def native(out,c,config,permit,result):
+    # Отдельный каталог для открытого состава конкретного испытания. Не меняем доверие рабочей установки.
+    def system(code,timeout=60):
+        return run(c,"sudo -n python3 -IB -c "+shlex.quote(intro+code),timeout)
+    dst=system("""
+import tempfile,shutil
+from network_names import *
+source=Path('/opt/altnet-browser')
+assert source.resolve()==source and source.stat().st_uid==0
+config="""+repr(config)+"""
+Network(config)
+home=Path(tempfile.mkdtemp(prefix='.altnet-test-names.',dir='/opt'))
+app=home/'app'
+shutil.copytree(source,app,copy_function=os.link)
+with (app/'Browser/altnet-linux/name-network.json').open('x') as f:f.write(text(config))
+os.chmod(app/'Browser/altnet-linux/name-network.json',0o644)
+os.chmod(home,0o755)
+print(home)
+""")
+    assert re.fullmatch('/opt/[.]altnet-test-names[.][a-zA-Z0-9_]{8}',dst)
+    try:
+        private=run(c,"umask 077; mktemp -d /dev/shm/altnet-gecko-profile.XXXXXXXX")
+        assert re.fullmatch('/dev/shm/altnet-gecko-profile[.][a-zA-Z0-9]{8}',private)
+        try:
+            with c.open_sftp() as sf:
+                for script in ('ubuntu-workspace.py','tor-native-ui.py','ubuntu-password-driver.py','ubuntu-profile-mail-guest.py'):
+                    sf.put(str(repo/'tests'/script),private+'/'+script)
+            cmd=(f"cd {private} && env HOME={private} TMPDIR={private} XDG_CONFIG_HOME={private}/config "
+                 f"XDG_CACHE_HOME={private}/cache timeout 440 xvfb-run -a -s '-screen 0 1440x1000x24' "
+                 f"python3 -IBu ubuntu-profile-mail-guest.py {private} {dst}/app/altnet-browser --network")
+            i,o,e=c.exec_command(cmd,timeout=460)
+            def receive():
+                raw=o.readline()
+                if not raw: raise RuntimeError("no response",o.channel.recv_exit_status())
+                data=json.loads(raw)
+                if data.get("error"):raise RuntimeError(data["phase"],data["error"],data["frames"],data.get("kind"))
+                return data
+            def ack(value):
+                i.write((value+"\n").encode())
+                i.flush()
+            approval=receive()["grant"]
+            result["registeredOwner"]=approval["owner"]
+            permit(approval)
+            ack("approved")
+            step("native admission")
+            record=receive()["match"]
+            assert record==result.pop("expected")
+            ack("match")
+            step("native lookup")
+            status=receive()
+            assert len(status)==13 and all(status.values()) and o.channel.recv_exit_status()==0
+            result["native"]=status
+        finally:
+            lab["py"](c, f"""from pathlib import Path
+import os,shutil
+p=Path({private!r})
+assert p.resolve(strict=True)==p and p.parent==Path('/dev/shm') and p.name.startswith('altnet-gecko-profile.')
+assert p.stat().st_uid==os.getuid() and not p.stat().st_mode&0o077
+shutil.rmtree(p)""")
+    finally:
+        system(f"""from pathlib import Path
+import shutil
+p=Path({dst!r})
+assert p.resolve(strict=True)==p and p.parent==Path('/opt') and p.name.startswith('.altnet-test-names.')
+assert p.stat().st_uid==0 and not p.stat().st_mode&0o022 and (p/'app/Browser/altnet-linux/name-network.json').is_file()
+shutil.rmtree(p)""")
+
+
+if __name__=="__main__":
+    if not __debug__ or len(sys.argv) not in (2,3) or sys.argv[2:] not in ([],["--ui"]):
+        raise SystemExit("Нужен каталог проверки и необязательный --ui")
+    out=Path(sys.argv[1]).resolve(strict=True)
+    sha=json.loads((out/"manifest.json").read_text())["package"]
+    assert re.fullmatch("[a-f0-9]{64}",sha)
+    with tempfile.TemporaryDirectory(dir=out) as folder:
+        (Path(folder)/"node-v24.13.0-linux-x64.tar.xz").hardlink_to(out/"node-v24.13.0-linux-x64.tar.xz")
+        lab["prepare"](Path(folder))
+        report=trial(out,sha,"--ui" in sys.argv)
+    (out/("network-ui.json" if "--ui" in sys.argv else "network.json")).write_text(json.dumps(report,indent=2))
+    print("ok")

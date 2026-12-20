@@ -1,0 +1,328 @@
+"""Автономный проверяющий AltNet. Запускается отдельно от клиента, без ключей почты."""
+import argparse
+import asyncio
+import datetime
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import time
+
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization as ser
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.x509.oid import NameOID
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from network_names import (LIMIT, Q, VOTE, Network, Transport, check, decode, encode, fields,
+                           is_hash, parse, signed, text)
+
+
+def public(k):
+    return encode(k.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw))
+
+
+def database(path):
+    db = sqlite3.connect(path, timeout=2)
+    db.execute("PRAGMA synchronous=FULL")
+    db.execute("PRAGMA trusted_schema=OFF")
+    return db
+
+
+def initialize(path):
+    path.mkdir(mode=0o700, exist_ok=False)
+    signer, tls = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    for name, key in [("vote.pem", signer), ("tls.pem", tls)]:
+        with (path/name).open("xb") as f:
+            f.write(key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+    identity = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, public(tls))])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(identity).issuer_name(identity).public_key(tls.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(days=1))
+            .not_valid_after(now+datetime.timedelta(days=730))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .sign(tls, None))
+    (path/"cert.pem").write_bytes(cert.public_bytes(ser.Encoding.PEM))
+    key = public(signer)
+    db = database(path/"guard.sqlite")
+    with db:
+        db.executescript("""
+        CREATE TABLE identity(key TEXT PRIMARY KEY, network TEXT);
+        CREATE TABLE grants(owner TEXT PRIMARY KEY, device TEXT NOT NULL UNIQUE, issued INTEGER NOT NULL);
+        CREATE TABLE locks(name TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL, until INTEGER NOT NULL, token TEXT NOT NULL);
+        CREATE TABLE log(seq INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, owner TEXT UNIQUE NOT NULL, token TEXT NOT NULL);
+        """)
+        db.execute("INSERT INTO identity VALUES(?,NULL)", (key,))
+    db.close()
+    return dict(key=key, tls=encode(cert.public_bytes(ser.Encoding.DER)))
+
+
+def permissions(path):
+    s = path.stat()
+    check(path.resolve(strict=True) == path and s.st_uid == os.geteuid() and not s.st_mode & 0o077)
+
+
+def guard(path, net):
+    permissions(path)
+    check((path/"guard.sqlite").is_file() and not (path/"guard.sqlite").is_symlink())
+    db = database(path/"guard.sqlite")
+    check(db.execute("PRAGMA quick_check").fetchall() == [("ok",)])
+    key, domain = db.execute("SELECT key,network FROM identity").fetchone()
+    check(key in net.members)
+    if domain is None:
+        with db:
+            db.execute("UPDATE identity SET network=? WHERE network IS NULL", (net.root,))
+    check(db.execute("SELECT network FROM identity").fetchone() == (net.root,))
+    return db, key
+
+
+def grant(path, net, owner, device, now):
+    # После независимой сверки карточки разрешение привязано к одному ключу на 48 часов.
+    check(is_hash(owner) and len(decode(device)) == 32)
+    db, _ = guard(path, net)
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            check(db.execute("SELECT count(*) FROM grants WHERE issued>?", (now-86400,)).fetchone()[0] < 32)
+            check(not db.execute("SELECT 1 FROM log WHERE owner=?", (owner,)).fetchone())
+            db.execute("INSERT INTO grants VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET issued=excluded.issued "
+                       "WHERE grants.device=excluded.device", (owner, device, now))
+            check(db.execute("SELECT changes()").fetchone()[0] == 1)
+    finally:
+        db.close()
+
+
+class Witness:
+    def __init__(self, path, net):
+        self.net = net
+        self.db, self.key = guard(path, net)
+        self.signer = ser.load_pem_private_key((path/"vote.pem").read_bytes(), password=None)
+        check(public(self.signer) == self.key)
+        for seq, name, owner, token in self.db.execute("SELECT seq,name,owner,token FROM log"):
+            check(net.ballot(token) == self.value(name, owner, 0, seq))
+        self.restore(path)
+
+    def restore(self, path):
+        target = path/"replica.sqlite"
+        if target.exists():
+            # Сбросить можно только воспроизводимый индекс. Журнал собственных голосов незаменим.
+            db = sqlite3.connect(target, timeout=2)
+            try:
+                db.execute("PRAGMA trusted_schema=OFF")
+                check(db.execute("PRAGMA quick_check").fetchall() == [("ok",)])
+                pos = {}
+                for key, seq, name, owner, token in db.execute("SELECT * FROM votes ORDER BY witness,seq"):
+                    check(seq == pos.get(key, 0)+1)
+                    pos[key] = seq
+                    v = self.net.ballot(token)
+                    check((v["witness"], v["seq"], v["name"], v["owner"]) == (key, seq, name, owner))
+            except (ValueError, KeyError, TypeError, sqlite3.DatabaseError, InvalidSignature):
+                db.close()
+                for suffix in ("", "-journal", "-wal", "-shm"):
+                    old = Path(str(target)+suffix)
+                    if old.exists():
+                        old.rename(path/("replica-damaged"+suffix))
+            finally:
+                db.close()
+        self.copy = database(target)
+        with self.copy:
+            self.copy.executescript("""
+            CREATE TABLE IF NOT EXISTS votes(witness TEXT, seq INTEGER, name TEXT, owner TEXT, token TEXT,
+              PRIMARY KEY(witness,seq), UNIQUE(witness,name), UNIQUE(witness,owner));
+            CREATE INDEX IF NOT EXISTS lookup ON votes(name,owner);
+            """)
+        head = self.db.execute("SELECT coalesce(max(seq),0) FROM log").fetchone()[0]
+        if self.cursor(self.key) > head:
+            self.close()
+            raise ValueError("Журнал голосов старее проверенной копии. Подписание запрещено")
+        self.import_local()
+
+    def close(self):
+        self.copy.close()
+        self.db.close()
+
+    def value(self, name, owner, until, seq=0):
+        return dict(net=self.net.root, witness=self.key, name=name, owner=owner, until=until, seq=seq)
+
+    def cursor(self, key):
+        return self.copy.execute("SELECT coalesce(max(seq),0) FROM votes WHERE witness=?", (key,)).fetchone()[0]
+
+    def page(self, after):
+        check(type(after) is int and 0 <= after < 2**53)
+        return self.db.execute("SELECT seq,token FROM log WHERE seq>? ORDER BY seq LIMIT 12", (after,)).fetchall()
+
+    def absorb(self, key, page):
+        check(type(page) is list and len(page) <= 12)
+        seq = self.cursor(key)
+        with self.copy:
+            for index, token in page:
+                check(type(index) is int and index == seq+1)
+                v = self.net.ballot(token)
+                check(v["witness"] == key and v["until"] == 0 and v["seq"] == index)
+                self.copy.execute("INSERT INTO votes VALUES(?,?,?,?,?)", (key, index, v["name"], v["owner"], token))
+                seq = index
+
+    def import_local(self):
+        while batch := self.page(self.cursor(self.key)):
+            self.absorb(self.key, batch)
+
+    def answer(self, name):
+        rows = self.copy.execute("SELECT owner,token FROM votes WHERE name=?", (name,))
+        votes = {}
+        for owner, token in rows:
+            votes.setdefault(owner, []).append(token)
+        return next((v[:Q] for v in votes.values() if len(v) >= Q), [])
+
+    def handle(self, request, now, member=False):
+        op = request["op"]
+        if op == "sync":
+            fields(request, "op", "after", "source")
+            after, source = request["after"], request["source"]
+            check(member and source in self.net.members and type(after) is int and 0 <= after < 2**53)
+            if source == self.key:
+                return self.page(after)
+            return self.copy.execute("SELECT seq,token FROM votes WHERE witness=? AND seq>? ORDER BY seq LIMIT 12",
+                                     (source, after)).fetchall()
+        if op == "get":
+            fields(request, "op", "name")
+            name = request["name"]
+            check(is_hash(name))
+        else:
+            check(op in ("request", "commit"))
+            fields(request, "op", "ticket", *(["proof"] if op == "commit" else []))
+            claim = self.net.ticket(request["ticket"], now)
+            name, owner, until = claim["name"], claim["owner"], claim["until"]
+        proof = self.answer(name)
+        if proof:
+            return dict(state="record", votes=proof)
+        db = self.db
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT token FROM log WHERE name=?", (name,)).fetchone()
+            if row:
+                return dict(state="record", votes=[row[0]])
+            if op == "get":
+                return dict(state="unknown", votes=[])
+            if db.execute("SELECT 1 FROM log WHERE owner=?", (owner,)).fetchone():
+                return dict(state="used", votes=[])
+            if not db.execute("SELECT 1 FROM grants WHERE owner=? AND device=? AND issued BETWEEN ? AND ?",
+                              (owner, claim["device"], now-172800, now)).fetchone():
+                return dict(state="denied", votes=[])
+            db.execute("DELETE FROM locks WHERE until<=?", (now,))
+            if op == "request":
+                lock = db.execute("SELECT name,owner,until,token FROM locks WHERE owner=? OR name=?", (owner, name)).fetchone()
+                if lock:
+                    if lock[:2] != (name, owner) or lock[2] > until:
+                        return dict(state="busy", votes=[])
+                    if lock[2] == until:
+                        return dict(state="ready", votes=[lock[3]])
+                    # Только свежая подпись того же допущенного владельца для того же имени.
+                    db.execute("DELETE FROM locks WHERE name=? AND owner=?", (name, owner))
+                token = signed(self.signer, VOTE, self.value(name, owner, until))
+                db.execute("INSERT INTO locks VALUES(?,?,?,?)", (name, owner, until, token))
+                return dict(state="ready", votes=[token])
+            self.net.attest(request["proof"], claim)
+            seq = db.execute("SELECT coalesce(max(seq),0)+1 FROM log").fetchone()[0]
+            token = signed(self.signer, VOTE, self.value(name, owner, 0, seq))
+            db.execute("INSERT INTO log(name,owner,token) VALUES(?,?,?)", (name, owner, token))
+            db.execute("DELETE FROM locks WHERE owner=? OR name=?", (owner, name))
+        # Никакой подписи наружу до успешной фиксации транзакции.
+        self.import_local()
+        return dict(state="record", votes=[token])
+
+
+async def replicate(witness, transport):
+    keys = [k for k in witness.net.keys if k != witness.key]
+    async def pull(key):
+        # Если источник пропал, любой сосед может вернуть его подписанный журнал.
+        for peer in [key] + [k for k in keys if k != key]:
+            try:
+                page = await transport.call(peer, dict(op="sync", source=key, after=witness.cursor(key)))
+                if page:
+                    witness.absorb(key, page)
+                if page or peer == key:
+                    return len(page) == 12
+            except Exception:
+                continue
+        return False
+    while True:
+        backlog = await asyncio.gather(*(pull(k) for k in keys))
+        await asyncio.sleep(2 if any(backlog) else 30)
+
+
+async def serve(path, net):
+    witness = Witness(path, net)
+    transport = Transport(net, "fast", path)
+    row = net.members[witness.key]
+    check(transport.source == row["host"])
+    ctx = net.context(path, True)
+    peers = {decode(p["tls"]) for p in net.members.values()}
+    budget, updated = 60.0, time.monotonic()
+    slots = asyncio.Semaphore(12)
+
+    async def accept(reader, writer):
+        nonlocal budget, updated
+        try:
+            if slots.locked():
+                return
+            async with slots:
+                auth = writer.get_extra_info("ssl_object").getpeercert(binary_form=True) in peers
+                if not auth:
+                    now = time.monotonic()
+                    budget = min(60.0, budget + 8*(now-updated))
+                    updated = now
+                    if budget < 1:
+                        return
+                    budget -= 1
+                raw = await asyncio.wait_for(reader.readuntil(b"\n"), 6)
+                reply = witness.handle(parse(raw), int(time.time()), auth)
+                writer.write(text(reply).encode()+b"\n")
+                await asyncio.wait_for(writer.drain(), 5)
+        except Exception:
+            pass
+        finally:
+            writer.close()
+
+    try:
+        options = dict(ssl=ctx, ssl_handshake_timeout=6, limit=LIMIT, backlog=32)
+        async with await asyncio.start_server(accept, row["host"], row["port"], **options), \
+                   await asyncio.start_server(accept, "127.0.0.1", row["port"], **options):
+            await replicate(witness, transport)
+    finally:
+        witness.close()
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("op", choices=["init", "serve", "grant", "status"])
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--network", type=Path, default=Path(__file__).with_name("name-network.json"))
+    args = parser.parse_args()
+    path = args.directory.absolute()
+    if args.op == "init":
+        print(text(initialize(path)))
+        return
+    net = Network(parse(args.network.read_bytes()))
+    if args.op == "serve":
+        asyncio.run(serve(path, net))
+    elif args.op == "grant":
+        job = parse(sys.stdin.buffer.read(2048))
+        fields(job, "owner", "device")
+        grant(path, net, job["owner"], job["device"], int(time.time()))
+    else:
+        permissions(path)
+        # Только чтение, чтобы проверка не воссоздавала потерянный индекс.
+        for file in ("guard", "replica"):
+            check((path/(file+".sqlite")).is_file())
+        db = sqlite3.connect("file:"+str(path/"replica.sqlite")+"?mode=ro", uri=True)
+        names = db.execute("SELECT count(*) FROM (SELECT name,owner FROM votes GROUP BY name,owner HAVING count(*)>=?)", (Q,))
+        print(text(dict(network=net.root, confirmed=names.fetchone()[0])))
+        db.close()
+
+
+if __name__ == "__main__":
+    main()

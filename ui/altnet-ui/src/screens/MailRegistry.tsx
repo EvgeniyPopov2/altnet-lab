@@ -9,7 +9,59 @@ import type {Profile,ProfileView} from "../core/identity/accountService";
 
 type Props={me:ProfileView;profile:Profile;session:MailSession;name:string};
 
-export default function MailRegistry({me,profile,session,name}:Props){
+export default function MailRegistry(props:Props){
+  return props.session.snapshot().network?<GlobalNames {...props}/>:<LocalNames {...props}/>;
+}
+
+function GlobalNames({me,profile,session,name}:Props){
+  const [busy,wait]=useState(false),[error,say]=useState("");
+  const [confirming,confirm]=useState("");
+  const net=session.snapshot().network!;
+  const owner=registeredOwner(net,name),own=net.records.find(r=>r.owner===me.id);
+  const device=me.devices.find(d=>d.id===me.deviceId&&!d.revoked);
+  const locked=busy||!validMailName(name)||!!owner;
+  async function run(register:boolean){
+    if(locked||register&&(confirming!==name||!!own))return;
+    confirm("");
+    wait(true);say("");
+    try{await session.names.request(name,register);}
+    catch(e){say(messageError(e));}
+    finally{wait(false);}
+  }
+  return <div className="im-setting im-claim" data-network-names="">
+    <div className="im-bar"><ShieldCheck aria-hidden="true"/><b>Реестр AltNet</b><small>4 из 6 · {profile==="anon"?"Tor":"Yggdrasil"}</small></div>
+    <small>Одно постоянное имя на профиль. Его нельзя перенести, сменить или освободить удалением из карточки. Проверка доступности передаёт хеш имени.</small>
+    {own&&<strong>Ваше имя · {own.name}@mail.alt</strong>}
+    <div className="im-bar">
+      <button type="button" disabled={locked} onClick={()=>void run(false)}>Проверить имя</button>
+      {me.primary&&<button type="button" className="pm-primary" disabled={locked||!!own}
+        onClick={()=>{say("");confirm(name);}}>Зарегистрировать имя</button>}
+    </div>
+    {!locked&&!own&&confirming===name&&<div role="group" aria-label="Подтверждение регистрации" data-confirm-name="">
+      <strong><bdi>{name}@mail.alt</bdi></strong>
+      <p>Закрепить адрес навсегда за текущим профилем? Проверяющие получат отпечаток профиля и публичный ключ устройства.</p>
+      <div className="im-bar">
+        <button type="button" onClick={()=>confirm("")}>Отмена</button>
+        <button type="button" className="pm-primary" onClick={()=>void run(true)}>Закрепить навсегда</button>
+      </div>
+    </div>}
+    {busy&&<small role="status">Ждём подписи. При задержке подключим резерв.</small>}
+    {owner&&<div role="status"><b>{owner===me.id?"Подтверждено четырьмя подписями":"Такое имя уже занято в реестре"}</b>
+      <code dir="ltr">{owner}</code>
+      {owner===me.id&&name!==me.mailName&&<small>Нажмите «Подписать адрес», чтобы обновить карточку.</small>}
+    </div>}
+    {error&&<small role="alert">{error}</small>}
+    <details><summary>Сеть и допуск</summary>
+      <small>Код сети из установленной сборки</small><code dir="ltr">{net.root}</code>
+      {device&&me.primary&&<>
+        <small>Для допуска сверяйте профиль и устройство с независимыми проверяющими. Эти данные связывают устройство с профилем. Передавайте их только проверяющим своего профиля.</small>
+        <code dir="ltr">{JSON.stringify({owner:me.id,device:device.key})}</code>
+      </>}
+    </details>
+  </div>;
+}
+
+function LocalNames({me,profile,session,name}:Props){
   const [setup,show]=useState(false),[selected,select]=useState<Witness[]>([]);
   const [code,display]=useState(""),[confirmed,confirm]=useState(false);
   const [busy,wait]=useState(false),[error,say]=useState("");
@@ -30,7 +82,7 @@ export default function MailRegistry({me,profile,session,name}:Props){
   return <div className="im-setting im-claim" data-name-registry="">
     <div className="im-bar"><ShieldCheck aria-hidden="true"/><b>Реестр имён</b>
       {r&&<small>Нужно {quorum(r)} из {r.members.length}</small>}</div>
-    {!r?<><small>Без реестра имя действует по карточке. Для общей регистрации участники выбирают одну группу проверяющих и сверяют её код.</small>
+    {!r?<><small>Общий реестр в этой сборке не подключён. Без локального реестра имя действует по карточке. Для общей регистрации участники выбирают одну группу проверяющих и сверяют её код.</small>
       <button type="button" onClick={()=>show(!setup)}>{setup?"Свернуть":"Настроить реестр"}</button>
       {setup&&<>
         <small>Выберите 4–7 разных владельцев с отметкой «Доверяю». По одному устройству у каждого. Выберите себя только для участия в проверке заявок.</small>

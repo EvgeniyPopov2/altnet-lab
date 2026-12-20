@@ -4,6 +4,7 @@ import type {ReadSlots} from "../identity/rangeReader";
 import {PART} from "../identity/attachmentCrypto";
 import {checkMailRoutes,mailDelivery,type MailRoute} from "./routeDelivery";
 import {checkSearches,mailDiscovery,type Search} from "./discovery";
+import {loadNetwork,networkNames,type NetworkBook} from "./networkNames";
 import {inspectRegistry,nameRegistry,registryGuard,type Registry} from "./nameRegistry";
 import {validMailName} from "../identity/mailClaim";
 import {address,checkLetter,destination,shortDestination,validId,type Letter,type Draft} from "./letter";
@@ -14,7 +15,7 @@ import {applyRules,canRespond,checkStorage,defaults,myBox,theirBox,uid,
 export type Row=Letter&Mark&{id:string;issuer:string;device:string;sent:boolean;read:boolean;expires:number;delivered?:true};
 type Pin={name:string;id:string};
 type Target={id:string;box:string;alias?:string;display?:string;pinned:boolean};
-type Book=Storage&{v:1;registry?:Registry;routes:MailRoute[];searches:Search[];pins:Pin[];owner:string;device:string;rows:Row[];deleted:Record<string,number>};
+type Book=Storage&{v:1;registry?:Registry;network?:NetworkBook;routes:MailRoute[];searches:Search[];pins:Pin[];owner:string;device:string;rows:Row[];deleted:Record<string,number>};
 export type CheckResult={added:number;failed:number;direct:boolean};
 const week=7*86400000;
 export const sentAt=(row:Row)=>row.expires-week;
@@ -41,6 +42,8 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
   const bookDefaults:Storage={settings:defaults(),drafts:[],plans:[],answered:{}};
   let book={...bookDefaults,pins:[],searches:[],routes:[],...data} as Book;
   book.settings={...{acceptSearch:false,relaySearch:false,chainSearch:false,chainMail:false,forwardMail:false,mailQuota:32},...book.settings};
+  const network=await loadNetwork(profile,book.network);
+  if(network)book.network=network;
   if(book.registry!==undefined)book.registry=await inspectRegistry(book.registry,profile);
   checkMailRoutes(book.routes);
   book.routes=book.routes.filter(r=>r.until>Date.now());
@@ -79,6 +82,7 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
     if(!helperDevices(profile,[]).some(p=>p.id===issuer&&p.device===target))throw Error("Добавьте проверенный контакт и выберите действующее устройство.");
     return fileTransfer(profile,issuer,target,signal,"mail",undefined,automatic,slots);
   }
+  const names=networkNames(profile,owner,()=>{archive.check();budget();},()=>book,update);
   const registry=nameRegistry({profile,self:{id:owner,device},signal,check:archive.check,snapshot:()=>book,update,slots});
   const discovery=mailDiscovery({profile,self:{id:owner,device},signal,check:archive.check,snapshot:()=>book,update,slots});
   const known=(id:string)=>!!book.deleted[id]||book.rows.some(r=>r.id===id);
@@ -87,7 +91,7 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
     const short=shortDestination(value);
     if(!short)return {...destination(profile,value),pinned:true};
     const {name,box}=short;
-    const confirmed=registryGuard(book.registry,name);
+    const confirmed=registryGuard(book.network??book.registry,name);
     const matches=accountService.mailOwners(profile,owner,device,name).filter(m=>!confirmed||m.id===confirmed);
     if(matches.length>1)throw Error("Несколько владельцев имени. Сверьте ключ и укажите полный адрес.");
     const person=matches[0];
@@ -185,7 +189,7 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
     throw Error("Статус отправки не подтверждён. Сверьте «Отправленные» и «Запланированные». Автоповтора не будет.");
   }
   return {
-    snapshot:()=>book,send,dispatch,lookup,pinAddress,discovery,registry,
+    snapshot:()=>book,send,dispatch,lookup,pinAddress,discovery,registry,names,
     async configure(settings:Settings,reapply=false){
       const dropped:MailRoute[]=[];
       await update(b=>{

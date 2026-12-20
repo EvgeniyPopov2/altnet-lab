@@ -6,6 +6,7 @@ import {samePeer,type MailPeer} from "../identity/mailIntroduction";
 import {validMailName} from "../identity/mailClaim";
 import {inspectNameVote,makeRoster,NAME_WINDOW,quorum,verifyReady,type Ballot,type NameVote,type Roster,type Witness} from "../identity/nameVote";
 import type {ReadSlots} from "../identity/rangeReader";
+import type {NetworkBook} from "./networkNames";
 import type {MailBook} from "./mailbox";
 import {validId} from "./letter";
 
@@ -21,7 +22,8 @@ const seat=(r:Roster,p:MailPeer)=>r.members.some(m=>samePeer(m,p));
 const active=(r:Registry)=>r.votes.filter(b=>b.vote.kind==="bound"||b.vote.until>Date.now());
 const fixed=(r:Registry)=>r.votes.filter(b=>b.vote.kind==="bound");
 
-export function registeredOwner(r:Registry,name:string){
+export function registeredOwner(r:Registry|NetworkBook,name:string){
+  if("records" in r)return r.records.find(p=>p.name===name)?.owner;
   const count=new Map<string,Set<string>>();
   for(const {vote:v} of fixed(r)){
     if(v.name!==name)continue;
@@ -55,7 +57,7 @@ export function registryProgress(r:Registry,id:string){
   return {...t,owner,needed,other,ready:a.length,bound:a.filter(b=>b.vote.kind==="bound").length,
     expired:t.until<=Date.now(),finished:!!owner||t.register&&!!other};
 }
-export function registryGuard(r:Registry|undefined,name:string,expected?:string){
+export function registryGuard(r:Registry|NetworkBook|undefined,name:string,expected?:string){
   if(!r)return;
   const owner=registeredOwner(r,name);
   requireValue(owner,"Сначала проверьте имя в реестре. До подтверждения доступен полный адрес.");
@@ -89,7 +91,7 @@ export async function inspectRegistry(r:Registry,profile:Profile){
 
 // Участники сверяют отпечаток состава вне переписки. Сетевой пакет никогда не меняет состав.
 export function nameRegistry({profile,self,signal,check,slots,snapshot,update}:Context){
-  const state=()=>snapshot().registry;
+  const state=()=>snapshot().network?undefined:snapshot().registry;
   function get(){
     check();signal.throwIfAborted();
     const r=state();
@@ -127,7 +129,7 @@ export function nameRegistry({profile,self,signal,check,slots,snapshot,update}:C
     const roster=await makeRoster(profile,members);
     requireValue(roster.domain===expected,invalid);
     await update(book=>{
-      requireValue(!book.registry,"Группа уже закреплена. Её нельзя заменить новой заявкой.");
+      requireValue(!book.network&&!book.registry,"Группа уже закреплена. Её нельзя заменить новой заявкой.");
       const known=candidates();
       requireValue(roster.members.every(m=>known.some(p=>samePeer(m,p)&&m.key===p.key)),invalid);
       return {...book,registry:{...roster,votes:[],admit:[]}};

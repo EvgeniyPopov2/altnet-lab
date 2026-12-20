@@ -458,14 +458,14 @@ export class AccountService {
     let confirmed=false;
     if(name&&me&&typeof window!=="undefined"){
       const archive=await this.mailArchive(profile,me.id,me.deviceId,this.begin());
-      if(archive.data){
-        const {registry,pins}=JSON.parse(archive.data);
-        if(pins?.some((p:{name:string})=>p.name===name))throw Error("Это имя закреплено за другим ключом.");
-        if(registry!==undefined){
-          const {inspectRegistry,registryGuard}=await import("../mail/nameRegistry");
-          registryGuard(await inspectRegistry(registry,profile),name,me.id);
-          confirmed=true;
-        }
+      const {registry,pins,network}=JSON.parse(archive.data??"{}");
+      if(pins?.some((p:{name:string})=>p.name===name))throw Error("Это имя закреплено за другим ключом.");
+      const {loadNetwork}=await import("../mail/networkNames");
+      const global=await loadNetwork(profile,network);
+      if(global||registry!==undefined){
+        const {inspectRegistry,registryGuard}=await import("../mail/nameRegistry");
+        registryGuard(global??await inspectRegistry(registry,profile),name,me.id);
+        confirmed=true;
       }
       archive.check();
     }
@@ -608,6 +608,15 @@ export class AccountService {
       !pin.test(row.device) || !["pending","accepted","rejected","unknown"].includes(row.state)))
       throw Error("Некорректный ответ о доставке.");
     return result as {device:string;state:"pending"|"accepted"|"rejected"|"unknown"}[];
+  }
+  async claimNetworkName(profile:Profile,root:string,name:string){
+    const live=this.requireLive(),signal=this.begin();
+    checkProfile(profile);
+    if(this.syncProfile()!==profile)throw Error(closed);
+    const token=await cryptoAccount.claimNetworkName(live.session,profile,root,name);
+    await this.fresh(live,signal);
+    if(this.syncProfile()!==profile)throw Error(closed);
+    return token;
   }
   async endorseName(vote:import("./nameVote").NameVote){
     const live=this.requireLive(),signal=this.begin();

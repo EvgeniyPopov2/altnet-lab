@@ -1362,6 +1362,54 @@ async function advanceFileFlow(session,owner,check,value){
   finally{job.busy=false;}
 }
 
+let namesBusy=false;
+async function nameRegistryCommand(msg,changes){
+  if(Services.appinfo.OS!=="Linux"||!Array.isArray(changes)||changes.length!==1)throw Error();
+  const {op,key:profile,value=null}=changes[0];
+  const panel=msg.target,inner=msg.data.inner,epoch=securityEpoch,generation=documentEpoch;
+  if(!["status","registry"].includes(op)||!["fast","anon"].includes(profile))throw Error();
+  const online=op==="registry",session=profile==="anon"?privateSession:air;
+  if(online&&(namesBusy||!value||!/^([a-z][a-z0-9_-]{2,31})$/.test(value.name)||
+     !/^[a-f0-9]{64}$/.test(value.root)||!(value.ticket===null||typeof value.ticket==="string"&&value.ticket.length<=1600)))throw Error();
+  function check(){
+    if(scope(msg)!=="panel"||!mailOwner(panel)||!securityOwner(panel,inner)||epoch!==securityEpoch||
+       generation!==documentEpoch||selectedProfile()!==profile||securityFailed)throw Error();
+    if(!online)return;
+    if(securityBusy||passwordChange||!voiceReady(msg,profile)||readPolicy()?.panic||!hasAccountRecord())throw Error();
+    // Новый локальный профиль может ещё не иметь транспортной сессии контактов.
+    // Реестр использует собственные закреплённые маршруты. Защищённый профиль требует открытого хранилища.
+    if(profile==="anon"){
+      if(session)checkReplicaOwner(msg,session);
+      else if(privateSession||protectedRows(localDatabase()))throw Error();
+    }else if(session!==air||session&&(session.panel!==panel||session.inner!==inner||session.profile!==profile))throw Error();
+  }
+  check();
+  if(online)namesBusy=true;
+  let proc,timer;
+  try{
+    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+    const file=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","network_names.py");
+    proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",file]});
+    const deadline=Date.now()+(online?104000:8000);
+    function watch(){
+      try{check();if(Date.now()>=deadline)throw Error();timer=setTimeout(watch,250);}
+      catch{void proc.kill();}
+    }
+    check();watch();
+    await proc.stdin.write(JSON.stringify({op,profile,value:online?{name:value.name,root:value.root,ticket:value.ticket}:null}));
+    await proc.stdin.close();
+    let result="",chunk;
+    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>10000)throw Error();}
+    if((await proc.wait()).exitCode!==0)throw Error();
+    check();
+    return [JSON.parse(result)];
+  }finally{
+    if(online)namesBusy=false;
+    clearTimeout(timer);
+    await proc?.kill();
+  }
+}
+
 const attachmentRequests=new Set();
 async function contactAttachment(msg,changes){
   if(Services.appinfo.OS!=="Linux"||attachmentRequests.size>=4||!Array.isArray(changes)||changes.length!==1)throw Error();
@@ -2258,6 +2306,8 @@ const listenRecords = async msg => {
         if (!before || before.revision !== expected || !encryptedAccountField(before.reputation) || !encryptedAccountField(next.reputation) ||
             before.vault !== next.vault || before.book !== next.book) {closeExternalMail();voice.release(); closeAir();}
       }
+    } else if (role === "panel" && bucket === "name-registry") {
+      reply = {inner,id,ok:true,value:await nameRegistryCommand(msg,changes)};
     } else if (role === "panel" && bucket === "external-mail") {
       throw Error("Internal mail only");
     } else if (role === "panel" && bucket === "bridge-settings") {

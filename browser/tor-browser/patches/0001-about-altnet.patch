@@ -1145,10 +1145,10 @@ index 0000000..8184a09
 +}
 diff --git a/browser/components/abouttor/WorkspaceRecords.sys.mjs b/browser/components/abouttor/WorkspaceRecords.sys.mjs
 new file mode 100644
-index 0000000..7b274ae
+index 0000000..fc591a7
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecords.sys.mjs
-@@ -0,0 +1,2331 @@
+@@ -0,0 +1,2381 @@
 +/* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 +import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 +import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
@@ -2513,6 +2513,54 @@ index 0000000..7b274ae
 +  finally{job.busy=false;}
 +}
 +
++let namesBusy=false;
++async function nameRegistryCommand(msg,changes){
++  if(Services.appinfo.OS!=="Linux"||!Array.isArray(changes)||changes.length!==1)throw Error();
++  const {op,key:profile,value=null}=changes[0];
++  const panel=msg.target,inner=msg.data.inner,epoch=securityEpoch,generation=documentEpoch;
++  if(!["status","registry"].includes(op)||!["fast","anon"].includes(profile))throw Error();
++  const online=op==="registry",session=profile==="anon"?privateSession:air;
++  if(online&&(namesBusy||!value||!/^([a-z][a-z0-9_-]{2,31})$/.test(value.name)||
++     !/^[a-f0-9]{64}$/.test(value.root)||!(value.ticket===null||typeof value.ticket==="string"&&value.ticket.length<=1600)))throw Error();
++  function check(){
++    if(scope(msg)!=="panel"||!mailOwner(panel)||!securityOwner(panel,inner)||epoch!==securityEpoch||
++       generation!==documentEpoch||selectedProfile()!==profile||securityFailed)throw Error();
++    if(!online)return;
++    if(securityBusy||passwordChange||!voiceReady(msg,profile)||readPolicy()?.panic||!hasAccountRecord())throw Error();
++    // Новый локальный профиль может ещё не иметь транспортной сессии контактов.
++    // Реестр использует собственные закреплённые маршруты. Защищённый профиль требует открытого хранилища.
++    if(profile==="anon"){
++      if(session)checkReplicaOwner(msg,session);
++      else if(privateSession||protectedRows(localDatabase()))throw Error();
++    }else if(session!==air||session&&(session.panel!==panel||session.inner!==inner||session.profile!==profile))throw Error();
++  }
++  check();
++  if(online)namesBusy=true;
++  let proc,timer;
++  try{
++    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
++    const file=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","network_names.py");
++    proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-I","-B",file]});
++    const deadline=Date.now()+(online?104000:8000);
++    function watch(){
++      try{check();if(Date.now()>=deadline)throw Error();timer=setTimeout(watch,250);}
++      catch{void proc.kill();}
++    }
++    check();watch();
++    await proc.stdin.write(JSON.stringify({op,profile,value:online?{name:value.name,root:value.root,ticket:value.ticket}:null}));
++    await proc.stdin.close();
++    let result="",chunk;
++    while((chunk=await proc.stdout.readString())){result+=chunk;if(result.length>10000)throw Error();}
++    if((await proc.wait()).exitCode!==0)throw Error();
++    check();
++    return [JSON.parse(result)];
++  }finally{
++    if(online)namesBusy=false;
++    clearTimeout(timer);
++    await proc?.kill();
++  }
++}
++
 +const attachmentRequests=new Set();
 +async function contactAttachment(msg,changes){
 +  if(Services.appinfo.OS!=="Linux"||attachmentRequests.size>=4||!Array.isArray(changes)||changes.length!==1)throw Error();
@@ -3409,6 +3457,8 @@ index 0000000..7b274ae
 +        if (!before || before.revision !== expected || !encryptedAccountField(before.reputation) || !encryptedAccountField(next.reputation) ||
 +            before.vault !== next.vault || before.book !== next.book) {closeExternalMail();voice.release(); closeAir();}
 +      }
++    } else if (role === "panel" && bucket === "name-registry") {
++      reply = {inner,id,ok:true,value:await nameRegistryCommand(msg,changes)};
 +    } else if (role === "panel" && bucket === "external-mail") {
 +      throw Error("Internal mail only");
 +    } else if (role === "panel" && bucket === "bridge-settings") {
@@ -3482,10 +3532,10 @@ index 0000000..7b274ae
 +}
 diff --git a/browser/components/abouttor/WorkspaceRecordsFrame.js b/browser/components/abouttor/WorkspaceRecordsFrame.js
 new file mode 100644
-index 0000000..7e30b2b
+index 0000000..1c9d10a
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecordsFrame.js
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,113 @@
 +/* Внутренний код Gecko. Страницы сайтов и вложенные документы не получают интерфейс приложения. */
 +if (!this.altNetRecordsFrameLoaded) {
 +  this.altNetRecordsFrameLoaded = true;
@@ -3516,6 +3566,7 @@ index 0000000..7e30b2b
 +    Object.defineProperty(Cu.waiveXrays(storage),"length",{get:Cu.exportFunction(()=>local("length"),win)});
 +    Object.defineProperty(page,"localStorage",{value:storage, configurable:false});
 +    const api = Cu.createObjectIn(win);
++    Object.defineProperty(Cu.waiveXrays(api),"globalNames",{value:Services.appinfo.OS === "Linux"});
 +    Object.defineProperty(Cu.waiveXrays(api),"linuxSites",{value:Services.appinfo.OS === "Linux"});
 +    Cu.exportFunction((bucket, changes) => {
 +      if (!current() || typeof bucket !== "string") throw new Error("Закрытая страница");
@@ -3525,7 +3576,7 @@ index 0000000..7e30b2b
 +        const timer = win.setTimeout(()=>{
 +          pending.delete(id);
 +          reject(new win.Error("Хранилище не ответило"));
-+        },bucket === "bridge-settings" && Cu.waiveXrays(changes)?.[0]?.op === "import" ? 620000 : bucket === "external-mail" ? 720000 : bucket === "document-cdr" ? 240000 : (bucket === "site-transport" || bucket === "media-storage" || bucket === "contact-attachments") ? 135000 : 30000);
++        },bucket === "bridge-settings" && Cu.waiveXrays(changes)?.[0]?.op === "import" ? 620000 : bucket === "external-mail" ? 720000 : bucket === "document-cdr" ? 240000 : (bucket === "site-transport" || bucket === "media-storage" || bucket === "contact-attachments" || bucket === "name-registry") ? 135000 : 30000);
 +        pending.set(id,{win,inner,resolve,reject,timer});
 +        try { sendAsyncMessage("AltNet:Records",{inner,id,bucket,changes:Cu.waiveXrays(changes),
 +          gesture:win.windowUtils.isHandlingUserInput===true && win.navigator.userActivation?.isActive===true}); }
