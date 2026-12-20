@@ -104,7 +104,8 @@ export default function IdentityContacts({ profile, persona, initialCard = "", o
       {profile==="fast" && window.altNetVoice?.air && <NetworkInvitation/>}
       {!invite ? <IdentityForm action="invite" label={profile==="fast" && window.altNetVoice?.air?"Экспортировать открытую карточку":"Создать ссылку-приглашение"} run={async()=>setIssued({value:await accountService.exportCard(profile,plain),revision:persona.revision})}>
         <p>Ссылка содержит открытую карточку текущего профиля и сведения о его устройствах. Отпечаток передайте знакомому отдельно.</p>
-        {(persona.showcase || profile==="fast") && <label className="id-check"><input type="checkbox" data-plain-card checked={plain} onChange={e=>setPlain(e.target.checked)}/>Обычная карточка без витрины и адреса «Эфира»</label>}
+        {(persona.mailName || persona.showcase || profile==="fast") && <label className="id-check"><input type="checkbox" data-plain-card checked={plain} onChange={e=>setPlain(e.target.checked)}/>Обычная карточка без витрины, короткой почты и адреса «Эфира»</label>}
+        {persona.mailName && <p>{plain?"Имя почты скрыто только в этой ссылке.":"В карточку войдёт "+persona.mailName+"@mail.alt"}</p>}
         {persona.showcase && <p>{plain?"Только для этой ссылки. При последующем обмене витрина может быть видна.":"В ссылку войдут ваш знак, описание и подборка."}</p>}
       </IdentityForm> : <>
         <Material name="invite" label="Ссылка-приглашение" value={invite} filename="altnet-contact.txt"/>

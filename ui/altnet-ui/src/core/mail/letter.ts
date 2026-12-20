@@ -1,3 +1,4 @@
+import {validMailName} from "../identity/mailClaim";
 import type {Profile} from "../identity/accountService";
 import {MAIL_LIMIT,kinds} from "../identity/attachmentCrypto";
 import {prepareAttachment,requireCleanAttachment} from "../security/cdr";
@@ -7,7 +8,7 @@ export const MAIL_FILES=4, MAIL_BYTES=10*1024*1024;
 type Kind="png"|"pdf"|"txt"|"zip";
 export type Routing={from:string;to:string;reply:string;auto:boolean};
 export type Letter={via?:Routing;subject:string;text:string;files:{kind:Kind;size:number}[]};
-export type Draft={from?:string;reply?:string;address:string;device:string;subject:string;text:string};
+export type Draft={boundId?:string;from?:string;reply?:string;address:string;device:string;subject:string;text:string};
 const supported:Kind[]=["png","pdf","txt","zip"];
 const encoder=new TextEncoder();
 const decoder=new TextDecoder("utf-8",{fatal:true});
@@ -18,8 +19,21 @@ export function address(profile:Profile,id:string,box=""){
   if(box!==""&&!validBox(box))throw Error("Некорректное имя ящика.");
   return (box?box+"+":"")+id+"@mail.alt";
 }
+function normalize(value:string){
+  if(typeof value!=="string"||value.length>120||/[^\x20-\x7e]/.test(value))throw Error("Используйте латинские буквы в адресе.");
+  return value.trim().toLowerCase();
+}
+export function shortAddress(name:string,box=""){
+  if(!validMailName(name)||(box!==""&&!validBox(box)))throw Error("Проверьте короткое имя почты.");
+  return (box?box+"+":"")+name+"@mail.alt";
+}
+export function shortDestination(value:string){
+  const email=normalize(value);
+  const match=/^(?:([a-z][a-z0-9_-]{0,23})\+)?([a-z][a-z0-9_-]{2,31})@mail\.alt$/.exec(email);
+  return match?{name:match[2],box:match[1]??""}:undefined;
+}
 export function destination(profile:Profile,value:string){
-  const email=value.trim().toLowerCase();
+  const email=normalize(value);
   const [box,id]=email.includes("+")?[email.split("+")[0],email.split("+")[1].slice(0,64)]:["",email.slice(0,64)];
   if(!validId(id)||(address(profile,id,box)!==email&&email!==id+"@"+profile+".alt"))
     throw Error("Выберите контакт текущего профиля. Обычная почта не подключена.");

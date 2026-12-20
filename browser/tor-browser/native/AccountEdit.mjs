@@ -3,6 +3,7 @@
 import {confirmInvitation,inspectInvitation,inspectEnrollment} from "../../../ui/altnet-ui/src/core/identity/account.ts";
 import {boundedText,hexFingerprint} from "../../../ui/altnet-ui/src/core/identity/accountCrypto.ts";
 import {validateLabels} from "../../../ui/altnet-ui/src/core/identity/accountRoster.ts";
+import {validMailName} from "../../../ui/altnet-ui/src/core/identity/mailClaim.ts";
 import {parseShowcase} from "../../../ui/altnet-ui/src/core/identity/profileShowcase.ts";
 import {glyphLabels,colorLabels} from "../../../ui/altnet-ui/src/design/signLabels.ts";
 import {reputationId} from "../../../ui/altnet-ui/src/core/identity/reputation.ts";
@@ -31,6 +32,12 @@ export async function describeEdit(raw,profile) {
       if(["contact","received"].includes(data.kind))check(/^[a-f0-9]{64}$/.test(data.id));
       else check(["person","content"].includes(data.kind)&&reputationId(data.kind,data.id)===data.id);
       detail="Оставить местный вариант спорной записи на всех устройствах?\n"+data.id;break;
+    case "mailName":
+      keys("name");
+      check(data.name===""||validMailName(data.name));
+      detail=data.name?"Подписать адрес "+data.name+"@mail.alt? Он будет виден получателям полной карточки этого профиля.":
+        "Убрать короткий адрес из новой карточки этого профиля?";
+      break;
     case "rename":
       keys("name","callsign",...(Object.hasOwn(data,"showcase")?["showcase"]:[]));
       validateLabels(data.name,data.callsign);
@@ -75,7 +82,7 @@ export async function describeEdit(raw,profile) {
     default: throw Error("Неизвестное действие");
   }
   const prefix=profile==="anon"?"Анонимная карточка":"Быстрая карточка";
-  return {data:Object.freeze(data),description:prefix+"\n"+detail,vaultOnly:["rename","approve","revoke","bind"].includes(data.op)};
+  return {data:Object.freeze(data),description:prefix+"\n"+detail,vaultOnly:["mailName","rename","approve","revoke","bind"].includes(data.op)};
 }
 
 export async function performEdit(service,{data:d}) {
@@ -88,6 +95,7 @@ export async function performEdit(service,{data:d}) {
       return;
     case "deviceResolve":
       await service.resolveOwnDeviceConflict(d.profile,d.kind,d.id);return;
+    case "mailName": return service.setMailName(d.profile,d.name);
     case "rename": return service.rename(d.profile,{name:d.name,callsign:d.callsign,
       ...(Object.hasOwn(d,"showcase")?{showcase:parseShowcase(d.showcase)}:{})});
     case "approve": {

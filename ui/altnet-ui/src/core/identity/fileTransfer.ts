@@ -716,14 +716,17 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         }};
       }catch(error){close();throw error;}
     },
-    async sendLetter(subject:string,text:string,files:File[],via?:Routing){
+    async sendLetter(subject:string,text:string,files:File[],via?:Routing,verifyDestination?:()=>void){
       if(scope!=="mail")throw Error();
       guard();
+      verifyDestination?.();
       const {data,letter}=await packLetter(subject,text,files,guard,via);
       try{
+        verifyDestination?.();
         const encrypted=await box.encode(data,"mail",{scope,caption:"v1",note:false});
         const {job,record}=await assign(encrypted.bytes.byteLength,encrypted.id);
         network();
+        verifyDestination?.();
         await update("send",{...encrypted,...job});
         record?.();
         return {id:encrypted.id,letter};

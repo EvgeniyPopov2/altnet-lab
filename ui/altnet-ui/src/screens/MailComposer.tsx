@@ -3,7 +3,7 @@ import {Bold,CalendarClock,Eye,Italic,Paperclip,PenLine,Quote,Save,Send,Trash2,X
 import {helperDevices} from "../core/identity/fileTransfer";
 import type {Profile} from "../core/identity/accountService";
 import {attachmentAccept,attachmentHint} from "../core/security/cdr";
-import {address,destination,MAIL_BYTES,MAIL_FILES} from "../core/mail/letter";
+import {address,MAIL_BYTES,MAIL_FILES} from "../core/mail/letter";
 import {localDate,type Editing,type Settings} from "../core/mail/organizer";
 import type {MailSession} from "../core/mail/mailbox";
 
@@ -16,8 +16,8 @@ export function MailText({text,c}:{text:string;c:Settings}){
     </div>):text}
   </div>;
 }
-type Props={profile:Profile;initial:Editing;session:MailSession;live:boolean;c:Settings;close:(msg?:string,id?:string)=>void};
-export default function MailComposer({profile,initial,session,live,c,close}:Props){
+type Props={profile:Profile;alias:(id:string)=>string|undefined;initial:Editing;session:MailSession;live:boolean;c:Settings;close:(msg?:string,id?:string)=>void};
+export default function MailComposer({profile,alias,initial,session,live,c,close}:Props){
   const [d,set]=useState(initial),[files,attach]=useState<File[]>([]);
   const [pending,wait]=useState(false),[preview,show]=useState(false),[later,plan]=useState(""),[status,say]=useState("");
   const [undo,setUndo]=useState<{finish:()=>void;seconds:number}>();
@@ -25,12 +25,15 @@ export default function MailComposer({profile,initial,session,live,c,close}:Prop
   const controls=useRef<HTMLFormElement>(null);
   const busy=pending||!!undo;
   const peers=helperDevices(profile,[]).filter(p=>!c.blocked.includes(p.id));
-  const options=(value:string)=>{
-    try{const id=destination(profile,value).id;return peers.filter(p=>p.id===id);}
-    catch{return [];}
-  };
-  const choices=options(d.address),peer=choices.find(p=>p.device===d.device);
-  const valid=!!peer&&live&&(!d.from||c.boxes.includes(d.from))&&!!d.subject.trim()&&!!(d.text.trim()||files.length);
+  function resolve(value:string){
+    try{
+      const target=session.lookup(value);
+      return {target,list:peers.filter(p=>p.id===target.id)};
+    }catch(e){return {list:[],reason:messageError(e)};}
+  }
+  const {target,list:choices,reason}=resolve(d.address),peer=choices.find(p=>p.device===d.device);
+  const changed=target?.alias&&d.boundId&&target.id!==d.boundId;
+  const valid=!!peer&&target?.pinned&&(!target.alias||d.boundId===target.id)&&live&&(!d.from||c.boxes.includes(d.from))&&!!d.subject.trim()&&!!(d.text.trim()||files.length);
   const change=(patch:Partial<Editing>)=>{set({...d,...patch,updated:Date.now()});say("");};
   useEffect(()=>{
     if(!c.autosave||pending||d===initial)return;
@@ -97,16 +100,28 @@ export default function MailComposer({profile,initial,session,live,c,close}:Prop
       {d.from&&!c.boxes.includes(d.from)&&<button type="button" onClick={()=>change({from:""})}>Ящик удалён. Выбрать основной</button>}
       <label>Контакт и устройство<select value={peer?peer.id+"|"+peer.device:""} onChange={e=>{
         const [id,device]=e.target.value.split("|");
-        change({address:id?(choices.some(p=>p.id===id)?d.address:address(profile,id)):"",device:device??"",reply:undefined});
+        const keep=!!id&&choices.some(p=>p.id===id);
+        change({address:id?(keep?d.address:address(profile,id)):"",device:device??"",reply:undefined,boundId:keep?d.boundId:undefined});
       }}>
         <option value="">Выберите получателя</option>
-        {peers.map(p=><option key={p.id+p.device} value={p.id+"|"+p.device}>{p.label} · {short(p.id)}</option>)}
+        {peers.map(p=><option key={p.id+p.device} value={p.id+"|"+p.device}>{p.label}{alias(p.id)?" · "+alias(p.id)+"@mail.alt":""} · {short(p.id)}</option>)}
       </select></label>
       <label>Кому<input value={d.address} placeholder="Адрес @mail.alt" spellCheck={false} maxLength={120} onChange={e=>{
-        const email=e.target.value.trim().toLowerCase(),list=options(email);
-        change({address:email,device:list.length===1?list[0].device:"",reply:undefined});
+        const email=e.target.value.replace(/[A-Z]/g,x=>x.toLowerCase()),{list,target}=resolve(email);
+        change({address:email,device:list.length===1?list[0].device:"",reply:undefined,boundId:target?.alias?target.id:undefined});
       }}/></label>
-      {d.address&&!peer&&<small>{choices.length?"Выберите устройство контакта выше.":"Нужен проверенный контакт этого профиля. Обычная почта не подключена."}</small>}
+      {d.address&&!peer&&<small>{choices.length?"Выберите устройство контакта выше.":reason??"Нужен проверенный контакт этого профиля."}</small>}
+      {target?.alias&&<div className="im-setting im-claim" role="status">
+        <b>{target.alias}@mail.alt · <bdi>{target.display}</bdi></b>
+        <code dir="ltr">{target.id}</code>
+        {changed?<small>Получатель в черновике изменился. Проверьте владельца и введите адрес заново.</small>:
+          target.pinned&&d.boundId===target.id?<small>Ключ совпадает с закреплённым на этом устройстве.</small>:<>
+            <small>Перед первой отправкой сверьте отпечаток с получателем. Привязка действует для всех его ящиков в этом профиле.</small>
+            <button type="button" onClick={()=>void act(async()=>{
+              await session.pinAddress(d.address,target.id);change({boundId:target.id});
+            })}>Закрепить ключ</button>
+          </>}
+      </div>}
       <input aria-label="Тема" placeholder="Тема" maxLength={160} value={d.subject} onChange={e=>change({subject:e.target.value})}/>
       <div className="im-bar im-tools">
         {c.markup&&<>

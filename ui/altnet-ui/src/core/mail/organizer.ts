@@ -76,7 +76,7 @@ export function checkConfig(c:Settings){
 }
 export function checkDraft(d:Draft){
   requireValue(safe(d.subject,160)&&safe(d.text,24000)&&safe(d.address,120)&&(d.device===""||validId(d.device))&&
-    (!d.from||validBox(d.from))&&(!d.reply||validId(d.reply)),"Повреждён черновик.");
+    (d.boundId===undefined||validId(d.boundId))&&(!d.from||validBox(d.from))&&(!d.reply||validId(d.reply)),"Повреждён черновик.");
 }
 export function checkStorage(s:Storage){
   checkConfig(s.settings);

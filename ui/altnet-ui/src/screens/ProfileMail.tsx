@@ -4,7 +4,7 @@ import {QueueContext} from "../components/downloadContext";
 import type {Profile,ProfileView} from "../core/identity/accountService";
 import {helperDevices} from "../core/identity/fileTransfer";
 import {workspaceRecords} from "../core/nativeWorkspaceRecords";
-import {address} from "../core/mail/letter";
+import {address,shortAddress} from "../core/mail/letter";
 import {openMail,sentAt,type MailBook,type MailSession,type Row} from "../core/mail/mailbox";
 import {myBox,theirBox,threads,localDate,visible as normal,matchesFolder,matchesSearch,uid,type Editing,type Mark} from "../core/mail/organizer";
 import {loadMailStore} from "../core/mail/storage";
@@ -38,7 +38,7 @@ export default function ProfileMail({profile,me,visible=true}:Props){
     }).then(api=>{if(!signal.aborted)setSession(api);})
       .catch(e=>{if(!signal.aborted)fail(messageError(e));});
     return ()=>controller.abort();
-  },[profile,id,deviceId,queue]);
+  },[profile,id,deviceId,queue,me.revision]);
   const interval=book?.settings.interval??0,background=book?.settings.background;
   useEffect(()=>{
     if(!live||!session||(!visible&&!background))return;
@@ -113,14 +113,16 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
   const searchField=useRef<HTMLInputElement>(null),pane=useRef<HTMLElement>(null);
   const mounted=useRef(true);
   const name=(key:string)=>me.contacts.find(p=>p.id===key)?.callsign??short(key);
-  const self=address(profile,me.id,box==="*"?c.primary:box);
+  const currentBox=box==="*"?c.primary:box;
+  const self=me.mailName?shortAddress(me.mailName,currentBox):address(profile,me.id,currentBox);
+  const alias=(id:string)=>me.contacts.find(p=>p.id===id)?.mailName;
   const all=useMemo(()=>book.rows.filter(r=>box==="*"||myBox(r)===box),[book.rows,box]);
   const group=useMemo(()=>threads(all.filter(normal)),[all]);
   const row=all.find(r=>r.id===active);
   const history=(r:Row)=>c.group&&normal(r)?group(r):[r];
   const remind=(r:Row)=>!!c.remind&&normal(r)&&matchesFolder(r,"inbox",time)&&group(r)[0]===r&&time-sentAt(r)>=c.remind*86400000;
   const score=(r:Row)=>Number(remind(r))*2+Number(c.sort==="unread"?!r.read:c.sort==="important"&&r.important);
-  const matches=(r:Row)=>matchesFolder(r,folder,time)&&matchesSearch(r,query,name(r.issuer));
+  const matches=(r:Row)=>matchesFolder(r,folder,time)&&matchesSearch(r,query,name(r.issuer)+(alias(r.issuer)?" "+shortAddress(alias(r.issuer)!,theirBox(r)):""));
   const seen=new Set<string>();
   const rows=all.filter(matches).sort((a,b)=>score(b)-score(a)||(c.sort==="old"?a.expires-b.expires:b.expires-a.expires))
     .filter(r=>{const key=history(r)[0].id;if(seen.has(key))return false;seen.add(key);return true;});
@@ -267,7 +269,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
       <div className="im-brand"><h2>Почта</h2><small><LockKeyhole/>{route(profile)}<span>· {live?"сквозное шифрование":"локальный архив"}</span></small></div>
       <button className="im-address" title={self} aria-label="Копировать адрес" onClick={()=>void act(async()=>{
         await navigator.clipboard.writeText(self);say("Адрес профиля скопирован.");
-      })}><Copy/><span>{(box==="*"?c.primary:box)?(box==="*"?c.primary:box)+"+…"+me.id.slice(-6):short(me.id)}@mail.alt</span></button>
+      })}><Copy/><span>{me.mailName?self:(currentBox?currentBox+"+…"+me.id.slice(-6):short(me.id))+"@mail.alt"}</span></button>
       {!draft&&<>
         <button aria-label="Проверить почту" title="Проверить почту" disabled={!live||polling} onClick={refresh}><RefreshCw className={polling?"im-spin":""}/></button>
         <button aria-label="Настройки почты" title="Настройки почты" onClick={()=>showPrefs(0)}><Settings2/></button>
@@ -340,7 +342,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
         <small aria-live="polite">{polling?"Проверяем почту…":status||"Архив зашифрован на устройстве"}</small>
       </aside>}
       <article ref={pane} key={draft?.key??active}>
-        {draft?<MailComposer {...{profile,session,live,c}} initial={draft} close={(msg,id)=>{
+        {draft?<MailComposer {...{profile,session,live,c,alias}} initial={draft} close={(msg,id)=>{
           compose(undefined);
           if(id){switchBox("*");navigate("sent");setActive(id);}
           else if(msg)navigate("plans");
@@ -355,6 +357,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
             <div><b>{row.sent?"Кому · ":""}{name(row.issuer)}</b><small>{stamp(sentAt(row))} · {route(profile)}</small></div>{tags(row)}</div>
           <details><summary>Адреса и устройство</summary>
             <p>Ваш ящик · {address(profile,me.id,myBox(row))}</p>
+            {alias(row.issuer)&&<p>Имя в текущей карточке · {shortAddress(alias(row.issuer)!,theirBox(row))}</p>}
             <p>Контакт · {address(profile,row.issuer,theirBox(row))}</p>
             <p>Устройство контакта · {short(row.device)}</p></details>
           {history(row).filter(r=>r!==row).map(r=><details key={r.id}><summary>{r.sent?"Я":name(r.issuer)} · {stamp(sentAt(r))} · {r.subject}</summary>

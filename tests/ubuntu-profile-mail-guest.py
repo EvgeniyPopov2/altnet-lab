@@ -53,6 +53,7 @@ try:
                     see(".pm-mail [data-folder=drafts]")
                     if browser.panel("return !!win.document.querySelector('.pm-mail .im-menu').clientWidth"):
                         click(browser,".pm-mail .im-menu")
+                    checks["aliasRestored"]=browser.panel("""return win.document.querySelector('.pm-mail .im-address').title==="evgeniy@mail.alt" """)
                     checks["boxRestored"]=browser.panel("""return [...win.document.querySelectorAll('.pm-mail [aria-label="Ящик"] option')].some(o=>o.value==="studio")""")
                     click(browser,".pm-mail [data-folder=drafts]")
                     see(".pm-mail aside .pm-item")
@@ -106,6 +107,30 @@ try:
                 else:
                     click(browser,'.im-prefs nav button:nth-child(3)')
                 see('.im-prefs input[aria-label="Имя ящика"]')
+                phase="sign-alias"
+                click(browser,'.im-claim input')
+                subprocess.run(["xdotool","type","--clearmodifiers","--delay","60","evgeniy"],check=True,capture_output=True,timeout=10)
+                assert browser.script(workspace["WINDOW"]+"""
+                  const value=arguments[0];
+                  const observer=dialog=>{
+                    if(dialog.document.documentURI!=="chrome://global/content/commonDialog.xhtml")return;
+                    const input=dialog.document.getElementById("password1Textbox");
+                    if(!input || dialog.Dialog?.args?.title!=="AltNet · Подтверждение изменений")return;
+                    Services.obs.removeObserver(observer,"common-dialog-loaded");
+                    dialog.setTimeout(()=>{
+                      const prompt=String(dialog.Dialog.args.text??dialog.document.documentElement.textContent);
+                      const form=dialog.document.getElementById("commonDialog");
+                      if(!prompt.includes("evgeniy@mail.alt")){form.cancelDialog();return;}
+                      input.value=value;
+                      form.acceptDialog();
+                    },200);
+                  };
+                  Services.obs.addObserver(observer,"common-dialog-loaded");
+                  return true;
+                """,password)
+                click(browser,'.im-claim .pm-primary')
+                wait(lambda:browser.panel("""return [...win.document.querySelectorAll('.im-options code')].some(c=>c.textContent==="evgeniy@mail.alt")"""),phase,45)
+                phase="add-subaddress"
                 click(browser,'.im-prefs input[aria-label="Имя ящика"]')
                 subprocess.run(["xdotool","type","--clearmodifiers","--delay","60","studio"],check=True,capture_output=True,timeout=10)
                 wait(lambda:browser.panel("""return win.document.querySelector('.im-prefs input[aria-label="Имя ящика"]').value==="studio" """),"alias",5)
@@ -137,7 +162,7 @@ try:
                 phase="save"
                 click(browser,".pm-mail form fieldset .pm-line button:nth-child(2)")
                 wait(lambda:"Черновик зашифрован и сохранён" in browser.panel("return win.document.querySelector('.pm-mail form [role=status]')?.textContent||''"),phase,16)
-    assert len(checks)==(18 if external else 6) and all(checks.values())
+    assert len(checks)==(18 if external else 7) and all(checks.values())
     print(json.dumps(checks))
 except BaseException as ex:
     print(json.dumps(dict(phase=phase,error=type(ex).__name__,frames=[t.lineno for t in __import__("traceback").extract_tb(ex.__traceback__)[-9:]])))

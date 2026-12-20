@@ -72,6 +72,34 @@ class BundledWorkspacePackageTests(unittest.TestCase):
             self.assertEqual(source, (ROOT / "browser/tor-browser/native" / name).read_text(encoding="utf-8"))
             self.assertIn(f'+    "{name}",', patch)
 
+    def test_short_mail_name_native_confirmation(self):
+        # Same TypeScript imports and dispatcher as the privileged editing module.
+        program = r"""
+          import {strict as assert} from 'node:assert';
+          import {describeEdit,performEdit} from '../../browser/tor-browser/native/AccountEdit.mjs';
+          for (const profile of ['anon','fast']) {
+            const action={op:'mailName',profile,name:'evgeniy'};
+            const check=obj=>describeEdit(JSON.stringify(obj),profile);
+            const q=await check(action);
+            assert(q.vaultOnly && q.description.includes("evgeniy@mail.alt"));
+            const changed=[];
+            await performEdit({setMailName:async(...a)=>changed.push(a)},q);
+            assert.deepEqual(changed,[[profile,"evgeniy"]]);
+            assert((await check({...action,name:""})).vaultOnly);
+            await assert.rejects(check({...action,profile:profile==="anon"?"fast":"anon"}));
+            await assert.rejects(check({...action,owner:"1".repeat(64)}));
+            for(const name of ["EVGENIY","\u0435vgeniy","test@mail.alt","bad\nname","jo","a".repeat(33),null])
+              await assert.rejects(check({...action,name}));
+          }
+        """
+        cwd = ROOT / "ui/altnet-ui"
+        source = subprocess.check_output(["node", "-e", """
+            const options={stdin:{contents:require('fs').readFileSync(0,'utf8'),resolveDir:process.cwd()},
+              platform:'node',bundle:true,format:'esm',write:false,nodePaths:[process.cwd()+'/node_modules']};
+            process.stdout.write(require('esbuild').buildSync(options).outputFiles[0].contents);
+        """], cwd=cwd, input=program.encode(), timeout=30)
+        subprocess.run(["node", "--input-type=module", "-"], cwd=cwd, input=source, check=True, timeout=30)
+
     def test_workspace_exposes_only_internal_mail(self):
         handler = (ROOT / "browser/tor-browser/native/WorkspaceRecords.sys.mjs").read_text(encoding="utf-8")
         branch = handler.split('role === "panel" && bucket === "external-mail") {', 1)[1].split('}', 1)[0].strip()

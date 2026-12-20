@@ -38,7 +38,7 @@ export type Profile = "anon" | "fast";
 type Session = cryptoAccount.AccountSession;
 type Invite = Awaited<ReturnType<typeof cryptoAccount.inspectInvitation>>;
 export type DeviceView = {id: string; label: string; key: string; revoked: boolean; peerCert?: string};
-export type ContactPreview = {id:string; displayName:string; callsign:string; fingerprint:string; revision:number; devices:DeviceView[];showcase?:Showcase};
+export type ContactPreview = {id:string; displayName:string; callsign:string; fingerprint:string; revision:number; devices:DeviceView[];mailName?:string;showcase?:Showcase};
 export type ProfileView = ContactPreview & {deviceId:string; primary:boolean; contacts:ContactPreview[]};
 export type AccountSnapshot = {status:"loading"|"absent"|"locked"|"unlocked"|"error"; profiles?:Record<Profile, ProfileView>; reputation?: ReputationBook; sharedReputation?:Record<Profile,{kind:ReputationKind;id:string}[]>; receivedReputationCount?:Record<Profile,number>; receivedReputation?:Record<Profile,{id:string;sender:string;history:boolean}[]>; reputationDeliveryError?:string; accountRevision?:number; airRevision?:number; error?:string};
 export type Registration = {name:string; callsign:string; fastName:string; fastCallsign:string; deviceName:string; password:string};
@@ -61,6 +61,7 @@ function fastPartners(live:Loaded) {
 function view(persona: Session["personas"][Profile]): ContactPreview {
   return {
     id: persona.id, displayName: persona.name, callsign: persona.callsign, fingerprint: persona.fingerprint, revision: persona.revision,
+    ...(persona.mailName?{mailName:persona.mailName}:{}),
     ...(persona.showcase?{showcase:persona.showcase}:{}),
     devices: persona.devices.map(device => ({id:device.id, label:device.name, key:device.key, revoked:device.revoked,
       ...(device.certSha256 ? {peerCert:device.certSha256} : {})})),
@@ -450,6 +451,11 @@ export class AccountService {
       throw Error("Данные изменились во время проверки. Откройте учётную запись заново.");
     }
   }
+  async setMailName(profile:Profile,name:string){
+    checkProfile(profile);
+    if(nativePanel() && await this.edit(profile,{op:"mailName",name}))return;
+    await this.mutate(session=>cryptoAccount.setMailName(session,profile,name));
+  }
   async rename(profile:Profile, change:{name:string;callsign:string;showcase?:Showcase|null}) {
     checkProfile(profile);
     const view=change.showcase==null?change.showcase:showcase(change.showcase);
@@ -584,6 +590,14 @@ export class AccountService {
       !pin.test(row.device) || !["pending","accepted","rejected","unknown"].includes(row.state)))
       throw Error("Некорректный ответ о доставке.");
     return result as {device:string;state:"pending"|"accepted"|"rejected"|"unknown"}[];
+  }
+  // Resolve only against authenticated cards in the live vault, never UI labels or DNS.
+  mailOwners(profile:Profile,owner:string,device:string,name:string){
+    checkProfile(profile);
+    const live=this.requireLive(),self=live.session.personas[profile];
+    if(this.syncProfile()!==profile||self.id!==owner||live.session.deviceIds[profile]!==device)throw Error(closed);
+    const peers=live.cards[profile].filter((card,i)=>!live.book[profile][i].removed && card.mailName===name);
+    return [...peers,...(self.mailName===name?[self]:[])].map(({id,name,revision})=>({id,name,revision}));
   }
   fileContact(profile:Profile,issuer:string,device:string) {
     checkProfile(profile);

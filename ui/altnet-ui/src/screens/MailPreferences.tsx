@@ -1,7 +1,8 @@
 import {useState} from "react";
 import {ArrowLeft,Check,Copy,Plus,Trash2,X} from "lucide-react";
-import type {Profile,ProfileView} from "../core/identity/accountService";
-import {address,validBox} from "../core/mail/letter";
+import {validMailName} from "../core/identity/mailClaim";
+import {accountService,type Profile,type ProfileView} from "../core/identity/accountService";
+import {address,shortAddress,validBox} from "../core/mail/letter";
 import {checkConfig,defaults,localDate,uid,type Settings,type Rule} from "../core/mail/organizer";
 import type {MailBook} from "../core/mail/mailbox";
 
@@ -14,6 +15,16 @@ type Props={profile:Profile;me:ProfileView;book:MailBook;start:number;close:()=>
   save:(s:Settings,apply:boolean)=>Promise<void>;legacy:()=>void};
 export default function MailPreferences({profile,me,book,start,close,save,legacy}:Props){
   const [tab,go]=useState(start),[c,set]=useState(book.settings),[error,report]=useState("");
+  const [alias,setAlias]=useState(me.mailName??"");
+  async function signAddress(name:string){
+    wait(true);report("");
+    try{
+      await accountService.setMailName(profile,name);
+      setAlias(name);
+      report("Проверьте адрес в карточке. Для обновления у контактов нужна её новая полная версия.");
+    }catch{report("Не удалось обновить карточку. Проверьте основной профиль и подтверждение.");}
+    finally{wait(false);}
+  }
   const [box,setBox]=useState(""),[tag,setTag]=useState(""),[blocked,block]=useState("");
   const [rule,edit]=useState(blankRule),[reapply,apply]=useState(false),[busy,wait]=useState(false);
   const patch=(p:Partial<Settings>)=>{set({...c,...p});report("");};
@@ -74,6 +85,19 @@ export default function MailPreferences({profile,me,book,start,close,save,legacy
         {toggle("hover","Быстрые действия при наведении")}
       </>}
       {tab===2&&<>
+        <div className="im-setting im-claim">
+          <b>Короткий адрес</b>
+          <small>Действует у контактов с вашей полной карточкой. Одинаковые имена в разных профилях могут связать ваши личности.</small>
+          {me.primary?<><div className="im-bar">
+            <label className="im-alias"><input aria-label="Короткое имя почты" autoCapitalize="none" autoComplete="off" spellCheck={false}
+              placeholder="evgeniy" maxLength={32} value={alias} onChange={e=>setAlias(e.target.value.replace(/[A-Z]/g,x=>x.toLowerCase()))}/>@mail.alt</label>
+            <button type="button" className="pm-primary" disabled={!validMailName(alias)||me.mailName===alias}
+              onClick={()=>void signAddress(alias)}>Подписать адрес</button>
+            {me.mailName&&<button type="button" onClick={()=>void signAddress("")}>Убрать адрес</button>}
+          </div>
+          <small>3–32 знака. Начните с латинской буквы. Допустимы цифры, дефис и подчёркивание. Подпись меняет карточку сразу, отдельно от настроек.</small></>:
+          <small>Изменить имя можно на основном устройстве.</small>}
+        </div>
         <p>Дополнительные адреса привязаны к ключу этого профиля. У них общий отпечаток, поэтому адреса можно сопоставить. Для независимой личности используйте другой профиль.</p>
         {select("primary","Отправлять по умолчанию",["",...c.boxes],["Основной ящик",...c.boxes])}
         {["",...c.boxes].map(key=><div className="im-setting" key={key}>
@@ -83,6 +107,9 @@ export default function MailPreferences({profile,me,book,start,close,save,legacy
               if(book.plans.some(p=>p.draft.from===key))return report("Сначала отмените запланированные письма этого ящика.");
               patch({boxes:c.boxes.filter(x=>x!==key),primary:c.primary===key?"":c.primary});
             }}><X/></button>}</div>
+          {me.mailName&&<div className="im-bar"><code>{shortAddress(me.mailName,key)}</code>
+            <button aria-label="Копировать короткий адрес" onClick={()=>void navigator.clipboard.writeText(shortAddress(me.mailName!,key))
+              .then(()=>report("Скопировано."),()=>report("Скопируйте адрес вручную."))}><Copy/></button></div>}
           <code>{address(profile,me.id,key)}</code>
         </div>)}
         <div className="im-bar"><input aria-label="Имя ящика" value={box} placeholder="studio" maxLength={24} onChange={e=>setBox(e.target.value.toLowerCase())}/>

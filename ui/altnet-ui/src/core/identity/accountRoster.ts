@@ -2,10 +2,12 @@ import { binaryString, boundedText, digest, envelope, fields, fingerprint, hexFi
 import type { SecretKey } from "./accountCrypto";
 import {SHOWCASE_PREFIX,signShowcase,verifyShowcase,type Showcase} from "./profileShowcase";
 
+import {MAIL_PREFIX,signMailClaim,verifyMailClaim} from "./mailClaim";
+
 export type Profile = "anon" | "fast";
 export const profiles: readonly Profile[] = ["anon", "fast"];
 export type Device = { id:string; name:string; key:string; revoked:boolean; certSha256?:string };
-export type Persona = { profile:Profile; id:string; fingerprint:string; name:string; callsign:string; revision:number; devices:Device[]; showcase?:Showcase };
+export type Persona = { profile:Profile; id:string; fingerprint:string; name:string; callsign:string; revision:number; devices:Device[]; mailName?:string; showcase?:Showcase };
 export type AirEndpoint = {device:string; address:string; certificate:string};
 export const AIR_ROUTE = "altnet-fast-air-route-v1+jws";
 export type VerifiedInvite = Persona & {token:string; air?:AirEndpoint};
@@ -77,7 +79,7 @@ export async function history(token:string, expected?:Profile):Promise<History> 
     chain=packed.chain; attachment=packed.air;
   }
   requireValue(Array.isArray(chain) && chain.length>0 && chain.length<=MAX_REVISIONS+1 && chain.every(t=>typeof t==="string"));
-  const presentation:string|undefined=chain[chain.length-1].startsWith(SHOWCASE_PREFIX)?chain.pop():undefined;
+  const presentation:string|undefined=[SHOWCASE_PREFIX,MAIL_PREFIX].some(prefix=>chain[chain.length-1].startsWith(prefix))?chain.pop():undefined;
   requireValue(chain.length>0 && chain.length<=MAX_REVISIONS);
   let roster:Roster|undefined, prevHash:string|null=null;
   for (const t of chain) { roster=await verifyRow(t,roster,prevHash); prevHash=await digest(t); }
@@ -95,13 +97,18 @@ export async function history(token:string, expected?:Profile):Promise<History> 
     await verify(AIR_ROUTE,attachment,signer.key);
     air={device:signer.id,address:d.address,certificate:d.certificate};
   }
-  const view=presentation?await verifyShowcase(presentation,prevHash!,roster.writer):undefined;
-  return {chain,roster,...(presentation?{presentation}:{}),persona:{id,fingerprint:id,profile:roster.profile,name:roster.name,callsign:roster.callsign,revision:roster.revision,devices:roster.devices,token,...(air ? {air} : {}),...(view?{showcase:view}:{})}};
+  const {mailName,view}=presentation?.startsWith(MAIL_PREFIX)
+    ?await verifyMailClaim(presentation,{head:prevHash!,profile:roster.profile,owner:id},roster.writer)
+    :{mailName:undefined,view:presentation?await verifyShowcase(presentation,prevHash!,roster.writer):undefined};
+  return {chain,roster,...(presentation?{presentation}:{}),persona:{id,fingerprint:id,profile:roster.profile,name:roster.name,callsign:roster.callsign,revision:roster.revision,devices:roster.devices,token,...(air ? {air} : {}),...(mailName?{mailName}:{}),...(view?{showcase:view}:{})}};
 }
-export async function signedCard(chain:string[], row:Roster, authority:SecretKey,view?:Showcase,writer=authority) {
+export async function signedCard(chain:string[], row:Roster, authority:SecretKey,view?:Showcase,writer=authority,mailName?:string) {
   requireValue(chain.length < MAX_REVISIONS, "Достигнут предел истории этой версии формата.");
   const token=await sign(ROSTER,row,authority);
-  if(view)requireValue(writer.x===row.writer);
+  if(view||mailName)requireValue(writer.x===row.writer);
+  if(mailName)return card([...chain,token],await signMailClaim({
+    head:await digest(token),profile:row.profile,owner:await fingerprint(row.root),
+  },mailName,view,writer));
   return card([...chain,token],view?await signShowcase(view,await digest(token),writer):undefined);
 }
 export async function inspectInvitation(token:string, expectedProfile?:Profile) { return (await history(token,expectedProfile)).persona; }

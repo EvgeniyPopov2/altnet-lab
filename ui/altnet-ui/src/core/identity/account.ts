@@ -4,6 +4,7 @@ import { binaryString, boundedText, digest, envelope, fields, fingerprint, heade
 import type { Lock, SecretKey } from "./accountCrypto";
 import { AIR_ROUTE, type AirEndpoint, card, device, history, profiles, signedCard, updateInvitation, validateLabels } from "./accountRoster";
 import type { Device, Persona, Profile, Roster } from "./accountRoster";
+import {validMailName} from "./mailClaim";
 import {showcase,type Showcase} from "./profileShowcase";
 import {makeReputationStatement, REPUTATION_STATEMENT_TYPE} from "./reputationStatement";
 import {makeReputationV2Event, REPUTATION_V2_TYPE, type ReputationV2Subject} from "./reputationV2";
@@ -474,10 +475,17 @@ export async function verifyDeviceVoiceProof(verifiedFastDevice:Device,token:str
   for (const key of Object.keys(expectedClaims) as (keyof VoiceProofClaims)[]) requireValue(proof[key]===expectedClaims[key],"Проверка вызова собеседника не прошла.");
 }
 
-async function revise(token:string,authority:SecretKey,change:(base:Roster)=>Roster,view?:Showcase|null,writer=authority) {
+async function revise(token:string,authority:SecretKey,change:(base:Roster)=>Roster,view?:Showcase|null,writer=authority,mailName?:string|null) {
   const {roster,chain,persona}=await history(token);
   const next=change({...roster,prev:await digest(chain[chain.length-1]),kind:"edit",revision:roster.revision+1});
-  return signedCard(chain,next,authority,view===undefined?persona.showcase:view??undefined,writer);
+  return signedCard(chain,next,authority,view===undefined?persona.showcase:view??undefined,writer,
+    mailName===undefined?persona.mailName:mailName??undefined);
+}
+export async function setMailName(session:AccountSession,profile:Profile,name:string){
+  requireValue((profile==="anon"||profile==="fast")&&(name===""||validMailName(name)),"Проверьте имя почты.");
+  const {local,writers,lock}=primary(session);
+  const updated=await revise(local.cards[profile],writers[profile],row=>row,undefined,writers[profile],name||null);
+  return result({...local,cards:{...local.cards,[profile]:updated}},lock);
 }
 export async function renameAccount(session:AccountSession,opts:{profile?:Profile;name:string;callsign:string;showcase?:Showcase|null}) {
   validateLabels(opts.name,opts.callsign);

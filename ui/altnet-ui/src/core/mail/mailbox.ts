@@ -2,13 +2,16 @@ import {accountService,type Profile} from "../identity/accountService";
 import {fileTransfer,helperDevices,type Offer} from "../identity/fileTransfer";
 import type {ReadSlots} from "../identity/rangeReader";
 import {PART} from "../identity/attachmentCrypto";
-import {address,checkLetter,destination,validId,type Letter,type Draft} from "./letter";
+import {validMailName} from "../identity/mailClaim";
+import {address,checkLetter,destination,shortDestination,validId,type Letter,type Draft} from "./letter";
 
 import {applyRules,canRespond,checkStorage,defaults,myBox,theirBox,uid,
   type Editing,type Mark,type Planned,type Settings,type Storage} from "./organizer";
 
 export type Row=Letter&Mark&{id:string;issuer:string;device:string;sent:boolean;read:boolean;expires:number};
-type Book=Storage&{v:1;owner:string;device:string;rows:Row[];deleted:Record<string,number>};
+type Pin={name:string;id:string};
+type Target={id:string;box:string;alias?:string;display?:string;pinned:boolean};
+type Book=Storage&{v:1;pins:Pin[];owner:string;device:string;rows:Row[];deleted:Record<string,number>};
 export type CheckResult={added:number;failed:number;direct:boolean};
 const week=7*86400000;
 export const sentAt=(row:Row)=>row.expires-week;
@@ -22,6 +25,9 @@ function validate(book:Book,owner:string,device:string){
     if(!validId(r.id)||!validId(r.issuer)||!validId(r.device)||!Number.isSafeInteger(r.expires)||
       typeof r.sent!=="boolean"||typeof r.read!=="boolean")throw Error("Проверьте архив почты.");
   }
+  if(!Array.isArray(book.pins)||book.pins.length>4096||
+     book.pins.some(p=>!validMailName(p?.name)||!validId(p.id)||p.id===owner)||
+     new Set(book.pins.map(p=>p.name)).size!==book.pins.length)throw Error("Проверьте закреплённые адреса.");
   checkStorage(book);
 }
 export async function openMail(profile:Profile,owner:string,device:string,signal:AbortSignal,notify:(b:Book)=>void,slots?:ReadSlots){
@@ -29,7 +35,7 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
   const raw:Partial<Book>&{draft?:Draft}=archive.data===null?{v:1,owner,device,rows:[],deleted:{}}:JSON.parse(archive.data);
   const {draft,...data}=raw;
   const bookDefaults:Storage={settings:defaults(),drafts:[],plans:[],answered:{}};
-  let book={...bookDefaults,...data} as Book;
+  let book={...bookDefaults,pins:[],...data} as Book;
   if(draft)book.drafts.push({...draft,key:uid(),updated:Date.now()});
   validate(book,owner,device);
   // При сбое в момент передачи неизвестно, успела ли служба сохранить конверт.
@@ -61,8 +67,32 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
     return fileTransfer(profile,issuer,target,signal,"mail",undefined,true,slots);
   }
   const known=(id:string)=>!!book.deleted[id]||book.rows.some(r=>r.id===id);
+  function lookup(value:string):Target{
+    archive.check();
+    const short=shortDestination(value);
+    if(!short)return {...destination(profile,value),pinned:true};
+    const {name,box}=short;
+    const matches=accountService.mailOwners(profile,owner,device,name);
+    if(matches.length>1)throw Error("Несколько владельцев имени. Сверьте ключ и укажите полный адрес.");
+    const person=matches[0];
+    if(!person||person.id===owner)throw Error("Нет проверенного получателя. Обновите полную карточку контакта в этом профиле.");
+    const pin=book.pins.find(p=>p.name===name);
+    if(pin&&pin.id!==person.id)throw Error("У имени сменился ключ. Отправка остановлена. Сверьте полный адрес.");
+    if(book.settings.blocked.includes(person.id)||!helperDevices(profile,[]).some(p=>p.id===person.id))
+      throw Error("Нет доступных устройств или контакт заблокирован.");
+    return {id:person.id,box,alias:name,display:person.name,pinned:!!pin};
+  }
+  function pinAddress(value:string,expectedId:string){
+    return update(b=>{
+      const target=lookup(value);
+      if(!target.alias||target.id!==expectedId)throw Error("Владелец изменился. Заново сверьте ключ.");
+      return target.pinned?b:{...b,pins:[...b.pins,{name:target.alias,id:expectedId}]};
+    });
+  }
   function route(d:Draft){
-    const target=destination(profile,d.address);
+    const target=lookup(d.address);
+    if(!target.pinned||(target.alias||d.boundId)&&target.id!==d.boundId)
+      throw Error("Сверьте получателя и закрепите ключ короткого адреса.");
     if(!validId(d.device)||d.from&&!book.settings.boxes.includes(d.from))throw Error("Проверьте ящик и устройство.");
     if(book.settings.blocked.includes(target.id))throw Error("Сначала разблокируйте контакт.");
     return {issuer:target.id,via:{from:d.from??"",to:target.box,reply:d.reply??"",auto:false}};
@@ -91,7 +121,11 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
     budget();
     const {issuer,via}=route(draft),target=draft.device;
     const api=peer(issuer,target);
-    const {id,letter}=await api.sendLetter(draft.subject,draft.text,files,{...via,auto});
+    const verifyDestination=()=>{
+      if(route(draft).issuer!==issuer||draft.device!==target)throw Error("Получатель изменился.");
+    };
+    const {id,letter}=await api.sendLetter(draft.subject,draft.text,files,{...via,auto},
+      ...(draft.boundId?[verifyDestination]:[]));
     // Сбой локального архива после записи конверта не разрешает повторную отправку.
     archive.check();
     try{
@@ -130,7 +164,7 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
     throw Error("Статус отправки не подтверждён. Сверьте «Отправленные» и «Запланированные». Автоповтора не будет.");
   }
   return {
-    snapshot:()=>book,send,dispatch,
+    snapshot:()=>book,send,dispatch,lookup,pinAddress,
     configure:(settings:Settings,reapply=false)=>update(b=>{
       const rows=b.rows.map(r=>{
         const labels=r.labels?.filter(key=>settings.tags.some(t=>t.key===key));
@@ -143,9 +177,9 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
     saveDraft:(draft:Editing)=>update(b=>({...b,drafts:[draft,...b.drafts.filter(d=>d.key!==draft.key)]})),
     discard:(key:string)=>update(b=>({...b,drafts:b.drafts.filter(d=>d.key!==key)})),
     schedule:(draft:Editing,at:number,archiveId?:string)=>update(b=>{
-      route(draft);
+      const {issuer}=route(draft);
       if(at<=Date.now())throw Error("Выберите время в будущем.");
-      if(!helperDevices(profile,[]).some(p=>p.id===destination(profile,draft.address).id&&p.device===draft.device))
+      if(!helperDevices(profile,[]).some(p=>p.id===issuer&&p.device===draft.device))
         throw Error("Выберите проверенный контакт.");
       return {...b,drafts:b.drafts.filter(d=>d.key!==draft.key),
         plans:[...b.plans,{draft,at,state:"waiting" as const,archive:archiveId}].sort((a,b)=>a.at-b.at)};

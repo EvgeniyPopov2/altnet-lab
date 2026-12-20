@@ -14,7 +14,7 @@ const fixture=String.raw`
 import {createRoot} from "react-dom/client";
 import ProfileMail from "./src/screens/ProfileMail";
 const id="a".repeat(64),device="b".repeat(64),issuer="c".repeat(64);
-const me={id,callsign:"Маяк",deviceId:"d".repeat(64),contacts:[{id:issuer,callsign:"Север",devices:[{id:device,label:"Ноутбук"}]}]};
+const me={id,primary:true,mailName:"mayak",callsign:"Маяк",deviceId:"d".repeat(64),contacts:[{id:issuer,mailName:"evgeniy",callsign:"Север",devices:[{id:device,label:"Ноутбук"}]}]};
 const root=createRoot(document.querySelector("#root"));
 const rows=["Карта экспедиции","Маршрут вдоль берега","Встреча в Эфире","Точки на карте"].map((subject,i)=>({
  id:String(i+1).repeat(64),subject,issuer,device,text:["Сверим маршрут в субботу?\nВ 10 у маяка.\n<img src=x>","До маяка можно дойти пешком.","Будем на связи в четверг.","Отправлю координаты вечером."][i],
@@ -35,7 +35,9 @@ const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},plat
  const id="e".repeat(64);l.outbox.push({id,expires:Date.now()+7*86400000,helpers:["one"]});return {id,letter:{subject,text,via,files:[]}};}};
  }`:
  args.path.endsWith("accountService")?`
- export const accountService={mailArchive:async(p,owner,device,signal)=>{
+ export const accountService={
+ mailOwners:(p,owner,device,name)=>p==="anon"&&name==="evgeniy"?[{id:window.lab.issuer,name:"Север"}]:[],
+ mailArchive:async(p,owner,device,signal)=>{
  const lab=window.lab;
  return {data:lab.profiles[p]??JSON.stringify({owner,device,v:1,deleted:{},rows:p==="anon"?lab.rows:[]}),
  check:()=>signal.throwIfAborted(),save:async s=>{lab.profiles[p]=s}}}};`:
@@ -91,6 +93,10 @@ for(const engine of [chromium,firefox]){
   await page.getByLabel("Время на отмену отправки").selectOption("0");
   await shot("settings");
   await settingsTab("Ящики");
+  await page.getByLabel("Короткое имя почты").fill("еvgeniy");
+  assert.ok(await button("Подписать адрес").isDisabled());
+  await page.getByLabel("Короткое имя почты").fill("mayak");
+  await shot("alias");
   await page.getByLabel("Имя ящика").fill("studio");
   await button("Добавить ящик").click();
   await settingsTab("Ярлыки");
@@ -139,13 +145,18 @@ for(const engine of [chromium,firefox]){
   await page.getByLabel("Шаблон",{exact:true}).selectOption({label:"Подтверждение"});
   assert.ok((await body.inputValue()).includes("Принято."));
   await page.getByRole("combobox",{name:/От кого/}).selectOption("studio");
-  await to.fill("team+"+"c".repeat(64)+"@mail.alt");
+  await to.fill("team+Evgeniy@mail.alt");
   await page.getByLabel("Тема",{exact:true}).fill("Запланированное");
+  assert.ok(await button("Отправить").isDisabled());
+  await shot("pin");
+  await button("Закрепить ключ").click();
+  await page.getByText(/Ключ совпадает/).waitFor();
+  assert.ok(await button("Отправить").isEnabled());
   await button("Запланировать отправку").click();
   await button("Запланировать").click();
   await button("Вернуть в черновики").click();
   await text("Запланированное").click();
-  assert.equal(await to.inputValue(),"team+"+"c".repeat(64)+"@mail.alt");
+  assert.equal(await to.inputValue(),"team+evgeniy@mail.alt");
   await to.fill("test@example.org");
   await page.getByText(/Обычная почта не подключена/).waitFor();
   assert.ok(await button("Отправить").isDisabled());

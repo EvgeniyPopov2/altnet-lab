@@ -107,6 +107,7 @@ def trial(profile,out,sha,tar,code):
   assert recv(2)==dict(ready=True)
   go(2,'receive')
   go(1,'stop');go(2,'stop')
+  assert all(result['send']['result'][k] for k in ('signedAddress','collisionRejected','pinRestored','staleCardRejected','otherProfileUnchanged'))
   assert 'scan' in result['send']['calls'] and 'scan' in result['receive']['calls']
   assert 'pick' in result['keep']['calls'] and 'pull' in result['receive']['calls']
   report=dict(profile=profile,package=sha,authorStoppedBeforeReader=True,trial=result)

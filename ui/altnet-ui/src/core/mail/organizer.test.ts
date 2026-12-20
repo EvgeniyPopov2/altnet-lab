@@ -78,6 +78,43 @@ describe("Защищённая очередь почты",()=>{
       readLetter:async()=>({letter:{subject:row.subject,text:row.text,files:[]}})
     } as unknown as ReturnType<typeof transfer.fileTransfer>);
   });
+  it("не отправляет при совпадении имён, подмене ключа, отзыве или блокировке",async()=>{
+    const person={id:issuer,name:"Маяк",revision:2},other={...person,id:"6".repeat(64)};
+    const names=vi.spyOn(accountService,"mailOwners").mockReturnValue([person]);
+    const api=await open(),d={...draft,address:"team+evgeniy@mail.alt",boundId:issuer};
+    expect(api.lookup(d.address).pinned).toBe(false);
+    await expect(api.send(d,[])).rejects.toThrow();
+    await expect(api.pinAddress(d.address,other.id)).rejects.toThrow();
+    await api.pinAddress(d.address,issuer);
+    const active=await open();
+    expect(active.lookup("evgeniy@mail.alt")).toMatchObject({pinned:true,id:issuer,box:""});
+    for(const boundId of [undefined,other.id])await expect(active.send({...d,boundId},[])).rejects.toThrow();
+    for(const claims of [[person,other],[other],[{...person,id:owner}],[]]){
+      names.mockReturnValue(claims);
+      await expect(active.send(d,[])).rejects.toThrow();
+      await expect(active.pinAddress(d.address,other.id)).rejects.toThrow();
+    }
+    names.mockReturnValue([person]);
+    await active.configure({...defaults(),blocked:[issuer]});
+    await expect(active.send(d,[])).rejects.toThrow();
+    await active.configure(defaults());
+    vi.mocked(transfer.helperDevices).mockReturnValue([]);
+    await expect(active.send(d,[])).rejects.toThrow();
+    expect(transmit).not.toHaveBeenCalled();
+  });
+  it("сверяет закрепление повторно в момент отправки по расписанию",async()=>{
+    const person={id:issuer,name:"Маяк",revision:2};
+    const names=vi.spyOn(accountService,"mailOwners").mockReturnValue([person]);
+    const api=await open(),d={...draft,address:"team+evgeniy@mail.alt",boundId:issuer};
+    await api.pinAddress(d.address,issuer);
+    await api.schedule(d,now+1000);
+    const active=await open();
+    names.mockReturnValue([person,{...person,id:"6".repeat(64)}]);
+    vi.setSystemTime(now+2000);
+    await expect(active.dispatch()).rejects.toThrow();
+    expect(transmit).not.toHaveBeenCalled();
+    expect(active.snapshot().plans[0].state).toBe("uncertain");
+  });
   it("поднимает одиночный старый черновик без потерь",async()=>{
     raw=JSON.stringify({v:1,owner,device,deleted:{},rows:[row],draft:{...draft,address:issuer+"@fast.alt"}});
     const api=await open();

@@ -4,6 +4,7 @@ import {createInterface} from "node:readline";
 import {strict as assert} from "node:assert";
 import {accountService as account} from "../ui/altnet-ui/src/core/identity/accountService";
 import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
+import {card,history} from "../ui/altnet-ui/src/core/identity/accountRoster";
 import {openMail} from "../ui/altnet-ui/src/core/mail/mailbox";
 import {address} from "../ui/altnet-ui/src/core/mail/letter";
 const input=createInterface({input:process.stdin,terminal:false})[Symbol.asyncIterator]();
@@ -23,16 +24,47 @@ async function main(){
   account.syncProfile=()=>profile;
   const password=crypto.randomUUID();
   await account.register({name:"Север",callsign:"Маяк"+n,fastName:"Луна",fastCallsign:"Озеро"+n,deviceName:"Стенд",password});
+  const other=profile==="anon"?"fast":"anon";
+  const untouched=await account.exportCard(other);
+  let collision;
+  if(n===1){
+    await account.setMailName(profile,"evgeniy");
+    collision=await account.exportCard(profile);
+  }
+  const name=["north","keeper","evgeniy"][n];
+  await account.setMailName(profile,name);
   const me=account.getSnapshot().profiles[profile];
-  output({id:me.id,device:me.deviceId,card:await account.exportCard(profile,true)});
+  assert.equal(me.mailName,name);
+  assert.equal(await account.exportCard(other),untouched);
+  assert.equal((await history(await account.exportCard(profile,true))).persona.mailName,undefined);
+  const full=await account.exportCard(profile);
+  const {chain,presentation}=await history(full,profile);
+  await assert.rejects(history(full,other));
+  await assert.rejects(history(card(chain,presentation.slice(0,-6)+"broken"),profile));
+  output({id:me.id,device:me.deviceId,card:full,collision});
   const {people}=await receive();
   for(const [k,p] of people.entries()){
     if(k===n)continue;
-    await account.trustContact(profile,p.card,p.id);
+    await account.trustContact(profile,n===0&&k===1?p.collision:p.card,p.id);
     if(k===1||n===1)await account.setReputation(profile,"person",p.id,"trusted");
   }
   const ctrl=new AbortController();
   const open=()=>openMail(profile,me.id,me.deviceId,ctrl.signal,()=>{});
+  const recipient="plans+evgeniy@mail.alt";
+  if(n===0){
+    const first=await open();
+    assert.throws(()=>first.lookup(recipient),/Несколько/);
+    await assert.rejects(first.pinAddress(recipient,people[2].id));
+    await account.updateContact(profile,people[1].card);
+    await assert.rejects(account.updateContact(profile,people[1].collision));
+    const updated=await open();
+    assert.equal(updated.lookup(recipient).pinned,false);
+    await assert.rejects(updated.pinAddress(recipient,people[1].id));
+    await updated.pinAddress(recipient,people[2].id);
+    account.lock();
+    assert.throws(()=>updated.lookup(recipient));
+    await account.unlock(password);
+  }
   const api=await open();
   const secret="Спрятанное письмо";
   const body="Письмо с проверкой\nзащищённого вложения.";
@@ -42,7 +74,7 @@ async function main(){
     const bytes=scan?value:value.bytes;
     if(!scan){
       assert.equal(value.profile,profile);
-      if(bytes)for(const token of [secret,body,content])assert.ok(!Buffer.from(bytes).includes(token));
+      if(bytes)for(const token of [secret,body,content,"evgeniy"])assert.ok(!Buffer.from(bytes).includes(token));
     }
     output({rpc:true,scan,key,fields:scan?{}:{...value,bytes:undefined},data:bytes?Buffer.from(bytes).toString("base64"):""});
     const reply=await receive();
@@ -53,7 +85,7 @@ async function main(){
   function privateArchive(){
     const records=[...storage].filter(([key])=>key.startsWith("altnet.profile-mail.v1."));
     assert.equal(records.length,1);
-    for(const word of [secret,body,content,me.id,people[2].id])assert.ok(!JSON.stringify(records).includes(word));
+    for(const word of [secret,body,content,"evgeniy",me.id,people[2].id])assert.ok(!JSON.stringify(records).includes(word));
   }
   output({ready:true});
   for(;;){
@@ -62,11 +94,13 @@ async function main(){
     if(action==="stop")return;
     if(action==="send"){
       await api.configure({...api.snapshot().settings,boxes:["studio"]});
-      const result=await api.send({address:address(profile,b.id,"plans"),from:"studio",device:b.device,subject:secret,text:body},
+      assert.equal(api.lookup(recipient).pinned,true);
+      assert.equal(api.lookup(recipient).id,b.id);
+      const result=await api.send({address:recipient,boundId:b.id,from:"studio",device:b.device,subject:secret,text:body},
         [new File([content],"private-path.txt",{type:"text/plain"})]);
       assert.ok(result.archived&&result.helpers===1);
       privateArchive();
-      output({sent:true});
+      output({sent:true,signedAddress:true,collisionRejected:true,pinRestored:true,staleCardRejected:true,otherProfileUnchanged:true});
     }else if(action==="keep"){
       const transport=fileTransfer(profile,a.id,a.device,ctrl.signal);
       const offers=await transport.offers();
