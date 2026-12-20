@@ -3,6 +3,8 @@ import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { bytes, fields, open, requireValue, seal, sign, verify, type SecretKey } from "./accountCrypto";
 import type { Persona } from "./accountRoster";
 
+import {FIND_LIMIT} from "./mailIntroduction";
+
 const SIGN = "altnet-attachment-v1+jws";
 const BOX = "altnet-attachment-v1+jwe";
 export const PART = 192 * 1024;
@@ -36,7 +38,9 @@ function valid(meta: Descriptor) {
   if(meta.delivery){
     fields(meta.delivery,["scope","caption","note"]);
     const {scope,caption,note}=meta.delivery;
-    requireValue(typeof scope==="string" && (scope==="mail"||scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
+    requireValue(typeof scope==="string" && (scope==="mail"||scope==="mail-find"||scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
+    if(scope==="mail-find")requireValue(meta.kind==="txt"&&meta.size<=FIND_LIMIT&&note===false&&
+      typeof caption==="string"&&/^find:[0-9]{13}:[a-f0-9]{64}$/.test(caption));
     requireValue(typeof caption==="string" && bytes(JSON.stringify(caption)).length<=600 &&
       !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(caption) && typeof note==="boolean" &&
       (!note||(scope==="dm"&&caption.trim()&&meta.kind==="txt"&&meta.size===1)), "Сократите сообщение до 600 байт.");

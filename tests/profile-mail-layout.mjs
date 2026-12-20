@@ -25,17 +25,20 @@ window.lab.draw("anon");
 const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
  write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"},
  plugins:[{name:"fixture",setup(b){
- b.onResolve({filter:/(identity\/fileTransfer|identity\/accountService|nativeWorkspaceRecords)$/},args=>({path:args.path,namespace:"test"}));
+ b.onResolve({filter:/(identity\/fileTransfer|\/accountService|nativeWorkspaceRecords)$/},args=>({path:args.path,namespace:"test"}));
  b.onLoad({filter:/.*/,namespace:"test"},args=>({contents:args.path.endsWith("fileTransfer")?`
  export const helperDevices=()=>[{id:window.lab.issuer,device:window.lab.device,label:"Север · Ноутбук"}];
  export function fileTransfer(){
  const l=window.lab;
  return {list:async k=>k==="outbox"?l.outbox:k==="inbox"?l.rows:[],readLetter:async()=>({file:new File(["test"],"demo.pdf")}),
- proofs:async()=>1,sendLetter:async(subject,text,files,via)=>{
+ postIntroduction:async(_,__,verify)=>{verify();l.asks=(l.asks??0)+1;},proofs:async()=>1,sendLetter:async(subject,text,files,via)=>{
  const id="e".repeat(64);l.outbox.push({id,expires:Date.now()+7*86400000,helpers:["one"]});return {id,letter:{subject,text,via,files:[]}};}};
  }`:
  args.path.endsWith("accountService")?`
  export const accountService={
+ signMailIntroduction:async()=>"test",
+ getSnapshot:()=>({profiles:{anon:{contacts:[{id:window.lab.issuer,devices:[{id:window.lab.device}]}]}},
+   reputation:{anon:[{id:window.lab.issuer,kind:"person",mark:"trusted"}]}}),
  mailOwners:(p,owner,device,name)=>p==="anon"&&name==="evgeniy"?[{id:window.lab.issuer,name:"Север"}]:[],
  mailArchive:async(p,owner,device,signal)=>{
  const lab=window.lab;
@@ -96,6 +99,11 @@ for(const engine of [chromium,firefox]){
   await page.getByLabel("Короткое имя почты").fill("еvgeniy");
   assert.ok(await button("Подписать адрес").isDisabled());
   await page.getByLabel("Короткое имя почты").fill("mayak");
+  for(const name of ["Принимать запросы по моему короткому адресу","Помогать доверенным контактам находить друг друга"]){
+   const opt=page.getByLabel(name);
+   assert.ok(!await opt.isChecked());
+   await opt.check();
+  }
   await shot("alias");
   await page.getByLabel("Имя ящика").fill("studio");
   await button("Добавить ящик").click();
@@ -145,6 +153,19 @@ for(const engine of [chromium,firefox]){
   await page.getByLabel("Шаблон",{exact:true}).selectOption({label:"Подтверждение"});
   assert.ok((await body.inputValue()).includes("Принято."));
   await page.getByRole("combobox",{name:/От кого/}).selectOption("studio");
+  await to.fill("unknown@mail.alt");
+  assert.ok(await button("Найти получателя").isDisabled());
+  await page.getByLabel("Посредник").selectOption({index:1});
+  await button("Найти получателя").click();
+  await page.getByText(/Ожидаем ответ/).waitFor();
+  assert.equal(await page.evaluate(()=>window.lab.asks),1);
+  assert.ok(await button("Отправить").isDisabled());
+  const identity=page.locator(".im-claim details");
+  await identity.locator("summary").click();
+  assert.equal(await identity.locator("code").innerText(),"a".repeat(64));
+  await shot("discovery");
+  await button("Закрыть запрос").click();
+  await button("Найти получателя").waitFor();
   await to.fill("team+Evgeniy@mail.alt");
   await page.getByLabel("Тема",{exact:true}).fill("Запланированное");
   assert.ok(await button("Отправить").isDisabled());
@@ -164,7 +185,24 @@ for(const engine of [chromium,firefox]){
   await page.getByText(/Yggdrasil/).waitFor();
   assert.equal(await page.locator("[data-external-mail]").count(),0);
   assert.equal(await page.locator(".pm-item").count(),0);
-  await page.evaluate(()=>window.lab.draw("anon"));
+  await page.evaluate(()=>{
+   const l=window.lab,book=JSON.parse(l.profiles.anon);
+   const peer={id:"f".repeat(64),device:"e".repeat(64)};
+   book.searches.push({state:"incoming",question:{via:{id:l.issuer,device:l.device},requester:peer,
+     profile:"anon",name:"mayak",nonce:"test",until:Date.now()+3600000},peer,display:"Ирина",proof:"invalid"});
+   l.profiles.anon=JSON.stringify(book);
+   l.draw("anon");
+  });
+  await page.getByText(/Поиск адресов · требуют внимания/).click();
+  await page.getByText(/Вас ищут/).waitFor();
+  assert.ok(await button("Подтвердить и ответить").isDisabled());
+  await shot("incoming");
+  await page.getByLabel("Отпечаток от собеседника").fill("f".repeat(64));
+  await button("Подтвердить и ответить").click();
+  await page.locator(".im-claim [role=alert]").waitFor();
+  await button("Отклонить").click();
+  await text("Нет активных запросов").waitFor();
+  await button("Вернуться в почту").click();
   await text("Карта экспедиции").waitFor();
   assert.equal(await page.locator(".pm-mail").getAttribute("data-theme"),"forest");
   await page.getByLabel("Поиск в папке").fill("has:file");

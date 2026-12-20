@@ -7,6 +7,7 @@ import {address,MAIL_BYTES,MAIL_FILES} from "../core/mail/letter";
 import {localDate,type Editing,type Settings} from "../core/mail/organizer";
 import type {MailSession} from "../core/mail/mailbox";
 
+import {SearchAddress} from "./MailDiscovery";
 import {messageError,size,short} from "../core/mail/presentation";
 export function MailText({text,c}:{text:string;c:Settings}){
   return <div className="im-copy" data-font={c.font} style={{fontSize:c.size}}>
@@ -32,6 +33,7 @@ export default function MailComposer({profile,alias,initial,session,live,c,close
     }catch(e){return {list:[],reason:messageError(e)};}
   }
   const {target,list:choices,reason}=resolve(d.address),peer=choices.find(p=>p.device===d.device);
+  const search=live&&!target&&session.discovery.canAsk(d.address);
   const changed=target?.alias&&d.boundId&&target.id!==d.boundId;
   const valid=!!peer&&target?.pinned&&(!target.alias||d.boundId===target.id)&&live&&(!d.from||c.boxes.includes(d.from))&&!!d.subject.trim()&&!!(d.text.trim()||files.length);
   const change=(patch:Partial<Editing>)=>{set({...d,...patch,updated:Date.now()});say("");};
@@ -110,7 +112,9 @@ export default function MailComposer({profile,alias,initial,session,live,c,close
         const email=e.target.value.replace(/[A-Z]/g,x=>x.toLowerCase()),{list,target}=resolve(email);
         change({address:email,device:list.length===1?list[0].device:"",reply:undefined,boundId:target?.alias?target.id:undefined});
       }}/></label>
-      {d.address&&!peer&&<small>{choices.length?"Выберите устройство контакта выше.":reason??"Нужен проверенный контакт этого профиля."}</small>}
+      {d.address&&!peer&&!search&&<small>{choices.length?"Выберите устройство контакта выше.":reason??"Нужен проверенный контакт этого профиля."}</small>}
+      {search&&<SearchAddress key={d.address} profile={profile} session={session} address={d.address}
+        done={peer=>set(prev=>({...prev,boundId:peer.id,device:peer.device,updated:Date.now()}))}/>}
       {target?.alias&&<div className="im-setting im-claim" role="status">
         <b>{target.alias}@mail.alt · <bdi>{target.display}</bdi></b>
         <code dir="ltr">{target.id}</code>

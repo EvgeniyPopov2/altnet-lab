@@ -2,6 +2,7 @@ import {accountService,type Profile} from "../identity/accountService";
 import {fileTransfer,helperDevices,type Offer} from "../identity/fileTransfer";
 import type {ReadSlots} from "../identity/rangeReader";
 import {PART} from "../identity/attachmentCrypto";
+import {checkSearches,mailDiscovery,type Search} from "./discovery";
 import {validMailName} from "../identity/mailClaim";
 import {address,checkLetter,destination,shortDestination,validId,type Letter,type Draft} from "./letter";
 
@@ -11,7 +12,7 @@ import {applyRules,canRespond,checkStorage,defaults,myBox,theirBox,uid,
 export type Row=Letter&Mark&{id:string;issuer:string;device:string;sent:boolean;read:boolean;expires:number};
 type Pin={name:string;id:string};
 type Target={id:string;box:string;alias?:string;display?:string;pinned:boolean};
-type Book=Storage&{v:1;pins:Pin[];owner:string;device:string;rows:Row[];deleted:Record<string,number>};
+type Book=Storage&{v:1;searches:Search[];pins:Pin[];owner:string;device:string;rows:Row[];deleted:Record<string,number>};
 export type CheckResult={added:number;failed:number;direct:boolean};
 const week=7*86400000;
 export const sentAt=(row:Row)=>row.expires-week;
@@ -35,7 +36,10 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
   const raw:Partial<Book>&{draft?:Draft}=archive.data===null?{v:1,owner,device,rows:[],deleted:{}}:JSON.parse(archive.data);
   const {draft,...data}=raw;
   const bookDefaults:Storage={settings:defaults(),drafts:[],plans:[],answered:{}};
-  let book={...bookDefaults,pins:[],...data} as Book;
+  let book={...bookDefaults,pins:[],searches:[],...data} as Book;
+  book.settings={...{acceptSearch:false,relaySearch:false},...book.settings};
+  checkSearches(book.searches,profile);
+  book.searches=book.searches.filter(r=>r.question.until>Date.now());
   if(draft)book.drafts.push({...draft,key:uid(),updated:Date.now()});
   validate(book,owner,device);
   // При сбое в момент передачи неизвестно, успела ли служба сохранить конверт.
@@ -49,6 +53,8 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
       const next=edit(book);
       if(next===book)return;
       next.deleted=Object.fromEntries(Object.entries(next.deleted).filter(([,until])=>until>Date.now()));
+      next.searches=next.searches.filter(r=>r.question.until>Date.now());
+      checkSearches(next.searches,profile);
       validate(next,owner,device);
       await archive.save(JSON.stringify(next));
       archive.check();
@@ -66,6 +72,7 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
     if(!helperDevices(profile,[]).some(p=>p.id===issuer&&p.device===target))throw Error("Добавьте проверенный контакт и выберите действующее устройство.");
     return fileTransfer(profile,issuer,target,signal,"mail",undefined,true,slots);
   }
+  const discovery=mailDiscovery({profile,self:{id:owner,device},signal,check:archive.check,snapshot:()=>book,update,slots});
   const known=(id:string)=>!!book.deleted[id]||book.rows.some(r=>r.id===id);
   function lookup(value:string):Target{
     archive.check();
@@ -164,14 +171,17 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
     throw Error("Статус отправки не подтверждён. Сверьте «Отправленные» и «Запланированные». Автоповтора не будет.");
   }
   return {
-    snapshot:()=>book,send,dispatch,lookup,pinAddress,
+    snapshot:()=>book,send,dispatch,lookup,pinAddress,discovery,
     configure:(settings:Settings,reapply=false)=>update(b=>{
       const rows=b.rows.map(r=>{
         const labels=r.labels?.filter(key=>settings.tags.some(t=>t.key===key));
         const next=labels?{...r,labels}:r;
         return reapply?applyRules(next,settings):next;
       });
-      return {...b,settings,rows,plans:b.plans.filter(p=>!p.auto||p.state!=="waiting"||
+      const searches=b.searches.map(r=>!settings.acceptSearch&&r.state==="incoming"||
+        !settings.relaySearch&&r.state==="forwarded"||settings.blocked.includes(r.question.via.id)||
+        r.peer&&settings.blocked.includes(r.peer.id)?{question:r.question,state:"closed" as const}:r);
+      return {...b,settings,rows,searches,plans:b.plans.filter(p=>!p.auto||p.state!=="waiting"||
         (settings.vacation.enabled&&settings.vacation.since===b.settings.vacation.since))};
     }),
     saveDraft:(draft:Editing)=>update(b=>({...b,drafts:[draft,...b.drafts.filter(d=>d.key!==draft.key)]})),
@@ -263,13 +273,16 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
       await receive(await api.list("list","keepers"));
       budget();
       let direct:Offer[];
-      try{direct=await api.list("list",true);}
+      const neighbor={id:issuer,device:target};
+      const search=discovery.enabled(neighbor);
+      try{direct=search?await api.list("list",true,undefined,true):await api.list("list",true);}
       catch{archive.check();return result;}
       result.direct=true;
-      await receive(direct);
+      await receive(direct.filter(o=>o.delivery?.scope!=="mail-find"));
+      if(search)try{await discovery.poll(neighbor,direct);}catch{archive.check();result.failed++;}
       return result;
     }
   };
 }
 export type MailSession=Awaited<ReturnType<typeof openMail>>;
-export type MailBook=ReturnType<MailSession["snapshot"]>;
+export type MailBook=Book;

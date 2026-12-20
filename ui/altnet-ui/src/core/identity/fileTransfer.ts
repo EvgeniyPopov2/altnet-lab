@@ -10,7 +10,8 @@ import {streamFile,largeFile} from "./largeTransfer";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
 import { prepareAttachment, requireCleanAttachment } from "../security/cdr";
 import { accountService, type Profile } from "./accountService";
-import { digest } from "./accountCrypto";
+import { bytes, digest, fromBytes } from "./accountCrypto";
+import { FIND_LIMIT } from "./mailIntroduction";
 import type { Peer } from "../communities/rooms";
 import { MAX_FILE, STREAM_LIMIT, fileDigest, kinds, PART, type Descriptor, type FileKind } from "./attachmentCrypto";
 
@@ -43,7 +44,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   if(!api?.linuxSites)throw Error("Для передачи нужен установленный клиент Ubuntu.");
   const guard=()=>{signal.throwIfAborted();check();backup?.check();};
   function network(){
-    if(scope==="mail"&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
+    if((scope==="mail"||scope==="mail-find")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
   }
   async function call(action:Action,details:Record<string,unknown>={},via=false){
     guard();
@@ -315,7 +316,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     }
   }
   async function list(action:"inbox"|"outbox"|"list",direct:boolean|"keepers"=false,
-                      early?:(films:Offer[])=>Promise<boolean>):Promise<Offer[]>{
+                      early?:(films:Offer[])=>Promise<boolean>,includeFind=false):Promise<Offer[]>{
     const via=action==="list"&&!!helper;
     let selected:Offer[]|undefined;
     let offered=false;
@@ -367,7 +368,8 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         const {id,header}=row;
         if((via&&row.lane!==undefined)||typeof id!=="string"||items.some(x=>x.id===id))continue;
         const meta=await box.inspect(id,header,action==="outbox");
-        if((meta.delivery?.scope??"dm")!==scope)continue;
+        if((meta.delivery?.scope??"dm")!==scope&&!(includeFind&&scope==="mail"&&action==="list"&&
+          direct===true&&meta.delivery?.scope==="mail-find"))continue;
         const saved=action!=="list",count=saved?row.count:0;
         if(!Number.isSafeInteger(count)||count<0||count>Math.ceil(meta.size/PART))continue;
         const outgoing=action==="outbox";
@@ -598,7 +600,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     },
     async send(file:File|undefined,progress:Progress,caption="",prepared?:File,vod=false){
       guard();
-      if(scope==="mail")throw Error();
+      if(scope==="mail"||scope==="mail-find")throw Error();
       if(!file&&!caption.trim())throw Error("Пустое сообщение.");
       progress("prepare");
       const delivery=scope!=="dm"||caption?{scope,caption,note:!file}:undefined;
@@ -716,6 +718,39 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         }};
       }catch(error){close();throw error;}
     },
+    // Служебные пакеты доступны только соседу. Никогда не попадают в почтовые вложения и к хранителям.
+    async postIntroduction(proof:string,until:number,verify:()=>void){
+      if(scope!=="mail-find"||!proof||proof.length>FIND_LIMIT)throw Error();
+      const raw=bytes(proof);
+      try{
+        const caption="find:"+until+":"+await digest(proof);
+        let pending=0;
+        for(const row of await list("outbox")){
+          if(Number(row.delivery!.caption.split(":")[1])<=Date.now())await update("forget",{id:row.id});
+          else if(row.delivery!.caption===caption)return;
+          else pending++;
+        }
+        if(pending>=4)throw Error("У этого посредника уже четыре активных запроса. Повторите позже.");
+        const encrypted=await box.encode(raw,"txt",{scope,caption,note:false});
+        guard();network();verify();
+        if(until<=Date.now())throw Error("Запрос уже истёк.");
+        await update("send",encrypted);
+      }finally{raw.fill(0);}
+    },
+    async readIntroduction(offer:Offer){
+      if(scope!=="mail-find"||offer.sent||offer.saved)throw Error();
+      const {id,header}=offer;
+      const meta=await box.inspect(id,header,false);
+      if(meta.delivery?.scope!==scope||meta.size>FIND_LIMIT)throw Error();
+      const read=await box.reader(meta);
+      const raw=await read(0,await call("pull",{id,part:0}));
+      try{
+        const proof=fromBytes(raw);
+        if(await fileDigest(raw)!==meta.cid||meta.delivery.caption.split(":")[2]!==await digest(proof))throw Error();
+        guard();
+        return proof;
+      }finally{raw.fill(0);}
+    },
     async sendLetter(subject:string,text:string,files:File[],via?:Routing,verifyDestination?:()=>void){
       if(scope!=="mail")throw Error();
       guard();
@@ -755,7 +790,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       return result;
     },
     async receive(offer:Offer,progress:Progress){
-      if(scope==="mail")throw Error();
+      if(scope==="mail"||scope==="mail-find")throw Error();
       const result=await retrieve(offer,progress);
       if("letter" in result)throw Error();
       return result;

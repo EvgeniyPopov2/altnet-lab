@@ -10,6 +10,7 @@ import {myBox,theirBox,threads,localDate,visible as normal,matchesFolder,matches
 import {loadMailStore} from "../core/mail/storage";
 import {messageError,short,stamp,size} from "../core/mail/presentation";
 import MailComposer,{MailText} from "./MailComposer";
+import MailDiscovery from "./MailDiscovery";
 import MailPreferences from "./MailPreferences";
 import "./internalMail.css";
 
@@ -231,6 +232,9 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
   const items=all.filter(r=>ids.includes(r.id));
   const detail=!!(draft||row);
   if(!visible&&!draft)return null;
+  const requests=book.searches.filter(r=>["found","incoming","conflict"].includes(r.state)&&r.question.until>time).length;
+  if(prefs===21)return <MailDiscovery {...{profile,session,refresh,polling}} close={()=>settings(-1)}
+    done={(peer,name)=>{settings(-1);write();compose(d=>d&&({...d,address:shortAddress(name),boundId:peer.id,device:peer.device}));}}/>;
   if(prefs===20)return <section className="pm-mail im"><button onClick={()=>settings(2)}>← К настройкам</button>
     <p>Локальный архив · только чтение</p><div className="im-scroll">
     {loadMailStore(Date.now(),true)?.messages.map(m=><details key={m.id}><summary>{m.subject}</summary><p>{m.from}</p><pre>{m.body}</pre></details>)}</div></section>;
@@ -276,6 +280,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
         <button className="pm-primary" aria-label="Написать" onClick={()=>write()}><PenLine/><span>Написать</span></button>
       </>}
     </header>
+    {!draft&&requests>0&&<button className="im-notice" onClick={()=>showPrefs(21)}>Поиск адресов · требуют внимания — {requests}</button>}
     {notice&&<div className="im-notice" role="status">{notice}<button onClick={()=>say("")} aria-label="Скрыть"><X/></button></div>}
     <div className="im-grid">
       {!draft&&<nav aria-label="Папки писем">
@@ -284,6 +289,7 @@ function Mailbox({profile,me,visible,book,session,live,polling,status,refresh}:M
           <button aria-label="Управление ящиками" onClick={()=>showPrefs(2)}><Plus/></button></div>
         {folders.map(([key,label,Icon])=><button key={key} data-folder={key} onClick={()=>navigate(key)} aria-current={folder===key}>
           <Icon/>{label}<small>{count(key)||""}</small></button>)}
+        <button onClick={()=>showPrefs(21)}><Search/>Поиск адресов<small>{requests||""}</small></button>
         <button className="im-add" onClick={()=>showPrefs(3)}>Ярлыки<Plus/></button>
         {c.tags.map(t=><button key={t.key} aria-current={folder==="tag:"+t.key} onClick={()=>navigate("tag:"+t.key)}>
           <Tag style={{color:t.color}}/>{t.name}<small>{count("tag:"+t.key)||""}</small></button>)}

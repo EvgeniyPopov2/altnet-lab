@@ -4,6 +4,7 @@ import { binaryString, boundedText, digest, envelope, fields, fingerprint, heade
 import type { Lock, SecretKey } from "./accountCrypto";
 import { AIR_ROUTE, type AirEndpoint, card, device, history, profiles, signedCard, updateInvitation, validateLabels } from "./accountRoster";
 import type { Device, Persona, Profile, Roster } from "./accountRoster";
+import {makeIntroduction,type Challenge,type Introduction} from "./mailIntroduction";
 import {validMailName} from "./mailClaim";
 import {showcase,type Showcase} from "./profileShowcase";
 import {makeReputationStatement, REPUTATION_STATEMENT_TYPE} from "./reputationStatement";
@@ -76,6 +77,12 @@ export function isPrimaryAccount(session:AccountSession) { return Boolean(owned(
 export function sameOrdinaryRecoveryState(oldSession:AccountSession,newSession:AccountSession) {
   const before=owned(oldSession).local,after=owned(newSession).local;
   return Boolean(before.writers)===Boolean(after.writers) && before.capsule===after.capsule;
+}
+export async function signMailIntroduction(session:AccountSession,kind:Introduction["kind"],q:Challenge){
+  const {local}=owned(session);
+  const proof=await makeIntroduction(kind,q,local.cards[q.profile],session.deviceIds[q.profile],local.keys[q.profile]);
+  owned(session);
+  return proof;
 }
 export function invitation(session:AccountSession,profile:Profile) { return owned(session).local.cards[profile]; }
 /** Изолированный native-QA вызов. peerCard и token должны поступать из

@@ -41,7 +41,7 @@ def stage(c,home,code,tar):
   with sf.open(home+'/mail.cjs','wb') as f:f.write(code)
  assert run(c,f'cd {home} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',120)=='v24.13.0'
 
-def trial(profile,out,sha,tar,code):
+def trial(profile,out,sha,tar,code,discover=False):
  fast=profile=='fast'
  with ExitStack() as stack:
   x=[]
@@ -61,7 +61,7 @@ def trial(profile,out,sha,tar,code):
    i,o,e=c.exec_command(cmd,timeout=920)
    stack.callback(i.channel.shutdown_write)
    x[n-1]=(i,o,e)
-   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host))+'\n').encode());i.flush()
+   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host,discover=discover))+'\n').encode());i.flush()
   def send(j,**msg):
    i=x[j][0]
    i.write((json.dumps(msg)+'\n').encode());i.flush()
@@ -79,42 +79,57 @@ def trial(profile,out,sha,tar,code):
   for i,j in [(0,1),(1,2)]:
    pairs[i][j]=pairs[j][i]=secrets.token_hex(32)
   def config(j):
-   send(j,people=people,pairs=pairs[j],routes=[r.get('route') for r in info],certs=[r.get('cert') for r in info],public=[r.get('public') for r in info])
+   def neighbors(rows):
+    return [None if discover and abs(i-j)==2 else item for i,item in enumerate(rows)]
+   send(j,people=neighbors(people),pairs=pairs[j],routes=neighbors([r.get('route') for r in info]),
+        certs=neighbors([r.get('cert') for r in info]),public=neighbors([r.get('public') for r in info]))
   config(0);config(1)
-  hosts=[recv(i)['hosts'] for i in (0,1)]+[{}]
+  if discover:config(2)
+  online=(0,1,2) if discover else (0,1)
+  hosts=[recv(i)['hosts'] for i in online]+([] if discover else [{}])
   if not fast:
-   assert [len(h) for h in hosts]==[1,2,0]
+   assert [len(h) for h in hosts]==[1,2,int(discover)]
    print('onions ready',flush=True)
    time.sleep(35)
-  for j in (0,1):
-   send(j,hosts=hosts)
+  for j in online:
+   send(j,hosts=[{} if abs(i-j)==2 else h for i,h in enumerate(hosts)])
    assert recv(j)==dict(ready=True)
   result={}
-  def go(j,action):
-   send(j,action=action)
+  def go(j,action,**kw):
+   send(j,action=action,**kw)
    r=recv(j)
    if action=='stop':assert r['stopped'] and x[j][1].channel.recv_exit_status()==0
    else:result[action]=r
    print(profile,j+1,action,r,flush=True)
   go(1,'permit')
+  if discover:
+   go(0,'ask')
+   go(1,'relayAsk')
+   go(2,'answer',expected=people[0]['id'])
+   go(1,'relayAnswer')
+   go(0,'accept',expected=people[2]['id'])
+   for step in ('relayAsk','answer','relayAnswer','accept'):
+    assert 'pull' in result[step]['calls']
   go(0,'send')
   go(1,'keep')
   go(0,'proof')
   go(0,'stop')
-  config(2)
-  assert recv(2)==dict(hosts={})
-  send(2,hosts=hosts)
-  assert recv(2)==dict(ready=True)
+  if not discover:
+   config(2)
+   assert recv(2)==dict(hosts={})
+   send(2,hosts=hosts)
+   assert recv(2)==dict(ready=True)
   go(2,'receive')
   go(1,'stop');go(2,'stop')
-  assert all(result['send']['result'][k] for k in ('signedAddress','collisionRejected','pinRestored','staleCardRejected','otherProfileUnchanged'))
+  if discover:assert result['send']['result']['discovered']
+  else:assert all(result['send']['result'][k] for k in ('signedAddress','collisionRejected','pinRestored','staleCardRejected','otherProfileUnchanged'))
   assert 'scan' in result['send']['calls'] and 'scan' in result['receive']['calls']
   assert 'pick' in result['keep']['calls'] and 'pull' in result['receive']['calls']
-  report=dict(profile=profile,package=sha,authorStoppedBeforeReader=True,trial=result)
+  report=dict(profile=profile,package=sha,authorStoppedBeforeReader=True,discovery=discover,trial=result)
  with (out/('mail-'+profile+'.json')).open('x') as f:json.dump(report,f,indent=2)
 
 if __name__=="__main__":
- if not __debug__ or len(sys.argv)!=3 or sys.argv[2] not in ("anon","fast"):
+ if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3]!="--discover") or sys.argv[2] not in ("anon","fast"):
   raise SystemExit("Укажите каталог испытаний с manifest.json и маршрут anon или fast.")
  out=Path(sys.argv[1]).resolve(strict=True)
  profile=sys.argv[2]
@@ -125,4 +140,4 @@ if __name__=="__main__":
  with tempfile.TemporaryDirectory(dir=out) as folder:
   (Path(folder)/tar.name).hardlink_to(tar)
   lab['prepare'](Path(folder))
-  trial(profile,out,sha,tar,bundle())
+  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv)

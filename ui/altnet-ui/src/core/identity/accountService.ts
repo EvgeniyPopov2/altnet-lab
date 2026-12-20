@@ -6,6 +6,7 @@ import {directory,readMemberships,type Membership} from "../communities/director
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
 import * as cryptoAccount from "./account";
+import type {Challenge,Introduction,MailPeer} from "./mailIntroduction";
 import {showcase,type Showcase} from "./profileShowcase";
 import {card as plainCard,history as cardHistory} from "./accountRoster";
 import { digest,readUnverified,unpack } from "./accountCrypto";
@@ -591,7 +592,24 @@ export class AccountService {
       throw Error("Некорректный ответ о доставке.");
     return result as {device:string;state:"pending"|"accepted"|"rejected"|"unknown"}[];
   }
-  // Resolve only against authenticated cards in the live vault, never UI labels or DNS.
+  async signMailIntroduction(kind:Introduction["kind"],query:Challenge){
+    const live=this.requireLive(),signal=this.begin();
+    checkProfile(query.profile);
+    if(this.syncProfile()!==query.profile)throw Error(closed);
+    const proof=await cryptoAccount.signMailIntroduction(live.session,kind,query);
+    await this.fresh(live,signal);
+    if(this.syncProfile()!==query.profile)throw Error(closed);
+    return proof;
+  }
+  async verifyMailSource(profile:Profile,peer:MailPeer,head:string){
+    const live=this.requireLive(),signal=this.begin();
+    const known=live.cards[profile].find((c,i)=>!live.book[profile][i].removed&&c.id===peer.id);
+    if(this.syncProfile()!==profile||!known||!active(known,peer))throw Error(closed);
+    const {chain}=await cardHistory(known.token,profile);
+    if(await digest(chain[chain.length-1])!==head)throw Error("Обновите карточку контакта.");
+    await this.fresh(live,signal);
+  }
+  // Имя проверяется по карточкам открытого профиля, без DNS и поиска по позывному.
   mailOwners(profile:Profile,owner:string,device:string,name:string){
     checkProfile(profile);
     const live=this.requireLive(),self=live.session.personas[profile];

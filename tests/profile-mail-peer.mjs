@@ -11,7 +11,7 @@ const input=createInterface({input:process.stdin,terminal:false})[Symbol.asyncIt
 const receive=async()=>JSON.parse((await input.next()).value);
 const output=msg=>process.stdout.write(JSON.stringify(msg)+"\n");
 async function main(){
-  const {profile,n}=await receive();
+  const {profile,n,discover}=await receive();
   const storage=new Map();
   let sealed;
   const localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
@@ -44,14 +44,20 @@ async function main(){
   output({id:me.id,device:me.deviceId,card:full,collision});
   const {people}=await receive();
   for(const [k,p] of people.entries()){
-    if(k===n)continue;
-    await account.trustContact(profile,n===0&&k===1?p.collision:p.card,p.id);
+    if(k===n||!p)continue;
+    await account.trustContact(profile,!discover&&n===0&&k===1?p.collision:p.card,p.id);
     if(k===1||n===1)await account.setReputation(profile,"person",p.id,"trusted");
   }
   const ctrl=new AbortController();
   const open=()=>openMail(profile,me.id,me.deviceId,ctrl.signal,()=>{});
   const recipient="plans+evgeniy@mail.alt";
-  if(n===0){
+  if(discover&&n!==1){
+    assert.equal(people[2-n],null);
+    assert.deepEqual(account.getSnapshot().profiles[profile].contacts.map(p=>p.id),[people[1].id]);
+    const initial=await open();
+    assert.throws(()=>initial.lookup(recipient));
+  }
+  if(n===0&&!discover){
     const first=await open();
     assert.throws(()=>first.lookup(recipient),/Несколько/);
     await assert.rejects(first.pinAddress(recipient,people[2].id));
@@ -65,7 +71,11 @@ async function main(){
     assert.throws(()=>updated.lookup(recipient));
     await account.unlock(password);
   }
-  const api=await open();
+  let api=await open();
+  if(discover){
+    assert.ok(!api.snapshot().settings.acceptSearch&&!api.snapshot().settings.relaySearch);
+    await api.configure({...api.snapshot().settings,acceptSearch:n===2,relaySearch:n===1});
+  }
   const secret="Спрятанное письмо";
   const body="Письмо с проверкой\nзащищённого вложения.";
   const content="Проверка номер 042\n";
@@ -85,11 +95,52 @@ async function main(){
   function privateArchive(){
     const records=[...storage].filter(([key])=>key.startsWith("altnet.profile-mail.v1."));
     assert.equal(records.length,1);
-    for(const word of [secret,body,content,"evgeniy",me.id,people[2].id])assert.ok(!JSON.stringify(records).includes(word));
+    for(const word of [secret,body,content,"evgeniy",me.id,people[2]?.id].filter(Boolean))assert.ok(!JSON.stringify(records).includes(word));
   }
   output({ready:true});
   for(;;){
-    const {action}=await receive();
+    const {action,expected}=await receive();
+    if(discover&&action==="ask"){
+      await api.discovery.ask(recipient,people[1]);
+      await assert.rejects(api.discovery.ask(recipient,people[1]));
+      assert.equal(api.snapshot().searches[0].state,"waiting");
+      account.lock();await account.unlock(password);api=await open();
+      assert.equal(api.snapshot().searches[0].state,"waiting");
+      privateArchive();
+      output({noRecipientCard:true,asked:true,duplicateBlocked:true,pendingRestored:true});
+      continue;
+    }
+    if(discover&&["relayAsk","relayAnswer"].includes(action)){
+      const p=people[action==="relayAsk"?0:2];
+      assert.deepEqual(await api.poll(p.id,p.device),{direct:true,added:0,failed:0});
+      assert.equal(api.snapshot().searches[0]?.state,action==="relayAsk"?"forwarded":"closed");
+      output({forwarded:true});
+      continue;
+    }
+    if(discover&&["answer","accept"].includes(action)){
+      const incoming=action==="answer";
+      const status=await api.poll(people[1].id,people[1].device);
+      assert.deepEqual(status,{direct:true,added:0,failed:0});
+      const row=api.snapshot().searches[0];
+      assert.equal(row?.state,incoming?"incoming":"found");
+      assert.equal(row.peer.id,expected);
+      const nonce=row.question.nonce;
+      await assert.rejects(api.discovery.approve(nonce,people[1].id));
+      assert.equal(account.getSnapshot().profiles[profile].contacts.length,1);
+      const peer=await api.discovery.approve(nonce,expected);
+      assert.equal(peer.id,expected);
+      people[2-n]=peer;
+      await assert.rejects(api.discovery.approve(nonce,expected));
+      assert.equal(await account.exportCard(other),untouched);
+      assert.equal(account.getSnapshot().profiles[other].contacts.length,0);
+      account.lock();
+      await account.unlock(password);api=await open();
+      assert.equal(account.getSnapshot().profiles[profile].contacts.length,2);
+      if(!incoming)assert.equal(api.lookup(recipient).pinned,true);
+      privateArchive();
+      output({verified:true,replayBlocked:true,wrongKeyBlocked:true,otherProfileIsolated:true});
+      continue;
+    }
     const [a,,b]=people;
     if(action==="stop")return;
     if(action==="send"){
@@ -100,7 +151,8 @@ async function main(){
         [new File([content],"private-path.txt",{type:"text/plain"})]);
       assert.ok(result.archived&&result.helpers===1);
       privateArchive();
-      output({sent:true,signedAddress:true,collisionRejected:true,pinRestored:true,staleCardRejected:true,otherProfileUnchanged:true});
+      output({sent:true,signedAddress:true,pinRestored:true,otherProfileUnchanged:true,
+        ...(!discover?{collisionRejected:true,staleCardRejected:true}:{discovered:true})});
     }else if(action==="keep"){
       const transport=fileTransfer(profile,a.id,a.device,ctrl.signal);
       const offers=await transport.offers();

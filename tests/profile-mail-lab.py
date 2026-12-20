@@ -35,6 +35,7 @@ def query(key, fields, fast):
 async def main(stack):
     cfg=await read()
     profile,n=cfg["profile"],cfg["n"]
+    discover=cfg.get("discover",False)
     fast=profile=="fast"
     assert profile in ("fast","anon") and n in (0,1,2)
     root=Path.cwd()
@@ -53,7 +54,7 @@ async def main(stack):
         result=json.loads(await asyncio.to_thread(node.stdout.readline))
         if "error" in result:raise RuntimeError(result["error"],result["frames"])
         return result
-    identity=await js(dict(n=n,profile=profile))
+    identity=await js(dict(n=n,profile=profile,discover=discover))
     if fast:
         host=cfg["address"]
         assert ipaddress.ip_address(host) in sync.MESH
@@ -69,7 +70,7 @@ async def main(stack):
         conn.copies=lib["FastCopies"](conn,{})
         conn.auth={}
         # Выделенный тестовый порт, штатная проверка TLS и устройств.
-        if n!=2:
+        if n!=2 or discover:
             srv=await asyncio.start_server(conn.receive,host,17916,ssl=ctx,ssl_handshake_timeout=5)
             stack.callback(srv.close)
         dial=sync.Sync.open_peer
@@ -94,7 +95,7 @@ async def main(stack):
             store.local(dict(**val,action="settings",quota=64,mode=2,paused=False,background=100),b"")
             store.local(dict(**val,action="held",automatic=True),b"")
     allow()
-    # Получатель известен по карточке. До отдельной команды у него нет сетевого клиента почты.
+    # В режиме поиска конечные участники знают только посредника.
     if fast:
         for i,k in setup["pairs"].items():
             j=int(i)
@@ -114,7 +115,7 @@ async def main(stack):
         stack.callback(auth.close)
         hosts={}
         peers={}
-        if n!=2:
+        if n!=2 or discover:
             offline=await m.started(stack,'offline',alive)
         async def service(i):
             peer=m.raw(setup["certs"][i])
@@ -122,7 +123,7 @@ async def main(stack):
             srv.set_alpn_protocols([m.ATTACHMENTS,m.RECEIPTS])
             ctx.set_alpn_protocols([m.ATTACHMENTS,m.RECEIPTS])
             peers[i]=(ctx,peer)
-            if n==2:return
+            if n==2 and not discover:return
             public=m.auth_key(setup["public"][i])
             onion=m.PersonalOnion(online.controller,public,lambda _h,_k,a:a==public,current,lambda:None,
                                   offline_controller=offline.controller)
@@ -158,11 +159,11 @@ async def main(stack):
             calls.append("scan")
             return clean.stdout
         assert value["profile"]==profile
-        remote=next(i for i,p in enumerate(people) if value["device"]==p["device"] and value["issuer"]==p["id"])
         if key not in ("list","pull","offers","pick","proof","index","reserveCapacity","capacity"):
             return store.local(dict(value,owner=identity["id"],action=key),data)
         assert not data
-        if n==2 and remote==0:
+        remote=next((i for i,p in enumerate(people) if p and value["device"]==p["device"] and value["issuer"]==p["id"]),None)
+        if n==2 and (remote==0 or discover and remote is None):
             assert key=="list"
             return None
         assert n==1 or remote==1
@@ -187,19 +188,22 @@ async def main(stack):
                 await asyncio.sleep(3)
     emit(ready=True)
     while True:
-        action=(await read())["action"]
+        message=await read()
+        action=message["action"]
         if action=="stop":
             node.stdin.write(b'{"action":"stop"}\n')
             node.stdin.flush()
             assert node.wait(timeout=10)==0
             emit(stopped=True)
             return
-        assert action in (("send","proof"),("keep","permit"),("receive",))[n]
+        assert action in (("send","proof"),("keep","permit"),("receive",))[n] or (
+            discover and action in (("ask","accept"),("relayAsk","relayAnswer"),("answer",))[n])
         if action=="permit":
             allow()
             emit(granted=True)
             continue
-        result=await js(dict(action=action))
+        calls.clear()
+        result=await js(message)
         while result.get("rpc"):
             try:reply=await call(result)
             except Exception as e:
