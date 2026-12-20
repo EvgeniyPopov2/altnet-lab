@@ -768,7 +768,7 @@ def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False,archive=Fal
         step("verified")
     return result
 
-def native(out,c,config,permit,result,restore_kit=None):
+def native(out,c,config,permit,result,restore_kit=None,help_request=None,linked_exchange=None):
     # Отдельный каталог для открытого состава конкретного испытания. Не меняем доверие рабочей установки.
     def system(code,timeout=60):
         return run(c,"sudo -n python3 -IB -c "+shlex.quote(intro+code),timeout)
@@ -792,7 +792,7 @@ print(home)
         private=run(c,"umask 077; mktemp -d /dev/shm/altnet-gecko-profile.XXXXXXXX")
         assert re.fullmatch('/dev/shm/altnet-gecko-profile[.][a-zA-Z0-9]{8}',private)
         try:
-            guest="ubuntu-mail-recovery-guest.py" if restore_kit else "ubuntu-profile-mail-guest.py"
+            guest="ubuntu-mail-recovery-guest.py" if restore_kit or help_request or linked_exchange else "ubuntu-profile-mail-guest.py"
             with c.open_sftp() as sf:
                 for script in ('ubuntu-workspace.py','tor-native-ui.py','ubuntu-password-driver.py',guest):
                     sf.put(str(repo/'tests'/script),private+'/'+script)
@@ -810,11 +810,18 @@ print(home)
             def ack(value):
                 i.write((value+"\n").encode())
                 i.flush()
-            if restore_kit:
-                ack(json.dumps(restore_kit))
+            if restore_kit or help_request or linked_exchange:
+                if linked_exchange:
+                    ack(json.dumps({"linked":True}))
+                    linked_exchange(receive,ack)
+                elif help_request:
+                    ack(json.dumps({"contacts":True}))
+                    ack(json.dumps(help_request(receive())))
+                else:
+                    ack(json.dumps(restore_kit))
                 status=receive()
                 assert len(status)==4 and all(status.values()) and o.channel.recv_exit_status()==0
-                result["nativeRecovery"]=status
+                result["nativeLinked" if linked_exchange else "nativeRecovery"]=status
                 return
             first=receive()
             if result["automatic"]:

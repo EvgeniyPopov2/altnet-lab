@@ -4,6 +4,7 @@ import { Archive, BadgeCheck, Check, Laptop, ShieldMinus } from "lucide-react";
 import { accountService, type ProfileView } from "../../core/identity/accountService";
 import type { PrivacyProfile } from "../../core/policy/types";
 import { Field, IdentityForm, ImportText, Material } from "./IdentityFields";
+import {RecoveryTeam} from "./RecoveryTeam";
 import DeviceSyncPanel from "./DeviceSyncPanel";
 
 export default function IdentityDevices({ persona, profile }:{ persona:ProfileView; profile:PrivacyProfile }) {
@@ -26,7 +27,8 @@ export default function IdentityDevices({ persona, profile }:{ persona:ProfileVi
       }}><p>Отозвать устройство «{device.label}» в {profile==="fast"?"быстром":"анонимном"} профиле? Второй профиль сохранит доступ. Уже сохранённые на устройстве данные останутся у него.</p><button className="id-back" type="button" onClick={()=>setReview(undefined)}>Отмена</button></IdentityForm>}
     </div>)}</div>
     <DeviceSyncPanel key={profile} persona={persona} profile={profile}/>
-    {!persona.primary && <p>Устройствами и резервными копиями можно управлять с основного устройства.</p>}
+    <RecoveryTeam key={persona.deviceId} persona={persona} profile={profile}/>
+    {!persona.primary && <p>Чтобы восстановить доступ на новом устройстве, откройте сохранённую часть. Настроить такую возможность заранее можно с основного устройства.</p>}
     {persona.primary && profile==="fast" && window.location.protocol==="resource:" && !persona.devices.some(d=>d.id===persona.deviceId && !!d.peerCert) &&
       <IdentityForm action="bind-voice" label="Привязать сертификат звонков" run={async()=>{await accountService.bindFastCertificate(); setNotice("Сертификат добавлен. Передайте собеседнику обновлённую карточку.");}}>
         <p>Для звонков карточке нужен сертификат этого клиента.</p>

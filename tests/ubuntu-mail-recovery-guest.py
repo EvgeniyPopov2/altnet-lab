@@ -46,12 +46,54 @@ try:
                     see("[data-identity-action=unlock]")
                     put(dict(password=password))
                     click(b,"[data-identity-action=unlock]")
+                elif kit.get("linked"):
+                    phase="pair"
+                    see("[data-identity-open=enroll]")
+                    click(b,"[data-identity-open=enroll]")
+                    see("[data-identity-action=enroll-create]")
+                    put(dict(password=password,confirmPassword=password,deviceName="Linked device"))
+                    click(b,"[data-identity-action=enroll-create]")
+                    see("[data-identity-value=pairingCode]")
+                    pair=b.panel("""
+                      return Object.fromEntries(['request','pairingCode'].map(k=>[k,
+                        win.document.querySelector('[data-identity-value="'+k+'"]').value]));
+                    """)
+                    print(json.dumps(pair),flush=True)
+                    info=json.loads(sys.stdin.readline())
+                    phase="accept"
+                    click(b,".id-panel .id-tabs button:last-child")
+                    see("[data-identity-action=enroll-finish]")
+                    put(dict(password=password,response=info["response"],expectedFastFingerprint=info["owner"]))
+                    click(b,"[data-identity-action=enroll-finish]")
                 else:
-                    phase="restore"
-                    see("[data-identity-open=restore]")
-                    click(b,"[data-identity-open=restore]")
-                    see("[data-identity-action=restore]")
-                    put(dict(**kit,deviceName="New lab device",password=password,confirmPassword=password))
+                    if kit.get("contacts"):
+                        phase="request"
+                        see("[data-identity-open=help]")
+                        click(b,"[data-identity-open=help]")
+                        see("[data-rescue-mode=contacts]")
+                        click(b,"[data-rescue-mode=contacts]")
+                        see("[data-identity-action=rescue-request]")
+                        put(dict(password=password,confirmPassword=password))
+                        click(b,"[data-identity-action=rescue-request]")
+                        see("[data-rescue-check]")
+                        challenge=b.panel("""
+                          return {request:win.document.querySelector('[data-identity-value=helpRequest]').value,
+                                  check:win.document.querySelector('[data-rescue-check]').textContent};
+                        """)
+                        print(json.dumps(challenge),flush=True)
+                        phase="collect"
+                        credentials=json.loads(sys.stdin.readline())
+                        put(dict(**credentials,deviceName="New lab device",password=password))
+                        del credentials
+                        kit["recoveryCode"]="ALT-R1-"+secrets.token_urlsafe(32)
+                        action="rescue-finish"
+                    else:
+                        phase="restore"
+                        see("[data-identity-open=restore]")
+                        click(b,"[data-identity-open=restore]")
+                        see("[data-identity-action=restore]")
+                        put(dict(**kit,deviceName="New lab device",password=password,confirmPassword=password))
+                        action="restore"
                     click(b,".id-form .id-check input")
                     phase="validity"
                     invalid=b.panel("return [...win.document.querySelectorAll('.id-form :invalid')].map(e=>e.name)")
@@ -59,7 +101,7 @@ try:
                         phase="empty-"+",".join(invalid)
                         raise AssertionError()
                     phase="restore-save"
-                    click(b,"[data-identity-action=restore]")
+                    click(b,f"[data-identity-action={action}]")
                     see(".id-backup,.id-form .id-error")
                     reason=b.panel("return win.document.querySelector('.id-form .id-error')?.textContent||''")
                     if reason:
@@ -77,6 +119,32 @@ try:
                 if not b.panel("return win.document.querySelector(args[0]).ariaPressed==='true'",fast):
                     click(b,fast)
                 see(fast+"[aria-pressed=true]")
+                if kit.get("linked"):
+                    phase="shelf"
+                    see("[data-rescue-shelf]")
+                    click(b,"[data-rescue-shelf] > summary")
+                    if not restart:
+                        see("[data-identity-action=rescue-import]")
+                        put(dict(packet=info["packet"]))
+                        click(b,"[data-identity-action=rescue-import]")
+                    see("[data-rescue-saved]")
+                    checks["reopened" if restart else "stored"]=True
+                    if restart:
+                        phase="check"
+                        click(b,"[data-rescue-saved] > summary")
+                        assert b.panel("return win.document.querySelector('[data-rescue-owner]').textContent===args[0]",info["owner"])
+                        checks["ownerMatches"]=True
+                        print(json.dumps(dict(ready=True)),flush=True)
+                        q=json.loads(sys.stdin.readline())
+                        phase="approve"
+                        put(dict(password=password,request=q["request"],check=q["check"]))
+                        click(b,"[data-rescue-saved] input[type=checkbox]")
+                        click(b,"[data-identity-action=rescue-approve]")
+                        see("[data-identity-value=answer]")
+                        assert b.panel("return !win.document.querySelector('[data-rescue-saved] input[name=password]').value")
+                        checks["passwordCleared"]=True
+                        print(json.dumps(dict(answer=b.panel("return win.document.querySelector('[data-identity-value=answer]').value"))),flush=True)
+                    continue
                 phase="mail"
                 b.panel("win.location.hash='#section/mail';return true;")
                 see(".pm-mail header button.pm-primary:not(:disabled)")

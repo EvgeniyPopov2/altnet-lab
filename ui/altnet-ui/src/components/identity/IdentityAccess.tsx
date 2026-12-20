@@ -1,3 +1,4 @@
+import {HelpEntry,RecentCards} from "./RecoveryTeam";
 import { DeviceQr, InvitationQrReader } from "./InvitationQr";
 import { useState } from "react";
 import { ArrowLeft, ChevronRight, KeyRound, Laptop, LockKeyhole, ScanLine, ShieldCheck, UserRoundPlus } from "lucide-react";
@@ -5,7 +6,7 @@ import { accountService } from "../../core/identity/accountService";
 import { Field, IdentityForm, ImportText, Material, PasswordPair } from "./IdentityFields";
 
 export type RecoveryKit = {backup:string; recoveryCode:string};
-type Entry = "register"|"restore"|"enroll";
+type Entry = "register"|"restore"|"enroll"|"help";
 
 export function BackupNotice({ kit, dismiss }: {kit:RecoveryKit; dismiss:()=>void}) {
   const [ack,setAck] = useState(false);
@@ -27,7 +28,7 @@ export default function IdentityAccess({ locked, saved }: {locked:boolean; saved
     <p>Один пароль открывает обе карточки на этом устройстве.</p>
     <IdentityForm action="unlock" label="Войти" run={v => accountService.unlock(v.password)}>
       <Field name="password" label="Пароль" password="current"/></IdentityForm>
-    <details><summary>Забыли пароль?</summary><p>Откройте AltNet на новом устройстве или в отдельной чистой установке. В разделе «Профиль» выберите «Восстановить из копии». Понадобятся резервный файл и отдельный код. Сохраните текущую установку и локальную переписку.</p></details>
+    <details><summary>Забыли пароль?</summary><p>Откройте AltNet на новом устройстве или в отдельной чистой установке. В разделе «Профиль» выберите «Восстановить из копии». Понадобятся резервный файл и отдельный код. Если помощь настроена заранее, выберите «Восстановить с помощью». Сохраните текущую установку и локальную переписку.</p></details>
   </section>;
   return <section className="id-panel" aria-label="Учётная запись AltNet">
     {entry && <button type="button" className="id-back" onClick={()=>setEntry(null)}><ArrowLeft size={15}/>К вариантам входа</button>}
@@ -38,7 +39,9 @@ export default function IdentityAccess({ locked, saved }: {locked:boolean; saved
         <button type="button" onClick={()=>setEntry("register")} data-identity-open="register"><UserRoundPlus/><span><b>Создать учётную запись</b><small>Анонимный и быстрый профили под одним локальным паролем</small></span><ChevronRight/></button>
         <button type="button" onClick={()=>setEntry("enroll")} data-identity-open="enroll"><Laptop/><span><b>Подключить это устройство</b><small>Основное устройство с открытым профилем под рукой</small></span><ChevronRight/></button>
         <button type="button" onClick={()=>setEntry("restore")} data-identity-open="restore"><ScanLine/><span><b>Восстановить из копии</b><small>Есть резервная копия и отдельный код</small></span><ChevronRight/></button>
+        <button type="button" onClick={()=>setEntry("help")} data-identity-open="help"><ShieldCheck/><span><b>Восстановить с помощью</b><small>Другое своё устройство или два доверенных контакта</small></span><ChevronRight/></button>
       </div></> : null}
+    {entry==="help"&&<HelpEntry saved={saved}/>}
     {entry === "register" && <>
       <header><UserRoundPlus/><h2>Новая учётная запись</h2></header>
       <p>Собеседники видят только карточку выбранного профиля. Разные имена и позывные помогут сохранить их независимость.</p>
@@ -63,11 +66,7 @@ export default function IdentityAccess({ locked, saved }: {locked:boolean; saved
       }))}>
         <ImportText label="Зашифрованная копия" name="backup" value={backup} onChange={setBackup}/>
         <Field name="recoveryCode" label="Отдельный код восстановления" secret/>
-        <details><summary>Карточка менялась после создания копии?</summary>
-          <p>Если копия старше последнего изменения, запросите у проверенного контакта свою последнюю полную карточку. Так он сможет проверить переход без разрыва истории. Поля можно оставить пустыми.</p>
-          <label className="id-field">Быстрый профиль<textarea name="latestFast" rows={2} maxLength={6291456} spellCheck={false}/></label>
-          <label className="id-field">Анонимный профиль<textarea name="latestAnon" rows={2} maxLength={6291456} spellCheck={false}/></label>
-        </details>
+        <RecentCards/>
         <Field name="deviceName" hint="Это название увидят контакты быстрой карточки. В анонимной карточке у устройства будет отдельный псевдоним." label="Название этого устройства" maxLength={64}/><PasswordPair/>
         <label className="id-check"><input type="checkbox" required/>Отозвать прежние устройства при восстановлении</label>
       </IdentityForm></>}

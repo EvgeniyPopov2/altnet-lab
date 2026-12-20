@@ -6,6 +6,8 @@ import {directory,readMemberships,type Membership} from "../communities/director
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
 import * as cryptoAccount from "./account";
+import type {FinishHelp,Helper,RecoveryMode} from "./recoveryParts";
+type RecoveryEntry={owner:string;mode:RecoveryMode;plan:string;created:number;callsign:string;packet:string};
 import type {Challenge,Introduction,MailPeer} from "./mailIntroduction";
 import {showcase,type Showcase} from "./profileShowcase";
 import {card as plainCard,history as cardHistory} from "./accountRoster";
@@ -385,6 +387,108 @@ export class AccountService {
     await this.save(made.session,made.vault,book,0,signal);
     return {backup:made.backup,recoveryCode:made.recoveryCode};
   }
+  private recoveryAccess(profile:Profile){
+    checkProfile(profile);
+    const signal=this.begin(),live=this.requireLive();
+    const check=()=>{
+      this.guard(signal);
+      if(this.live!==live||this.syncProfile()!==profile)throw Error(closed);
+    };
+    check();
+    const id=live.session.personas[profile].id;
+    const target=(owner:string)=>{
+      check();
+      if(owner===id)return cryptoAccount.invitation(live.session,profile);
+      const entry=live.cards[profile].find((c,i)=>c.id===owner&&!live.book[profile][i].removed);
+      if(!entry||!live.book.reputation?.[profile].some(r=>r.kind==="person"&&r.id===owner&&r.mark==="trusted"))
+        throw Error("Нужна проверенная карточка с личной отметкой «Доверяю» в этом профиле.");
+      return entry.token;
+    };
+    const recheck=async()=>{await this.fresh(live,signal);check();};
+    const authorize=async(password:string)=>{
+      const confirmed=await cryptoAccount.unlockAccount(live.row.vault,password);
+      cryptoAccount.lockAccount(confirmed);
+      await recheck();
+    };
+    return {signal,live,target,id,authorize,recheck};
+  }
+
+  async prepareRecovery(profile:Profile,mode:RecoveryMode,helpers:Helper[],code:string,phrase:string,password:string,includeBook=true){
+    const {live,target,authorize,recheck}=this.recoveryAccess(profile);
+    if(phrase===password||phrase===code)throw Error("Придумайте отдельную фразу восстановления.");
+    if(helpers.length!==(mode==="own"?1:3))throw Error("Проверьте число помощников.");
+    await authorize(password);
+    const targets=await Promise.all(helpers.map(async({id,device})=>{
+      const card=await cryptoAccount.inspectInvitation(target(id),profile);
+      const row=card.devices.find(d=>d.id===device&&!d.revoked);
+      if(!row||card.id!==id)throw Error("Устройство не подтверждено или отозвано.");
+      return {id,device,key:row.key};
+    }));
+    const packets=await cryptoAccount.provisionRecovery(live.session,profile,mode,targets,code,phrase,
+      includeBook?JSON.stringify(live.book):undefined);
+    await recheck();
+    return packets;
+  }
+
+  private async recoveryShelf(profile:Profile){
+    const access=this.recoveryAccess(profile),{live,id,signal}=access;
+    const archive=await this.mailArchive(profile,id,live.session.deviceIds[profile],signal,"recovery-parts");
+    const rows:RecoveryEntry[]=JSON.parse(archive.data??"[]");
+    if(!Array.isArray(rows)||rows.length>16||rows.some(e=>!e||typeof e.packet!=="string"||typeof e.owner!=="string"||
+      typeof e.callsign!=="string"||typeof e.plan!=="string"||!Number.isSafeInteger(e.created)||
+      !["own","contacts"].includes(e.mode)))throw Error("Проверьте хранилище восстановления.");
+    await access.recheck();
+    return {...access,archive,rows};
+  }
+  async recoveryList(profile:Profile){
+    const {rows}=await this.recoveryShelf(profile);
+    return rows.map(({owner,callsign,mode,created,plan})=>({owner,callsign,mode,created,plan}));
+  }
+  async storeRecoveryPart(profile:Profile,packet:string,replacePlan?:string){
+    const {live,target,recheck,rows,archive}=await this.recoveryShelf(profile);
+    const {owner,mode,plan,created,callsign}=await cryptoAccount.useRecoveryPart(live.session,profile,packet,target);
+    const old=rows.find(r=>r.owner===owner);
+    if(old&&(old.plan!==replacePlan||old.created>=created))throw Error("Для этого владельца уже есть комплект. Выберите его для замены более свежим.");
+    if(!old&&rows.length>=16)throw Error("Для следующего комплекта освободите место.");
+    const saved=[{owner,mode,plan,created,callsign,packet},...rows.filter(r=>r.owner!==owner)];
+    await recheck();
+    await archive.save(JSON.stringify(saved));
+    return {owner,mode,plan,created,callsign};
+  }
+  async forgetRecoveryPart(profile:Profile,plan:string,password:string){
+    const {rows,archive,authorize}=await this.recoveryShelf(profile);
+    await authorize(password);
+    await archive.save(JSON.stringify(rows.filter(r=>r.plan!==plan)));
+  }
+  async approveRecovery(profile:Profile,plan:string,request:string,observed:string,password:string){
+    const {live,target,authorize,recheck,rows,archive}=await this.recoveryShelf(profile);
+    const row=rows.find(r=>r.plan===plan);
+    if(!row)throw Error("Сохранённая часть не найдена.");
+    await authorize(password);
+    const item=await cryptoAccount.useRecoveryPart(live.session,profile,row.packet,target,{request,observed});
+    if(!item.response||item.plan!==row.plan||item.owner!==row.owner)throw Error(closed);
+    await recheck();
+    archive.check();
+    if(!(await this.recoveryList(profile)).some(r=>r.owner===item.owner&&r.plan===item.plan))throw Error(closed);
+    archive.check();
+    return item.response;
+  }
+  async requestRecovery(profile:Profile,mode:RecoveryMode,password:string){
+    const signal=this.begin();
+    await this.emptyOnly(signal);
+    const {requestHelp}=await import("./recoveryParts");
+    const result=await requestHelp(profile,mode,password);
+    await this.emptyOnly(signal);
+    return result;
+  }
+  async finishRecovery(input:FinishHelp & Pick<Recovery,"deviceName"|"latestCards">){
+    const signal=this.begin();
+    await this.emptyOnly(signal);
+    const made=await cryptoAccount.recoverWithHelp({...input,fastCertSha256:await nativeCertificate()});
+    const book:Book=made.transferredBook===undefined?empty():JSON.parse(made.transferredBook);
+    await this.save(made.session,made.vault,book,0,signal);
+    return {backup:made.backup,recoveryCode:made.recoveryCode};
+  }
   async exportBackup(code:string) {
     const signal=this.begin(), live=this.requireLive();
     const backup=await cryptoAccount.exportBackup(live.session,code,JSON.stringify(live.book));
@@ -693,7 +797,7 @@ export class AccountService {
     return {owner,check,signal,box:cryptoAccount.fileExchange(session,profile,peer,device,check)};
   }
   // Письма и черновики не входят в синхронизацию карточек и не доступны службе хранения.
-  async mailArchive(profile:Profile,owner:string,device:string,signal:AbortSignal,kind:"profile-mail"|"external-mail"="profile-mail") {
+  async mailArchive(profile:Profile,owner:string,device:string,signal:AbortSignal,kind:"profile-mail"|"external-mail"|"recovery-parts"="profile-mail") {
     if(kind==="external-mail"&&profile!=="fast")throw Error(closed);
     checkProfile(profile);
     const epoch=this.begin(),session=this.requireLive().session;

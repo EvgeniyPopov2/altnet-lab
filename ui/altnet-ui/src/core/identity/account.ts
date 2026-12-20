@@ -1,3 +1,4 @@
+import type {Destination,FinishHelp,RecoveryMode} from "./recoveryParts";
 import { attachmentCrypto } from "./attachmentCrypto";
 import { base64url } from "jose";
 import { binaryString, boundedText, digest, envelope, fields, fingerprint, headerOf, hexFingerprint, keypair, lockOf, open, passwordLock, random, readUnverified, record, recoveryKey, requireValue, seal, sign, unpack, verify } from "./accountCrypto";
@@ -297,7 +298,7 @@ export async function roomExchange(session:AccountSession,profile:Profile,peer:P
   owned(session);
   return result;
 }
-export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"|"channel-history"|"keeper-groups"|"profile-mail"|"external-mail"="communities") {
+export async function communityData(session:AccountSession,profile:Profile,mode:"read"|"write",value:string,kind:"communities"|"channels"|"channel-history"|"keeper-groups"|"profile-mail"|"external-mail"|"recovery-parts"="communities") {
   const key=base64url.decode(owned(session).local.storageKey);
   const type="altnet-"+kind+"-"+profile+"-v1+jwe";
   try {return await (mode==="read"?open(type,value,key):seal(type,value,key));}
@@ -375,15 +376,20 @@ async function readRoots(capsule:string,code:string):Promise<Offline> {
   finally { key.fill(0); }
 }
 export async function exportBackup(session:AccountSession,code:string,book?:string) {
-  const {local,capsule}=primary(session);
-  const {roots}=await readRoots(capsule,code);
+  return sealBackup(session,code,book);
+}
+async function sealBackup(session:AccountSession,code:string,book?:string,planCode?:string){
+  const {local,capsule:original}=primary(session);
+  const {roots,recovery}=await readRoots(original,code);
   for (const p of profiles) requireValue(await fingerprint(roots[p].x)===session.personas[p].id);
   if(!local.nameAuthority){
     const authority=await nameAuthority(roots,local.keys);
     owned(session);
     local.nameAuthority=authority;
   }
-  const key=recoveryKey(code);
+  // Файл у помощника нельзя открыть даже действующим кодом обычной копии.
+  const capsule=planCode?await protectRoots(roots,planCode,recovery):original;
+  const key=recoveryKey(planCode??code);
   try { return await seal(BACKUP,JSON.stringify(book===undefined
     ? {v:1,capsule,cards:local.cards} : {v:2,capsule,cards:local.cards,book}),key); } finally { key.fill(0); }
 }
@@ -605,7 +611,7 @@ export async function bindFastCertificate(session:AccountSession,sha256:string) 
   const fast=await revise(local.cards.fast,writers.fast,row=>({...row,devices:row.devices.map(d=>d.id===session.deviceIds.fast?{...d,certSha256}:d)}));
   return result({...local,cards:{...local.cards,fast}},lock);
 }
-export type RecoveryOptions = {backup:string;recoveryCode:string;password:string;deviceName:string;fastCertSha256?:string;knownInvitations?:Partial<Both<string>>;latestCards?:Partial<Both<string>>};
+export type RecoveryOptions = {authority?:{profile:Profile;owner:string;writer:string};backup:string;recoveryCode:string;password:string;deviceName:string;fastCertSha256?:string;knownInvitations?:Partial<Both<string>>;latestCards?:Partial<Both<string>>};
 export async function recoverAccount(opts:RecoveryOptions) {
   boundedText(opts.deviceName,64,"Название устройства");
   const key=recoveryKey(opts.recoveryCode);
@@ -624,6 +630,8 @@ export async function recoverAccount(opts:RecoveryOptions) {
     const prior=opts.latestCards?.[p]||saved;
     if (expected) await updateInvitation(expected,prior,p);
     const doc=await history(prior,p); requireValue(doc.roster.root===roots[p].x);
+    if(opts.authority?.profile===p)requireValue(opts.authority.owner===doc.persona.id&&
+      opts.authority.writer===doc.roster.writer,"Комплект создан другим владельцем или устройством.");
     if(prior!==saved){
       // A newer public card may extend a backup but cannot authorize a recovery.
       await updateInvitation(saved,prior,p);
@@ -652,6 +660,43 @@ export async function recoverAccount(opts:RecoveryOptions) {
   const account=await result({v:1,cards,keys,writers,capsule,storageKey:random(),successions:links,nameAuthority:await nameAuthority(roots,keys)},lock);
   const transferredBook=payload.v===2 ? payload.book as string : undefined;
   return {...account,recoveryCode,backup:await exportBackup(account.session,recoveryCode,transferredBook),transferredBook};
+}
+
+// Резервный доступ выдаётся отдельно от обычного подключения устройства.
+export async function provisionRecovery(session:AccountSession,profile:Profile,mode:RecoveryMode,
+  targets:Destination[],code:string,phrase:string,book?:string){
+  const {writers}=primary(session);
+  const planCode="ALT-R1-"+random();
+  const backup=await sealBackup(session,code,book,planCode);
+  const own=session.personas[profile];
+  if(mode==="own")requireValue(targets.every(t=>t.device!==session.deviceIds[profile]&&
+    own.devices.some(d=>d.id===t.device&&d.key===t.key&&!d.revoked)),"Подключите другое устройство.");
+  const {provision}=await import("./recoveryParts");
+  owned(session);
+  const result=await provision(transferKey,profile,mode,own.id,writers[profile],targets,backup,planCode,phrase);
+  owned(session);
+  return result;
+}
+
+export async function useRecoveryPart(session:AccountSession,profile:Profile,packet:string,
+  cardFor:(owner:string)=>string,approval?:{request:string;observed:string}){
+  const {unbox,approve}=await import("./recoveryParts");
+  const key=owned(session).local.keys[profile];
+  const item=await unbox(transferKey,profile,session.personas[profile].id,key,packet);
+  const {owner,writer,mode,plan,created}=item.grant;
+  const {roster,persona}=await history(cardFor(owner),profile);
+  requireValue(persona.id===owner&&roster.writer===writer,"Проверьте карточку владельца. Комплект устарел.");
+  owned(session);
+  const response=approval?await approve(transferKey,key,item,approval.request,approval.observed):undefined;
+  owned(session);
+  return {owner,mode,plan,created,callsign:persona.callsign,response};
+}
+
+export async function recoverWithHelp(input:FinishHelp & Pick<RecoveryOptions,"deviceName"|"fastCertSha256"|"latestCards">){
+  const {assemble}=await import("./recoveryParts");
+  const {backup,recoveryCode,authority}=await assemble(transferKey,input);
+  const {deviceName,password,fastCertSha256,latestCards}=input;
+  return recoverAccount({backup,recoveryCode,deviceName,password,fastCertSha256,latestCards,authority});
 }
 
 /** Узкая подпись журнала своего устройства; профиль и актуальную карточку нельзя подменить. */

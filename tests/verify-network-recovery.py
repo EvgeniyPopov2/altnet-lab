@@ -47,15 +47,15 @@ for line in sys.stdin:
 """
 
 
-def scenario(out, stack, connections, homes, services, result, config):
+def prepare_clients(out,connections,homes,entry='mail-recovery-codec.mjs'):
     tar=out/"node-v24.13.0-linux-x64.tar.xz"
     # prepare() уже сверил этот же файл со штатным хешем Node.
     digest=hashlib.sha256(tar.read_bytes()).hexdigest()
     code=subprocess.check_output(["node","-e","""
-      const b=require('esbuild').buildSync({entryPoints:['../../tests/mail-recovery-codec.mjs'],
+      const b=require('esbuild').buildSync({entryPoints:[process.argv[1]],
           bundle:true,format:'cjs',platform:'node',write:false});
       process.stdout.write(b.outputFiles[0].contents);
-    """],cwd=repo/"ui/altnet-ui")
+    ""","../../tests/"+entry],cwd=repo/"ui/altnet-ui")
     def prepare(pair):
         c,home=pair
         with c.open_sftp() as files:
@@ -66,6 +66,10 @@ def scenario(out, stack, connections, homes, services, result, config):
                    './node --version',timeout=120)=="v24.13.0"
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         list(pool.map(prepare,zip(connections,homes)))
+
+
+def scenario(out, stack, connections, homes, services, result, config):
+    prepare_clients(out,connections,homes)
     users=[test["Agent"](stack,c,h,device) for c,h in zip(connections,homes)]
     tasks=[("fast","arctic",1)]
     if not fast_ui:
