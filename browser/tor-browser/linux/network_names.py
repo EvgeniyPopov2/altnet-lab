@@ -30,9 +30,10 @@ VOTE = "altnet-name-witness-v2+jws"
 WINDOW = 900
 LIMIT = 32768
 LOCAL_LIMIT = 65536
-# Пределы одной страницы и одновременного резерва не ограничивают срок жизни сети.
+# Размеры порций независимы от длины истории и числа добровольцев.
 CHECKPOINT_SIZE = 12
-POOL_LIMIT = 12
+ROSTER_PAGE = 12
+PROBE_WORKERS = 8
 HANDOVER = "altnet-name-handover-v1+jws"
 PROBE = "altnet-name-probe-v1+jws"
 NOMINATION = "altnet-name-reserve-v1+jws"
@@ -126,7 +127,7 @@ class Network:
         fields(config, "version", "members", *(["period"] if self.rotating else []),
                *(["candidates"] if extra else []))
         candidates = config.get("candidates", [])
-        check(type(candidates) is list and len(candidates) <= POOL_LIMIT)
+        check(type(candidates) is list)
         self.period = config.get("period", 0)
         check(type(config["version"]) is int and config["version"] in (2, 3))
         if self.rotating:
@@ -185,17 +186,16 @@ class Network:
             pinned = self.bootstrap[self.view]
             check(change == transition(self.view, pinned["old"], pinned["row"], pinned["snapshot"]))
         verify_group(HANDOVER, change, step["signatures"], self.keys)
-        self.validate_row(row, replacing=True)
+        self.validate_row(row)
         check(len(text(step)) <= 4800)
         return change
 
-    def validate_row(self, row, replacing=False):
+    def validate_row(self, row):
         key = row["key"]
         check(self.rotating and len(text(row)) <= 1500)
         if key in self.members:
             check(self.members[key] == row)
             return
-        check(replacing or len(self.candidates()) < POOL_LIMIT)
         # Архивные ключи не расходуют места резерва. Их сертификаты и
         # идентификаторы по-прежнему нельзя выдать за новую службу.
         genesis = self.history[self.root]
@@ -520,7 +520,9 @@ def read_config(raw):
     # ограничен 32 КиБ. В выпуске ограничена каждая отдельная страница.
     config = json.loads(raw, object_pairs_hook=distinct)
     check(type(config) is dict and type(config.get("checkpoints", [])) is list)
-    header = {k: v for k, v in config.items() if k != "checkpoints"}
+    header = {k: v for k, v in config.items() if k not in ("checkpoints", "candidates")}
+    candidates = config.get("candidates", [])
+    check(type(candidates) is list and all(len(text(row)) <= 1500 for row in candidates))
     check(len(text(header)) <= LOCAL_LIMIT)
     check(all(len(text(page)) < LOCAL_LIMIT for page in config.get("checkpoints", [])))
     return config
@@ -583,7 +585,15 @@ async def refresh_entries(net, transport):
             except Exception:
                 return None
 
-        tasks = [asyncio.create_task(lookup(k)) for k in hints]
+        queue = iter(hints)
+
+        async def worker():
+            for peer in queue:
+                found = await lookup(peer)
+                if found:
+                    return found
+
+        tasks = [asyncio.create_task(worker()) for _ in range(min(PROBE_WORKERS, len(hints)))]
         try:
             for task in asyncio.as_completed(tasks, timeout=max(0, deadline-time.monotonic())):
                 updated = await task

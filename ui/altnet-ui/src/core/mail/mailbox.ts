@@ -4,7 +4,7 @@ import type {ReadSlots} from "../identity/rangeReader";
 import {PART} from "../identity/attachmentCrypto";
 import {checkMailRoutes,mailDelivery,type MailRoute} from "./routeDelivery";
 import {checkSearches,mailDiscovery,type Search} from "./discovery";
-import {loadNetwork,networkNames,type NetworkBook} from "./networkNames";
+import {loadNetwork,packNetwork,networkNames,type NetworkBook} from "./networkNames";
 import {inspectRegistry,nameRegistry,registryGuard,type Registry} from "./nameRegistry";
 import {validMailName} from "../identity/mailClaim";
 import {address,checkLetter,destination,shortDestination,validId,type Letter,type Draft} from "./letter";
@@ -56,6 +56,7 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
   archive.check();
   notify(book);
   let writing=Promise.resolve();
+  let encoded:{source:NetworkBook;value:Awaited<ReturnType<typeof packNetwork>>}|undefined;
   function update(edit:(b:Book)=>Book){
     const job=writing.then(async()=>{
       archive.check();
@@ -66,7 +67,13 @@ export async function openMail(profile:Profile,owner:string,device:string,signal
       next.searches=next.searches.filter(r=>r.question.until>Date.now());
       checkSearches(next.searches,profile);
       validate(next,owner,device);
-      await archive.save(JSON.stringify(next));
+      if(next.network){
+        if(!encoded||encoded.source!==next.network){
+          encoded={source:next.network,value:await packNetwork(next.network)};
+        }
+        archive.check();
+        await archive.save(JSON.stringify({...next,network:encoded.value}));
+      }else await archive.save(JSON.stringify(next));
       archive.check();
       book=next;
       notify(book);

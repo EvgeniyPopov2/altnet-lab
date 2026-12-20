@@ -183,7 +183,7 @@ for line in sys.stdin:
   net=client_network(q["config"])
   send(len(net.steps));continue
  if q["op"]=="seed":
-  net=Network(dict(base,candidates=seeds[:1]))
+  net=Network(dict(base,candidates=seeds if len(seeds)>12 else seeds[:1]))
   asyncio.run(refresh_entries(net,Transport(net,q["profile"])))
   assert len(net.steps)==8
  if q["op"]=="probe":
@@ -293,11 +293,66 @@ def extend_history(services,users,extra,future,published,new,wait_for,submit,bef
     return latest,sorted(active)
 
 
+def archive_turnover(services, users, wait_for, submit, before, fresh, result, config):
+    """После восьмой замены ещё пять добровольцев из того же большого резерва."""
+    from network_names import client_network
+    for number in range(9,14):
+        rows = wait_for(lambda data: all(s["confirmed"]==2 for s in data.values()),"replication")
+        # Оставляем хотя бы одну службу на каждой ВМ.
+        voters = [p for p,s in rows.items() if s["voting"]]
+        i,k = max(voters,key=lambda p: sum(q[0]==p[0] for q in rows))
+        assert services[i].call("pause",seat=k)
+        start = time.monotonic()
+        def ready(data):
+            return len(data)==22-number and all(s["changes"]==number and s["confirmed"]==2 and
+                s["archived"]==2 and s["checkpoints"]==number//12 and s["pending"]==number%12 and
+                0<s["archiveBytes"]<s["rawBytes"] for s in data.values())
+        rows = wait_for(ready,"archive "+str(number),160)
+        result["swaps"].append(round(time.monotonic()-start,1))
+        assert sum(s["voting"] for s in rows.values())==8
+        if number==12:
+            host,seat = next(p for p,s in rows.items() if s["voting"])
+            assert services[host].call("pause",seat=seat)
+            assert services[host].call("recover",seat=seat)
+            assert wait_for(ready,"index recovery")[(host,seat)]["voting"]
+            result.update(restartAtBoundary=True,indexRebuilt=True)
+        for name,owner in [("evgeniy",before),("renewed",fresh)]:
+            answer=submit(0,name,"get")
+            assert answer["votes"]==5 and answer["owners"]==owner["owners"] and answer["depth"]==number
+        step(f"replacement {number}/13, both owners verified from compressed archive")
+    assert {i for i,k in rows}=={0,1,2}
+    for i in range(3):
+        k=next(k for j,k in rows if i==j)
+        assert services[i].call("pause",seat=k)
+        assert services[i].call("resume",seat=k)
+        wait_for(ready,"reopen compressed archive")
+    rows=wait_for(lambda data: ready(data) and all(s["reserves"]==1 for s in data.values() if s["voting"]),
+                  "last reserve")
+    i,k=next(p for p,s in rows.items() if s["voting"])
+    latest=services[i].call("export",seat=k)
+    current=client_network(latest)
+    assert len(current.checkpoints)==1 and len(current.trail())==1 and len(current.steps)==13
+    tail=set(sorted(r["key"] for r in config["candidates"])[12:])
+    assert any(step["row"]["key"] in tail for step in current.steps.values())
+    assert users[0].call("load",config=latest)==13
+    assert submit(1,op="get")["owners"]==before["owners"]
+    assert submit(2,"evgeniy")["owners"]==before["owners"]
+    assert submit(2,"newname")["state"]=="used"
+    stats=[{"vm":i+1,"original":s["rawBytes"],"stored":s["archiveBytes"]} for (i,k),s in rows.items()]
+    assert all(r["stored"]*2<r["original"] for r in stats)
+    result.update(checkpoints=1,pending=1,oldOwnersAfterCheckpoint=2,postRestartNames=2,
+                  secondPageVoted=True,restartedVMs=3,archiveSizes=stats,signedExport=True)
+    step("three services restarted on three VMs, old owner protected, final spare ready")
+    return latest
+
+
 def turnover(out,config,services,users,counts,connections,people,result,submit,ui,extra,future):
     """Два наблюдателя знают адреса добровольцев. Остальные получают их по сети."""
     from network_names import client_network
     genesis=[(i,j) for i in range(3) for j in range((2,3,3)[i])]
-    late=(0,counts[0]-1)
+    size=len(config["candidates"])
+    large=size>12
+    late=None if large else (0,counts[0]-1)
     new=[(i,j) for i,count in enumerate(counts) for j in range((2,3,3)[i],count) if (i,j)!=late and (i,j) not in extra]
     def pool():
         for a in services:a.send(dict(op="pool"))
@@ -311,11 +366,11 @@ def turnover(out,config,services,users,counts,connections,people,result,submit,u
         raise TimeoutError(phase,[(k,s["changes"],s["reserves"],s["learned"],s["observed"],
                                   s["confirmed"]) for k,s in stats.items()])
 
-    rows=wait_for(lambda data: all(data[pos]["reserves"]==8 for pos in genesis),"nomination",190)
-    assert all(rows[p]["learned"]==8 for p in genesis[2:])
+    rows=wait_for(lambda data: all(data[pos]["reserves"]==size for pos in genesis),"nomination",190)
+    assert all(rows[p]["learned"]==size for p in genesis[2:])
     assert all(not rows[p]["voting"] for p in new)
-    result.update(sponsors=2,autoDiscoveries=6,candidates=8)
-    step("eight candidates endorsed by independent quorum, six services learned all eight")
+    result.update(sponsors=2,autoDiscoveries=6,candidates=size)
+    step(f"{size} simultaneous standbys confirmed, six services learned all {size}")
     before=submit(1)
     assert before["votes"]==5 and before["owners"]==[people[1]["owner"]]
     wait_for(lambda data: all(s["confirmed"]==1 for s in data.values()),"replication")
@@ -350,6 +405,9 @@ def turnover(out,config,services,users,counts,connections,people,result,submit,u
     result.update(cachedEntry=True,seedEntry=True,replacementSigned=True,oldOwnerRetained=True,
                   noTakeover=True,onePerProfile=True,newVotes=fresh["newVotes"])
     step("saved route and clean seed worked, five new signatures")
+    if large:
+        published=archive_turnover(services,users,wait_for,submit,before,fresh,result,config)
+        return finish_turnover(out,connections,submit,ui,published,result,before)
     i,k=new[0]
     published=services[i].call("export",seat=k)
     assert published["members"]==sorted(config["members"],key=lambda row:row["key"])
@@ -375,6 +433,10 @@ def turnover(out,config,services,users,counts,connections,people,result,submit,u
     wait_for(caught_up,"restart after bootstrap",60)
     result.update(archiveOnEmptyDisk=True,postRestartNames=2,newReserve=True)
     step("new standby restored original and new names, including after restart")
+    return finish_turnover(out,connections,submit,ui,published,result,before)
+
+
+def finish_turnover(out,connections,submit,ui,published,result,before):
     (out/"turnover-core.json").write_text(json.dumps(result,indent=2))
     match=submit(0,op="get",profile="anon")
     assert match["owners"]==before["owners"]
@@ -390,11 +452,11 @@ def turnover(out,config,services,users,counts,connections,people,result,submit,u
     return result
 
 
-def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False):
-    renew = renew or snapshots
+def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False,archive=False):
+    renew = renew or snapshots or archive
     assert not (growth or renew) or rotate
     assert not (growth and renew)
-    counts=[9,7,6] if snapshots else [7,5,5] if renew else [3,3,4] if growth else [2,3,3] if rotate else [2,2,2]
+    counts=[8,7,7] if archive else [9,7,6] if snapshots else [7,5,5] if renew else [3,3,4] if growth else [2,3,3] if rotate else [2,2,2]
     # Порт 17923 принадлежит хранилищу. До создания onion-адресов и запуска
     # служб проверяем весь набор, включая поздно вступающих добровольцев.
     ports=[17916,17917,17918,17919,17920,17921,17922,17924,17925]
@@ -412,7 +474,7 @@ def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False):
             assert re.fullmatch('/dev/shm/altnet-names[.][a-zA-Z0-9]{8}',home)
             homes.append(home)
             stack.callback(cleanup,c,home)
-        initial=[6,5,5] if renew else counts
+        initial=[6,5,5] if renew and not archive else counts
         def agents(source, privileged=False):
             return [Agent(stack,c,h,f"count={count}\nports={ports[:count]!r}\ninitial={initial[i]}\nhidden={3 if renew and i else 0}\n"+source,privileged)
                     for i,(c,h,count) in enumerate(zip(connections,homes,counts))]
@@ -433,12 +495,13 @@ def trial(out,sha,ui,rotate,growth=False,renew=False,snapshots=False):
         if renew:
             seats=[(i,k) for i,count in enumerate(counts) for k in range(count)]
             by_seat=dict(zip(seats,members))
-            future=by_seat.pop((0,counts[0]-1))
+            future=None if archive else by_seat.pop((0,counts[0]-1))
             extra={p:r for p,r in by_seat.items() if p[1]>=initial[p[0]]}
             members=[r for p,r in by_seat.items() if p not in extra]
             founders,reserve=[],[]
-            for idx,row in enumerate(members):
-                (founders if idx in (0,1,6,7,8,11,12,13) else reserve).append(row)
+            for (i,k),row in by_seat.items():
+                if (i,k) not in extra:
+                    (founders if k<(2,3,3)[i] else reserve).append(row)
             members=founders+reserve
         config=dict(version=3,period=60,members=members) if rotate else dict(version=2,members=members)
         if growth or renew:
@@ -711,15 +774,15 @@ shutil.rmtree(p)""")
 
 
 if __name__=="__main__":
-    if not __debug__ or len(sys.argv)<2 or set(sys.argv[2:])-{"--ui","--legacy","--growth","--renew","--snapshots"}:
-        raise SystemExit("Нужен каталог проверки, дополнительно можно указать --ui, --growth, --renew, --snapshots или --legacy")
+    if not __debug__ or len(sys.argv)<2 or set(sys.argv[2:])-{"--ui","--legacy","--growth","--renew","--snapshots","--archive"}:
+        raise SystemExit("Нужен каталог проверки, дополнительно можно указать --ui, --growth, --renew, --snapshots, --archive или --legacy")
     out=Path(sys.argv[1]).resolve(strict=True)
     sha=json.loads((out/"manifest.json").read_text())["package"]
     assert re.fullmatch("[a-f0-9]{64}",sha)
     with tempfile.TemporaryDirectory(dir=out) as folder:
         (Path(folder)/"node-v24.13.0-linux-x64.tar.xz").hardlink_to(out/"node-v24.13.0-linux-x64.tar.xz")
         lab["prepare"](Path(folder))
-        report=trial(out,sha,"--ui" in sys.argv,"--legacy" not in sys.argv,"--growth" in sys.argv,"--renew" in sys.argv,"--snapshots" in sys.argv)
-    suffix="-snapshots" if "--snapshots" in sys.argv else "-renew" if "--renew" in sys.argv else "-legacy" if "--legacy" in sys.argv else "-growth" if "--growth" in sys.argv else ""
+        report=trial(out,sha,"--ui" in sys.argv,"--legacy" not in sys.argv,"--growth" in sys.argv,"--renew" in sys.argv,"--snapshots" in sys.argv,"--archive" in sys.argv)
+    suffix="-archive" if "--archive" in sys.argv else "-snapshots" if "--snapshots" in sys.argv else "-renew" if "--renew" in sys.argv else "-legacy" if "--legacy" in sys.argv else "-growth" if "--growth" in sys.argv else ""
     (out/(("network-ui" if "--ui" in sys.argv else "network")+suffix+".json")).write_text(json.dumps(report,indent=2))
     print("ok")

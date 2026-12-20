@@ -528,6 +528,136 @@ class TestAutoNames(unittest.TestCase):
         self.assertEqual(len(set(pages)), len(pages))
         self.assertEqual(cold.view, current.view)
 
+    def test_large_legacy_archive_and_interrupted_upgrade(self):
+        from unittest.mock import patch
+        from name_witness import pack, read_archive, snapshot_hash
+        from network_names import HANDOVER, transition
+        self.grow(1)
+        w = self.w[-1]
+        net, db = w.net, w.db
+        voters = net.keys[:5]
+        pairs = {}
+        for i in range(1,258):
+            name, owner = name_hash(f"account{i}"), hashed(f"owner{i}")
+            votes = [signed(self.client.peers[k].signer, ROTATED,
+                            dict(witness=k, net=net.view, name=name, owner=owner, until=0, seq=i, epoch=7))
+                     for k in voters]
+            pairs[name] = (owner,votes)
+        snapshot = snapshot_hash(pairs)
+        old, row = net.keys[7], net.members[w.key]
+        head = transition(net.view,old,row,snapshot)
+        signatures = [signed(self.client.peers[k].signer,HANDOVER,dict(witness=k,change=head)) for k in voters]
+        step = dict(old=old,row=row,snapshot=snapshot,signatures=signatures)
+        with db:
+            db.execute("DROP TABLE archive_tip")
+            db.execute("PRAGMA user_version=1")
+            db.execute("INSERT INTO changes VALUES(1,?)",(text(step),))
+            db.executemany("INSERT INTO saved VALUES(?,?,?)",((k,v[0],text(v[1])) for k,v in pairs.items()))
+        count = 0
+        def interrupted(value):
+            nonlocal count
+            count += 1
+            if count == 128:
+                raise OSError("Имитируем сбой записи")
+            return pack(value)
+        with self.assertRaises(OSError), patch("name_witness.pack",interrupted), db:
+            db.execute("BEGIN IMMEDIATE")
+            read_archive(db,Network(self.config),upgrade=True)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],1)
+        self.assertEqual(db.execute("SELECT count(*) FROM saved WHERE typeof(proof)='text'").fetchone()[0],257)
+        self.assertEqual(db.execute("SELECT step FROM changes").fetchone()[0],text(step))
+        for _ in range(2):
+            w.close()
+            self.w[-1] = w = Witness(self.paths[-1],Network(self.config))
+            self.assertEqual(w.net.view, head)
+            self.assertEqual(w.saved, pairs)
+            self.assertEqual(sum(len(w.receipt_page(net.root,i)) for i in range(0,257,4)),257)
+
+    def test_compressed_record_bounds(self):
+        import zlib
+        from name_witness import pack, unpack
+        raw = pack(["authority"]*100)
+        self.assertEqual(unpack(raw), ["authority"]*100)
+        for bad in (raw[:-1], raw+b"x", raw+raw[8:], raw[:8]+b"broken", b"ZIP1"+raw[4:],
+                    b"ANZ1"+(65537).to_bytes(4,"big")+raw[8:],
+                    b"ANZ1"+(100).to_bytes(4,"big")+zlib.compress(b" "*1000000),
+                    b"ANZ1"+(13).to_bytes(4,"big")+zlib.compress(b'{"x":1,"x":1}')):
+            with self.assertRaises(ValueError):
+                unpack(bad)
+
+    def test_many_reserves_and_bounded_monitor(self):
+        from name_witness import probe_pool
+        from network_names import LIMIT, ROSTER_PAGE, PROBE_WORKERS
+        self.grow(25)
+        for now in range(0,14,2):
+            self.poll(now)
+        reader = self.w[0]
+        self.assertEqual(len(reader.ready), 25)
+        self.assertEqual(len(reader.net.keys), 8)
+        client, case = self.client, self
+        class Mesh:
+            active = peak = 0
+            async def call(self, key, job):
+                case.assertLessEqual(len(job["known"]), ROSTER_PAGE)
+                self.active += 1
+                self.peak = max(self.peak, self.active)
+                await asyncio.sleep(0)
+                self.active -= 1
+                reply = client.peers[key].handle(job, 0, True)
+                case.assertLess(len(text(reply)), LIMIT)
+                case.assertLessEqual(len(reply["endorse"]), ROSTER_PAGE)
+                return reply
+        mesh = Mesh()
+        reports = asyncio.run(probe_pool(reader, mesh, reader.net.view))
+        self.assertEqual(len(reports), 32)
+        self.assertLessEqual(mesh.peak, PROBE_WORKERS)
+        for w in self.w[1:8]:
+            self.assertEqual(len(reports[w.key]["pages"]), 3)
+            self.assertEqual(set(reports[w.key]["endorse"]), reader.ready)
+            self.assertEqual(set(reports[w.key]["ratings"]), reader.ready)
+        keys = sorted(reader.ready)
+        bad = dict(op="monitor", nonce=hashed("test"), view=reader.net.view)
+        for known in [keys, [keys[0]]*2, keys[1::-1], ["invalid"]]:
+            with self.assertRaises(ValueError):
+                reader.handle(dict(bad, known=known), 0, True)
+        tail = reader.handle(dict(bad, known=[], after=keys[-2]), 0, True)
+        self.assertEqual(tail["entry"]["row"]["key"], keys[-1])
+        self.assertEqual(tail["introductions"][0]["row"]["key"], keys[-1])
+        self.poll(14, self.w[8:-1])
+        reader.close()
+        self.w[0] = Witness(self.paths[0], Network(self.config))
+        self.assertEqual(self.w[0].ready, set(keys))
+
+    def test_roster_larger_than_one_local_message(self):
+        from network_names import LOCAL_LIMIT, read_config
+        rows = [dict(**initialize(self.paths[0].parent/("v"+str(i))), host=f"200::{100+i}",
+                     port=17916, onion="d"*54+chr(97+i//26)+chr(97+i%26)+".onion")
+                for i in range(112)]
+        config = dict(version=3, period=60, members=self.rows, candidates=rows)
+        self.assertGreater(len(text(config)), LOCAL_LIMIT)
+        net = Network(read_config(text(config)))
+        self.assertEqual(len(net.candidates()), len(rows))
+        self.assertEqual(net.root, self.net.root)
+        for field in ("key","onion","tls","host"):
+            with self.assertRaises(ValueError):
+                Network(dict(config,candidates=rows[:-1]+[dict(rows[-1], **{field:rows[0][field]})]))
+
+    def test_corrupt_archive_fails_closed(self):
+        from name_witness import pack, unpack, read_archive
+        self.grow(1)
+        self.handover(self.w[0])
+        w = self.w[-1]
+        db = w.db
+        data = db.execute("SELECT step FROM changes WHERE version=1").fetchone()[0]
+        step = unpack(data)
+        changed = dict(step, signatures=step["signatures"][:1]*5)
+        for sql,args in [("DELETE FROM changes", ()), ("UPDATE changes SET step=?", (data[:-1],)),
+                         ("UPDATE changes SET step=?", (pack(changed),))]:
+            with self.assertRaises((InvalidSignature, ValueError)), db:
+                db.execute(sql,args)
+                read_archive(db,Network(self.config))
+            self.assertEqual(db.execute("SELECT step FROM changes").fetchone()[0],data)
+
     def test_multiple_checkpoints_reopen_tampering_and_rollback(self):
         import copy
         import io
@@ -572,13 +702,37 @@ class TestAutoNames(unittest.TestCase):
                 legacy["bootstrap"] = legacy.pop("checkpoints")[0]["proof"]
                 del legacy["head"]
                 self.assertEqual(client_network(legacy).view, w.net.view)
+                def legacy_rows():
+                    w.db.execute("DROP TABLE archive_tip")
+                    w.db.executemany("UPDATE changes SET step=? WHERE version=?",
+                                     ((text(s),n) for n,s in enumerate(w.net.steps.values(),1)))
+                    w.db.executemany("UPDATE saved SET proof=? WHERE name=?",
+                                     ((text(v[1]),n) for n,v in w.saved.items()))
                 with w.db:
+                    legacy_rows()
                     w.db.execute("DROP TABLE checkpoints")
                     w.db.execute("PRAGMA user_version=0")
                 w = reopen()
                 record("middle")
             if i == 23:
+                from name_witness import read_archive
+                with w.db:
+                    legacy_rows()
+                    w.db.executemany("UPDATE checkpoints SET page=? WHERE height=?",
+                                     ((text(p),p["height"]) for p in w.net.checkpoints))
+                    w.db.execute("PRAGMA user_version=1")
+                with self.assertRaises(ValueError), w.db:
+                    w.db.execute("UPDATE checkpoints SET page='{}' WHERE height=24")
+                    read_archive(w.db,Network(self.config),upgrade=True)
+                self.assertEqual(w.db.execute("PRAGMA user_version").fetchone()[0],1)
+                self.assertEqual(w.db.execute("SELECT typeof(step) FROM changes LIMIT 1").fetchone()[0],"text")
                 w = reopen()
+                with w.db:
+                    w.db.execute("BEGIN")
+                    saved, _, raw, size = read_archive(w.db,Network(self.config))
+                    self.assertLess(size, raw//2)
+                    self.assertEqual(saved, w.saved)
+                self.assertEqual(w.db.execute("PRAGMA user_version").fetchone()[0],2)
                 record("final")
         w = reopen()
         for name in ("original", "middle", "final"):

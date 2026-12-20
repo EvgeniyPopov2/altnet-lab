@@ -2,7 +2,7 @@ import {afterEach,describe,expect,it,vi} from "vitest";
 import {digest,keypair,sign,fingerprint,readUnverified,verify,lockOf,open,seal} from "../identity/accountCrypto";
 import {createAccount,unlockAccount,lockAccount,claimNetworkName,recoverAccount,exportBackup} from "../identity/account";
 import * as native from "../nativeWorkspaceRecords";
-import {inspectProof,inspectRoot,loadNetwork,networkNames} from "./networkNames";
+import {inspectProof,inspectRoot,loadNetwork,packNetwork,networkNames} from "./networkNames";
 import {registryGuard} from "./nameRegistry";
 import type {MailBook} from "./mailbox";
 
@@ -55,6 +55,17 @@ describe("Общий реестр сети",()=>{
     const loaded=await loadNetwork("anon",saved);
     expect(loaded?.records[0].owner).toBe(owner);
     expect(loaded?.checkpoints).toHaveLength(2);
+    const packed=await packNetwork(saved);
+    expect(JSON.stringify(packed).length).toBeLessThan(JSON.stringify(saved).length/2);
+    expect(await loadNetwork("anon",JSON.parse(JSON.stringify(packed)))).toEqual(loaded);
+    const block=packed.pages[0];
+    for(const bad of [{height:24},{root:head},{count:0},{pages:[packed.pages[1],block]},
+      {pages:[{...block,size:1}]},{pages:[{...block,size:65537}]},
+      {pages:[{...block,data:block.data.slice(0,-8)}]},{tail:null},{records:[]}]){
+      await expect(loadNetwork("anon",{...packed,...bad})).rejects.toThrow();
+    }
+    const forged=await packNetwork({...saved,records:[{name,owner:head,votes}]});
+    await expect(loadNetwork("anon",forged)).rejects.toThrow();
     const first=checkpoints[0],last=checkpoints[1];
     for(const bad of [[last],[first,first],[first,{...last,keys:net.keys}],
       [first,{...last,snapshot:root}],[{...first,head:root},last],[first,{...last,height:12}]]){
@@ -69,6 +80,23 @@ describe("Общий реестр сети",()=>{
     expect(await api.request(name,false)).toBe(owner);
     expect(batch).toHaveBeenLastCalledWith("name-registry",[{op:"registry",key:"anon",
       value:{root,name,ticket:null,trail,checkpoints}}]);
+  });
+  it("хранит все группы свидетельств и отклоняет пропуск, повтор или подмену блока",async()=>{
+    const {net,issue}=await setup();
+    vi.spyOn(native,"workspaceRecords").mockReturnValue({globalNames:true,batch:async()=>[net]});
+    const records=await Promise.all(Array.from({length:13},async(_,i)=>{
+      const name="mail"+i,owner=await digest("owner"+i),mark=await digest("altnet-mail-name-v2/"+name);
+      const votes=await Promise.all([0,1,2,3].map(k=>issue(k,{name:mark,owner,seq:i+1})));
+      return {name,owner,votes};
+    }));
+    const saved={...net,records};
+    const packed=await packNetwork(saved);
+    expect(await loadNetwork("fast",packed)).toEqual(saved);
+    const [a,b,c]=packed.receipts;
+    expect(packed.receipts.length).toBe(3);
+    for(const receipts of [[a,b],[a,a,c],[a,c,b],[a,b,{...c,data:c.data.slice(2)}]]){
+      await expect(loadNetwork("fast",{...packed,receipts})).rejects.toThrow();
+    }
   });
   it("автодопуск подтверждает ключ профиля, включая перезапуск и восстановление",async()=>{
     const options={name:"Мира",callsign:"Астра",deviceName:"Станция",password:"длинный пароль 1234"};

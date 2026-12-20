@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import time
+import zlib
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
@@ -21,7 +22,7 @@ if __name__ == "__main__":
 
 from network_names import (LIMIT, LOCAL_LIMIT, client_network, Network, Transport, check, decode, encode, fields,
                            is_hash, parse, signed, text, opened, endpoint, hashed, transition,
-                           CHECKPOINT_SIZE, POOL_LIMIT, HANDOVER, PROBE, NOMINATION, verify_group,
+                           CHECKPOINT_SIZE, ROSTER_PAGE, PROBE_WORKERS, HANDOVER, PROBE, NOMINATION, verify_group,
                            base_config, read_config)
 
 
@@ -113,6 +114,122 @@ def admit(db, owner, device, now):
     return True
 
 
+# Сжимаем только локальные подтверждённые записи по отдельности. Ни ключи,
+# ни письма, ни входящие сетевые пакеты через этот декодер не проходят.
+def pack(value):
+    data = text(value).encode("ascii")
+    check(0 < len(data) <= LOCAL_LIMIT)
+    return b"ANZ1" + len(data).to_bytes(4, "big") + zlib.compress(data, 6)
+
+
+def unpack(blob, limit=LIMIT):
+    check(type(blob) is bytes and 8 < len(blob) <= limit + 64 and blob[:4] == b"ANZ1")
+    size = int.from_bytes(blob[4:8], "big")
+    check(0 < size <= limit)
+    decoder = zlib.decompressobj()
+    try:
+        data = decoder.decompress(blob[8:], size + 1)
+    except zlib.error as exc:
+        raise ValueError("Повреждён архив реестра") from exc
+    check(len(data) == size and decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail)
+    return parse(data, limit)
+
+
+def summary(page):
+    # Полный набор подписей уже есть в changes. Заголовок сверяем с ним заново.
+    return {k: v for k, v in page.items() if k != "proof"}
+
+
+def snapshot_hash(records):
+    return hashed(text(sorted((name, data[0]) for name, data in records.items())))
+
+
+def read_archive(db, net, upgrade=False):
+    """Проверка из единого снимка SQLite от исходного состава до текущего."""
+    check(db.in_transaction)
+    schema = db.execute("PRAGMA user_version").fetchone()[0]
+    check(schema in (0, 1, 2))
+
+    def read(raw):
+        if schema < 2 and type(raw) is str:
+            return parse(raw)
+        return unpack(raw)
+
+    saved, archive = {}, {}
+    raw_bytes = stored_bytes = 0
+    for version, raw in db.execute("SELECT version,step FROM changes ORDER BY version"):
+        check(version == len(net.steps) + 1)
+        step = read(raw)
+        net.advance(step)
+        raw_bytes += len(text(step))
+        stored_bytes += len(raw)
+    for name, owner, raw in db.execute("SELECT name,owner,proof FROM saved"):
+        proof = read(raw)
+        check(type(proof) is list and len(proof) == net.q)
+        seen, views = set(), set()
+        for token in proof:
+            vote = net.ballot(token)
+            check((vote["name"], vote["owner"], vote["until"]) == (name, owner, 0))
+            seen.add(vote["witness"])
+            views.add(vote["net"])
+        check(len(seen) == net.q and len(views) == 1 and net.view not in views)
+        saved[name] = (owner, proof)
+        archive.setdefault(views.pop(), []).append(name)
+        raw_bytes += len(text(proof))
+        stored_bytes += len(raw)
+    records, expected = {}, []
+    digest = snapshot_hash(records)
+    for height, (view, step) in enumerate(net.steps.items(), 1):
+        if view in archive:
+            archive[view].sort()
+            records.update((n, saved[n]) for n in archive[view])
+            digest = snapshot_hash(records)
+        check(digest == step["snapshot"])
+        if height % CHECKPOINT_SIZE == 0:
+            page = net.checkpoints[height // CHECKPOINT_SIZE - 1]
+            expected.append((height, page["head"], len(records), page))
+            raw_bytes += len(text(page))
+    check(len(records) == len(saved))
+    if schema == 0:
+        check(len(net.steps) <= CHECKPOINT_SIZE)
+    else:
+        pages = db.execute("SELECT height,head,names,page FROM checkpoints ORDER BY height")
+        for height, head, count, page in expected:
+            row = pages.fetchone()
+            check(row and row[:3] == (height, head, count))
+            data = row[3]
+            if schema == 1:
+                check(data == text(page))
+            else:
+                check(text(unpack(data)) == text(summary(page)))
+            stored_bytes += len(data)
+        check(pages.fetchone() is None)
+    tip = (len(net.steps), net.view)
+    if schema == 2:
+        check(db.execute("SELECT height,head FROM archive_tip").fetchall() == [tip])
+    elif upgrade:
+        # Только после проверки всех подписей и всех границ меняем формат.
+        # При исключении вся операция откатывается вместе с номером схемы.
+        if schema == 0:
+            db.execute("""CREATE TABLE checkpoints(
+                height INTEGER PRIMARY KEY, head TEXT UNIQUE NOT NULL,
+                names INTEGER NOT NULL, page BLOB NOT NULL)""")
+        def encode_checked(value):
+            blob = pack(value)
+            check(text(unpack(blob)) == text(value))
+            return blob
+        db.executemany("UPDATE changes SET step=? WHERE version=?",
+                       ((encode_checked(s), i) for i, s in enumerate(net.steps.values(), 1)))
+        db.executemany("UPDATE saved SET proof=? WHERE name=?",
+                       ((encode_checked(v[1]), n) for n, v in saved.items()))
+        db.executemany("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?)",
+                       ((h, k, n, encode_checked(summary(p))) for h, k, n, p in expected))
+        db.execute("CREATE TABLE archive_tip(height INTEGER PRIMARY KEY, head TEXT NOT NULL)")
+        db.execute("INSERT INTO archive_tip VALUES(?,?)", tip)
+        db.execute("PRAGMA user_version=2")
+    return saved, archive, raw_bytes, stored_bytes
+
+
 class Witness:
     def __init__(self, path, net):
         self.net = net
@@ -136,63 +253,16 @@ class Witness:
         CREATE TABLE IF NOT EXISTS changes(version INTEGER PRIMARY KEY, step TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS saved(name TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL, proof TEXT NOT NULL);
         """)
-        for version, raw in self.db.execute("SELECT version,step FROM changes ORDER BY version"):
-            check(version == len(self.net.steps)+1)
-            self.net.advance(parse(raw))
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.saved, self.archive, _, _ = read_archive(self.db, self.net, upgrade=True)
         for key, view, raw, proof in self.db.execute("SELECT key,view,row,proof FROM learned"):
             row = parse(raw)
             check(row["key"] == key and view in self.net.history)
             verify_group(NOMINATION, hashed(text([view, endpoint(row)])), parse(proof), self.net.history[view])
             self.net.validate_row(row)
             self.net.remember(row)
-        self.saved = {}
-        self.archive = {}
-        for name, owner, raw in self.db.execute("SELECT * FROM saved"):
-            proof = parse(raw)
-            check(len(proof) == self.net.q)
-            seen, views = set(), set()
-            for token in proof:
-                v = self.net.ballot(token)
-                check((v["name"], v["owner"], v["until"]) == (name, owner, 0))
-                seen.add(v["witness"])
-                views.add(v["net"])
-            check(len(seen) == self.net.q and len(views) == 1 and self.net.view not in views)
-            self.saved[name] = (owner, proof)
-            self.archive.setdefault(views.pop(), []).append(name)
-        for names in self.archive.values():
-            names.sort()
-        self.verify_checkpoints()
         self.reset_watch()
-
-    def verify_checkpoints(self):
-        # После сбоя доверяем только полной истории и подлинным квитанциям.
-        # Номер строки SQLite или число имён не заменяют подписи.
-        records, expected = {}, []
-        for height, (view, step) in enumerate(self.net.steps.items(), 1):
-            for name in self.archive.get(view, ()):
-                records[name] = self.saved[name]
-            if height % CHECKPOINT_SIZE == 0:
-                page = self.net.checkpoints[height // CHECKPOINT_SIZE - 1]
-                check(self.digest(records) == page["snapshot"])
-                expected.append((height, page["head"], len(records), text(page)))
-        check(len(records) == len(self.saved))
-        if self.net.steps:
-            check(self.digest(records) == step["snapshot"])
-        # Старые журналы содержат не более одного полного интервала.
-        # Создаём снимок только после сверки всей истории, одной транзакцией.
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            check(version in (0, 1))
-            if version == 0:
-                check(len(self.net.steps) <= CHECKPOINT_SIZE)
-                self.db.execute("""CREATE TABLE checkpoints(
-                    height INTEGER PRIMARY KEY, head TEXT UNIQUE NOT NULL,
-                    names INTEGER NOT NULL, page TEXT NOT NULL)""")
-                self.db.executemany("INSERT INTO checkpoints VALUES(?,?,?,?)", expected)
-                self.db.execute("PRAGMA user_version=1")
-            rows = self.db.execute("SELECT height,head,names,page FROM checkpoints ORDER BY height")
-            check(list(rows) == expected)
 
     def reset_watch(self):
         self.health, self.ready, self.offer = {}, set(), None
@@ -216,7 +286,7 @@ class Witness:
 
     @staticmethod
     def digest(records):
-        return hashed(text(sorted((name, data[0]) for name, data in records.items())))
+        return snapshot_hash(records)
 
     def checkpoint(self):
         # Учитываем только окончательные подписи одного состава. Один неполный
@@ -268,9 +338,13 @@ class Witness:
         check(self.db.in_transaction)
         added = sorted(records.keys() - self.saved.keys())
         self.db.executemany("INSERT INTO saved VALUES(?,?,?)",
-                            ((n, records[n][0], text(records[n][1])) for n in added))
+                            ((n, records[n][0], pack(records[n][1])) for n in added))
         height = len(self.net.steps)+1
-        self.db.execute("INSERT INTO changes VALUES(?,?)", (height, text(step)))
+        self.db.execute("INSERT INTO changes VALUES(?,?)", (height, pack(step)))
+        head = self.net.verify_step(step)
+        updated = self.db.execute("UPDATE archive_tip SET height=?,head=? WHERE height=? AND head=?",
+                                  (height, head, height-1, self.net.view))
+        check(updated.rowcount == 1)
         if height % CHECKPOINT_SIZE == 0:
             # Право голоса и новая граница вступают в силу только после COMMIT.
             staged = copy.deepcopy(self.net)
@@ -278,7 +352,7 @@ class Witness:
             page = staged.checkpoints[-1]
             check(page["snapshot"] == self.digest(records))
             self.db.execute("INSERT INTO checkpoints VALUES(?,?,?,?)",
-                            (height, page["head"], len(records), text(page)))
+                            (height, page["head"], len(records), pack(summary(page))))
         self.db.execute("DELETE FROM locks")
         self.db.commit()
         self.archive[self.net.view] = added
@@ -349,9 +423,14 @@ class Witness:
         self.net.remember(row)
         self.ready.add(key)
 
-    def recommend(self, known):
-        check(type(known) is list and len(known) <= POOL_LIMIT and all(type(k) is str for k in known))
-        for key in sorted(self.ready.difference(known)):
+    @staticmethod
+    def missing(keys, known, after):
+        # Включаем зазор до первого ключа и хвост за последней полной порцией.
+        upper = known[-1] if len(known) == ROSTER_PAGE else None
+        return sorted(k for k in keys.difference(known) if k > after and (upper is None or k <= upper))
+
+    def recommend(self, known, after=""):
+        for key in self.missing(self.ready, known, after):
             raw, = self.db.execute("SELECT proof FROM reserve WHERE view=? AND key=?",
                                    (self.net.view, key)).fetchone()
             return dict(row=self.net.members[key], signatures=parse(raw))
@@ -378,11 +457,11 @@ class Witness:
                 if availability >= 90 and consistency >= 90:
                     self.ratings[key] = (availability+consistency)//2
 
-    def introductions(self, known):
+    def introductions(self, known, after=""):
         # Представлять добровольца могут только те, кто независимо закрепил
         # его ключ и маршруты. Автоматически полученные рекомендации не пересылаются.
         return [dict(row=self.net.members[k], token=self.endorse[k])
-                for k in sorted(self.vetted.intersection(self.endorse).difference(known))[:2]]
+                for k in self.missing(self.vetted.intersection(self.endorse), known, after)[:2]]
 
     def discover(self, reports):
         if self.key not in self.net.keys:
@@ -452,7 +531,7 @@ class Witness:
         self.observe(reports, snapshot)
         eligible = [k for k in net.candidates() if k in self.ratings and k in reports and snapshot
                     and reports[k]["snapshot"] == snapshot and now-self.health[k][1] >= probation]
-        self.endorse = {k: signed(self.signer, NOMINATION, dict(witness=self.key, change=self.nomination(k)))
+        self.endorse = {k: self.endorse.get(k) or signed(self.signer, NOMINATION, dict(witness=self.key, change=self.nomination(k)))
                         for k in eligible}
         voters = {k: r for k, r in reports.items() if k in net.keys}
         for key in eligible:
@@ -586,7 +665,12 @@ class Witness:
                                      (source, after)).fetchall()
         if op == "monitor":
             check(member and self.net.rotating)
-            fields(request, "op", "view", "nonce", "known")
+            fields(request, "op", "view", "nonce", "known", *(["after"] if "after" in request else []))
+            known, after = request["known"], request.get("after", "")
+            check(type(after) is str and (not after or len(decode(after)) == 32))
+            check(type(known) is list and len(known) <= ROSTER_PAGE)
+            check(all(type(k) is str and len(decode(k)) == 32 and k > after for k in known))
+            check(known == sorted(set(known)))
         view = request.get("view", self.net.root)
         if op == "entrances":
             fields(request, "op", "view")
@@ -609,8 +693,10 @@ class Witness:
             check(steps)
             return dict(moves=steps)
         if op == "monitor":
-            return dict(self.monitor(request["nonce"]), entry=self.recommend(request["known"]),
-                        introductions=self.introductions(request["known"]))
+            reply = self.monitor(request["nonce"])
+            for field in ("endorse", "ratings"):
+                reply[field] = {k: reply[field][k] for k in known if k in reply[field]}
+            return dict(reply, entry=self.recommend(known, after), introductions=self.introductions(known, after))
         if "view" in request:
             request = {k: v for k, v in request.items() if k != "view"}
         if op == "get":
@@ -672,30 +758,65 @@ class Witness:
         return dict(state="record", votes=[token])
 
 
-async def supervise(witness, transport, refresh):
+async def probe_pool(witness, transport, view):
+    # Страницы определяет запрашивающая служба. Сосед не может навязать
+    # бесконечное продолжение. Пропущенные карточки ищем и между страницами.
     net = witness.net
+    known = net.candidates()
+    voters = set(net.keys)
+    peers = list(dict.fromkeys(net.keys + sorted(net.seeds) + (known if witness.key in voters else [])))
+    queue = iter(k for k in peers if k != witness.key)
+    result = {}
 
-    async def probe(key, view):
-        nonce = secrets.token_hex(32)
-        try:
-            response = await transport.call(key, dict(op="monitor", view=view, nonce=nonce, known=net.candidates()))
+    async def probe(key):
+        merged, pages = None, []
+        for offset in range(0, len(known)+1, ROSTER_PAGE):
+            batch = known[offset:offset+ROSTER_PAGE]
+            nonce = secrets.token_hex(32)
+            request = dict(op="monitor", view=view, nonce=nonce, known=batch)
+            if offset:
+                request["after"] = known[offset-1]
+            response = await transport.call(key, request)
             if "move" in response:
-                return response
+                return dict(move=response["move"])
             check(response["view"] == view)
             check(opened(response["proof"], PROBE, "witness", [key]) == dict(witness=key, nonce=nonce))
             check(response["snapshot"] is None or is_hash(response["snapshot"]))
-            return response
-        except Exception:
-            return None
+            if merged is None:
+                merged = {k: response[k] for k in ("view", "snapshot", "offer", "seal", "proof")}
+                merged.update(endorse={}, ratings={}, pages=pages)
+            elif any(merged[k] != response[k] for k in ("snapshot", "offer", "seal")):
+                # На границе перехода не смешиваем разновременные голоса.
+                break
+            if key not in voters:
+                break
+            for field in ("endorse", "ratings"):
+                data = response[field]
+                check(type(data) is dict and len(data) <= ROSTER_PAGE)
+                merged[field].update((k, data[k]) for k in batch if k in data)
+            items = response["introductions"]
+            check(type(items) is list and len(items) <= 2)
+            pages.append(dict(entry=response["entry"], introductions=items))
+        return merged
 
+    async def worker():
+        for key in queue:
+            try:
+                result[key] = await probe(key)
+            except Exception:
+                continue
+
+    await asyncio.gather(*(worker() for _ in range(PROBE_WORKERS)))
+    return result
+
+
+async def supervise(witness, transport, refresh):
+    net = witness.net
     while witness.key not in net.retired:
         view = net.view
-        peers = [k for k in net.keys + net.candidates() + sorted(net.seeds) if k != witness.key]
-        replies = await asyncio.gather(*(probe(k, view) for k in peers))
+        replies = await probe_pool(witness, transport, view)
         reports = {witness.key: witness.monitor(secrets.token_hex(32))}
-        for key, reply in zip(peers, replies):
-            if not reply:
-                continue
+        for key, reply in replies.items():
             if "move" in reply:
                 try:
                     await witness.catch_up(transport, key, reply["move"])
@@ -708,14 +829,17 @@ async def supervise(witness, transport, refresh):
                     if view != net.view:
                         break
                     continue
-            if reply.get("entry") and key in net.keys:
-                try:
-                    witness.learn(reply["entry"])
-                except (ValueError, KeyError, TypeError, InvalidSignature):
-                    pass
             reports[key] = reply
         if view == net.view:
-            witness.discover(reports)
+            for i in range(max((len(r.get("pages", [])) for r in reports.values()), default=0)):
+                page = {k: r["pages"][i] for k, r in reports.items() if i < len(r.get("pages", []))}
+                for item in page.values():
+                    if item["entry"]:
+                        try:
+                            witness.learn(item["entry"])
+                        except (ValueError, KeyError, TypeError, InvalidSignature):
+                            pass
+                witness.discover(page)
         refresh()
         witness.current = view == net.view and len(set(reports).intersection(net.keys)) >= net.q
         if view == net.view and view not in net.bootstrap:
@@ -802,7 +926,9 @@ async def serve(path, net):
                     reply = dict(move=net.steps[request["view"]])
                 else:
                     reply = witness.handle(request, int(time.time()), auth)
-                writer.write(text(reply).encode()+b"\n")
+                wire = text(reply).encode()+b"\n"
+                check(len(wire) <= LIMIT)
+                writer.write(wire)
                 await asyncio.wait_for(writer.drain(), 5)
         except Exception:
             pass
@@ -863,13 +989,10 @@ def main():
             SELECT name,owner FROM votes GROUP BY name,owner HAVING count(*)>=?
             UNION SELECT name,owner FROM secure.saved)""", (net.q,)).fetchone()[0]
         log = sqlite3.connect("file:"+str(path/"guard.sqlite")+"?mode=ro", uri=True)
-        for raw, in log.execute("SELECT step FROM changes ORDER BY version"):
-            net.advance(parse(raw))
+        log.execute("BEGIN")
+        _, _, raw_size, packed_size = read_archive(log, net)
         if args.op == "export":
             check(net.view not in net.bootstrap)
-            if net.checkpoints:
-                rows = log.execute("SELECT page FROM checkpoints ORDER BY height")
-                check([raw for raw, in rows] == [text(page) for page in net.checkpoints])
             print(text(net.publication()))
             log.close()
             db.close()
@@ -883,6 +1006,7 @@ def main():
         print(text(dict(network=net.root, confirmed=names, archived=saved, changes=len(net.steps),
                         checkpoints=len(net.checkpoints), pending=len(net.pending),
                         reserves=ready, learned=learned, observed=samples,
+                        rawBytes=raw_size, archiveBytes=packed_size,
                         voting=key in net.keys, retired=key in net.retired)))
         db.close()
 

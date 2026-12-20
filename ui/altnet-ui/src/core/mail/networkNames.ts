@@ -1,3 +1,4 @@
+import {base64url} from "jose";
 import {binaryString,digest,fields,readUnverified,requireValue,verify} from "../identity/accountCrypto";
 import {accountService,type Profile} from "../identity/accountService";
 import {validMailName} from "../identity/mailClaim";
@@ -16,6 +17,73 @@ export const verifiedChanges=(net:NetworkBook)=>(net.checkpoints?.length??0)*int
 const invalid="Не удалось проверить подписи общего реестра.";
 const scope="altnet-name-witness-v2+jws";
 const label=(name:string)=>digest("altnet-mail-name-v2/"+name);
+
+type Block={size:number;data:string};
+type Archive={format:"registry-deflate-1";root:string;height:number;count:number;
+  pages:Block[];tail:Block|null;receipts:Block[]};
+const limit=65536;
+const group=6;
+
+async function compress(value:unknown):Promise<Block>{
+  const bytes=new TextEncoder().encode(JSON.stringify(value));
+  requireValue(bytes.length<=limit,invalid);
+  const stream=new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate"));
+  const packed=new Uint8Array(await new Response(stream).arrayBuffer());
+  return {size:bytes.length,data:base64url.encode(packed)};
+}
+
+async function unpack(block:Block){
+  fields(block,["size","data"]);
+  const {size,data}=block;
+  requireValue(Number.isInteger(size)&&size>0&&size<=limit&&typeof data==="string"&&
+    data.length<=Math.ceil((limit+64)*4/3)&&/^[A-Za-z0-9_-]+$/.test(data),invalid);
+  const packed=new Uint8Array(base64url.decode(data));
+  requireValue(base64url.encode(packed)===data,invalid);
+  const reader=new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
+  const bytes=new Uint8Array(size);
+  let offset=0;
+  try{
+    for(;;){
+      const part=await reader.read();
+      if(part.done)break;
+      requireValue(offset+part.value.length<=size,invalid);
+      bytes.set(part.value,offset);
+      offset+=part.value.length;
+    }
+  }finally{await reader.cancel();}
+  requireValue(offset===size,invalid);
+  const raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+  const value=JSON.parse(raw);
+  requireValue(JSON.stringify(value)===raw,invalid);
+  return value;
+}
+
+// Внутри зашифрованного ящика у доказательств свой поток без писем и ключей.
+// Число блоков истории растёт, размер каждой распаковки ограничен.
+export async function packNetwork(net:NetworkBook):Promise<Archive>{
+  const pages:Block[]=[],receipts:Block[]=[];
+  for(const page of net.checkpoints??[])pages.push(await compress(page));
+  for(let i=0;i<net.records.length;i+=group)receipts.push(await compress(net.records.slice(i,i+group)));
+  return {format:"registry-deflate-1",root:net.root,height:verifiedChanges(net),count:net.records.length,
+    pages,tail:net.trail?.length?await compress(net.trail):null,receipts};
+}
+
+async function expand(anchor:Root,archive:Archive):Promise<NetworkBook>{
+  fields(archive,["format","root","height","count","pages","tail","receipts"]);
+  const {root,format,count,pages,receipts,tail,height}=archive;
+  requireValue(format==="registry-deflate-1"&&root===anchor.root&&Number.isInteger(count)&&count>=0&&count<=256&&
+    Array.isArray(pages)&&Array.isArray(receipts)&&receipts.length===Math.ceil(count/group),invalid);
+  const records:RecordProof[]=[],checkpoints:Checkpoint[]=[];
+  for(const page of pages)checkpoints.push(await unpack(page));
+  for(const block of receipts){
+    const part=await unpack(block);
+    requireValue(Array.isArray(part)&&part.length===Math.min(group,count-records.length),invalid);
+    records.push(...part);
+  }
+  const trail=tail===null?[]:await unpack(tail);
+  requireValue(Array.isArray(trail)&&height===pages.length*interval+trail.length,invalid);
+  return {...anchor,records,checkpoints,trail};
+}
 
 export async function inspectRoot(config:Root){
   const rotation=config.period!==undefined;
@@ -116,12 +184,17 @@ async function checkRecord(net:Root,name:string,votes:string[],versions:Map<stri
 }
 
 // Сетевой ответ не может выбрать состав. Нужен корень установленной сборки.
-export async function loadNetwork(profile:Profile,stored?:NetworkBook){
+export async function loadNetwork(profile:Profile,stored?:NetworkBook|Archive){
   const api=workspaceRecords();
   const response=api?.globalNames?(await api.batch("name-registry",[{op:"status",key:profile}]))[0]:null;
   if(response===null&&!stored)return;
   requireValue(response,"Общий реестр отсутствует в этой сборке. Проверьте обновление.");
   const anchor=await inspectRoot(response as Root);
+  let compressed=false;
+  if(stored&&"format" in stored){
+    stored=await expand(anchor,stored);
+    compressed=true;
+  }
   const records:RecordProof[]=[];
   const trail=stored?.trail??[];
   const checkpoints=stored?.checkpoints??[];
@@ -130,6 +203,8 @@ export async function loadNetwork(profile:Profile,stored?:NetworkBook){
     requireValue(stored.root===anchor.root&&Array.isArray(stored.records)&&stored.records.length<=256,invalid);
     for(const entry of stored.records){
       const checked=await checkRecord(anchor,entry.name,entry.votes,versions);
+      // В прежнем кеше владелец был подсказкой. Восстанавливаем его из подписей.
+      if(compressed)requireValue(checked.owner===entry.owner,invalid);
       requireValue(!records.some(r=>r.name===checked.name||r.owner===checked.owner),invalid);
       records.push(checked);
     }
