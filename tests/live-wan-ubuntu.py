@@ -210,7 +210,7 @@ class StableStandby:
 
 async def observe(peer,slot,count,first_viewer,anticipate):
     def ready():
-        net=peer.live.network
+        assert peer.live.network is net and peer.live.active
         return (net.upstream and net.upstream[0] in peer.relays and len(net.primed)==2
                 and not net.failed_spare and net.backup[0]==peer.host
                 and len(peer.sound)>80 and len(peer.frames)>10)
@@ -374,6 +374,17 @@ async def run(cfg,root,stack):
         # Второй зритель должен закончить замеры до выхода первого.
         assert await slot("finish",timeout=150)
         check_media(result)
+    except Exception:
+        # Не выводим текст исключения, адреса или значения билетов.
+        poller=peer.poller
+        if poller and poller.done() and not poller.cancelled() and poller.exception():
+            error=poller.exception()
+            lines=traceback.extract_tb(error.__traceback__)
+            stage("poll stopped "+type(error).__name__+" "+",".join(str(f.lineno) for f in lines[-3:]))
+        stage("session active, local error, poll age ms "+str((bool(peer.live.active),
+              bool(getattr(peer.live,"error",None)),round((clock()-peer.live.seen)*1000)
+              if getattr(peer.live,"seen",None) else None)))
+        raise
     finally:
         stage("last seconds "+json.dumps([r[:3] for r in peer.trace[-35:]]))
         await peer.close()
