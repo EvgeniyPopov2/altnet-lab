@@ -153,7 +153,8 @@ class Peer:
                     net=self.live.network
                     edges=[[e.mask,len(e.frames),int(e.slow>clock()),len(e.tasks)] for e in net.outputs.values()]
                     self.trace.append([net.selected,len(self.frames),len(self.sound),round(net.delivery.lag*1000),
-                                       round(net.delivery.rate/1000),edges])
+                                       round(net.delivery.rate/1000),edges,
+                                       route["prepared"],route["preventive"],route["alarms"]])
                     self.trace=self.trace[-70:]
                 if route["switched"]>self.promotions:
                     self.promotions=route["switched"]
@@ -180,7 +181,9 @@ class Peer:
             assert set(net.outputs)==set(net.members)==self.viewers
             assert all(net.routes[i]==self.host for i in self.viewers)
         assert all(set(e.tasks)=={"audio","video"} for e in net.outputs.values())
-        return dict(branches=len(net.outputs),maxBranches=self.max_branches,direct=direct)
+        # Состояние ведущего на момент сверки, без идентификаторов и билетов.
+        return dict(branches=len(net.outputs),maxBranches=self.max_branches,direct=direct,
+                    prepared=net.status()["relay"]["prepared"],preventive=net.preventive,alarms=net.alarms)
 
     async def cut(self,delay):
         assert self.role=="Relay" and 0<delay<=5
