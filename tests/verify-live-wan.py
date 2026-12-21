@@ -46,7 +46,8 @@ def measure(agents):
                 uncertaintyMs=round(sum(rtt for rtt,offset in clocks)/2e6,2))
 
 
-def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False):
+def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False,standby=False):
+    assert not (anticipate and standby)
     assert __debug__ and not (folder/"wan.json").exists()
     entries=dict(manifest["entries"])
     if candidate:
@@ -95,7 +96,7 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False):
         for i,(first,other) in gates.items():
             assert first.invite["key"]!=other.invite["key"]
             invites[i]=dict(first.invite,backup=other.invite)
-        offer("config",dict(purpose="live-trend-v1" if anticipate else "live-wan-v1"))
+        offer("config",dict(purpose="live-standby-v1" if standby else "live-trend-v1" if anticipate else "live-wan-v1"))
         status=stack.enter_context(delivery(invites))
         def wait(name,timeout,subset=None):
             selected=subset or gates
@@ -133,30 +134,32 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False):
         offer("link",local)
         assert all(wait("connected",285))
         event("verifiedControlPaths",True)
+        if standby:event("simultaneous",True)
         for g in gates[4]:g.exchange("go",value=True)
-        assert all(wait("probe",150,[4]))
-        main=check_reply(agents[0].call("paired"))
-        assert main in (1,2)
-        baseline=check_reply(agents[0].call("distribution"))
-        for g in gates[4]:g.exchange("sample",value=True)
-        assert all(wait("paired",75,[4]))
-        finish=check_reply(agents[0].call("distribution"))
-        delta={k:(v-baseline[k] if isinstance(v,int) else [x-y for x,y in zip(v,baseline[k])])
-               for k,v in finish.items()}
-        event("distribution",delta)
-        assert min(delta["skipped"])>0 and delta["audio"][0]==delta["audio"][1]>0
-        assert delta["videoSaved"]>0 and delta["videoQueued"]>0
-        if anticipate:
-            assert all(wait("survived",60,[4]))
-            forecast=check_reply(agents[0].call("proactive"))
-            assert forecast["earlier"]>=0 and forecast["switched"]==1
-            assert forecast["helpers"]==2 and forecast["slowNode"]==main+1
-            event("preemption",forecast)
-        else:
-            event("singleCut",dict(node=main+1,**measure([agents[main]])))
-            assert all(wait("survived",60,[4]))
-            assert check_reply(agents[main].call("resume")) is True
-            event("resumed",True)
+        if not standby:
+            assert all(wait("probe",150,[4]))
+            main=check_reply(agents[0].call("paired"))
+            assert main in (1,2)
+            baseline=check_reply(agents[0].call("distribution"))
+            for g in gates[4]:g.exchange("sample",value=True)
+            assert all(wait("paired",75,[4]))
+            finish=check_reply(agents[0].call("distribution"))
+            delta={k:(v-baseline[k] if isinstance(v,int) else [x-y for x,y in zip(v,baseline[k])])
+                   for k,v in finish.items()}
+            event("distribution",delta)
+            assert min(delta["skipped"])>0 and delta["audio"][0]==delta["audio"][1]>0
+            assert delta["videoSaved"]>0 and delta["videoQueued"]>0
+            if anticipate:
+                assert all(wait("survived",60,[4]))
+                forecast=check_reply(agents[0].call("proactive"))
+                assert forecast["earlier"]>=0 and forecast["switched"]==1
+                assert forecast["helpers"]==2 and forecast["slowNode"]==main+1
+                event("preemption",forecast)
+            else:
+                event("singleCut",dict(node=main+1,**measure([agents[main]])))
+                assert all(wait("survived",60,[4]))
+                assert check_reply(agents[main].call("resume")) is True
+                event("resumed",True)
         for g in gates[5]:g.exchange("go",value=True)
         offer("together",True)
         assert all(wait("ready",210))
@@ -172,6 +175,6 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False):
         assert data["before"]["branches"]==data["after"]["branches"]==2
         for i,report in enumerate(reports):
             viewer["check_media"](report)
-            assert bool(report["parallel"])==(i==0)
+            assert bool(report["parallel"])==(i==0 and not standby)
     data["verified"]=True
     (folder/"wan.json").write_text(json.dumps(data,indent=2))

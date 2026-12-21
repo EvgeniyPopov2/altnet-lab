@@ -259,10 +259,11 @@ async def run(cfg,root,stack):
     assert cfg["code"]==digest({"Browser/altnet-linux/"+name+".py":
         hashlib.sha256((LINUX/(name+".py")).read_bytes()).hexdigest() for name in MODULES})
     assert cfg["n"] in (4,5)
-    anticipate=False
+    anticipate=standby=False
     def check(job):
-        nonlocal anticipate
-        assert job in ({"purpose":"live-wan-v1"},{"purpose":"live-trend-v1"})
+        nonlocal anticipate,standby
+        assert job in ({"purpose":"live-wan-v1"},{"purpose":"live-trend-v1"},{"purpose":"live-standby-v1"})
+        standby=job["purpose"]=="live-standby-v1"
         anticipate=job["purpose"]=="live-trend-v1"
         return False
     mesh=runpy.run_path(str(HERE/"wan-mesh.py"))
@@ -295,7 +296,7 @@ async def run(cfg,root,stack):
         loaded=await peer.start(group)
         assert loaded==[hashlib.sha256((LINUX/f).read_bytes()).hexdigest() for f in ("air_relay.py","air_live.py")]
         stage("viewer joined through pinned Yggdrasil peers")
-        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx),cfg["n"]==4,anticipate)
+        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx),cfg["n"]==4 and not standby,anticipate)
         assert proc.poll() is None
         assert await slot("liveReport",result)
         # Второй зритель должен закончить замеры до выхода первого.

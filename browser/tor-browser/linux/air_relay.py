@@ -603,6 +603,21 @@ class Member:
         return 0.
 
 
+class AudioWindow:
+    """Скользящее окно одной разрешённой ветви. Данные в нём не храним."""
+    def __init__(self):
+        self.times = deque(maxlen=100)
+
+    def remaining(self, now):
+        if len(self.times)<100:
+            return 0.
+        return max(0.,self.times[0]+1.-now)
+
+    def admit(self, now):
+        require(not self.remaining(now))
+        self.times.append(now)
+
+
 class AudioRecovery:
     """Одна пауза чтения после сетевого простоя. Лимит пакетов остаётся прежним."""
     def __init__(self, now):
@@ -833,8 +848,16 @@ class PlayoutClock:
     """Общая оценка разброса задержки и раздельные часы дорожек."""
     def __init__(self):
         self.target = .10
+        self.floor = .08
         self.last = {}
         self.updated = None
+
+    def standby_delay(self, elapsed):
+        # Далёкому зрителю оставляем часть уже измеренной задержки
+        # подтверждения в очереди. Не сдвигаем назначенные сроки скачком.
+        self.floor = max(.08,min(.26,elapsed*.45))
+        if not self.last:
+            self.target = max(self.target,self.floor)
 
     def due(self, kind, now, stamp):
         previous = self.last.get(kind)
@@ -849,7 +872,7 @@ class PlayoutClock:
                 due = max(now, scheduled+.001)
             else:
                 dt = max(0, now-self.updated)
-                self.target = max(.08, self.target-.012*dt,
+                self.target = max(self.floor, self.target-.012*dt,
                                   min(.34, .08+max(0,elapsed-step)))
                 # Входящая пачка раскладывается по времени захвата. Запас
                 # уменьшаем плавно, резкое опоздание не добавляет ещё одну паузу.
@@ -1034,6 +1057,7 @@ class Network:
         self.retry_twin = 0.
         self.handoffs = 0
         self.opening_audio = {}
+        self.audio_windows = {}
         self.splits = {}
         self.split_capable = False
         self.merge = VideoMerge(self)
@@ -1106,6 +1130,7 @@ class Network:
         self.twins.clear()
         self.splits.clear()
         self.trends.clear()
+        self.audio_windows.clear()
         self.alarm_capable = False
         self.predict = False
         self.split_capable = False
@@ -1548,6 +1573,8 @@ class Network:
         self.early.clear()
         self.backup = self.failed_spare = None
         self.alarm_sent = None
+        if self.playout:
+            self.playout.clock.standby_delay(0.)
 
     def standby(self, edge):
         if edge != self.backup:
@@ -1577,10 +1604,13 @@ class Network:
                     return
                 push = self.push_capable and parent == self.root and self.view
                 prefix = "listen-" if push else "ready-"
+                sent = time.monotonic()
                 await self.live.send(writer, self.hello(prefix+part, ticket=token))
                 require(await asyncio.wait_for(reader.readexactly(1),5)==b"R")
                 if self.closed or self.preparing.get(part) is not task:
                     return
+                if push and part=="audio" and self.playout:
+                    self.playout.clock.standby_delay(time.monotonic()-sent)
                 self.primed[part] = reader, writer
                 writer = None
                 if push:
@@ -1975,6 +2005,8 @@ class Network:
         if edge==self.upstream and second==self.second:
             return
         keep = {e[1]:e[0] for e in (edge,second) if e}
+        for token in self.audio_windows.keys()-keep.keys():
+            del self.audio_windows[token]
         for token in self.trends.keys()-keep.keys():
             del self.trends[token]
         for old in (self.upstream,self.second):
@@ -2118,6 +2150,10 @@ class Network:
         audio = part == "audio"
         now = window = time.monotonic()
         recovery = self.audio_recovery(token,now) if audio else None
+        if audio:
+            if token not in self.audio_windows:
+                self.audio_windows[token] = AudioWindow()
+            quota = self.audio_windows[token]
         count = volume = 0
         while not self.closed and self.readers.get(slot) is asyncio.current_task():
             header = await asyncio.wait_for(reader.readexactly(HEADER.size), 3 if audio else 5)
@@ -2141,6 +2177,15 @@ class Network:
                     if self.closed or self.readers.get(slot) is not asyncio.current_task():
                         return
                     now = time.monotonic()
+                # Пачка после задержки не должна закрывать исправный канал.
+                # Не читаем тело следующего блока, пока предыдущее окно
+                # заполнено. Ограничение относится и к повторному подключению.
+                while pause:=quota.remaining(now):
+                    await asyncio.sleep(pause+.001)
+                    if self.closed or self.readers.get(slot) is not task:
+                        return
+                    now = time.monotonic()
+                quota.admit(now)
             if now-window >= 1:
                 window, count, volume = now, 0, 0
             count += 1

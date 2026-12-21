@@ -345,6 +345,36 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         m.reserve_delay(20,False)
         self.assertEqual(m.reserve_delay(21,True),4)
 
+    def test_limit_survives_multiple_authenticated_bursts(self):
+        quota=dist.AudioWindow()
+        for i in range(100):
+            quota.admit(i*.005)
+        self.assertAlmostEqual(quota.remaining(.95),.05)
+        with self.assertRaises(ValueError):
+            quota.admit(.999)
+        quota.admit(1.)
+        with self.assertRaises(ValueError):
+            quota.admit(1.)
+        for i in range(1,100):
+            quota.admit(1.+i*.005)
+        self.assertEqual(len(quota.times),100)
+        self.assertGreater(quota.remaining(1.999),0.)
+        self.assertFalse(quota.remaining(2.))
+
+    def test_playout_adjusts_to_measured_reserve(self):
+        c=dist.PlayoutClock()
+        c.standby_delay(.01)
+        self.assertAlmostEqual(c.due("audio",0,0),.1)
+        c.standby_delay(8)
+        prior=.10
+        for n in range(1,220):
+            due=c.due("audio",n*.02,0)
+            self.assertLessEqual(due-prior,.0211)
+            prior=due
+        self.assertAlmostEqual(c.floor,.26)
+        c.standby_delay(0)
+        self.assertAlmostEqual(c.floor,.08)
+
     def test_warmup_ends_on_ready_or_deadline(self):
         for ready,now in ((True,11),(False,31)):
             m=member()
@@ -1247,12 +1277,27 @@ class Simulation(unittest.TestCase):
             self.assertEqual(len(root.network.outputs),4)
             self.assertEqual(len(root.network.members),total)
             self.assertLessEqual(root.network.source.epoch,3)
-            # Синтетический заголовок VP8. Декодер работает в проверке на ВМ.
-            frame=b"\x10\x00\x00\x9d\x01\x2a"+dist.struct.pack("<HH",1280,720)+b"x"*4096
-            root.network.publish(0,123,True,frame)
+            # Как в захвате, выпускаем один кадр каждой реально заказанной
+            # ступени. При задержке ответа часть зрителей выбирает другой слой.
+            def publish_frames(stamp):
+                frames={}
+                for layer in root.network.demand:
+                    size=root.profiles[layer][:2]
+                    frame=b"\x10\x00\x00\x9d\x01\x2a"+dist.struct.pack("<HH",*size)+b"x"*4096
+                    frames[layer]=frame
+                    root.network.publish(layer,stamp,True,frame)
+                return frames
+
+            def check_frames(group,stamp,frames):
+                for ep in group:
+                    t,data=ep.preview.queue.pop()
+                    self.assertEqual(t,stamp)
+                    self.assertEqual(data,frames[ep.preview.level])
+
+            first_frames=publish_frames(123)
             root.network.publish(5,0,False,b"audio")
             await wait_for(lambda:len(audio)==total and all(ep.preview.queue.frames for ep in receivers))
-            self.assertTrue(all(ep.preview.queue.pop()==(123,frame) for ep in receivers))
+            check_frames(receivers,123,first_frames)
             self.assertFalse(errors)
             # Падение всех четырёх верхних ретрансляторов без выхода остальных.
             first = list(root.network.outputs)
@@ -1268,10 +1313,10 @@ class Simulation(unittest.TestCase):
             self.assertTrue(set(first).isdisjoint(root.network.outputs))
             before = len(audio)
             audio.clear()
-            root.network.publish(0,456,True,frame)
+            last_frames=publish_frames(456)
             root.network.publish(5,0,False,b"audio")
             await wait_for(lambda:len(audio)==len(survivors) and all(ep.preview.queue.frames for ep in survivors))
-            self.assertTrue(all(ep.preview.queue.pop()==(456,frame) for ep in survivors))
+            check_frames(survivors,456,last_frames)
             self.assertEqual(len(root.network.outputs),4)
             print(json.dumps(dict(liveSessions=total,clientAudio=before,
                                   clientVideo=total,rootBranches=len(root.network.outputs),
