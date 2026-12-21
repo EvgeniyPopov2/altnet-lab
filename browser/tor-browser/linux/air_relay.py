@@ -419,7 +419,7 @@ class AudioRecovery:
         if now-self.last >= .5 and now >= self.retry:
             self.until = now+1.5
         self.last = now
-        if count == 100 and now < self.until and now-window < 1:
+        if count == 100 and self.retry<=now<self.until and now-window < 1:
             self.until = 0.
             self.retry = now+4
             return window+1.02-now
@@ -801,8 +801,10 @@ class Network:
         self.supports_pair = False
         self.extra = Allowance(self.lobby, 1 if view and not self.slots else 0, view, download=True)
         self.online, self.lanes = {}, {}
-        self.media_bytes = self.parallel_bytes = self.late_bytes = 0
+        self.paired_bytes = self.parallel_bytes = self.late_bytes = 0
         self.parallel_wins = {"audio":0,"video":0}
+        self.last_audio_at = None
+        self.retry_audio = 0.
         self.handoffs = 0
         self.upstream = None
         self.readers = {}
@@ -860,6 +862,7 @@ class Network:
         self.second = self.failed_second = None
         self.supports_pair = False
         self.online.clear()
+        self.last_audio_at = None
         self.lanes.clear()
         self.twins.clear()
         self.push_capable = False
@@ -986,7 +989,11 @@ class Network:
                 token = self.twins[who][1]
             tokens[who] = token or secrets.token_hex(32)
             children.setdefault(parent, {})[who] = [tokens[who], need[who]]
-        if any(self.routes.get(i) != p for i,p in routes.items() if i in tokens):
+        # Действующему второму пути уже передаётся тот же слой VP8.
+        # При его повышении не создаём всплеск опорных кадров для всего зала.
+        if any(self.routes.get(i)!=p and not (
+                self.twins.get(i)==[p,tokens[i]] and self.members[i].paired==tokens[i])
+                for i,p in routes.items() if i in tokens):
             self.forced = True
         for who,(parent,ticket) in twins.items():
             children.setdefault(parent,{})[who] = [ticket,need[who]]
@@ -1630,13 +1637,21 @@ class Network:
                 return
             await asyncio.sleep(min(2, .35*failures))
 
+    def audio_recovery(self, token, now):
+        # Продвижение резерва открывает новый цикл чтения. Простой до первого
+        # пакета нового пути начался ещё на предыдущем проверенном потоке.
+        resume = self.upstream and self.upstream[1]==token and self.last_audio_at is not None
+        guard = AudioRecovery(self.last_audio_at if resume else now)
+        guard.retry = self.retry_audio
+        return guard
+
     async def receive(self, part, reader, writer):
         task = asyncio.current_task()
         slot = next(k for k,t in self.readers.items() if t is task)
         token = slot[0]
         audio = part == "audio"
         now = window = time.monotonic()
-        recovery = AudioRecovery(now) if audio else None
+        recovery = self.audio_recovery(token,now) if audio else None
         count = volume = 0
         while not self.closed and self.readers.get(slot) is asyncio.current_task():
             header = await asyncio.wait_for(reader.readexactly(HEADER.size), 3 if audio else 5)
@@ -1646,8 +1661,10 @@ class Network:
                     and (n <= 1275 and not key if audio else 3 < n <= MAX_FRAME))
             now = time.monotonic()
             if recovery:
+                recovery.retry = self.retry_audio
                 delay = recovery.pause(now, count, window)
                 if delay:
+                    self.retry_audio = recovery.retry
                     # Держим только заголовок. После разрыва пакеты могут
                     # прийти разом. До нового окна не читаем и не декодируем.
                     await asyncio.sleep(delay)
@@ -1663,7 +1680,8 @@ class Network:
             if self.closed or self.readers.get(slot) is not asyncio.current_task():
                 return
             record = header+data
-            self.media_bytes += len(record)
+            if self.second:
+                self.paired_bytes += len(record)
             if epoch > self.rx.epoch:
                 # Управление идёт отдельно от кадров и может прийти чуть позже.
                 async def catch_up():
@@ -1699,6 +1717,8 @@ class Network:
                     self.assign_spares({})
                 if self.closed or self.readers.get(slot) is not task:
                     return
+            if audio:
+                self.last_audio_at = time.monotonic()
             self.forward(record, track, key)
             if self.view:
                 self.present(record, fields, last, now)

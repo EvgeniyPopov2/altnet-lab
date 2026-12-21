@@ -29,6 +29,8 @@ class LiveWAN(unittest.TestCase):
         self.assertTrue(valid("liveReport",report))
         viewer["check_media"](report)
         paired=dict(report,parallel=[83000,81000,131072,300,67,30,123,9000,1,170000])
+        with self.assertRaises(AssertionError):
+            viewer["check_media"](dict(paired,parallel=[83000,81000,131072,239,67,30,123,9000,1,170000]))
         self.assertTrue(valid("liveReport",paired))
         viewer["check_media"](paired)
         self.assertFalse(valid("liveReport",dict(paired,parallel=[1])))

@@ -271,8 +271,10 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         tree.refresh()
         self.assertEqual(tree.twins[who],[other,ticket])
         tree.members[who].paired=ticket
+        tree.forced=False
         del tree.members[main]
         tree.refresh()
+        self.assertFalse(tree.forced)
         self.assertEqual((tree.routes[who],tree.tokens[who]),(other,ticket))
         self.assertFalse(tree.twins)
         self.assertEqual(tree.spares[who],tree.root)
@@ -576,6 +578,21 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         finally:
             job.cancel()
             await asyncio.gather(job,return_exceptions=True)
+
+    def test_burst_after_replacing_stalled_audio(self):
+        tree=network()
+        tree.upstream=[uid(5),uid(6)]
+        tree.last_audio_at=2.
+        primary=tree.audio_recovery(uid(6),3.3)
+        second=tree.audio_recovery(uid(7),3.3)
+        self.assertEqual(primary.pause(3.3,0,3.3),0.)
+        self.assertEqual(second.pause(3.3,0,3.3),0.)
+        self.assertEqual(second.pause(3.45,100,3.3),0.)
+        self.assertAlmostEqual(primary.pause(3.45,100,3.3),.87)
+        tree.retry_audio=primary.retry
+        again=tree.audio_recovery(uid(6),4.4)
+        self.assertEqual(again.pause(4.4,0,4.4),0.)
+        self.assertEqual(again.pause(4.5,100,4.4),0.)
 
     def test_audio_burst_after_stall(self):
         guard = dist.AudioRecovery(0.)

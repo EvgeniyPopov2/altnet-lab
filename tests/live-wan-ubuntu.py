@@ -38,7 +38,7 @@ def check_media(report):
     assert report["switches"]==1 and report["rx"]>65536 and report["tx"]>0
     if report["parallel"]:
         extra,late,charged,blocks,pictures,ga,gv,span,handovers,media=report["parallel"]
-        assert extra>0 and late>0 and extra<=charged and blocks>=100 and pictures>=8
+        assert extra>0 and late>0 and extra<=charged and blocks>=240 and pictures>=18
         assert ga>0 and gv>0 and span>0 and handovers==1 and media>=extra
     for key in ("before","after"):
         sec,frames,hd,last,audio,gap_audio,gap_video=report[key]
@@ -80,8 +80,8 @@ async def single_loss(peer,slot):
     video=[t for t,h in peer.frames if t>=v]
     row=[net.parallel_bytes,net.late_bytes,net.extra.window.resources.budget["received"],
          sum(t>start for t in audio),sum(t>start for t in video),gap(audio+[end]),gap(video+[end]),
-         round((end-mark)*1000),net.handoffs,net.media_bytes]
-    stage("parallel "+str(row))
+         round((end-mark)*1000),net.handoffs,net.paired_bytes]
+    stage("parallel "+str(row)+" second path first "+str(net.parallel_wins))
     assert await slot("survived",True)
     assert await slot("together",timeout=75)
     return row
