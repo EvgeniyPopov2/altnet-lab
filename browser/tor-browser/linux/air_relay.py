@@ -347,6 +347,49 @@ class Member:
         self.better = 0.
 
 
+class VideoCredit:
+    """Ограничиваем байты в пути, учитывая базовую задержку конкретного соседа."""
+    def __init__(self):
+        self.pending = deque()
+        self.bytes = 0
+        self.limit = 6
+        self.capacity = 56*1024
+        self.base = None
+        self.arrivals = deque(maxlen=32)
+
+    def allows(self, size):
+        return not self.pending or (len(self.pending) < self.limit and
+                                    self.bytes+size <= max(self.capacity, size))
+
+    def sent(self, now, size):
+        self.pending.append((now, size))
+        self.bytes += size
+
+    def ack(self, now):
+        require(self.pending)
+        sent, amount = self.pending.popleft()
+        self.bytes -= amount
+        delay = now-sent
+        self.base = delay if self.base is None else min(delay,self.base+.0005)
+        self.arrivals.append((now,amount))
+        while now-self.arrivals[0][0]>2:
+            self.arrivals.popleft()
+        # На длинном пути ожидание каждого второго кадра само вызывало
+        # переполнение очереди. Максимум 24 подтверждения и 160 КиБ на ветвь.
+        self.limit = min(24, max(6, int(36*self.base)+4))
+        span = now-self.arrivals[0][0]
+        if self.base < .12:
+            self.capacity = 160*1024
+        elif span >= .45:
+            throughput = sum(n for t,n in list(self.arrivals)[1:])/span
+            self.capacity = min(160*1024,max(32*1024,int(throughput*self.base*1.35)+16384))
+        # Смотрим на рост времени в очереди, а не на дальность сети.
+        stalled = delay > max(.55, self.base*1.55+.18)
+        if stalled:
+            self.capacity = min(self.capacity,48*1024)
+        return amount,delay,stalled
+
+
 class Output:
     """Раздельные ограниченные очереди. Не ждём сеть в цикле захвата."""
     def __init__(self, token, mask, budget=None, delivery=None):
@@ -417,7 +460,7 @@ class Output:
                 writer.write(data)
                 await asyncio.wait_for(writer.drain(), 2)
             return
-        pending = deque()
+        flight = VideoCredit()
         credit = asyncio.Event()
         credit.set()
 
@@ -426,6 +469,9 @@ class Output:
                 await credit.wait()
                 await self.ready.wait()
                 if not self.frames or not credit.is_set():
+                    continue
+                if not flight.allows(len(self.frames[0])):
+                    credit.clear()
                     continue
                 record = self.frames.popleft()
                 self.size -= len(record)
@@ -436,9 +482,7 @@ class Output:
                     return
                 if self.closed or not self.mask & (1 << HEADER.unpack_from(record)[1]):
                     continue
-                pending.append((time.monotonic(), len(record)))
-                if len(pending) >= 6 or sum(n for _, n in pending) >= 160*1024:
-                    credit.clear()
+                flight.sent(time.monotonic(),len(record))
                 writer.write(record)
                 await asyncio.wait_for(writer.drain(), 3)
 
@@ -447,22 +491,19 @@ class Output:
         try:
             while not self.closed:
                 data = await asyncio.wait_for(reader.readexactly(1), 12)
-                require(data == b"A" and pending)
-                sent, amount = pending.popleft()
+                require(data == b"A")
                 now = time.monotonic()
+                amount,delay,stalled = flight.ack(now)
                 if self.delivery:
-                    self.delivery.ack(now, amount, now-sent)
+                    self.delivery.ack(now, amount, delay)
                 acknowledgements.append(now)
-                if len(self.frames) >= 5 or now-sent > .45 and len(pending) >= 3:
+                if len(self.frames) >= 5 or stalled and len(flight.pending) >= 3:
                     self.slow = now+1.1
                     if len(acknowledgements) >= 5:
                         span = acknowledgements[-1]-acknowledgements[0]
                         rate = (len(acknowledgements)-1)/max(.001, span)
                         self.cap = 4 if rate < 12 else 3 if rate < 15 else 2 if rate < 24 else 1
-                if len(pending) < (2 if now < self.slow else 6):
-                    credit.set()
-                else:
-                    credit.clear()
+                credit.set()
         finally:
             tx.cancel()
             await asyncio.gather(tx, return_exceptions=True)
@@ -689,9 +730,17 @@ class Network:
                 update = {} if config == previous else assignment(config)
                 if previous is None:
                     update.update(public=self.source.public, floor=list(self.source.numbers))
+                first = previous is None
+                sent = time.monotonic()
                 await asyncio.wait_for(self.live.send(writer, update), 3)
                 previous = config
                 reply = await message(reader)
+                if first and view and time.monotonic()-sent > .20:
+                    # Оставляем место звуку при первом заполнении длинного пути.
+                    # Обычный регулятор дальше пробует вернуть исходное качество.
+                    q = member.quality.quality
+                    q.level = max(2,q.level)
+                    q.last_change = time.monotonic()
                 if self.members.get(who) is not member:
                     return
                 self.feedback(who, member, reply)

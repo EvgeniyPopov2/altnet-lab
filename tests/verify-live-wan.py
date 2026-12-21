@@ -46,13 +46,19 @@ def measure(agents):
                 uncertaintyMs=round(sum(rtt for rtt,offset in clocks)/2e6,2))
 
 
-def verify(folder,manifest,ssh,delivery):
+def verify(folder,manifest,ssh,delivery,*,candidate=False):
     assert __debug__ and not (folder/"wan.json").exists()
-    code=viewer["digest"](manifest["entries"])
+    entries=dict(manifest["entries"])
+    if candidate:
+        # Изменённый модуль и загружающий его сосед живут только в каталоге
+        # одноразового клиента. Установка проверяется отдельно.
+        entries["Browser/altnet-linux/air_relay.py"]=hashlib.sha256(
+            (viewer["LINUX"]/"air_relay.py").read_bytes()).hexdigest()
+    code=viewer["digest"](entries)
     for name in viewer["MODULES"]:
         file=viewer["LINUX"]/(name+".py")
-        assert hashlib.sha256(file.read_bytes()).hexdigest()==manifest["entries"]["Browser/altnet-linux/"+file.name]
-    data=dict(package=manifest["package"],synthetic=True,overlay="Yggdrasil",entry="Tor",viewers=2)
+        assert hashlib.sha256(file.read_bytes()).hexdigest()==entries["Browser/altnet-linux/"+file.name]
+    data=dict(package=manifest["package"],candidate=candidate,modules=code,synthetic=True,overlay="Yggdrasil",entry="Tor",viewers=2)
     def event(key,value):
         data[key]=value
         (folder/"progress.json").write_text(json.dumps(data,indent=2))
@@ -68,7 +74,14 @@ def verify(folder,manifest,ssh,delivery):
             assert re.fullmatch('/dev/shm/altnet-names[.][a-zA-Z0-9]{8}',home)
             stack.callback(lab["cleanup"],c,home)
             clients.append(c)
-            agents.append(lab["Agent"](stack,c,home,source))
+            script=source
+            if candidate:
+                for name in ("air_live.py","air_relay.py"):
+                    with c.open_sftp() as files:
+                        files.put(str(viewer["LINUX"]/name),home+"/"+name)
+                    assert run(c,"sha256sum "+home+"/"+name).split()[0]==entries["Browser/altnet-linux/"+name]
+                script=script.replace("import contact_air as air","sys.path.insert(0,os.getcwd());import contact_air as air")
+            agents.append(lab["Agent"](stack,c,home,script))
         local=[check_reply(a.call("init",role=r)) for a,r in zip(agents,("Host","Relay","Relay"))]
         gates={i:[Gate(stack,clients[k],i,code,live=True) for k in (0,i-3)] for i in (4,5)}
         invites={}

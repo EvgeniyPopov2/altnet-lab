@@ -46,6 +46,14 @@ async def observe(peer,slot,count):
         return (net.upstream and net.upstream[0] in peer.relays and len(net.primed)==2
                 and not net.failed_spare and net.backup[0]==peer.host
                 and len(peer.sound)>80 and len(peer.frames)>10)
+    receive=peer.live.network.receive
+    async def monitored(part,reader,writer):
+        try:return await receive(part,reader,writer)
+        except Exception as e:
+            frames=traceback.extract_tb(e.__traceback__)
+            stage("interruption "+part+" "+type(e).__name__+" "+",".join(str(f.lineno) for f in frames[-3:]))
+            raise
+    peer.live.network.receive=monitored
     await peer.wait(ready,120)
     stage("verified relay and reserve, decoding VP8 and Opus")
     await asyncio.sleep(13)

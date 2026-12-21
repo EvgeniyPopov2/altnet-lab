@@ -347,6 +347,21 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(other,tree.routes.values())
         self.assertNotIn(other,tree.spares.values())
 
+    def test_delay_and_congestion(self):
+        flight=dist.VideoCredit()
+        with self.assertRaises(ValueError):flight.ack(0)
+        flight.sent(0,1000)
+        self.assertEqual(flight.ack(.7),(1000,.7,False))
+        for i in range(24):
+            self.assertTrue(flight.allows(1000))
+            flight.sent(i*.02+1,1000)
+        self.assertFalse(flight.allows(1))
+        self.assertTrue(flight.ack(3)[2])
+        self.assertFalse(flight.allows(96*1024))
+        for i in range(23):flight.ack(3+i*.01)
+        self.assertTrue(flight.allows(96*1024))
+        self.assertEqual(flight.bytes,0)
+
     def test_expiry_and_limits(self):
         tree=network()
         tree.members={uid(i):member(4 if i<=80 else 0) for i in range(1,257)}
