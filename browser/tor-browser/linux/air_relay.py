@@ -68,7 +68,7 @@ async def message(reader):
 
 
 def plan(root, members, avoid, previous=None, prepared=None, twins=None):
-    """Только уже подключённые родители. Стабильной ветви даём небольшой приоритет."""
+    """Учитываем квоту и отдаём приоритет подтверждённой работающей ветви."""
     previous, prepared = previous or {}, prepared or {}
     routes, depth, used = {}, {root:0}, {root:0}
     volunteers = []
@@ -82,13 +82,15 @@ def plan(root, members, avoid, previous=None, prepared=None, twins=None):
                       and used[p] < members[p].slots and (who, p) not in avoid]
         prior = previous.get(who)
         spare = prepared.get(who)
-        if spare and prior and (prior not in members or (who,prior) in avoid
-                                or (prior != root and not members[prior].slots)) and (
+        if spare and prior and ((who,prior) in avoid or (prior != root and
+                (prior not in members or not members[prior].slots))) and (
                 spare in candidates or (spare == root and used[root] < ROOTS)):
             parent = spare
-        elif twins and who in twins and prior in candidates:
-            # При двух активных путях каждый пакет уже выигрывает быстрый.
-            # Не меняем их местами из-за колебаний оценки отдельного канала.
+        elif prior in candidates and ((twins and who in twins) or
+                (not node.maximum and node.adaptive and node.fps and node.hearing)):
+            # Битрейт низкой ступени не измеряет пропускную способность.
+            # При работающих дорожках меняем ветвь по потере, устойчивому
+            # росту задержки или отзыву слота, но не по рейтингу соседа.
             parent = prior
         elif node.slots and used[root] < ROOTS:
             parent = root
@@ -198,14 +200,14 @@ class TransitTrend:
     """Рост минимальной задержки в последовательных окнах, часы не синхронизируем."""
     def __init__(self):
         self.bins = deque(maxlen=4)
-        self.sustained = 0
+        self.history = deque(maxlen=3)
         self.last = None
         self.growth = 0.
 
     def observe(self, now, source):
         if self.last is not None and (now-self.last > .65 or source <= self.previous):
             self.bins.clear()
-            self.sustained = 0
+            self.history.clear()
             self.growth = 0.
         self.last, self.previous = now, source
         delta = now-source
@@ -215,7 +217,7 @@ class TransitTrend:
                 # не образуют устойчивого наклона нижней границы.
                 a,b,c,d = (v for _,v in self.bins)
                 self.growth = d-a if min(b-a,c-b,d-c) >= .008 else 0.
-                self.sustained = min(3,self.sustained+1) if self.growth >= .18 else 0
+                self.history.append(self.growth)
             self.bins.append((now,delta))
         else:
             t,value = self.bins[-1]
@@ -223,6 +225,12 @@ class TransitTrend:
 
     def rising(self, now, threshold):
         return self.last is not None and now-self.last <= .50 and self.growth >= threshold
+
+    def confirmed(self, now, threshold):
+        # Повторный опрос не подтверждает рост. Нужны ещё два закрытых
+        # окна и отсутствие разгрузки в уже поступающих пакетах.
+        return (self.rising(now,threshold) and len(self.history)==3
+                and min(self.history)>=threshold and self.bins[-1][1]>=self.bins[-2][1])
 
 
 class RouteTrend:
@@ -248,10 +256,10 @@ class RouteTrend:
                 self.video.last is not None and now-self.video.last<1.5)
 
     def warning(self, now):
-        return (self.audio.rising(now,.10) or
-                (self.audio.rising(now,.045) and self.video.rising(now,.045)) or
-                (self.audio.last is None and self.video.rising(now,.13)) or
-                (self.video.sustained==3 and self.video.rising(now,.18)))
+        return (self.audio.confirmed(now,.10) or
+                (self.audio.confirmed(now,.045) and self.video.confirmed(now,.045)) or
+                (self.audio.last is None and self.video.confirmed(now,.13)) or
+                self.video.confirmed(now,.18))
 
 
 class VideoSplit:
@@ -282,6 +290,45 @@ class VideoSplit:
             self.issued = self.goal if expanded==self.issued else expanded
             self.review = now+4
         return self.issued
+
+
+class PendingLayer:
+    """Первый кадр новой ступени иногда обгоняет назначение по каналу управления."""
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.frames = []
+        self.size = 0
+        self.ticket = None
+        self.expires = 0.
+
+    def keep(self, token, record, fields, last, now):
+        # Вызывается только после Receiver.verify. Храним одну непрерывную
+        # зашифрованную серию, без дешифрования и повторного приёма в счётчик.
+        if fields[4]:
+            self.clear()
+            self.ticket = token
+            self.expires = now+.30
+        elif not self.frames:
+            return
+        elif (fields[:2]!=self.frames[-1][1][:2] or
+              fields[2]!=self.frames[-1][1][2]+1):
+            self.clear()
+            return
+        if (token!=self.ticket or now>self.expires or len(self.frames)>=8
+                or self.size+len(record)>128*1024):
+            self.clear()
+            return
+        self.frames.append((record,fields,last))
+        self.size += len(record)
+
+    def take(self, edge, epoch, level, now):
+        frames = self.frames
+        valid = (frames and edge and self.ticket==edge[1] and now<=self.expires
+                 and frames[0][1][:2]==(epoch,level))
+        self.clear()
+        return frames if valid else []
 
 
 class VideoMerge:
@@ -703,6 +750,8 @@ class Output:
         self.frames = deque()
         self.ready = asyncio.Event()
         self.wait_key = 31
+        self.first_video = True
+        self.queued_key = None
         self.size = 0
         self.tasks = {}
         self.closed = False
@@ -739,6 +788,19 @@ class Output:
         self.ready.clear()
         self.size = 0
         self.wait_key = 31
+        self.queued_key = None
+
+    def begin_video(self, epoch):
+        # На первом подключении по повышенному билету ключевой кадр уже
+        # может ждать в очереди. Повторное подключение всегда начинает заново.
+        reuse = (self.first_video and self.queued_key is not None
+                 and time.monotonic()-self.queued_key <= .20 and bool(self.frames)
+                 and not self.wait_key & self.mask and self.mask.bit_count()==1
+                 and HEADER.unpack_from(self.frames[0])[0]==epoch)
+        self.first_video = False
+        if not reuse:
+            self.reset_video()
+        return reuse
 
     def enqueue(self, record, track, key):
         if track == AUDIO:
@@ -755,11 +817,21 @@ class Output:
             self.video_skipped += len(record)
             self.frames_skipped += 1
             return
+        if key and self.frames and len(record)>=HEADER.size:
+            # При задержке отправки независимый кадр заменяет старый хвост
+            # только своей ступени. Другие ветви могут ждать свой ключ.
+            stamp = HEADER.unpack_from(record)[3]
+            if any(h[1]==track and stamp-h[3]>=200 for h in
+                   (HEADER.unpack_from(p) for p in self.frames if len(p)>=HEADER.size)):
+                self.frames = deque(p for p in self.frames if HEADER.unpack_from(p)[1]!=track)
+                self.size = sum(map(len,self.frames))
         if self.size+len(record) > 256*1024 or len(self.frames) >= 12:
             if "video" in self.tasks or not self.delivery:
                 self.slow = time.monotonic()+1.1
             self.reset_video()
         if key:
+            if not self.frames:
+                self.queued_key = time.monotonic()
             self.wait_key &= ~bit
         if self.wait_key & bit:
             return
@@ -1072,6 +1144,7 @@ class Network:
         self.splits = {}
         self.split_capable = False
         self.merge = VideoMerge(self)
+        self.pending_layer = PendingLayer()
         self.trends = {}
         self.predict = False
         self.preventive = 0
@@ -1154,6 +1227,7 @@ class Network:
         self.predict = False
         self.split_capable = False
         self.merge.clear()
+        self.pending_layer.clear()
         self.push_capable = False
         self.missing = []
         for task in self.readers.values():
@@ -1375,6 +1449,10 @@ class Network:
                 q.last_pressure = now
                 m.quality.healthy = None
             old = m.config.get("quality") if m.config else None
+            if m.distant and now < m.quality.cooldown:
+                # После неудачной пробы обычный шестисекундный таймер
+                # Quality.observe тоже должен дождаться окончания паузы.
+                q.last_pressure = now
             targets[i] = m.quality.choose(now, pressure[i])
             if m.distant and old is not None and targets[i] > old:
                 # После отката ждём устойчивого приёма на этой ступени.
@@ -1382,6 +1460,7 @@ class Network:
                 m.quality.cooldown = max(m.quality.cooldown, now+6)
         mapping = self.layers(targets.values())
         selected = {i:mapping[v] for i,v in targets.items()}
+        active_layers = self.demand
         self.demand = set(selected.values()) or {0}
         need = masks(routes, selected)
         twins = parallel_paths(self.root, self.members, routes, blocked, need, self.twins)
@@ -1398,6 +1477,12 @@ class Network:
             children.setdefault(parent, {})[who] = [tokens[who], need[who]]
         # Действующему второму пути уже передаётся тот же слой VP8.
         # При его повышении не создаём всплеск опорных кадров для всего зала.
+        if any(level in active_layers and self.members[i].config
+               and self.members[i].config.get("quality")!=level
+               for i,level in selected.items()):
+            # При переходе на уже работающую ступень энкодер не перезапускается.
+            # Запрос объединяется с другими в общем лимите ведущего.
+            self.forced = True
         if any(self.routes.get(i)!=p and not (
                 self.twins.get(i)==[p,tokens[i]] and self.members[i].paired==tokens[i])
                 for i,p in routes.items() if i in tokens):
@@ -1858,8 +1943,8 @@ class Network:
         edge.tasks[part] = task
         try:
             if part == "video":
-                edge.reset_video()
-                self.forced = True
+                if not edge.begin_video(self.source.epoch if self.source else self.rx.epoch):
+                    self.forced = True
             else:
                 while not edge.audio.empty():
                     edge.audio.get_nowait()
@@ -1887,8 +1972,10 @@ class Network:
                     return []
         elif not (self.backup and len(self.primed)==2 and not self.failed_spare):
             return []
-        return [t for t,trend in self.trends.items()
-                if all((t,p) in self.online for p in ("audio","video")) and trend.warning(now)]
+        return [edge[1] for edge in (self.upstream,self.second) if edge
+                and edge[1] in self.trends
+                and all((edge[1],p) in self.online for p in ("audio","video"))
+                and self.trends[edge[1]].warning(now)]
 
     def offer(self):
         slots = self.allowance.slots
@@ -1989,6 +2076,7 @@ class Network:
         if epoch > self.rx.epoch:
             self.merge.clear()
             self.trends.clear()
+            self.pending_layer.clear()
             self.rx.install(epoch, key)
         edge, children, level = update["edge"], update["children"], update["quality"]
         require(isinstance(children, dict) and len(children) <= self.slots
@@ -2063,7 +2151,8 @@ class Network:
                 warm_pair[part] = pair,monitor,pushed
             self.primed = {}
         self.standby(reserve)
-        if level != self.selected:
+        changed = level != self.selected
+        if changed:
             self.merge.clear()
             self.need_key = True
             self.selected = level
@@ -2073,6 +2162,10 @@ class Network:
             self.listen_mirror(None)
         self.listen(edge, second, warm_pair)
         self.listen_mirror(mirror)
+        if changed:
+            now = time.monotonic()
+            for record,fields,last in self.pending_layer.take(edge,epoch,level,now):
+                self.present(record,fields,last,now)
 
     def listen_mirror(self, token):
         if self.mirror == token:
@@ -2123,6 +2216,7 @@ class Network:
     def listen(self, edge, second, warm_pair):
         if edge==self.upstream and second==self.second:
             return
+        self.pending_layer.clear()
         keep = {e[1]:e[0] for e in (edge,second) if e}
         for token in self.voice_lanes.keys()-keep.keys():
             del self.voice_lanes[token]
@@ -2354,6 +2448,9 @@ class Network:
                 if token not in self.trends:
                     self.trends[token] = RouteTrend()
                 self.trends[token].observe(time.monotonic(),fields)
+            if (good and not audio and self.view and not self.slots and not self.second
+                    and self.upstream and token==self.upstream[1] and track!=self.selected):
+                self.pending_layer.keep(token,record,fields,last,time.monotonic())
             if merge and good:
                 good = self.merge.accept(record, fields, now)
             if not audio:

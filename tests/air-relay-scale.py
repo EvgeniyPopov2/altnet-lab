@@ -399,6 +399,111 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(g.pause(2.4,100,2.),0.)
         self.assertEqual(g.pause(3.2,100,3.1),0.)
 
+    def test_short_rising_burst_does_not_spend_standby(self):
+        trend=dist.RouteTrend()
+        for n in range(1,51):
+            now=n*.024
+            trend.observe(now,(1,5,n,0,False,40))
+            self.assertFalse(trend.warning(now))
+        self.assertTrue(trend.audio.rising(now,.10))
+        for _ in range(10):
+            self.assertFalse(trend.warning(now+.2))
+        for n in range(51,151):
+            now=max(now,n*.02)
+            trend.observe(now,(1,5,n,0,False,40))
+            self.assertFalse(trend.warning(now))
+
+    def test_recovery_cancels_pending_alarm_immediately(self):
+        trend=dist.RouteTrend()
+        for n in range(1,101):
+            trend.observe(n*.024,(1,5,n,0,False,45))
+        self.assertTrue(trend.warning(2.4))
+        for n in range(101,121):
+            trend.observe(2.4,(1,5,n,0,False,45))
+        self.assertFalse(trend.warning(2.4))
+
+    def test_healthy_viewer_resists_bitrate_reranking_until_slot_revoked(self):
+        tree=network()
+        a,b,c=uid(1),uid(2),uid(3)
+        tree.members={a:member(2),b:member(2),c:member()}
+        for m in tree.members.values():m.adaptive=True
+        tree.refresh()
+        old=tree.tokens[c]
+        viewer=tree.members[c]
+        viewer.hearing,viewer.fps,viewer.kbps=True,8,40
+        viewer.ready=tree.tickets[c]
+        tree.members[a].grade,tree.members[b].grade=0,3
+        for _ in range(10):
+            tree.refresh()
+            self.assertEqual(tree.tokens[c],old)
+            self.assertEqual(tree.routes[c],a)
+        tree.consider(a,tree.members[a],[0,0])
+        tree.refresh()
+        self.assertEqual(tree.routes[c],b)
+        self.assertNotEqual(tree.tokens[c],old)
+
+    def test_root_is_not_a_departed_helper(self):
+        root,a,b,c=map(uid,range(4))
+        peers={a:member(2),b:member(2),c:member()}
+        peers[a].grade,peers[b].grade=3,1
+        self.assertEqual(dist.plan(root,peers,set(),{c:root},{c:b})[c],a)
+        self.assertEqual(dist.plan(root,peers,{(c,root)},{c:root},{c:b})[c],b)
+
+    def test_early_key_is_authenticated_bounded_and_scope_specific(self):
+        tree=network()
+        rx=dist.Receiver(tree.context,tree.source.public,[0]*6)
+        rx.install(tree.source.epoch,tree.source.key.hex())
+        pending=dist.PendingLayer()
+        edge=[uid(1),uid(2)]
+        def offer(n,key=False,size=12,invalid=False):
+            record=tree.source.seal(2,n,key,b'x'*size)
+            fields=dist.HEADER.unpack_from(record)
+            last=rx.last[2]
+            if invalid:record=record[:-1]+bytes([record[-1]^1])
+            if rx.verify(record,fields):
+                pending.keep(edge[1],record,fields,last,10+n*.01)
+        with self.assertRaises(InvalidSignature):offer(0,True,invalid=True)
+        self.assertFalse(pending.frames)
+        offer(1,True)
+        offer(2)
+        frames=pending.take(edge,rx.epoch,2,10.2)
+        self.assertEqual([rx.open(r,f) for r,f,_ in frames],[b'x'*12]*2)
+        self.assertFalse(pending.take(edge,rx.epoch,2,10.2))
+        for ticket,epoch,level,now in ((edge,rx.epoch,2,11),([uid(1),uid(3)],rx.epoch,2,10.2),
+                                         (edge,rx.epoch+1,2,10.2),(edge,rx.epoch,3,10.2)):
+            offer(3,True)
+            self.assertFalse(pending.take(ticket,epoch,level,now))
+        offer(4,True,80000)
+        offer(5,False,80000)
+        self.assertFalse(pending.frames)
+        for n in range(9):offer(n,n==0)
+        self.assertFalse(pending.frames)
+        offer(1,True)
+        tree.source.seal(2,2,False,b'gap')
+        offer(3)
+        self.assertFalse(pending.frames)
+
+    def test_fresh_key_survives_first_promotion_only(self):
+        src=network().source
+        for age,epoch,expect in ((.05,src.epoch,True),(.25,src.epoch,False),(.01,src.epoch+1,False)):
+            output=dist.Output(uid(1),1)
+            with patch.object(dist.time,'monotonic',return_value=1):
+                output.enqueue(src.seal(0,10,True,b'image'),0,True)
+            with patch.object(dist.time,'monotonic',return_value=1+age):
+                self.assertEqual(output.begin_video(epoch),expect)
+                self.assertEqual(bool(output.frames),expect)
+                self.assertFalse(output.begin_video(epoch))
+                self.assertFalse(output.frames)
+
+    def test_fresh_key_skips_only_stale_same_layer(self):
+        src=network().source
+        output=dist.Output(uid(1),3)
+        for level,stamp,key in ((0,0,True),(1,0,True),(0,100,False),(0,300,True)):
+            output.enqueue(src.seal(level,stamp,key,b'image'),level,key)
+        self.assertEqual([(h[1],h[3]) for h in map(dist.HEADER.unpack_from,output.frames)],
+                         [(1,0),(0,300)])
+        self.assertEqual(output.size,sum(map(len,output.frames)))
+
     def test_arrival_trend_uses_drift_not_absolute_delay(self):
         for delay in (.02,1.8):
             trend=dist.RouteTrend()
