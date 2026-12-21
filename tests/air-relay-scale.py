@@ -1001,7 +1001,10 @@ class Simulation(unittest.TestCase):
     def test_loss_of_both_active_paths(self):
         asyncio.run(self.stream(True,both=True))
 
-    async def stream(self,pair=False,both=False):
+    def test_promote_before_either_relay_disconnects(self):
+        asyncio.run(self.stream(True,ramp=True))
+
+    async def stream(self,pair=False,both=False,ramp=False):
         total = 3 if pair else 256
         clients = {}
         tasks = set()
@@ -1009,14 +1012,34 @@ class Simulation(unittest.TestCase):
         errors = []
         session = "c123456789012345:321"
 
+        slow=None
+
+        class Paced(asyncio.StreamReader):
+            # Только чтение звука на первой ветви зрителя. Контрольные
+            # сообщения, проверка подписей и вторая ветвь не меняются.
+            next_at=0.
+            voice=False
+
+            async def readexactly(self,n):
+                data=await super().readexactly(n)
+                if self.voice and self.parent==slow and n==dist.HEADER.size:
+                    now=time.monotonic()
+                    self.next_at=max(self.next_at+.028,now)
+                    await asyncio.sleep(self.next_at-now)
+                return data
+
         async def connect(me, parent, _):
-            upstream, downstream = asyncio.StreamReader(), asyncio.StreamReader()
+            upstream=asyncio.StreamReader()
+            downstream=Paced() if ramp and me==uid(3) else asyncio.StreamReader()
 
             async def accept():
                 sender = clients[parent]
                 reply = Pipe(downstream)
                 try:
                     info = await dist.message(upstream)
+                    if ramp and me==uid(3):
+                        downstream.parent=parent
+                        downstream.voice=info["part"]=="audio"
                     await sender.network.serve({"id":me}, info, upstream, reply)
                 except (ValueError, asyncio.IncompleteReadError, ConnectionError):
                     if not downstream.at_eof():
@@ -1094,6 +1117,31 @@ class Simulation(unittest.TestCase):
                 await wait_for(lambda:net.late_bytes>4096 and audio)
                 self.assertEqual(sorted(got),["audio","video"])
                 self.assertGreater(net.parallel_bytes,4096)
+                if ramp:
+                    slow=old
+                    start=time.monotonic()
+                    sent=0
+                    while time.monotonic()-start<6 and not net.handoffs:
+                        # Забираем кадры, как клиент. Иначе переполнение
+                        # очереди верно определяется как локальная нагрузка.
+                        while watcher.preview.queue.frames:
+                            watcher.preview.queue.pop()
+                        if sent%5==0:
+                            root.network.publish(0,200+sent*20,True,frame)
+                        root.network.publish(5,0,False,b"audio")
+                        sent+=1
+                        await asyncio.sleep(max(0,start+.02*sent-time.monotonic()))
+                    self.assertEqual(root.network.preventive,1)
+                    self.assertEqual((net.handoffs,net.switches),(1,0))
+                    self.assertEqual(net.upstream,second)
+                    self.assertIsNone(net.second)
+                    self.assertIn((uid(3),slow),root.network.avoid)
+                    self.assertEqual(set(root.network.members),set(known)-{uid(0)})
+                    for part in ("audio","video"):
+                        self.assertIs(net.readers[second[1],part],saved[second[1],part])
+                    await wait_for(lambda:got.count("audio")==sent+1 and got.count("video")==1+(sent+4)//5)
+                    self.assertFalse(errors)
+                    return
                 clients[old].close()
                 if both:
                     # В этом варианте обе активные ветви исчезают до того,
