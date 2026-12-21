@@ -385,10 +385,13 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         tree.live.connected=set()
         tree.upstream=[uid(5),uid(6)]
         history=[]
+        played=asyncio.Event()
         async def output(reader):
             while True:
                 size=int.from_bytes(await reader.readexactly(2),"big")
                 history.append(await reader.readexactly(size))
+                if len(history)==2:
+                    played.set()
         tree.live.play=output
         pl=tree.playout=dist.Playout(tree)
         try:
@@ -396,7 +399,7 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
             pl.path+=1
             pl.put("audio",b"new")
             self.assertFalse(history)
-            await asyncio.sleep(.2)
+            await asyncio.wait_for(played.wait(),2)
             self.assertEqual(history,[b"old",b"new"])
             self.assertEqual(pl.first["audio"][0],1)
             pl.put("audio",b"mute")
