@@ -97,18 +97,19 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
             invites[i]=dict(first.invite,backup=other.invite)
         offer("config",dict(purpose="live-wan-v1"))
         status=stack.enter_context(delivery(invites))
-        def wait(name,timeout):
+        def wait(name,timeout,subset=None):
+            selected=subset or gates
             deadline=time.monotonic()+timeout
             next_check=0
             rows={}
             while time.monotonic()<deadline:
                 for i,(first,other) in gates.items():
-                    if i in rows:continue
+                    if i not in selected or i in rows:continue
                     record=first.exchange(name) or other.exchange(name)
                     if record:
                         rows[i]=record
                         print("received",i,name,flush=True)
-                if len(rows)==len(gates):return [rows[i] for i in gates]
+                if len(rows)==len(selected):return [rows[i] for i in selected]
                 if time.monotonic()>=next_check:
                     status()
                     next_check=time.monotonic()+12
@@ -132,7 +133,16 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
         offer("link",local)
         assert all(wait("connected",285))
         event("verifiedControlPaths",True)
-        offer("go",True)
+        for g in gates[4]:g.exchange("go",value=True)
+        assert all(wait("paired",150,[4]))
+        main=check_reply(agents[0].call("paired"))
+        assert main in (1,2)
+        event("singleCut",dict(node=main+1,**measure([agents[main]])))
+        assert all(wait("survived",60,[4]))
+        assert check_reply(agents[main].call("resume")) is True
+        event("resumed",True)
+        for g in gates[5]:g.exchange("go",value=True)
+        offer("together",True)
         assert all(wait("ready",210))
         event("before",check_reply(agents[0].call("tree",direct=False)))
         event("cut",measure(agents[1:]))
@@ -144,7 +154,8 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
         event("viewersClosed",True)
         assert data["cut"]["skewMs"]+data["cut"]["uncertaintyMs"]<100
         assert data["before"]["branches"]==data["after"]["branches"]==2
-        for report in reports:
+        for i,report in enumerate(reports):
             viewer["check_media"](report)
+            assert bool(report["parallel"])==(i==0)
     data["verified"]=True
     (folder/"wan.json").write_text(json.dumps(data,indent=2))

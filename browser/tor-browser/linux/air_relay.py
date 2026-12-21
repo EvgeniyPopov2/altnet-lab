@@ -47,6 +47,9 @@ def assignment(config):
         backup = config["backup"]
         wire["backup"] = [reference(backup[1],backup[0]),backup[1]] if backup else None
         wire["warm"] = {reference(ticket,name):ticket for name,ticket in config["warm"].items()}
+    if config.get("parallel"):
+        parent, ticket = config["parallel"]
+        wire["parallel"] = [reference(ticket,parent),ticket]
     return wire
 
 
@@ -64,7 +67,7 @@ async def message(reader):
     return await asyncio.wait_for(read(), 6)
 
 
-def plan(root, members, avoid, previous=None, prepared=None):
+def plan(root, members, avoid, previous=None, prepared=None, twins=None):
     """Только уже подключённые родители. Стабильной ветви даём небольшой приоритет."""
     previous, prepared = previous or {}, prepared or {}
     routes, depth, used = {}, {root:0}, {root:0}
@@ -83,6 +86,10 @@ def plan(root, members, avoid, previous=None, prepared=None):
                                 or (prior != root and not members[prior].slots)) and (
                 spare in candidates or (spare == root and used[root] < ROOTS)):
             parent = spare
+        elif twins and who in twins and prior in candidates:
+            # При двух активных путях каждый пакет уже выигрывает быстрый.
+            # Не меняем их местами из-за колебаний оценки отдельного канала.
+            parent = prior
         elif node.slots and used[root] < ROOTS:
             parent = root
         elif candidates:
@@ -102,7 +109,7 @@ def plan(root, members, avoid, previous=None, prepared=None):
     return routes
 
 
-def alternatives(root, members, routes, avoid, active, former):
+def alternatives(root, members, routes, avoid, active, former, twins=None):
     # Резерв занимает свободное место заранее. Приоритет у верхних ветвей.
     depth, used, branch = {root:0}, {root:0}, {root:root}
     for who, parent in routes.items():
@@ -111,6 +118,9 @@ def alternatives(root, members, routes, avoid, active, former):
         used[who] = 0
         if who in active:
             used[parent] += 1
+    twins = twins or {}
+    for parent,_ in twins.values():
+        used[parent] += 1
     free = {k:m.slots-used[k] for k,m in members.items()
             if k in active and m.adaptive and m.slots > used[k] and m.grade > 0}
     free[root] = ROOTS-used[root]
@@ -119,7 +129,7 @@ def alternatives(root, members, routes, avoid, active, former):
         if who not in active or not members[who].adaptive:
             continue
         candidates = [p for p in free if free[p] and p != parent and depth[p] < depth[who]
-                      and (who,p) not in avoid]
+                      and (who,p) not in avoid and (who not in twins or p!=twins[who][0])]
         if not candidates:
             continue
         leader = min(candidates, key=lambda p:(branch[p] == branch[who], former.get(who) != p,
@@ -127,6 +137,43 @@ def alternatives(root, members, routes, avoid, active, former):
         result[who] = leader
         free[leader] -= 1
     return result
+
+
+def parallel_paths(root, members, routes, avoid, needed, previous):
+    """Только конечные зрители и два разных помощника первого уровня.
+    Сначала размещаем все обычные ветви. Дублирование не вытесняет их.
+    """
+    used = {root:0, **dict.fromkeys(routes,0)}
+    for child,parent in routes.items():
+        if needed[child]:
+            used[parent] += 1
+    helpers = [i for i,p in routes.items() if p==root and members[i].adaptive]
+    paths = {}
+    for who,parent in routes.items():
+        m = members[who]
+        if not (m.parallel and m.view and not m.maximum and parent in helpers):
+            continue
+        def eligible(p):
+            if p==parent or (who,p) in avoid or used[p]>=members[p].slots:
+                return False
+            if not needed[p] and used[root]>=ROOTS:
+                return False
+            # При падении оценки новую нагрузку не добавляем. Уже работающая
+            # одиночная выдача остаётся в пределах сокращённой квоты.
+            return members[p].grade>0 or previous.get(who,[None])[0]==p
+        choices = [p for p in helpers if eligible(p)]
+        if not choices:
+            continue
+        prior = previous.get(who)
+        other = min(choices,key=lambda p:(not prior or prior[0]!=p,
+                    not bool(needed[p] & needed[who]), -members[p].grade, used[p]))
+        if not needed[other]:
+            used[root] += 1
+        used[other] += 1
+        needed[other] |= needed[who]
+        # Билет пассивного резерва не даёт разрешения на передачу.
+        paths[who] = prior if prior and prior[0]==other else [other,secrets.token_hex(32)]
+    return paths
 
 
 def masks(routes, selected):
@@ -183,7 +230,7 @@ class Receiver:
         self.changed.set()
         self.changed = asyncio.Event()
 
-    def verify(self, record, fields):
+    def verify(self, record, fields, lane=None):
         epoch, track, number, _, _, _ = fields
         require(track <= AUDIO and number > 0)
         self.verifier.verify(record[-64:], self.context+record[:-64])
@@ -191,7 +238,15 @@ class Receiver:
         # воспроизводим и не пересылаем его, но сохраняем живое соединение.
         if epoch < self.epoch or number <= self.floor[track]:
             return False
-        require(epoch == self.epoch and number > self.last[track])
+        require(epoch == self.epoch)
+        if lane is not None:
+            # Строгий порядок внутри каждого выданного билета. Поздняя копия
+            # с другого пути подтверждается только после проверки подписи.
+            require(number > lane[track])
+            lane[track] = number
+            if number <= self.last[track]:
+                return False
+        require(number > self.last[track])
         self.last[track] = number
         return True
 
@@ -238,7 +293,8 @@ class Delivery:
 
 class Allowance:
     """Локальное решение. Ведущий узнаёт только доступные места и класс готовности."""
-    def __init__(self, lobby, maximum, view):
+    def __init__(self, lobby, maximum, view, download=False):
+        self.download = download
         copies = getattr(getattr(lobby, "sync", None), "copies", None)
         self.window = getattr(copies, "window", None)
         if self.window and (self.window.anonymous or self.window.token != lobby.me["id"]):
@@ -264,7 +320,7 @@ class Allowance:
             return self.hold("policy")
         try:
             await w.probe()
-            await w.require_budget(upload=True)
+            await w.require_budget(upload=not self.download)
             g = w.resources
             row = g.budget
             if row["month"] != self.month:
@@ -273,7 +329,7 @@ class Allowance:
             self.valid = now+4
             if g.low or g.empty:
                 return self.hold("battery")
-            if not w.allows(True):
+            if not w.allows(not self.download):
                 return self.hold("policy")
             if row["blocked"]:
                 return self.hold("traffic")
@@ -283,6 +339,9 @@ class Allowance:
                 if row.get(name):
                     left.append(row[name]*1048576-used)
             budget = min(left, default=2**53)
+            if self.download and (budget < 32*1048576 or g.draining or g.hot or g.warm
+                                  or g.tight_ram or g.economical()):
+                return self.hold("economy")
             if budget < 262144:
                 return self.hold("traffic")
             slots, grade, reason = self.maximum, 3, ""
@@ -297,7 +356,7 @@ class Allowance:
             self.hold("traffic")
 
     def allowed(self):
-        return bool(self.slots and time.monotonic() < self.valid and self.window.allows(True))
+        return bool(self.slots and time.monotonic() < self.valid and self.window.allows(not self.download))
 
     async def debit(self, size, upload):
         # Один общий счётчик сетевого центра. Атомарно резервируем небольшие
@@ -346,6 +405,8 @@ class Member:
         self.ready = None
         self.better = 0.
         self.distant = False
+        self.parallel = False
+        self.paired = None
 
 
 class AudioRecovery:
@@ -735,6 +796,14 @@ class Network:
         self.rx = None
         self.members, self.outputs, self.avoid = {}, {}, {}
         self.routes, self.tokens = {}, {}
+        self.twins = {}
+        self.second = self.failed_second = None
+        self.supports_pair = False
+        self.extra = Allowance(self.lobby, 1 if view and not self.slots else 0, view, download=True)
+        self.online, self.lanes = {}, {}
+        self.media_bytes = self.parallel_bytes = self.late_bytes = 0
+        self.parallel_wins = {"audio":0,"video":0}
+        self.handoffs = 0
         self.upstream = None
         self.readers = {}
         self.selected = None
@@ -788,6 +857,11 @@ class Network:
             reservation.close()
         self.reserved.clear()
         self.upstream = self.rx = self.broken = None
+        self.second = self.failed_second = None
+        self.supports_pair = False
+        self.online.clear()
+        self.lanes.clear()
+        self.twins.clear()
         self.push_capable = False
         self.missing = []
         for task in self.readers.values():
@@ -855,7 +929,10 @@ class Network:
         blocked = self.avoid.keys() | self.interrupted.keys()
         prepared = {i:p for i,p in self.spares.items() if i in self.members and
                     self.members[i].ready == self.tickets.get(i)}
-        routes = plan(self.root, self.members, blocked, self.routes, prepared)
+        for i,(other,ticket) in self.twins.items():
+            if i in self.members and self.members[i].paired==ticket:
+                prepared[i] = other
+        routes = plan(self.root, self.members, blocked, self.routes, prepared, self.twins)
         pressure = {self.root:self.since}
         ceilings = {self.root:0}
         for child, parent in routes.items():
@@ -897,6 +974,7 @@ class Network:
         selected = {i:mapping[v] for i,v in targets.items()}
         self.demand = set(selected.values()) or {0}
         need = masks(routes, selected)
+        twins = parallel_paths(self.root, self.members, routes, blocked, need, self.twins)
         tokens, children = {}, {}
         for who, parent in routes.items():
             if not need[who]:
@@ -904,11 +982,16 @@ class Network:
             token = self.tokens.get(who) if parent == self.routes.get(who) else None
             if parent == self.spares.get(who):
                 token = self.tickets[who]
+            if who in self.twins and self.twins[who][0]==parent:
+                token = self.twins[who][1]
             tokens[who] = token or secrets.token_hex(32)
             children.setdefault(parent, {})[who] = [tokens[who], need[who]]
         if any(self.routes.get(i) != p for i,p in routes.items() if i in tokens):
             self.forced = True
-        spares = alternatives(self.root, self.members, routes, blocked, tokens, self.spares)
+        for who,(parent,ticket) in twins.items():
+            children.setdefault(parent,{})[who] = [ticket,need[who]]
+        self.twins = twins
+        spares = alternatives(self.root, self.members, routes, blocked, tokens, self.spares, twins)
         tickets, warm = {}, {}
         for who,parent in spares.items():
             ticket = self.tickets[who] if self.spares.get(who)==parent else secrets.token_hex(32)
@@ -925,6 +1008,8 @@ class Network:
             if m.adaptive:
                 backup = [spares[who],tickets[who]] if who in tickets else None
                 config.update(backup=backup,warm=warm.get(who,{}))
+            if who in twins:
+                config["parallel"] = twins[who]
             if config != m.config:
                 m.config = config
                 m.change.set()
@@ -970,7 +1055,7 @@ class Network:
                 member.change.clear()
                 update = {} if config == previous else assignment(config)
                 if previous is None:
-                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True)
+                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True)
                 first = previous is None
                 sent = time.monotonic()
                 await asyncio.wait_for(self.live.send(writer, update), 3)
@@ -1034,6 +1119,20 @@ class Network:
             self.consider(who, member, reply.pop("offer",None))
             ready, failed = reply.pop("ready",False),reply.pop("failed",False)
             require((ready is None or identifier(ready)) and (failed is None or identifier(failed)))
+            pair = reply.pop("pair", None)
+            if pair is not None:
+                require(isinstance(pair,list) and len(pair)==3 and type(pair[0]) is bool
+                        and all(x is None or identifier(x) for x in pair[1:])
+                        and not member.maximum and member.view)
+                enabled, active, lost = pair
+                member.parallel = enabled
+                member.paired = None
+                if who in self.twins:
+                    parent, ticket = self.twins[who]
+                    if lost == ticket:
+                        self.avoid[who,parent] = time.monotonic()+40
+                    elif enabled and active == ticket:
+                        member.paired = ticket
             member.ready = ready if ready == self.tickets.get(who) else None
             if failed and self.tickets.get(who) == failed:
                 self.avoid[who,self.spares[who]] = time.monotonic()+60
@@ -1287,8 +1386,14 @@ class Network:
                     await self.allowance.sample(time.monotonic())
                     if self.closed:
                         return
+                    if self.extra.maximum and (self.supports_pair or update.get("pairCapable") is True):
+                        await self.extra.sample(time.monotonic())
+                        if self.closed:
+                            return
                     if update:
                         self.apply(update)
+                    if self.second and not self.extra.allowed():
+                        self.listen(self.upstream, None, {})
                     available = self.offer()[0]
                     if len(self.outputs)+len(self.reserved)>available:
                         self.assign_spares({})
@@ -1300,7 +1405,11 @@ class Network:
                     busy = self.live.busy or self.local.pressure > now
                     need = self.need_key and self.view and self.upstream or any(
                         e.wait_key & e.mask and "video" in e.tasks for e in self.outputs.values())
-                    await asyncio.wait_for(self.live.send(writer, dict(
+                    features = {}
+                    if self.supports_pair and self.extra.maximum:
+                        active = self.second[1] if self.pair_ready() else None
+                        features["pair"] = [self.extra.allowed(), active, self.failed_second]
+                    await asyncio.wait_for(self.live.send(writer, dict(**features,
                         limit=self.live.limit, busy=busy, broken=self.broken,
                         fps=self.fps if now-self.started < 2 else 0,
                         kbps=self.kbps if now-self.started < 2 else 0, missing=self.missing, need=bool(need),
@@ -1331,6 +1440,7 @@ class Network:
                     and all(integer(n,2**64-1) for n in floor))
             self.rx = Receiver(self.context, update["public"], floor)
             self.push_capable = update.get("pushReserve") is True
+            self.supports_pair = update.get("pairCapable") is True
         epoch, key = update["epoch"], update["key"]
         require(integer(epoch, 0xffffffff) and epoch >= self.rx.epoch and epoch > 0
                 and (identifier(key) if self.view else key is None))
@@ -1372,6 +1482,15 @@ class Network:
             parent = self.resolve(*reserve)
             require(not parent or (parent not in (self.me,edge[0]) and parent not in resolved and parent not in tickets))
             reserve = [parent,reserve[1]]
+        second = update.get("parallel")
+        if second is not None:
+            require(self.supports_pair and self.extra.maximum and edge and edge[0]!=self.root
+                    and level is not None and isinstance(second,list) and len(second)==2
+                    and second[1]!=edge[1] and (not reserve or second[1]!=reserve[1]))
+            other = self.resolve(*second)
+            require(not other or (other not in (self.me,self.root,edge[0]) and
+                    (not reserve or other!=reserve[0])))
+            second = [other,second[1]] if self.extra.allowed() else None
         available = self.offer()[0]
         if len(resolved)+len(tickets)>available:
             tickets = {}
@@ -1389,34 +1508,72 @@ class Network:
         if level != self.selected:
             self.need_key = True
             self.selected = level
-        if edge == self.upstream:
+        self.listen(edge, second, warm_pair)
+
+    def pair_ready(self):
+        return bool(self.second and not self.failed_second and
+                    all((self.second[1],p) in self.online for p in ("audio","video")))
+
+    def listen(self, edge, second, warm_pair):
+        if edge==self.upstream and second==self.second:
             return
-        for task in self.readers.values():
-            task.cancel()
-        self.readers.clear()
-        self.live.connected.clear()
-        if self.playout:
-            if edge and edge[0] in self.lobby.known:
-                self.playout.path += 1
+        keep = {e[1]:e[0] for e in (edge,second) if e}
+        for old in (self.upstream,self.second):
+            if old and old[1] in keep:
+                require(keep[old[1]]==old[0])
+        for slot in list(self.readers):
+            if slot[0] not in keep:
+                self.readers.pop(slot).cancel()
+                self.online.pop(slot,None)
+                self.lanes.pop(slot[0],None)
+        self.live.connected.intersection_update({part for _,part in self.online})
+        if edge!=self.upstream:
+            if edge and edge==self.second and self.pair_ready():
+                # Сохраняем оба открытых потока, очередь и цепочку VP8.
+                self.handoffs += 1
             else:
-                self.playout.clear()
-        self.need_key = True
-        self.promoted_parts.clear()
-        self.upstream, self.broken = edge, None
-        if edge:
-            parent, token = edge
+                if self.playout:
+                    if edge and edge[0] in self.lobby.known:
+                        self.playout.path += 1
+                    else:
+                        self.playout.clear()
+                self.need_key = True
+            self.promoted_parts.clear()
+            self.upstream, self.broken = edge, None
+        if second!=self.second:
+            self.second, self.failed_second = second, None
+        for lane in (edge,second):
+            if not lane:
+                continue
+            parent, token = lane
             if parent not in self.lobby.known:
-                self.broken = token
-                return
+                self.failure(token)
+                continue
+            # Счётчики остаются при повторном подключении с тем же билетом.
+            if second:
+                self.lanes.setdefault(token,list(self.rx.last) if token==edge[1] else [0]*6)
             for part in ("audio","video"):
-                self.readers[part] = self.live.job(self.subscribe(part, parent, token, warm_pair.get(part)))
+                slot = token,part
+                if slot not in self.readers:
+                    pair = warm_pair.get(part) if lane==edge else None
+                    self.readers[slot] = self.live.job(self.subscribe(part, parent, token, pair))
+
+    def failure(self, token):
+        if self.second and self.second[1]==token:
+            self.failed_second = token
+        elif self.upstream and self.upstream[1]==token:
+            self.broken = token
 
     async def subscribe(self, part, parent, token, warm=None):
+        slot = token,part
         failures = 0
         # В Python 3.10 завершение ввода-вывода может совпасть с cancel().
         # После замены ветви прежняя задача не должна подключиться повторно.
         task = asyncio.current_task()
-        while not self.closed and self.readers.get(part) is task:
+        while not self.closed and self.readers.get(slot) is task:
+            if self.second and self.second[1]==token and not self.extra.allowed():
+                self.failure(token)
+                return
             writer = began = None
             try:
                 promoting = bool(warm)
@@ -1428,13 +1585,13 @@ class Network:
                     else:
                         # Старый ведущий или промежуточный узел ждёт подтверждения.
                         await asyncio.gather(monitor, return_exceptions=True)
-                        if self.closed or self.readers.get(part) is not task:
+                        if self.closed or self.readers.get(slot) is not task:
                             return
                         writer.write(b"P")
                         await writer.drain()
                 else:
                     reader, writer = await self.lobby.signal_stream(*self.lobby.known[parent])
-                    if self.closed or self.readers.get(part) is not task:
+                    if self.closed or self.readers.get(slot) is not task:
                         return
                     await self.live.send(writer, self.hello(part, ticket=token))
                 start = b"A" if pushed else await asyncio.wait_for(reader.readexactly(1), 3)
@@ -1442,9 +1599,9 @@ class Network:
                     # Единственный ответ на проверку, уже отправленную до смены ветви.
                     start = await asyncio.wait_for(reader.readexactly(1), 3)
                 require(start == b"A")
-                if self.closed or self.readers.get(part) is not task:
+                if self.closed or self.readers.get(slot) is not task:
                     return
-                if part == "video":
+                if part == "video" and part not in self.live.connected:
                     self.need_key = True
                 if promoting:
                     self.promoted_parts.add(part)
@@ -1452,30 +1609,36 @@ class Network:
                         self.switches += 1
                         self.fast_switches += int(pushed)
                         self.promoted_parts.clear()
+                self.online[slot] = object()
                 self.live.connected.add(part)
                 began = time.monotonic()
                 await self.receive(part, reader, writer)
             except Exception:
-                if self.closed or self.readers.get(part) is not task:
+                if self.closed or self.readers.get(slot) is not task:
                     return
                 failures = 1 if began and time.monotonic()-began > 5 else failures+1
                 if failures >= 2:
-                    self.broken = token
+                    self.failure(token)
             finally:
-                if self.readers.get(part) is asyncio.current_task():
-                    self.live.connected.discard(part)
+                if self.readers.get(slot) is asyncio.current_task():
+                    self.online.pop(slot,None)
+                    if not any(k==part for _,k in self.online):
+                        self.live.connected.discard(part)
                 if writer:
                     writer.close()
-            if self.closed or self.readers.get(part) is not task:
+            if self.closed or self.readers.get(slot) is not task:
                 return
             await asyncio.sleep(min(2, .35*failures))
 
     async def receive(self, part, reader, writer):
+        task = asyncio.current_task()
+        slot = next(k for k,t in self.readers.items() if t is task)
+        token = slot[0]
         audio = part == "audio"
         now = window = time.monotonic()
         recovery = AudioRecovery(now) if audio else None
         count = volume = 0
-        while not self.closed and self.readers.get(part) is asyncio.current_task():
+        while not self.closed and self.readers.get(slot) is asyncio.current_task():
             header = await asyncio.wait_for(reader.readexactly(HEADER.size), 3 if audio else 5)
             fields = HEADER.unpack(header)
             epoch, track, seq, stamp, key, n = fields
@@ -1488,7 +1651,7 @@ class Network:
                     # Держим только заголовок. После разрыва пакеты могут
                     # прийти разом. До нового окна не читаем и не декодируем.
                     await asyncio.sleep(delay)
-                    if self.closed or self.readers.get(part) is not asyncio.current_task():
+                    if self.closed or self.readers.get(slot) is not asyncio.current_task():
                         return
                     now = time.monotonic()
             if now-window >= 1:
@@ -1497,50 +1660,72 @@ class Network:
             volume += n
             require(count <= (100 if audio else 170) and volume <= 2800000)
             data = await asyncio.wait_for(reader.readexactly(n+80), 3)
-            if self.closed or self.readers.get(part) is not asyncio.current_task():
+            if self.closed or self.readers.get(slot) is not asyncio.current_task():
                 return
             record = header+data
+            self.media_bytes += len(record)
             if epoch > self.rx.epoch:
                 # Управление идёт отдельно от кадров и может прийти чуть позже.
                 async def catch_up():
                     while epoch > self.rx.epoch:
                         await self.rx.changed.wait()
                 await asyncio.wait_for(catch_up(), 1.5)
+            if self.closed or self.readers.get(slot) is not task:
+                return
+            if self.second and self.second[1]==token:
+                if not await self.extra.debit(len(record),False):
+                    self.failure(token)
+                    return
+                if self.closed or self.readers.get(slot) is not task:
+                    return
+                self.parallel_bytes += len(record)
             last = self.rx.last[track]
-            good = self.rx.verify(record, fields)
+            good = self.rx.verify(record, fields, self.lanes.get(token))
             if not audio:
                 writer.write(b"A")
-                await writer.drain()
-            if self.closed or self.readers.get(part) is not asyncio.current_task():
-                return
             if not good:
+                if token in self.lanes and epoch==self.rx.epoch and seq>self.rx.floor[track]:
+                    self.late_bytes += len(record)
+                if not audio:
+                    await writer.drain()
                 continue
+            if self.second and self.second[1]==token:
+                self.parallel_wins[part] += 1
+            # Два читателя не должны поменять порядок выдачи во время drain.
+            # Опциональная ветвь всегда заканчивается у зрителя без потомков.
             if self.outputs and (not self.view or (not audio and track != self.selected)):
                 if not await self.allowance.debit(len(record), False):
                     self.configure({})
                     self.assign_spares({})
+                if self.closed or self.readers.get(slot) is not task:
+                    return
             self.forward(record, track, key)
-            if not self.view:
-                continue
-            if audio:
-                self.playout.put("audio", self.rx.open(record, fields))
-            elif self.selected == track:
-                if seq != last+1:
-                    self.need_key = True
-                if not key and self.need_key:
-                    continue
-                picture = self.rx.open(record, fields)
-                require(key == self.live.track["keyframe"](picture, self.live.fmt, 2))
-                if key:
-                    require(struct.unpack_from("<HH",picture,6)==self.live.profiles[track][:2])
-                self.playout.put("video",picture,stamp,track,key)
-                self.count += 1
-                self.total += n
-                if now-self.started >= 1:
-                    self.fps = min(120,round(self.count/(now-self.started)))
-                    self.kbps = min(50000,round(self.total*.008/(now-self.started)))
-                    self.count = self.total = 0
-                    self.started = now
+            if self.view:
+                self.present(record, fields, last, now)
+            if not audio:
+                await writer.drain()
+
+    def present(self, record, fields, last, now):
+        _, track, seq, stamp, key, n = fields
+        if track == AUDIO:
+            self.playout.put("audio", self.rx.open(record, fields))
+        elif self.selected == track:
+            if seq != last+1:
+                self.need_key = True
+            if not key and self.need_key:
+                return
+            picture = self.rx.open(record, fields)
+            require(key == self.live.track["keyframe"](picture, self.live.fmt, 2))
+            if key:
+                require(struct.unpack_from("<HH",picture,6)==self.live.profiles[track][:2])
+            self.playout.put("video",picture,stamp,track,key)
+            self.count += 1
+            self.total += n
+            if now-self.started >= 1:
+                self.fps = min(120,round(self.count/(now-self.started)))
+                self.kbps = min(50000,round(self.total*.008/(now-self.started)))
+                self.count = self.total = 0
+                self.started = now
 
     def status(self):
         data = {"relay":{"slots":self.slots, "branches":sum("video" in e.tasks for e in self.outputs.values()),
@@ -1548,7 +1733,8 @@ class Network:
                          "reason":self.allowance.reason,
                          "prepared":sum(1 for i,t in self.tickets.items() if self.members[i].ready==t)
                              if self.source else int(len(self.primed)==2 and not self.failed_spare),
-                         "switched":self.switches,
+                         "switched":self.switches, "parallel":self.pair_ready(),
+                         "parallelBytes":self.parallel_bytes, "handoffs":self.handoffs,
                          "only":not self.view, "assigned":bool(self.upstream and self.upstream[0] and not self.broken),
                          "indirect":bool(self.upstream and self.upstream[0]!=self.root),
                          "capacity":AUDIENCE, "waiting":sum(bool(m.view) and i not in self.routes for i,m in self.members.items())}}

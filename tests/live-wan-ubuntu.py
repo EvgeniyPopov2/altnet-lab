@@ -36,6 +36,10 @@ def check_media(report):
     pushed,avg_a,avg_v,max_a,max_v,lost_a,lost_v,raw_a,raw_v=report["playout"]
     assert pushed==1 and 0<=avg_a<=max_a<=600 and 0<=avg_v<=max_v<=600
     assert report["switches"]==1 and report["rx"]>65536 and report["tx"]>0
+    if report["parallel"]:
+        extra,late,charged,blocks,pictures,ga,gv,span,handovers,media=report["parallel"]
+        assert extra>0 and late>0 and extra<=charged and blocks>=100 and pictures>=8
+        assert ga>0 and gv>0 and span>0 and handovers==1 and media>=extra
     for key in ("before","after"):
         sec,frames,hd,last,audio,gap_audio,gap_video=report[key]
         assert sec==12 and frames>=sec*3 and audio>=sec*40
@@ -51,7 +55,39 @@ def sample(peer,end,seconds=12):
             gap([end-seconds]+audio+[end]),gap([end-seconds]+[t for t,h in frames]+[end])]
 
 
-async def observe(peer,slot,count):
+async def single_loss(peer,slot):
+    net=peer.live.network
+    def paired():
+        return (net.pair_ready() and net.upstream and net.upstream[0] in peer.relays
+                and net.second[0] in peer.relays and len(net.online)==4
+                and len(net.primed)==2 and not net.failed_spare and net.backup[0]==peer.host
+                and net.parallel_bytes and net.late_bytes and len(peer.sound)>180 and len(peer.frames)>15)
+    await peer.wait(paired,115)
+    await asyncio.sleep(4)
+    assert paired()
+    second=net.second
+    tasks={part:net.online[second[1],part] for part in ("audio","video")}
+    mark=clock()
+    a,v=peer.sound[-1],peer.frames[-1][0]
+    assert await slot("paired",True)
+    await peer.wait(lambda:net.handoffs==1 and net.upstream==second and not net.second,40)
+    start=clock()
+    await asyncio.sleep(6)
+    assert net.upstream==second and not peer.promoted and not net.switches
+    assert all(net.online[second[1],p] is task for p,task in tasks.items())
+    end=clock()
+    audio=[t for t in peer.sound if t>=a]
+    video=[t for t,h in peer.frames if t>=v]
+    row=[net.parallel_bytes,net.late_bytes,net.extra.window.resources.budget["received"],
+         sum(t>start for t in audio),sum(t>start for t in video),gap(audio+[end]),gap(video+[end]),
+         round((end-mark)*1000),net.handoffs,net.media_bytes]
+    stage("parallel "+str(row))
+    assert await slot("survived",True)
+    assert await slot("together",timeout=75)
+    return row
+
+
+async def observe(peer,slot,count,first_viewer):
     def ready():
         net=peer.live.network
         return (net.upstream and net.upstream[0] in peer.relays and len(net.primed)==2
@@ -74,6 +110,7 @@ async def observe(peer,slot,count):
             stage("interruption "+part+" "+type(e).__name__+" "+",".join(str(f.lineno) for f in frames[-3:]))
             raise
     peer.live.network.receive=monitored
+    paired=await single_loss(peer,slot) if first_viewer else []
     await peer.wait(ready,120)
     stage("verified relay and reserve, decoding VP8 and Opus")
     await asyncio.sleep(13)
@@ -113,7 +150,7 @@ async def observe(peer,slot,count):
              playout.max_wait["audio"],playout.max_wait["video"],
              playout.drops["audio"],playout.drops["video"],incoming("audio"),incoming("video")]
     hd=next((round((t-peer.promoted)*1000) for t,h in peer.frames if t>=max(first["video"],peer.promoted) and h==720),None)
-    result=dict(before=before,after=after,switches=peer.live.network.switches,
+    result=dict(parallel=paired,before=before,after=after,switches=peer.live.network.switches,
                 playout=metrics,gapAudio=across(peer.sound,first["audio"]),
                 gapVideo=across([t for t,h in peer.frames],first["video"]),
                 rx=count("rx"),tx=count("tx"),backHD=hd if hd is not None else 0xffffffff)
@@ -132,6 +169,7 @@ async def run(cfg,root,stack):
     mesh=runpy.run_path(str(HERE/"wan-mesh.py"))
     _,slot,ip,count,rx,tx,proc,stop=await mesh["connect"](cfg,root,stack,check,stage)
     sys.path.insert(0,str(LINUX))
+    sys.path.insert(1,str(HERE.parent/"scripts"))
     peer=runpy.run_path(str(HERE/"live-wan-peer.py"))["Peer"]("Viewer")
     try:
         assert peer.client.me["address"]==ip and peer.client.interface=="tun0"
@@ -158,7 +196,7 @@ async def run(cfg,root,stack):
         loaded=await peer.start(group)
         assert loaded==[hashlib.sha256((LINUX/f).read_bytes()).hexdigest() for f in ("air_relay.py","air_live.py")]
         stage("viewer joined through pinned Yggdrasil peers")
-        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx))
+        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx),cfg["n"]==4)
         assert proc.poll() is None
         assert await slot("liveReport",result)
         # Второй зритель должен закончить замеры до выхода первого.

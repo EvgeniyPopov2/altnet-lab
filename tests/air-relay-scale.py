@@ -245,6 +245,100 @@ class Window:
 
 
 class Adaptive(unittest.IsolatedAsyncioTestCase):
+    def pair(self):
+        tree=network()
+        tree.members={uid(1):member(2,False),uid(2):member(2,False),uid(3):member()}
+        for m in tree.members.values():
+            m.adaptive=True
+        tree.members[uid(3)].parallel=True
+        tree.refresh()
+        return tree
+
+    def test_parallel_placement_and_revocation(self):
+        tree=self.pair()
+        who=uid(3)
+        main=tree.routes[who]
+        other,ticket=tree.twins[who]
+        self.assertEqual({main,other},set(tree.outputs))
+        self.assertEqual(tree.spares[who],tree.root)
+        self.assertEqual(len({ticket,tree.tokens[who],tree.tickets[who]}),3)
+        for i in (other,main):
+            self.assertIsNone(tree.members[i].config["key"])
+            self.assertIn(who,tree.members[i].config["children"])
+        wire=dist.assignment(tree.members[who].config)
+        for i in tree.members:
+            self.assertNotIn(i,json.dumps(wire))
+        tree.refresh()
+        self.assertEqual(tree.twins[who],[other,ticket])
+        tree.members[who].paired=ticket
+        del tree.members[main]
+        tree.refresh()
+        self.assertEqual((tree.routes[who],tree.tokens[who]),(other,ticket))
+        self.assertFalse(tree.twins)
+        self.assertEqual(tree.spares[who],tree.root)
+        epoch=tree.source.epoch
+        tree.revoke({(other,1)})
+        self.assertGreater(tree.source.epoch,epoch)
+        self.assertFalse(tree.outputs)
+        self.assertNotIn(ticket,str(tree.members[other].config))
+
+    def test_parallel_never_displaces_a_viewer(self):
+        tree=self.pair()
+        for i in (1,2):
+            tree.members[uid(i)].slots=1
+        tree.members[uid(4)]=member()
+        tree.refresh()
+        self.assertFalse(tree.twins)
+        self.assertEqual({tree.routes[uid(i)] for i in (3,4)},set(tree.outputs))
+        del tree.members[uid(4)]
+        tree.avoid[uid(3),uid(2)]=time.monotonic()+10
+        tree.refresh()
+        self.assertFalse(tree.twins)
+        tree.avoid.clear()
+        tree.members[uid(3)].parallel=False
+        tree.refresh()
+        self.assertFalse(tree.twins)
+
+    def test_parallel_strict_per_ticket(self):
+        tree=self.pair()
+        rx=dist.Receiver(tree.context,tree.source.public,[0]*6)
+        rx.install(tree.source.epoch,tree.source.key.hex())
+        a,b=[0]*6,[0]*6
+        def verify(record,lane):
+            return rx.verify(record,dist.HEADER.unpack_from(record),lane)
+        one,two,three=[tree.source.seal(5,0,False,b"abc") for _ in range(3)]
+        self.assertTrue(verify(one,a))
+        self.assertTrue(verify(two,b))
+        self.assertFalse(verify(two,a))
+        with self.assertRaises(ValueError):verify(one,b)
+        with self.assertRaises(ValueError):verify(two,a)
+        self.assertTrue(verify(three,a))
+        with self.assertRaises(InvalidSignature):verify(three[:-1]+bytes([three[-1]^1]),b)
+        self.assertFalse(verify(three,b))
+        self.assertEqual(rx.last[5],3)
+
+    async def test_parallel_requires_local_budget(self):
+        w=Window(uid(3))
+        lobby=SimpleNamespace(me={"id":uid(3)},sync=SimpleNamespace(copies=SimpleNamespace(window=w)))
+        budget=dist.Allowance(lobby,1,True,download=True)
+        now=time.monotonic()
+        await budget.sample(now)
+        self.assertTrue(await budget.debit(200,False))
+        self.assertEqual(w.resources.budget["received"],65536)
+        for i,k in enumerate(("draining","low","warm","hot","tight_ram")):
+            setattr(w.resources,k,True)
+            await budget.sample(now+2+i*2)
+            self.assertFalse(budget.allowed())
+            setattr(w.resources,k,False)
+        w.resources.budget.update(receiveMiB=32)
+        await budget.sample(now+12)
+        self.assertFalse(budget.allowed())
+        w.resources.budget.update(receiveMiB=100)
+        await budget.sample(now+14)
+        self.assertTrue(budget.allowed())
+        w.paused=True
+        self.assertFalse(await budget.debit(100,False))
+
     async def test_policy(self):
         w = Window(uid(1))
         lobby = SimpleNamespace(me={"id":uid(1)},sync=SimpleNamespace(copies=SimpleNamespace(window=w)))
@@ -616,8 +710,11 @@ class Simulation(unittest.TestCase):
     def test_control_and_media(self):
         asyncio.run(self.stream())
 
-    async def stream(self):
-        total = 256
+    def test_parallel_handoff(self):
+        asyncio.run(self.stream(True))
+
+    async def stream(self,pair=False):
+        total = 3 if pair else 256
         clients = {}
         tasks = set()
         audio = set()
@@ -669,7 +766,8 @@ class Simulation(unittest.TestCase):
             endpoint.connected, endpoint.preview = set(), viewer(0)
             endpoint.limit, endpoint.busy, endpoint.silent, endpoint.muted = 0, False, True, False
             endpoint.play = lambda r,me=name:play(r,me)
-            endpoint.network=dist.Network(endpoint,viewer,live.layers,4 if i<=80 else 0,True,session)
+            helper=0<i<=2 if pair else i<=80
+            endpoint.network=dist.Network(endpoint,viewer,live.layers,4 if helper else 0,not(pair and helper),session)
         root = clients[uid(0)]
         root.allowed = {(uid(i),i) for i in range(1,total+1)}
         receivers = list(clients.values())[1:]
@@ -677,6 +775,39 @@ class Simulation(unittest.TestCase):
             for endpoint in clients.values():
                 endpoint.network.start()
             await wait_for(lambda:all(len(ep.connected)==2 for ep in receivers))
+            if pair:
+                watcher=clients[uid(3)]
+                net=watcher.network
+                await wait_for(lambda:net.pair_ready() and root.network.members[uid(3)].paired and
+                               len(net.online)==4 and len(net.primed)==2)
+                saved=dict(net.readers)
+                old=net.upstream[0]
+                second=net.second
+                for helper in receivers[:2]:
+                    self.assertIsNone(helper.network.rx.aead)
+                got=[]
+                original=net.playout.put
+                def collect(part,*args):
+                    got.append(part)
+                    original(part,*args)
+                net.playout.put=collect
+                frame=b"\x10\x00\x00\x9d\x01\x2a"+dist.struct.pack("<HH",1280,720)+b"x"*4096
+                root.network.publish(0,123,True,frame)
+                root.network.publish(5,0,False,b"audio")
+                await wait_for(lambda:net.late_bytes>4096 and audio)
+                self.assertEqual(sorted(got),["audio","video"])
+                self.assertGreater(net.parallel_bytes,4096)
+                clients[old].close()
+                await wait_for(lambda:net.handoffs==1 and not net.second)
+                self.assertEqual(net.upstream,second)
+                for p in ("audio","video"):
+                    self.assertIs(net.readers[second[1],p],saved[second[1],p])
+                root.network.publish(0,456,True,frame)
+                root.network.publish(5,0,False,b"audio")
+                await wait_for(lambda:len(got)==4)
+                self.assertEqual(sorted(got),["audio","audio","video","video"])
+                self.assertEqual(net.switches,0)
+                return
             self.assertEqual(len(root.network.outputs),4)
             self.assertEqual(len(root.network.members),total)
             self.assertLessEqual(root.network.source.epoch,3)

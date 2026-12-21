@@ -63,6 +63,7 @@ class Peer:
                 limit=air.LIMIT+4,backlog=12)
         self.allow=[dict(id=v["id"],device=v["device"],epoch=123) for v in group[1:]]
         self.host=group[0]["id"]
+        self.order=[p["id"] for p in group]
         self.relays={p["id"] for p in group if p["name"]=="Relay"}
         self.viewers={p["id"] for p in group if p["name"]=="Viewer"}
         self.poller=asyncio.create_task(self.poll())
@@ -77,27 +78,43 @@ class Peer:
             assert self.live.mic is None
             await c.command("airTrackOpen",dict(live=LIVE,action="mic"))
         else:
-            helper=self.role=="Relay"
-            if helper:
-                import network_store as store
-                store.STATE=Path.cwd()/"policy"
-                window=store.TransferWindow(c.me["id"])
-                # Остаток до 32 МиБ ограничивает каждого добровольца одной ветвью.
-                with store.policy_lock(store.STATE):
-                    store.monthly(store.STATE,c.me["id"],change=dict(mode="normal",limitMiB=0,sendMiB=31))
-                c.sync=SimpleNamespace(copies=SimpleNamespace(window=window))
-            try:
-                await c.command("airTrackOpen",dict(self.options,action="watch",host=self.host,
-                                device=group[0]["device"],slots=2 if helper else 0,only=helper))
-            finally:
-                c.sync=None
-            if helper:
-                await self.wait(lambda:self.live.network.rx and self.live.network.allowance.slots==1,20)
-                assert not self.live.network.rx.aead and self.live.network.playout is None
+            self.device=group[0]["device"]
+            await self.watch()
         loaded=Path(self.live.network.offer.__code__.co_filename)
         player=Path(self.live.play.__code__.co_filename)
         assert player.parent==loaded.parent
         return [hashlib.sha256(f.read_bytes()).hexdigest() for f in (loaded,player)]
+
+    async def watch(self):
+        import network_store as store
+        c=self.client
+        helper=self.role=="Relay"
+        store.STATE=Path.cwd()/"policy"
+        window=store.TransferWindow(c.me["id"])
+        # У посредника ровно одна выдача. Сначала оба обслуживают зрителя A,
+        # затем дополнительное место должно освободиться для зрителя B.
+        with store.policy_lock(store.STATE):
+            store.monthly(store.STATE,c.me["id"],change=dict(mode="normal",limitMiB=0,
+                          sendMiB=31 if helper else 0,receiveMiB=128))
+        c.sync=SimpleNamespace(copies=SimpleNamespace(window=window))
+        try:
+            await c.command("airTrackOpen",dict(self.options,action="watch",host=self.host,
+                            device=self.device,slots=2 if helper else 0,only=helper))
+        finally:
+            c.sync=None
+        if helper:
+            await self.wait(lambda:self.live.network.rx and self.live.network.allowance.slots==1,20)
+            assert not self.live.network.rx.aead and self.live.network.playout is None
+        return True
+
+    async def paired(self):
+        net=self.live.network
+        await self.wait(lambda:len(net.twins)==1 and
+                        all(net.members[i].paired==ticket for i,(_,ticket) in net.twins.items()),20)
+        who,=net.twins
+        assert set(net.outputs)==self.relays=={net.routes[who],net.twins[who][0]}
+        assert net.spares[who]==self.host
+        return self.order.index(net.routes[who])
 
     async def poll(self):
         decoder=av.CodecContext.create("vp8","r")
@@ -173,6 +190,10 @@ async def actor():
                     client=Peer(q["role"])
                     result=client.client.me
                 elif op=="start":result=await client.start(q["group"])
+                elif op=="paired":result=await client.paired()
+                elif op=="resume":
+                    assert client.role=="Relay" and not client.live.active
+                    result=await client.watch()
                 elif op=="tree":result=client.verify_tree(q["direct"])
                 elif op=="trace":result=client.trace
                 elif op=="clock":result=time.monotonic_ns()

@@ -25,9 +25,15 @@ class LiveWAN(unittest.TestCase):
                              sound=[i/50 for i in range(651)])
         row=viewer["sample"](peer,12)
         self.assertEqual(row,[12,240,180,360,600,20,50])
-        report=dict(before=row,after=row,switches=1,gapAudio=140,gapVideo=180,tx=1000,rx=100000,backHD=600,playout=[1,95,101,110,115,0,0,150,190])
+        report=dict(parallel=[],before=row,after=row,switches=1,gapAudio=140,gapVideo=180,tx=1000,rx=100000,backHD=600,playout=[1,95,101,110,115,0,0,150,190])
         self.assertTrue(valid("liveReport",report))
         viewer["check_media"](report)
+        paired=dict(report,parallel=[83000,81000,131072,300,67,30,123,9000,1,170000])
+        self.assertTrue(valid("liveReport",paired))
+        viewer["check_media"](paired)
+        self.assertFalse(valid("liveReport",dict(paired,parallel=[1])))
+        with self.assertRaises(AssertionError):
+            viewer["check_media"](dict(paired,parallel=[83000,0,131072,300,67,30,123,9000,1,170000]))
         for change in (dict(before=[12,10,0,144,600,20,50]),dict(switches=2),
                        dict(after=[12,240,180,360,10,20,50])):
             with self.assertRaises(AssertionError):
