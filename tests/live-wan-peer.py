@@ -1,6 +1,7 @@
 """Одноразовый участник стенда. Для показа используются штатные команды клиента."""
 import asyncio
 import base64
+import hashlib
 import json
 import math
 import os
@@ -93,7 +94,8 @@ class Peer:
             if helper:
                 await self.wait(lambda:self.live.network.rx and self.live.network.allowance.slots==1,20)
                 assert not self.live.network.rx.aead
-        return True
+        loaded=Path(self.live.network.offer.__code__.co_filename)
+        return hashlib.sha256(loaded.read_bytes()).hexdigest()
 
     async def poll(self):
         decoder=av.CodecContext.create("vp8","r")

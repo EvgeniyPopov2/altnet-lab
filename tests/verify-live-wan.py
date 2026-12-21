@@ -50,7 +50,7 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
     assert __debug__ and not (folder/"wan.json").exists()
     entries=dict(manifest["entries"])
     if candidate:
-        # Изменённый модуль и загружающий его сосед живут только в каталоге
+        # Все модули, которые загружаются относительно __file__, живут в каталоге
         # одноразового клиента. Установка проверяется отдельно.
         entries["Browser/altnet-linux/air_relay.py"]=hashlib.sha256(
             (viewer["LINUX"]/"air_relay.py").read_bytes()).hexdigest()
@@ -76,9 +76,12 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
             clients.append(c)
             script=source
             if candidate:
-                for name in ("air_live.py","air_relay.py"):
-                    with c.open_sftp() as files:
+                with c.open_sftp() as files:
+                    for module in viewer["MODULES"]:
+                        name=module+".py"
                         files.put(str(viewer["LINUX"]/name),home+"/"+name)
+                for module in viewer["MODULES"]:
+                    name=module+".py"
                     assert run(c,"sha256sum "+home+"/"+name).split()[0]==entries["Browser/altnet-linux/"+name]
                 script=script.replace("import contact_air as air","sys.path.insert(0,os.getcwd());import contact_air as air")
             agents.append(lab["Agent"](stack,c,home,script))
@@ -114,7 +117,10 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
         for k in ("id","address","device","certificate"):
             assert len({v[k] for v in group})==5
         event("distinctEndpoints",5)
-        for agent in agents:assert check_reply(agent.call("start",group=group))
+        for agent in agents:
+            loaded=check_reply(agent.call("start",group=group))
+            assert loaded==entries["Browser/altnet-linux/air_relay.py"]
+        event("verifiedActiveCode",True)
         def diagnostics():
             for i,a in enumerate(agents,1):
                 try:

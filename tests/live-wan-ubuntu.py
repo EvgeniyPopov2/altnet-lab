@@ -99,7 +99,8 @@ async def run(cfg,root,stack):
         assert await slot("livePeer",peer.client.me)
         group=await slot("link",timeout=420)
         assert [p["name"] for p in group]==["Host","Relay","Relay"]
-        await peer.start(group)
+        loaded=await peer.start(group)
+        assert loaded==hashlib.sha256((LINUX/"air_relay.py").read_bytes()).hexdigest()
         stage("viewer joined through pinned Yggdrasil peers")
         result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx))
         assert proc.poll() is None
