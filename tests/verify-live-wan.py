@@ -149,7 +149,8 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False):
         if anticipate:
             assert all(wait("survived",60,[4]))
             forecast=check_reply(agents[0].call("proactive"))
-            assert forecast==dict(switched=1,helpers=2,slowNode=main+1)
+            assert forecast["earlier"]>=0 and forecast["switched"]==1
+            assert forecast["helpers"]==2 and forecast["slowNode"]==main+1
             event("preemption",forecast)
         else:
             event("singleCut",dict(node=main+1,**measure([agents[main]])))

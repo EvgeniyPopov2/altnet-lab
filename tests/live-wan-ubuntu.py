@@ -105,8 +105,12 @@ async def single_loss(peer,slot,ramp):
                 and len(net.primed)==2 and not net.failed_spare and net.backup[0]==peer.host
                 and net.parallel_bytes and net.late_bytes and len(peer.sound)>180 and len(peer.frames)>15)
     await peer.wait(paired,115)
+    # Считаем только события после подтверждения мест и обеих ветвей.
+    # До этого у подключения могут быть собственные аварийные переходы.
+    offset=(net.switches,net.fast_switches,net.handoffs) if ramp is not None else (0,0,0)
+    stage("prior switches, pushed, handoffs "+str(offset))
     split=await measure_split(peer,slot)
-    assert paired()
+    assert paired() and (net.switches,net.fast_switches,net.handoffs)==offset
     second=net.second
     tasks={part:net.online[second[1],part] for part in ("audio","video")}
     mark=clock()
@@ -116,24 +120,26 @@ async def single_loss(peer,slot,ramp):
         assert net.predict and not ramp
         ramp.update(token=net.upstream[1],steps=0,deadline=clock()+8)
         mark=clock()
-    await peer.wait(lambda:net.handoffs==1 and net.upstream==second and not net.second,40)
+    await peer.wait(lambda:net.handoffs==offset[2]+1 and net.upstream==second and not net.second,40)
     start=clock()
     if ramp is not None:
         assert start<ramp['deadline'] and ramp['steps']>=30
         stage("proactive ms "+str(round((start-mark)*1000))+" paced blocks "+str(ramp['steps']))
     await asyncio.sleep(6)
-    assert net.upstream==second and not peer.promoted and not net.switches
+    stage("same route, extra switches, handoffs "+str((net.upstream==second,net.switches-offset[0],net.handoffs-offset[2])))
+    assert net.upstream==second and not net.second
+    assert (net.switches,net.fast_switches,net.handoffs)==(*offset[:2],offset[2]+1)
     assert all(net.online[second[1],p] is task for p,task in tasks.items())
     end=clock()
     audio=[t for t in peer.sound if t>=a]
     video=[t for t,h in peer.frames if t>=v]
     row=[net.parallel_bytes,net.late_bytes,net.extra.window.resources.budget["received"],
          sum(t>start for t in audio),sum(t>start for t in video),gap(audio+[end]),gap(video+[end]),
-         round((end-mark)*1000),net.handoffs,net.paired_bytes]
+         round((end-mark)*1000),net.handoffs-offset[2],net.paired_bytes]
     stage("parallel "+str(row)+" second path first "+str(net.parallel_wins))
     assert await slot("survived",True)
     assert await slot("together",timeout=75)
-    return row,split
+    return row,split,offset
 
 
 async def observe(peer,slot,count,first_viewer,anticipate):
@@ -179,18 +185,18 @@ async def observe(peer,slot,count,first_viewer,anticipate):
             stage("interruption "+part+" "+type(e).__name__+" "+",".join(str(f.lineno) for f in frames[-3:]))
             raise
     peer.live.network.receive=monitored
-    paired,split=await single_loss(peer,slot,ramp) if first_viewer else ([],[])
+    paired,split,offset=await single_loss(peer,slot,ramp) if first_viewer else ([],[],(0,0,0))
     await peer.wait(ready,120)
     stage("verified relay and reserve, decoding VP8 and Opus")
     await asyncio.sleep(13)
-    assert ready() and peer.promoted is None
+    assert ready() and peer.promotions==net.switches==offset[0] and net.fast_switches==offset[1]
     assert net.early=={"audio","video"}
     previous=playout.path
     mark=clock()
     before=sample(peer,mark)
     stage("baseline "+str(before))
     assert await slot("ready",True)
-    await peer.wait(lambda:peer.promoted and peer.live.network.upstream
+    await peer.wait(lambda:peer.promotions>offset[0] and peer.promoted>=mark and peer.live.network.upstream
                     and peer.live.network.upstream[0]==peer.host,150)
     def new_tracks():
         return (playout.path>previous and all(playout.first.get(p,(None,))[0]==playout.path
@@ -215,11 +221,11 @@ async def observe(peer,slot,count,first_viewer,anticipate):
         return across([t for path,t in events],at)
     def average(part):
         return round(playout.wait_total[part]*1000/playout.count[part])
-    metrics=[net.fast_switches,average("audio"),average("video"),
+    metrics=[net.fast_switches-offset[1],average("audio"),average("video"),
              playout.max_wait["audio"],playout.max_wait["video"],
              playout.drops["audio"],playout.drops["video"],incoming("audio"),incoming("video")]
     hd=next((round((t-peer.promoted)*1000) for t,h in peer.frames if t>=max(first["video"],peer.promoted) and h==720),None)
-    result=dict(parallel=paired,videoSplit=split,before=before,after=after,switches=peer.live.network.switches,
+    result=dict(parallel=paired,videoSplit=split,before=before,after=after,switches=peer.live.network.switches-offset[0],
                 playout=metrics,gapAudio=across(peer.sound,first["audio"]),
                 gapVideo=across([t for t,h in peer.frames],first["video"]),
                 rx=count("rx"),tx=count("tx"),backHD=hd if hd is not None else 0xffffffff)

@@ -35,6 +35,7 @@ class Peer:
         self.process=self.poller=None
         self.options=dict(live=LIVE,source="screen",format="720p30",accelerate=True,distributed=True)
         self.promoted=None
+        self.promotions=0
         self.max_branches=0
         self.trace=[]
         self.next_trace=0
@@ -119,6 +120,7 @@ class Peer:
         await self.wait(distributed,24)
         assert set(net.outputs)==self.relays=={net.routes[who],net.twins[who][0]}
         assert net.spares[who]==self.host
+        self.before_test=net.preventive
         return self.order.index(net.routes[who])
 
     def distribution(self):
@@ -145,7 +147,9 @@ class Peer:
                     self.trace.append([net.selected,len(self.frames),len(self.sound),round(net.delivery.lag*1000),
                                        round(net.delivery.rate/1000),edges])
                     self.trace=self.trace[-70:]
-                if route["switched"] and self.promoted is None:self.promoted=clock()
+                if route["switched"]>self.promotions:
+                    self.promotions=route["switched"]
+                    self.promoted=clock()
                 for packet in reply["frames"]:
                     for frame in decoder.decode(av.Packet(base64.b64decode(packet["data"]))):
                         self.frames.append((clock(),frame.height))
@@ -212,7 +216,8 @@ async def actor():
                     viewer,=client.viewers & net.members.keys()
                     slow,=client.relays-{net.routes[viewer]}
                     assert (viewer,slow) in net.avoid
-                    result=dict(switched=net.preventive,helpers=len(client.relays),slowNode=client.order.index(slow)+1)
+                    result=dict(switched=net.preventive-client.before_test,earlier=client.before_test,
+                                helpers=len(client.relays),slowNode=client.order.index(slow)+1)
                 elif op=="resume":
                     assert client.role=="Relay" and not client.live.active
                     result=await client.watch()
