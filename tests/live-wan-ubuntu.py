@@ -59,6 +59,15 @@ def sample(peer,end,seconds=12):
             gap([end-seconds]+audio+[end]),gap([end-seconds]+[t for t,h in frames]+[end])]
 
 
+def measured_lane(lane,paths):
+    # Счётчики разных маршрутов могут иметь одинаковые значения.
+    if lane is not None:
+        for i,path in enumerate(paths):
+            if lane is path:
+                return 1 << i
+    return 0
+
+
 async def measure_split(peer,slot):
     net=peer.live.network
     assert await slot("probe",True)
@@ -67,24 +76,34 @@ async def measure_split(peer,slot):
     # содержимое, билеты, номера кадров или адреса в отчёте.
     rx=net.rx
     old=rx.verify
-    lanes=[net.lanes[e[1]] for e in (net.upstream,net.second)]
+    tickets=(net.upstream[1],net.second[1])
+    lanes=[net.lanes[token] for token in tickets]
     seen={}
+    invalid=False
     ordered,expired=net.merge.reordered,net.merge.expired
     def audit(packet,fields,lane=None,**options):
+        nonlocal invalid
         accepted=old(packet,fields,lane,**options)
         epoch,track,no,_,key,_=fields
         if epoch==rx.epoch and no>rx.floor[track]:
-            assert lane is lanes[0] or lane is lanes[1]
-            assert len(seen)<7000
+            paths=lanes
+            if track==5 and net.supports_mirror and net.extra.maximum:
+                paths=[net.voice_lanes.get(t) for t in tickets]
+            mask=measured_lane(lane,paths)
+            # Ошибка измерения не должна сама разрывать рабочее соединение.
+            if not mask or len(seen)>=7000:
+                invalid=True
+                return accepted
             row=seen.setdefault((epoch,track,no),[len(packet),key,0])
-            row[2]|=1 if lane is lanes[0] else 2
+            row[2]|=mask
         return accepted
     rx.verify=audit
     try:
         await asyncio.sleep(12)
     finally:
         rx.verify=old
-    assert net.rx is rx and net.pair_ready()
+    assert not invalid and net.rx is rx and net.pair_ready()
+    assert tickets==(net.upstream[1],net.second[1])
     media=sample(peer,clock())
     voice=sum(mask==3 for (_,t,_),(_,_,mask) in seen.items() if t==5)
     video=[v for (_,t,_),v in seen.items() if t!=5]

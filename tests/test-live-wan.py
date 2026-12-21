@@ -47,6 +47,16 @@ class LiveWAN(unittest.TestCase):
         for change in (dict(playout=[1]),dict(address="201::1"),dict(rx=-1),dict(before=[1]),dict(switches=True)):
             self.assertFalse(valid("liveReport",dict(report,**change)))
 
+    def test_measurement_distinguishes_audio_and_video_counters(self):
+        path=viewer["measured_lane"]
+        audio=[[0]*6,[0]*6]
+        video=[[0]*6,[0]*6]
+        self.assertEqual(path(audio[0],audio),1)
+        self.assertEqual(path(audio[1],audio),2)
+        self.assertEqual(path(audio[0],video),0)
+        self.assertEqual(path(video[1],video),2)
+        self.assertEqual(path(None,[None,None]),0)
+
     def test_reference_needs_same_reserve_throughout(self):
         gate=viewer["StableStandby"]()
         a,b=object(),object()
