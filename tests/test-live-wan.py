@@ -47,6 +47,18 @@ class LiveWAN(unittest.TestCase):
         for change in (dict(playout=[1]),dict(address="201::1"),dict(rx=-1),dict(before=[1]),dict(switches=True)):
             self.assertFalse(valid("liveReport",dict(report,**change)))
 
+    def test_reference_needs_same_reserve_throughout(self):
+        gate=viewer["StableStandby"]()
+        a,b=object(),object()
+        self.assertFalse(gate.observe(None,0))
+        self.assertFalse(gate.observe(a,1))
+        self.assertFalse(gate.observe(b,13.9))
+        self.assertFalse(gate.observe(None,26.8))
+        self.assertFalse(gate.observe(b,30))
+        self.assertFalse(gate.observe(b,42.99))
+        self.assertTrue(gate.observe(b,43))
+        self.assertEqual((gate.restarts,gate.since),(2,30))
+
     def test_no_single_frame_success(self):
         with self.assertRaises(AssertionError):
             viewer["sample"](SimpleNamespace(frames=[(1,720)],sound=[1,2]),12)

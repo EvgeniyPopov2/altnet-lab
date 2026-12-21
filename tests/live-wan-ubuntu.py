@@ -161,6 +161,21 @@ async def single_loss(peer,slot,ramp):
     return row,split,offset
 
 
+class StableStandby:
+    """Ровно та же пара соединений и резерв на всём исходном окне."""
+    def __init__(self):
+        self.identity=None
+        self.since=None
+        self.restarts=0
+
+    def observe(self,identity,now):
+        if identity!=self.identity:
+            self.restarts+=int(self.identity is not None)
+            self.identity=identity
+            self.since=now if identity is not None else None
+        return self.since is not None and now-self.since>=13
+
+
 async def observe(peer,slot,count,first_viewer,anticipate):
     def ready():
         net=peer.live.network
@@ -205,13 +220,27 @@ async def observe(peer,slot,count,first_viewer,anticipate):
             raise
     peer.live.network.receive=monitored
     paired,split,offset=await single_loss(peer,slot,ramp) if first_viewer else ([],[],(0,0,0))
+    # При входе маршруты могут смениться сами. В пределах прежних 120+13 с
+    # требуем непрерывное исходное окно. После ready ничего не сбрасываем.
     waiting=clock()
-    await peer.wait(ready,120)
-    stage("warm standby ms "+str(round((clock()-waiting)*1000)))
+    gate=StableStandby()
+    def stable():
+        identity=None
+        if (ready() and peer.promotions==net.switches and not net.broken
+                and net.early=={"audio","video"} and not net.second
+                and all((net.upstream[1],p) in net.online for p in ("audio","video"))):
+            identity=(net.switches,net.fast_switches,net.handoffs,
+                      *(net.online[net.upstream[1],p] for p in ("audio","video")),
+                      *(net.primed[p][0] for p in ("audio","video")))
+        return gate.observe(identity,clock())
+    try:
+        await peer.wait(stable,133)
+    finally:
+        stage("reference resets, prior switches "+str((gate.restarts,net.switches-offset[0])))
+    assert gate.since-waiting<=120
+    offset=(net.switches,net.fast_switches,net.handoffs)
+    stage("warm standby ms "+str(round((gate.since-waiting)*1000)))
     stage("verified relay and reserve, decoding VP8 and Opus")
-    await asyncio.sleep(13)
-    assert ready() and peer.promotions==net.switches==offset[0] and net.fast_switches==offset[1]
-    assert net.early=={"audio","video"}
     previous=playout.path
     mark=clock()
     before=sample(peer,mark)
