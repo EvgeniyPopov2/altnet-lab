@@ -56,10 +56,11 @@ async def wait(test,limit=20):
 
 async def main():
     global wave
+    relay=RELAY_TEST
     client=air.Lobby(voice)
     client.next_bridge_lease=float('inf')
     key='c123456789012345:123'
-    common=dict(live=key,source='screen',format='720p30',accelerate=True)
+    common=dict(live=key,source='screen',format='720p30',accelerate=True,distributed=relay)
     allow=[]
     samples=[]
     last={}
@@ -96,7 +97,7 @@ async def main():
                 ssl=air.tls(client.pair,True,[d for _,d in client.known.values()]),
                 ssl_handshake_timeout=3,limit=air.LIMIT+4,backlog=8)
             allow=[dict(id=v['id'],device=v['device'],epoch=123) for v in peers[1:]]
-            if idx==2:
+            if idx==2 and not relay:
                 # Model a congested video return path only, leaving the independent
                 # audio connection and the rest of the machine's traffic untouched.
                 read_video=client.live.read_video
@@ -124,12 +125,26 @@ async def main():
                 await client.command('airTrackOpen',dict(live=key,action='mic'))
         elif op=='join':
             if idx:
-                bad=dict(common,host=ids[0],device=peers[1]['device'],action='watch')
+                bad=dict(common,host=ids[0],device=peers[1]['device'],action='watch',slots=4 if relay and idx==1 else 0)
                 try:
                     await client.command('airTrackOpen',bad)
                     assert False
                 except ValueError:pass
                 await client.command('airTrackOpen',dict(bad,device=peers[0]['device']))
+                if relay and idx==2:
+                    # Ограничиваем только подтверждения видео на последнем переходе.
+                    receive=client.live.network.receive
+                    async def constrained_branch(part,reader,writer):
+                        if part=="audio":
+                            return await receive(part,reader,writer)
+                        class Ack:
+                            def write(self,data):self.data=data
+                            async def drain(self):
+                                if delayed:await asyncio.sleep(.105)
+                                writer.write(self.data)
+                                await writer.drain()
+                        return await receive(part,reader,Ack())
+                    client.live.network.receive=constrained_branch
                 try:
                     await client.command('airTrackOpen',dict(live=key,action='mic'))
                     assert False
@@ -144,7 +159,7 @@ async def main():
             sound.clear()
         elif op=='speak':
             if not idx:
-                assert len(client.live.sound)==2
+                assert len(client.live.network.members if relay else client.live.sound)==2
                 await client.command('airTrackOpen',dict(live=key,action='mic'))
         elif op=='freeze':
             frozen=True
@@ -166,18 +181,38 @@ async def main():
             start=clock()
             await asyncio.sleep(q['seconds'])
             elapsed=clock()-start
-            assert client.live.active and not pulse.done()
+            assert (client.live.active or (relay and idx==1 and q.get('offline'))) and not pulse.done()
             frames=[(t,h) for t,h in samples if t>=start]
             audio=[t for t in sound.get('opus',[]) if t>=start]
             def gap(ts):
                 return round(1000*max(t-s for s,t in zip([start]+ts,ts+[start+elapsed])))
             sizes={}
             for t,h in frames:sizes[h]=sizes.get(h,0)+1
-            return dict(returnHD=next((round(t-start,2) for t,h in frames if h==720),None),fps=round(len(frames)/elapsed,1),heights=sizes,videoGap=gap([t for t,h in frames]),
+            route=last.get("relay",{})
+            return dict(branches=route.get("branches"),via=route.get("indirect"),returnHD=next((round(t-start,2) for t,h in frames if h==720),None),fps=round(len(frames)/elapsed,1),heights=sizes,videoGap=gap([t for t,h in frames]),
                 lastHeight=frames[-1][1] if frames else 0,gpu=last.get('gpu'),viewers=len(last.get('viewers',[])),
                 audioFps=round(len(audio)/elapsed,1),audioGap=gap(audio) if idx else None)
+        elif op=='relayOnly':
+            if idx==1:
+                before=(len(samples),len(packets))
+                await client.command('airTrackOpen',dict(common,action='watch',host=ids[0],
+                    device=peers[0]['device'],slots=4,only=True))
+                net=client.live.network
+                await wait(lambda:net.rx and net.outputs and len(client.live.connected)==2)
+                await asyncio.sleep(2)
+                assert not net.rx.aead and before==(len(samples),len(packets))
         elif op=='disconnect':
-            if not idx:
+            if relay:
+                if idx==1:
+                    await client.command('airTrackStop',dict(live=key))
+                if idx==2:
+                    start=clock()
+                    await wait(lambda:last.get('relay',{}).get('assigned') and not last['relay']['indirect'])
+                    routed=clock()
+                    await wait(lambda:samples[-1][0]>routed and sound['opus'][-1]>routed)
+                    return dict(bothWithinMs=round((clock()-start)*1000),
+                                audioGapMs=round(max((b-a for a,b in zip(sound['opus'],sound['opus'][1:]) if b>=start),default=0)*1000))
+            elif not idx:
                 for (who,_),task in list(client.live.connections.items()):
                     if who==ids[2]:task.cancel()
         elif op=='revoke':
@@ -189,7 +224,10 @@ async def main():
                 await asyncio.sleep(2)
                 assert before==(len(samples),len(sound['opus']))
             elif not idx:
-                assert set(client.live.peers)==set(client.live.sound)=={ids[1]}
+                if relay:
+                    assert set(client.live.network.members)=={ids[1]}
+                    assert not client.live.network.outputs
+                else:assert set(client.live.peers)==set(client.live.sound)=={ids[1]}
         elif op=='expired':
             paused=True
             await wait(lambda:not client.live.active)
@@ -213,10 +251,11 @@ async def main():
 asyncio.run(main())
 """
 
-def main(out, long=False):
+def main(out, long=False, relay=False):
+    script=actor.replace("RELAY_TEST",str(relay))
     length = 30 if long else 10
     manifest = json.loads((out/"manifest.json").read_text())
-    report = out/("live-long.json" if long else "live.json")
+    report = out/(("relay" if relay else "live")+("-long" if long else "")+".json")
     assert __debug__ and not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
         node = "node-v24.13.0-linux-x64.tar.xz"
@@ -232,7 +271,7 @@ def main(out, long=False):
             home = run(c, "umask 077; mktemp -d /dev/shm/altnet-names.XXXXXXXX")
             assert re.fullmatch('/dev/shm/altnet-names[.][a-zA-Z0-9]{8}', home)
             stack.callback(test["cleanup"], c, home)
-            agents.append(test["Agent"](stack, c, home, actor))
+            agents.append(test["Agent"](stack, c, home, script))
         def all_nodes(op, **data):
             print(op, flush=True)
             for i, a in enumerate(agents):
@@ -246,38 +285,53 @@ def main(out, long=False):
         all_nodes("setup",group=group)
         all_nodes("host")
         all_nodes("join")
+        if relay:time.sleep(7)
         all_nodes("silence")
         all_nodes("speak")
         time.sleep(2)
         results={}
-        for phase,seconds in [('normal',length),('pressure',4),('recovery',28),('congested',5),('clear',29),('steady',length)]:
+        phases=[('normal',length),('pressure',4),('recovery',28)]
+        if not relay or long:phases.extend([('congested',5),('clear',29)])
+        for phase,seconds in phases+[('steady',length)]:
             data=all_nodes('sample',seconds=seconds,busy=phase=='pressure',delay=phase=='congested')
             print(phase,data,flush=True)
             results[phase]=data
         counted=all_nodes('freeze')
         print('Opus blocks sent / decoded:',[r[0] for r in counted],flush=True)
-        assert counted[0][0]>3500 and counted[0]==counted[1]==counted[2]
+        assert counted[0][0]>(2350 if relay else 3500) and counted[0]==counted[1]==counted[2]
         all_nodes('resume')
-        all_nodes('disconnect')
+        if relay:time.sleep(2)
+        transition_times=all_nodes('disconnect')
         time.sleep(4)
-        results['rejoin']=all_nodes('sample',seconds=5)
+        results['rejoin']=all_nodes('sample',seconds=5,offline=relay)
         print('rejoin',results['rejoin'],flush=True)
+        if relay:
+            all_nodes("relayOnly")
+            time.sleep(3)
+            results['blind']=all_nodes('sample',seconds=6)
+            print('blind',results['blind'],flush=True)
         all_nodes('revoke')
         all_nodes('expired')
     for phase,data in results.items():
-        assert data[0]["viewers"]==2
-        for viewer in data[1:]:
+        transition=relay and phase in ("rejoin","blind")
+        if relay:
+            assert data[0]["branches"]==1 and data[2]["via"]==(phase!="rejoin")
+            if phase!="rejoin":assert data[1]["branches"]==1
+            if transition:assert data[1]['audioFps']==data[1]['fps']==0
+        assert data[0]["viewers"]==(1 if transition else 2)
+        viewers=data[2:] if transition else data[1:]
+        for viewer in viewers:
             assert viewer["audioFps"]>=46 and viewer["audioGap"]<250 and viewer["fps"]>3
-        assert set(data[1]["heights"])=={"720"}
+        if not transition:assert set(data[1]["heights"])=={"720"}
         if phase in ('pressure','congested'):assert data[2]["lastHeight"]<720
         if phase in ('clear','recovery'):assert data[2]['lastHeight']==720
-        if phase in ('normal','steady','rejoin'):
-            assert all(v["lastHeight"]==720 and v["fps"]>=22 for v in data[1:])
-    report.write_text(json.dumps(dict(package=manifest["package"],synthetic=True,network="Yggdrasil",
+        if phase in ('normal','steady','rejoin','blind'):
+            assert all(v["lastHeight"]==720 and v["fps"]>=22 for v in viewers)
+    report.write_text(json.dumps(dict(package=manifest["package"],synthetic=True,relay=relay,network="Yggdrasil",
         source="720p30 moving test pattern, Opus sine",defaultMuted=True,denyViewerMic=True,
-        opusBlocks=counted[0][0],opusIdentical=True,pinCheck=True,reconnect=True,revoke=True,lease=True,results=results),indent=2))
+        opusBlocks=counted[0][0],opusIdentical=True,pinCheck=True,reconnect=True,transition=transition_times[2],revoke=True,lease=True,results=results),indent=2))
     print("Live ok", flush=True)
 
 if __name__=="__main__":
-    assert sys.argv[2:] in ([],["--long"])
-    main(Path(sys.argv[1]).resolve(),bool(sys.argv[2:]))
+    assert set(sys.argv[2:]) <= {"--long","--relay"}
+    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv)

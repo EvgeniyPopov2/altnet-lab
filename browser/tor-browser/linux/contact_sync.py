@@ -168,7 +168,7 @@ class ReputationDelivery:
                         int(time.time()) + 28 * 86400)
             used = self.sync.mail.db.execute("SELECT COUNT(*) FROM mail WHERE slot LIKE 'rep-out-%'").fetchone()[0]
             new = sum(not self.sync.mail.has("rep-out-" + p["dev"], ident) for p in peers)
-            check(used + new <= 128)
+            check(used + new <= (256 if stream is not None else 128))
             for peer in peers:
                 self.sync.mail.put("rep-out-" + peer["dev"], peer["auth"], ident,
                                    {"id": ident, "token": token}, until, 32)

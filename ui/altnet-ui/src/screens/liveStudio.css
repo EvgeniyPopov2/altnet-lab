@@ -22,9 +22,22 @@
 .live-list summary{cursor:pointer;list-style:none}
 .live-list>div{justify-content:space-between;margin-top:8px;font-variant-numeric:tabular-nums}
 .live-studio:fullscreen{border:0;border-radius:0;background:#090c11;grid-template-rows:auto minmax(0,1fr) auto;overflow:auto}
+.live-studio:fullscreen:has(.live-share){grid-template-rows:auto auto minmax(0,1fr) auto}
 .live-studio:fullscreen .live-stage{aspect-ratio:auto}
 @container(max-width:500px){
  .live-studio .live-head{flex-wrap:wrap}
  .live-head>div{order:3;flex:1 0 100%}
  .live-actions .cm-btn.live-end{margin-left:0}
 }
+
+.live-share{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px;padding:10px 12px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:12px;font-size:13px}
+.live-share label,.live-share span{display:inline-flex;align-items:center;flex-wrap:wrap;gap:7px}
+.live-studio .live-share label{min-height:32px;cursor:pointer}
+.live-studio .live-share input[type=checkbox]{width:17px;min-width:17px;height:17px;min-height:17px;flex:0 0 17px;margin:0;accent-color:var(--beam)}
+.live-share select{font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:8px;padding:5px}
+.live-share option{color:CanvasText;background:Canvas}
+.live-share small{flex:1 0 100%;line-height:1.55;opacity:.82}
+.live-share strong{font-variant-numeric:tabular-nums}
+.live-studio .live-stage[hidden]{display:none}
+.live-studio .live-list{max-height:17rem;overflow:auto}
+.live-studio .live-list>div{flex-wrap:wrap;gap:4px}

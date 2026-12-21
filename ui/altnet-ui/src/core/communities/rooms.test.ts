@@ -22,6 +22,30 @@ function setup(role:Role){
 }
 const proposal=(epoch:number):Proposal=>({kind:"proposal",epoch,seq:123,tag,channel:1,text:"Суббота",remove:0});
 describe("Каналы по приглашению",()=>{
+  it("допускает 256 проверенных участников к распределённому показу без выдачи списка",()=>{
+    const names=Array.from({length:256},(_,i)=>(i+1).toString(16).padStart(64,"0"));
+    const contacts=names.map(id=>({...owner.contacts[0],id,fingerprint:id,
+      devices:[{...owner.contacts[0].devices[0],id:"e"+id.slice(1)}]}));
+    const host={...owner,contacts};
+    let s=emptyRooms();
+    for(const c of contacts){
+      const guest={id:c.id,device:c.devices[0].id};
+      s=applyEdit(s,host,tag,{op:"grant",peer:guest,role:"reader",chat:true});
+      s=activate(s,guest,snapshotFor(hosted(s,tag),guest));
+    }
+    const invited=hosted(s,tag).members.map(g=>g.epoch);
+    const screen={op:"screen" as const,cid:"",channel:1,party:{closed:true,choices:[],invited},
+      broadcast:{title:"Студия",source:"camera" as const,format:"720p30" as const}};
+    expect(()=>applyEdit(s,host,tag,screen)).toThrow();
+    const next=applyEdit(s,host,tag,{...screen,broadcast:{...screen.broadcast,distributed:true}});
+    const h=hosted(next,tag);
+    expect(h.cinema?.audience?.invited?.length).toBe(256);
+    for(const g of h.members){
+      const packet=snapshotFor(h,g);
+      expect(packet.cinema?.broadcast?.distributed).toBe(true);
+      expect(packet.cinema?.audience?.invited).toBeUndefined();
+    }
+  });
   it("подписывает описание эфира без адреса источника и скрывает приглашения и отозванные сеансы",()=>{
     let s=applyEdit(setup("reader"),owner,tag,{op:"grant",peer,role:"reader",chat:true});
     const epoch=hosted(s,tag).members[0].epoch;
@@ -33,6 +57,10 @@ describe("Каналы по приглашению",()=>{
     expect(()=>applyEdit(s,owner,tag,{...screen,party:{...screen.party,invited:[epoch+1]}})).toThrow();
     const forged={...broadcast,url:"https://other.invalid"};
     expect(()=>applyEdit(s,owner,tag,{...screen,broadcast:forged})).toThrow();
+    const next=applyEdit(s,owner,tag,{...screen,broadcast:{...broadcast,distributed:true}});
+    const preview=snapshotFor(hosted(next,tag),peer);
+    expect(preview.cinema?.broadcast?.distributed).toBe(true);
+    expect(()=>parsePacket({...preview,cinema:{...preview.cinema,broadcast:{...broadcast,distributed:false}}})).toThrow();
     s=applyEdit(s,owner,tag,screen);
     const h=hosted(s,tag),packet=snapshotFor(h,peer);
     expect(packet.cinema?.broadcast).toEqual(broadcast);

@@ -15,6 +15,7 @@ export function receivedBoard(store:Store|undefined,row:Community){
 export function useChannels({owner,profile,scope,rows}:Pick<CommunitiesBase,"owner"|"profile"|"scope"|"rows">){
   const [sample,set]=useState<{scope:string;state?:Store}>();
   const {status,refresh}=useMailboxStatus(!!owner&&profile==="anon",owner?.revision);
+  const cursor=useRef(0);
   const seen=useRef(new Set<string>());
   const id=owner?.id;
   useEffect(()=>{
@@ -60,8 +61,12 @@ export function useChannels({owner,profile,scope,rows}:Pick<CommunitiesBase,"own
       if(!id||!live)return;
       // По одному локальному сохранению. Отказ одного маршрута не останавливает остальные.
       // Отключённый владелец не блокирует постановку копий в очередь.
-      for(const s of [...keepers,...queue]){
+      // После очередного обновления доски продолжаем обход с прежнего места.
+      const pending=[...keepers,...queue];
+      for(let index=0;index<pending.length;index++){
         if(!live)return;
+        const s=pending[cursor.current%pending.length];
+        cursor.current=(cursor.current+1)%pending.length;
         try{
           await accountService.rooms(profile,id,{op:"sync",tag:s.tag,...("root" in s?{root:s.root,host:false}:{host:s.host}),peer:{id:s.id,device:s.device}});
         }catch{ /* Очередь остаётся зашифрованной до возврата маршрута. */ }

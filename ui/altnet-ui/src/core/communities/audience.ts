@@ -23,7 +23,7 @@ export function checkPulse(p:Pulse){
   requireValue(integer(p.session,1)&&integer(p.seq,1)&&typeof p.here==="boolean"&&typeof p.air==="boolean");
   ballot(p,4);
 }
-export function checkAudience(h:Audience,local:boolean){
+export function checkAudience(h:Audience,local:boolean,distributed=false){
   fields(h,["closed","choices","seats","counts",...(local?["invited"]:[])]);
   requireValue(typeof h.closed==="boolean"&&Array.isArray(h.choices)&&[0,2,3,4].includes(h.choices.length)&&
     Array.isArray(h.counts)&&h.counts.length===h.choices.length&&h.counts.every(n=>integer(n)&&n<=33)&&
@@ -32,7 +32,7 @@ export function checkAudience(h:Audience,local:boolean){
   requireValue(new Set(h.choices.map(c=>c.cid)).size===h.choices.length);
   if(local){
     const list=h.invited;
-    requireValue(Array.isArray(list)&&(h.closed?list.length>0&&list.length<=32:!list.length)&&
+    requireValue(Array.isArray(list)&&(h.closed?list.length>0&&list.length<=(distributed?256:32):!list.length)&&
       list.every(n=>integer(n,1))&&new Set(list).size===list.length,"Выберите приглашённых зрителей.");
   }
   for(const s of h.seats){
@@ -61,9 +61,9 @@ export function arrive(h:Audience,epoch:number,name:string,id:string,p:Presence,
     emote:react?p.emote:old?.emote??-1,when:react?p.when:old?.when??0,
     mic:auto||!!old?.mic,camera:auto||!!old?.camera}],now);
 }
-export function createAudience(p:Party,name:string,now:number){
+export function createAudience(p:Party,name:string,now:number,distributed=false){
   const h=arrive({...p,seats:[],counts:[]},0,name,"",emptyPresence,now);
-  checkAudience(h,true);
+  checkAudience(h,true,distributed);
   return h;
 }
 // До согласия на разговор не передаём постоянный идентификатор участника.

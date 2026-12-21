@@ -5,7 +5,7 @@ import {parseSiteRoot} from "../sites/siteCid";
 
 // Время ведущего относится к текущему кадру, независимо от номера доставки ленты.
 export type Clock={ms:number;rate:number;running:boolean};
-export type Broadcast={title:string;source:TrackSource;format:TrackFormat};
+export type Broadcast={distributed?:true;title:string;source:TrackSource;format:TrackFormat};
 export type Screening=Clock&{broadcast?:Broadcast;audience?:Audience;channel:number;cid:string;session:number;stamp:number};
 export type CinemaEdit=
   | {op:"screen";broadcast?:Broadcast;channel:number;cid:string;party?:Party}
@@ -18,7 +18,7 @@ export type Watching=WatchRequest&{session:number};
 export const lease=75000;
 export function checkScreening(s:Screening,channels:{id:number}[],seq:number,local=false){
   fields(s,[...("broadcast" in s?["broadcast"]:[]),"session","channel","cid","ms","rate","running","stamp",...("audience" in s?["audience"]:[])]);
-  if("audience" in s){requireValue(s.audience);checkAudience(s.audience,local);}
+  if("audience" in s){requireValue(s.audience);checkAudience(s.audience,local,s.broadcast?.distributed);}
   requireValue(Number.isSafeInteger(s.session)&&s.session>0&&s.session<=seq&&
     Number.isSafeInteger(s.stamp)&&s.stamp>0&&s.stamp<=seq&&
     channels.some(c=>c.id===s.channel)&&typeof s.running==="boolean"&&
@@ -26,7 +26,8 @@ export function checkScreening(s:Screening,channels:{id:number}[],seq:number,loc
   if("broadcast" in s){
     const b=s.broadcast;
     requireValue(b&&s.cid===""&&s.ms===0&&s.rate===1&&s.audience&&!s.audience.choices.length);
-    fields(b,["source","title","format"]);
+    fields(b,["source","title","format",...("distributed" in b?["distributed"]:[])]);
+    requireValue(!("distributed" in b)||b.distributed===true);
     boundedText(b.title,60,"Название трансляции");
     requireValue(["screen","camera"].includes(b.source)&&["720p30","720p60","1080p30","1080p60"].includes(b.format));
   }else parseSiteRoot(s.cid);
@@ -40,7 +41,7 @@ export function position(s:Screening,duration:number,now=Date.now()){
 export function updateScreening(previous:Screening|undefined,action:CinemaEdit,seq:number,stamp:number,host="Ведущий"):Screening|undefined{
   if(action.op==="screen"){
     requireValue(!previous||!live(previous,stamp),"Завершите текущий сеанс.");
-    const audience=action.party?createAudience(action.party,host,stamp):undefined;
+    const audience=action.party?createAudience(action.party,host,stamp,action.broadcast?.distributed):undefined;
     return {...(action.broadcast?{broadcast:action.broadcast}:{}),...(audience?{audience}:{}),cid:action.cid,channel:action.channel,session:seq,stamp,ms:0,rate:1,running:false};
   }
   requireValue(previous&&previous.session===action.session,"Сеанс уже завершён.");

@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import re
+import runpy
 import select
 import struct
 import subprocess
@@ -250,6 +251,7 @@ class Live:
         self.sound = {}
         self.connections = {}
         self.error = ""
+        self.network = None
 
     def job(self, coro):
         task = asyncio.create_task(coro)
@@ -259,6 +261,9 @@ class Live:
 
     def close(self):
         self.active = None
+        if self.network:
+            self.network.close()
+            self.network = None
         for task in tuple(self.tasks):
             if task is not asyncio.current_task():
                 task.cancel()
@@ -290,10 +295,15 @@ class Live:
             self.host = action == "host"
             if self.host:
                 self.allowed = self.permitted(arg["allow"])
+                self.checked = time.monotonic()
                 check(self.allowed)
             else:
                 self.owner = arg["host"]
                 check(self.owner in self.lobby.known and self.lobby.known[self.owner][0]["device"] == arg["device"])
+            if arg.get("distributed") is True:
+                factory = runpy.run_path(str(Path(__file__).with_name("air_relay.py")))["Network"]
+                self.network = factory(self, lambda cap: Viewer(self.track, cap), layers,
+                                       arg.get("slots", 0), not arg.get("only", False), key)
             self.active, self.seen = key, time.monotonic()
             self.limit, self.busy = limit, False
             self.mic, self.error = None, ""
@@ -302,9 +312,11 @@ class Live:
             self.engines = {}
             self.silent = self.muted = True
             self.job(self.guard())
+            if self.network:
+                self.network.start()
             if self.host:
                 self.job(self.produce(arg.get("accelerate") is True))
-            else:
+            elif not self.network:
                 self.job(self.connect("audio"))
                 self.job(self.connect("video"))
             return {"live": key}
@@ -329,7 +341,14 @@ class Live:
             return {}
         check(op == "airTrackPoll")
         if self.host:
-            self.allowed &= self.permitted(arg["allow"])
+            if "allow" in arg or not self.network:
+                self.allowed &= self.permitted(arg["allow"])
+                self.checked = time.monotonic()
+                if self.network:
+                    self.network.revoke(self.allowed)
+            elif time.monotonic()-self.checked > 3:
+                self.close()
+                raise ValueError("Истекло подтверждение прав.")
             for (who, _), task in list(self.connections.items()):
                 if not any(who == i for i, _ in self.allowed):
                     task.cancel()
@@ -346,7 +365,8 @@ class Live:
                 "video":self.preview.level is not None if self.host else "video" in self.connected,
                 "gpu":any(self.engines.values()), "level":self.preview.level,
                 "viewers":[{"id":who, "level":peer.level, "fps":peer.fps, "kbps":peer.kbps,
-                            "audio":who in self.sound} for who, peer in self.peers.items()]}
+                            "audio":who in self.sound} for who, peer in self.peers.items()],
+                **(self.network.status() if self.network and arg.get("stats") is not False else {})}
 
     async def guard(self):
         try:
@@ -359,6 +379,9 @@ class Live:
                 self.close()
 
     async def serve(self, sender, packet, reader, writer):
+        if self.network:
+            await self.network.serve(sender, packet, reader, writer)
+            return
         who, part = sender["id"], packet["part"]
         check(self.active and self.host and any(who == i for i, _ in self.allowed) and self.lobby.route_current()
               and packet == {"live":self.active, "source":self.source, "format":self.fmt,
@@ -452,6 +475,8 @@ class Live:
             while True:
                 pcm = await pulse.read()
                 data = codec.encode(self.lobby.session.noise.process(pcm))
+                if self.network:
+                    self.network.publish(5, 0, False, data)
                 for queue in self.sound.values():
                     if queue.full():
                         queue.get_nowait()
@@ -597,7 +622,13 @@ class Live:
                 self.engines[level] = bool(flags & 2)
                 requests = {p:p.choose(now, pressure)
                             for p in self.peers.values()}
-                target = layers(requests.values() or [self.preview.quality.observe(now < pressure, now)])
+                if self.network:
+                    self.network.since = pressure
+                    target = layers(self.network.demand)
+                    if n and level in self.network.demand:
+                        self.network.publish(level, stamp, key, data)
+                else:
+                    target = layers(requests.values() or [self.preview.quality.observe(now < pressure, now)])
                 for peer, wanted in requests.items():
                     if target[wanted] == level:
                         peer.put(level, stamp, data, key)
@@ -605,6 +636,9 @@ class Live:
                     self.preview.put(level, stamp, data, key)
                 new_mask = sum(1 << v for v in set(target.values()))
                 force = any(p.queue.need_key for p in self.peers.values()) and now-last_key > .5
+                if self.network and self.network.forced and now-last_key > .5:
+                    force = True
+                    self.network.forced = False
                 if mask != new_mask or force:
                     if force:
                         last_key = now

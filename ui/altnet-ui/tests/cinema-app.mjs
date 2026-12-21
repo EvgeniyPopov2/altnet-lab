@@ -81,7 +81,8 @@ try{
           if(op==="airTrackPoll"){
             window.livePrefs=arg;
             return {frames:[{data:window.testFrame,ms:Math.round(performance.now())}],audio:true,video:true,level:2,
-              viewers:arg.allow.map(v=>({...v,level:2,kbps:258,fps:15})),mic:!!window.liveSession?.mic};
+              relay:{branches:i?0:1,slots:i?window.liveSession?.slots:4,assigned:true,indirect:!!i,waiting:0,capacity:256},
+              viewers:(window.liveSession?.allow??[]).map(v=>({...v,level:2,kbps:258,fps:15})),mic:!!window.liveSession?.mic};
           }
         }
         if(op==="airEndpoint")return {device:arg.device,address:"200::"+(i+1),certificate:btoa(String(i).repeat(160))};
@@ -320,6 +321,8 @@ try{
   assert.equal(await c.locator("[data-live-open]").count(),0);
   assert.equal(await b.locator("[data-live-mic]").count(),0);
   assert.equal(await host.evaluate(()=>window.liveSession.allow.length),1);
+  assert.equal(await host.evaluate(()=>window.liveSession.distributed),true);
+  assert.equal(await b.evaluate(()=>window.liveSession.slots),0);
   await host.locator("[data-live-mic]").click();
   await host.locator('[data-live-mic][aria-pressed=true]').waitFor();
   await b.getByLabel("Качество просмотра").selectOption("2");
@@ -332,6 +335,22 @@ try{
   assert(await b.locator("[data-live-panel]").evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.clientWidth<=390));
   await screen(b,"live-mobile");
   await b.setViewportSize({width:1360,height:910});
+  await b.locator("[data-live-stop]").click();
+  await b.getByLabel("Раздача потока").selectOption("2");
+  await b.getByLabel("Только раздача").check();
+  await b.setViewportSize({width:390,height:844});
+  await b.locator("[data-live-panel]").scrollIntoViewIfNeeded();
+  assert(await b.locator("[data-live-panel]").evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.clientWidth<=390));
+  await screen(b,"relay-choice");
+  await b.locator("[data-live-open]").click();
+  await b.locator("[data-live-stop]").waitFor();
+  assert.equal(await b.evaluate(()=>window.liveSession.slots),2);
+  assert.equal(await b.evaluate(()=>window.liveSession.only),true);
+  assert(!await b.locator(".live-stage").isVisible());
+  await b.locator(".live-share strong").waitFor();
+  await screen(b,"relay-only");
+  await b.setViewportSize({width:1360,height:910});
+  assert.equal(await b.locator("[data-live-mic]").count(),0);
   await b.locator("[data-live-stop]").click();
   await host.locator("[data-live-stop]").click();
   for(const p of [host,b]){
@@ -364,7 +383,7 @@ try{
   await host.locator("[data-video-player]").waitFor({state:"detached"});
   await Promise.all(deliveries.values());
   assert.deepEqual(errors,[]);
-  writeFileSync(join(dir,"cinema-app.json"),JSON.stringify({windows:3,livePanel:true,closed:true,open:true,reactions:true,ballot:true,permissions:true,airUi:true,sent,explicitJoin:true,personalPause:true,seek:true,resync:true,stop:true,background:true,profileSwitch:true,drag:true,volume:true,fullWindow:true},null,2));
+  writeFileSync(join(dir,"cinema-app.json"),JSON.stringify({windows:3,livePanel:true,relayOptIn:true,relayOnly:true,closed:true,open:true,reactions:true,ballot:true,permissions:true,airUi:true,sent,explicitJoin:true,personalPause:true,seek:true,resync:true,stop:true,background:true,profileSwitch:true,drag:true,volume:true,fullWindow:true},null,2));
   console.log("Проверены кинозал, два зрителя, переключение раздела и профиля",sent);
 }catch(e){
   console.log(errors.slice(0,3));

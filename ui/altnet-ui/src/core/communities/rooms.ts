@@ -138,7 +138,7 @@ export function checkedStore(store:Store):Store{
   const tags=new Set<string>(),keys=new Set<string>();
   for(const h of store.hosted){
     fields(h,["tag","seq","members","channels","posts",...("cinema" in h?["cinema"]:[])]);
-    requireValue(tagId(h.tag)&&!tags.has(h.tag)&&number(h.seq)&&Array.isArray(h.members)&&h.members.length<=128);
+    requireValue(tagId(h.tag)&&!tags.has(h.tag)&&number(h.seq)&&Array.isArray(h.members)&&h.members.length<=256);
     tags.add(h.tag);
     checkContent(h,"moderator",true);
     if("cinema" in h){requireValue(h.cinema);checkScreening(h.cinema,h.channels,h.seq,true);}
