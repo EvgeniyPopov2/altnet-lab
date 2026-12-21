@@ -345,6 +345,7 @@ class Member:
         self.grade = 2
         self.ready = None
         self.better = 0.
+        self.distant = False
 
 
 class VideoCredit:
@@ -432,7 +433,8 @@ class Output:
         if not self.mask & bit:
             return
         if self.size+len(record) > 256*1024 or len(self.frames) >= 12:
-            self.slow = time.monotonic()+1.1
+            if "video" in self.tasks or not self.delivery:
+                self.slow = time.monotonic()+1.1
             self.reset_video()
         if key:
             self.wait_key &= ~bit
@@ -651,7 +653,18 @@ class Network:
             if ceilings[child] > quality.level:
                 quality.level = ceilings[child]
                 quality.last_change = now
-        targets = {i:self.members[i].quality.choose(now, pressure[i]) for i in routes if self.members[i].view}
+        targets = {}
+        for i in routes:
+            m = self.members[i]
+            if not m.view:
+                continue
+            q = m.quality.quality
+            if m.distant and q.level and m.fps < (0,16,10,8,5)[q.level]:
+                # До первых кадров и при отставании декодера не наращиваем
+                # поток по одному лишь отсутствию жалобы на перегрузку.
+                q.last_pressure = now
+                m.quality.healthy = None
+            targets[i] = m.quality.choose(now, pressure[i])
         mapping = self.layers(targets.values())
         selected = {i:mapping[v] for i,v in targets.items()}
         self.demand = set(selected.values()) or {0}
@@ -738,6 +751,7 @@ class Network:
                 if first and view and time.monotonic()-sent > .20:
                     # Оставляем место звуку при первом заполнении длинного пути.
                     # Обычный регулятор дальше пробует вернуть исходное качество.
+                    member.distant = True
                     q = member.quality.quality
                     q.level = max(2,q.level)
                     q.last_change = time.monotonic()

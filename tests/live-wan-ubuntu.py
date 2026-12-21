@@ -107,6 +107,7 @@ async def run(cfg,root,stack):
         # Второй зритель должен закончить замеры до выхода первого.
         assert await slot("finish",timeout=150)
     finally:
+        stage("last seconds "+json.dumps([r[:3] for r in peer.trace[-35:]]))
         await peer.close()
     stop()
     assert not Path("/sys/class/net/tun0").exists()

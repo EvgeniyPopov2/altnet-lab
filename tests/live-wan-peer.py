@@ -35,6 +35,8 @@ class Peer:
         self.options=dict(live=LIVE,source="screen",format="720p30",accelerate=True,distributed=True)
         self.promoted=None
         self.max_branches=0
+        self.trace=[]
+        self.next_trace=0
         tone=struct.pack("<960h",*(int(5900*math.sin(2*math.pi*550*i/48000)) for i in range(960)))
         class TestAudio:
             def __init__(this,playback=True):
@@ -102,6 +104,13 @@ class Peer:
                 assert not reply["error"]
                 route=reply["relay"]
                 self.max_branches=max(self.max_branches,route["branches"])
+                if clock()>=self.next_trace:
+                    self.next_trace=clock()+1
+                    net=self.live.network
+                    edges=[[e.mask,len(e.frames),int(e.slow>clock()),len(e.tasks)] for e in net.outputs.values()]
+                    self.trace.append([net.selected,len(self.frames),len(self.sound),round(net.delivery.lag*1000),
+                                       round(net.delivery.rate/1000),edges])
+                    self.trace=self.trace[-70:]
                 if route["switched"] and self.promoted is None:self.promoted=clock()
                 for packet in reply["frames"]:
                     for frame in decoder.decode(av.Packet(base64.b64decode(packet["data"]))):
@@ -161,6 +170,7 @@ async def actor():
                     result=client.client.me
                 elif op=="start":result=await client.start(q["group"])
                 elif op=="tree":result=client.verify_tree(q["direct"])
+                elif op=="trace":result=client.trace
                 elif op=="clock":result=time.time_ns()
                 elif op=="cut":result=await client.cut((q["at"]-time.time_ns())/1e9)
                 else:raise ValueError()

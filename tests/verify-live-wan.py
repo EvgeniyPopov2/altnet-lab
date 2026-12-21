@@ -115,6 +115,13 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
             assert len({v[k] for v in group})==5
         event("distinctEndpoints",5)
         for agent in agents:assert check_reply(agent.call("start",group=group))
+        def diagnostics():
+            for i,a in enumerate(agents,1):
+                try:
+                    rows=check_reply(a.call('trace'))
+                    (folder/f'node{i}.json').write_text(json.dumps(rows))
+                except Exception:pass
+        stack.callback(diagnostics)
         offer("link",local)
         assert all(wait("ready",210))
         event("before",check_reply(agents[0].call("tree",direct=False)))
