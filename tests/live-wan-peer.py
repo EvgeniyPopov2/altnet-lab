@@ -144,7 +144,7 @@ class Peer:
         net=self.live.network
         assert len(net.outputs)==1 and net.rx and not net.rx.aead and not self.frames and not self.sound
         assert net.delivery.rate and set(next(iter(net.outputs.values())).tasks)=={"video","audio"}
-        mark=time.time_ns()
+        mark=time.monotonic_ns()
         await self.client.command("airTrackStop",dict(live=LIVE))
         assert not self.live.active
         return dict(at=mark,blind=True)
@@ -173,8 +173,8 @@ async def actor():
                 elif op=="start":result=await client.start(q["group"])
                 elif op=="tree":result=client.verify_tree(q["direct"])
                 elif op=="trace":result=client.trace
-                elif op=="clock":result=time.time_ns()
-                elif op=="cut":result=await client.cut((q["at"]-time.time_ns())/1e9)
+                elif op=="clock":result=time.monotonic_ns()
+                elif op=="cut":result=await client.cut((q["at"]-time.monotonic_ns())/1e9)
                 else:raise ValueError()
             except Exception as exc:
                 result=dict(error=type(exc).__name__,lines=[x.lineno for x in traceback.extract_tb(exc.__traceback__)])

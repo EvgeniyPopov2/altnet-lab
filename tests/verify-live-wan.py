@@ -144,9 +144,6 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
         assert data["cut"]["skewMs"]+data["cut"]["uncertaintyMs"]<100
         assert data["before"]["branches"]==data["after"]["branches"]==2
         for report in reports:
-            assert report["switches"]==1 and report["rx"]>65536 and report["tx"]>0
-            for key in ("before","after"):
-                sec,frames,hd,last,audio,gap_audio,gap_video=report[key]
-                assert sec==12 and frames>=sec*3 and audio>=sec*40
+            viewer["check_media"](report)
     data["verified"]=True
     (folder/"wan.json").write_text(json.dumps(data,indent=2))

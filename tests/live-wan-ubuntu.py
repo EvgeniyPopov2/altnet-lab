@@ -32,6 +32,15 @@ def gap(times):
     return round(max(b-a for a,b in zip(times,times[1:]))*1000)
 
 
+def check_media(report):
+    assert report["switches"]==1 and report["rx"]>65536 and report["tx"]>0
+    for key in ("before","after"):
+        sec,frames,hd,last,audio,gap_audio,gap_video=report[key]
+        assert sec==12 and frames>=sec*3 and audio>=sec*40
+        assert hd<=frames and last in (144,180,360,540,720)
+        assert 0<gap_audio<=sec*1000 and 0<gap_video<=sec*1000
+
+
 def sample(peer,end,seconds=12):
     frames=[(t,h) for t,h in peer.frames if end-seconds<t<=end]
     audio=[t for t in peer.sound if end-seconds<t<=end]
@@ -124,6 +133,7 @@ async def run(cfg,root,stack):
         assert await slot("liveReport",result)
         # Второй зритель должен закончить замеры до выхода первого.
         assert await slot("finish",timeout=150)
+        check_media(result)
     finally:
         stage("last seconds "+json.dumps([r[:3] for r in peer.trace[-35:]]))
         await peer.close()
