@@ -221,7 +221,7 @@ export class TrackDisplay {
   private pressureUntil=0;
   get busy(){return performance.now()<this.pressureUntil;}
   readonly info:TrackInfo;
-  constructor(info:TrackInfo, failed:()=>void, resized?:(height:number)=>void) {
+  constructor(info:TrackInfo, failed:()=>void, resized?:(height:number)=>void, hardwareAcceleration:HardwareAcceleration="no-preference") {
     this.info=info;
     const [width,height]=trackFormats[info.format];
     this.canvas.width=width;this.canvas.height=height;
@@ -248,12 +248,13 @@ export class TrackDisplay {
       // Сетевой пакет может содержать несколько разных кадров. Даём каждому
       // отдельное обновление экрана, ограничивая задержку и число живых кадров.
       const capacity=w<=640?8:3;
+      if(this.pictures.length>=capacity&&hardwareAcceleration!=="no-preference")this.pressureUntil=performance.now()+500;
       while(this.pictures.length>=capacity) this.pictures.shift()!.frame.close();
       this.pictures.push({frame,received:performance.now()});
       if(!this.animation) this.animation=requestAnimationFrame(present);
     }});
     this.decoder.ondequeue=()=>this.decodePending();
-    this.decoder.configure({codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true});
+    this.decoder.configure({codec:"vp8",codedWidth:width,codedHeight:height,optimizeForLatency:true,hardwareAcceleration});
   }
   append(frames:Packet[]) {
     for(const f of frames){

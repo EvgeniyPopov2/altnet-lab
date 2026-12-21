@@ -8,6 +8,7 @@ import type {Community} from "../core/communities/directory";
 import {live,type WatchRequest} from "../core/communities/cinema";
 import {accountService} from "../core/identity/accountService";
 import "./cinema.css";
+import LiveStudio from "./LiveStudio";
 
 export default function CinemaLobby({hub,row,channel,watch}:{hub:Communities;row:Community;channel:Channel;watch:(r:WatchRequest)=>void}){
   const [cid,choose]=useState(row.movie?row.cid:"");
@@ -41,7 +42,13 @@ export default function CinemaLobby({hub,row,channel,watch}:{hub:Communities;row
   },[expanded,profile,ownerId,admin]);
   if(!state||!owner||!row.joined)return null;
   const target={scope,server:row.id,tag:row.tag,channel:channel.id};
+  const recipients=room?.members.filter(g=>g.chat!==undefined&&canRead(g.role,channel)&&
+    active(owner.contacts.find(p=>p.id===g.id),g)&&streamFor(state,row.tag,g,true)?.epoch===g.epoch)??[];
+  const studio=profile==="fast"&&window.altNetVoice?.air&&
+    <LiveStudio key={scope+row.tag+(liveFilm?.session??"setup")} owner={owner} tag={row.tag} channel={channel}
+      leader={!!admin} host={row.person} device={letter?.device} members={recipients} film={liveFilm}/>;
   if(liveFilm&&liveFilm.channel===channel.id){
+    if(liveFilm.broadcast)return admin||board?.chat!==undefined?studio:null;
     if(!admin&&(!letter||!board||board.chat===undefined))return null;
     return <aside className="cinema-lobby" data-cinema-live>
       <UsersRound/><div><strong>Кинозал · {liveFilm.running?"Идёт показ":"На паузе"}</strong>
@@ -59,9 +66,7 @@ export default function CinemaLobby({hub,row,channel,watch}:{hub:Communities;row
     </aside>;
   }
   if(!admin||!room||liveFilm)return null;
-  const recipients=room.members.filter(g=>g.chat!==undefined&&canRead(g.role,channel)&&
-    active(owner.contacts.find(p=>p.id===g.id),g)&&streamFor(state,row.tag,g,true)?.epoch===g.epoch);
-  return <details className="cinema-start" onToggle={e=>toggle(e.currentTarget.open)}>
+  return <>{studio}<details className="cinema-start" onToggle={e=>toggle(e.currentTarget.open)}>
     <summary><Clapperboard size={17}/>Кинозал <small>#{channel.name}</small></summary>
     {recipients.length?<form onSubmit={e=>{e.preventDefault();
       try{
@@ -103,5 +108,5 @@ export default function CinemaLobby({hub,row,channel,watch}:{hub:Communities;row
       <button className="cm-btn cm-primary" disabled={!cid.trim()}><Play size={15}/>Начать показ</button>
       {error&&<p role="alert">{error}</p>}
     </form>:<p>Для совместного просмотра включите групповой чат с автодоставкой хотя бы одному участнику этого канала и отправьте приглашение.</p>}
-  </details>;
+  </details></>;
 }

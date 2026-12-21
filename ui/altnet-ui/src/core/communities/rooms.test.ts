@@ -22,6 +22,26 @@ function setup(role:Role){
 }
 const proposal=(epoch:number):Proposal=>({kind:"proposal",epoch,seq:123,tag,channel:1,text:"Суббота",remove:0});
 describe("Каналы по приглашению",()=>{
+  it("подписывает описание эфира без адреса источника и скрывает приглашения и отозванные сеансы",()=>{
+    let s=applyEdit(setup("reader"),owner,tag,{op:"grant",peer,role:"reader",chat:true});
+    const epoch=hosted(s,tag).members[0].epoch;
+    s=activate(s,peer,snapshotFor(hosted(s,tag),peer));
+    const broadcast={title:"Студия",source:"screen" as const,format:"720p30" as const};
+    const screen={op:"screen" as const,cid:"",channel:1,broadcast,party:{closed:true,invited:[epoch],choices:[]}};
+    expect(()=>applyEdit(s,owner,tag,{...screen,cid:owner.showcase!.items[0].cid})).toThrow();
+    expect(()=>applyEdit(s,owner,tag,{...screen,party:undefined})).toThrow();
+    expect(()=>applyEdit(s,owner,tag,{...screen,party:{...screen.party,invited:[epoch+1]}})).toThrow();
+    const forged={...broadcast,url:"https://other.invalid"};
+    expect(()=>applyEdit(s,owner,tag,{...screen,broadcast:forged})).toThrow();
+    s=applyEdit(s,owner,tag,screen);
+    const h=hosted(s,tag),packet=snapshotFor(h,peer);
+    expect(packet.cinema?.broadcast).toEqual(broadcast);
+    expect(packet.cinema?.audience?.invited).toBeUndefined();
+    expect(()=>parsePacket({...packet,cinema:{...packet.cinema,broadcast:{...broadcast,source:"remote"}}})).toThrow();
+    expect(()=>parsePacket({...packet,cinema:{...packet.cinema,broadcast:{...broadcast,format:"8k"}}})).toThrow();
+    s=applyEdit(s,owner,tag,{op:"grant",peer,role:"removed"});
+    expect(snapshotFor(hosted(s,tag),peer).cinema).toBeUndefined();
+  });
   it("передаёт часы только участникам канала с автодоставкой и отвергает подмену сеанса",()=>{
     let s=applyEdit(setup("reader"),owner,tag,{op:"grant",peer,role:"reader",chat:true});
     const screen={op:"screen" as const,cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq",channel:1};

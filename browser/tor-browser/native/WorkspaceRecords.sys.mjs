@@ -816,7 +816,7 @@ async function airCommand(msg, op, raw, internal=false) {
       if (starting) current.active=previousActive;
       return {airError:result.error};
     }
-    if (result.value && Object.hasOwn(result.value,"room")) current.active=!!result.value.room;
+    if (result.value && Object.hasOwn(result.value,"room")) current.active=!!(result.value.room||result.value.liveActive);
     if(anonymous)current.speakingSession=op!=="anonLeave"&&
       ["accepted","connecting","ringing","connected","reconnecting"].includes(result.value?.phase);
     if(op==="airEnable"){

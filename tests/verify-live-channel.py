@@ -1,0 +1,283 @@
+"""Изолированная проверка установленного прямого эфира с двумя зрителями. Только на трёх ВМ стенда.
+Сигналы и медиа идут через tun0 между одноразовыми участниками. Координатор
+передаёт публичные карточки стенда и моделирует проверенные правила интерфейса.
+Физические микрофоны, камеры, динамики и личные учётные записи не используются.
+"""
+from pathlib import Path
+from contextlib import ExitStack, closing
+import json
+import re
+import runpy
+import sys
+import time
+import tempfile
+
+test = runpy.run_path(str(Path(__file__).with_name("verify-network-names.py")))
+run = test["run"]
+actor = test["intro"] + r"""
+import asyncio, math, secrets, struct, traceback, subprocess, hashlib
+import av, base64
+os.environ.update(HOME=os.getcwd(),TMPDIR=os.getcwd(),XDG_DATA_HOME=os.getcwd())
+import voice_transport as voice, contact_air as air
+clock=time.monotonic
+sound={}
+packets=[]
+frozen=False
+class Meter(voice.Opus):
+    def encode(self,pcm):
+        packet=super().encode(pcm)
+        packets.append(packet)
+        return packet
+    def decode(self,packet):
+        pcm=super().decode(packet)
+        packets.append(packet)
+        return pcm
+voice.Opus=Meter
+class Tone:
+    def __init__(self,playback=True):
+        self.deadline=0
+    async def read(self):
+        self.deadline=max(clock(),self.deadline+.02)
+        await asyncio.sleep(max(0,self.deadline-clock()))
+        if frozen:await asyncio.Future()
+        return wave
+    async def play(self,data):
+        if max(memoryview(data).cast('h'))>300:
+            sound.setdefault('opus',[]).append(clock())
+    def mute(self):self.deadline=0
+    def close(self):pass
+
+voice.Pulse=Tone
+async def wait(test,limit=20):
+    end=clock()+limit
+    while not test():
+        assert clock()<end
+        await asyncio.sleep(.05)
+
+async def main():
+    global wave
+    client=air.Lobby(voice)
+    client.next_bridge_lease=float('inf')
+    key='c123456789012345:123'
+    common=dict(live=key,source='screen',format='720p30',accelerate=True)
+    allow=[]
+    samples=[]
+    last={}
+    busy=False
+    paused=False
+    delayed=False
+    process=None
+    async def renew():
+        decoder=av.CodecContext.create('vp8','r')
+        decoder.thread_count=2
+        while True:
+            if client.live.active and not paused:
+                report=await client.command('airTrackPoll',dict(live=key,allow=allow,busy=busy))
+                for f in report.pop('frames'):
+                    for frame in decoder.decode(av.Packet(base64.b64decode(f['data']))):
+                        samples.append((clock(),frame.height))
+                last.update(report)
+            await asyncio.sleep(.018)
+    pulse=asyncio.create_task(renew())
+    async def step(q):
+        global wave,frozen
+        nonlocal ids,peers,idx,allow,busy,paused,process,delayed
+        op=q["op"]
+        if op=='new':
+            idx=q['i']
+            wave=struct.pack('<960h',*(int(5900*math.sin(2*math.pi*(400+idx*150)*n/48000)) for n in range(960)))
+            client.me=dict(client.address(secrets.token_hex(32)),id=secrets.token_hex(32),name="Hall "+str(idx+1))
+            return client.me
+        elif op=='setup':
+            peers=q['group']
+            ids=[p['id'] for p in peers]
+            client.known={v['id']:air.member(v) for v in peers if v!=client.me}
+            client.server=await asyncio.start_server(client.receive,sock=client.bound(None,air.SIGNAL_PORT,True),
+                ssl=air.tls(client.pair,True,[d for _,d in client.known.values()]),
+                ssl_handshake_timeout=3,limit=air.LIMIT+4,backlog=8)
+            allow=[dict(id=v['id'],device=v['device'],epoch=123) for v in peers[1:]]
+            if idx==2:
+                # Model a congested video return path only, leaving the independent
+                # audio connection and the rest of the machine's traffic untouched.
+                read_video=client.live.read_video
+                async def constrained(reader,writer):
+                    class DelayedAck:
+                        def write(self,data):self.data=data
+                        async def drain(self):
+                            if delayed:await asyncio.sleep(.105)
+                            writer.write(self.data)
+                            await writer.drain()
+                    return await read_video(reader,DelayedAck())
+                client.live.read_video=constrained
+        elif op=='host':
+            if not idx:
+                os.mkfifo('source.y4m')
+                process=await asyncio.create_subprocess_exec('/usr/bin/ffmpeg','-nostdin','-v','error',
+                    '-y','-re','-f','lavfi','-i','testsrc2=size=1280x720:rate=30','-f','yuv4mpegpipe','source.y4m')
+                async def source():
+                    return 'yuv4mpegpipe','source.y4m',{}
+                client.live.input=source
+                await client.command('airTrackOpen',dict(common,action='host',allow=allow))
+                assert client.live.mic is None
+                await wait(lambda:samples or client.live.error)
+                assert samples,client.live.error
+                await client.command('airTrackOpen',dict(live=key,action='mic'))
+        elif op=='join':
+            if idx:
+                bad=dict(common,host=ids[0],device=peers[1]['device'],action='watch')
+                try:
+                    await client.command('airTrackOpen',bad)
+                    assert False
+                except ValueError:pass
+                await client.command('airTrackOpen',dict(bad,device=peers[0]['device']))
+                try:
+                    await client.command('airTrackOpen',dict(live=key,action='mic'))
+                    assert False
+                except ValueError:pass
+                await wait(lambda:len(samples)>4 and len(sound.get('opus',[]))>10)
+        elif op=='silence':
+            if not idx:
+                await client.command('airTrackStop',dict(live=key,action='mute'))
+            await asyncio.sleep(.8)
+            assert not client.live.mic and not last.get('audio')
+            packets.clear()
+            sound.clear()
+        elif op=='speak':
+            if not idx:
+                assert len(client.live.sound)==2
+                await client.command('airTrackOpen',dict(live=key,action='mic'))
+        elif op=='freeze':
+            frozen=True
+            await asyncio.sleep(1)
+            if idx:assert len(sound['opus'])==len(packets)
+            digest=hashlib.sha256()
+            for data in packets:
+                digest.update(len(data).to_bytes(2,'big')+data)
+            return [len(packets),digest.hexdigest()]
+        elif op=='resume':
+            if not idx:
+                await client.command('airTrackStop',dict(live=key,action='mute'))
+                frozen=False
+                await client.command('airTrackOpen',dict(live=key,action='mic'))
+        elif op=='sample':
+            assert not pulse.done()
+            busy=q.get('busy',False) and idx==2
+            delayed=q.get('delay',False) and idx==2
+            start=clock()
+            await asyncio.sleep(q['seconds'])
+            elapsed=clock()-start
+            assert client.live.active and not pulse.done()
+            frames=[(t,h) for t,h in samples if t>=start]
+            audio=[t for t in sound.get('opus',[]) if t>=start]
+            def gap(ts):
+                return round(1000*max(t-s for s,t in zip([start]+ts,ts+[start+elapsed])))
+            sizes={}
+            for t,h in frames:sizes[h]=sizes.get(h,0)+1
+            return dict(returnHD=next((round(t-start,2) for t,h in frames if h==720),None),fps=round(len(frames)/elapsed,1),heights=sizes,videoGap=gap([t for t,h in frames]),
+                lastHeight=frames[-1][1] if frames else 0,gpu=last.get('gpu'),viewers=len(last.get('viewers',[])),
+                audioFps=round(len(audio)/elapsed,1),audioGap=gap(audio) if idx else None)
+        elif op=='disconnect':
+            if not idx:
+                for (who,_),task in list(client.live.connections.items()):
+                    if who==ids[2]:task.cancel()
+        elif op=='revoke':
+            if not idx:allow=allow[:1]
+            await asyncio.sleep(2)
+            if idx==2:
+                assert not client.live.connected
+                before=len(samples),len(sound['opus'])
+                await asyncio.sleep(2)
+                assert before==(len(samples),len(sound['opus']))
+            elif not idx:
+                assert set(client.live.peers)==set(client.live.sound)=={ids[1]}
+        elif op=='expired':
+            paused=True
+            await wait(lambda:not client.live.active)
+            assert not client.live.connections and not client.live.mic
+        else:raise ValueError()
+        return True
+    idx=ids=peers=None
+    try:
+        while line:=await asyncio.to_thread(sys.stdin.readline):
+            try:reply=await step(json.loads(line))
+            except Exception as e:
+                reply=dict(error=type(e).__name__,where=[f.lineno for f in traceback.extract_tb(e.__traceback__)])
+            print(json.dumps(reply),flush=True)
+    finally:
+        pulse.cancel()
+        await asyncio.gather(pulse,return_exceptions=True)
+        await client.shutdown()
+        if process and process.returncode is None:
+            process.kill()
+            await process.wait()
+asyncio.run(main())
+"""
+
+def main(out, long=False):
+    length = 30 if long else 10
+    manifest = json.loads((out/"manifest.json").read_text())
+    report = out/("live-long.json" if long else "live.json")
+    assert __debug__ and not report.exists()
+    with tempfile.TemporaryDirectory(dir=out) as d:
+        node = "node-v24.13.0-linux-x64.tar.xz"
+        (Path(d)/node).hardlink_to(out/node)
+        test["lab"]["prepare"](Path(d))
+    with ExitStack() as stack:
+        agents = []
+        for i in (1, 2, 3):
+            c = stack.enter_context(closing(test["ssh"](i)))
+            assert run(c, "hostname;cat /opt/altnet-browser/BUILD-SHA256").splitlines() == [
+                "node"+str(i), manifest["package"]]
+            assert not run(c, "ss -6Htnl 'sport >= :17910 and sport <= :17913'")
+            home = run(c, "umask 077; mktemp -d /dev/shm/altnet-names.XXXXXXXX")
+            assert re.fullmatch('/dev/shm/altnet-names[.][a-zA-Z0-9]{8}', home)
+            stack.callback(test["cleanup"], c, home)
+            agents.append(test["Agent"](stack, c, home, actor))
+        def all_nodes(op, **data):
+            print(op, flush=True)
+            for i, a in enumerate(agents):
+                a.send(dict(op=op, i=i, **data))
+            replies = [a.read() for a in agents]
+            for i, r in enumerate(replies):
+                if isinstance(r,dict) and 'error' in r:
+                    raise RuntimeError(i+1, r["error"], r["where"])
+            return replies
+        group = all_nodes("new")
+        all_nodes("setup",group=group)
+        all_nodes("host")
+        all_nodes("join")
+        all_nodes("silence")
+        all_nodes("speak")
+        time.sleep(2)
+        results={}
+        for phase,seconds in [('normal',length),('pressure',4),('recovery',28),('congested',5),('clear',29),('steady',length)]:
+            data=all_nodes('sample',seconds=seconds,busy=phase=='pressure',delay=phase=='congested')
+            print(phase,data,flush=True)
+            results[phase]=data
+        counted=all_nodes('freeze')
+        print('Opus blocks sent / decoded:',[r[0] for r in counted],flush=True)
+        assert counted[0][0]>3500 and counted[0]==counted[1]==counted[2]
+        all_nodes('resume')
+        all_nodes('disconnect')
+        time.sleep(4)
+        results['rejoin']=all_nodes('sample',seconds=5)
+        print('rejoin',results['rejoin'],flush=True)
+        all_nodes('revoke')
+        all_nodes('expired')
+    for phase,data in results.items():
+        assert data[0]["viewers"]==2
+        for viewer in data[1:]:
+            assert viewer["audioFps"]>=46 and viewer["audioGap"]<250 and viewer["fps"]>3
+        assert set(data[1]["heights"])=={"720"}
+        if phase in ('pressure','congested'):assert data[2]["lastHeight"]<720
+        if phase in ('clear','recovery'):assert data[2]['lastHeight']==720
+        if phase in ('normal','steady','rejoin'):
+            assert all(v["lastHeight"]==720 and v["fps"]>=22 for v in data[1:])
+    report.write_text(json.dumps(dict(package=manifest["package"],synthetic=True,network="Yggdrasil",
+        source="720p30 moving test pattern, Opus sine",defaultMuted=True,denyViewerMic=True,
+        opusBlocks=counted[0][0],opusIdentical=True,pinCheck=True,reconnect=True,revoke=True,lease=True,results=results),indent=2))
+    print("Live ok", flush=True)
+
+if __name__=="__main__":
+    assert sys.argv[2:] in ([],["--long"])
+    main(Path(sys.argv[1]).resolve(),bool(sys.argv[2:]))

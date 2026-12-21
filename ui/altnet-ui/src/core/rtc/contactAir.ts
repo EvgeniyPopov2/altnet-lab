@@ -5,7 +5,7 @@ export type AirMember = AirEndpoint & {id:string; name:string};
 export type AirInvite = {cinema?:string;room:string; group:string; sender:string; cards:string[]};
 export type LinkCandidate={card:string; pin:string; address:string; owner?:string; code?:string};
 export type LinkStatus={request?:LinkCandidate; ready?:LinkCandidate; waiting?:string; joined?:string; transportError?:boolean; mixedAccess?:"allowed"|"blocked"; entryRoute?:"tor"; entryConnected?:boolean};
-export type AirStatus = {cinema?:string;room:string|null; host:string|null; roster:string[]; delivery:Record<string,"sending"|"queued"|"delivered"|"unavailable"|"accepted"|"declined">;
+export type AirStatus = {liveActive?:boolean;cinema?:string;room:string|null; host:string|null; roster:string[]; delivery:Record<string,"sending"|"queued"|"delivered"|"unavailable"|"accepted"|"declined">;
   invite:AirInvite|null; state:NativeVoiceState; missed?:{offer:string;sender:string;at:number}[]; update?:{hash:string;device:string;sender:string;card:string};
   links?:LinkStatus;
   networkInvites?:{id:string;sender:string;issuer:string;until:number}[]};

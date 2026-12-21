@@ -924,6 +924,7 @@ export class AccountService {
       let state=old;
       let envelope:{token:string;peer:Peer;tag:string;packet:Packet}|undefined;
       if(command?.op==="edit"){
+        if(command.edit.op==="screen"&&command.edit.broadcast&&profile!=="fast")throw new RoomRejected();
         if(command.edit.op==="grant"||command.edit.op==="review")contact(command.edit.peer);
         state=applyEdit(old,person,command.tag,command.edit);
       }else if(command?.op==="incoming"){

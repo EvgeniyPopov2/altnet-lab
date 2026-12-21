@@ -30,12 +30,12 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
   useEffect(()=>onAutoDeviceSyncChange(setDesiredAutoDevices),[]);
   useEffect(()=>{
     let active=true;
-    if(!status?.room && !pending.current) {
+    if(!status?.room && !status?.liveActive && !pending.current) {
       if(!enabled || !api || account.status!=="unlocked" || !desiredAutoDevices)setAutoDevices(false);
       else void deviceSyncMode().then(mode=>{if(active)setAutoDevices(mode==="ordinary");},()=>{if(active)setAutoDevices(false);});
     }
     return ()=>{active=false;};
-  },[enabled,api,account.status,desiredAutoDevices,status?.room,busy]);
+  },[enabled,api,account.status,desiredAutoDevices,status?.room,status?.liveActive,busy]);
   useEffect(()=>{if(api) void accountService.initialize();},[api]);
   useEffect(()=>{
     function show(event:Event) {
@@ -61,7 +61,7 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
         // The inbox is durable. A failed or unsupported operation is retried
         // on a later poll without interrupting an active call.
         void accountService.receiveFastReputation().catch(()=>{});
-        if(autoDevices)void pumpOwnFastSync(!!data.room);
+        if(autoDevices)void pumpOwnFastSync(!!(data.room||data.liveActive));
         if(data.links?.request && data.links.request.card!==checkedClaim) {
           const candidate=data.links.request;
           checkedClaim=candidate.card;
@@ -106,7 +106,7 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
           pending.current=true;setBusy(true);
           const {sender,device,card,hash}=data.update;
           try {
-            const decision=await accountService.applyFastUpdate(sender,device,card,!!data.room);
+            const decision=await accountService.applyFastUpdate(sender,device,card,!!(data.room||data.liveActive));
             if(alive)await airRequest("airSkipUpdate",{device,hash,defer:decision==="defer"});
           }
           catch {if(alive)await airRequest("airSkipUpdate",{device,hash});}

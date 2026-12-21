@@ -123,12 +123,16 @@ track_module = runpy.run_path(str(Path(__file__).with_name("air_tracks.py")))
 capture_module = runpy.run_path(str(Path(__file__).with_name("air_capture.py")))
 
 
+live_module = runpy.run_path(str(Path(__file__).with_name("air_live.py")))
+
+
 class Lobby:
     def __init__(self,voice):
         self.voice=voice
         self.session=voice.Session()
         self.video=video_module["Video"](self)
         self.tracks = track_module["Tracks"](self, write_packet)
+        self.live = live_module["Live"](self, track_module, capture_module, video_module, write_packet)
         self.bridge_lease_job=None
         self.next_bridge_lease=0
         self.session.on_peer_left = self.peer_left
@@ -248,6 +252,10 @@ class Lobby:
             address=writer.get_extra_info("peername")[0]
             sender,=[v for v,d in self.known.values() if d==cert and v["address"]==address]
             packet=await asyncio.wait_for(read_packet(reader),4)
+            if isinstance(packet, dict) and "live" in packet:
+                await self.live.serve(sender, packet, reader, writer)
+                return
+            require(not self.live.active)
             if isinstance(packet,dict) and set(packet)=={"room","trackFormats"}:
                 require(type(packet["trackFormats"]) is int and packet["trackFormats"]==1)
                 mask=self.tracks.format_mask(sender["id"],packet["room"])
@@ -385,6 +393,7 @@ class Lobby:
                 self.video.remote.pop(who,None)
 
     def start(self,room,members,host,policy=None):
+        require(not self.live.active)
         require(self.me and self.room in (None,room) and isinstance(members,list) and 2<=len(members)<=8)
         people=[member(v) for v in members]
         require(people[0][0]["id"]==host)
@@ -455,6 +464,7 @@ class Lobby:
             pass
 
     async def shutdown(self):
+        self.live.close()
         if self.bridge_lease_job:
             await self.bridge_lease_job
             await self.update_bridge_lease(True)
@@ -479,6 +489,10 @@ class Lobby:
 
     async def command(self,op,arg):
         self.expire()
+        if op in ("airTrackOpen","airTrackPoll","airTrackStop") and isinstance(arg,dict) and "live" in arg:
+            if op!="airTrackStop":
+                require(self.me and not self.room and self.route_current())
+            return await self.live.command(op,arg)
         if op=="airEndpoint":return self.address(arg["device"])
         if op=="airEnable":
             self.session.noise.configure(arg.get("noise", "off"))
@@ -537,7 +551,7 @@ class Lobby:
             self.sync.network.decide(arg["offer"],op=="airNetworkJoin")
             if op=="airNetworkJoin":await self.sync.refresh_directory()
         elif op=="airSkipUpdate":
-            self.sync.skip(arg["device"],arg["hash"],arg.get("defer") is True and bool(self.room))
+            self.sync.skip(arg["device"],arg["hash"],arg.get("defer") is True and bool(self.room or self.live.active))
         elif op in ("airReputationSend","airChannelSync"):
             live = set(arg)=={"contact","token","device","stream","epoch"}
             require(self.sync and (live or (op=="airReputationSend" and set(arg) in ({"contact","token"},{"contact","token","device"})))
@@ -689,7 +703,7 @@ class Lobby:
         await self.advance_call(state["phase"])
         inv=next(iter(self.pending.items()),None)
         update=self.sync.next_update() if self.sync else None
-        return {"replicas":self.sync.copies.report() if self.sync and self.sync.copies else None,
+        return {"liveActive":bool(self.live.active),"replicas":self.sync.copies.report() if self.sync and self.sync.copies else None,
                 **({"cinema":self.cinema} if self.cinema else {}),
                 "links":await self.links.status() if self.links else {}, "room":self.room,"host":self.host,"roster":[v["id"] for v in self.roster],"state":state,"delivery":self.delivery,
                 "update":update,"missed":self.sync.missed() if self.sync else [],

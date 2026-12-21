@@ -165,7 +165,7 @@ class FastCopies:
         self.route_ok=True
 
     def idle(self):
-        if self.closed or self.priority or self.sync.lobby.room or not self.route_ok:return False
+        if self.closed or self.priority or self.sync.lobby.room or getattr(getattr(self.sync.lobby,"live",None),"active",None) or not self.route_ok:return False
         self.route_ok=self.sync.lobby.route_current()
         return self.route_ok
 

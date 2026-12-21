@@ -727,7 +727,7 @@ class Sync:
         else:self.tokens[dev]=hashlib.sha256(update["card"].encode()).hexdigest()
 
     def next_update(self):
-        if not self.lobby.room and self.deferred:
+        if not self.lobby.room and self.deferred and not getattr(getattr(self.lobby,"live",None),"active",None):
             for dev,value in self.deferred.items():self.updates.setdefault(dev,value)
             self.deferred.clear()
         return next(iter(self.updates.values()),None)
