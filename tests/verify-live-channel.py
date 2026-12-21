@@ -402,7 +402,8 @@ async def main():
             elif not idx:
                 if relay:
                     assert set(client.live.network.members)=={ids[1]}
-                    assert not client.live.network.outputs
+                    # В короткой проверке второй узел остаётся зрителем, в длинной он только ретранслятор.
+                    assert set(client.live.network.outputs)==({ids[1]} if q.get("watching") else set())
                 else:assert set(client.live.peers)==set(client.live.sound)=={ids[1]}
         elif op=='expired':
             paused=True
@@ -484,7 +485,7 @@ def main(out, long=False, relay=False, ramp=False, reference=False):
                 assert viewer['audioGapMs']>500 and viewer['videoGapMs']>500
             else:
                 assert viewer["audioGapMs"]<250 and viewer["videoGapMs"]<500
-            all_nodes("revoke")
+            all_nodes("revoke",watching=True)
             all_nodes("expired")
             report.write_text(json.dumps(dict(package=manifest["package"],synthetic=True,reference=reference,
                 network="Yggdrasil",driftPercent=8,stallMs=850,windowSeconds=7.5,baseline=baseline,rows=rows,

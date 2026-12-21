@@ -46,7 +46,7 @@ def measure(agents):
                 uncertaintyMs=round(sum(rtt for rtt,offset in clocks)/2e6,2))
 
 
-def verify(folder,manifest,ssh,delivery,*,candidate=False):
+def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False):
     assert __debug__ and not (folder/"wan.json").exists()
     entries=dict(manifest["entries"])
     if candidate:
@@ -95,7 +95,7 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
         for i,(first,other) in gates.items():
             assert first.invite["key"]!=other.invite["key"]
             invites[i]=dict(first.invite,backup=other.invite)
-        offer("config",dict(purpose="live-wan-v1"))
+        offer("config",dict(purpose="live-trend-v1" if anticipate else "live-wan-v1"))
         status=stack.enter_context(delivery(invites))
         def wait(name,timeout,subset=None):
             selected=subset or gates
@@ -146,10 +146,16 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
         event("distribution",delta)
         assert min(delta["skipped"])>0 and delta["audio"][0]==delta["audio"][1]>0
         assert delta["videoSaved"]>0 and delta["videoQueued"]>0
-        event("singleCut",dict(node=main+1,**measure([agents[main]])))
-        assert all(wait("survived",60,[4]))
-        assert check_reply(agents[main].call("resume")) is True
-        event("resumed",True)
+        if anticipate:
+            assert all(wait("survived",60,[4]))
+            forecast=check_reply(agents[0].call("proactive"))
+            assert forecast==dict(switched=1,helpers=2,slowNode=main+1)
+            event("preemption",forecast)
+        else:
+            event("singleCut",dict(node=main+1,**measure([agents[main]])))
+            assert all(wait("survived",60,[4]))
+            assert check_reply(agents[main].call("resume")) is True
+            event("resumed",True)
         for g in gates[5]:g.exchange("go",value=True)
         offer("together",True)
         assert all(wait("ready",210))

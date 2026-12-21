@@ -97,7 +97,7 @@ async def measure_split(peer,slot):
     return result
 
 
-async def single_loss(peer,slot):
+async def single_loss(peer,slot,ramp):
     net=peer.live.network
     def paired():
         return (net.pair_ready() and net.upstream and net.upstream[0] in peer.relays
@@ -112,8 +112,15 @@ async def single_loss(peer,slot):
     mark=clock()
     a,v=peer.sound[-1],peer.frames[-1][0]
     assert await slot("paired",True)
+    if ramp is not None:
+        assert net.predict and not ramp
+        ramp.update(token=net.upstream[1],steps=0,deadline=clock()+8)
+        mark=clock()
     await peer.wait(lambda:net.handoffs==1 and net.upstream==second and not net.second,40)
     start=clock()
+    if ramp is not None:
+        assert start<ramp['deadline'] and ramp['steps']>=30
+        stage("proactive ms "+str(round((start-mark)*1000))+" paced blocks "+str(ramp['steps']))
     await asyncio.sleep(6)
     assert net.upstream==second and not peer.promoted and not net.switches
     assert all(net.online[second[1],p] is task for p,task in tasks.items())
@@ -129,7 +136,7 @@ async def single_loss(peer,slot):
     return row,split
 
 
-async def observe(peer,slot,count,first_viewer):
+async def observe(peer,slot,count,first_viewer,anticipate):
     def ready():
         net=peer.live.network
         return (net.upstream and net.upstream[0] in peer.relays and len(net.primed)==2
@@ -145,14 +152,34 @@ async def observe(peer,slot,count,first_viewer):
         original(part,data,*args)
     playout.put=timed
     receive=peer.live.network.receive
+    ramp={} if anticipate and first_viewer else None
     async def monitored(part,reader,writer):
+        if ramp is not None and part=="audio":
+            ticket=next(k for (k,p),t in net.readers.items() if t is asyncio.current_task())
+            original_reader=reader
+            class Paced:
+                header=True
+                next_at=0.
+                async def readexactly(self,n):
+                    data=await original_reader.readexactly(n)
+                    if self.header and ramp.get("token")==ticket:
+                        # Моделируем нарастание очереди на одной ветви. Вторая
+                        # ветвь и сетевые службы не затронуты. Обрыва нет.
+                        now=clock()
+                        self.next_at=max(self.next_at,now-.024)+.024
+                        if self.next_at>now:
+                            await asyncio.sleep(self.next_at-now)
+                        ramp["steps"]+=1
+                    self.header=not self.header
+                    return data
+            reader=Paced()
         try:return await receive(part,reader,writer)
         except Exception as e:
             frames=traceback.extract_tb(e.__traceback__)
             stage("interruption "+part+" "+type(e).__name__+" "+",".join(str(f.lineno) for f in frames[-3:]))
             raise
     peer.live.network.receive=monitored
-    paired,split=await single_loss(peer,slot) if first_viewer else ([],[])
+    paired,split=await single_loss(peer,slot,ramp) if first_viewer else ([],[])
     await peer.wait(ready,120)
     stage("verified relay and reserve, decoding VP8 and Opus")
     await asyncio.sleep(13)
@@ -205,8 +232,11 @@ async def run(cfg,root,stack):
     assert cfg["code"]==digest({"Browser/altnet-linux/"+name+".py":
         hashlib.sha256((LINUX/(name+".py")).read_bytes()).hexdigest() for name in MODULES})
     assert cfg["n"] in (4,5)
+    anticipate=False
     def check(job):
-        assert job=={"purpose":"live-wan-v1"}
+        nonlocal anticipate
+        assert job in ({"purpose":"live-wan-v1"},{"purpose":"live-trend-v1"})
+        anticipate=job["purpose"]=="live-trend-v1"
         return False
     mesh=runpy.run_path(str(HERE/"wan-mesh.py"))
     _,slot,ip,count,rx,tx,proc,stop=await mesh["connect"](cfg,root,stack,check,stage)
@@ -238,7 +268,7 @@ async def run(cfg,root,stack):
         loaded=await peer.start(group)
         assert loaded==[hashlib.sha256((LINUX/f).read_bytes()).hexdigest() for f in ("air_relay.py","air_live.py")]
         stage("viewer joined through pinned Yggdrasil peers")
-        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx),cfg["n"]==4)
+        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx),cfg["n"]==4,anticipate)
         assert proc.poll() is None
         assert await slot("liveReport",result)
         # Второй зритель должен закончить замеры до выхода первого.

@@ -205,6 +205,14 @@ async def actor():
                 elif op=="start":result=await client.start(q["group"])
                 elif op=="distribution":result=client.distribution()
                 elif op=="paired":result=await client.paired()
+                elif op=="proactive":
+                    net=client.live.network
+                    assert client.role=="Host" and client.relays <= net.members.keys()
+                    assert len(net.outputs)==1 and not net.twins
+                    viewer,=client.viewers & net.members.keys()
+                    slow,=client.relays-{net.routes[viewer]}
+                    assert (viewer,slow) in net.avoid
+                    result=dict(switched=net.preventive,helpers=len(client.relays),slowNode=client.order.index(slow)+1)
                 elif op=="resume":
                     assert client.role=="Relay" and not client.live.active
                     result=await client.watch()
