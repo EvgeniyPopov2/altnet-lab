@@ -301,6 +301,21 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.choose(11,(15,500),(252,50)),(3,252))
         self.assertEqual(plan.choose(12,(3,1),(252,5000)),(3,252))
 
+        # Все переходы между долями при разном порядке подтверждений.
+        for start in range(1,8):
+            for target in range(1,8):
+                for lagging in (0,1):
+                    split=dist.VideoSplit((uid(1),uid(2)))
+                    applied=list(split.choose(0,(255,8-start),(255,start)))
+                    for now in range(4,24):
+                        issued=split.choose(now,(applied[0],8-target),(applied[1],target))
+                        for side in (1-lagging,lagging):
+                            if side!=lagging or now%2:
+                                applied[side]=issued[side]
+                            self.assertEqual(applied[0]|applied[1],255)
+                    self.assertEqual(applied[0].bit_count(),target)
+                    self.assertFalse(applied[0]&applied[1])
+
     def test_only_confirmed_split_reduces_shared_upload(self):
         tree=self.pair()
         watcher=uid(3)
