@@ -435,6 +435,43 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         m.stripes[tree.tokens[peer]]=[255,100]
         self.assertTrue(tree.can_raise_video(peer,1,109))
 
+    async def test_video_before_quality_command_is_presented_once(self):
+        tree=network()
+        tree.live.profiles=live.modes((1280,720,30))
+        tree.live.track=vars(track)
+        token=uid(2)
+        tree.slots=0
+        tree.upstream=[uid(1),token]
+        tree.lobby.known={uid(1):None}
+        tree.selected=0
+        tree.rx=dist.Receiver(tree.context,tree.source.public,[0]*6)
+        tree.rx.install(tree.source.epoch,tree.source.key.hex())
+        tree.playout=Mock()
+        key=b"\x10\x00\x00\x9d\x01\x2a"+dist.struct.pack("<HH",640,360)
+        delta=b"\x11\x00\x00x"
+        def show(part,picture,stamp,level,is_key):
+            self.assertEqual((part,level),("video",2))
+            if is_key:tree.need_key=False
+        tree.playout.put.side_effect=show
+        reader,writer=asyncio.StreamReader(),Mock()
+        async def drain():pass
+        writer.drain=drain
+        tree.readers[token,"video"]=asyncio.current_task()
+        for stamp,data in enumerate((key,delta)):
+            reader.feed_data(tree.source.seal(2,stamp*67,stamp==0,data))
+        reader.feed_eof()
+        with self.assertRaises(asyncio.IncompleteReadError):
+            await tree.receive("video",reader,writer)
+        tree.playout.put.assert_not_called()
+        self.assertEqual(tree.rx.last[2],2)
+        update=dict(edge=[dist.reference(token,uid(1)),token],quality=2,children={},
+                    key=tree.source.key.hex(),epoch=tree.source.epoch)
+        tree.apply(update)
+        tree.apply(update)
+        self.assertEqual([x.args[1] for x in tree.playout.put.call_args_list],[key,delta])
+        self.assertEqual(tree.rx.last[2],2)
+        self.assertFalse(tree.pending_layer.frames)
+
     def test_short_rising_burst_does_not_spend_standby(self):
         trend=dist.RouteTrend()
         for n in range(1,51):
