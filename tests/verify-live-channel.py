@@ -72,6 +72,7 @@ async def main():
     paused=False
     delayed=False
     holds={}
+    ramp={}
     arrivals={"audio":[],"video":[]}
     process=None
     async def renew():
@@ -158,9 +159,25 @@ async def main():
                     async def constrained_branch(part,reader,writer):
                         # Однократно задерживаем чтение очередного фрагмента,
                         # не меняя проверку пакетов или системный маршрут.
+                        net=client.live.network
+                        ticket=next(k for (k,p),t in net.readers.items() if t is asyncio.current_task())
                         class Input:
+                            header=True
+                            next_at=None
                             async def readexactly(self,n):
                                 data=await reader.readexactly(n)
+                                # Замедляем только текущий тестовый путь до 108% исходного
+                                # интервала. Звук и видео по-прежнему приходят по сети.
+                                if self.header and ramp.get("token")==ticket:
+                                    t=clock()
+                                    if t<ramp["limit"]:
+                                        step=.020 if part=="audio" else 1/30
+                                        self.next_at=max(t,(self.next_at or t)+step*1.08)
+                                        await asyncio.sleep(min(.09,self.next_at-t))
+                                    elif t<ramp["limit"]+.85:
+                                        # Завершаем нарастающую задержку короткой остановкой чтения.
+                                        await asyncio.sleep(ramp["limit"]+.85-t)
+                                self.header=not self.header
                                 delay=holds.pop(part,0)
                                 if delay:await asyncio.sleep(delay)
                                 return data
@@ -190,6 +207,40 @@ async def main():
             if not idx:
                 assert len(client.live.network.members if relay else client.live.sound)==2
                 await client.command('airTrackOpen',dict(live=key,action='mic'))
+        elif op=='ramp':
+            net=client.live.network
+            if idx!=2:
+                await asyncio.sleep(7.5)
+                assert client.live.active and not pulse.done()
+                if idx==0:
+                    assert ids[1] in net.members and ids[2] in net.members
+                    return dict(preventive=net.preventive,via=net.routes.get(ids[2])==ids[1],
+                                blocked=bool(net.avoid.get((ids[2],ids[1]))))
+                return dict(helperOnline=True,serving=ids[2] in net.outputs)
+            assert net.predict and not net.broken and net.upstream[0]==ids[1] and net.switches==0
+            assert net.backup[0]==ids[0] and len(net.primed)==2 and not net.failed_spare
+            # Контрольный опыт выключает только отправку предупреждения зрителем.
+            if q['reference']:net.predict=False
+            start=clock()
+            token=net.backup[1]
+            ramp.update(start=start,limit=start+6,token=net.upstream[1])
+            before=net.playout.path
+            await asyncio.sleep(7.5)
+            assert not pulse.done() and client.live.active and not net.broken
+            def gap(ts):
+                data=[max(t for t in ts if t<=start)]+[t for t in ts if t>start]+[clock()]
+                return round(1000*max(t-s for s,t in zip(data,data[1:])))
+            pl=net.playout
+            row=dict(audioGapMs=gap(sound['opus']),videoGapMs=gap([t for t,h in samples]),
+                     frames=sum(t>start for t,h in samples),blocks=sum(t>start for t in sound['opus']),
+                     warm=net.upstream[1]==token and net.fast_switches==1,
+                     switches=net.switches,via=net.upstream[0]==ids[1],
+                     bothBeforeDeadline=False)
+            if pl.path!=before:
+                assert all(pl.first[p][0]==pl.path for p in ('audio','video'))
+                row['bothWithinMs']=round(1000*(max(pl.first[p][1] for p in ('audio','video'))-start))
+                row['bothBeforeDeadline']=0<row['bothWithinMs']<6000
+            return row
         elif op=='jitter':
             if idx!=2:return True
             results=[]
@@ -376,11 +427,13 @@ async def main():
 asyncio.run(main())
 """
 
-def main(out, long=False, relay=False):
+def main(out, long=False, relay=False, ramp=False, reference=False):
+    assert (not ramp or relay) and (not reference or ramp)
     script=actor.replace("RELAY_TEST",str(relay))
     length = 30 if long else 10
     manifest = json.loads((out/"manifest.json").read_text())
     report = out/(("relay" if relay else "live")+("-long" if long else "")+".json")
+    if ramp:report=out/("ramp-reference.json" if reference else "ramp.json")
     assert __debug__ and not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
         node = "node-v24.13.0-linux-x64.tar.xz"
@@ -417,6 +470,26 @@ def main(out, long=False, relay=False):
         all_nodes("silence")
         all_nodes("speak")
         time.sleep(2)
+        if ramp:
+            baseline=all_nodes('sample',seconds=4)
+            assert baseline[2]['via'] and baseline[2]['audioFps']>=46 and baseline[2]['fps']>=22
+            rows=all_nodes('ramp',reference=reference)
+            host,helper,viewer=rows
+            print("ramp",rows,flush=True)
+            assert host["preventive"]==viewer["switches"]==int(not reference)
+            assert host["via"]==viewer["via"]==helper["serving"]==reference
+            assert host["blocked"]==viewer["warm"]==viewer["bothBeforeDeadline"]==(not reference)
+            assert helper["helperOnline"] and viewer["blocks"]>285 and viewer["frames"]>35
+            if reference:
+                assert viewer['audioGapMs']>500 and viewer['videoGapMs']>500
+            else:
+                assert viewer["audioGapMs"]<250 and viewer["videoGapMs"]<500
+            all_nodes("revoke")
+            all_nodes("expired")
+            report.write_text(json.dumps(dict(package=manifest["package"],synthetic=True,reference=reference,
+                network="Yggdrasil",driftPercent=8,stallMs=850,windowSeconds=7.5,baseline=baseline,rows=rows,
+                revoke=True,lease=True),indent=2))
+            return
         results={}
         phases=[('normal',length),('pressure',4),('recovery',28)]
         if not relay or long:phases.extend([('congested',5),('clear',29)])
@@ -471,5 +544,5 @@ def main(out, long=False, relay=False):
     print("Live ok", flush=True)
 
 if __name__=="__main__":
-    assert set(sys.argv[2:]) <= {"--long","--relay"}
-    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv)
+    assert set(sys.argv[2:]) <= {"--long","--relay","--ramp","--reference"}
+    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv,"--ramp" in sys.argv,"--reference" in sys.argv)

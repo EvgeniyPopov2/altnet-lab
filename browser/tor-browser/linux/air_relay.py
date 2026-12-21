@@ -194,6 +194,66 @@ def position(number):
     return 1 << ((number*5) % 8)
 
 
+class TransitTrend:
+    """Рост минимальной задержки в последовательных окнах, часы не синхронизируем."""
+    def __init__(self):
+        self.bins = deque(maxlen=4)
+        self.sustained = 0
+        self.last = None
+        self.growth = 0.
+
+    def observe(self, now, source):
+        if self.last is not None and (now-self.last > .65 or source <= self.previous):
+            self.bins.clear()
+            self.sustained = 0
+            self.growth = 0.
+        self.last, self.previous = now, source
+        delta = now-source
+        if not self.bins or now-self.bins[-1][0] >= .24:
+            if len(self.bins) == 4:
+                # Один поздний пакет, пакетная доставка и постоянный RTT
+                # не образуют устойчивого наклона нижней границы.
+                a,b,c,d = (v for _,v in self.bins)
+                self.growth = d-a if min(b-a,c-b,d-c) >= .008 else 0.
+                self.sustained = min(3,self.sustained+1) if self.growth >= .18 else 0
+            self.bins.append((now,delta))
+        else:
+            t,value = self.bins[-1]
+            self.bins[-1] = (t,min(value,delta))
+
+    def rising(self, now, threshold):
+        return self.last is not None and now-self.last <= .50 and self.growth >= threshold
+
+
+class RouteTrend:
+    """Только локальные времена уже проверенных пакетов одного билета."""
+    def __init__(self):
+        self.audio, self.video = TransitTrend(), TransitTrend()
+        self.voice_at = None
+
+    def observe(self, now, fields):
+        _,track,number,stamp,_,size = fields
+        if track == AUDIO:
+            self.voice_at = now
+        if track != AUDIO:
+            self.video.observe(now,stamp/1000)
+        elif size:
+            self.audio.observe(now,number*.020)
+        elif self.audio.last is not None:
+            # Пустые блоки идут реже 50 Гц, не принимаем паузу в речи за затор.
+            self.audio = TransitTrend()
+
+    def receiving(self, now):
+        return (self.voice_at is not None and now-self.voice_at<.65 and
+                self.video.last is not None and now-self.video.last<1.5)
+
+    def warning(self, now):
+        return (self.audio.rising(now,.10) or
+                (self.audio.rising(now,.045) and self.video.rising(now,.045)) or
+                (self.audio.last is None and self.video.rising(now,.13)) or
+                (self.video.sustained==3 and self.video.rising(now,.18)))
+
+
 class VideoSplit:
     """Сначала расширяем выдачу нового пути, затем сокращаем старый."""
     def __init__(self, tickets):
@@ -512,6 +572,8 @@ class Member:
         self.parallel = False
         self.paired = None
         self.stripes = None
+        self.warning = None
+        self.hold_until = 0.
 
 
 class AudioRecovery:
@@ -942,6 +1004,9 @@ class Network:
         self.splits = {}
         self.split_capable = False
         self.merge = VideoMerge(self)
+        self.trends = {}
+        self.predict = False
+        self.preventive = 0
         self.upstream = None
         self.readers = {}
         self.selected = None
@@ -1002,6 +1067,8 @@ class Network:
         self.lanes.clear()
         self.twins.clear()
         self.splits.clear()
+        self.trends.clear()
+        self.predict = False
         self.split_capable = False
         self.merge.clear()
         self.push_capable = False
@@ -1094,6 +1161,52 @@ class Network:
             output.layer_share = layers
         return shares
 
+    def anticipate(self, now, routes, blocked, prepared):
+        """Меняем не более одной конечной ветви за такт и только на уже готовую."""
+        for who,m in self.members.items():
+            if not m.warning:
+                continue
+            warning, m.warning = m.warning, None
+            if (not m.view or m.maximum or now < m.hold_until or
+                    routes.get(who)!=self.routes.get(who) or who not in self.tokens):
+                continue
+            parent = routes[who]
+            if parent == self.root or (who,parent) in blocked:
+                continue
+            primary = self.tokens[who]
+            other,second = self.twins.get(who,(None,None))
+            if not warning <= {primary,second} or (second and m.paired!=second):
+                continue
+            omit = set()
+            if primary in warning:
+                omit.add((who,parent))
+            if second in warning:
+                omit.add((who,other))
+            if primary not in warning:
+                target = parent
+            elif second and second not in warning:
+                target = other
+            elif who in self.spares and m.ready==self.tickets[who]:
+                target = self.spares[who]
+            else:
+                continue
+            if target != self.root and (target not in self.members or
+                    not self.members[target].slots or (who,target) in blocked):
+                continue
+            # Изменившиеся квоты или вступление зрителя могли занять резерв.
+            # Сигнал не разрешает вытеснять соседей или выбирать новый адрес.
+            trial = plan(self.root,self.members,blocked|omit,self.routes,
+                         {**prepared,who:target},self.twins)
+            if trial != {**routes,who:target}:
+                # Не больше одного дополнительного пересчёта за цикл.
+                break
+            for key in omit:
+                self.avoid[key] = now+24
+            m.hold_until = now+32
+            self.preventive += 1
+            return trial,blocked|omit
+        return routes,blocked
+
     def refresh(self):
         # Одна смена ключа на группу одновременных входов. До неё ни один
         # новый зритель не получает ни прежнего ключа, ни разрешения на ветвь.
@@ -1113,6 +1226,7 @@ class Network:
             if i in self.members and self.members[i].paired==ticket:
                 prepared[i] = other
         routes = plan(self.root, self.members, blocked, self.routes, prepared, self.twins)
+        routes,blocked = self.anticipate(now,routes,blocked,prepared)
         pressure = {self.root:self.since}
         ceilings = {self.root:0}
         for child, parent in routes.items():
@@ -1242,7 +1356,7 @@ class Network:
                 member.change.clear()
                 update = {} if config == previous else assignment(config)
                 if previous is None:
-                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1)
+                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, predictRoute=1)
                 first = previous is None
                 sent = time.monotonic()
                 await asyncio.wait_for(self.live.send(writer, update), 3)
@@ -1313,6 +1427,11 @@ class Network:
                                 and integer(v[0],FULL) and v[0] and integer(v[1],5000) and v[1]
                                 for k,v in stripes.items()))
             member.stripes = stripes
+            warning = reply.pop("rising",[])
+            require(isinstance(warning,list) and len(warning)<=2
+                    and all(identifier(t) for t in warning) and len(set(warning))==len(warning)
+                    and (not warning or (member.view and not member.maximum)))
+            member.warning = set(warning) if warning else None
             pair = reply.pop("pair", None)
             if pair is not None:
                 require(isinstance(pair,list) and len(pair)==3 and type(pair[0]) is bool
@@ -1557,6 +1676,21 @@ class Network:
         return dict(live=self.live.active, dist=1, part=part, source=self.live.source,
                     format=self.live.fmt, **extra)
 
+    def risk(self, now):
+        if not (self.predict and self.view and not self.slots and self.upstream and
+                self.upstream[0]!=self.root and not self.broken):
+            return []
+        if self.second:
+            if not self.pair_ready():
+                return []
+            for _,token in (self.upstream,self.second):
+                if token not in self.trends or not self.trends[token].receiving(now):
+                    return []
+        elif not (self.backup and len(self.primed)==2 and not self.failed_spare):
+            return []
+        return [t for t,trend in self.trends.items()
+                if all((t,p) in self.online for p in ("audio","video")) and trend.warning(now)]
+
     def offer(self):
         slots = self.allowance.slots
         grade = min(self.allowance.grade,self.delivery.score(time.monotonic()))
@@ -1600,6 +1734,9 @@ class Network:
                     need = self.need_key and self.view and self.upstream or any(
                         e.wait_key & e.mask and "video" in e.tasks for e in self.outputs.values())
                     features = {}
+                    warning = self.risk(now)
+                    if warning and not busy:
+                        features["rising"] = warning
                     if self.split_capable:
                         features["stripes"] = {e.token:[e.share,e.cost(now)] for e in self.outputs.values()
                                                if "video" in e.tasks and e.confirmed}
@@ -1639,11 +1776,13 @@ class Network:
             self.push_capable = update.get("pushReserve") is True
             self.supports_pair = update.get("pairCapable") is True
             self.split_capable = update.get("splitVideo")==1
+            self.predict = update.get("predictRoute")==1
         epoch, key = update["epoch"], update["key"]
         require(integer(epoch, 0xffffffff) and epoch >= self.rx.epoch and epoch > 0
                 and (identifier(key) if self.view else key is None))
         if epoch > self.rx.epoch:
             self.merge.clear()
+            self.trends.clear()
             self.rx.install(epoch, key)
         edge, children, level = update["edge"], update["children"], update["quality"]
         require(isinstance(children, dict) and len(children) <= self.slots
@@ -1715,6 +1854,8 @@ class Network:
             self.merge.clear()
             self.need_key = True
             self.selected = level
+            for trend in self.trends.values():
+                trend.video = TransitTrend()
         self.listen(edge, second, warm_pair)
 
     def pair_ready(self):
@@ -1725,6 +1866,8 @@ class Network:
         if edge==self.upstream and second==self.second:
             return
         keep = {e[1]:e[0] for e in (edge,second) if e}
+        for token in self.trends.keys()-keep.keys():
+            del self.trends[token]
         for old in (self.upstream,self.second):
             if old and old[1] in keep:
                 require(keep[old[1]]==old[0])
@@ -1817,6 +1960,7 @@ class Network:
                         self.switches += 1
                         self.fast_switches += int(pushed)
                         self.promoted_parts.clear()
+                self.trends.pop(token,None)
                 self.online[slot] = object()
                 self.live.connected.add(part)
                 began = time.monotonic()
@@ -1901,6 +2045,12 @@ class Network:
             last = self.rx.last[track]
             merge = not audio and token in self.lanes and self.selected==track
             good = self.rx.verify(record, fields, self.lanes.get(token), defer=merge)
+            if (self.predict and not self.slots and self.view and epoch==self.rx.epoch and
+                    seq>self.rx.floor[track] and (audio or track==self.selected)):
+                # Учитываем и подтверждённую позднюю копию второй ветви.
+                if token not in self.trends:
+                    self.trends[token] = RouteTrend()
+                self.trends[token].observe(time.monotonic(),fields)
             if merge and good:
                 good = self.merge.accept(record, fields, now)
             if not audio:
@@ -1957,7 +2107,7 @@ class Network:
                          "reason":self.allowance.reason,
                          "prepared":sum(1 for i,t in self.tickets.items() if self.members[i].ready==t)
                              if self.source else int(len(self.primed)==2 and not self.failed_spare),
-                         "switched":self.switches, "parallel":self.pair_ready(),
+                         "switched":self.switches, "preventive":self.preventive, "parallel":self.pair_ready(),
                          "parallelBytes":self.parallel_bytes, "handoffs":self.handoffs,
                          "only":not self.view, "assigned":bool(self.upstream and self.upstream[0] and not self.broken),
                          "indirect":bool(self.upstream and self.upstream[0]!=self.root),

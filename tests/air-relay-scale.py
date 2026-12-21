@@ -287,6 +287,116 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         tree.refresh()
         return tree
 
+    def test_arrival_trend_uses_drift_not_absolute_delay(self):
+        for delay in (.02,1.8):
+            trend=dist.RouteTrend()
+            for n in range(1,270):
+                t=n*.02
+                now=t+delay+(.14 if n in (33,200) else 0)
+                now=max(now,trend.audio.last or 0)
+                trend.observe(now,(1,5,n,0,False,30))
+                self.assertFalse(trend.warning(now))
+        trend=dist.RouteTrend()
+        for n in range(1,90):
+            t=n*.02
+            trend.observe(t*1.10,(1,5,n,0,False,30))
+            trend.observe(t*1.10,(1,1,n,n*20,False,300))
+        self.assertTrue(trend.warning(t*1.10))
+        self.assertFalse(trend.warning(t*1.10+1))
+        trend.observe(3,(1,5,90,0,False,0))
+        self.assertFalse(trend.warning(3))
+
+    def test_audio_only_video_only_and_idle(self):
+        speech,silent,film=[dist.RouteTrend() for _ in range(3)]
+        for n in range(1,101):
+            speech.observe(n*.024,(1,5,n,0,False,45))
+            silent.observe(n*.21,(1,5,n,0,False,0))
+            film.observe(n*.052,(1,1,n,n*40,False,500))
+        self.assertTrue(speech.warning(2.4))
+        self.assertTrue(film.warning(5.2))
+        self.assertFalse(silent.warning(21.))
+        for n in range(101,201):
+            speech.observe(.4+n*.02,(1,5,n,0,False,45))
+        self.assertFalse(speech.warning(4.4))
+
+    def test_video_can_lag_while_voice_is_healthy(self):
+        trend=dist.RouteTrend()
+        for n in range(1,111):
+            trend.observe(n*.04,(1,1,n,n*30,False,300))
+            trend.observe(n*.04,(1,5,2*n,0,False,40))
+        self.assertTrue(trend.warning(4.4))
+        self.assertFalse(trend.audio.rising(4.4,.001))
+
+    def test_preempt_only_confirmed_reserve_and_current_ticket(self):
+        tree=network()
+        helper,watcher=uid(1),uid(2)
+        tree.members={helper:member(2,False),watcher:member()}
+        for m in tree.members.values():m.adaptive=True
+        tree.refresh()
+        m=tree.members[watcher]
+        token=tree.tokens[watcher]
+        spare=tree.tickets[watcher]
+        def feedback(warn,ready):
+            tree.feedback(watcher,m,dict(offer=[0,2],ready=ready,failed=None,
+                rising=warn,busy=False,audio=True,broken=None,
+                slow={},missing=[],need=False,limit=0,kbps=100,fps=22))
+        for bad in ([False],[token,token],[uid(7),uid(8),uid(9)],None,token):
+            with self.assertRaises(ValueError):feedback(bad,spare)
+        for risk,ready in (([uid(9)],spare),([token],None),([token],uid(8))):
+            feedback(risk,ready)
+            tree.refresh()
+            self.assertEqual(tree.tokens[watcher],token)
+            self.assertEqual(tree.preventive,0)
+        feedback([token],spare)
+        tree.refresh()
+        self.assertEqual(tree.routes[watcher],tree.root)
+        self.assertEqual(tree.tokens[watcher],spare)
+        self.assertEqual(tree.preventive,1)
+        self.assertNotIn(helper,tree.losses)
+        for _ in range(5):tree.refresh()
+        self.assertEqual(tree.routes[watcher],tree.root)
+
+    def test_preempt_one_or_both_paired_paths(self):
+        for mode in ('primary','secondary','both','unready','cooldown'):
+            tree=self.pair()
+            who=uid(3)
+            m=tree.members[who]
+            main=tree.tokens[who]
+            other,second=tree.twins[who]
+            spare=tree.tickets[who]
+            m.paired=second
+            m.ready=spare if mode!='unready' else None
+            if mode=='cooldown':m.hold_until=time.monotonic()+1
+            m.warning={'primary':{main},'secondary':{second}}.get(mode,{main,second})
+            tree.refresh()
+            self.assertEqual(tree.preventive,int(mode not in ('unready','cooldown')))
+            expected={'primary':second,'secondary':main,'both':spare}.get(mode,main)
+            self.assertEqual(tree.tokens[who],expected)
+            if mode=='primary':self.assertEqual(tree.routes[who],other)
+            if mode=='both':self.assertEqual(tree.routes[who],tree.root)
+            if mode in ('unready','cooldown'):self.assertIn(who,tree.twins)
+            else:self.assertNotIn(who,tree.twins)
+
+    def test_risk_is_scoped_to_live_authenticated_readers(self):
+        net=network()
+        net.slots=0
+        net.predict=True
+        net.upstream=[uid(1),uid(2)]
+        net.backup=[net.root,uid(3)]
+        net.trends={uid(2):Mock()}
+        net.online={(uid(2),k):object() for k in ('audio','video')}
+        self.assertFalse(net.risk(1))
+        net.primed={'audio':1,'video':1}
+        self.assertEqual(net.risk(1),[uid(2)])
+        net.failed_spare=uid(3)
+        self.assertFalse(net.risk(1))
+        net.failed_spare=None
+        net.predict=False
+        self.assertFalse(net.risk(1))
+        net.predict=True
+        net.online.clear()
+        self.assertFalse(net.risk(1))
+
     def test_video_share_favors_fast_link_and_keeps_coverage(self):
         plan=dist.VideoSplit((uid(1),uid(2)))
         initial=plan.choose(0,(255,100),(255,350))
