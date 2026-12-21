@@ -74,6 +74,7 @@ async def measure_split(peer,slot):
     assert await slot("sample",timeout=60)
     # Считаем только проверенные пакеты в 12-секундном окне. Не сохраняем
     # содержимое, билеты, номера кадров или адреса в отчёте.
+    assert net.pair_ready() and net.upstream, 'pair changed before sampling'
     rx=net.rx
     old=rx.verify
     tickets=(net.upstream[1],net.second[1])
@@ -137,11 +138,23 @@ async def single_loss(peer,slot,ramp):
             return []
         net.risk=observe_only
     started=clock()
-    await peer.wait(paired,115)
+    # Ведущий и зритель сверяют готовность через сеть. Краткое совпадение
+    # четырёх соединений ещё не означает, что эти же пути переживут сверку.
+    gate=StableStandby()
+    def stable_pair():
+        identity=None
+        if paired():
+            identity=(*(net.online[lane[1],p] for lane in (net.upstream,net.second)
+                        for p in ("audio","video")),net.primed["audio"][0],net.primed["video"][0])
+        return gate.observe(identity,clock(),5)
+    try:
+        await peer.wait(stable_pair,115)
+    finally:
+        stage("pair reference resets "+str(gate.restarts))
     stage("pair with reserve ms "+str(round((clock()-started)*1000)))
     # Считаем только события после подтверждения мест и обеих ветвей.
     # До этого у подключения могут быть собственные аварийные переходы.
-    offset=(net.switches,net.fast_switches,net.handoffs) if ramp is not None else (0,0,0)
+    offset=(net.switches,net.fast_switches,net.handoffs)
     stage("prior switches, pushed, handoffs "+str(offset))
     split=await measure_split(peer,slot)
     assert paired() and (net.switches,net.fast_switches,net.handoffs)==offset
@@ -187,12 +200,12 @@ class StableStandby:
         self.since=None
         self.restarts=0
 
-    def observe(self,identity,now):
+    def observe(self,identity,now,minimum=13):
         if identity!=self.identity:
             self.restarts+=int(self.identity is not None)
             self.identity=identity
             self.since=now if identity is not None else None
-        return self.since is not None and now-self.since>=13
+        return self.since is not None and now-self.since>=minimum
 
 
 async def observe(peer,slot,count,first_viewer,anticipate):

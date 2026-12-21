@@ -68,6 +68,13 @@ class LiveWAN(unittest.TestCase):
         self.assertFalse(gate.observe(b,42.99))
         self.assertTrue(gate.observe(b,43))
         self.assertEqual((gate.restarts,gate.since),(2,30))
+        pair=viewer["StableStandby"]()
+        self.assertFalse(pair.observe((a,b),0,5))
+        self.assertFalse(pair.observe((a,b),4.9,5))
+        self.assertFalse(pair.observe((a,object()),5,5))
+        self.assertFalse(pair.observe((a,b),6,5))
+        self.assertTrue(pair.observe((a,b),11,5))
+        self.assertEqual(pair.restarts,2)
 
     def test_no_single_frame_success(self):
         with self.assertRaises(AssertionError):
