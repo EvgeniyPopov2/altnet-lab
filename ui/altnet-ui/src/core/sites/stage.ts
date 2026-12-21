@@ -20,4 +20,10 @@ button.alt-media-load{position:absolute;z-index:2;left:50%;top:38%;transform:tra
 .running .an-wave i:nth-child(5n){animation-delay:-1.22s}
 @keyframes waves{from{transform:scaleY(.21)}to{transform:scaleY(1)}}
 }
+.music video:not([controls]){height:1px}
+video:not([controls]){cursor:pointer}
+.compact .an-tools{display:none}
+.compact.music video{height:1px;opacity:0}
+.compact .an-wave i{width:2.4%;margin-inline:0}
+.compact .alt-media-load{font-size:12px;padding:4px 8px;max-width:96%;overflow:hidden}
 </style><div class="an-wave" aria-hidden="true">${"<i></i>".repeat(29)}</div><video class="an-stage" playsinline controls preload="none" src="alt-media:0:"></video><div class="an-tools"></div>`;

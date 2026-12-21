@@ -1,3 +1,4 @@
+import {lease,live,position} from "./cinema";
 import {channelTargets} from "./channelFiles";
 import {describe,expect,it} from "vitest";
 import {createAccount,lockAccount,roomExchange} from "../identity/account";
@@ -20,6 +21,34 @@ function setup(role:Role){
 }
 const proposal=(epoch:number):Proposal=>({kind:"proposal",epoch,seq:123,tag,channel:1,text:"Суббота",remove:0});
 describe("Каналы по приглашению",()=>{
+  it("передаёт часы только участникам канала с автодоставкой и отвергает подмену сеанса",()=>{
+    let s=applyEdit(setup("reader"),owner,tag,{op:"grant",peer,role:"reader",chat:true});
+    const screen={op:"screen" as const,cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq",channel:1};
+    expect(()=>applyEdit(s,owner,tag,screen)).toThrow();
+    s=activate(s,peer,snapshotFor(hosted(s,tag),peer));
+    expect(()=>applyEdit(s,{...owner,primary:false},tag,screen)).toThrow();
+    expect(()=>applyEdit(s,owner,tag,{...screen,channel:hosted(s,tag).channels[1].id})).toThrow();
+    expect(()=>applyEdit(s,owner,tag,{...screen,cid:"https://other.invalid"})).toThrow();
+    s=applyEdit(s,owner,tag,screen);
+    const h=hosted(s,tag),session=h.cinema!.session;
+    expect(()=>applyEdit(s,owner,tag,screen)).toThrow();
+    expect(snapshotFor({...h,members:h.members.map(g=>({...g,chat:undefined}))},peer).cinema).toBeUndefined();
+    const clock={op:"clock" as const,session,clock:{ms:12500,rate:1.5,running:true}};
+    expect(()=>applyEdit(s,owner,tag,{...clock,session:session+1})).toThrow();
+    s=applyEdit(s,owner,tag,clock);
+    const b=snapshotFor(hosted(checkedStore(s),tag),peer),film=b.cinema!;
+    expect(parsePacket(b)).toEqual(b);
+    expect(position(film,50,film.stamp+2000)).toEqual(15.5);
+    expect(position({...film,running:false},50,film.stamp+2000)).toEqual(12.5);
+    expect(live(film,film.stamp+lease)).toBe(false);
+    for(const delta of [{ms:-1},{channel:17},{rate:99},{session:b.seq+1},{stamp:0},{url:"http://example.org"}])
+      expect(()=>parsePacket({...b,cinema:{...film,...delta}})).toThrow();
+    const lost=applyEdit(s,owner,tag,{op:"grant",peer,role:"removed"});
+    expect(snapshotFor(hosted(lost,tag),peer).cinema).toBeUndefined();
+    s=applyEdit(s,owner,tag,{op:"finish",session});
+    expect(hosted(s,tag).cinema).toBeUndefined();
+    expect(()=>applyEdit(s,owner,tag,clock)).toThrow();
+  });
   it("выдаёт доступ к файлам только в открытых каналах и разделяет повторные приглашения",()=>{
     const root={id:owner.id,device:owner.deviceId};
     const s=setup("reader"),h=hosted(s,tag);

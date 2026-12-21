@@ -14,6 +14,10 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       if (slot?.player && !slot.pending) slot.privatePlay();
       return;
     }
+    if (event.data?.type === "altnet.stage-control") {
+      slots.get(0)?.control(event.data);
+      return;
+    }
     if (event.data?.type === "altnet.movie-position") {
       const at = event.data.at;
       if (Number.isFinite(at) && at >= 0 && at < 86400) slots.get(0)?.position(at);
@@ -40,7 +44,14 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       // Одна заявка за раз. Измеряем ожидание вместе с проверкой CID и сборкой фрагмента.
       const stage=target.getAttribute("class")==="an-stage";
       const toolbar=stage&&document.querySelector(".an-tools");
-      let changing=false, cueTrack;
+      let changing=false, cueTrack, hold=false, speedMenu, lastSample=0;
+      const sample=event=>{
+        if(!tracking||disposed||!started||!toolbar||target.seeking)return;
+        if(event.type==="timeupdate"&&performance.now()-lastSample<500)return;
+        lastSample=performance.now();
+        parent.postMessage({type:"altnet.stage-state",id,at:target.currentTime,rate:target.playbackRate,
+          paused:target.paused,muted:target.muted,volume:target.volume,waiting:!target.paused&&target.readyState<3&&!target.ended,reason:event.type},"*");
+      };
       const events = ["seeking","timeupdate","waiting","play","pause","ratechange"];
       let launchTimer, stalled = false;
       const showQuality = () => {
@@ -52,7 +63,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       };
       const launch = () => {
         cancelLaunch();
-        if (!disposed && !failed && target.paused && !target.seeking) target.play().catch(()=>{});
+        if (!hold && !disposed && !failed && target.paused && !target.seeking) target.play().catch(()=>{});
       };
       let askedAt = 0, latency = 0, jitter = 0, penalty = 0, anchor = 0;
       let boundary = -1, position = 0, ticket = 0, trimming = false, disposed = false;
@@ -110,7 +121,12 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       };
       if(toolbar){
         const speeds=["0.5","0.75","1","1.25","1.5","2"];
-        menu("Скорость",speeds.map(s=>s+"×"),0,i=>{target.defaultPlaybackRate=target.playbackRate=Number(speeds[i]);}).value="2";
+        speedMenu=menu("Скорость",speeds.map(s=>s+"×"),0,i=>{target.defaultPlaybackRate=target.playbackRate=Number(speeds[i]);});
+        speedMenu.value="2";
+        for(const name of ["playing","pause","waiting","timeupdate","seeked","ratechange","volumechange","ended","loadeddata"]){
+          target.addEventListener(name,sample);
+        }
+        target.addEventListener("play",()=>{hold=false;});
         for(const name of ["playing","pause","waiting","ended"]){
           target.addEventListener(name,()=>{
             document.body.classList.toggle("running",name==="playing");
@@ -198,7 +214,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
               if(changing){switchTrack();return;}
               if (!started) {
                 started = true;
-                target.controls = true;
+                target.controls = !(tracking&&toolbar);
                 if (resume>0 && resume<part.duration) {
                   anchor = resume;
                   target.currentTime = resume;
@@ -223,12 +239,50 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         } catch { fallback(); }
       };
       let tracking = false;
-      const slot = { target, player, pending:false, privatePlay(){
+      const slot = { target, player, pending:false, control({op,at,rate,running,compact,volume,follow}){
+        if(!tracking||!toolbar||disposed||failed)return;
+        if(op==="compact"){document.body.classList.toggle("compact",compact===true);return;}
+        if(op==="volume"&&Number.isFinite(volume)&&volume>=0&&volume<=1){
+          target.volume=volume;target.muted=volume===0;return;
+        }
+        if(op==="follow"&&speedMenu){speedMenu.disabled=follow===true;return;}
+        if(op==="mute"){target.muted=!target.muted;return;}
+        if(op==="pause"){hold=true;cancelLaunch();target.pause();return;}
+        if(op==="play"){
+          hold=false;
+          if(!started){if(!slot.pending)slot.request();}
+          else target.play().catch(()=>{});
+          return;
+        }
+        if((op!=="seek"&&op!=="sync")||!Number.isFinite(at)||at<0||at>=86400)return;
+        if(op==="sync"){
+          const index=[.5,.75,1,1.25,1.5,2].indexOf(rate);
+          if(index<0||typeof running!=="boolean")return;
+          speedMenu.value=String(index);
+          if(target.playbackRate!==rate)target.defaultPlaybackRate=target.playbackRate=rate;
+          hold=!running;
+          if(hold){cancelLaunch();target.pause();}
+        }
+        if(!started){
+          resume=at;
+          if(!slot.pending)slot.request();
+          return;
+        }
+        if(Number.isFinite(target.duration)&&(op==="seek"||Math.abs(at-target.currentTime)>.65))
+          target.currentTime=Math.min(at,Math.max(0,target.duration-.05));
+        if(op==="sync"&&running&&target.paused)target.play().catch(()=>{});
+      }, privatePlay(){
         target.addEventListener("pause",()=>parent.postMessage({type:"altnet.private-idle",id},"*"));
         slot.request();
       }, position(at) {
         if (tracking || !streamable || started || slot.pending || disposed) return;
         tracking = true;
+        if(toolbar){
+          target.controls=false;
+          target.addEventListener("click",()=>{
+            if(started&&!failed&&!disposed)parent.postMessage({type:"altnet.stage-toggle",id},"*");
+          });
+        }
         resume = at;
         let last = -1;
         const report = event => {
@@ -334,4 +388,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "a96zjyjd2kR5xMU925YWJpQHqBOYA4O7+O64V8bqhc0=";
+export const MEDIA_HASH = "QnCNFsA25hj0eoWJ3390J83f08kl9eM7Pl/IKgrccAA=";

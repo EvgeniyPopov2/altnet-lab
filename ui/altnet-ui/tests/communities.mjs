@@ -147,7 +147,7 @@ try{
   await p.locator("[data-room-invite]").waitFor();
   const cards=p.locator("[data-community]");
   assert.equal(await cards.count(),3);
-  await button(p,"Музыка").click();
+  await button(p.getByRole("group",{name:"Категория"}),"Музыка").click();
   assert.equal(await cards.count(),1);
   await button(p,"Все").click();
   await p.getByRole("searchbox").fill("СИГНАЛ-2");

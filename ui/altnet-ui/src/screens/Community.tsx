@@ -146,7 +146,8 @@ export function CommunityEditor({owner,profile,edit,cancel,done}:EditorProps){
   </form>;
 }
 
-export function CommunityRoom({row,hub,explore,video,contact,site}:{
+export function CommunityRoom({row,hub,explore,video,contact,site,watch}:{
+  watch?:(r:import("../core/communities/cinema").WatchRequest)=>void;
   row:Community;hub:Communities;explore:()=>void;video:()=>void;contact:()=>void;site:OpenSite;
 }){
   const [editing,edit]=useState(false),[leaving,leave]=useState(false);
@@ -178,7 +179,7 @@ export function CommunityRoom({row,hub,explore,video,contact,site}:{
     {editing&&row.mine&&hub.owner.primary&&<CommunityEditor key={hub.owner.revision} profile={hub.profile} owner={hub.owner} edit={row}
       cancel={()=>edit(false)} done={id=>{edit(false);if(!id)explore();}}/>}
     <DeviceChannels profile={hub.profile} owner={hub.owner} root={row.person.id} tag={row.tag}/>
-    <RoomChannels key={hub.scope+row.id} hub={hub} row={row} owner={hub.owner}/>
+    <RoomChannels watch={watch} key={hub.scope+row.id} hub={hub} row={row} owner={hub.owner}/>
     <article className="an-card">
       <header><BookOpen size={18}/><h2>Публикация владельца</h2></header>
       <Proof row={row}/>

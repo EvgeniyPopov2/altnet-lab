@@ -1,3 +1,5 @@
+import CinemaLobby from "./CinemaLobby";
+import type {WatchRequest} from "../core/communities/cinema";
 import RoomFiles from "./RoomFiles";
 import {useLayoutEffect,useRef,useState} from "react";
 import {Hash,LockKeyhole,Mic,Send,ShieldCheck,UsersRound} from "lucide-react";
@@ -22,7 +24,7 @@ function Conversation({children}: {children:React.ReactNode}){
 }
 
 const options=(all:boolean)=>Object.entries(roles).map(([v,label])=>v!=="removed"||all?<option key={v} value={v}>{label}</option>:null);
-export default function RoomChannels({hub,row,owner}:{hub:Communities;row:Community;owner:ProfileView}){
+export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchRequest)=>void;hub:Communities;row:Community;owner:ProfileView}){
   const {profile}=hub,{tag}=row;
   const {state,error,status,refresh}=hub.channels;
   const [selected,select]=useState(1),[peerKey,choose]=useState("");
@@ -144,6 +146,7 @@ export default function RoomChannels({hub,row,owner}:{hub:Communities;row:Commun
       <span/>Групповой чат · {profile==="fast"?"Yggdrasil":"Tor"}
       <small>{admin?"Автодоставка · "+automatic:active?"Хранителей · "+active:stream?"Через владельца":canWrite?"Можно подключиться":"Только чтение"}</small>
     </div>}
+    {channel&&watch&&<CinemaLobby key={channel.id} hub={hub} row={row} channel={channel} watch={watch}/>}
     <div className="cr-grid">
       <nav aria-label="Выбор канала">
         {feed.channels.map(c=><button type="button" className="cm-btn" key={c.id} data-room-channel={c.id}

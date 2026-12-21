@@ -18,7 +18,7 @@ type Props = {
   className?: string;
   autoplay?:boolean;
   onEnded?:()=>void;
-  movie?: {start:number;duration:number;progress:(at:number)=>void};
+  movie?: {start:number;duration:number;ready?:()=>void;progress:(at:number)=>void};
 };
 export default function LocalSiteFrame({ html, paths, fragment, title, frameRef, resources, pagePath, className, assetCount, loadMedia, movie, autoplay, onEnded }: Props) {
   const [src, setSrc] = useState("");
@@ -166,6 +166,7 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
       e.currentTarget.contentWindow?.postMessage({type:"altnet.private-play"},"*");
     }:movie?e=>{
       e.currentTarget.contentWindow?.postMessage({type:"altnet.movie-position",at:movie.start},"*");
+      movie.ready?.();
       if(autoplay)e.currentTarget.contentWindow?.postMessage({type:"altnet.private-play"},"*");
     }:undefined} sandbox="allow-scripts" srcDoc={src} className={className ?? "w-full h-[70vh] bg-white"} />
   ) : (

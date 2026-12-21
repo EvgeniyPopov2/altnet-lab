@@ -199,6 +199,7 @@ export default function App() {
   const channelLinkHandled = useCallback(() => setChannelLink(null), []);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [dmSearch, setDmSearch] = useState("");
+  const [screening,watch]=useState<import("./core/communities/cinema").WatchRequest>();
   const [mediaTab,setMediaTab]=useState<import("./screens/MediaShelf").MediaTab>();
   const [videoTag,setVideoTag] = useState("");
   const [serverSearch, setServerSearch] = useState("");
@@ -336,6 +337,7 @@ export default function App() {
   );
 
   const communities=useCommunities(account,profile,panic);
+  if(screening&&(!communities.owner||screening.scope!==communities.scope||panic))watch(undefined);
   const serverList:ServerItem[]=communities.owner?communities.rows.filter(row=>row.joined).map(row=>({
     id:row.id,title:row.name,subtitle:row.mine?"Мой сервер":row.person.callsign,community:row,
   })):examples;
@@ -594,7 +596,7 @@ export default function App() {
   );
 
   return (
-    <MotionConfig reducedMotion="user"><DownloadScope profile={profile} owner={!panic&&account.status==="unlocked"?account.profiles?.[profile].id:undefined}><div className="altnet-shell h-screen flex overflow-hidden" data-appearance={appearance}>
+    <MotionConfig reducedMotion="user"><DownloadScope profile={profile} owner={!panic&&account.status==="unlocked"?account.profiles?.[profile].id:undefined}><div className="altnet-shell h-screen flex overflow-hidden" data-section={section} data-appearance={appearance}>
       <div className="altnet-client-layout" data-appearance={appearance} hidden={siteSurface !== null}>
       {mobilePanelOpen && (
         <button type="button" className="altnet-mobile-backdrop" aria-label="Закрыть меню" onClick={() => setMobilePanelOpen(false)} />
@@ -772,10 +774,15 @@ export default function App() {
         <div className="altnet-main flex-1 p-4 overflow-hidden">
           {!panic && account.status==="unlocked" && account.profiles &&
             <ProfileMail visible={section==="mail"} profile={profile} me={account.profiles[profile]} key={profile+account.profiles[profile].deviceId} />}
+          {!panic&&communities.owner&&<Suspense fallback={section==="video"?<p role="status">Открываем видео…</p>:null}>
+            <VideoHub key={communities.scope} profile={profile} initialTag={videoTag} initialTab={mediaTab}
+              visible={section==="video"&&!siteSurface} hub={communities} request={screening}
+              consume={()=>watch(undefined)} servers={[...serverList,...examples]} back={showServer} openProfile={openProfile}/>
+          </Suspense>}
           <AnimatePresence mode="wait">
             <motion.main
               ref={sectionFrame}
-              style={section==="mail" && !panic && account.status==="unlocked" && account.profiles ? {display:"none"} : undefined}
+              style={(section==="mail"||section==="video") && !panic && account.status==="unlocked" && account.profiles ? {display:"none"} : undefined}
               key={section}
               className="h-full min-h-0"
               initial={{ opacity: 0, y: 8 }}
@@ -806,7 +813,7 @@ export default function App() {
                 <button className="cm-btn cm-primary" onClick={openExplore}>Найти сообщество</button>
                 {communities.owner&&<DeviceChannels key={communities.scope} profile={profile} owner={communities.owner}/>}</div>}
               {section==="servers"&&selectedServer?.community&&<CommunityRoom key={communities.scope+selectedServer.id}
-                row={selectedServer.community} hub={communities} explore={openExplore} video={()=>openVideo(selectedServer.id)}
+                watch={r=>{watch(r);openVideo(r.server);}} row={selectedServer.community} hub={communities} explore={openExplore} video={()=>openVideo(selectedServer.id)}
                 contact={()=>{setTrustedDmId(selectedServer.community!.person.id);openMessages();setMobilePanelOpen(false);}}
                 site={openSharedSite}/>}
               {section === "servers" && selectedServer && !selectedServer.community && (
@@ -824,7 +831,7 @@ export default function App() {
                 </Suspense>
               )}
 
-              {section === "video" && !siteSurface && <Suspense fallback={<p role="status">Открываем видео…</p>}>
+              {section === "video" && !communities.owner && !siteSurface && <Suspense fallback={<p role="status">Открываем видео…</p>}>
                 {panic?<p>Просмотр остановлен в режиме «Паника».</p>:
                   <VideoHub initialTab={mediaTab} key={profile+videoTag+mediaTab+account.profiles?.[profile].id} profile={profile} initialTag={videoTag}
                     servers={communities.owner?[...serverList,...examples]:examples} back={showServer} openProfile={openProfile}/>}

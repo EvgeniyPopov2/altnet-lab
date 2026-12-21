@@ -1,0 +1,100 @@
+.an-theatre{
+  position:fixed;inset:0;z-index:51;display:grid;place-items:center;
+  background:#080d13b8;backdrop-filter:blur(8px);padding:16px;
+  --deck:var(--an-panel,#1d2228);--light:var(--an-ink,#f1f1ea);--dim:var(--an-muted,#b3b9bc);
+  --signal:var(--an-accent,#c1eb87);--rim:var(--an-line,#3b4248)
+}
+.an-theatre .cinema-deck{
+  width:min(940px,100%);max-height:calc(100dvh - 32px);max-width:100%;
+  gap:12px;padding:14px 18px 18px;overflow:auto;overscroll-behavior:contain;
+  border-radius:22px;border:1px solid var(--rim);background:var(--deck);color:var(--light);
+  background-image:radial-gradient(ellipse at 10% -40%,color-mix(in srgb,var(--signal) 12%,transparent),transparent 70%);
+  scrollbar-width:thin;box-shadow:0 20px 70px #0006;text-align:left;
+}
+.an-song .cinema-deck{width:min(650px,100%)}
+.an-theatre .deck-title,.deck-buttons,.deck-meter,.deck-extra{display:flex;align-items:center;gap:8px;min-width:0}
+.an-theatre .deck-title{padding:0;background:transparent;border:0}
+.deck-title>div{flex:1;min-width:0}
+.deck-title strong,.deck-title small,.deck-buttons small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.deck-title strong{font:750 19px/1.35 var(--an-display,system-ui);letter-spacing:-.03em}
+.cinema-deck .deck-title small{font:700 11px/1.6 system-ui;color:var(--signal);letter-spacing:.08em}
+.an-theatre :is(.deck-title,.deck-buttons) button,.deck-grip{
+  flex:0 0 38px;display:grid;place-items:center;width:38px;height:38px;border:0;
+  background:transparent;padding:0;border-radius:12px;min-height:0;color:var(--light)
+}
+.deck-grip{color:var(--signal);background:var(--an-soft)}
+.an-theatre :is(.deck-title,.deck-buttons) svg{width:18px;height:18px}
+.an-theatre :is(.deck-title,.deck-buttons) button:is(:hover,[aria-pressed=true]){background:var(--an-soft);color:var(--signal)}
+.an-theatre .deck-buttons button:disabled{opacity:.35}
+.an-theatre .deck-buttons .deck-main,.an-theatre .deck-buttons .deck-main:hover{
+  background:var(--signal);color:var(--an-on-accent,#192216);border-radius:100%;
+}
+.an-theatre .deck-buttons .deck-sync{display:flex;justify-content:center;gap:4px;flex-basis:auto;width:auto;font-size:12px;padding:0 7px;color:var(--signal)}
+.deck-buttons small{margin-left:auto;font-variant-numeric:tabular-nums}
+.an-theatre .deck-meter{font-size:11px;font-variant-numeric:tabular-nums;color:var(--dim)}
+.an-theatre .deck-meter input[type=range]{cursor:pointer;padding:0;height:18px;min-height:0;border:0;flex:1;accent-color:var(--signal);background:none}
+.deck-extra:not([hidden]){flex-wrap:wrap;border-top:1px solid var(--rim);padding-top:12px}
+.deck-extra[hidden]{display:none}
+.deck-extra>code{font:11px/1.6 monospace;overflow-wrap:anywhere;user-select:all;max-width:100%}
+.an-theatre .vh-frame{height:min(53dvh,calc(56cqw + 56px));min-height:130px}
+.an-song .vh-frame{height:min(320px,36dvh)}
+.an-theatre.an-mini{pointer-events:none;background:none;backdrop-filter:none;padding:0;z-index:38}
+.an-mini .cinema-deck{
+  pointer-events:auto;position:fixed;right:20px;bottom:22px;width:min(362px,calc(100vw - 20px));
+  border-radius:19px;padding:11px 13px;gap:6px;max-height:calc(100dvh - 14px);
+  box-shadow:0 12px 42px #05081166,0 1px 5px #0002;
+}
+.an-mini.an-song .cinema-deck{width:min(434px,calc(100vw - 20px))}
+.altnet-shell:is([data-section=messages],[data-section=servers]) .an-mini .cinema-deck{
+  bottom:min(136px,18dvh);max-height:calc(82dvh - 12px)
+}
+.an-mini .deck-grip{cursor:grab;touch-action:none;flex-basis:28px;background:none;color:var(--dim)}
+.an-mini .deck-grip:active{cursor:grabbing}
+.an-mini .deck-title strong{font-size:15px}
+.an-mini .vh-frame{height:min(36dvh,56.25cqw);min-height:80px;border-radius:10px}
+.an-mini .deck-buttons,.an-mini .deck-title{gap:4px}
+.an-mini.an-song .cinema-deck{grid-template-columns:52px minmax(0,1fr);column-gap:9px}
+.an-mini.an-song .vh-frame{height:52px;min-height:0;grid-area:1/1;border-radius:11px;pointer-events:none}
+.an-mini.an-song .deck-title{grid-area:1/2}
+.an-mini.an-song :is(.deck-buttons,.deck-meter){grid-column:span 2}
+.cinema-lobby,.cinema-start{
+  color:var(--an-ink);padding:12px 14px;border:1px solid var(--an-line);border-radius:14px;
+  background:linear-gradient(112deg,var(--an-soft),var(--an-panel) 74%);
+}
+.cinema-lobby,.cinema-start summary,.cinema-start form{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.cinema-lobby>div{flex:1 1 165px;min-width:0}
+.cinema-lobby code{display:block;overflow-wrap:anywhere;font-size:12px}
+.cinema-start summary,.cinema-lobby summary{cursor:pointer;color:var(--an-accent);font-weight:650}
+.cinema-start form{margin-top:12px}
+.cinema-start input,.cinema-start select{flex:1 1 190px;min-width:0;max-width:100%;padding:10px;background:var(--an-bg);border-radius:10px;color:var(--an-ink)}
+.cinema-start p,.cinema-lobby p,.cinema-lobby small,.cinema-start small{display:block;flex-basis:100%;color:var(--an-muted);font-size:13px}
+.cinema-start summary small{flex:1}
+@media(max-width:850px){
+  .an-theatre{padding:6px}
+  .an-theatre .cinema-deck{padding:10px;gap:8px}
+  .an-mini .cinema-deck{bottom:calc(76px + env(safe-area-inset-bottom));right:10px}
+  .an-theatre .deck-title strong{font-size:15px}
+  .an-theatre .deck-buttons{gap:3px}
+  .an-theatre .deck-buttons button{width:35px;flex-basis:35px}
+}
+@media(prefers-reduced-motion:no-preference){
+  .cinema-deck{animation:deck-in .23s ease-out}
+  .an-mini .cinema-deck{animation:deck-fold .23s ease-out}
+  .deck-buttons button{transition:background .16s ease,color .16s ease}
+  @keyframes deck-in{from{transform:translateY(12px);opacity:0}}
+  @keyframes deck-fold{from{transform:translateY(-8px) scale(.96);opacity:.5}}
+}
+
+.an-theatre .deck-volume{accent-color:var(--signal);background:transparent;width:min(11vw,110px);height:22px;min-height:0;padding:0}
+.an-theatre.an-wide{padding:0;background:#06080b}
+.an-theatre.an-wide .cinema-deck{
+  width:100%;height:100dvh;max-height:100dvh;border:0;border-radius:0;padding:6px 12px;gap:4px;
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;align-content:stretch;
+}
+.an-wide .deck-extra:not([hidden]){display:none}
+.an-wide .cinema-deck .vh-frame{height:100%;min-height:0}
+.an-wide [role=alert]{position:absolute;top:50px;left:20px}
+@media(max-width:480px){
+  .an-theatre:not(.an-mini) .deck-buttons{flex-wrap:wrap}
+  .an-theatre .deck-volume{flex:1;min-width:40px}
+}

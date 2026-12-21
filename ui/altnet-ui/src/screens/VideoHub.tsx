@@ -1,5 +1,11 @@
 import {AddTrack,Collection,type MediaTab} from "./MediaShelf";
-import {stageHtml} from "../core/sites/stage";
+import {currentCinema,useMediaEvent} from "./cinemaSession";
+import CinemaPlayer,{type Playing} from "./CinemaPlayer";
+import type {Communities} from "../core/communities/useCommunities";
+import type {WatchRequest,Watching} from "../core/communities/cinema";
+import {live,position} from "../core/communities/cinema";
+import {hosted} from "../core/communities/rooms";
+import {parseSiteRoot} from "../core/sites/siteCid";
 import {useEffect,useRef,useState,useSyncExternalStore} from "react";
 import {ArrowLeft,Bookmark,Check,ChevronRight,Clapperboard,Copy,History,Link2,Play,Plus,Search,ShieldCheck,Trash2,X} from "lucide-react";
 import {accountService,type ContactPreview,type Profile,type ProfileView} from "../core/identity/accountService";
@@ -10,14 +16,12 @@ import {watchMovie} from "../core/sites/movieLibrary";
 import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import {ProfileMark} from "../components/identity/ProfileCard";
 import ReputationControl from "../components/identity/ReputationControl";
-import LocalSiteFrame from "../components/LocalSiteFrame";
 import MovieLibrary from "../components/MovieLibrary";
 import MovieCover from "./MovieCover";
 import type {ServerItem} from "./Servers";
 import "./videoHub.css";
 
-type Props={profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
-type Playing=Awaited<ReturnType<typeof watchMovie>>&{start:number;kind:"film"|"music"|"short"};
+type Props={visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
 const tabs=["Для вас","Музыка","Клипы","Плейлисты","Подписки","Каналы","Сохранённые","История"] as const;
 type Tab=typeof tabs[number];
 function time(t:number){
@@ -98,10 +102,12 @@ export default function VideoHub(props:Props){
     <p>Откройте профиль, чтобы смотреть подборки контактов и сохранять ролики.</p>
     <button className="vh-action vh-primary" onClick={props.openProfile}>Открыть профиль <ChevronRight size={16}/></button></div>
   </div></div>;
-  return <Catalog {...props} owner={owner}/>;
+  return <main className="h-full min-h-0" style={props.visible===false?{display:"none"}:undefined}>
+    <Catalog {...props} owner={owner}/>
+  </main>;
 }
 
-function Catalog({profile,owner,servers,initialTag,initialTab,back}:Props&{owner:ProfileView}){
+function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=true,request,consume}:Props&{owner:ProfileView}){
   const [shelf,setShelf]=useState<Shelf>();
   const [error,fail]=useState("");
   const [tab,setTab]=useState<Tab>(initialTab??"Для вас");
@@ -112,12 +118,12 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back}:Props&{owner
   const [channel,select]=useState("");
   const [address,setAddress]=useState("");
   const [panel,setPanel]=useState<"link"|"studio">();
-  const [playing,play]=useState<Playing>();
+  const [playing,play]=useState<Playing&{tag:string}>();
+  const [mini,fold]=useState(false);
   const [loading,load]=useState(false);
   const [copied,copy]=useState(false);
   const [limit,more]=useState(24);
   const pending=useRef<AbortController|null>(null);
-  const frame=useRef<HTMLIFrameElement>(null);
   const top=useRef<HTMLDivElement>(null);
   const account=useSyncExternalStore(accountService.subscribe,accountService.getSnapshot);
   const marks=account.reputation?.[profile]??[];
@@ -137,27 +143,58 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back}:Props&{owner
     void accountService.movieShelf(profile,owner.id,action).then(setShelf,
       ()=>fail("Изменения списка не сохранены. Проверьте профиль и свободное место."));
   }
-  function stop(){
+  const enter=useMediaEvent(()=>{
+    if(!visible)return;
+    setTab(initialTab??"Для вас");select("");filter(initialTag);search("");more(24);setPanel(undefined);
+  });
+  useEffect(()=>{enter();},[initialTab,initialTag,visible,enter]);
+  const latest=useMediaEvent((r:WatchRequest)=>currentCinema(hub,r));
+  const ask=useMediaEvent((r:WatchRequest)=>{
+    consume?.();
+    if(!visible||!hub||r.scope!==hub.scope)return;
+    if(playing?.room&&playing.room.session===(r.guest?.session??r.resume)&&playing.room.server===r.server){
+      fold(false);return;
+    }
+    void open(r.cid,undefined,r);
+  });
+  useEffect(()=>{if(request&&shelf)ask(request);},[request,shelf,ask]);
+  const blocked=!!playing&&marks.some(m=>m.id===playing.cid&&m.mark==="blocked");
+  const deny=useMediaEvent(()=>stop("Материал отмечен как нежелательный."));
+  useEffect(()=>{if(blocked)deny();},[blocked,deny]);
+  function release(r:Watching){
+    if(!r.guest)void accountService.rooms(profile,owner.id,{op:"edit",tag:r.tag,edit:{op:"finish",session:r.session}})
+      .catch(()=>fail("Не удалось отправить завершение. У зрителей показ остановится по истечении времени."));
+  }
+  function stop(message=""){
+    if(playing?.room)release(playing.room);
     pending.current?.abort();pending.current=null;
-    setQueue(undefined);load(false);play(undefined);copy(false);fail("");
+    setQueue(undefined);load(false);play(undefined);copy(false);fail(message);
   }
   function show(next:Tab,id="",serverTag=""){
-    stop();setTab(next);select(id);filter(serverTag);search("");more(24);setPanel(undefined);
+    setTab(next);select(id);filter(serverTag);search("");more(24);setPanel(undefined);
     top.current?.scrollIntoView({block:"start"});
   }
-  function playList(items:Clip[],index:number){
+  function playList(items:Clip[],index:number,keep=false){
     const c=items[index];
     if(!c||marks.some(m=>m.id===c.cid&&m.mark==="blocked")){
       fail("Материал недоступен или отмечен как нежелательный.");return;
     }
-    void open(c.cid,{items,index});
+    void open(c.cid,{items,index},undefined,keep);
   }
-  async function open(cid:string,next?:{items:Clip[];index:number}){
-    stop();
-    if(!workspaceRecords()){
-      fail("Для просмотра откройте ссылку в установленном клиенте AltNet.");
-      return;
+  async function open(address:string,next?:{items:Clip[];index:number},r?:WatchRequest,keep=false){
+    if(!workspaceRecords()){fail("Для просмотра откройте ссылку в установленном клиенте AltNet.");return;}
+    let cid;
+    try{cid=parseSiteRoot(address.trim().replace(/^ipfs:\/\//,"").replace(/\/$/,"")).toString();}
+    catch{fail("Нужна ссылка ipfs:// или CID публикации AltNet.");return;}
+    if(marks.some(m=>m.id===cid&&m.mark==="blocked")){fail("Запись отмечена как нежелательная.");return;}
+    const join=r?.guest?.session??r?.resume;
+    let screen=r&&latest(r);
+    if(r&&(!hub||r.scope!==hub.scope||!hub.rows.some(row=>row.id===r.server&&row.joined&&row.tag===r.tag&&
+        (r.guest?!row.mine:row.mine&&owner.primary))||join&&screen?.session!==join)){
+      fail("Сеанс уже недоступен. Проверьте приглашение.");return;
     }
+    stop();
+    if(!keep)fold(false);
     const controller=pending.current=new AbortController();
     load(true);
     top.current?.scrollIntoView({block:"start"});
@@ -166,16 +203,32 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back}:Props&{owner
       if(controller.signal.aborted)return;
       const at=resumeAt(shelf?.history.find(c=>c.cid===film.cid));
       const kind=film.levels[0]===0?"music":film.duration<=90?"short":"film";
+      let room:Watching|undefined;
+      if(r){
+        if(kind==="music"){fail("Выберите видеозапись для совместного просмотра.");return;}
+        if(join){
+          screen=latest(r);
+          if(screen?.session!==join||!live(screen)){fail("Время сеанса истекло.");return;}
+          room={...r,session:join};
+        }else{
+          const {state}=await accountService.rooms(profile,owner.id,{op:"edit",tag:r.tag,edit:{op:"screen",cid,channel:r.channel}});
+          const started=hosted(state,r.tag).cinema;
+          if(!started||started.cid!==cid)throw Error();
+          room={...r,session:started.session};
+          if(controller.signal.aborted){release(room);return;}
+        }
+      }
       setQueue(next);
-      play({...film,kind,title:movieTitle(film.title),start:kind==="film"&&at<film.duration?at:0});
+      play({...film,kind,tag:movieTag,title:movieTitle(film.title),room,
+        start:room?(screen?position(screen,film.duration):0):kind==="film"&&at<film.duration?at:0});
       setPanel(undefined);setAddress("");
     }catch{
-      if(!controller.signal.aborted)fail("Видео недоступно. Проверьте CID ролика и подключение через "+network+".");
+      if(!controller.signal.aborted)fail(r?"Не удалось войти в кинозал. Проверьте фильм и доступ к каналу.":"Видео недоступно. Проверьте CID ролика и подключение через "+network+".");
     }finally{if(!controller.signal.aborted)load(false);}
   }
   const alert=error&&<p role="alert">{error}</p>;
   if(!shelf)return <div className="vh-page">{alert||<p role="status">Открываем подборки…</p>}</div>;
-  if(unavailable)return <div className="vh-page">Объявление недоступно. <button className="an-text-action" onClick={()=>show("Для вас")}>К видео</button></div>;
+
   const data=shelf;
   const follow=(c:ContactPreview)=>{
     const on=data.following.includes(c.id);
@@ -200,46 +253,19 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back}:Props&{owner
   const seePaused=paused && !channel && !tag && !q && tab==="Для вас";
   const missing=data.following.filter(id=>!channels.some(c=>c.id===id));
   const result=directory?cards.length:found.length;
-  return <div className="vh-page" ref={top} data-video-hub={profile}>
+  return <><div className="vh-page" ref={top} data-video-hub={profile}>
     <header className="vh-row">
       <div className="vh-id"><ShieldCheck size={16}/> {network} · {owner.callsign}</div>
-      <button className="vh-action" data-video-link aria-expanded={panel==="link"} onClick={()=>{stop();setPanel(panel==="link"?undefined:"link");}}><Link2 size={16}/>По ссылке</button>
-      <button className="vh-action vh-primary" aria-expanded={panel==="studio"} onClick={()=>{stop();setPanel(panel==="studio"?undefined:"studio");}}><Plus size={17}/>Добавить медиа</button>
+      <button className="vh-action" data-video-link aria-expanded={panel==="link"} onClick={()=>{setPanel(panel==="link"?undefined:"link");}}><Link2 size={16}/>По ссылке</button>
+      <button className="vh-action vh-primary" aria-expanded={panel==="studio"} onClick={()=>{setPanel(panel==="studio"?undefined:"studio");}}><Plus size={17}/>Добавить медиа</button>
     </header>
     {panel==="link"&&<form className="vh-row" onSubmit={e=>{e.preventDefault();void open(address);}}>
       <input data-video-address autoComplete="off" spellCheck={false} aria-label="Адрес видео" placeholder="ipfs://… или CID ролика" value={address} maxLength={150} onChange={e=>setAddress(e.target.value)}/>
       <button className="vh-action" disabled={loading||!address.trim()}>Открыть через {network}</button></form>}
     {panel==="studio"&&<Studio profile={profile} open={cid=>void open(cid)}/>}
     {alert}
-    {loading?<div className="vh-row"><p role="status">Проверяем оглавление через {network}…</p><button className="vh-action" onClick={stop}>Отменить</button></div>:playing?
-      <article className="vh-player" data-video-player={playing.cid}>
-        <div className="vh-row"><button className="vh-action" data-video-close onClick={stop}><ArrowLeft size={17}/>К подборке</button>
-          <span>{time(playing.duration)} · {playing.kind==="music"?"Opus":playing.levels.join(" / ")+"p"}</span></div>
-        <h1 dir="auto">{playing.title}</h1>
-        {playing.start>0 && <div className="vh-row"><span>Начало с {time(playing.start)}</span>
-          <button className="vh-action" onClick={()=>play({...playing,start:0})}>С начала</button></div>}
-        <LocalSiteFrame key={playing.cid+":"+playing.start} title={playing.title} frameRef={frame} className={"vh-frame vh-"+playing.kind}
-          html={stageHtml} paths={["index.html"]} fragment="" assetCount={1} loadMedia={playing.loadMedia}
-          autoplay={!!queue}
-          onEnded={()=>{if(queue){
-            if(queue.index+1<queue.items.length)playList(queue.items,queue.index+1);
-            else if(repeat)playList(queue.items,0);
-          }}}
-          movie={{start:playing.start,duration:playing.duration,progress:at=>change({op:"watch",
-            clip:{cid:playing.cid,title:playing.title,kind:playing.kind,at,duration:playing.duration}})}}/>
-        {queue&&<div className="vh-row">
-          <button className="vh-action" disabled={!queue.index} onClick={()=>playList(queue.items,queue.index-1)}>Назад</button>
-          <span>{queue.index+1} / {queue.items.length}</span>
-          <button className="vh-action" disabled={queue.index+1===queue.items.length} onClick={()=>playList(queue.items,queue.index+1)}>Дальше</button>
-          <button className="vh-action" aria-pressed={repeat} onClick={()=>loop(!repeat)}>Повтор списка</button>
-          {queue.items[queue.index+1]&&<small>Дальше · {queue.items[queue.index+1].title}</small>}
-        </div>}
-        <div className="vh-row">{save(playing)}<AddTrack data={data} change={change} clip={playing}/>
-          <button className="vh-action" onClick={()=>void navigator.clipboard.writeText("ipfs://"+playing.cid).then(()=>copy(true),()=>fail("Скопируйте CID из строки ниже."))}><Copy size={16}/>{copied?"Скопировано":"Скопировать ссылку"}</button>
-          <ReputationControl profile={profile} kind="content" id={playing.cid} label={playing.title}/></div>
-        <code>{playing.cid}</code>
-        <Share key={playing.cid} profile={profile} clip={playing} owner={owner} servers={servers} initialTag={movieTag}/>
-      </article>:<>
+    {unavailable&&<p>Объявление недоступно. <button className="an-text-action" onClick={()=>show("Для вас")}>К видео</button></p>}
+    {loading?<div className="vh-row"><p role="status">Проверяем оглавление через {network}…</p><button className="vh-action" onClick={()=>stop()}>Отменить</button></div>:<>
     <nav className="vh-row" aria-label="Видео">
       <div className="vh-tabs">{tabs.map(t=><button key={t} aria-label={t} title={t} aria-current={tab===t&&!channel?"page":undefined} data-video-tab={t} onClick={()=>show(t,"",t==="Музыка"||t==="Клипы"||t==="Для вас"?initialTag:"")}>
         {t==="История"?<History size={17}/>:t==="Сохранённые"?<Bookmark size={17}/>:null}<span>{t}</span>
@@ -291,5 +317,25 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back}:Props&{owner
     </>}
     {tab==="Для вас" && !tag && <p className="vh-foot"><Clapperboard size={16}/> Вверху — ролики и каналы с вашей отметкой доверия и подписки. Владелец карточки выбирает подборку, авторство материала проверяйте отдельно.</p>}
     </>}
-  </div>;
+  </div>
+    {playing&&<CinemaPlayer key={playing.cid+":"+playing.room?.session} film={playing} visible={visible} hub={hub}
+      stop={stop} mini={mini} fold={fold} repeat={repeat} toggle={()=>loop(!repeat)}
+      count={queue&&((queue.index+1)+" / "+queue.items.length)} upNext={queue?.items[queue.index+1]?.title}
+      next={queue&&queue.index+1<queue.items.length?()=>playList(queue.items,queue.index+1,true):undefined}
+      prev={queue&&queue.index>0?()=>playList(queue.items,queue.index-1,true):undefined}
+      ended={()=>{
+        if(playing.room){stop("Показ завершён.");return;}
+        if(!queue)return;
+        if(queue.index+1<queue.items.length)playList(queue.items,queue.index+1,true);
+        else if(repeat)playList(queue.items,0,true);
+      }}
+      progress={at=>change({op:"watch",clip:{cid:playing.cid,title:playing.title,kind:playing.kind,at,duration:playing.duration}})}>
+        <div className="vh-row">{save(playing)}<AddTrack data={data} change={change} clip={playing}/>
+          <button className="vh-action" onClick={()=>void navigator.clipboard.writeText("ipfs://"+playing.cid).then(()=>copy(true),()=>fail("Скопируйте CID из строки ниже."))}><Copy size={16}/>{copied?"Скопировано":"Скопировать ссылку"}</button>
+          <ReputationControl profile={profile} kind="content" id={playing.cid} label={playing.title}/></div>
+        <code>{playing.cid}</code>
+        <Share key={playing.cid} profile={profile} clip={playing} owner={owner} servers={servers} initialTag={playing.tag}/>
+        {alert}
+    </CinemaPlayer>}
+  </>;
 }

@@ -1,3 +1,4 @@
+import {checkScreening,live,updateScreening,type CinemaEdit,type Screening} from "./cinema";
 import {boundedText,fields,requireValue} from "../identity/accountCrypto";
 import type {ContactPreview,ProfileView} from "../identity/accountService";
 import {readAnnouncement} from "./directory";
@@ -11,7 +12,7 @@ export type Peer={id:string;device:string};
 type Grant=Peer&{role:Role;epoch:number;seen:number;chat?:number;mesh?:true};
 export type Link=Peer&{epoch:number;chat:number;channels:number[]};
 export type Content={channels:Channel[];posts:Post[]};
-export type Board=Content&{kind:"board";tag:string;seq:number;epoch:number;role:Role;chat?:number;links?:Link[]};
+export type Board=Content&{cinema?:Screening;kind:"board";tag:string;seq:number;epoch:number;role:Role;chat?:number;links?:Link[]};
 export type Proposal={kind:"proposal";tag:string;seq:number;epoch:number;channel:number;text:string;remove:number};
 export type Entry={id:number;channel:number;text:string};
 export type Batch={kind:"chat";tag:string;epoch:number;seq:number;entries:Entry[]};
@@ -23,10 +24,10 @@ export type Keeper=Peer&{root:Peer;tag:string;epoch:number;target:number;cursor:
   ack:number;offered:number;reported:number;saved:Entry[];boxes:string[];ask:number;after:number;restored:number;
   wants:number;offset:number;answered:number};
 export type Packet=Board|Proposal|Batch|Mirror;
-export type Hosted=Content&{tag:string;seq:number;members:Grant[]};
+export type Hosted=Content&{cinema?:Screening;tag:string;seq:number;members:Grant[]};
 export type Letter=Peer&{packet:Packet};
 export type Store={hosted:Hosted[];inbox:Letter[];sent:number;streams?:Stream[];keepers?:Keeper[]};
-export type Edit=
+export type Edit=CinemaEdit
   | {op:"grant";peer:Peer;role:Role;chat?:boolean;mesh?:boolean}
   | {op:"channel";name:string;min:Channel["min"]}
   | {op:"drop";channel:number}
@@ -79,10 +80,11 @@ export function parsePacket(value:unknown):Packet{
   const p=value as Packet;
   requireValue(tagId(p.tag)&&number(p.seq)&&number(p.epoch));
   if(p.kind==="board"){
-    fields(p,["kind","tag","seq","epoch","role","channels","posts",...("chat" in p?["chat"]:[]),...("links" in p?["links"]:[])]);
+    fields(p,["kind","tag","seq","epoch","role","channels","posts",...("chat" in p?["chat"]:[]),...("links" in p?["links"]:[]),...("cinema" in p?["cinema"]:[])]);
     if("chat" in p)requireValue((p.chat===0||number(p.chat))&&p.role!=="removed");
     requireValue(validRole(p.role)&&p.epoch<=p.seq);
     checkContent(p,p.role);
+    if("cinema" in p){requireValue(p.chat!==undefined&&p.role!=="removed"&&p.cinema);checkScreening(p.cinema,p.channels,p.seq);}
     if("links" in p){
       requireValue(p.chat!==undefined&&level[p.role]>=level.writer&&Array.isArray(p.links)&&p.links.length<=8);
       const ids=new Set<string>();
@@ -132,10 +134,11 @@ export function checkedStore(store:Store):Store{
     (store.sent===0||number(store.sent)));
   const tags=new Set<string>(),keys=new Set<string>();
   for(const h of store.hosted){
-    fields(h,["tag","seq","members","channels","posts"]);
+    fields(h,["tag","seq","members","channels","posts",...("cinema" in h?["cinema"]:[])]);
     requireValue(tagId(h.tag)&&!tags.has(h.tag)&&number(h.seq)&&Array.isArray(h.members)&&h.members.length<=128);
     tags.add(h.tag);
     checkContent(h,"moderator",true);
+    if("cinema" in h){requireValue(h.cinema);checkScreening(h.cinema,h.channels,h.seq);}
     const seen=new Set<string>();
     for(const g of h.members){
       fields(g,["id","device","role","epoch","seen",...("chat" in g?["chat"]:[]),...("mesh" in g?["mesh"]:[])]);
@@ -183,6 +186,7 @@ export function snapshotFor(h:Hosted,peer:Peer):Board{
   })) : undefined;
   // На устройстве владельца сохраняется история. В сеть идёт только
   // свежая часть доступных каналов, помещающаяся в один конверт.
+  const cinema=h.cinema&&g.chat!==undefined&&channels.some(c=>c.id===h.cinema?.channel)&&live(h.cinema)?h.cinema:undefined;
   const posts:Post[]=[];
   const encoder=new TextEncoder();
   let bytes=encoder.encode(JSON.stringify({channels,posts})).length;
@@ -190,10 +194,10 @@ export function snapshotFor(h:Hosted,peer:Peer):Board{
     const post=h.posts[i];
     if(!channels.some(c=>c.id===post.channel))continue;
     bytes+=encoder.encode(JSON.stringify(post)).length+(posts.length?1:0);
-    if(bytes>(links?17800:20500))break;
+    if(bytes>(links?17800:20500)-(cinema?400:0))break;
     posts.unshift(post);
   }
-  return {kind:"board",...(links?{links}:{}),tag:h.tag,seq:h.seq,epoch:g.epoch,role:g.role,channels,posts,...(g.chat!==undefined?{chat:g.chat}:{})};
+  return {kind:"board",...(cinema?{cinema}:{}),...(links?{links}:{}),tag:h.tag,seq:h.seq,epoch:g.epoch,role:g.role,channels,posts,...(g.chat!==undefined?{chat:g.chat}:{})};
 }
 export function allowed(h:Hosted,peer:Peer,p:Proposal){
   const grant=h.members.find(m=>samePeer(m,peer)),channel=h.channels.find(c=>c.id===p.channel);
@@ -236,7 +240,17 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
   const h=hosted(state,tag),seq=Math.max(Date.now(),h.seq+1),next={...h,seq};
   let inbox=state.inbox;
   let streams=state.streams;
-  if(action.op==="grant"){
+  if(action.op==="screen"||action.op==="clock"||action.op==="finish"){
+    if(action.op==="screen"){
+      const channel=h.channels.find(c=>c.id===action.channel);
+      requireValue(channel&&h.members.some(g=>g.chat!==undefined&&canRead(g.role,channel)&&
+        active(owner.contacts.find(p=>p.id===g.id),g)&&streamFor(state,tag,g,true)?.epoch===g.epoch),
+        "Для этого канала нужен участник с автодоставкой.");
+    }
+    const cinema=updateScreening(h.cinema,action,seq,Math.min(seq,Date.now()));
+    if(cinema)next.cinema=cinema;
+    else delete next.cinema;
+  }else if(action.op==="grant"){
     const {peer,role}=action;
     requireValue(active(owner.contacts.find(c=>c.id===peer.id),peer)&&validRole(role));
     const prior=h.members.find(m=>m.id===peer.id);
@@ -254,6 +268,7 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
   }else if(action.op==="drop"){
     requireValue(action.channel!==1&&!h.posts.some(p=>p.channel===action.channel),"Можно удалить только пустой дополнительный канал.");
     next.channels=h.channels.filter(c=>c.id!==action.channel);
+    if(h.cinema?.channel===action.channel)delete next.cinema;
   }else if(action.op==="post"){
     next.posts=[...h.posts,{id:seq,channel:action.channel,text:action.text.trim(),author:owner.callsign}];
   }else if(action.op==="erase"){
