@@ -243,6 +243,7 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     stage("verified relay and reserve, decoding VP8 and Opus")
     previous=playout.path
     mark=clock()
+    stage("additional audio bytes, first copies "+str((net.mirror_bytes,net.mirror_wins)))
     before=sample(peer,mark)
     stage("baseline "+str(before))
     assert await slot("ready",True)
@@ -255,7 +256,8 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     await peer.wait(new_tracks,35)
     first={p:playout.first[p][1] for p in arrivals}
     current=playout.path
-    stage("both tracks promoted")
+    stage("promoted, additional audio bytes, first copies "+str((net.mirror_bytes,net.mirror_wins)))
+    assert not net.mirror
     await asyncio.sleep(26)
     end=clock()
     assert not peer.poller.done() and peer.live.network.upstream[0]==peer.host

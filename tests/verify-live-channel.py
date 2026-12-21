@@ -103,8 +103,11 @@ async def main():
             idx=q['i']
             wave=struct.pack('<960h',*(int(5900*math.sin(2*math.pi*(400+idx*150)*n/48000)) for n in range(960)))
             client.me=dict(client.address(secrets.token_hex(32)),id=secrets.token_hex(32),name="Hall "+str(idx+1))
-            if idx==1 and relay:
+            if relay:
                 window=store.TransferWindow(client.me['id'])
+                if q.get("mirror") and idx in (0,2):
+                    with store.policy_lock(store.STATE):
+                        store.monthly(store.STATE,client.me['id'],change=dict(mode="normal",limitMiB=128))
             return client.me
         elif op=='setup':
             peers=q['group']
@@ -135,7 +138,7 @@ async def main():
                 async def source():
                     return 'yuv4mpegpipe','source.y4m',{}
                 client.live.input=source
-                await client.command('airTrackOpen',dict(common,action='host',allow=allow))
+                await open_guest(dict(common,action='host',allow=allow))
                 assert client.live.mic is None
                 await wait(lambda:samples or client.live.error)
                 assert samples,client.live.error
@@ -357,12 +360,13 @@ async def main():
             elif idx==2:
                 start=clock()
                 before=net.switches
+                mirror=net.mirror
                 await wait(lambda:net.switches>before and net.upstream and net.upstream[0]==ids[0])
                 routed=clock()
                 await wait(lambda:net.fast_switches and all(net.playout.first.get(p,(None,))[0]==net.playout.path
                     for p in ("audio","video")) and samples[-1][0]>max(routed,net.playout.first["video"][1])
                     and sound["opus"][-1]>max(routed,net.playout.first["audio"][1]))
-                return dict(usedWarm=True,early=True,bothWithinMs=round((clock()-start)*1000),
+                return dict(usedWarm=True,early=True,mirror=bool(mirror),mirrorBytes=net.mirror_bytes,mirrorWins=net.mirror_wins,bothWithinMs=round((clock()-start)*1000),
                     videoGapMs=round(max((b-a for (a,_),(b,_) in zip(samples,samples[1:]) if b>=start),default=0)*1000),
                     audioGapMs=round(max((b-a for a,b in zip(sound['opus'],sound['opus'][1:]) if b>=start),default=0)*1000))
             else:
@@ -433,14 +437,15 @@ async def main():
 asyncio.run(main())
 """
 
-def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False):
+def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False, mirror=False):
+    assert not mirror or cuts
     assert not cuts or (relay and not long and not ramp)
     assert (not ramp or relay) and (not reference or ramp)
     script=actor.replace("RELAY_TEST",str(relay))
     length = 30 if long else 10
     manifest = json.loads((out/"manifest.json").read_text())
     report = out/(("relay" if relay else "live")+("-long" if long else "")+".json")
-    if cuts:report=out/"cuts.json"
+    if cuts:report=out/("cuts-mirror.json" if mirror else "cuts.json")
     if ramp:report=out/("ramp-reference.json" if reference else "ramp.json")
     assert __debug__ and not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
@@ -467,7 +472,7 @@ def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False):
                 if isinstance(r,dict) and 'error' in r:
                     raise RuntimeError(i+1, r["error"], r["where"])
             return replies
-        group = all_nodes("new")
+        group = all_nodes("new",mirror=mirror)
         all_nodes("setup",group=group)
         all_nodes("host")
         all_nodes("join")
@@ -488,6 +493,9 @@ def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False):
                 rows=all_nodes('breakLink',alarms=n,watching=True)
                 print("cut",n,rows,flush=True)
                 assert rows[0]["alarms"]==n and rows[2]["usedWarm"]
+                if mirror:
+                    prev=cuts_data[-1]["mirrorBytes"] if cuts_data else 0
+                    assert rows[2]["mirror"] and rows[2]["mirrorBytes"]>prev
                 cuts_data.append(rows[2])
             all_nodes("revoke",watching=True)
             all_nodes("expired")
@@ -568,5 +576,5 @@ def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False):
     print("Live ok", flush=True)
 
 if __name__=="__main__":
-    assert set(sys.argv[2:]) <= {"--long","--relay","--ramp","--reference","--cuts"}
-    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv,"--ramp" in sys.argv,"--reference" in sys.argv,"--cuts" in sys.argv)
+    assert set(sys.argv[2:]) <= {"--long","--relay","--ramp","--reference","--cuts","--mirror"}
+    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv,"--ramp" in sys.argv,"--reference" in sys.argv,"--cuts" in sys.argv,"--mirror" in sys.argv)

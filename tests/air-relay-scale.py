@@ -699,6 +699,68 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(verify(three,b))
         self.assertEqual(rx.last[5],3)
 
+    async def test_mirror_uses_separate_grant_and_expires(self):
+        tree=network()
+        helper,child=uid(1),uid(2)
+        tree.members={helper:member(2),child:member()}
+        for m in tree.members.values():m.adaptive=True
+        m=tree.members[child]
+        m.mirror=m.parallel=True
+        tree.refresh()
+        self.assertNotIn(child,tree.mirrors)
+        m.ready=tree.tickets[child]
+        tree.refresh()
+        self.assertNotIn(child,tree.mirrors)  # Нет политики ведущего.
+        budget=tree.mirror_budget
+        budget.window=Window(tree.me)
+        await budget.sample(time.monotonic())
+        tree.refresh()
+        edge=tree.mirrors[child]
+        self.assertNotIn(edge.token,(m.ready,tree.tokens[child]))
+        self.assertEqual(m.config["mirror"],edge.token)
+        for who,part,token in [(child,"video",edge.token),(helper,"audio",edge.token),
+                               (child,"audio",m.ready),(child,"audio",tree.tokens[child])]:
+            with self.assertRaises(ValueError):
+                await tree.serve({"id":who},tree.hello(part,ticket=token),None,None)
+        tree.twins[child]=[helper,uid(7)]
+        tree.assign_mirrors()
+        self.assertTrue(edge.closed)
+        self.assertFalse(tree.mirrors)
+        tree.twins.clear()
+        tree.refresh()
+        self.assertNotEqual(tree.mirrors[child].token,edge.token)
+        m.mirror=False
+        tree.refresh()
+        self.assertNotIn("mirror",m.config)
+        self.assertFalse(tree.mirrors)
+        m.mirror=True
+        tree.refresh()
+        self.assertIn(child,tree.mirrors)
+        tree.revoke({(helper,1)})
+        self.assertNotIn(child,tree.mirrors)
+
+    async def test_mirror_upload_budget_and_profile(self):
+        w=Window(uid(3))
+        lobby=SimpleNamespace(me={"id":uid(3)},sync=SimpleNamespace(copies=SimpleNamespace(window=w)))
+        budget=dist.Allowance(lobby,2,False,optional=True)
+        now=time.monotonic()
+        await budget.sample(now)
+        self.assertTrue(await budget.debit(200,True))
+        self.assertEqual(w.resources.budget["sent"],65536)
+        for i,k in enumerate(("draining","low","warm","hot","tight_ram")):
+            setattr(w.resources,k,True)
+            await budget.sample(now+2+i*2)
+            self.assertFalse(budget.allowed())
+            setattr(w.resources,k,False)
+        w.resources.budget.update(sendMiB=32)
+        await budget.sample(now+12)
+        self.assertFalse(budget.allowed())
+        w.anonymous=True
+        self.assertIsNone(dist.Allowance(lobby,2,False,optional=True).window)
+        w.anonymous=False
+        w.token=uid(4)
+        self.assertIsNone(dist.Allowance(lobby,2,False,optional=True).window)
+
     async def test_parallel_requires_local_budget(self):
         w=Window(uid(3))
         lobby=SimpleNamespace(me={"id":uid(3)},sync=SimpleNamespace(copies=SimpleNamespace(window=w)))

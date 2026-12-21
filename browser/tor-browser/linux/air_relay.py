@@ -457,8 +457,9 @@ class Delivery:
 
 class Allowance:
     """Локальное решение. Ведущий узнаёт только доступные места и класс готовности."""
-    def __init__(self, lobby, maximum, view, download=False):
+    def __init__(self, lobby, maximum, view, download=False, optional=False):
         self.download = download
+        self.optional = optional or download
         copies = getattr(getattr(lobby, "sync", None), "copies", None)
         self.window = getattr(copies, "window", None)
         if self.window and (self.window.anonymous or self.window.token != lobby.me["id"]):
@@ -503,7 +504,7 @@ class Allowance:
                 if row.get(name):
                     left.append(row[name]*1048576-used)
             budget = min(left, default=2**53)
-            if self.download and (budget < 32*1048576 or g.draining or g.hot or g.warm
+            if self.optional and (budget < 32*1048576 or g.draining or g.hot or g.warm
                                   or g.tight_ram or g.economical()):
                 return self.hold("economy")
             if budget < 262144:
@@ -570,6 +571,7 @@ class Member:
         self.better = 0.
         self.distant = False
         self.parallel = False
+        self.mirror = False
         self.paired = None
         self.stripes = None
         self.warning = None
@@ -1048,6 +1050,15 @@ class Network:
         self.twins = {}
         self.second = self.failed_second = None
         self.supports_pair = False
+        # Дополнительная выдача звука требует отдельных разрешений у обеих
+        # сторон. Пассивный билет и его соединения для медиа не используются.
+        self.mirror_budget = Allowance(self.lobby, 2 if self.source else 0, False, optional=True)
+        self.mirrors = {}
+        self.mirror = None
+        self.supports_mirror = False
+        self.voice_lanes = {}
+        self.mirror_bytes = self.mirror_wins = 0
+        self.mirror_retry = 0.
         self.extra = Allowance(self.lobby, 1 if view and not self.slots else 0, view, download=True)
         self.online, self.lanes = {}, {}
         self.paired_bytes = self.parallel_bytes = self.late_bytes = 0
@@ -1101,6 +1112,8 @@ class Network:
     def start(self):
         if self.source:
             self.live.job(self.coordinate())
+            if self.mirror_budget.window:
+                self.live.job(self.sample_mirror_budget())
         else:
             self.live.job(self.follow())
 
@@ -1124,6 +1137,12 @@ class Network:
         self.retry_twin = self.retry_audio = 0.
         self.second = self.failed_second = None
         self.supports_pair = False
+        for output in self.mirrors.values():
+            output.close()
+        self.mirrors.clear()
+        self.mirror = None
+        self.supports_mirror = False
+        self.voice_lanes.clear()
         self.online.clear()
         self.last_audio_at = None
         self.lanes.clear()
@@ -1169,11 +1188,40 @@ class Network:
         packet = self.source.seal(track, stamp, key, data)
         if track == AUDIO:
             self.last_voice = time.monotonic()
+            for who,mirror in self.mirrors.items():
+                if who in self.members and "audio" in mirror.tasks and self.mirror_budget.allowed():
+                    mirror.enqueue(packet, track, key)
         self.forward(packet, track, key)
 
     def forward(self, packet, track, key):
         for output in self.outputs.values():
             output.enqueue(packet, track, key)
+
+    async def sample_mirror_budget(self):
+        # Опрос диска и батареи не задерживает обработку аварийного сигнала.
+        while not self.closed:
+            await self.mirror_budget.sample(time.monotonic())
+            await asyncio.sleep(1.6)
+
+    def assign_mirrors(self):
+        # Только конечный зритель с уже занятым резервным местом у ведущего.
+        # Ни дополнительного соседа, ни третьей копии при двух активных путях.
+        eligible = set()
+        if self.mirror_budget.allowed():
+            for who,m in self.members.items():
+                if (m.view and not m.maximum and m.adaptive and m.parallel and m.mirror
+                        and who not in self.twins and self.spares.get(who)==self.root
+                        and m.ready and m.ready==self.tickets.get(who)
+                        and self.routes.get(who) in self.members):
+                    eligible.add(who)
+        for who in list(self.mirrors):
+            if who not in eligible:
+                self.mirrors.pop(who).close()
+        for who in self.members:
+            if len(self.mirrors)>=self.mirror_budget.maximum:
+                break
+            if who in eligible and who not in self.mirrors:
+                self.mirrors[who] = Output(secrets.token_hex(32), 0, self.mirror_budget)
 
     def configure(self, children):
         require(len(children) <= self.slots)
@@ -1368,6 +1416,7 @@ class Network:
         self.configure(children.get(self.root, {}))
         shares = self.split_plan(now,routes,tokens,children,selected)
         self.assign_spares(warm.get(self.root, {}))
+        self.assign_mirrors()
         for who, m in self.members.items():
             upstream = [routes[who], tokens[who]] if who in tokens else None
             config = dict(epoch=self.source.epoch, edge=upstream, children=children.get(who, {}),
@@ -1379,6 +1428,8 @@ class Network:
                 config["shares"] = shares[who]
             if who in twins:
                 config["parallel"] = twins[who]
+            if who in self.mirrors:
+                config["mirror"] = self.mirrors[who].token
             if config != m.config:
                 m.config = config
                 m.change.set()
@@ -1431,7 +1482,7 @@ class Network:
                 member.change.clear()
                 update = {} if config == previous else assignment(config)
                 if previous is None:
-                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, predictRoute=1, reserveAlarm=1)
+                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, predictRoute=1, reserveAlarm=1, mirrorAudio=1)
                 first = previous is None
                 sent = time.monotonic()
                 await asyncio.wait_for(self.live.send(writer, update), 3)
@@ -1508,6 +1559,9 @@ class Network:
                     and all(identifier(t) for t in warning) and len(set(warning))==len(warning)
                     and (not warning or (member.view and not member.maximum)))
             member.warning = set(warning) if warning else None
+            mirror = reply.pop("mirror", False)
+            require(type(mirror) is bool and (not mirror or (member.view and not member.maximum)))
+            member.mirror = mirror
             pair = reply.pop("pair", None)
             if pair is not None:
                 require(isinstance(pair,list) and len(pair)==3 and type(pair[0]) is bool
@@ -1788,6 +1842,13 @@ class Network:
             mode,part = part.split("-")
             await self.accept_spare(who, part, info["ticket"], reader, writer, task, mode=="listen")
         edge = self.outputs.get(who)
+        mirror = self.mirrors.get(who)
+        if mirror and secrets.compare_digest(info["ticket"],mirror.token):
+            require(self.source and part=="audio" and self.mirror_budget.allowed()
+                    and who in self.members and self.members[who].view and who not in self.twins
+                    and self.spares.get(who)==self.root and who in self.reserved
+                    and self.members[who].ready==self.reserved[who].token)
+            edge = mirror
         require((self.source or self.allowance.allowed()) and not self.closed)
         require(edge and part in ("audio","video") and part not in edge.tasks
                 and set(info) == {"dist","live","part","ticket","source","format"}
@@ -1805,7 +1866,7 @@ class Network:
             writer.write(b"A")
             await edge.send_media(part, reader, writer)
         finally:
-            if not edge.closed and not self.closed:
+            if not edge.closed and not self.closed and edge is not mirror:
                 self.delivery.failures.append(time.monotonic())
             edge.tasks.pop(part, None)
             self.live.tasks.discard(task)
@@ -1858,6 +1919,8 @@ class Network:
                             return
                     if update:
                         self.apply(update)
+                    if self.mirror and (not self.extra.allowed() or self.live.muted):
+                        self.listen_mirror(None)
                     if self.second and not self.extra.allowed():
                         self.listen(self.upstream, None, {})
                     available = self.offer()[0]
@@ -1881,6 +1944,9 @@ class Network:
                     if self.supports_pair and self.extra.maximum:
                         active = self.second[1] if self.pair_ready() else None
                         features["pair"] = [self.extra.allowed(), active, self.failed_second]
+                        if self.supports_mirror:
+                            features["mirror"] = bool(self.extra.allowed() and not self.live.muted
+                                                      and now>=self.mirror_retry)
                     await asyncio.wait_for(self.live.send(writer, dict(**features,
                         limit=self.live.limit, busy=busy, broken=self.broken,
                         fps=self.fps if now-self.started < 2 else 0,
@@ -1916,6 +1982,7 @@ class Network:
             self.split_capable = update.get("splitVideo")==1
             self.predict = update.get("predictRoute")==1
             self.alarm_capable = update.get("reserveAlarm")==1
+            self.supports_mirror = update.get("mirrorAudio")==1
         epoch, key = update["epoch"], update["key"]
         require(integer(epoch, 0xffffffff) and epoch >= self.rx.epoch and epoch > 0
                 and (identifier(key) if self.view else key is None))
@@ -1968,6 +2035,13 @@ class Network:
             require(not other or (other not in (self.me,self.root,edge[0]) and
                     (not reserve or other!=reserve[0])))
             second = [other,second[1]] if self.extra.allowed() else None
+        mirror = update.get("mirror")
+        if mirror is not None:
+            require(self.supports_mirror and self.extra.maximum and self.view and identifier(mirror)
+                    and edge and edge[0] and edge[0] != self.root and reserve and reserve[0] == self.root
+                    and mirror not in (edge[1],reserve[1]) and not update.get("parallel"))
+            if not self.extra.allowed() or self.live.muted:
+                mirror = None
         available = self.offer()[0]
         if len(resolved)+len(tickets)>available:
             tickets = {}
@@ -1995,7 +2069,52 @@ class Network:
             self.selected = level
             for trend in self.trends.values():
                 trend.video = TransitTrend()
+        if self.mirror and (edge!=self.upstream or mirror!=self.mirror):
+            self.listen_mirror(None)
         self.listen(edge, second, warm_pair)
+        self.listen_mirror(mirror)
+
+    def listen_mirror(self, token):
+        if self.mirror == token:
+            return
+        if self.mirror:
+            slot = self.mirror,"audio"
+            task = self.readers.pop(slot,None)
+            if task:
+                task.cancel()
+            self.audio_windows.pop(self.mirror,None)
+            self.voice_lanes.pop(self.mirror,None)
+        self.mirror = token
+        if token:
+            self.readers[token,"audio"] = self.live.job(self.read_mirror(token))
+
+    async def read_mirror(self, token):
+        # Это отдельный разрешённый поток. Его обрыв не считается потерей
+        # основного пути и не может пометить готовыми резервные соединения.
+        for delay in (0.,1.,3.):
+            if delay:
+                await asyncio.sleep(delay)
+            if self.closed or self.mirror!=token or not self.extra.allowed():
+                return
+            writer = None
+            try:
+                reader, writer = await self.lobby.signal_stream(*self.lobby.known[self.root])
+                if self.closed or self.mirror!=token or not self.extra.allowed():
+                    return
+                await self.live.send(writer, self.hello("audio",ticket=token))
+                require(await asyncio.wait_for(reader.readexactly(1),5)==b"A")
+                if self.closed or self.mirror!=token:
+                    return
+                await self.receive("audio",reader,writer)
+                return
+            except Exception:
+                if self.closed or self.mirror!=token:
+                    return
+            finally:
+                if writer:
+                    writer.close()
+        if not self.closed and self.mirror==token:
+            self.mirror_retry = time.monotonic()+8
 
     def pair_ready(self):
         return bool(self.second and not self.failed_second and
@@ -2005,6 +2124,8 @@ class Network:
         if edge==self.upstream and second==self.second:
             return
         keep = {e[1]:e[0] for e in (edge,second) if e}
+        for token in self.voice_lanes.keys()-keep.keys():
+            del self.voice_lanes[token]
         for token in self.audio_windows.keys()-keep.keys():
             del self.audio_windows[token]
         for token in self.trends.keys()-keep.keys():
@@ -2149,7 +2270,8 @@ class Network:
         token = slot[0]
         audio = part == "audio"
         now = window = time.monotonic()
-        recovery = self.audio_recovery(token,now) if audio else None
+        mirror = token==self.mirror
+        recovery = self.audio_recovery(token,now) if audio and not mirror else None
         if audio:
             if token not in self.audio_windows:
                 self.audio_windows[token] = AudioWindow()
@@ -2177,6 +2299,7 @@ class Network:
                     if self.closed or self.readers.get(slot) is not asyncio.current_task():
                         return
                     now = time.monotonic()
+            if audio:
                 # Пачка после задержки не должна закрывать исправный канал.
                 # Не читаем тело следующего блока, пока предыдущее окно
                 # заполнено. Ограничение относится и к повторному подключению.
@@ -2195,6 +2318,12 @@ class Network:
             if self.closed or self.readers.get(slot) is not asyncio.current_task():
                 return
             record = header+data
+            if mirror:
+                if not await self.extra.debit(len(record),False):
+                    return
+                if self.closed or self.readers.get(slot) is not task or self.mirror!=token:
+                    return
+                self.mirror_bytes += len(record)
             if self.second:
                 self.paired_bytes += len(record)
             if epoch > self.rx.epoch:
@@ -2214,8 +2343,12 @@ class Network:
                 self.parallel_bytes += len(record)
             last = self.rx.last[track]
             merge = not audio and token in self.lanes and self.selected==track
-            good = self.rx.verify(record, fields, self.lanes.get(token), defer=merge)
-            if (self.predict and not self.slots and self.view and epoch==self.rx.epoch and
+            lane = self.lanes.get(token)
+            if audio and self.supports_mirror and self.extra.maximum:
+                # Один строгий счётчик на билет, общий порядок воспроизведения.
+                lane = self.voice_lanes.setdefault(token,[0]*6)
+            good = self.rx.verify(record, fields, lane, defer=merge)
+            if (not mirror and self.predict and not self.slots and self.view and epoch==self.rx.epoch and
                     seq>self.rx.floor[track] and (audio or track==self.selected)):
                 # Учитываем и подтверждённую позднюю копию второй ветви.
                 if token not in self.trends:
@@ -2231,6 +2364,8 @@ class Network:
                 if not audio:
                     await writer.drain()
                 continue
+            if mirror:
+                self.mirror_wins += 1
             if self.second and self.second[1]==token:
                 self.parallel_wins[part] += 1
             # Два читателя не должны поменять порядок выдачи во время drain.

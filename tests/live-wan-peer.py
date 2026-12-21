@@ -74,7 +74,15 @@ class Peer:
                 "-y","-re","-f","lavfi","-i","testsrc2=size=1280x720:rate=30","-f","yuv4mpegpipe","source.y4m")
             async def source():return "yuv4mpegpipe","source.y4m",{}
             self.live.input=source
-            await c.command("airTrackOpen",dict(self.options,action="host",allow=self.allow))
+            import network_store as store
+            store.STATE=Path.cwd()/"policy"
+            with store.policy_lock(store.STATE):
+                store.monthly(store.STATE,c.me["id"],change=dict(mode="normal",limitMiB=128))
+            c.sync=SimpleNamespace(copies=SimpleNamespace(window=store.TransferWindow(c.me["id"])))
+            try:
+                await c.command("airTrackOpen",dict(self.options,action="host",allow=self.allow))
+            finally:
+                c.sync=None
             await self.wait(lambda:self.frames,15)
             assert self.live.mic is None
             await c.command("airTrackOpen",dict(live=LIVE,action="mic"))
