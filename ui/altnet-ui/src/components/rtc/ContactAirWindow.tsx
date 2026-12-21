@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { cinemaAir } from "../../core/rtc/cinemaAir";
+import {useMediaEvent} from "../../screens/cinemaSession";
 import { AudioLines, Mic, MicOff, PhoneOff, Radio, UserRoundPlus, X } from "lucide-react";
 import { accountService } from "../../core/identity/accountService";
 import { airRequest, voiceSign, type AirMember, type AirStatus, type LinkCandidate } from "../../core/rtc/contactAir";
@@ -15,7 +17,7 @@ const describe=(e:unknown)=>e instanceof Error ? e.message : "Не удалос�
 export default function ContactAirWindow({enabled}:{enabled:boolean}) {
   const account=useSyncExternalStore(accountService.subscribe,accountService.getSnapshot);
   const [book,setBook]=useState<Book>(), [status,setStatus]=useState<AirStatus>();
-  const [incoming,setIncoming]=useState<{room:string;members:AirMember[];sender:string}>();
+  const [incoming,setIncoming]=useState<{room:string;members:AirMember[];sender:string;cinema?:string}>();
   const [open,setOpen]=useState(false),[chosen,choose]=useState<string[]>([]);
   const [error,setError]=useState(""),[attempt,retry]=useState(0),[busy,setBusy]=useState(false);
   const [adding,setAdding]=useState(false);
@@ -46,7 +48,7 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
   },[status?.room]);
   useEffect(()=>{
     const token=++version.current;
-    let alive=true, timer:number|undefined, seen="", checkedClaim="";
+    let alive=true, timer:number|undefined, seen="", awaiting="", waitUntil=0, checkedClaim="";
     pending.current=false; setClaim(undefined); setBusy(false); setAdding(false); setBook(undefined); setStatus(undefined); setIncoming(undefined); setError("");
     if (!enabled || !api || account.status!=="unlocked") {setOpen(false);setJoined(undefined);return;}
     async function poll() {
@@ -83,7 +85,16 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
           try {
             const members=await accountService.checkAirInvite(invite);
             if(!alive)return;
-            setIncoming({room:invite.room,members,sender:invite.sender});setOpen(true);
+            const policy=cinemaAir.policy();
+            // The voice offer can beat the next signed roster to this device.
+            if(invite.cinema&&policy?.key===invite.cinema&&policy.host===invite.sender&&
+                members.some(m=>!Object.hasOwn(policy.seats,m.id))){
+              if(awaiting!==invite.room){awaiting=invite.room;waitUntil=Date.now()+8000;}
+              if(Date.now()<waitUntil)return;
+            }
+            if(invite.cinema&&(policy?.key!==invite.cinema||policy.host!==invite.sender||
+                members.some(m=>!Object.hasOwn(policy.seats,m.id))))throw Error("Этот зал недоступен.");
+            setIncoming({room:invite.room,members,sender:invite.sender,cinema:invite.cinema});setOpen(!invite.cinema);
             await airRequest("airPresented",{offer:invite.room}).catch(()=>{});
           } catch(e) {
             if(!alive)return;
@@ -134,13 +145,18 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
     } catch(e) {if(generation===version.current)setError(describe(e));}
     finally {if(starting)endOwnSyncCall();if(generation===version.current){pending.current=false;setBusy(false);}}
   }
+  const control=useMediaEvent((op:string,arg?:unknown)=>act(op,arg));
+  useEffect(()=>{
+    cinemaAir.publish(enabled&&book&&status?{book,status,invitation:incoming,busy,error,act:control}:undefined);
+  },[enabled,book,status,incoming,busy,error,control]);
+  useEffect(()=>()=>cinemaAir.publish(),[]);
   function dismiss(){
     if(adding)setAdding(false);
     else if(status?.room)void act("airLeave");
     else if(incoming)void act("airDecline",{room:incoming.room});
     else setOpen(false);
   }
-  if(!enabled || !api || account.status!=="unlocked")return null;
+  if(!enabled || !api || account.status!=="unlocked"||status?.cinema||incoming?.cinema)return null;
   if(!open) {
     if(claim || status?.links?.waiting || status?.links?.ready) {
       const cancel=()=>void act("airLinkCancel",{side:claim?"host":"guest"});

@@ -98,3 +98,86 @@
   .an-theatre:not(.an-mini) .deck-buttons{flex-wrap:wrap}
   .an-theatre .deck-volume{flex:1;min-width:40px}
 }
+
+.hall-options{flex-basis:100%;display:grid;gap:10px;min-width:0}
+.hall-modes,.hall-choice,.hall-react{display:flex;gap:6px;flex-wrap:wrap}
+.hall-modes .cm-btn[aria-pressed=true],.hall-panel button[aria-pressed=true]{
+  background:var(--an-accent,#c1eb87);color:var(--an-on-accent,#192216);border-color:transparent
+}
+.hall-choice input:first-child{flex:.75 1 124px}
+.hall-dock{position:absolute;right:14px;top:14px;z-index:3;max-width:calc(100% - 28px);color:var(--light)}
+.hall-dock[hidden],.hall-panel[hidden]{display:none}
+.hall-dock button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;
+  background:var(--deck);color:var(--light);padding:6px 10px;border:1px solid var(--rim);border-radius:11px;font-size:13px;font-weight:600}
+.hall-dock button:hover{border-color:var(--signal)}
+.hall-dock button:disabled{opacity:.5}
+.hall-dock .hall-show{padding:10px 14px;font-weight:700;color:var(--signal);box-shadow:0 6px 22px #0005}
+.hall-panel{display:grid;gap:12px;width:min(338px,calc(100vw - 28px));max-height:calc(100dvh - 28px);overflow:auto;
+  scrollbar-width:thin;padding:15px;border-radius:20px;border:1px solid var(--rim);background:var(--deck);box-shadow:0 14px 54px #0006;font-size:14px}
+.hall-panel header,.hall-panel li,.hall-panel strong{display:flex;align-items:center;gap:7px;min-width:0}
+.hall-panel header b,.hall-panel li span,.hall-panel .hall-votes button span{flex:1;overflow-wrap:anywhere;min-width:0}
+.hall-panel header svg,.hall-panel strong svg{color:var(--signal)}
+.hall-panel small,.hall-panel p{font-size:12px;line-height:1.45;color:var(--dim)}
+.hall-panel li small{margin-left:7px;color:var(--signal)}
+.hall-panel ul{list-style:none;padding:0;margin:0;max-height:22dvh;overflow:auto}
+.hall-panel li{padding:5px 0;min-height:34px}
+.hall-panel li button{padding:6px 9px}
+.hall-react{display:grid;grid-template-columns:repeat(6,1fr)}
+.hall-react button{padding:4px 0;font-size:20px;background:var(--an-soft)}
+.hall-react button:active{transform:scale(.92)}
+.hall-talk,.hall-votes{display:grid;gap:8px;min-width:0;border-top:1px solid var(--rim);padding-top:12px}
+.hall-talk .air-media,.hall-talk .air-media-tools{max-width:100%;min-width:0;flex-wrap:wrap}
+.hall-talk .air-cameras{display:grid;grid-template-columns:repeat(auto-fit,minmax(114px,1fr));gap:4px}
+.hall-talk .air-cameras img{width:100%;border-radius:10px}
+.hall-votes button{text-align:left}
+.cinema-standalone{display:contents}
+.cinema-stage{position:relative;min-width:0;min-height:0}
+.cinema-stage .vh-frame{display:block}
+.an-theatre .hall-panel .hall-talk select{max-width:100%;padding:6px;border:1px solid var(--rim);border-radius:8px;
+  background:var(--deck) !important;color:var(--light) !important}
+.hall-panel>header{position:sticky;top:-15px;z-index:1;background:var(--deck);padding-block:12px;margin-block:-12px -4px}
+.hall-talk .air-media-tools label{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.hall-talk .air-cameras figure{margin:0;overflow:hidden}
+.hall-sparks{position:absolute;inset:0 2% min(54px,23%);overflow:hidden;pointer-events:none;z-index:2}
+.hall-sparks span{position:absolute;bottom:6%;font-size:clamp(28px,4vw,48px);text-align:center;opacity:0;
+  animation:hall-fade 3s ease-out;filter:drop-shadow(0 3px 8px #0007)}
+.hall-sparks small{display:block;color:white;background:#101722d9;max-width:16ch;border-radius:10px;
+  font:600 12px/1.5 system-ui;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 9px}
+.an-mini .hall-sparks{display:none}
+.an-wide .hall-dock,.an-theatre:not(.an-mini):has(.hall-dock) .hall-dock{top:max(68px,9dvh)}
+.an-theatre .hall-panel{max-height:calc(90dvh - 78px)}
+@keyframes hall-fade{0%,80%{opacity:1}100%{opacity:0}}
+@media(prefers-reduced-motion:no-preference){
+ .hall-sparks span{animation:hall-fade 3.3s ease-out,hall-rise 3.3s ease-out}
+ @keyframes hall-rise{from{transform:translateY(25px) scale(.8)}to{transform:translateY(-16vh) scale(1.05)}}
+}
+@media(min-width:1380px){
+  .an-theatre:not(.an-mini,.an-wide):has(.hall-panel:not([hidden])){padding-right:380px}
+}
+
+/* На узком экране у фильма и зала свои области прокрутки. */
+@media(max-width:850px) and (orientation:portrait){
+  .an-theatre:not(.an-mini):has(.hall-panel:not([hidden])){
+    display:flex;flex-direction:column;justify-content:center;align-items:center;gap:6px;padding:6px;
+  }
+  .an-theatre:not(.an-mini):has(.hall-panel:not([hidden])) .cinema-deck{
+    height:auto;max-height:52dvh;flex:none;width:100%;min-height:0;
+  }
+  .an-theatre:not(.an-mini):has(.hall-panel:not([hidden])) .deck-extra{display:none}
+  .an-theatre:not(.an-mini):has(.hall-panel:not([hidden])) .vh-frame{
+    height:min(29dvh,calc(56cqw + 46px));min-height:0;
+  }
+  .an-theatre:not(.an-mini):has(.hall-panel:not([hidden])) .hall-dock{
+    position:static;min-height:0;max-width:100%;width:100%;flex:0 1 auto;
+  }
+  .an-theatre .hall-panel{width:100%;max-height:min(100%,52dvh);overscroll-behavior:contain}
+  .an-theatre .hall-show{max-width:72vw}
+}
+@media(min-width:851px) and (max-width:1379px), (max-width:850px) and (orientation:landscape){
+  .an-theatre:not(.an-mini):has(.hall-panel:not([hidden])){padding-right:clamp(267px,35vw,366px)}
+  .an-theatre .hall-panel{width:clamp(242px,32vw,338px)}
+}
+.an-theatre.an-wide:has(.hall-panel:not([hidden])){padding-right:min(366px,36vw)}
+@media(max-width:850px) and (orientation:portrait){
+  .an-theatre.an-wide:has(.hall-panel:not([hidden])){padding-right:6px}
+}

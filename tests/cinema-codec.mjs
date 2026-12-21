@@ -10,7 +10,7 @@ import {createAccount,lockAccount,roomExchange} from "../ui/altnet-ui/src/core/i
 import {filmIndex} from "../ui/altnet-ui/src/core/sites/ipfsSitePackage";
 import {verifyFilmLink,volumeBlocks} from "../ui/altnet-ui/src/core/sites/film";
 import {live,position} from "../ui/altnet-ui/src/core/communities/cinema";
-import {emptyRooms,applyEdit,activate,hosted,mergeLetter,snapshotFor,readyPacket,streamFor,checkedStore} from "../ui/altnet-ui/src/core/communities/rooms";
+import {receiveBatch,emptyRooms,applyEdit,activate,hosted,mergeLetter,snapshotFor,readyPacket,streamFor,checkedStore} from "../ui/altnet-ui/src/core/communities/rooms";
 const tag="c123456789012345",peer=({person,device})=>({id:person.id,device});
 let profile,onion;
 let session,server,group,ips,idx,owner,pack,port,joined,decoded,previous;
@@ -33,7 +33,8 @@ async function decode({cid,files}){
   assert(video.height===2160&&+video.nb_read_frames>1&&+audio.nb_read_frames>1);
   return {duration:track.duration,frames:+video.nb_read_frames,audioFrames:+audio.nb_read_frames,height:video.height,hash:createHash("sha256").update(movie).digest("hex")};
 }
-async function request(op){
+const responses=[];
+async function request(op,token){
   const anon=profile==="anon";
   const sock=connect(anon?{host:"127.0.0.1",port:9050}:{host:ips[0],localAddress:ips[idx],port,family:6});
   sock.setTimeout(30000,()=>sock.destroy(Error("timeout")));
@@ -55,7 +56,7 @@ async function request(op){
       assert(resp[0]===5&&resp[1]===0&&[1,4].includes(resp[3]));
       await read(resp[3]===1?6:18);
     }
-    sock.write(anon?op+idx:op);
+    sock.write((anon?op+idx:op)+(token?token+"\n":""));
     let s="";
     for await(const buf of sock){s+=buf.toString("ascii");assert(s.length<1024*1024);}
     return JSON.parse(s);
@@ -124,6 +125,15 @@ async function step(q){
         const i=anon?Number(buf.toString()[1]):ips.indexOf(socket.remoteAddress);
         if(i!==1&&i!==2)return socket.destroy();
         const op=buf.toString()[0];
+        if(op==="R"){
+          let s="";
+          socket.on("data",chunk=>{
+            s+=chunk.toString("ascii");
+            if(s.length>60001)return socket.destroy();
+            if(s.endsWith("\n")){responses[i]=s.trim();socket.end("true");}
+          });
+          return;
+        }
         if(op==="P")return socket.end("true");
         if(!["M","B"].includes(op)||!packets[i])return socket.destroy();
         socket.end(JSON.stringify(op==="B"?packets[i]:pack));
@@ -135,10 +145,32 @@ async function step(q){
   }
   if(!idx){
     if(q.op==="start"){
-      edit({op:"screen",cid:pack.cid,channel:1});
+      edit({op:"screen",cid:pack.cid,channel:1,party:{closed:false,invited:[],choices:[
+        {title:"Солнце",cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq"},
+        {title:"Звёзды",cid:"bafyreidgayitfnn2mz3nyq3euzukpnwffojsol5imbpkjguiprx5ah3eqe"}
+      ]}});
       decoded=await decode(pack);
       await send();
       return decoded;
+    }
+    if(q.op==="tally"){
+      for(const i of [1,2]){
+        const p=group[i],dest=peer(p);
+        const packet=await roomExchange(session,profile,p.person,p.device,false,responses[i]);
+        assert(packet.kind==="chat"&&packet.pulse&&packet.pulse.emote===i);
+        state=receiveBatch(state,owner,dest,packet);
+        assert.equal(receiveBatch(state,owner,dest,packet),state);
+        const seat=current().audience.seats.find(s=>s.epoch===packet.epoch);
+        assert(seat&&!seat.mic&&!seat.camera&&seat.name===p.person.callsign);
+        edit({op:"allow",session:current().session,epoch:packet.epoch,mic:i===1,camera:i===2});
+      }
+      assert.deepEqual(current().audience.counts,[2,0]);
+      return send();
+    }
+    if(q.op==="closed"){
+      const epoch=hosted(state,tag).members.find(m=>m.id===group[1].person.id).epoch;
+      edit({op:"screen",cid:pack.cid,channel:1,party:{closed:true,invited:[epoch],choices:[]}});
+      return send();
     }
     if(q.op==="clock"){
       edit({op:"clock",session:current().session,clock:q.clock});
@@ -149,6 +181,14 @@ async function step(q){
       return send();
     }
   }else{
+    if(q.op==="respond"){
+      const [p]=group,seq=Date.now();
+      const packet={kind:"chat",tag,epoch:state.inbox[0].packet.epoch,seq,entries:[],
+        pulse:{session:current().session,here:true,air:profile==="fast",vote:0,emote:idx,seq,when:seq}};
+      const token=await roomExchange(session,profile,p.person,p.device,true,packet);
+      assert(!token.includes(tag)&&!token.includes(group[idx].person.id));
+      return request("R",token);
+    }
     if(q.op==="read"){
       const token=await request("B");
       await receive(token);
@@ -161,7 +201,17 @@ async function step(q){
         await assert.rejects(roomExchange(session,profile==="fast"?"anon":"fast",group[0].person,group[0].device,false,token));
         previous=token;
       }
-      return {ms:film.ms,running:film.running,rate:film.rate,at:position(film,decoded?.duration??0),delay:Date.now()-film.stamp,playing:!!joined};
+      const h=film.audience;
+      assert(!("invited" in h));
+      const me=h.seats.find(s=>s.epoch===state.inbox[0].packet.epoch);
+      if(me){
+        assert(h.seats.length===3&&h.seats.every(s=>s===me||s.vote===-1));
+        assert.equal(me.vote,0);
+        assert.equal(me.mic,idx===1);
+        assert.equal(me.camera,idx===2);
+        assert.equal(h.seats.filter(s=>s.air).length,profile==="fast"?2:0);
+      }
+      return {closed:h.closed,count:h.seats.length,votes:h.counts[0],ms:film.ms,running:film.running,rate:film.rate,at:position(film,decoded?.duration??0),delay:Date.now()-film.stamp,playing:!!joined};
     }
     if(q.op==="join"){
       assert(current()&&live(current())&&!joined);

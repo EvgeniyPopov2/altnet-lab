@@ -211,7 +211,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
           if(screen?.session!==join||!live(screen)){fail("Время сеанса истекло.");return;}
           room={...r,session:join};
         }else{
-          const {state}=await accountService.rooms(profile,owner.id,{op:"edit",tag:r.tag,edit:{op:"screen",cid,channel:r.channel}});
+          const {state}=await accountService.rooms(profile,owner.id,{op:"edit",tag:r.tag,edit:{op:"screen",cid,channel:r.channel,party:r.party}});
           const started=hosted(state,r.tag).cinema;
           if(!started||started.cid!==cid)throw Error();
           room={...r,session:started.session};
@@ -319,12 +319,13 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
     </>}
   </div>
     {playing&&<CinemaPlayer key={playing.cid+":"+playing.room?.session} film={playing} visible={visible} hub={hub}
+      nextShow={r=>void open(r.cid,undefined,r)}
       stop={stop} mini={mini} fold={fold} repeat={repeat} toggle={()=>loop(!repeat)}
       count={queue&&((queue.index+1)+" / "+queue.items.length)} upNext={queue?.items[queue.index+1]?.title}
       next={queue&&queue.index+1<queue.items.length?()=>playList(queue.items,queue.index+1,true):undefined}
       prev={queue&&queue.index>0?()=>playList(queue.items,queue.index-1,true):undefined}
       ended={()=>{
-        if(playing.room){stop("Показ завершён.");return;}
+        if(playing.room){if(!currentCinema(hub,playing.room)?.audience?.choices.length)stop("Показ завершён.");return;}
         if(!queue)return;
         if(queue.index+1<queue.items.length)playList(queue.items,queue.index+1,true);
         else if(repeat)playList(queue.items,0,true);

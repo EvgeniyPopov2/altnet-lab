@@ -1,3 +1,4 @@
+import {arrive,attendance,emptyPresence,forViewer,winning} from "./audience";
 import {lease,live,position} from "./cinema";
 import {channelTargets} from "./channelFiles";
 import {describe,expect,it} from "vitest";
@@ -180,4 +181,66 @@ describe("Каналы по приглашению",()=>{
       }
     }finally{[a,b,c].forEach(lockAccount);}
   },30000);
+});
+
+describe("Участие в кинозале",()=>{
+  const cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+  const choices=[{title:"Лёд",cid},{title:"Снег",cid:"bafyreidgayitfnn2mz3nyq3euzukpnwffojsol5imbpkjguiprx5ah3eqe"}];
+  function room(closed=false){
+    let s=applyEdit(setup("reader"),owner,tag,{op:"grant",peer,role:"reader",chat:true});
+    const board=snapshotFor(hosted(s,tag),peer),epoch=board.epoch;
+    s=activate(s,peer,board);
+    s=applyEdit(s,owner,tag,{op:"screen",channel:1,cid,party:{closed,invited:closed?[epoch]:[],choices}});
+    const session=hosted(s,tag).cinema!.session,seq=Date.now();
+    const pulse={...emptyPresence,session,seq,emote:2,when:seq,vote:0,air:true};
+    const packet={kind:"chat" as const,seq,tag,epoch,entries:[],pulse};
+    return {s,packet,session,epoch};
+  }
+  it("читатель не может приписать себе чужие права, голос или сообщение",()=>{
+    const {s,packet,epoch,session}=room();
+    const pulse=packet.pulse;
+    for(const bad of [{...pulse,mic:true},{...pulse,name:"Другой"},{...pulse,emote:6},{...pulse,vote:4},null])
+      expect(()=>parsePacket({...packet,pulse:bad})).toThrow();
+    expect(receiveBatch(s,owner,peer,{...packet,entries:[{id:packet.seq,text:"Нет",channel:1}]})).toBe(s);
+    expect(receiveBatch(s,owner,peer,{...packet,epoch:epoch+1})).toBe(s);
+    expect(receiveBatch(s,owner,peer,{...packet,pulse:{...pulse,session:session+1}})).toBe(s);
+    const joined=receiveBatch(s,owner,peer,packet);
+    expect(receiveBatch(joined,owner,peer,{...packet,pulse:{...pulse,vote:1}})).toBe(joined);
+    const h=hosted(joined,tag).cinema!.audience!;
+    expect(h.seats.find(t=>t.epoch===epoch)).toMatchObject({name:"Орбита",mic:false,camera:false,air:peer.id});
+    const edit=applyEdit(joined,owner,tag,{op:"allow",session,epoch,mic:true,camera:false});
+    expect(hosted(edit,tag).cinema!.audience!.seats.find(t=>t.epoch===epoch)?.mic).toBe(true);
+    const seq=packet.seq+1;
+    const left=receiveBatch(edit,owner,peer,{...packet,seq,pulse:{...pulse,seq,here:false}});
+    expect(hosted(left,tag).cinema!.audience!.seats).toHaveLength(1);
+    expect(receiveBatch(left,owner,peer,packet)).toBe(left);
+  });
+  it("скрывает приглашения и старый доступ после повторной выдачи прав",()=>{
+    const {s,packet,epoch,session}=room(true);
+    const joined=receiveBatch(s,owner,peer,packet),h=hosted(joined,tag);
+    const board=snapshotFor(h,peer);
+    expect(board.cinema?.audience?.invited).toBeUndefined();
+    expect(board.cinema?.audience?.seats.find(t=>t.epoch===epoch)).toMatchObject({mic:true,camera:true});
+    expect(()=>applyEdit(joined,owner,tag,{op:"allow",session,epoch,mic:false,camera:false})).toThrow();
+    expect(()=>parsePacket({...board,cinema:{...board.cinema,audience:null}})).toThrow();
+    const revoked=applyEdit(joined,owner,tag,{op:"grant",peer,role:"writer",chat:true});
+    expect(snapshotFor(hosted(revoked,tag),peer).cinema).toBeUndefined();
+    expect(receiveBatch(revoked,owner,peer,packet)).toBe(revoked);
+    expect(hosted(revoked,tag).cinema!.audience!.seats).toHaveLength(1);
+  });
+  it("учитывает только активных, скрывает чужой выбор, требует согласия на обмен карточками",()=>{
+    const {s,packet,epoch}=room();
+    const now=Date.now(),h=hosted(receiveBatch(s,owner,peer,packet),tag).cinema!.audience!;
+    const tied=arrive(h,1,"Луна","d".repeat(64),{...emptyPresence,vote:1},now);
+    expect(winning(tied)).toBeUndefined();
+    expect(forViewer(tied,1).seats.every(s=>!s.air)).toBe(true);
+    expect(forViewer(tied,1).seats.find(t=>t.epoch===epoch)?.vote).toBe(-1);
+    expect(forViewer(tied,3).seats).toHaveLength(1);
+    const decided=arrive(tied,1,"Луна","d".repeat(64),{...emptyPresence,vote:0},now+5);
+    expect(winning(decided)?.title).toBe("Лёд");
+    expect(decided.counts).toEqual([2,0]);
+    const expired=arrive(decided,0,"Север","",emptyPresence,now+attendance+10);
+    expect(expired.counts).toEqual([0,0]);
+    expect(expired.seats).toHaveLength(1);
+  });
 });

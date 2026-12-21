@@ -98,6 +98,9 @@ def main(out, anon=False):
         assert all(not x["playing"] and x["ms"] == 0 for x in both("read"))
         assert both("join") == [decoded, decoded]
         print("Verified film and decoded audio and video on all three nodes", flush=True)
+        assert both("respond") == [True, True]
+        assert host.call("tally")
+        assert all(x["count"] == 3 and x["votes"] == 2 for x in both("read"))
         samples = []
         for ms, running, rate in [(200, True, 1), (1350, False, 1), (2100, False, 1), (760, True, 1.25)]:
             assert host.call("clock", clock=dict(ms=ms, running=running, rate=rate))
@@ -111,7 +114,13 @@ def main(out, anon=False):
         assert host.call("stop")
         assert both("read") == [{"ended": True}]*2
         assert both("replay") == [True, True]
-    result = dict(package=manifest["package"], transport="Tor / temporary authorized onions" if anon else "Yggdrasil / test sockets", nodes=3,
+        assert host.call("closed")
+        first, second = both("read")
+        assert first["closed"] and second == {"ended": True}
+        assert host.call("stop")
+        assert both("read") == [{"ended": True}]*2
+    result = dict(audience=3, votes=2, separatePermissions=True, excludedUninvited=True, reactions=2,
+                  package=manifest["package"], transport="Tor / temporary authorized onions" if anon else "Yggdrasil / test sockets", nodes=3,
                   video=decoded, samples=samples, rejectedTamper=True, rejectedReplay=True,
                   rejectedWrongProfile=True, stopped=True)
     report.write_text(json.dumps(result, indent=2))

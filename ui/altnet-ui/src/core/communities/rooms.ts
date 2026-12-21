@@ -1,3 +1,4 @@
+import {admitted,arrive,checkPulse,forViewer,tally,type Pulse,type Presence} from "./audience";
 import {checkScreening,live,updateScreening,type CinemaEdit,type Screening} from "./cinema";
 import {boundedText,fields,requireValue} from "../identity/accountCrypto";
 import type {ContactPreview,ProfileView} from "../identity/accountService";
@@ -9,14 +10,14 @@ const level={removed:0,reader:1,writer:2,moderator:3};
 export type Channel={id:number;name:string;min:Exclude<Role,"removed">};
 type Post={id:number;channel:number;author:string;text:string};
 export type Peer={id:string;device:string};
-type Grant=Peer&{role:Role;epoch:number;seen:number;chat?:number;mesh?:true};
+type Grant=Peer&{lastPulse?:number;role:Role;epoch:number;seen:number;chat?:number;mesh?:true};
 export type Link=Peer&{epoch:number;chat:number;channels:number[]};
 export type Content={channels:Channel[];posts:Post[]};
 export type Board=Content&{cinema?:Screening;kind:"board";tag:string;seq:number;epoch:number;role:Role;chat?:number;links?:Link[]};
 export type Proposal={kind:"proposal";tag:string;seq:number;epoch:number;channel:number;text:string;remove:number};
 export type Entry={id:number;channel:number;text:string};
-export type Batch={kind:"chat";tag:string;epoch:number;seq:number;entries:Entry[]};
-export type Stream=Peer&{tag:string;epoch:number;host:boolean;cursor:number;pending:Entry[]};
+export type Batch={pulse?:Pulse;kind:"chat";tag:string;epoch:number;seq:number;entries:Entry[]};
+export type Stream=Peer&{pulse?:Pulse;tag:string;epoch:number;host:boolean;cursor:number;pending:Entry[]};
 // Квитанция относится к исходному номеру сообщения, а не к номеру конверта.
 export type Mirror={kind:"mirror";end?:true;root:Peer;tag:string;epoch:number;target:number;seq:number;
   ack:number;entries:Entry[];boxes:string[];ask:number;after:number;answer:number;copies:string[];more:boolean};
@@ -105,7 +106,8 @@ export function parsePacket(value:unknown):Packet{
       (!!p.answer||!p.copies.length)&&(!p.more||p.copies.length>0)&&(!p.after||!!p.ask)&&
       new TextEncoder().encode(JSON.stringify(p)).length<=21000);
   }else if(p.kind==="chat"){
-    fields(p,["kind","tag","epoch","seq","entries"]);
+    fields(p,["kind","tag","epoch","seq","entries",...("pulse" in p?["pulse"]:[])]);
+    if("pulse" in p){requireValue(p.pulse);checkPulse(p.pulse);requireValue(p.pulse.seq<=p.seq);}
     checkEntries(p.entries);
     requireValue(!p.entries.length||p.entries.at(-1)!.id<=p.seq);
   }else{
@@ -121,7 +123,8 @@ export function checkedStore(store:Store):Store{
     requireValue(Array.isArray(store.streams)&&store.streams.length<=512);
     const ids=new Set<string>();
     for(const s of store.streams){
-      fields(s,["id","device","epoch","tag","host","cursor","pending"]);
+      fields(s,["id","device","epoch","tag","host","cursor","pending",...("pulse" in s?["pulse"]:[])]);
+      if("pulse" in s){requireValue(s.pulse);checkPulse(s.pulse);requireValue(!s.host);}
       const key=[s.id,s.device,s.tag,s.host].join(":");
       requireValue(validId(s.id)&&validId(s.device)&&tagId(s.tag)&&typeof s.host==="boolean"&&
         number(s.epoch)&&number(s.cursor)&&!ids.has(key));
@@ -138,10 +141,11 @@ export function checkedStore(store:Store):Store{
     requireValue(tagId(h.tag)&&!tags.has(h.tag)&&number(h.seq)&&Array.isArray(h.members)&&h.members.length<=128);
     tags.add(h.tag);
     checkContent(h,"moderator",true);
-    if("cinema" in h){requireValue(h.cinema);checkScreening(h.cinema,h.channels,h.seq);}
+    if("cinema" in h){requireValue(h.cinema);checkScreening(h.cinema,h.channels,h.seq,true);}
     const seen=new Set<string>();
     for(const g of h.members){
-      fields(g,["id","device","role","epoch","seen",...("chat" in g?["chat"]:[]),...("mesh" in g?["mesh"]:[])]);
+      fields(g,["id","device","role","epoch","seen",...("chat" in g?["chat"]:[]),...("mesh" in g?["mesh"]:[]),...("lastPulse" in g?["lastPulse"]:[])]);
+      if("lastPulse" in g)requireValue(number(g.lastPulse));
       if("mesh" in g)requireValue(g.mesh===true&&g.chat!==undefined&&level[g.role]>=level.writer);
       if("chat" in g)requireValue((g.chat===0||number(g.chat))&&g.role!=="removed");
       requireValue(validId(g.id)&&validId(g.device)&&!seen.has(g.id)&&validRole(g.role)&&number(g.epoch)&&
@@ -186,10 +190,12 @@ export function snapshotFor(h:Hosted,peer:Peer):Board{
   })) : undefined;
   // На устройстве владельца сохраняется история. В сеть идёт только
   // свежая часть доступных каналов, помещающаяся в один конверт.
-  const cinema=h.cinema&&g.chat!==undefined&&channels.some(c=>c.id===h.cinema?.channel)&&live(h.cinema)?h.cinema:undefined;
+  const film=h.cinema;
+  const cinema=film&&g.chat!==undefined&&channels.some(c=>c.id===film.channel)&&live(film)&&admitted(film.audience,g.epoch)
+    ?film.audience?{...film,audience:forViewer(film.audience,g.epoch)}:film:undefined;
   const posts:Post[]=[];
   const encoder=new TextEncoder();
-  let bytes=encoder.encode(JSON.stringify({channels,posts})).length;
+  let bytes=encoder.encode(JSON.stringify({channels,posts,cinema})).length;
   for(let i=h.posts.length-1;i>=0&&posts.length<64;i--){
     const post=h.posts[i];
     if(!channels.some(c=>c.id===post.channel))continue;
@@ -240,14 +246,17 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
   const h=hosted(state,tag),seq=Math.max(Date.now(),h.seq+1),next={...h,seq};
   let inbox=state.inbox;
   let streams=state.streams;
-  if(action.op==="screen"||action.op==="clock"||action.op==="finish"){
+  if(action.op==="screen"||action.op==="allow"||action.op==="attend"||action.op==="clock"||action.op==="finish"){
     if(action.op==="screen"){
       const channel=h.channels.find(c=>c.id===action.channel);
-      requireValue(channel&&h.members.some(g=>g.chat!==undefined&&canRead(g.role,channel)&&
+      if(action.party?.closed)requireValue(action.party.invited.every(epoch=>h.members.some(g=>g.epoch===epoch&&
+        g.chat!==undefined&&channel&&canRead(g.role,channel)&&active(owner.contacts.find(p=>p.id===g.id),g)&&
+        streamFor(state,tag,g,true)?.epoch===epoch)));
+      requireValue(channel&&h.members.some(g=>(!action.party?.closed||action.party.invited.includes(g.epoch))&&g.chat!==undefined&&canRead(g.role,channel)&&
         active(owner.contacts.find(p=>p.id===g.id),g)&&streamFor(state,tag,g,true)?.epoch===g.epoch),
         "Для этого канала нужен участник с автодоставкой.");
     }
-    const cinema=updateScreening(h.cinema,action,seq,Math.min(seq,Date.now()));
+    const cinema=updateScreening(h.cinema,action,seq,Math.min(seq,Date.now()),owner.callsign);
     if(cinema)next.cinema=cinema;
     else delete next.cinema;
   }else if(action.op==="grant"){
@@ -255,6 +264,10 @@ export function applyEdit(state:Store,owner:ProfileView,tag:string,action:Edit):
     requireValue(active(owner.contacts.find(c=>c.id===peer.id),peer)&&validRole(role));
     const prior=h.members.find(m=>m.id===peer.id);
     requireValue(!prior||prior.device===peer.device,"Доступ уже связан с другим устройством.");
+    if(prior&&h.cinema?.audience){
+      const hall=h.cinema.audience;
+      next.cinema={...h.cinema,audience:tally(hall,hall.seats.filter(s=>s.epoch!==prior.epoch))};
+    }
     const chat=!!action.chat&&role!=="removed";
     const mesh=!!action.mesh&&chat&&level[role]>=level.writer;
     requireValue(!mesh||h.members.filter(m=>m.mesh&&m.id!==peer.id).length<8,"В группе взаимного хранения уже восемь участников.");
@@ -317,7 +330,13 @@ export function activate(state:Store,peer:Peer,packet:Board|Batch){
   const grant=host?hosted(state,tag).members.find(m=>samePeer(m,peer)):boardFrom(state,tag,peer);
   requireValue(grant?.epoch===epoch&&grant.chat!==undefined,"Разрешение больше не действует.");
   const old=streamFor(state,tag,peer,host);
-  return setStream(state,{id:peer.id,device:peer.device,tag,epoch,host,cursor:Math.max(seq,old?.cursor??0),pending:old?.pending??[]});
+  return setStream(state,{id:peer.id,device:peer.device,tag,epoch,host,cursor:Math.max(seq,old?.cursor??0),pending:old?.pending??[],...(old?.pulse&&old.pulse.seq>seq?{pulse:old.pulse}:{})});
+}
+export function audiencePulse(state:Store,tag:string,peer:Peer,session:number,presence:Presence){
+  const b=boardFrom(state,tag,peer),s=streamFor(state,tag,peer,false);
+  requireValue(s&&b?.chat!==undefined&&s.epoch===b.epoch&&b.cinema?.audience&&b.cinema.session===session&&live(b.cinema));
+  const seq=Math.max(Date.now(),state.sent+1,s.cursor+1);
+  return setStream({...state,sent:seq},{...s,pulse:{...presence,session,seq}});
 }
 export function enqueueText(state:Store,tag:string,peer:Peer,channel:number,text:string){
   const board=boardFrom(state,tag,peer),s=streamFor(state,tag,peer,false);
@@ -335,20 +354,31 @@ export function readyPacket(state:Store,s:Stream):Board|Batch|undefined{
     return;
   }
   const b=boardFrom(state,s.tag,s),entries=s.pending.slice(0,8),seq=entries.at(-1)?.id??0;
-  if(seq>s.cursor&&b?.epoch===s.epoch&&b.chat!==undefined&&level[b.role]>=level.writer&&
+  const pulse=s.pending.length<=8&&s.pulse&&s.pulse.session===b?.cinema?.session&&live(b.cinema)?s.pulse:undefined;
+  const version=Math.max(seq,pulse?.seq??0);
+  if(version>s.cursor&&b?.epoch===s.epoch&&b.chat!==undefined&&(!entries.length||level[b.role]>=level.writer)&&
      entries.every(e=>b.channels.some(c=>c.id===e.channel)))
-    return {kind:"chat",tag:s.tag,epoch:s.epoch,seq,entries};
+    return {kind:"chat",tag:s.tag,epoch:s.epoch,seq:version,entries,...(pulse?{pulse}:{})};
 }
 export function receiveBatch(state:Store,owner:ProfileView,peer:Peer,p:Batch):Store{
   parsePacket(p);
   const h=hosted(state,p.tag),g=h.members.find(m=>samePeer(m,peer));
   const person=owner.contacts.find(c=>c.id===peer.id);
   if(!owner.primary||!person||!active(person,peer)||!hasRoom(owner,p.tag)||!g||g.chat===undefined||
-    level[g.role]<level.writer||p.epoch!==g.epoch||streamFor(state,p.tag,peer,true)?.epoch!==g.epoch)return state;
+    (p.entries.length&&level[g.role]<level.writer)||p.epoch!==g.epoch||streamFor(state,p.tag,peer,true)?.epoch!==g.epoch)return state;
   const fresh=p.entries.filter(e=>e.id>g.chat!);
-  if(!fresh.length||!fresh.every(e=>h.channels.some(c=>c.id===e.channel&&canRead(g.role,c))))return state;
-  let seq=Math.max(h.seq,Date.now());
+  const event=p.pulse,film=h.cinema,now=Date.now();
+  let audience:ReturnType<typeof arrive>|undefined;
+  if(event&&event.seq>(g.lastPulse??0)&&event.seq<=now+10000&&now-event.seq<75000&&
+     film?.audience&&film.session===event.session&&live(film)&&admitted(film.audience,g.epoch)&&
+     h.channels.some(c=>c.id===film.channel&&canRead(g.role,c))&&event.vote<film.audience.choices.length&&
+     (film.audience.seats.filter(s=>!s.epoch||s.until>now).length<33||film.audience.seats.some(s=>s.epoch===g.epoch))){
+    audience=arrive(film.audience,g.epoch,person.callsign,peer.id,event,now);
+  }
+  if((!fresh.length&&!audience)||!fresh.every(e=>h.channels.some(c=>c.id===e.channel&&canRead(g.role,c))))return state;
+  let seq=Math.max(h.seq+1,now);
   const posts=fresh.map(e=>({id:++seq,channel:e.channel,text:e.text,author:person.callsign}));
-  const next={...h,seq,posts:[...h.posts,...posts],members:h.members.map(m=>m===g?{...m,chat:fresh.at(-1)!.id}:m)};
+  const next={...h,seq,...(film&&audience?{cinema:{...film,audience}}:{}),posts:[...h.posts,...posts],
+    members:h.members.map(m=>m===g?{...m,chat:fresh.at(-1)?.id??g.chat,...(audience?{lastPulse:event!.seq}:{})}:m)};
   return checkedStore({...state,hosted:[...state.hosted.filter(x=>x!==h),next]});
 }

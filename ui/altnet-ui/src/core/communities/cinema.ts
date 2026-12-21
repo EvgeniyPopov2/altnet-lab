@@ -1,18 +1,22 @@
+import {arrive,checkAudience,createAudience,tally,type Audience,type Party,type Presence} from "./audience";
 import {fields,requireValue} from "../identity/accountCrypto";
 import {parseSiteRoot} from "../sites/siteCid";
 
 // Время ведущего относится к текущему кадру, независимо от номера доставки ленты.
 export type Clock={ms:number;rate:number;running:boolean};
-export type Screening=Clock&{channel:number;cid:string;session:number;stamp:number};
+export type Screening=Clock&{audience?:Audience;channel:number;cid:string;session:number;stamp:number};
 export type CinemaEdit=
-  | {op:"screen";channel:number;cid:string}
+  | {op:"screen";channel:number;cid:string;party?:Party}
+  | {op:"attend";session:number;presence:Presence}
+  | {op:"allow";session:number;epoch:number;mic:boolean;camera:boolean}
   | {op:"clock";session:number;clock:Clock}
   | {op:"finish";session:number};
-export type WatchRequest={scope:string;server:string;tag:string;channel:number;cid:string;resume?:number;guest?:{session:number;epoch:number;device:string}};
+export type WatchRequest={scope:string;server:string;tag:string;channel:number;cid:string;party?:Party;resume?:number;guest?:{session:number;epoch:number;device:string}};
 export type Watching=WatchRequest&{session:number};
 export const lease=75000;
-export function checkScreening(s:Screening,channels:{id:number}[],seq:number){
-  fields(s,["session","channel","cid","ms","rate","running","stamp"]);
+export function checkScreening(s:Screening,channels:{id:number}[],seq:number,local=false){
+  fields(s,["session","channel","cid","ms","rate","running","stamp",...("audience" in s?["audience"]:[])]);
+  if("audience" in s){requireValue(s.audience);checkAudience(s.audience,local);}
   requireValue(Number.isSafeInteger(s.session)&&s.session>0&&s.session<=seq&&
     Number.isSafeInteger(s.stamp)&&s.stamp>0&&s.stamp<=seq&&
     channels.some(c=>c.id===s.channel)&&typeof s.running==="boolean"&&
@@ -25,14 +29,22 @@ export function live(s:Screening,now=Date.now()){
 export function position(s:Screening,duration:number,now=Date.now()){
   return Math.min(Math.max(0,duration-.05),(s.ms+(s.running?Math.max(0,now-s.stamp)*s.rate:0))/1000);
 }
-export function updateScreening(previous:Screening|undefined,action:CinemaEdit,seq:number,stamp:number){
+export function updateScreening(previous:Screening|undefined,action:CinemaEdit,seq:number,stamp:number,host="Ведущий"):Screening|undefined{
   if(action.op==="screen"){
     requireValue(!previous||!live(previous,stamp),"Завершите текущий сеанс.");
-    return {cid:action.cid,channel:action.channel,session:seq,stamp,ms:0,rate:1,running:false};
+    const audience=action.party?createAudience(action.party,host,stamp):undefined;
+    return {...(audience?{audience}:{}),cid:action.cid,channel:action.channel,session:seq,stamp,ms:0,rate:1,running:false};
   }
   requireValue(previous&&previous.session===action.session,"Сеанс уже завершён.");
   if(action.op==="finish")return;
   requireValue(live(previous,stamp),"Время сеанса истекло.");
+  if(action.op==="attend"||action.op==="allow"){
+    const h=previous.audience;
+    requireValue(h);
+    if(action.op==="attend")return {...previous,audience:arrive(h,0,host,"",action.presence,stamp)};
+    requireValue(!h.closed&&action.epoch>0&&h.seats.some(s=>s.epoch===action.epoch&&s.until>stamp));
+    return {...previous,audience:tally(h,h.seats.map(s=>s.epoch!==action.epoch?s:{...s,mic:action.mic,camera:action.camera}),stamp)};
+  }
   const {ms,running,rate}=action.clock;
-  return {...previous,ms,running,rate,stamp};
+  return {...previous,ms,running,rate,stamp,...(previous.audience?{audience:tally(previous.audience,previous.audience.seats,stamp)}:{})};
 }

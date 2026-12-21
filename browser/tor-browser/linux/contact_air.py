@@ -139,6 +139,9 @@ class Lobby:
         self.cert_stamp=None
         self.known={}
         self.pending={}
+        self.cinema=None
+        self.seats={}
+        self.policy_timer=None
         self.seen={}
         self.delivery={}
         self.jobs=set()
@@ -253,13 +256,18 @@ class Lobby:
                 await writer.drain()
                 return
             if isinstance(packet, dict) and set(packet) == {"track", "room"}:
+                require(not self.cinema)
                 await self.tracks.receive(sender["id"], packet["room"], packet["track"], reader, writer)
                 return
             if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] in (1,2,3,4,5):
+                require(self.permit(sender["id"],2))
                 await self.video.receive(sender["id"], packet["room"], reader, writer,packet["video"])
                 return
             self.expire()
-            require(set(packet)=={"room","offer","cards","until"} and isinstance(packet["room"],str)
+            cinema=packet.get("cinema")
+            if "cinema" in packet:
+                require(isinstance(cinema,str) and re.fullmatch(r"c[a-f0-9]{15}:[1-9][0-9]{0,15}",cinema))
+            require(set(packet)-{"cinema"}=={"room","offer","cards","until"} and isinstance(packet["room"],str)
                     and re.fullmatch("[a-f0-9]{64}",packet["room"]) and type(packet["until"]) is int and 0<packet["until"]-time.time()<=125)
             room,offer=packet["room"],packet["offer"]
             require(isinstance(offer,str) and re.fullmatch("[a-f0-9]{64}",offer))
@@ -271,7 +279,7 @@ class Lobby:
             self.seen[offer]=time.monotonic()+130
             decision=asyncio.get_running_loop().create_future()
             ttl=min(120,packet["until"]-time.time())
-            self.pending[offer]=(time.monotonic()+ttl,sender["id"],packet["cards"],decision,room)
+            self.pending[offer]=(time.monotonic()+ttl,sender["id"],packet["cards"],decision,room,cinema)
             await write_packet(writer,{"delivered":True})
             disconnected=asyncio.create_task(reader.read(1))
             done,_=await asyncio.wait([decision,disconnected],timeout=ttl,return_when=asyncio.FIRST_COMPLETED)
@@ -344,7 +352,39 @@ class Lobby:
         finally:
             self.wakes.pop(who,None)
 
-    def start(self,room,members,host):
+    def permit(self, who, capability):
+        return not self.cinema or bool(self.seats.get(who,0) & capability)
+
+    def cinema_policy(self, policy, host, ids):
+        require(isinstance(policy,dict) and policy.get("host")==host and
+                isinstance(policy.get("key"),str) and re.fullmatch(r"c[a-f0-9]{15}:[1-9][0-9]{0,15}",policy["key"]))
+        seats=policy.get("seats")
+        require(isinstance(seats,dict) and len(seats)<=33 and seats.get(host)==3 and
+                all(i in seats and type(seats[i]) is int and 0<=seats[i]<=3 for i in ids))
+        require(not self.cinema or self.cinema==policy["key"])
+        self.cinema=policy["key"]
+        self.seats={i:seats[i] for i in ids}
+        if self.policy_timer:self.policy_timer.cancel()
+        self.policy_timer=asyncio.get_running_loop().call_later(7,self.silence)
+        self.apply_seats()
+
+    def silence(self):
+        if self.cinema:
+            self.seats={}
+            self.apply_seats()
+
+    def apply_seats(self):
+        # Истечение разрешения выключает захват. Продление не включает его обратно.
+        own=self.me["id"]
+        if not self.permit(own,1) and not self.session.muted:self.session.mute(True)
+        if not self.permit(own,2) and (self.video.capture or self.video.resume_until):self.video.stop()
+        for who in list(self.video.writers):
+            if not self.permit(who,2):
+                # Снимаем только входящую камеру. Собственное видео разрешено отдельно.
+                self.video.writers.pop(who).close()
+                self.video.remote.pop(who,None)
+
+    def start(self,room,members,host,policy=None):
         require(self.me and self.room in (None,room) and isinstance(members,list) and 2<=len(members)<=8)
         people=[member(v) for v in members]
         require(people[0][0]["id"]==host)
@@ -370,7 +410,12 @@ class Lobby:
             observes_route=bool(self.links and any(entry.startswith("onion://") for entry in self.links.saved))
             context.set_alpn_protocols(self.voice.RoomChannels.protocols(server,observes_route))
             routes.append((route,context,der,peer["id"]))
+        if policy is not None:
+            require(not self.room)
+            self.cinema_policy(policy,host,[v["id"] for v in entries])
+            self.session.may_hear=lambda who:self.permit(who,1)
         if self.room:
+            require(not self.cinema)
             require(self.session.phase=="connected" and self.session.room)
             self.session.room.extend(routes)
             self.tracks.close()  # Захват экрана одобрен для прежнего состава.
@@ -378,7 +423,7 @@ class Lobby:
             if self.links:
                 self.links.next_restore=0
             self.session.dynamic=(routes,b"ALTNET-CONTACT-AIR\x02"+bytes.fromhex(room))
-            self.session.join(False)
+            self.session.join(bool(self.cinema))
         self.room,self.host,self.roster=room,host,entries
 
     async def end(self):
@@ -388,6 +433,11 @@ class Lobby:
         if self.jobs: await asyncio.gather(*list(self.jobs),return_exceptions=True)
         await self.session.leave()
         self.session.dynamic=None
+        if self.policy_timer:self.policy_timer.cancel()
+        self.policy_timer=None
+        self.cinema=None
+        self.seats={}
+        self.session.may_hear=None
         self.session.room=None
         self.room=self.host=None
         self.roster=[]
@@ -445,7 +495,9 @@ class Lobby:
             room=self.room or secrets.token_hex(32)
             packet={"room":room,"offer":secrets.token_hex(32),"cards":arg["cards"],"until":int(time.time())+120}
             require(len(packet["cards"])==len(peers)+1 and len(json.dumps(packet).encode())<LIMIT)
-            self.start(room,[self.me]+[v for v,d in peers],self.me["id"])
+            policy=arg.get("cinema")
+            self.start(room,[self.me]+[v for v,d in peers],self.me["id"],policy)
+            if policy is not None:packet["cinema"]=policy["key"]
             try:
                 self.sync.notify(contacts,packet["offer"])
             except Exception:
@@ -531,7 +583,10 @@ class Lobby:
             entry=self.pending[arg["room"]]
             known=self.known[entry[1]][0]
             require(any(all(v[k]==known[k] for k in ("id","address","certificate","device")) for v in arg["members"]))
-            self.start(entry[4],arg["members"],entry[1])
+            policy=arg.get("cinema")
+            require((policy is None and entry[5] is None) or
+                    (isinstance(policy,dict) and policy.get("key")==entry[5] and entry[5] is not None))
+            self.start(entry[4],arg["members"],entry[1],policy)
             for key,other in list(self.pending.items()):
                 if not other[3].done():other[3].set_result(key==arg["room"])
                 self.pending.pop(key,None)
@@ -544,6 +599,7 @@ class Lobby:
         elif op in ("airTrackOpen", "airTrackPush", "airTrackPoll", "airTrackStop"):
             require(self.room and self.room == arg.get("room"))
             if op == "airTrackOpen":
+                require(not self.cinema)
                 native = arg.get("native", False)
                 device = arg.get("device", "")
                 require(type(native) is bool and isinstance(device,str) and len(device)<=16)
@@ -595,6 +651,7 @@ class Lobby:
         elif op in ("airCameraOn", "airCameraOff", "airVideoFrames"):
             require(self.room and self.room == arg.get("room"))
             if op == "airCameraOn":
+                require(self.permit(self.me["id"],2))
                 require(self.tracks.local is None and self.tracks.opening is None)
                 device = arg.get("device", "")
                 require(isinstance(device, str) and len(device) <= 16)
@@ -608,11 +665,19 @@ class Lobby:
             return self.video.snapshot(known)
         elif op=="airMute":
             require(type(arg.get("muted")) is bool and self.room)
+            require(arg["muted"] or self.permit(self.me["id"],1))
             self.session.mute(arg["muted"])
         elif op=="airReplica":
             require(self.sync and self.sync.copies)
             return await self.sync.copies.command(arg)
         elif op=="airPoll":
+            if self.cinema:
+                policy=arg.get("cinema") if isinstance(arg,dict) else None
+                if not policy or policy.get("key")!=self.cinema or not all(
+                        v["id"] in policy.get("seats",{}) for v in self.roster):
+                    await self.end()
+                else:
+                    self.cinema_policy(policy,self.host,[v["id"] for v in self.roster])
             if not self.route_current():
                 await self.shutdown()
                 raise ValueError("Локальный маршрут изменился.")
@@ -625,10 +690,11 @@ class Lobby:
         inv=next(iter(self.pending.items()),None)
         update=self.sync.next_update() if self.sync else None
         return {"replicas":self.sync.copies.report() if self.sync and self.sync.copies else None,
+                **({"cinema":self.cinema} if self.cinema else {}),
                 "links":await self.links.status() if self.links else {}, "room":self.room,"host":self.host,"roster":[v["id"] for v in self.roster],"state":state,"delivery":self.delivery,
                 "update":update,"missed":self.sync.missed() if self.sync else [],
                 "networkInvites":self.sync.network.pending() if self.sync else [],
-                "invite":({"room":inv[0],"group":inv[1][4],"sender":inv[1][1],"cards":inv[1][2]} if inv else None)}
+                "invite":({"room":inv[0],"group":inv[1][4],"sender":inv[1][1],"cards":inv[1][2],**({"cinema":inv[1][5]} if inv[1][5] else {})} if inv else None)}
 
 
     async def advance_call(self, phase):

@@ -128,8 +128,15 @@ class LinkQuality:
         self.clear_since = None
         self.slow_frames = 0
 
-    def observe(self, elapsed, rtt, late_audio, now):
-        load = max(0.,elapsed-rtt) * PROFILES[self.level].fps
+    def near_profile(self, cinema, version, rtt):
+        # На близком маршруте не прореживаем 15 исходных кадров до неравномерных 12.
+        # Разрешение, предел размера, очереди и приоритет звука остаются прежними.
+        if cinema and version>=5 and self.level==2 and rtt<.020:
+            return MOTION_SOURCE
+        return PROFILES[self.level]
+
+    def observe(self, elapsed, rtt, late_audio, now, fps=None):
+        load = max(0.,elapsed-rtt) * (fps or PROFILES[self.level].fps)
         if late_audio or load > .65:
             self.clear_since = None
             self.slow_frames += 1
@@ -216,6 +223,7 @@ class Video:
         self.targets = {}
         self.quality = {}
         self.encoded = {}
+        self.frame_ready = asyncio.Event()
         self.writers = {}
         self.motion_contacts = {}
         self.motion_routes = {}
@@ -338,6 +346,8 @@ class Video:
                 for p,jpeg in encoded.items():
                     self.serial += 1
                     self.encoded[p] = (self.serial,jpeg)
+                if encoded:
+                    self.frame_ready.set()
                 if wanted:
                     self.local = self.encoded.get(max(wanted,key=lambda p:p.width),self.local)
         except (OSError, ValueError, ImportError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
@@ -573,7 +583,7 @@ class Video:
                             return
                         rtt=time.monotonic()-start
                         next_probe=time.monotonic()+4
-                    profile = PROFILES[quality.level] if version>=2 else STANDARD
+                    profile = quality.near_profile(getattr(self.lobby,"cinema",None),version,rtt) if version>=2 else STANDARD
                     self.quality[who] = profile
                     sample = self.encoded.get(profile)
                     if sample and sample[0] != previous:
@@ -600,9 +610,19 @@ class Video:
                             return
                         elapsed=time.monotonic()-start
                         if version>=2:
-                            quality.observe(elapsed,rtt,ack==b"S",time.monotonic())
+                            quality.observe(elapsed,rtt,ack==b"S",time.monotonic(),profile.fps)
                         period = 1. if ack==b"S" and quality.level==0 else 1/profile.fps
+                        # В быстром режиме ритм задаёт источник и подтверждение получателя.
+                        # Небольшой запас сглаживает разброс планировщика без очереди кадров.
+                        if profile is MOTION_SOURCE and ack==b"V":
+                            period = 1/16
                         await asyncio.sleep(max(0,period-elapsed))
+                    elif getattr(self.lobby,"cinema",None):
+                        self.frame_ready.clear()
+                        try:
+                            await asyncio.wait_for(self.frame_ready.wait(),1)
+                        except asyncio.TimeoutError:
+                            pass
                     else:
                         await asyncio.sleep(.02)
             except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.TimeoutError):

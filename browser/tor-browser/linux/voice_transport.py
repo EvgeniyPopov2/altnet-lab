@@ -1234,6 +1234,7 @@ class Room:
                 marker = media_diagnostic(writer)
                 output, codec = Pulse(), Opus()
                 meter, queue = Meter(), asyncio.Queue(maxsize=28)
+                meter.identity = identity
                 self.members[identity] = (route["peerName"], meter, queue)
                 self.session.phase = "connected"
                 self.ready.set()
@@ -1417,7 +1418,8 @@ class Session:
                 if packet is None:
                     packet = await read_audio_packet(reader, allow_hangup=allow_hangup)
                 meter.packet_received()
-                pcm=codec.decode(packet) if packet else b""
+                gate=getattr(self,"may_hear",None)
+                pcm=codec.decode(packet) if packet and (not gate or gate(meter.identity)) else b""
                 await packets.put(pcm)
                 if pcm and meter.distant_video:
                     reserve.arriving(time.monotonic())
@@ -1448,6 +1450,10 @@ class Session:
                 else:
                     deadline = None
                 reserve.taking(pcm)
+                gate=getattr(self,"may_hear",None)
+                if gate and not gate(meter.identity):
+                    meter.reset()
+                    continue
                 meter.feed(pcm)
                 await output.play(pcm)
                 reserve.submitted(time.monotonic())

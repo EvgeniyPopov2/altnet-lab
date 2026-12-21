@@ -51,6 +51,18 @@ class Quality(unittest.TestCase):
             self.assertLessEqual(len(frames[profile]),profile.limit)
             self.assertTrue(camera["frame_ok"](frames[profile]))
 
+    def test_hall_cadence_keeps_geometry_and_gives_way_to_audio(self):
+        controller=camera["LinkQuality"]()
+        self.assertEqual(controller.near_profile(True,5,.004),normal)
+        controller.level=2
+        for args in [(False,5,.001),(True,4,.001),(True,5,.02)]:
+            self.assertEqual(controller.near_profile(*args),high)
+        p=controller.near_profile(True,5,.004)
+        self.assertEqual(p.fps,camera["CAPTURE_FPS"])
+        self.assertEqual(p._replace(fps=high.fps),high)
+        controller.observe(.015,.004,True,6,p.fps)
+        self.assertEqual(controller.near_profile(True,5,.004),normal)
+
     def test_hysteresis_and_independent_receivers(self):
         quality=camera["LinkQuality"]()
         other=camera["LinkQuality"]()

@@ -1,4 +1,4 @@
-// Изолированные окна Vite. В тесте заменены только хранилище публичных CAR и доставка между окнами.
+// Изолированные окна Vite. В тесте подставлены CAR, доставка пакетов и нативный Эфир. Подписи и доступ проверяет приложение.
 import {chromium} from "playwright";
 import {join} from "node:path";
 import {readFileSync,writeFileSync} from "node:fs";
@@ -12,8 +12,19 @@ const music=readFileSync(join(dir,"media-fixture3/public-mp3-0.webm")).toString(
 const client=await chromium.launch({args:["--autoplay-policy=no-user-gesture-required"]});
 const errors=[],pages=[],cards=[],tag="c123456789012345";
 const player=p=>p.frameLocator(".cinema-deck iframe").locator("video");
-const screen=async(p,name)=>p.screenshot({path:join(dir,name+".png"),animations:"disabled"});
+const screen=async(p,name)=>p.screenshot({path:join(dir,name+".png"),animations:name==="hall-desktop"?"allow":"disabled"});
 let sent=0;
+// Нативная очередь подтверждает приём локально. Ожидание записи на другой
+// стороне здесь блокировало бы два встречных последовательных обработчика.
+const deliveries=new Map();
+function enqueue(dest,sender,token){
+  const next=(deliveries.get(dest)??Promise.resolve()).then(()=>dest.evaluate(async({id,device,token})=>{
+    const a=window.client;
+    await a.rooms("fast",a.getSnapshot().profiles.fast.id,{op:"incoming",id,device,token});
+  },{id:sender.id,device:sender.device,token})).catch(e=>{errors.push(e.name);});
+  deliveries.set(dest,next);
+  return {id:createHash("sha256").update(token).digest("hex")};
+}
 try{
   for(const [i,name] of ["Маяк","Север","Орбита"].entries()){
     const p=await client.newPage({viewport:{width:1360,height:910},reducedMotion:"reduce",locale:"ru-RU"});
@@ -39,6 +50,27 @@ try{
     cards.push(await p.evaluate(async({i,name,film,tag,music})=>{
       const {accountService:a}=await import("/src/core/identity/accountService.ts");
       window.client=a;
+      const call=window.call={room:null,host:null,invite:null,roster:[],delivery:{},state:{phase:"idle",muted:true}};
+      window.altNetVoice={air:async(op,raw)=>{
+        const arg=JSON.parse(raw);
+        if(op==="airEndpoint")return {device:arg.device,address:"200::"+(i+1),certificate:btoa(String(i).repeat(160))};
+        if(op==="airEnable")return {available:arg.contacts.map(c=>c.id)};
+        if(["airChannelSync","airReputationSend"].includes(op))return (i?window.reply:window.deliver)(op,raw);
+        if(op==="airPoll"){window.hall=arg.cinema;return structuredClone(call);}
+        if(op==="airCreate"||op==="airAccept"){
+          if(!navigator.userActivation.isActive)throw Error("Нет согласия");
+          if(op==="airCreate")window.sentOffer=arg;
+          else if(call.invite?.cinema!==arg.cinema.key)throw Error("Неверное приглашение");
+          Object.assign(call,{room:"a".repeat(64),cinema:arg.cinema.key,host:arg.cinema.host,
+            invite:null,roster:Object.keys(arg.cinema.seats),state:{phase:"connected",muted:true,participants:[]}});
+        }else if(op==="airVideoFrames"||op==="airCameraOff"||op==="airCameraOn"){
+          if(op!=="airVideoFrames")window.camera=op==="airCameraOn";
+          return {active:!!window.camera,frames:{},devices:{}};
+        }else if(op==="airUnmute"||op==="airMute")call.state.muted=op==="airMute";
+        else if(op==="airLeave")Object.assign(call,{room:null,cinema:undefined,state:{phase:"idle",muted:true}});
+        else return null;
+        return structuredClone(call);
+      }};
       await a.register({name,callsign:"Сигнал-"+i,fastName:name,fastCallsign:"Станция-"+i,deviceName:"Стенд",password:crypto.randomUUID()});
       if(!i)await a.rename("fast",{name,callsign:"Станция",showcase:{glyph:"comet",palette:"frost",bio:"Клуб",items:[
         {title:"▶ #"+tag+" ◈1e Полярный кинотеатр",cid:film.cid}]}});
@@ -69,23 +101,29 @@ try{
     await p.locator(i?"[data-community-join]":"[data-community-open]").first().click();
     await p.locator("[data-community-room]").waitFor();
   }
+  for(const [i,p] of pages.entries()){
+    if(!i)continue;
+    await p.exposeFunction("reply",async(op,raw)=>{
+      if(!["airReputationSend","airChannelSync"].includes(op))return {airError:"Отключено"};
+      const {contact,device,token}=JSON.parse(raw);
+      assert.equal(contact,cards[0].id);
+      assert.equal(device,cards[0].device);
+      assert(!token.includes(tag));
+      return enqueue(host,cards[i],token);
+    });
+  }
   await host.exposeFunction("deliver",async(op,raw)=>{
     if(op!=="airChannelSync")return {airError:"Отключено"};
     const {contact,device,token}=JSON.parse(raw);
     assert(!token.includes(film.cid)&&!token.includes(tag));
     const i=cards.findIndex(c=>c.id===contact&&c.device===device);
     assert(i>0);
-    await pages[i].evaluate(async({id,device,token})=>{
-      const a=window.client;
-      await a.rooms("fast",a.getSnapshot().profiles.fast.id,{op:"incoming",id,device,token});
-    },{id:cards[0].id,device:cards[0].device,token});
     sent++;
-    return {id:createHash("sha256").update(token).digest("hex")};
+    return enqueue(pages[i],cards[0],token);
   });
   await host.evaluate(async({tag,cards})=>{
     const {snapshotFor,hosted}=await import("/src/core/communities/rooms.ts");
     const a=window.client,id=cards[0].id;
-    window.altNetVoice={air:window.deliver};
     for(const {id:other,device} of cards.slice(1)){
       const peer={id:other,device};
       const {state}=await a.rooms("fast",id,{op:"edit",tag,edit:{op:"grant",peer,role:"reader",chat:true}});
@@ -93,6 +131,12 @@ try{
     }
   },{cards,tag});
   await host.locator(".cinema-start summary").click();
+  await host.getByLabel("Голосование за следующий фильм").check();
+  for(const [i,title] of ["Север","Сияние"].entries()){
+    await host.getByLabel("Название варианта "+(i+1)).fill(title);
+    await host.getByLabel("CID варианта "+(i+1)).fill((i?
+      "bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq":"bafyreidgayitfnn2mz3nyq3euzukpnwffojsol5imbpkjguiprx5ah3eqe"));
+  }
   await host.getByText("Начать показ",{exact:true}).click();
   await host.locator('.deck-main[aria-label="Пауза"]').click();
   await host.locator('.deck-main[aria-label="Воспроизвести"]').waitFor();
@@ -103,6 +147,77 @@ try{
     await p.locator("[data-cinema-join]").click();
     await p.frameLocator(".cinema-deck iframe").locator('video[src^="blob:"]').waitFor();
     await p.locator('.deck-main[aria-label="Воспроизвести"]').waitFor();
+  }
+  await host.locator("[data-hall-open]").click();
+  for(const p of [b,c]){
+    await p.locator("[data-hall-open]").click();
+    await p.getByText("Подтвердить участие",{exact:true}).click();
+    await p.locator("[data-hall-confirm]").waitFor({state:"detached"});
+  }
+  await host.locator("[data-hall-seat]").nth(2).waitFor();
+  await b.locator("[data-react='3']").click();
+  await c.locator(".hall-sparks span").waitFor();
+  await b.locator("[data-vote='0']").click();
+  await c.locator("[data-vote='1']").click();
+  await host.getByText("Ничья",{exact:false}).waitFor();
+  await c.locator("[data-vote='0']").click();
+  await host.locator("[data-vote='0'] b").getByText("2").waitFor();
+  await host.getByLabel("Микрофон · Станция-1",{exact:true}).click();
+  await host.locator('[aria-label="Микрофон · Станция-1"][aria-pressed=true]').waitFor();
+  await host.getByLabel("Камера · Станция-2",{exact:true}).click();
+  await host.locator('[aria-label="Камера · Станция-2"][aria-pressed=true]').waitFor();
+  for(const p of [b,c])await p.getByText("Участвовать в Эфире",{exact:true}).click();
+  for(const p of pages)await p.waitForFunction(()=>window.hall&&Object.keys(window.hall.seats).length===3);
+  await host.getByText("Начать обсуждение",{exact:false}).click();
+  await host.waitForFunction(()=>!!window.sentOffer);
+  const grant=await host.evaluate(()=>window.sentOffer);
+  assert.deepEqual(cards.map(x=>grant.cinema.seats[x.id]),[3,1,2]);
+  assert.equal(grant.cards.length,3);
+  for(const p of [b,c]){
+    await p.evaluate(s=>{window.call.invite={sender:s.cinema.host,cinema:s.cinema.key,room:"e".repeat(64),
+      group:"a".repeat(64),cards:s.cards};},grant);
+    await p.getByText("Войти без микрофона",{exact:true}).click();
+    await p.getByText("Выйти из Эфира",{exact:true}).waitFor();
+    assert(await p.evaluate(()=>window.call.state.muted&&!window.camera));
+  }
+  assert(await b.getByText("Включить камеру",{exact:true}).isDisabled());
+  assert(await c.getByText("Включить микрофон",{exact:true}).isDisabled());
+  await b.getByText("Включить микрофон",{exact:true}).click();
+  await c.getByText("Включить камеру",{exact:true}).click();
+  await b.waitForFunction(()=>!window.call.state.muted);
+  await c.waitForFunction(()=>window.camera);
+  for(const [i,p] of pages.entries()){
+    await p.evaluate(({cards,i})=>{
+      window.call.state.participants=cards.map(({id},index)=>({id,name:index?"Станция-"+index:"Станция"})).filter((_,j)=>j!==i);
+    },{cards:cards.map(({id})=>({id})),i});
+    await p.locator(".hall-talk").getByText("На связи",{exact:false}).waitFor();
+    await p.locator(".hall-panel").evaluate(el=>el.scrollTop=0);
+  }
+  await host.setViewportSize({width:1550,height:940});
+  await c.locator("[data-react='1']").click();
+  await host.locator(".hall-sparks span").filter({hasText:"❤️"}).waitFor();
+  await host.waitForTimeout(330);
+  await screen(host,"hall-desktop");
+  const rect=await host.locator(".vh-frame").boundingBox(),bubble=await host.locator(".hall-sparks span").last().boundingBox();
+  assert(bubble&&bubble.y>=rect.y&&bubble.y+bubble.height<=rect.y+rect.height-45);
+  await b.setViewportSize({width:390,height:844});
+  await screen(b,"hall-mobile");
+  const content=await b.locator(".vh-frame").boundingBox(),panel=await b.locator(".hall-panel").boundingBox();
+  assert(content.y+content.height<=panel.y&&panel.height>200&&panel.y+panel.height<=844);
+  await b.locator(".hall-panel").evaluate(el=>el.scrollTop=el.scrollHeight);
+  await screen(b,"hall-mobile-air");
+  assert(await b.locator(".hall-panel").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await b.setViewportSize({width:1360,height:910});
+  for(const p of pages)await p.getByLabel("Скрыть зал").click();
+  await c.waitForFunction(()=>!window.camera);
+  await b.getByText("Микрофон включён",{exact:false}).first().waitFor();
+  await b.getByLabel("Свернуть плеер").click();
+  await b.waitForFunction(()=>window.call.state.muted);
+  await b.getByLabel("Развернуть плеер").click();
+  for(const p of pages){
+    await p.locator("[data-hall-open]").click();
+    await p.getByText("Выйти из Эфира",{exact:true}).click();
+    await p.getByLabel("Скрыть зал").click();
   }
   await player(host).evaluate(v=>v.currentTime=1.5);
   for(const p of [b,c])await player(p).evaluate(v=>new Promise((resolve,reject)=>{
@@ -134,6 +249,27 @@ try{
   await b.locator('[data-media-mode="expanded"]').waitFor();
   await host.locator("[data-video-close]").click();
   for(const p of [b,c])await p.locator("[data-video-player]").waitFor({state:"detached"});
+  await host.locator('.an-rail-link[aria-label="Путешествия"]').click();
+  await host.locator("[data-community-open]").first().click();
+  await host.locator(".cinema-start summary").click();
+  await host.getByText("Закрытый",{exact:true}).click();
+  await host.locator(".cinema-start").getByLabel("Станция-1").check();
+  await host.getByText("Начать показ",{exact:true}).click();
+  await host.locator('.deck-main[aria-label="Пауза"]').click();
+  await b.locator('.an-rail-link[aria-label="Путешествия"]').click();
+  await b.locator("[data-community-open]").first().click();
+  await b.locator("[data-cinema-join]").waitFor();
+  await c.waitForTimeout(500);
+  assert(await c.evaluate(async()=>{
+    const a=window.client;
+    return !(await a.rooms("fast",a.getSnapshot().profiles.fast.id)).state.inbox.find(l=>l.packet.kind==="board")?.packet.cinema;
+  }));
+  await b.locator("[data-cinema-join]").click();
+  await host.locator("[data-hall-open]").click();
+  await host.locator("[data-hall-seat]").nth(1).waitFor();
+  assert.equal(await host.locator("[data-hall-seat] button").count(),0);
+  await host.locator("[data-video-close]").click();
+  await b.locator("[data-video-player]").waitFor({state:"detached"});
   await host.locator("[data-video-link]").click();
   await host.locator("[data-video-address]").fill(await host.evaluate(()=>window.song));
   await host.locator("[data-video-address]").press("Enter");
@@ -157,8 +293,9 @@ try{
   assert(await player(host).evaluate(v=>!v.paused&&v.dataset.keep==="true"));
   await host.evaluate(async()=>{const {setPrivacyProfile}=await import("/src/core/settings/profile.ts");await setPrivacyProfile("anon")});
   await host.locator("[data-video-player]").waitFor({state:"detached"});
+  await Promise.all(deliveries.values());
   assert.deepEqual(errors,[]);
-  writeFileSync(join(dir,"cinema-app.json"),JSON.stringify({windows:3,sent,explicitJoin:true,personalPause:true,seek:true,resync:true,stop:true,background:true,profileSwitch:true,drag:true,volume:true,fullWindow:true},null,2));
+  writeFileSync(join(dir,"cinema-app.json"),JSON.stringify({windows:3,closed:true,open:true,reactions:true,ballot:true,permissions:true,airUi:true,sent,explicitJoin:true,personalPause:true,seek:true,resync:true,stop:true,background:true,profileSwitch:true,drag:true,volume:true,fullWindow:true},null,2));
   console.log("Проверены кинозал, два зрителя, переключение раздела и профиля",sent);
 }catch(e){
   console.log(errors.slice(0,3));

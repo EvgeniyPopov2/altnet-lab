@@ -9,12 +9,14 @@ import {accountService} from "../core/identity/accountService";
 import type {watchMovie} from "../core/sites/movieLibrary";
 import {stageHtml} from "../core/sites/stage";
 import LocalSiteFrame from "../components/LocalSiteFrame";
+import CinemaAudience from "./CinemaAudience";
+import type {WatchRequest} from "../core/communities/cinema";
 import "./cinema.css";
 
 export type Playing=Awaited<ReturnType<typeof watchMovie>>&{start:number;kind:"film"|"music"|"short";room?:Watching};
 type Sample={at:number;rate:number;paused:boolean;muted:boolean;volume:number;waiting:boolean;reason:string};
 type Props={
-  film:Playing;hub?:Communities;visible:boolean;children:ReactNode;stop:(reason?:string)=>void;
+  nextShow:(r:WatchRequest)=>void;film:Playing;hub?:Communities;visible:boolean;children:ReactNode;stop:(reason?:string)=>void;
   progress:(s:number)=>void;ended:()=>void;mini:boolean;fold:(v:boolean)=>void;
   next?:()=>void;prev?:()=>void;repeat:boolean;toggle:()=>void;count?:string;upNext?:string;
 };
@@ -24,9 +26,10 @@ function time(t:number){
     .map((v,i)=>String(v).padStart(i?2:1,"0")).join(":");
 }
 
-export default function CinemaPlayer({film,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
+export default function CinemaPlayer({film,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
   const frame=useRef<HTMLIFrameElement>(null),box=useRef<HTMLElement>(null);
   const [full,expand]=useState(false);
+  const [overlay,mount]=useState<HTMLDivElement|null>(null);
   const [offset,place]=useState<{left:number;top:number}>();
   const drag=useRef<{x:number;y:number}>(null);
   const [sample,update]=useState<Sample>({at:film.start,paused:true,muted:false,volume:1,rate:1,waiting:false,reason:""});
@@ -105,7 +108,7 @@ export default function CinemaPlayer({film,hub,visible,children,stop,progress,en
       if(!Number.isFinite(at)||at<0||at>duration+.3||![.5,.75,1,1.25,1.5,2].includes(rate)||
         [paused,muted,waiting].some(v=>typeof v!=="boolean")||typeof reason!=="string")return;
       update({at,paused,muted,volume,waiting,reason,rate});
-      if(room&&!guest&&["seeked","pause","playing","waiting","ratechange"].includes(reason)){
+      if(room&&!guest&&["seeked","pause","playing","waiting","ratechange","ended"].includes(reason)){
         window.clearTimeout(signal.current);
         signal.current=window.setTimeout(()=>void publish(),250);
       }
@@ -138,9 +141,12 @@ export default function CinemaPlayer({film,hub,visible,children,stop,progress,en
         <button aria-label={mini?"Развернуть плеер":"Свернуть плеер"} onClick={()=>mini?fold(false):minimize()}>{mini?<Maximize2/>:<ChevronDown/>}</button>
         <button data-video-close aria-label={room&&!guest?"Завершить показ":"Закрыть плеер"} onClick={()=>stop()}><X/></button>
       </header>
+      <div className={room?"cinema-stage":"cinema-standalone"}>
       <LocalSiteFrame html={stageHtml} paths={["index.html"]} fragment="" assetCount={1} loadMedia={film.loadMedia}
         title={film.title} frameRef={frame} className="vh-frame" autoplay onEnded={ended}
         movie={{start:film.start,duration,progress,ready:()=>setReady(true)}}/>
+      {room&&<div ref={mount} className="hall-sparks" aria-hidden="true"/>}
+      </div>
       <div className="deck-meter">
         <span>{time(sample.at)}</span><input type="range" min={0} max={Math.max(.05,duration-.05)} step={.05} value={Math.min(sample.at,duration-.05)}
           aria-label="Позиция воспроизведения" onChange={e=>controls("seek",Number(e.target.value))}/><span>{time(duration)}</span>
@@ -167,5 +173,7 @@ export default function CinemaPlayer({film,hub,visible,children,stop,progress,en
         {children}
       </div>
     </article>
+    {room&&hub&&cinema?.audience&&room.session===cinema.session&&<CinemaAudience
+      key={room.session} overlay={overlay} room={room} hub={hub} audience={cinema.audience} mini={mini} nextShow={nextShow}/>}
   </div>,document.querySelector(".altnet-shell")??document.body);
 }

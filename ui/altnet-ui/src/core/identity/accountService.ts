@@ -30,7 +30,9 @@ import {validateDeviceSyncJournal,type DeviceSyncJournal} from "./deviceSyncJour
 
 export type KeeperGroups={strict:boolean;refresh?:boolean;devices:Record<string,{network:number;machine:number;metered?:boolean}>};
 
+import {audiencePulse} from "../communities/rooms";
 type RoomCommand=
+  | {op:"audience";tag:string;peer:Peer;session:number;presence:import("../communities/audience").Presence}
   | {op:"edit";tag:string;edit:Edit}
   | {op:"incoming";id:string;device:string;token:string}
   | {op:"enable";peer:Peer;packet:Board|Batch|Mirror}
@@ -945,6 +947,9 @@ export class AccountService {
         if(!k)throw new RoomRejected();
         contact(command.root);contact(command.peer);
         state=changeKeeper(old,k,true);
+      }else if(command?.op==="audience"){
+        if(!hasRoom(contact(command.peer),command.tag))throw new RoomRejected();
+        state=audiencePulse(old,command.tag,command.peer,command.session,command.presence);
       }else if(command?.op==="say"){
         const {tag,peer,channel,text}=command;
         if(!hasRoom(contact(peer),tag))throw Error("Сервер недоступен.");
@@ -983,7 +988,7 @@ export class AccountService {
           packet=hello(old,tag,command.root,peer,command.end);
         }else if(command.connect){
           const board=boardFrom(old,tag,peer);
-          if(!hasRoom(other,tag)||board?.chat===undefined||!["writer","moderator"].includes(board.role))throw new RoomRejected();
+          if(!hasRoom(other,tag)||board?.chat===undefined||(!board.cinema?.audience&&!["writer","moderator"].includes(board.role)))throw new RoomRejected();
           const s=streamFor(old,tag,peer,false);
           state={...old,sent:Math.max(old.sent+1,Date.now())};
           packet={kind:"chat",tag,epoch:board.epoch,seq:state.sent,entries:s?.pending.slice(0,8)??[]};

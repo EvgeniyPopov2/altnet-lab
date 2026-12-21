@@ -8,7 +8,7 @@ type Wire = {active:boolean; reconnecting?:boolean; error:string; devices:Record
 type Picture = {serial:number; jpeg:string};
 const presets: DenoisePreset[] = ["off", "balanced", "strong", "music"];
 
-export default function AirMediaControls({room, names, connected = true}: {room:string; names:Record<string,string>; connected?:boolean}) {
+export default function AirMediaControls({room, names, connected = true,cinema=false,canShow=true}: {cinema?:boolean;canShow?:boolean;room:string; names:Record<string,string>; connected?:boolean}) {
   const [pictures, setPictures] = useState<Record<string,Picture>>({});
   const cache = useRef<Record<string,Picture>>({});
   const revision = useRef(0);
@@ -38,7 +38,7 @@ export default function AirMediaControls({room, names, connected = true}: {room:
     let active = true;
     let timer: number;
     async function poll() {
-      const at = revision.current;
+      const at = revision.current, started = performance.now();
       try {
         const known = Object.fromEntries(Object.entries(cache.current).map(([id, frame]) => [id,frame.serial]));
         const status = await airRequest<Wire>("airVideoFrames", {room, known});
@@ -46,7 +46,9 @@ export default function AirMediaControls({room, names, connected = true}: {room:
       } catch {
         if (active && revision.current === at) { cache.current = {}; setPictures({}); }
       } finally {
-        if (active) timer = window.setTimeout(() => void poll(), document.hidden ? 1000 : Object.keys(cache.current).length ? 65 : 650);
+        // Один запрос за раз. Время передачи свежего кадра входит в период опроса.
+        const interval = cinema ? Math.max(16, 65 - (performance.now() - started)) : 65;
+        if (active) timer = window.setTimeout(() => void poll(), document.hidden ? 1000 : Object.keys(cache.current).length ? interval : 650);
       }
     }
     void poll();
@@ -54,12 +56,11 @@ export default function AirMediaControls({room, names, connected = true}: {room:
     window.addEventListener("altnet-rtc-audio-fast", audioChanged);
     return () => {
       active = false;
-      revision.current++;
       window.clearTimeout(timer);
       window.removeEventListener("altnet-rtc-audio-fast", audioChanged);
       void airRequest("airCameraOff", {room}).catch(() => {});
     };
-  }, [room]);
+  }, [room, cinema]);
   async function toggleCamera() {
     const at = ++revision.current;
     setSwitching(true); setError("");
@@ -78,19 +79,19 @@ export default function AirMediaControls({room, names, connected = true}: {room:
       </figure>)}
     </div>}
     {reconnecting && <p role="status">Камера выключена. Ждём прежних участников, чтобы вернуть видео.</p>}
-    <div className="air-media-tools"><button type="button" aria-pressed={camera} disabled={switching || (!connected && !camera && !reconnecting)} onClick={() => void toggleCamera()}>
+    <div className="air-media-tools"><button type="button" aria-pressed={camera} disabled={switching || (!canShow&&!camera&&!reconnecting) || (!connected && !camera && !reconnecting)} onClick={() => void toggleCamera()}>
       {camera || reconnecting ? <CameraOff size={16}/> : <Camera size={16}/>} {reconnecting ? "Отменить восстановление видео" : camera ? "Выключить камеру" : "Включить камеру"}
     </button>
     {Object.keys(devices).length > 1 && <label>Камера <select aria-label="Устройство камеры" disabled={camera || reconnecting || switching} value={device} onChange={e=>setDevice(e.target.value)}>
       <option value="">По умолчанию</option>{Object.entries(devices).map(([id,name])=><option key={id} value={id}>{name} ({id})</option>)}
     </select></label>}
-    <label><input type="checkbox" checked={resume} disabled={camera || reconnecting || switching} onChange={e=>setResume(e.target.checked)}/> Возвращать видео после обрыва до 90 секунд</label>
+    {!cinema&&<label><input type="checkbox" checked={resume} disabled={camera || reconnecting || switching} onChange={e=>setResume(e.target.checked)}/> Возвращать видео после обрыва до 90 секунд</label>}
     <label>Шумоподавление <select value={preset} onChange={e => {
       const choice = e.target.value as DenoisePreset;
       writeRtcAudioConfig("fast", {...readRtcAudioConfig("fast"),preset:choice});
       setPreset(readRtcAudioConfig("fast").preset);
     }}>{presets.map(p => <option key={p} value={p}>{presetLongTitle(p)}</option>)}</select></label></div>
-    <AirTracks room={room} names={names} connected={connected} camera={camera || reconnecting} device={device}/>
+    {!cinema&&<AirTracks room={room} names={names} connected={connected} camera={camera || reconnecting} device={device}/> }
     {error && <p role="alert">{error}</p>}
   </section>;
 }
