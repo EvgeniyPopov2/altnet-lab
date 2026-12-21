@@ -287,6 +287,88 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         tree.refresh()
         return tree
 
+    def test_alarm_scoped_to_authorized_live_reserve(self):
+        tree=network()
+        helper,child=uid(1),uid(2)
+        tree.members={helper:member(2),child:member()}
+        for m in tree.members.values():m.adaptive=True
+        tree.refresh()
+        spare=tree.reserved[child]
+        token=tree.tokens[child]
+        spare.tasks["audio"]=Mock()
+        self.assertFalse(tree.signal_loss(child,spare,token))
+        spare.tasks["video"]=Mock()
+        self.assertFalse(tree.signal_loss(uid(9),spare,token))
+        self.assertFalse(tree.signal_loss(child,spare,uid(9)))
+        self.assertFalse(tree.signal_loss(child,dist.Reservation(spare.token),token))
+        tree.lobby.route_current=lambda:False
+        self.assertFalse(tree.signal_loss(child,spare,token))
+        tree.lobby.route_current=lambda:True
+        self.assertFalse(tree.urgent.is_set())
+        self.assertTrue(tree.signal_loss(child,spare,token))
+        self.assertFalse(tree.signal_loss(child,spare,token))
+        self.assertEqual(tree.alarms,1)
+        self.assertTrue(tree.urgent.is_set())
+        tree.refresh()
+        self.assertEqual(tree.tokens[child],spare.token)
+        self.assertEqual(tree.routes[child],tree.root)
+        self.assertFalse(tree.signal_loss(child,spare,token))
+        self.assertNotIn(helper,tree.losses)
+
+    def test_alarm_no_duplicate_no_parallel_no_legacy(self):
+        tree=network()
+        tree.alarm_capable=False
+        tree.backup=[tree.root,uid(3)]
+        tree.upstream=[uid(1),uid(2)]
+        tree.early={"audio","video"}
+        tree.primed={k:(Mock(),Mock()) for k in tree.early}
+        w=tree.primed["audio"][1]
+        tree.notify_loss(uid(2))
+        tree.alarm_capable=True
+        tree.notify_loss(uid(5))
+        tree.second=[uid(4),uid(5)]
+        tree.notify_loss(uid(2))
+        tree.second=None
+        w.write.assert_not_called()
+        tree.notify_loss(uid(2))
+        tree.notify_loss(uid(2))
+        w.write.assert_called_once_with(b"F"+bytes.fromhex(uid(2)))
+        self.assertEqual(tree.broken,uid(2))
+
+    def test_retry_spare_bounded_and_reset(self):
+        m=member()
+        self.assertEqual([m.reserve_delay(i,True) for i in range(6)],[4,8,16,32,60,60])
+        m.ready=uid(7)
+        m.reserve_delay(10,False)
+        m.reserve_delay(19,False)
+        self.assertEqual(m.reserve_failures,5)
+        m.reserve_delay(20,False)
+        self.assertEqual(m.reserve_delay(21,True),4)
+
+    def test_warmup_ends_on_ready_or_deadline(self):
+        for ready,now in ((True,11),(False,31)):
+            m=member()
+            m.distant=True
+            m.start_until=30
+            m.warmup(10,True)
+            self.assertEqual(m.quality.quality.level,4)
+            m.quality.quality.level=2
+            m.warmup(now,not ready)
+            self.assertEqual(m.quality.quality.level,2)
+            m.warmup(now+1,True)
+            self.assertEqual(m.quality.quality.level,2)
+
+    def test_separate_audio_burst_credits(self):
+        net=network()
+        net.upstream=[uid(1),uid(2)]
+        net.second=[uid(3),uid(4)]
+        net.retry_audio=8
+        net.opening_audio[uid(4)]=1
+        g=net.audio_recovery(uid(4),2)
+        self.assertEqual(g.pause(2.,0,2.),0.)
+        self.assertGreater(g.pause(2.4,100,2.),0.)
+        self.assertEqual(g.pause(3.2,100,3.1),0.)
+
     def test_arrival_trend_uses_drift_not_absolute_delay(self):
         for delay in (.02,1.8):
             trend=dist.RouteTrend()

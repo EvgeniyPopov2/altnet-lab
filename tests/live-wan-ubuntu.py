@@ -117,7 +117,9 @@ async def single_loss(peer,slot,ramp):
                 if prior_signals==1:stage("early warning during reference")
             return []
         net.risk=observe_only
+    started=clock()
     await peer.wait(paired,115)
+    stage("pair with reserve ms "+str(round((clock()-started)*1000)))
     # Считаем только события после подтверждения мест и обеих ветвей.
     # До этого у подключения могут быть собственные аварийные переходы.
     offset=(net.switches,net.fast_switches,net.handoffs) if ramp is not None else (0,0,0)
@@ -203,7 +205,9 @@ async def observe(peer,slot,count,first_viewer,anticipate):
             raise
     peer.live.network.receive=monitored
     paired,split,offset=await single_loss(peer,slot,ramp) if first_viewer else ([],[],(0,0,0))
+    waiting=clock()
     await peer.wait(ready,120)
+    stage("warm standby ms "+str(round((clock()-waiting)*1000)))
     stage("verified relay and reserve, decoding VP8 and Opus")
     await asyncio.sleep(13)
     assert ready() and peer.promotions==net.switches==offset[0] and net.fast_switches==offset[1]

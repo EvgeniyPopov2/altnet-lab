@@ -352,7 +352,7 @@ async def main():
                 try:
                     for job in list(edge.tasks.values()):job.cancel()
                     await wait(lambda:ids[2] not in net.outputs)
-                    assert not net.rx.aead
+                    assert bool(net.rx.aead)==bool(q.get("watching"))
                 finally:net.serve=accept
             elif idx==2:
                 start=clock()
@@ -363,10 +363,15 @@ async def main():
                     for p in ("audio","video")) and samples[-1][0]>max(routed,net.playout.first["video"][1])
                     and sound["opus"][-1]>max(routed,net.playout.first["audio"][1]))
                 return dict(usedWarm=True,early=True,bothWithinMs=round((clock()-start)*1000),
+                    videoGapMs=round(max((b-a for (a,_),(b,_) in zip(samples,samples[1:]) if b>=start),default=0)*1000),
                     audioGapMs=round(max((b-a for a,b in zip(sound['opus'],sound['opus'][1:]) if b>=start),default=0)*1000))
             else:
                 await wait(lambda:net.routes.get(ids[2])==ids[0])
-                assert ids[1] in net.members and len(net.outputs)==1
+                assert ids[1] in net.members
+                assert set(net.outputs)==({ids[1],ids[2]} if q.get("watching") else {ids[2]})
+                if q.get("alarms"):
+                    assert net.alarms==q["alarms"]
+                    return dict(alarms=net.alarms)
         elif op=='disconnect':
             if relay:
                 if idx==1:
@@ -428,12 +433,14 @@ async def main():
 asyncio.run(main())
 """
 
-def main(out, long=False, relay=False, ramp=False, reference=False):
+def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False):
+    assert not cuts or (relay and not long and not ramp)
     assert (not ramp or relay) and (not reference or ramp)
     script=actor.replace("RELAY_TEST",str(relay))
     length = 30 if long else 10
     manifest = json.loads((out/"manifest.json").read_text())
     report = out/(("relay" if relay else "live")+("-long" if long else "")+".json")
+    if cuts:report=out/"cuts.json"
     if ramp:report=out/("ramp-reference.json" if reference else "ramp.json")
     assert __debug__ and not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
@@ -471,6 +478,22 @@ def main(out, long=False, relay=False, ramp=False, reference=False):
         all_nodes("silence")
         all_nodes("speak")
         time.sleep(2)
+        if cuts:
+            cuts_data=[]
+            for n in range(1,4):
+                all_nodes('prepared')
+                time.sleep(2)
+                baseline=all_nodes('sample',seconds=3)
+                assert baseline[2]['via'] and baseline[2]['audioFps']>=46 and baseline[2]['fps']>=22
+                rows=all_nodes('breakLink',alarms=n,watching=True)
+                print("cut",n,rows,flush=True)
+                assert rows[0]["alarms"]==n and rows[2]["usedWarm"]
+                cuts_data.append(rows[2])
+            all_nodes("revoke",watching=True)
+            all_nodes("expired")
+            report.write_text(json.dumps(dict(package=manifest["package"],synthetic=True,network="Yggdrasil",
+                cuts=cuts_data,alarms=3,revoke=True,lease=True),indent=2))
+            return
         if ramp:
             baseline=all_nodes('sample',seconds=4)
             assert baseline[2]['via'] and baseline[2]['audioFps']>=46 and baseline[2]['fps']>=22
@@ -545,5 +568,5 @@ def main(out, long=False, relay=False, ramp=False, reference=False):
     print("Live ok", flush=True)
 
 if __name__=="__main__":
-    assert set(sys.argv[2:]) <= {"--long","--relay","--ramp","--reference"}
-    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv,"--ramp" in sys.argv,"--reference" in sys.argv)
+    assert set(sys.argv[2:]) <= {"--long","--relay","--ramp","--reference","--cuts"}
+    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv,"--ramp" in sys.argv,"--reference" in sys.argv,"--cuts" in sys.argv)

@@ -574,6 +574,33 @@ class Member:
         self.stripes = None
         self.warning = None
         self.hold_until = 0.
+        self.start_until = 0.
+        self.reserve_failures = 0
+        self.reserve_since = None
+
+    def warmup(self, now, awaiting):
+        # На длинном пути первоначальная пачка больших опорных кадров
+        # конкурирует с установкой остальных защищённых соединений.
+        if self.distant and self.start_until > now and awaiting:
+            q = self.quality.quality
+            q.level = 4
+            q.last_pressure = q.last_change = now
+            self.quality.healthy = None
+        elif not awaiting:
+            self.start_until = 0.
+
+    def reserve_delay(self, now, failed):
+        if failed:
+            self.reserve_since = None
+            self.reserve_failures = min(5,self.reserve_failures+1)
+            return min(60,4 << (self.reserve_failures-1))
+        if not self.ready:
+            self.reserve_since = None
+        elif self.reserve_since is None:
+            self.reserve_since = now
+        elif now-self.reserve_since>=10:
+            self.reserve_failures = 0
+        return 0.
 
 
 class AudioRecovery:
@@ -744,6 +771,10 @@ class Output:
                 await asyncio.wait_for(writer.drain(), 2)
             return
         flight = VideoCredit()
+        if self.budget:
+            # При подключении зрителя не заполняем его путь пачкой видео до
+            # первого ответа. Затем снова работаем по фактическим подтверждениям.
+            flight.limit,flight.capacity = 3,16*1024
         credit = asyncio.Event()
         credit.set()
 
@@ -1000,7 +1031,9 @@ class Network:
         self.parallel_wins = {"audio":0,"video":0}
         self.last_audio_at = None
         self.retry_audio = 0.
+        self.retry_twin = 0.
         self.handoffs = 0
+        self.opening_audio = {}
         self.splits = {}
         self.split_capable = False
         self.merge = VideoMerge(self)
@@ -1035,6 +1068,10 @@ class Network:
         self.push_capable = False
         self.early = set()
         self.fast_switches = 0
+        self.alarm_capable = False
+        self.urgent = asyncio.Event()
+        self.alarms = 0
+        self.alarm_sent = None
         self.playout = Playout(self) if view and not live.host else None
 
     def start(self):
@@ -1060,6 +1097,7 @@ class Network:
             reservation.close()
         self.reserved.clear()
         self.upstream = self.rx = self.broken = None
+        self.retry_twin = self.retry_audio = 0.
         self.second = self.failed_second = None
         self.supports_pair = False
         self.online.clear()
@@ -1068,6 +1106,7 @@ class Network:
         self.twins.clear()
         self.splits.clear()
         self.trends.clear()
+        self.alarm_capable = False
         self.predict = False
         self.split_capable = False
         self.merge.clear()
@@ -1247,6 +1286,10 @@ class Network:
             if not m.view:
                 continue
             q = m.quality.quality
+            if m.start_until:
+                m.warmup(now,not m.fps or
+                         (i in self.spares and m.ready!=self.tickets.get(i)) or
+                         (i in self.twins and m.paired!=self.twins[i][1]))
             if m.distant and self.routes.get(i) != routes[i]:
                 # Прежняя оценка скорости не относится к новому пути.
                 # Не меняем ступень вверх во время запроса опорного кадра.
@@ -1320,10 +1363,17 @@ class Network:
             while not self.closed:
                 if time.monotonic() >= self.source.next:
                     self.source.rotate()
+                self.urgent.clear()
                 self.refresh()
                 if time.monotonic()-self.last_voice >= .20:
                     self.publish(AUDIO, 0, False, b"")
-                await asyncio.sleep(.2)
+                try:
+                    await asyncio.wait_for(self.urgent.wait(),.2)
+                except asyncio.TimeoutError:
+                    pass
+                else:
+                    # Несколько одновременных отказов требуют одного пересчёта.
+                    await asyncio.sleep(.01)
         except Exception:
             self.live.error = "Раздача остановлена. Запустите трансляцию заново."
             self.live.close()
@@ -1356,7 +1406,7 @@ class Network:
                 member.change.clear()
                 update = {} if config == previous else assignment(config)
                 if previous is None:
-                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, predictRoute=1)
+                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, predictRoute=1, reserveAlarm=1)
                 first = previous is None
                 sent = time.monotonic()
                 await asyncio.wait_for(self.live.send(writer, update), 3)
@@ -1367,8 +1417,9 @@ class Network:
                     # Обычный регулятор дальше пробует вернуть исходное качество.
                     member.distant = True
                     q = member.quality.quality
-                    q.level = max(2,q.level)
                     q.last_change = time.monotonic()
+                    member.start_until = q.last_change+20
+                    member.warmup(q.last_change,True)
                 if self.members.get(who) is not member:
                     return
                 self.feedback(who, member, reply)
@@ -1447,8 +1498,11 @@ class Network:
                     elif enabled and active == ticket:
                         member.paired = ticket
             member.ready = ready if ready == self.tickets.get(who) else None
-            if failed and self.tickets.get(who) == failed:
-                self.avoid[who,self.spares[who]] = time.monotonic()+60
+            now = time.monotonic()
+            unavailable = failed is not None and failed==self.tickets.get(who)
+            retry = member.reserve_delay(now,unavailable)
+            if unavailable:
+                self.avoid[who,self.spares[who]] = now+retry
         require(set(reply) == {"limit","busy","broken","missing","fps","kbps","audio","need","slow"}
                 and integer(reply["limit"],4) and integer(reply["fps"],120) and integer(reply["kbps"],50000)
                 and all(type(reply[k]) is bool for k in ("busy","audio","need")))
@@ -1493,6 +1547,7 @@ class Network:
         self.primed.clear()
         self.early.clear()
         self.backup = self.failed_spare = None
+        self.alarm_sent = None
 
     def standby(self, edge):
         if edge != self.backup:
@@ -1514,7 +1569,7 @@ class Network:
 
     async def prepare(self, part, parent, token):
         task = asyncio.current_task()
-        for attempt in range(2):
+        for attempt in range(3):
             writer = None
             try:
                 reader, writer = await self.lobby.signal_stream(*self.lobby.known[parent])
@@ -1523,7 +1578,7 @@ class Network:
                 push = self.push_capable and parent == self.root and self.view
                 prefix = "listen-" if push else "ready-"
                 await self.live.send(writer, self.hello(prefix+part, ticket=token))
-                require(await asyncio.wait_for(reader.readexactly(1),3)==b"R")
+                require(await asyncio.wait_for(reader.readexactly(1),5)==b"R")
                 if self.closed or self.preparing.get(part) is not task:
                     return
                 self.primed[part] = reader, writer
@@ -1535,10 +1590,14 @@ class Network:
             except Exception:
                 if self.closed or self.preparing.get(part) is not task:
                     return
-                if attempt:
+                if writer:
+                    writer.close()
+                    writer = None
+                if attempt==2:
                     self.failed_spare = token
                 else:
-                    await asyncio.sleep(.55)
+                    # Другую уже подтверждённую половину не трогаем.
+                    await asyncio.sleep(.45*(1 << attempt))
             finally:
                 if writer:
                     writer.close()
@@ -1594,6 +1653,49 @@ class Network:
             if who not in self.reserved:
                 self.reserved[who] = Reservation(token)
 
+    def notify_loss(self, token):
+        # Только уже открытый канал к ведущему. Медиа по-прежнему требуют
+        # назначения с управляющего соединения и проверки подписи источника.
+        if (not self.alarm_capable or self.closed or not self.view or self.second
+                or not self.upstream or self.upstream[1]!=token or not self.backup
+                or self.backup[0]!=self.root or self.failed_spare
+                or self.early!={"audio","video"} or len(self.primed)!=2
+                or self.alarm_sent==self.backup[1]):
+            return
+        self.alarm_sent = self.backup[1]
+        try:
+            self.primed["audio"][1].write(b"F"+bytes.fromhex(token))
+        except (OSError, RuntimeError):
+            return
+        self.failure(token)
+
+    def signal_loss(self, who, spare, token):
+        m = self.members.get(who)
+        if (self.closed or not self.source or not m or not m.view or not m.adaptive
+                or self.reserved.get(who) is not spare or self.spares.get(who)!=self.root
+                or self.tickets.get(who)!=spare.token or set(spare.tasks)!={"audio","video"}
+                or who in self.twins or self.tokens.get(who)!=token
+                or not self.lobby.route_current()):
+            return False
+        parent = self.routes.get(who)
+        if parent not in self.members or (who,parent) in self.interrupted:
+            return False
+        # Один отказ относится только к данной выдаче. Не меняем оценку
+        # других зрителей и не разрешаем клиенту назначить себе родителя.
+        self.interrupted[who,parent] = time.monotonic()+6
+        m.ready = spare.token
+        self.alarms += 1
+        self.urgent.set()
+        return True
+
+    async def await_alarm(self, who, spare, reader):
+        try:
+            if await reader.readexactly(1)==b"F":
+                value = await asyncio.wait_for(reader.readexactly(32),2)
+                self.signal_loss(who,spare,value.hex())
+        except (EOFError, OSError, asyncio.TimeoutError):
+            pass
+
     async def accept_spare(self, who, part, ticket, reader, writer, task, push=False):
         spare = self.reserved.get(who)
         if push:
@@ -1604,10 +1706,13 @@ class Network:
         self.lobby.guests.discard(task)
         self.live.tasks.add(task)
         spare.tasks[part] = task
+        alarm = None
         try:
             writer.write(b"R")
             await asyncio.wait_for(writer.drain(), 2)
             if push:
+                if part=="audio":
+                    alarm = asyncio.create_task(self.await_alarm(who,spare,reader))
                 while not self.closed:
                     try:
                         await asyncio.wait_for(spare.promoted.wait(),RESERVE_INTERVAL)
@@ -1636,6 +1741,9 @@ class Network:
         finally:
             spare.tasks.pop(part,None)
             self.live.tasks.discard(task)
+            if alarm:
+                alarm.cancel()
+                await asyncio.gather(alarm,return_exceptions=True)
 
     async def serve(self, sender, info, reader, writer):
         who, part = sender["id"], info["part"]
@@ -1777,6 +1885,7 @@ class Network:
             self.supports_pair = update.get("pairCapable") is True
             self.split_capable = update.get("splitVideo")==1
             self.predict = update.get("predictRoute")==1
+            self.alarm_capable = update.get("reserveAlarm")==1
         epoch, key = update["epoch"], update["key"]
         require(integer(epoch, 0xffffffff) and epoch >= self.rx.epoch and epoch > 0
                 and (identifier(key) if self.view else key is None))
@@ -1892,6 +2001,9 @@ class Network:
             self.promoted_parts.clear()
             self.upstream, self.broken = edge, None
         if second!=self.second:
+            if edge and edge==self.second:
+                self.retry_audio = self.retry_twin
+            self.retry_twin = 0.
             self.second, self.failed_second = second, None
         for lane in (edge,second):
             if not lane:
@@ -1926,6 +2038,7 @@ class Network:
                 self.failure(token)
                 return
             writer = began = None
+            opening = time.monotonic()
             try:
                 promoting = bool(warm)
                 pushed = False
@@ -1945,7 +2058,7 @@ class Network:
                     if self.closed or self.readers.get(slot) is not task:
                         return
                     await self.live.send(writer, self.hello(part, ticket=token))
-                start = b"A" if pushed else await asyncio.wait_for(reader.readexactly(1), 3)
+                start = b"A" if pushed else await asyncio.wait_for(reader.readexactly(1), 5)
                 if promoting and start == b"K":
                     # Единственный ответ на проверку, уже отправленную до смены ветви.
                     start = await asyncio.wait_for(reader.readexactly(1), 3)
@@ -1964,14 +2077,20 @@ class Network:
                 self.online[slot] = object()
                 self.live.connected.add(part)
                 began = time.monotonic()
+                if part=="audio":
+                    self.opening_audio[token] = opening
                 await self.receive(part, reader, writer)
             except Exception:
                 if self.closed or self.readers.get(slot) is not task:
                     return
+                if began:
+                    self.notify_loss(token)
                 failures = 1 if began and time.monotonic()-began > 5 else failures+1
                 if failures >= 2:
                     self.failure(token)
             finally:
+                if part=="audio" and self.opening_audio.get(token)==opening:
+                    self.opening_audio.pop(token,None)
                 if self.readers.get(slot) is asyncio.current_task():
                     self.online.pop(slot,None)
                     if not any(k==part for _,k in self.online):
@@ -1986,8 +2105,10 @@ class Network:
         # Продвижение резерва открывает новый цикл чтения. Простой до первого
         # пакета нового пути начался ещё на предыдущем проверенном потоке.
         resume = self.upstream and self.upstream[1]==token and self.last_audio_at is not None
-        guard = AudioRecovery(self.last_audio_at if resume else now)
-        guard.retry = self.retry_audio
+        # На длинном пути первые блоки уже могут ждать за подтверждением
+        # соединения. Даже при такой пачке читаем не более 100 блоков в секунду.
+        guard = AudioRecovery(self.last_audio_at if resume else self.opening_audio.get(token,now))
+        guard.retry = self.retry_twin if self.second and token==self.second[1] else self.retry_audio
         return guard
 
     async def receive(self, part, reader, writer):
@@ -2006,10 +2127,14 @@ class Network:
                     and (n <= 1275 and not key if audio else 3 < n <= MAX_FRAME))
             now = time.monotonic()
             if recovery:
-                recovery.retry = self.retry_audio
+                twin = self.second and self.second[1]==token
+                recovery.retry = self.retry_twin if twin else self.retry_audio
                 delay = recovery.pause(now, count, window)
                 if delay:
-                    self.retry_audio = recovery.retry
+                    if twin:
+                        self.retry_twin = recovery.retry
+                    else:
+                        self.retry_audio = recovery.retry
                     # Держим только заголовок. После разрыва пакеты могут
                     # прийти разом. До нового окна не читаем и не декодируем.
                     await asyncio.sleep(delay)
@@ -2107,7 +2232,7 @@ class Network:
                          "reason":self.allowance.reason,
                          "prepared":sum(1 for i,t in self.tickets.items() if self.members[i].ready==t)
                              if self.source else int(len(self.primed)==2 and not self.failed_spare),
-                         "switched":self.switches, "preventive":self.preventive, "parallel":self.pair_ready(),
+                         "switched":self.switches, "preventive":self.preventive, "alarms":self.alarms, "parallel":self.pair_ready(),
                          "parallelBytes":self.parallel_bytes, "handoffs":self.handoffs,
                          "only":not self.view, "assigned":bool(self.upstream and self.upstream[0] and not self.broken),
                          "indirect":bool(self.upstream and self.upstream[0]!=self.root),
