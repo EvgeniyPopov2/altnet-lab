@@ -25,15 +25,19 @@ class LiveWAN(unittest.TestCase):
                              sound=[i/50 for i in range(651)])
         row=viewer["sample"](peer,12)
         self.assertEqual(row,[12,240,180,360,600,20,50])
-        report=dict(parallel=[],before=row,after=row,switches=1,gapAudio=140,gapVideo=180,tx=1000,rx=100000,backHD=600,playout=[1,95,101,110,115,0,0,150,190])
+        report=dict(parallel=[],videoSplit=[],before=row,after=row,switches=1,gapAudio=140,gapVideo=180,tx=1000,rx=100000,backHD=600,playout=[1,95,101,110,115,0,0,150,190])
         self.assertTrue(valid("liveReport",report))
         viewer["check_media"](report)
-        paired=dict(report,parallel=[83000,81000,131072,300,67,30,123,9000,1,170000])
+        paired=dict(report,videoSplit=[64000,56000,100000,19000,1000,45,34,575,105,600,4,0],parallel=[83000,81000,131072,300,67,30,123,9000,1,170000])
         with self.assertRaises(AssertionError):
             viewer["check_media"](dict(paired,parallel=[83000,81000,131072,239,67,30,123,9000,1,170000]))
         self.assertTrue(valid("liveReport",paired))
         viewer["check_media"](paired)
         self.assertFalse(valid("liveReport",dict(paired,parallel=[1])))
+        self.assertFalse(valid("liveReport",dict(paired,videoSplit=[True]*12)))
+        self.assertFalse(valid("liveReport",dict(paired,videoSplit=[])))
+        with self.assertRaises(AssertionError):
+            viewer["check_media"](dict(paired,videoSplit=[64000,56000,100000,19000,1000,45,34,0,105,600,4,0]))
         with self.assertRaises(AssertionError):
             viewer["check_media"](dict(paired,parallel=[83000,0,131072,300,67,30,123,9000,1,170000]))
         for change in (dict(before=[12,10,0,144,600,20,50]),dict(switches=2),

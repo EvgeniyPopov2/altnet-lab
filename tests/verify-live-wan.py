@@ -134,9 +134,18 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
         assert all(wait("connected",285))
         event("verifiedControlPaths",True)
         for g in gates[4]:g.exchange("go",value=True)
-        assert all(wait("paired",150,[4]))
+        assert all(wait("probe",150,[4]))
         main=check_reply(agents[0].call("paired"))
         assert main in (1,2)
+        baseline=check_reply(agents[0].call("distribution"))
+        for g in gates[4]:g.exchange("sample",value=True)
+        assert all(wait("paired",75,[4]))
+        finish=check_reply(agents[0].call("distribution"))
+        delta={k:(v-baseline[k] if isinstance(v,int) else [x-y for x,y in zip(v,baseline[k])])
+               for k,v in finish.items()}
+        event("distribution",delta)
+        assert min(delta["skipped"])>0 and delta["audio"][0]==delta["audio"][1]>0
+        assert delta["videoSaved"]>0 and delta["videoQueued"]>0
         event("singleCut",dict(node=main+1,**measure([agents[main]])))
         assert all(wait("survived",60,[4]))
         assert check_reply(agents[main].call("resume")) is True

@@ -37,6 +37,10 @@ def check_media(report):
     assert pushed==1 and 0<=avg_a<=max_a<=600 and 0<=avg_v<=max_v<=600
     assert report["switches"]==1 and report["rx"]>65536 and report["tx"]>0
     if report["parallel"]:
+        main,extra_path,unique,key_bytes,repeat,one,two,voices,frames,audio_count,ordered,expired=report["videoSplit"]
+        assert main>0 and extra_path>0 and unique>0 and main+extra_path==unique+key_bytes+repeat
+        assert main+extra_path<2*unique and one>0 and two>0 and voices>=300
+        assert frames>=36 and audio_count>=480
         extra,late,charged,blocks,pictures,ga,gv,span,handovers,media=report["parallel"]
         assert extra>0 and late>0 and extra<=charged and blocks>=240 and pictures>=18
         assert ga>0 and gv>0 and span>0 and handovers==1 and media>=extra
@@ -55,6 +59,44 @@ def sample(peer,end,seconds=12):
             gap([end-seconds]+audio+[end]),gap([end-seconds]+[t for t,h in frames]+[end])]
 
 
+async def measure_split(peer,slot):
+    net=peer.live.network
+    assert await slot("probe",True)
+    assert await slot("sample",timeout=60)
+    # Считаем только проверенные пакеты в 12-секундном окне. Не сохраняем
+    # содержимое, билеты, номера кадров или адреса в отчёте.
+    rx=net.rx
+    old=rx.verify
+    lanes=[net.lanes[e[1]] for e in (net.upstream,net.second)]
+    seen={}
+    ordered,expired=net.merge.reordered,net.merge.expired
+    def audit(packet,fields,lane=None,**options):
+        accepted=old(packet,fields,lane,**options)
+        epoch,track,no,_,key,_=fields
+        if epoch==rx.epoch and no>rx.floor[track]:
+            assert lane is lanes[0] or lane is lanes[1]
+            assert len(seen)<7000
+            row=seen.setdefault((epoch,track,no),[len(packet),key,0])
+            row[2]|=1 if lane is lanes[0] else 2
+        return accepted
+    rx.verify=audit
+    try:
+        await asyncio.sleep(12)
+    finally:
+        rx.verify=old
+    assert net.rx is rx and net.pair_ready()
+    media=sample(peer,clock())
+    voice=sum(mask==3 for (_,t,_),(_,_,mask) in seen.items() if t==5)
+    video=[v for (_,t,_),v in seen.items() if t!=5]
+    result=[sum(n for n,_,m in video if m&bit) for bit in (1,2)]
+    result+=[sum(n for n,_,_ in video),sum(n for n,k,m in video if m==3 and k),
+             sum(n for n,k,m in video if m==3 and not k)]
+    result+=[sum(m==bit for _,_,m in video) for bit in (1,2)]
+    result+=[voice,media[1],media[4],net.merge.reordered-ordered,net.merge.expired-expired]
+    stage("video split "+str(result))
+    return result
+
+
 async def single_loss(peer,slot):
     net=peer.live.network
     def paired():
@@ -63,7 +105,7 @@ async def single_loss(peer,slot):
                 and len(net.primed)==2 and not net.failed_spare and net.backup[0]==peer.host
                 and net.parallel_bytes and net.late_bytes and len(peer.sound)>180 and len(peer.frames)>15)
     await peer.wait(paired,115)
-    await asyncio.sleep(4)
+    split=await measure_split(peer,slot)
     assert paired()
     second=net.second
     tasks={part:net.online[second[1],part] for part in ("audio","video")}
@@ -84,7 +126,7 @@ async def single_loss(peer,slot):
     stage("parallel "+str(row)+" second path first "+str(net.parallel_wins))
     assert await slot("survived",True)
     assert await slot("together",timeout=75)
-    return row
+    return row,split
 
 
 async def observe(peer,slot,count,first_viewer):
@@ -110,7 +152,7 @@ async def observe(peer,slot,count,first_viewer):
             stage("interruption "+part+" "+type(e).__name__+" "+",".join(str(f.lineno) for f in frames[-3:]))
             raise
     peer.live.network.receive=monitored
-    paired=await single_loss(peer,slot) if first_viewer else []
+    paired,split=await single_loss(peer,slot) if first_viewer else ([],[])
     await peer.wait(ready,120)
     stage("verified relay and reserve, decoding VP8 and Opus")
     await asyncio.sleep(13)
@@ -150,7 +192,7 @@ async def observe(peer,slot,count,first_viewer):
              playout.max_wait["audio"],playout.max_wait["video"],
              playout.drops["audio"],playout.drops["video"],incoming("audio"),incoming("video")]
     hd=next((round((t-peer.promoted)*1000) for t,h in peer.frames if t>=max(first["video"],peer.promoted) and h==720),None)
-    result=dict(parallel=paired,before=before,after=after,switches=peer.live.network.switches,
+    result=dict(parallel=paired,videoSplit=split,before=before,after=after,switches=peer.live.network.switches,
                 playout=metrics,gapAudio=across(peer.sound,first["audio"]),
                 gapVideo=across([t for t,h in peer.frames],first["video"]),
                 rx=count("rx"),tx=count("tx"),backHD=hd if hd is not None else 0xffffffff)

@@ -186,6 +186,107 @@ def masks(routes, selected):
     return needed
 
 
+# Восемь чередующихся позиций. Номер подписан ведущим, пакет не меняется.
+FULL = 255
+
+
+def position(number):
+    return 1 << ((number*5) % 8)
+
+
+class VideoSplit:
+    """Сначала расширяем выдачу нового пути, затем сокращаем старый."""
+    def __init__(self, tickets):
+        self.tickets = tickets
+        self.issued = self.goal = (FULL,FULL)
+        self.review = 0.
+
+    def choose(self, now, first, second):
+        # Пока обе стороны не подтвердили применённые назначения, не сужаем
+        # ни одну. Переход может дать повтор, но не пропущенную позицию.
+        if (first[0],second[0]) != self.issued:
+            return self.issued
+        if self.issued != self.goal:
+            self.issued = self.goal
+        elif now >= self.review:
+            a,b = first[1],second[1]
+            # Стоимость пути растёт с задержкой, очередью и перегрузкой.
+            # Даже слабый путь продолжает получать пробы и все опорные кадры.
+            width = max(1,min(7,round(8*b/(a+b))))
+            if self.goal != (FULL,FULL):
+                old = self.goal[0].bit_count()
+                width = max(old-2,min(old+2,width))
+            mask = (1 << width)-1
+            self.goal = mask,FULL ^ mask
+            expanded = tuple(x|y for x,y in zip(self.issued,self.goal))
+            self.issued = self.goal if expanded==self.issued else expanded
+            self.review = now+4
+        return self.issued
+
+
+class VideoMerge:
+    """Проверенные, но ещё не раскодированные кадры одной ступени и эпохи."""
+    def __init__(self, network):
+        self.net = network
+        self.pool = {}
+        self.size = 0
+        self.timer = None
+        self.reordered = self.expired = 0
+
+    def clear(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
+        self.pool.clear()
+        self.size = 0
+
+    def expire(self):
+        if self.pool:
+            self.expired += len(self.pool)
+            self.net.need_key = True
+        self.clear()
+
+    def accept(self, record, fields, now):
+        net = self.net
+        epoch,track,number,_,key,_ = fields
+        last = net.rx.last[track]
+        if number<=last or number in self.pool:
+            return False
+        if key:
+            # Новый опорный кадр не зависит от пропущенной части старой цепочки.
+            for n in list(self.pool):
+                if n<number:
+                    self.size -= len(self.pool.pop(n)[0])
+        elif net.need_key:
+            return True
+        elif number!=last+1:
+            if len(self.pool)>=12 or self.size+len(record)>256*1024 or number-last>32:
+                self.expire()
+                net.need_key = True
+                return True
+            self.pool[number] = record,fields
+            self.size += len(record)
+            if not self.timer:
+                self.timer = asyncio.get_running_loop().call_later(.24,self.expire)
+            return True
+        while True:
+            require(net.rx.epoch==epoch and net.selected==track)
+            net.present(record,fields,last,now)
+            net.rx.last[track] = last = number
+            if net.need_key:
+                self.clear()
+                break
+            number += 1
+            if number not in self.pool:
+                break
+            record,fields = self.pool.pop(number)
+            self.size -= len(record)
+            self.reordered += 1
+        if not self.pool:
+            self.clear()
+        return True
+
+
 class Source:
     def __init__(self, context):
         self.context = context
@@ -230,7 +331,7 @@ class Receiver:
         self.changed.set()
         self.changed = asyncio.Event()
 
-    def verify(self, record, fields, lane=None):
+    def verify(self, record, fields, lane=None, *, defer=False):
         epoch, track, number, _, _, _ = fields
         require(track <= AUDIO and number > 0)
         self.verifier.verify(record[-64:], self.context+record[:-64])
@@ -247,7 +348,10 @@ class Receiver:
             if number <= self.last[track]:
                 return False
         require(number > self.last[track])
-        self.last[track] = number
+        if defer:
+            require(lane is not None and track!=AUDIO)
+        else:
+            self.last[track] = number
         return True
 
     def open(self, record, fields):
@@ -407,6 +511,7 @@ class Member:
         self.distant = False
         self.parallel = False
         self.paired = None
+        self.stripes = None
 
 
 class AudioRecovery:
@@ -497,6 +602,20 @@ class Output:
         self.closed = False
         self.slow = 0.
         self.cap = 0
+        self.share = FULL
+        self.layer_share = {}
+        self.rtt = self.rate = 0.
+        self.confirmed = 0.
+        self.video_sent = self.video_skipped = self.audio_sent = 0
+        self.frames_sent = self.frames_skipped = 0
+
+    def cost(self, now):
+        if now-self.confirmed > 5:
+            return 5000
+        # Короткая оценка по подтверждениям именно этого зрителя.
+        backlog = (self.size+2048)/max(4096,self.rate)
+        delay = self.rtt+min(.8,backlog)+(.75 if now<self.slow else 0)
+        return min(5000,max(10,round(delay*1000)))
 
     def select(self, mask):
         if self.mask == mask:
@@ -520,9 +639,15 @@ class Output:
             if self.audio.full():
                 self.audio.get_nowait()
             self.audio.put_nowait(record)
+            self.audio_sent += len(record)
             return
         bit = 1 << track
         if not self.mask & bit:
+            return
+        share = self.layer_share.get(track,self.share)
+        if not key and share!=FULL and not share & position(HEADER.unpack_from(record)[2]):
+            self.video_skipped += len(record)
+            self.frames_skipped += 1
             return
         if self.size+len(record) > 256*1024 or len(self.frames) >= 12:
             if "video" in self.tasks or not self.delivery:
@@ -532,6 +657,8 @@ class Output:
             self.wait_key &= ~bit
         if self.wait_key & bit:
             return
+        self.video_sent += len(record)
+        self.frames_sent += 1
         self.frames.append(record)
         self.size += len(record)
         self.ready.set()
@@ -588,6 +715,12 @@ class Output:
                 require(data == b"A")
                 now = time.monotonic()
                 amount,delay,stalled = flight.ack(now)
+                self.confirmed = now
+                self.rtt = .8*self.rtt+.2*delay if self.rtt else delay
+                if len(flight.arrivals)>1:
+                    span = now-flight.arrivals[0][0]
+                    if span>.45:
+                        self.rate = sum(v for _,v,_ in list(flight.arrivals)[1:])/span
                 if self.delivery:
                     self.delivery.ack(now, amount, delay)
                 acknowledgements.append(now)
@@ -806,6 +939,9 @@ class Network:
         self.last_audio_at = None
         self.retry_audio = 0.
         self.handoffs = 0
+        self.splits = {}
+        self.split_capable = False
+        self.merge = VideoMerge(self)
         self.upstream = None
         self.readers = {}
         self.selected = None
@@ -865,6 +1001,9 @@ class Network:
         self.last_audio_at = None
         self.lanes.clear()
         self.twins.clear()
+        self.splits.clear()
+        self.split_capable = False
+        self.merge.clear()
         self.push_capable = False
         self.missing = []
         for task in self.readers.values():
@@ -916,6 +1055,44 @@ class Network:
                 self.outputs[who] = Output(token, mask, None if self.source else self.allowance, self.delivery)
             else:
                 self.outputs[who].select(mask)
+
+    def split_plan(self, now, routes, tokens, children, selected):
+        # Настройки привязаны к одноразовым билетам, а не к адресам.
+        shares, current = {}, {}
+        for who,(other,second) in self.twins.items():
+            member = self.members[who]
+            parent = routes[who]
+            first = tokens[who]
+            if member.stripes is None or member.paired!=second:
+                continue
+            left = (self.members[parent].stripes or {}).get(first)
+            right = (self.members[other].stripes or {}).get(second)
+            if not left or not right:
+                continue
+            pair = self.splits.get(who)
+            if not pair or pair.tickets!=(first,second):
+                pair = VideoSplit((first,second))
+            current[who] = pair
+            a,b = pair.choose(now,left,right)
+            shares.setdefault(parent,{})[first] = a
+            shares.setdefault(other,{})[second] = b
+        if self.splits.keys()-current.keys():
+            # Пропавшая ветвь могла не успеть доставить зависимый кадр.
+            self.forced = True
+        self.splits = current
+        for parent,output in self.outputs.items():
+            # На первом переходе тоже не повторяем кадр, если он не нужен
+            # самому помощнику и ни одному из других зрителей его поддерева.
+            own = selected.get(parent)
+            layers = {own:FULL} if own is not None else {}
+            for token,mask in children.get(parent,{}).values():
+                requested = shares.get(parent,{}).get(token,FULL)
+                confirmed = (self.members[parent].stripes or {}).get(token,(FULL,0))[0]
+                for track in range(AUDIO):
+                    if mask & (1<<track):
+                        layers[track] = layers.get(track,0) | requested | confirmed
+            output.layer_share = layers
+        return shares
 
     def refresh(self):
         # Одна смена ключа на группу одновременных входов. До неё ни один
@@ -1007,6 +1184,7 @@ class Network:
         self.spares, self.tickets = spares, tickets
         self.routes, self.tokens = routes, tokens
         self.configure(children.get(self.root, {}))
+        shares = self.split_plan(now,routes,tokens,children,selected)
         self.assign_spares(warm.get(self.root, {}))
         for who, m in self.members.items():
             upstream = [routes[who], tokens[who]] if who in tokens else None
@@ -1015,6 +1193,8 @@ class Network:
             if m.adaptive:
                 backup = [spares[who],tickets[who]] if who in tickets else None
                 config.update(backup=backup,warm=warm.get(who,{}))
+            if who in shares:
+                config["shares"] = shares[who]
             if who in twins:
                 config["parallel"] = twins[who]
             if config != m.config:
@@ -1062,7 +1242,7 @@ class Network:
                 member.change.clear()
                 update = {} if config == previous else assignment(config)
                 if previous is None:
-                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True)
+                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1)
                 first = previous is None
                 sent = time.monotonic()
                 await asyncio.wait_for(self.live.send(writer, update), 3)
@@ -1126,6 +1306,13 @@ class Network:
             self.consider(who, member, reply.pop("offer",None))
             ready, failed = reply.pop("ready",False),reply.pop("failed",False)
             require((ready is None or identifier(ready)) and (failed is None or identifier(failed)))
+            stripes = reply.pop("stripes",None)
+            if stripes is not None:
+                require(isinstance(stripes,dict) and len(stripes)<=member.maximum
+                        and all(identifier(k) and isinstance(v,list) and len(v)==2
+                                and integer(v[0],FULL) and v[0] and integer(v[1],5000) and v[1]
+                                for k,v in stripes.items()))
+            member.stripes = stripes
             pair = reply.pop("pair", None)
             if pair is not None:
                 require(isinstance(pair,list) and len(pair)==3 and type(pair[0]) is bool
@@ -1413,6 +1600,9 @@ class Network:
                     need = self.need_key and self.view and self.upstream or any(
                         e.wait_key & e.mask and "video" in e.tasks for e in self.outputs.values())
                     features = {}
+                    if self.split_capable:
+                        features["stripes"] = {e.token:[e.share,e.cost(now)] for e in self.outputs.values()
+                                               if "video" in e.tasks and e.confirmed}
                     if self.supports_pair and self.extra.maximum:
                         active = self.second[1] if self.pair_ready() else None
                         features["pair"] = [self.extra.allowed(), active, self.failed_second]
@@ -1448,10 +1638,12 @@ class Network:
             self.rx = Receiver(self.context, update["public"], floor)
             self.push_capable = update.get("pushReserve") is True
             self.supports_pair = update.get("pairCapable") is True
+            self.split_capable = update.get("splitVideo")==1
         epoch, key = update["epoch"], update["key"]
         require(integer(epoch, 0xffffffff) and epoch >= self.rx.epoch and epoch > 0
                 and (identifier(key) if self.view else key is None))
         if epoch > self.rx.epoch:
+            self.merge.clear()
             self.rx.install(epoch, key)
         edge, children, level = update["edge"], update["children"], update["quality"]
         require(isinstance(children, dict) and len(children) <= self.slots
@@ -1502,7 +1694,14 @@ class Network:
         if len(resolved)+len(tickets)>available:
             tickets = {}
             resolved = dict(list(resolved.items())[:available])
+        shares = update.get("shares",{})
+        require(isinstance(shares,dict) and (not shares or self.split_capable)
+                and len(shares)<=len(children)
+                and all(identifier(k) and integer(v,FULL) and v
+                        and any(row[0]==k for row in children.values()) for k,v in shares.items()))
         self.configure(resolved)
+        for output in self.outputs.values():
+            output.share = shares.get(output.token,FULL)
         self.assign_spares(tickets)
         warm_pair = {}
         if edge and edge == self.backup and len(self.primed)==2 and not self.failed_spare:
@@ -1513,6 +1712,7 @@ class Network:
             self.primed = {}
         self.standby(reserve)
         if level != self.selected:
+            self.merge.clear()
             self.need_key = True
             self.selected = level
         self.listen(edge, second, warm_pair)
@@ -1539,6 +1739,7 @@ class Network:
                 # Сохраняем оба открытых потока, очередь и цепочку VP8.
                 self.handoffs += 1
             else:
+                self.merge.clear()
                 if self.playout:
                     if edge and edge[0] in self.lobby.known:
                         self.playout.path += 1
@@ -1698,7 +1899,10 @@ class Network:
                     return
                 self.parallel_bytes += len(record)
             last = self.rx.last[track]
-            good = self.rx.verify(record, fields, self.lanes.get(token))
+            merge = not audio and token in self.lanes and self.selected==track
+            good = self.rx.verify(record, fields, self.lanes.get(token), defer=merge)
+            if merge and good:
+                good = self.merge.accept(record, fields, now)
             if not audio:
                 writer.write(b"A")
             if not good:
@@ -1720,7 +1924,7 @@ class Network:
             if audio:
                 self.last_audio_at = time.monotonic()
             self.forward(record, track, key)
-            if self.view:
+            if self.view and not merge:
                 self.present(record, fields, last, now)
             if not audio:
                 await writer.drain()

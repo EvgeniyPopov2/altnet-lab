@@ -29,7 +29,10 @@ def valid(slot,value):
                 and all(re.fullmatch("[a-f0-9]{64}",value[k]) for k in ("id","device"))
                 and 128<=len(base64.b64decode(value["certificate"],validate=True))<=1400)
     if slot=="liveReport":
-        return (isinstance(value,dict) and set(value)=={"before","after","switches","gapAudio","gapVideo","rx","tx","backHD","playout","parallel"}
+        return (isinstance(value,dict) and set(value)=={"before","after","switches","gapAudio","gapVideo","rx","tx","backHD","playout","parallel","videoSplit"}
+                and isinstance(value["videoSplit"],list) and len(value["videoSplit"]) in (0,12)
+                and bool(value["parallel"])==bool(value["videoSplit"])
+                and all(type(v) is int and 0<=v<2**40 for v in value["videoSplit"])
                 and isinstance(value["parallel"],list) and len(value["parallel"]) in (0,10)
                 and all(type(v) is int and 0<=v<2**40 for v in value["parallel"])
                 and isinstance(value["playout"],list) and len(value["playout"])==9
@@ -104,8 +107,8 @@ def main(live=False):
     global OUT,IN
     assert __debug__
     if live:
-        OUT={"config","link","go","finish","together"}
-        IN={"livePeer","connected","paired","survived","ready","liveReport","closed"}
+        OUT={"config","link","go","finish","together","sample"}
+        IN={"livePeer","connected","probe","paired","survived","ready","liveReport","closed"}
     tor=runpy.run_path("/opt/altnet-browser/Browser/altnet-linux/bridge_tor.py")["command"]
     key=X25519PrivateKey.generate()
     def b32(data):return base64.b32encode(data).rstrip(b"=")

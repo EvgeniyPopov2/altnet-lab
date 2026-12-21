@@ -287,6 +287,116 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         tree.refresh()
         return tree
 
+    def test_video_share_favors_fast_link_and_keeps_coverage(self):
+        plan=dist.VideoSplit((uid(1),uid(2)))
+        initial=plan.choose(0,(255,100),(255,350))
+        self.assertEqual(initial,(63,192))
+        wider=plan.choose(5,(63,500),(192,50))
+        self.assertEqual(wider,(63,240))
+        self.assertEqual(plan.choose(6,(63,500),(192,50)),wider)
+        self.assertEqual(plan.choose(7,(63,500),(240,50)),(15,240))
+        for first in (63,15):
+            self.assertEqual(first|240,255)
+        self.assertEqual(plan.choose(10,(15,500),(240,50)),(15,252))
+        self.assertEqual(plan.choose(11,(15,500),(252,50)),(3,252))
+        self.assertEqual(plan.choose(12,(3,1),(252,5000)),(3,252))
+
+    def test_only_confirmed_split_reduces_shared_upload(self):
+        tree=self.pair()
+        watcher=uid(3)
+        parent=tree.routes[watcher]
+        a=tree.tokens[watcher]
+        other,b=tree.twins[watcher]
+        m=tree.members[watcher]
+        m.paired=b
+        for p,t in [(parent,a),(other,b)]:
+            tree.members[p].stripes={t:[255,100]}
+        tree.refresh()
+        self.assertFalse(tree.splits)  # прежний клиент
+        m.stripes={}
+        tree.refresh()
+        self.assertEqual(tree.outputs[parent].layer_share[0],255)
+        for p,t in [(parent,a),(other,b)]:
+            tree.members[p].stripes={t:[tree.members[p].config["shares"][t],100]}
+        tree.refresh()
+        self.assertEqual(tree.outputs[parent].layer_share[0],15)
+        self.assertEqual(tree.outputs[other].layer_share[0],240)
+        tree.publish(0,0,True,b"key")
+        for i in range(8):
+            tree.publish(0,i,False,b"delta")
+            tree.publish(5,i,False,b"audio")
+        left,right=tree.outputs[parent],tree.outputs[other]
+        self.assertEqual(list(left.audio._queue),list(right.audio._queue))
+        self.assertEqual(left.audio.qsize(),8)
+        self.assertEqual(len(left.frames),5)
+        self.assertEqual(len(right.frames),5)
+        self.assertEqual(set(left.frames)&set(right.frames),{left.frames[0]})
+        self.assertEqual(len(set(left.frames)|set(right.frames)),9)
+        self.assertGreater(left.video_skipped,0)
+        tree.members[uid(4)]=member()
+        tree.refresh()
+        full=tree.routes[uid(4)]
+        self.assertEqual(tree.outputs[full].layer_share[0],255)
+        self.assertNotIn(tree.tokens[uid(4)],tree.members[full].config["shares"])
+        tree.members[watcher].paired=None
+        tree.refresh()
+        self.assertFalse(tree.splits)
+        self.assertTrue(all(e.layer_share[0]==255 for e in tree.outputs.values()))
+
+    def test_reject_invalid_split_feedback(self):
+        tree=self.pair()
+        for row in ([0,1],[True,100],[255,0],[256,500],[2,5001],[1],{},None):
+            m=tree.members[uid(1)]
+            with self.assertRaises(ValueError):
+                tree.feedback(uid(1),m,dict(offer=[2,2],ready=None,failed=None,
+                    stripes={uid(6):row},busy=False,audio=False,broken=None,
+                    slow={},missing=[],need=False,limit=0,kbps=0,fps=0))
+
+    async def test_merge_authentication_order_and_bounds(self):
+        tree=self.pair()
+        rx=tree.rx=dist.Receiver(tree.context,tree.source.public,[0]*6)
+        rx.install(tree.source.epoch,tree.source.key.hex())
+        tree.selected=0
+        frames=[]
+        def show(record,fields,last,now):
+            self.assertTrue(fields[2]==last+1 or fields[4])
+            frames.append(rx.open(record,fields))
+            tree.need_key=False
+        tree.present=show
+        def put(record,lane):
+            fields=dist.HEADER.unpack_from(record)
+            return rx.verify(record,fields,lane,defer=True) and tree.merge.accept(
+                record,fields,time.monotonic())
+        a,b=[0]*6,[0]*6
+        stream=[tree.source.seal(0,i,i in (0,6,25),bytes([i])) for i in range(26)]
+        self.assertTrue(put(stream[0],a))
+        self.assertFalse(put(stream[0],b))
+        self.assertTrue(put(stream[2],a))
+        self.assertEqual(rx.last[0],1)
+        with self.assertRaises(InvalidSignature):
+            put(stream[1][:-1]+bytes([stream[1][-1]^1]),b)
+        self.assertTrue(put(stream[1],b))
+        self.assertEqual(frames,[bytes([i]) for i in range(3)])
+        self.assertFalse(put(stream[2],b))
+        self.assertEqual(tree.merge.reordered,1)
+        self.assertIsNone(tree.merge.timer)
+        put(stream[4],a)
+        tree.merge.expire()
+        self.assertTrue(tree.need_key)
+        self.assertEqual(tree.merge.expired,1)
+        put(stream[5],b)
+        self.assertEqual(len(frames),3)
+        put(stream[6],a)
+        self.assertFalse(tree.need_key)
+        for i in range(8,24):
+            put(stream[i],a)
+            self.assertLessEqual(len(tree.merge.pool),12)
+        self.assertTrue(tree.need_key)
+        put(stream[25],b)
+        self.assertEqual(frames[-1],bytes([25]))
+        self.assertFalse(tree.merge.pool)
+        tree.merge.clear()
+
     def test_parallel_placement_and_revocation(self):
         tree=self.pair()
         who=uid(3)

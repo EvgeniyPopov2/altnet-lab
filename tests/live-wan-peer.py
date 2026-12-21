@@ -112,9 +112,22 @@ class Peer:
         await self.wait(lambda:len(net.twins)==1 and
                         all(net.members[i].paired==ticket for i,(_,ticket) in net.twins.items()),20)
         who,=net.twins
+        def distributed():
+            pair=net.splits.get(who)
+            return (pair and pair.issued==pair.goal and sum(pair.goal)==255 and
+                    all(any(v<255 for v in edge.layer_share.values()) for edge in net.outputs.values()))
+        await self.wait(distributed,24)
         assert set(net.outputs)==self.relays=={net.routes[who],net.twins[who][0]}
         assert net.spares[who]==self.host
         return self.order.index(net.routes[who])
+
+    def distribution(self):
+        net=self.live.network
+        assert self.role=="Host" and set(net.outputs)==self.relays
+        edges=list(net.outputs.values())
+        return dict(videoQueued=sum(e.video_sent for e in edges),
+                    videoSaved=sum(e.video_skipped for e in edges),
+                    skipped=[e.frames_skipped for e in edges],audio=[e.audio_sent for e in edges])
 
     async def poll(self):
         decoder=av.CodecContext.create("vp8","r")
@@ -190,6 +203,7 @@ async def actor():
                     client=Peer(q["role"])
                     result=client.client.me
                 elif op=="start":result=await client.start(q["group"])
+                elif op=="distribution":result=client.distribution()
                 elif op=="paired":result=await client.paired()
                 elif op=="resume":
                     assert client.role=="Relay" and not client.live.active
