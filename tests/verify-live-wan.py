@@ -1,0 +1,123 @@
+"""Два ретранслятора в лаборатории и два внешних зрителя. Нужен проверенный SSH стенда."""
+from contextlib import ExitStack, closing
+import hashlib
+import json
+from pathlib import Path
+import re
+import runpy
+import time
+
+HERE=Path(__file__).resolve().parent
+lab=runpy.run_path(str(HERE/"verify-network-names.py"))
+run=lab["run"]
+Gate=runpy.run_path(str(HERE/"verify-keeper-wan.py"))["Gate"]
+viewer=runpy.run_path(str(HERE/"live-wan-ubuntu.py"))
+source=lab["intro"]+'''
+os.environ.update(HOME=os.getcwd(),TMPDIR=os.getcwd(),XDG_DATA_HOME=os.getcwd())
+'''+(HERE/"live-wan-peer.py").read_text(encoding="utf-8")
+
+
+def check_reply(reply):
+    if isinstance(reply,dict) and "error" in reply:
+        raise RuntimeError("agent",reply["error"],reply["lines"])
+    return reply
+
+
+def calibrate(agent):
+    readings=[]
+    for _ in range(8):
+        start=time.perf_counter_ns()
+        other=check_reply(agent.call("clock"))
+        end=time.perf_counter_ns()
+        readings.append((end-start,other-(start+end)//2))
+    return min(readings)
+
+
+def measure(agents):
+    clocks=[calibrate(a) for a in agents]
+    assert max(rtt for rtt,offset in clocks)<80_000_000
+    deadline=time.perf_counter_ns()+2_000_000_000
+    for a,(_,offset) in zip(agents,clocks):
+        a.send(dict(op="cut",at=deadline+offset))
+    replies=[check_reply(a.read()) for a in agents]
+    assert all(r["blind"] for r in replies)
+    times=[r["at"]-offset for r,(_,offset) in zip(replies,clocks)]
+    return dict(skewMs=round((max(times)-min(times))/1e6,2),
+                uncertaintyMs=round(sum(rtt for rtt,offset in clocks)/2e6,2))
+
+
+def verify(folder,manifest,ssh,delivery):
+    assert __debug__ and not (folder/"wan.json").exists()
+    code=viewer["digest"](manifest["entries"])
+    for name in viewer["MODULES"]:
+        file=viewer["LINUX"]/(name+".py")
+        assert hashlib.sha256(file.read_bytes()).hexdigest()==manifest["entries"]["Browser/altnet-linux/"+file.name]
+    data=dict(package=manifest["package"],synthetic=True,overlay="Yggdrasil",entry="Tor",viewers=2)
+    def event(key,value):
+        data[key]=value
+        (folder/"progress.json").write_text(json.dumps(data,indent=2))
+        print(key,value,flush=True)
+    with ExitStack() as stack:
+        clients=[]
+        agents=[]
+        for i in (1,2,3):
+            c=stack.enter_context(closing(ssh(i)))
+            assert run(c,"hostname;cat /opt/altnet-browser/BUILD-SHA256").splitlines()==["node"+str(i),manifest["package"]]
+            assert not run(c,"ss -6Htnl 'sport >= :17910 and sport <= :17913'")
+            home=run(c,"umask 077; mktemp -d /dev/shm/altnet-names.XXXXXXXX")
+            assert re.fullmatch('/dev/shm/altnet-names[.][a-zA-Z0-9]{8}',home)
+            stack.callback(lab["cleanup"],c,home)
+            clients.append(c)
+            agents.append(lab["Agent"](stack,c,home,source))
+        local=[check_reply(a.call("init",role=r)) for a,r in zip(agents,("Host","Relay","Relay"))]
+        gates={i:[Gate(stack,clients[k],i,code,live=True) for k in (0,i-3)] for i in (4,5)}
+        invites={}
+        def offer(name,value):
+            for pair in gates.values():
+                for g in pair:g.exchange(name,value=value)
+        for i,(first,other) in gates.items():
+            assert first.invite["key"]!=other.invite["key"]
+            invites[i]=dict(first.invite,backup=other.invite)
+        offer("config",dict(purpose="live-wan-v1"))
+        status=stack.enter_context(delivery(invites))
+        def wait(name,timeout):
+            deadline=time.monotonic()+timeout
+            next_check=0
+            rows={}
+            while time.monotonic()<deadline:
+                for i,(first,other) in gates.items():
+                    if i in rows:continue
+                    record=first.exchange(name) or other.exchange(name)
+                    if record:
+                        rows[i]=record
+                        print("received",i,name,flush=True)
+                if len(rows)==len(gates):return [rows[i] for i in gates]
+                if time.monotonic()>=next_check:
+                    status()
+                    next_check=time.monotonic()+12
+                time.sleep(.6)
+            raise TimeoutError(name)
+        group=local+wait("livePeer",620)
+        for k in ("id","address","device","certificate"):
+            assert len({v[k] for v in group})==5
+        event("distinctEndpoints",5)
+        for agent in agents:assert check_reply(agent.call("start",group=group))
+        offer("link",local)
+        assert all(wait("ready",210))
+        event("before",check_reply(agents[0].call("tree",direct=False)))
+        event("cut",measure(agents[1:]))
+        reports=wait("liveReport",210)
+        event("reports",reports)
+        event("after",check_reply(agents[0].call("tree",direct=True)))
+        offer("finish",True)
+        assert all(wait("closed",120))
+        event("viewersClosed",True)
+        assert data["cut"]["skewMs"]+data["cut"]["uncertaintyMs"]<100
+        assert data["before"]["branches"]==data["after"]["branches"]==2
+        for report in reports:
+            assert report["switches"]==1 and report["rx"]>65536 and report["tx"]>0
+            for key in ("before","after"):
+                sec,frames,hd,last,audio,gap_audio,gap_video=report[key]
+                assert sec==12 and frames>=sec*3 and audio>=sec*40
+    data["verified"]=True
+    (folder/"wan.json").write_text(json.dumps(data,indent=2))

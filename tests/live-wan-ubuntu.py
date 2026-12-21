@@ -1,0 +1,124 @@
+"""Зритель GitHub Actions. В журналах только обезличенные данные измерений."""
+import asyncio
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import time
+import traceback
+
+HERE=Path(__file__).resolve().parent
+LINUX=HERE.parent/"browser/tor-browser/linux"
+MODULES="air_relay air_live contact_air entry_control air_motion air_video air_capture air_tracks voice_transport".split()
+clock=time.monotonic
+
+
+def digest(entries):
+    h=hashlib.sha256()
+    for name in MODULES:
+        h.update(bytes.fromhex(entries["Browser/altnet-linux/"+name+".py"]))
+    return h.hexdigest()
+
+
+def stage(text):
+    print("AltNet WAN",text,flush=True)
+
+
+def gap(times):
+    return round(max(b-a for a,b in zip(times,times[1:]))*1000)
+
+
+def sample(peer,end,seconds=12):
+    frames=[(t,h) for t,h in peer.frames if end-seconds<t<=end]
+    audio=[t for t in peer.sound if end-seconds<t<=end]
+    assert len(frames)>1 and len(audio)>1
+    return [seconds,len(frames),sum(h==720 for t,h in frames),frames[-1][1],len(audio),
+            gap([end-seconds]+audio+[end]),gap([end-seconds]+[t for t,h in frames]+[end])]
+
+
+async def observe(peer,slot,count):
+    def ready():
+        net=peer.live.network
+        return (net.upstream and net.upstream[0] in peer.relays and len(net.primed)==2
+                and not net.failed_spare and net.backup[0]==peer.host
+                and len(peer.sound)>80 and len(peer.frames)>10)
+    await peer.wait(ready,120)
+    stage("verified relay and reserve, decoding VP8 and Opus")
+    await asyncio.sleep(13)
+    assert ready() and peer.promoted is None
+    mark=clock()
+    before=sample(peer,mark)
+    stage("baseline "+str(before))
+    assert await slot("ready",True)
+    await peer.wait(lambda:peer.promoted and peer.live.network.upstream
+                    and peer.live.network.upstream[0]==peer.host,150)
+    await peer.wait(lambda:peer.frames[-1][0]>peer.promoted and peer.sound[-1]>peer.promoted,35)
+    stage("both tracks promoted")
+    await asyncio.sleep(26)
+    end=clock()
+    assert not peer.poller.done() and peer.live.network.upstream[0]==peer.host
+    after=sample(peer,end)
+    def across(times):
+        cut=next(i for i,t in enumerate(times) if t>=peer.promoted)
+        start=max(i for i,t in enumerate(times) if t<=mark)
+        return gap(times[start:cut+1])
+    hd=next((round((t-peer.promoted)*1000) for t,h in peer.frames if t>=peer.promoted and h==720),None)
+    result=dict(before=before,after=after,switches=peer.live.network.switches,
+                gapAudio=across(peer.sound),gapVideo=across([t for t,h in peer.frames]),
+                rx=count("rx"),tx=count("tx"),backHD=hd if hd is not None else 0xffffffff)
+    assert result["rx"]>65536 and result["tx"]>0 and result["switches"]>0
+    stage("aggregate "+json.dumps(result))
+    return result
+
+
+async def run(cfg,root,stack):
+    assert cfg["code"]==digest({"Browser/altnet-linux/"+name+".py":
+        hashlib.sha256((LINUX/(name+".py")).read_bytes()).hexdigest() for name in MODULES})
+    assert cfg["n"] in (4,5)
+    def check(job):
+        assert job=={"purpose":"live-wan-v1"}
+        return False
+    mesh=runpy.run_path(str(HERE/"wan-mesh.py"))
+    _,slot,ip,count,rx,tx,proc,stop=await mesh["connect"](cfg,root,stack,check,stage)
+    sys.path.insert(0,str(LINUX))
+    peer=runpy.run_path(str(HERE/"live-wan-peer.py"))["Peer"]("Viewer")
+    try:
+        assert peer.client.me["address"]==ip and peer.client.interface=="tun0"
+        assert await slot("livePeer",peer.client.me)
+        group=await slot("link",timeout=420)
+        assert [p["name"] for p in group]==["Host","Relay","Relay"]
+        await peer.start(group)
+        stage("viewer joined through pinned Yggdrasil peers")
+        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx))
+        assert proc.poll() is None
+        assert await slot("liveReport",result)
+        # Второй зритель должен закончить замеры до выхода первого.
+        assert await slot("finish",timeout=150)
+    finally:
+        await peer.close()
+    stop()
+    assert not Path("/sys/class/net/tun0").exists()
+    assert await slot("closed",True)
+    stage("viewer closed, temporary mesh stopped")
+
+
+def main():
+    assert __debug__ and os.environ.get("GITHUB_ACTIONS")=="true" and os.getuid()!=0
+    os.umask(0o077)
+    cfg=json.loads(os.environ.pop("LIVE_INVITE"))
+    with ExitStack() as stack:
+        root=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="altnet-live.",dir="/dev/shm")))
+        os.chdir(root)
+        os.environ.update(HOME=str(root),TMPDIR=str(root),XDG_DATA_HOME=str(root))
+        asyncio.run(run(cfg,root,stack))
+
+
+if __name__=="__main__":
+    try:main()
+    except Exception as exc:
+        frames=" ".join(f"{Path(f.filename).name}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)[-8:])
+        sys.exit("QA failed "+type(exc).__name__+" "+frames)

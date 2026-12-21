@@ -1,0 +1,174 @@
+"""Одноразовый участник стенда. Для показа используются штатные команды клиента."""
+import asyncio
+import base64
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import struct
+import sys
+import time
+import traceback
+from types import SimpleNamespace
+
+import av
+import contact_air as air
+import voice_transport as voice
+
+clock=time.monotonic
+LIVE="c123456789012345:123"
+
+
+class Peer:
+    def __init__(self,role):
+        assert __debug__ and role in ("Host","Relay","Viewer")
+        assert Path.cwd().parent==Path("/dev/shm") and Path(os.environ["HOME"])==Path.cwd()
+        self.role=role
+        self.client=c=air.Lobby(voice)
+        c.next_bridge_lease=float("inf")
+        c.me=dict(c.address(secrets.token_hex(32)),id=secrets.token_hex(32),name=role)
+        self.live=c.live
+        self.frames=[]
+        self.sound=[]
+        self.process=self.poller=None
+        self.options=dict(live=LIVE,source="screen",format="720p30",accelerate=True,distributed=True)
+        self.promoted=None
+        self.max_branches=0
+        tone=struct.pack("<960h",*(int(5900*math.sin(2*math.pi*550*i/48000)) for i in range(960)))
+        class TestAudio:
+            def __init__(this,playback=True):
+                this.deadline=0
+            async def read(this):
+                this.deadline=max(clock(),this.deadline+.02)
+                await asyncio.sleep(max(0,this.deadline-clock()))
+                return tone
+            async def play(this,data):
+                if max(memoryview(data).cast("h"))>300:
+                    self.sound.append(clock())
+            def mute(this):this.deadline=0
+            def close(this):pass
+        voice.Pulse=TestAudio
+
+    async def start(self,group):
+        c=self.client
+        assert group[0]["name"]=="Host" and len({p["id"] for p in group})==len(group)
+        c.known={p["id"]:air.member(p) for p in group if p!=c.me}
+        if self.role!="Viewer":
+            c.server=await asyncio.start_server(c.receive,sock=c.bound(None,air.SIGNAL_PORT,True),
+                ssl=air.tls(c.pair,True,[d for _,d in c.known.values()]),ssl_handshake_timeout=3,
+                limit=air.LIMIT+4,backlog=12)
+        self.allow=[dict(id=v["id"],device=v["device"],epoch=123) for v in group[1:]]
+        self.host=group[0]["id"]
+        self.relays={p["id"] for p in group if p["name"]=="Relay"}
+        self.viewers={p["id"] for p in group if p["name"]=="Viewer"}
+        self.poller=asyncio.create_task(self.poll())
+        if self.role=="Host":
+            os.mkfifo("source.y4m")
+            self.process=await asyncio.create_subprocess_exec("/usr/bin/ffmpeg","-nostdin","-v","error",
+                "-y","-re","-f","lavfi","-i","testsrc2=size=1280x720:rate=30","-f","yuv4mpegpipe","source.y4m")
+            async def source():return "yuv4mpegpipe","source.y4m",{}
+            self.live.input=source
+            await c.command("airTrackOpen",dict(self.options,action="host",allow=self.allow))
+            await self.wait(lambda:self.frames,15)
+            assert self.live.mic is None
+            await c.command("airTrackOpen",dict(live=LIVE,action="mic"))
+        else:
+            helper=self.role=="Relay"
+            if helper:
+                import network_store as store
+                store.STATE=Path.cwd()/"policy"
+                window=store.TransferWindow(c.me["id"])
+                # Остаток до 32 МиБ ограничивает каждого добровольца одной ветвью.
+                with store.policy_lock(store.STATE):
+                    store.monthly(store.STATE,c.me["id"],change=dict(mode="normal",limitMiB=0,sendMiB=31))
+                c.sync=SimpleNamespace(copies=SimpleNamespace(window=window))
+            try:
+                await c.command("airTrackOpen",dict(self.options,action="watch",host=self.host,
+                                device=group[0]["device"],slots=2 if helper else 0,only=helper))
+            finally:
+                c.sync=None
+            if helper:
+                await self.wait(lambda:self.live.network.rx and self.live.network.allowance.slots==1,20)
+                assert not self.live.network.rx.aead
+        return True
+
+    async def poll(self):
+        decoder=av.CodecContext.create("vp8","r")
+        decoder.thread_count=2
+        while True:
+            if self.live.active:
+                reply=await self.client.command("airTrackPoll",dict(live=LIVE,allow=self.allow))
+                assert not reply["error"]
+                route=reply["relay"]
+                self.max_branches=max(self.max_branches,route["branches"])
+                if route["switched"] and self.promoted is None:self.promoted=clock()
+                for packet in reply["frames"]:
+                    for frame in decoder.decode(av.Packet(base64.b64decode(packet["data"]))):
+                        self.frames.append((clock(),frame.height))
+            await asyncio.sleep(.018)
+
+    async def wait(self,condition,timeout):
+        until=clock()+timeout
+        while not condition():
+            assert self.live.active and not self.poller.done()
+            if clock()>until:raise TimeoutError()
+            await asyncio.sleep(.04)
+
+    def verify_tree(self,direct):
+        net=self.live.network
+        if not direct:
+            assert set(net.outputs)==self.relays and set(net.spares)==self.viewers
+            assert {net.routes[i] for i in self.viewers}==self.relays
+            assert net.status()["relay"]["prepared"]==2
+        else:
+            assert set(net.outputs)==set(net.members)==self.viewers
+            assert all(net.routes[i]==self.host for i in self.viewers)
+        assert all(set(e.tasks)=={"audio","video"} for e in net.outputs.values())
+        return dict(branches=len(net.outputs),maxBranches=self.max_branches,direct=direct)
+
+    async def cut(self,delay):
+        assert self.role=="Relay" and 0<delay<=5
+        await asyncio.sleep(delay)
+        net=self.live.network
+        assert len(net.outputs)==1 and net.rx and not net.rx.aead and not self.frames and not self.sound
+        assert net.delivery.rate and set(next(iter(net.outputs.values())).tasks)=={"video","audio"}
+        mark=time.time_ns()
+        await self.client.command("airTrackStop",dict(live=LIVE))
+        assert not self.live.active
+        return dict(at=mark,blind=True)
+
+    async def close(self):
+        if self.poller:
+            self.poller.cancel()
+            await asyncio.gather(self.poller,return_exceptions=True)
+        await self.client.shutdown()
+        if self.process and self.process.returncode is None:
+            self.process.kill()
+            await self.process.wait()
+
+
+async def actor():
+    client=None
+    try:
+        while line:=await asyncio.to_thread(sys.stdin.readline):
+            try:
+                q=json.loads(line)
+                op=q["op"]
+                if op=="init":
+                    assert not client
+                    client=Peer(q["role"])
+                    result=client.client.me
+                elif op=="start":result=await client.start(q["group"])
+                elif op=="tree":result=client.verify_tree(q["direct"])
+                elif op=="clock":result=time.time_ns()
+                elif op=="cut":result=await client.cut((q["at"]-time.time_ns())/1e9)
+                else:raise ValueError()
+            except Exception as exc:
+                result=dict(error=type(exc).__name__,lines=[x.lineno for x in traceback.extract_tb(exc.__traceback__)])
+            print(json.dumps(result),flush=True)
+    finally:
+        if client:await client.close()
+
+
+if __name__=="__main__":asyncio.run(actor())

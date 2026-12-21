@@ -1,0 +1,33 @@
+name: AltNet live relay failover over Yggdrasil
+on:
+  push:
+    branches: ['qa/live-relay-20261221-*']
+permissions:
+  contents: read
+jobs:
+  viewer:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: true
+      matrix:
+        slot: [A, B]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Fetch signed packages, without installing network services
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          mkdir keeper-deps
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get install -y --no-install-recommends python3-cryptography python3-av libopus0 libevent-2.1-7 iproute2
+          apt-get download tor yggdrasil
+          for pkg in tor_*.deb yggdrasil_*.deb; do dpkg-deb -x "$pkg" keeper-deps; done
+          keeper-deps/usr/sbin/tor --version
+          keeper-deps/usr/sbin/yggdrasil -version
+      - name: Decode the encrypted broadcast and verify standby promotion
+        env:
+          LIVE_INVITE: ${{ secrets[format('ALTNET_RELAY_20261221_{0}', matrix.slot)] }}
+        run: /usr/bin/python3 -IBu tests/live-wan-ubuntu.py

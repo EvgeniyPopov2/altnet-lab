@@ -1,0 +1,38 @@
+"""Проверки формата сообщений и замеров без учётных данных и живой сети."""
+import base64
+from pathlib import Path
+import runpy
+from types import SimpleNamespace
+import unittest
+
+HERE=Path(__file__).resolve().parent
+gate=runpy.run_path(str(HERE/"keeper-wan-gate.py"))
+viewer=runpy.run_path(str(HERE/"live-wan-ubuntu.py"))
+valid=gate["valid"]
+
+
+class LiveWAN(unittest.TestCase):
+    def test_scoped_contact(self):
+        peer=dict(id="a"*64,device="b"*64,name="Viewer",address="201::1",
+                  certificate=base64.b64encode(bytes(300)).decode())
+        self.assertTrue(valid("livePeer",peer))
+        for change in (dict(address="::1"),dict(address="192.0.2.1"),dict(extra=1),
+                       dict(device=""),dict(name="Host"),dict(certificate="AAAA")):
+            self.assertFalse(valid("livePeer",dict(peer,**change)))
+
+    def test_sample(self):
+        peer=SimpleNamespace(frames=[(i/20,720 if i<=180 else 360) for i in range(261)],
+                             sound=[i/50 for i in range(651)])
+        row=viewer["sample"](peer,12)
+        self.assertEqual(row,[12,240,180,360,600,20,50])
+        report=dict(before=row,after=row,switches=1,gapAudio=140,gapVideo=180,tx=1000,rx=100000,backHD=600)
+        self.assertTrue(valid("liveReport",report))
+        for change in (dict(address="201::1"),dict(rx=-1),dict(before=[1]),dict(switches=True)):
+            self.assertFalse(valid("liveReport",dict(report,**change)))
+
+    def test_no_single_frame_success(self):
+        with self.assertRaises(AssertionError):
+            viewer["sample"](SimpleNamespace(frames=[(1,720)],sound=[1,2]),12)
+
+
+if __name__=="__main__":unittest.main()

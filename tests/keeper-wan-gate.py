@@ -22,6 +22,18 @@ token=secrets.token_urlsafe(32)
 
 
 def valid(slot,value):
+    if slot=="livePeer":
+        return (isinstance(value,dict) and set(value)=={"id","device","name","address","certificate"}
+                and value["name"]=="Viewer" and "%" not in value["address"]
+                and ipaddress.ip_address(value["address"]) in ipaddress.IPv6Network("200::/8")
+                and all(re.fullmatch("[a-f0-9]{64}",value[k]) for k in ("id","device"))
+                and 128<=len(base64.b64decode(value["certificate"],validate=True))<=1400)
+    if slot=="liveReport":
+        return (isinstance(value,dict) and set(value)=={"before","after","switches","gapAudio","gapVideo","rx","tx","backHD"}
+                and all(isinstance(value[k],list) and len(value[k])==7
+                        and all(type(v) is int and 0<=v<=100000 for v in value[k]) for k in ("before","after"))
+                and all(type(value[k]) is int and 0<=value[k]<2**40
+                        for k in ("switches","gapAudio","gapVideo","rx","tx","backHD")))
     if slot=="stopped":
         return type(value) is int and 0<=value<=5000
     if slot=="hello":
@@ -73,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
         if not key:return
         try:
             n=int(self.headers["Content-Length"])
-            if not 0<n<=1024:raise ValueError()
+            if not 0<n<=(3072 if key=="livePeer" else 1024):raise ValueError()
             value=json.loads(self.rfile.read(n))
             if not valid(key,value):raise ValueError()
         except (ValueError,TypeError,KeyError):
@@ -84,8 +96,12 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200,b"true")
 
 
-def main():
+def main(live=False):
+    global OUT,IN
     assert __debug__
+    if live:
+        OUT={"config","link","finish"}
+        IN={"livePeer","ready","liveReport","closed"}
     tor=runpy.run_path("/opt/altnet-browser/Browser/altnet-linux/bridge_tor.py")["command"]
     key=X25519PrivateKey.generate()
     def b32(data):return base64.b32encode(data).rstrip(b"=")
@@ -118,4 +134,4 @@ def main():
             server.shutdown()
 
 
-if __name__=="__main__":main()
+if __name__=="__main__":main(live=sys.argv[1:]==["live"])
