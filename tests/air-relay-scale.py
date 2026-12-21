@@ -763,7 +763,10 @@ class Simulation(unittest.TestCase):
     def test_parallel_handoff(self):
         asyncio.run(self.stream(True))
 
-    async def stream(self,pair=False):
+    def test_loss_of_both_active_paths(self):
+        asyncio.run(self.stream(True,both=True))
+
+    async def stream(self,pair=False,both=False):
         total = 3 if pair else 256
         clients = {}
         tasks = set()
@@ -857,15 +860,24 @@ class Simulation(unittest.TestCase):
                 self.assertEqual(sorted(got),["audio","video"])
                 self.assertGreater(net.parallel_bytes,4096)
                 clients[old].close()
-                await wait_for(lambda:net.handoffs==1 and not net.second)
-                self.assertEqual(net.upstream,second)
-                for p in ("audio","video"):
-                    self.assertIs(net.readers[second[1],p],saved[second[1],p])
+                if both:
+                    # В этом варианте обе активные ветви исчезают до того,
+                    # как диспетчер сможет обработать первое отключение.
+                    clients[second[0]].close()
+                    await wait_for(lambda:net.switches==1 and not net.second)
+                    self.assertEqual(net.upstream[0],root.network.me)
+                    self.assertEqual(net.fast_switches,1)
+                    self.assertFalse(set(saved).intersection(net.readers))
+                else:
+                    await wait_for(lambda:net.handoffs==1 and not net.second)
+                    self.assertEqual(net.upstream,second)
+                    for p in ("audio","video"):
+                        self.assertIs(net.readers[second[1],p],saved[second[1],p])
                 root.network.publish(0,456,True,frame)
                 root.network.publish(5,0,False,b"audio")
                 await wait_for(lambda:len(got)==4)
                 self.assertEqual(sorted(got),["audio","audio","video","video"])
-                self.assertEqual(net.switches,0)
+                self.assertEqual(net.switches,int(both))
                 return
             self.assertEqual(len(root.network.outputs),4)
             self.assertEqual(len(root.network.members),total)
