@@ -348,6 +348,23 @@ class Member:
         self.distant = False
 
 
+class AudioRecovery:
+    """Одна пауза чтения после сетевого простоя. Лимит пакетов остаётся прежним."""
+    def __init__(self, now):
+        self.last = now
+        self.until = self.retry = 0.
+
+    def pause(self, now, count, window):
+        if now-self.last >= .5 and now >= self.retry:
+            self.until = now+1.5
+        self.last = now
+        if count == 100 and now < self.until and now-window < 1:
+            self.until = 0.
+            self.retry = now+4
+            return window+1.02-now
+        return 0.
+
+
 class VideoCredit:
     """Ограничиваем байты в пути, учитывая базовую задержку конкретного соседа."""
     def __init__(self):
@@ -1055,8 +1072,9 @@ class Network:
                     need = self.need_key and self.view and self.upstream or any(
                         e.wait_key & e.mask and "video" in e.tasks for e in self.outputs.values())
                     await asyncio.wait_for(self.live.send(writer, dict(
-                        limit=self.live.limit, busy=busy, broken=self.broken, fps=self.fps,
-                        kbps=self.kbps, missing=self.missing, need=bool(need),
+                        limit=self.live.limit, busy=busy, broken=self.broken,
+                        fps=self.fps if now-self.started < 2 else 0,
+                        kbps=self.kbps if now-self.started < 2 else 0, missing=self.missing, need=bool(need),
                         offer=self.offer(), failed=self.failed_spare,
                         ready=self.backup[1] if len(self.primed)==2 and not self.failed_spare else None,
                         slow={e.token:e.cap for e in self.outputs.values() if e.slow > now},
@@ -1218,6 +1236,7 @@ class Network:
             buffer = asyncio.StreamReader(limit=16384)
             playout = asyncio.create_task(self.live.play(buffer))
         now = window = time.monotonic()
+        recovery = AudioRecovery(now) if audio else None
         count = volume = 0
         try:
             while not self.closed and self.readers.get(part) is asyncio.current_task():
@@ -1227,6 +1246,15 @@ class Network:
                 require(track <= AUDIO and audio == (track == AUDIO) and key <= 1
                         and (n <= 1275 and not key if audio else 3 < n <= MAX_FRAME))
                 now = time.monotonic()
+                if recovery:
+                    delay = recovery.pause(now, count, window)
+                    if delay:
+                        # Держим только заголовок. После разрыва пакеты могут
+                        # прийти разом. До нового окна не читаем и не декодируем.
+                        await asyncio.sleep(delay)
+                        if self.closed or self.readers.get(part) is not asyncio.current_task():
+                            return
+                        now = time.monotonic()
                 if now-window >= 1:
                     window, count, volume = now, 0, 0
                 count += 1

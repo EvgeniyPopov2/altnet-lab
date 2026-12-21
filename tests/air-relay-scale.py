@@ -362,6 +362,18 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(flight.allows(96*1024))
         self.assertEqual(flight.bytes,0)
 
+    def test_audio_burst_after_stall(self):
+        guard = dist.AudioRecovery(0.)
+        # Обычный всплеск без предшествующего простоя не получает отсрочку.
+        self.assertEqual(guard.pause(.1,100,0.),0.)
+        self.assertEqual(guard.pause(1.7,0,1.7),0.)
+        self.assertEqual(guard.pause(1.9,99,1.7),0.)
+        self.assertAlmostEqual(guard.pause(2.,100,1.7),.72)
+        self.assertEqual(guard.pause(2.8,100,2.7),0.)
+        self.assertEqual(guard.pause(3.6,100,3.55),0.)
+        self.assertEqual(guard.pause(7.,100,5.),0.)
+        self.assertGreater(guard.pause(7.5,100,7.),0.)
+
     def test_first_feedback_burst(self):
         flight=dist.VideoCredit()
         for i in range(16):
