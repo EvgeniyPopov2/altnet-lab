@@ -25,14 +25,14 @@ class LiveWAN(unittest.TestCase):
                              sound=[i/50 for i in range(651)])
         row=viewer["sample"](peer,12)
         self.assertEqual(row,[12,240,180,360,600,20,50])
-        report=dict(before=row,after=row,switches=1,gapAudio=140,gapVideo=180,tx=1000,rx=100000,backHD=600)
+        report=dict(before=row,after=row,switches=1,gapAudio=140,gapVideo=180,tx=1000,rx=100000,backHD=600,playout=[1,95,101,110,115,0,0,150,190])
         self.assertTrue(valid("liveReport",report))
         viewer["check_media"](report)
         for change in (dict(before=[12,10,0,144,600,20,50]),dict(switches=2),
                        dict(after=[12,240,180,360,10,20,50])):
             with self.assertRaises(AssertionError):
                 viewer["check_media"](dict(report,**change))
-        for change in (dict(address="201::1"),dict(rx=-1),dict(before=[1]),dict(switches=True)):
+        for change in (dict(playout=[1]),dict(address="201::1"),dict(rx=-1),dict(before=[1]),dict(switches=True)):
             self.assertFalse(valid("liveReport",dict(report,**change)))
 
     def test_no_single_frame_success(self):

@@ -273,8 +273,10 @@ async def main():
                 before=net.switches
                 await wait(lambda:net.switches>before and net.upstream and net.upstream[0]==ids[0])
                 routed=clock()
-                await wait(lambda:samples[-1][0]>routed and sound['opus'][-1]>routed)
-                return dict(usedWarm=True,bothWithinMs=round((clock()-start)*1000),
+                await wait(lambda:net.fast_switches and all(net.playout.first.get(p,(None,))[0]==net.playout.path
+                    for p in ("audio","video")) and samples[-1][0]>max(routed,net.playout.first["video"][1])
+                    and sound["opus"][-1]>max(routed,net.playout.first["audio"][1]))
+                return dict(usedWarm=True,early=True,bothWithinMs=round((clock()-start)*1000),
                     audioGapMs=round(max((b-a for a,b in zip(sound['opus'],sound['opus'][1:]) if b>=start),default=0)*1000))
             else:
                 await wait(lambda:net.routes.get(ids[2])==ids[0])
@@ -287,11 +289,16 @@ async def main():
                     start=clock()
                     await wait(lambda:last.get('relay',{}).get('assigned') and not last['relay']['indirect'])
                     routed=clock()
-                    await wait(lambda:samples[-1][0]>routed and sound['opus'][-1]>routed)
-                    assert client.live.network.switches>=1
-                    frame=next(t for t,h in samples if t>routed)
-                    tone=next(t for t in sound['opus'] if t>routed)
-                    return dict(usedWarm=True,bothWithinMs=round((max(frame,tone)-start)*1000),
+                    net=client.live.network
+                    pl=net.playout
+                    await wait(lambda:all(pl.first.get(p,(None,))[0]==pl.path for p in ("audio","video"))
+                        and samples[-1][0]>pl.first["video"][1] and sound["opus"][-1]>pl.first["audio"][1])
+                    assert net.switches>=1 and net.fast_switches>=1
+                    frame=next(t for t,h in samples if t>pl.first["video"][1])
+                    tone=next(t for t in sound['opus'] if t>pl.first["audio"][1])
+                    return dict(usedWarm=True,early=True,bufferDrops=pl.drops,
+                                meanWait={p:round(pl.wait_total[p]*1000/pl.count[p]) for p in pl.count},
+                                bothWithinMs=round((max(frame,tone)-start)*1000),
                                 firstFrameMs=round((frame-start)*1000),firstAudioMs=round((tone-start)*1000),
                                 videoGapMs=round(max((b-a for (a,_),(b,_) in zip(samples,samples[1:]) if b>=start),default=0)*1000),
                                 audioGapMs=round(max((b-a for a,b in zip(sound['opus'],sound['opus'][1:]) if b>=start),default=0)*1000))

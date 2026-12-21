@@ -353,7 +353,10 @@ class Live:
                 if not any(who == i for i, _ in self.allowed):
                     task.cancel()
         self.busy, self.limit = arg.get("busy") is True, limit
-        self.muted = arg.get("muted") is True
+        mute = arg.get("muted") is True
+        if mute and not self.muted and self.network and self.network.playout:
+            self.network.playout.discard("audio")
+        self.muted = mute
         self.seen = time.monotonic()
         frames = []
         q = self.preview.queue
@@ -543,7 +546,8 @@ class Live:
                     started = False
                     continue
                 buffer.append(codec.decode(await asyncio.wait_for(reader.readexactly(size), 2)))
-                if not started and len(buffer) < 4:
+                # У распределённого зрителя уже есть синхронный буфер обеих дорожек.
+                if not started and not self.network and len(buffer) < 4:
                     continue
                 started = True
                 if not pulse:

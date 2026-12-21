@@ -29,7 +29,9 @@ def valid(slot,value):
                 and all(re.fullmatch("[a-f0-9]{64}",value[k]) for k in ("id","device"))
                 and 128<=len(base64.b64decode(value["certificate"],validate=True))<=1400)
     if slot=="liveReport":
-        return (isinstance(value,dict) and set(value)=={"before","after","switches","gapAudio","gapVideo","rx","tx","backHD"}
+        return (isinstance(value,dict) and set(value)=={"before","after","switches","gapAudio","gapVideo","rx","tx","backHD","playout"}
+                and isinstance(value["playout"],list) and len(value["playout"])==9
+                and all(type(v) is int and 0<=v<=1000000 for v in value["playout"])
                 and all(isinstance(value[k],list) and len(value[k])==7
                         and all(type(v) is int and 0<=v<=100000 for v in value[k]) for k in ("before","after"))
                 and all(type(value[k]) is int and 0<=value[k]<2**40

@@ -542,6 +542,179 @@ class Output:
             await asyncio.gather(tx, return_exceptions=True)
 
 
+class PlayoutClock:
+    """Общая оценка разброса задержки и раздельные часы дорожек."""
+    def __init__(self):
+        self.target = .10
+        self.last = {}
+        self.updated = None
+
+    def due(self, kind, now, stamp):
+        previous = self.last.get(kind)
+        if previous is None:
+            due = now+self.target
+        else:
+            arrived, old, scheduled = previous
+            step = .020 if kind == "audio" else (stamp-old)/1000
+            elapsed = now-arrived
+            if not 0 < step <= .5 or elapsed > 1:
+                # После долгого обрыва не ждём заполнения второй раз.
+                due = max(now, scheduled+.001)
+            else:
+                dt = max(0, now-self.updated)
+                self.target = max(.08, self.target-.012*dt,
+                                  min(.34, .08+max(0,elapsed-step)))
+                # Входящая пачка раскладывается по времени захвата. Запас
+                # уменьшаем плавно, резкое опоздание не добавляет ещё одну паузу.
+                error = now+self.target-(scheduled+step)
+                drift = max(-.025*step,min(.05*step,error))
+                due = max(now, scheduled+step+drift)
+        self.updated = now
+        self.last[kind] = now, stamp, due
+        return due
+
+
+class Playout:
+    """Только для зрителя. Очереди существуют до выхода из текущего сеанса."""
+    def __init__(self, network):
+        self.net = network
+        self.live = network.live
+        self.clock = PlayoutClock()
+        self.pending = {"audio":deque(), "video":deque()}
+        self.size = {"audio":0, "video":0}
+        self.work = {}
+        self.player = self.reader = None
+        self.path = 0
+        self.delivered = {}
+        self.max_wait = {"audio":0, "video":0}
+        self.wait_total = {"audio":0., "video":0.}
+        self.count = {"audio":0, "video":0}
+        self.first = {}
+        self.drops = {"audio":0, "video":0}
+
+    def discard(self, part):
+        self.pending[part].clear()
+        self.size[part] = 0
+        self.clock.last.pop(part,None)
+        self.delivered.pop(part,None)
+        self.first.pop(part,None)
+        task = self.work.pop(part,None)
+        if task and task is not asyncio.current_task():
+            task.cancel()
+        if part == "audio":
+            if self.player:
+                self.player.cancel()
+            self.player = self.reader = None
+            self.live.silent = True
+        else:
+            self.net.need_key = True
+            if self.live.preview:
+                self.live.preview.queue.clear()
+
+    def clear(self):
+        for part in self.pending:
+            self.discard(part)
+        self.clock = PlayoutClock()
+
+    def put(self, part, data, stamp=0, track=None, key=False):
+        now = time.monotonic()
+        audio = part == "audio"
+        if audio and self.live.muted:
+            self.discard(part)
+            return
+        queue = self.pending[part]
+        count, budget = (28,16384) if audio else (18,256*1024)
+        due = self.clock.due(part,now,stamp)
+        size = len(data)
+        if len(queue)>=count or self.size[part]+size>budget or due-now>.54:
+            if audio:
+                # Сохраняем самые свежие блоки. Память и отставание ограничены.
+                while queue and (len(queue)>=count or self.size[part]+size>budget or due-now>.54):
+                    self.size[part] -= len(queue.popleft()[2])
+                    self.drops[part] += 1
+                    if due-now>.54:
+                        # Не выпускать переполненную очередь одной пачкой.
+                        due = now+len(queue)*.020
+                        for i,(_,a,d,s,t,k,p) in enumerate(queue):
+                            queue[i] = now+i*.020,a,d,s,t,k,p
+                        self.clock.last[part] = now, stamp, due
+            else:
+                self.drops[part] += len(queue)
+                self.discard(part)
+                self.net.local.pressure = now+1.1
+                if not key:
+                    return
+                due = self.clock.due(part,now,stamp)
+        if not audio and key:
+            self.net.need_key = False
+        queue.append((due,now,data,stamp,track,key,self.path))
+        self.size[part] += size
+        if part not in self.work:
+            self.work[part] = self.live.job(self.release(part))
+
+    def feed(self, data):
+        if self.player is None or self.player.done():
+            self.reader = asyncio.StreamReader(limit=16384)
+            self.player = self.live.job(self.live.play(self.reader))
+            self.player.add_done_callback(self.player_finished)
+        require(len(self.reader._buffer)+len(data)+2 <= 16384)
+        self.reader.feed_data(len(data).to_bytes(2,"big")+data)
+
+    def player_finished(self, task):
+        if not task.cancelled():
+            error = task.exception()
+            if task is self.player and error and not isinstance(error,asyncio.TimeoutError):
+                self.live.error = "Воспроизведение звука остановлено."
+                self.live.close()
+
+    async def release(self, part):
+        task = asyncio.current_task()
+        queue = self.pending[part]
+        try:
+            while queue and self.work.get(part) is task:
+                delay = queue[0][0]-time.monotonic()
+                if delay>0:
+                    await asyncio.sleep(delay)
+                    continue
+                if self.net.closed or not self.net.upstream:
+                    return
+                due,arrival,data,stamp,track,key,path = queue.popleft()
+                self.size[part] -= len(data)
+                now = time.monotonic()
+                if now-arrival>.60:
+                    self.drops[part] += 1
+                    if part == "video":
+                        self.discard(part)
+                        return
+                    continue
+                if part == "audio":
+                    if self.live.muted:
+                        self.discard(part)
+                        return
+                    self.feed(data)
+                else:
+                    self.live.preview.put(track,stamp,data,key)
+                    q = self.live.preview.queue
+                    if q.dropped or len(q.frames)>4:
+                        self.net.local.pressure = now+1.1
+                        q.dropped = False
+                    if q.need_key:
+                        self.discard(part)
+                        return
+                self.max_wait[part] = max(self.max_wait[part],round((now-arrival)*1000))
+                self.wait_total[part] += now-arrival
+                self.count[part] += 1
+                if self.delivered.get(part,(None,))[0] != path:
+                    self.first[part] = path, now
+                self.delivered[part] = path, now
+        except Exception:
+            self.live.error = "Не удалось воспроизвести трансляцию."
+            self.live.close()
+        finally:
+            if self.work.get(part) is task:
+                self.work.pop(part,None)
+
+
 class Network:
     def __init__(self, live, viewer, layers, slots, view, session):
         require(type(slots) is int and slots in CAPS and type(view) is bool and (slots or view))
@@ -581,6 +754,10 @@ class Network:
         self.interrupted = {}
         self.switches = 0
         self.promoted_parts = set()
+        self.push_capable = False
+        self.early = set()
+        self.fast_switches = 0
+        self.playout = Playout(self) if view and not live.host else None
 
     def start(self):
         if self.source:
@@ -598,11 +775,14 @@ class Network:
         self.members.clear()
 
     def detach(self):
+        if self.playout:
+            self.playout.clear()
         self.clear_spare()
         for reservation in self.reserved.values():
             reservation.close()
         self.reserved.clear()
         self.upstream = self.rx = self.broken = None
+        self.push_capable = False
         self.missing = []
         for task in self.readers.values():
             task.cancel()
@@ -784,7 +964,7 @@ class Network:
                 member.change.clear()
                 update = {} if config == previous else assignment(config)
                 if previous is None:
-                    update.update(public=self.source.public, floor=list(self.source.numbers))
+                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True)
                 first = previous is None
                 sent = time.monotonic()
                 await asyncio.wait_for(self.live.send(writer, update), 3)
@@ -893,6 +1073,7 @@ class Network:
         for reader, writer in self.primed.values():
             writer.close()
         self.primed.clear()
+        self.early.clear()
         self.backup = self.failed_spare = None
 
     def standby(self, edge):
@@ -921,12 +1102,17 @@ class Network:
                 reader, writer = await self.lobby.signal_stream(*self.lobby.known[parent])
                 if self.closed or self.preparing.get(part) is not task:
                     return
-                await self.live.send(writer, self.hello("ready-"+part, ticket=token))
+                push = self.push_capable and parent == self.root and self.view
+                prefix = "listen-" if push else "ready-"
+                await self.live.send(writer, self.hello(prefix+part, ticket=token))
                 require(await asyncio.wait_for(reader.readexactly(1),3)==b"R")
                 if self.closed or self.preparing.get(part) is not task:
                     return
                 self.primed[part] = reader, writer
                 writer = None
+                if push:
+                    self.early.add(part)
+                    return await self.monitor_push(part, token)
                 return await self.monitor_spare(part, token)
             except Exception:
                 if self.closed or self.preparing.get(part) is not task:
@@ -938,6 +1124,27 @@ class Network:
             finally:
                 if writer:
                     writer.close()
+
+    async def monitor_push(self, part, token):
+        # Единственный читатель до назначения ветви. Данные не передаём
+        # декодеру до подтверждения по управляющему каналу.
+        reader, writer = self.primed[part]
+        try:
+            last = 0.
+            while not self.closed:
+                signal = await asyncio.wait_for(reader.readexactly(1),12)
+                if signal == b"A":
+                    return True
+                now = time.monotonic()
+                require(signal == b"K" and now-last>=1)
+                last = now
+        except (OSError, EOFError, ValueError, asyncio.TimeoutError):
+            if self.preparing.get(part) is asyncio.current_task():
+                self.failed_spare = token
+                self.primed.pop(part,None)
+                self.early.discard(part)
+            writer.close()
+        return False
 
     async def monitor_spare(self, part, token):
         task = asyncio.current_task()
@@ -969,8 +1176,11 @@ class Network:
             if who not in self.reserved:
                 self.reserved[who] = Reservation(token)
 
-    async def accept_spare(self, who, part, ticket, reader, writer, task):
+    async def accept_spare(self, who, part, ticket, reader, writer, task, push=False):
         spare = self.reserved.get(who)
+        if push:
+            require(self.source and who in self.members and self.members[who].view and
+                    self.members[who].adaptive)
         require(spare and part not in spare.tasks and secrets.compare_digest(ticket, spare.token))
         require(self.source or self.allowance.allowed())
         self.lobby.guests.discard(task)
@@ -979,6 +1189,19 @@ class Network:
         try:
             writer.write(b"R")
             await asyncio.wait_for(writer.drain(), 2)
+            if push:
+                while not self.closed:
+                    try:
+                        await asyncio.wait_for(spare.promoted.wait(),RESERVE_INTERVAL)
+                    except asyncio.TimeoutError:
+                        require(not reader.at_eof() and self.reserved.get(who) is spare)
+                        writer.write(b"K")
+                        await asyncio.wait_for(writer.drain(),2)
+                    else:
+                        require(self.source and who in self.members and self.members[who].view
+                                and self.lobby.route_current() and not reader.at_eof())
+                        return
+                raise ValueError()
             last = 0.
             while not self.closed:
                 signal = await asyncio.wait_for(reader.readexactly(1),20)
@@ -1005,9 +1228,9 @@ class Network:
             await self.control(who, info, reader, writer, task)
             return
         require(set(info) == {"dist","live","part","ticket","source","format"} and identifier(info["ticket"]))
-        if part in ("ready-audio","ready-video"):
-            part = part[6:]
-            await self.accept_spare(who, part, info["ticket"], reader, writer, task)
+        if part in ("ready-audio","ready-video","listen-audio","listen-video"):
+            mode,part = part.split("-")
+            await self.accept_spare(who, part, info["ticket"], reader, writer, task, mode=="listen")
         edge = self.outputs.get(who)
         require((self.source or self.allowance.allowed()) and not self.closed)
         require(edge and part in ("audio","video") and part not in edge.tasks
@@ -1101,6 +1324,7 @@ class Network:
             require(identifier(update["public"]) and isinstance(floor, list) and len(floor)==6
                     and all(integer(n,2**64-1) for n in floor))
             self.rx = Receiver(self.context, update["public"], floor)
+            self.push_capable = update.get("pushReserve") is True
         epoch, key = update["epoch"], update["key"]
         require(integer(epoch, 0xffffffff) and epoch >= self.rx.epoch and epoch > 0
                 and (identifier(key) if self.view else key is None))
@@ -1150,7 +1374,10 @@ class Network:
         self.assign_spares(tickets)
         warm_pair = {}
         if edge and edge == self.backup and len(self.primed)==2 and not self.failed_spare:
-            warm_pair = {part:(pair,self.preparing[part]) for part,pair in self.primed.items()}
+            for part,pair in self.primed.items():
+                pushed = part in self.early
+                monitor = self.preparing.pop(part) if pushed else self.preparing[part]
+                warm_pair[part] = pair,monitor,pushed
             self.primed = {}
         self.standby(reserve)
         if level != self.selected:
@@ -1162,7 +1389,11 @@ class Network:
             task.cancel()
         self.readers.clear()
         self.live.connected.clear()
-        self.live.preview.queue.clear()
+        if self.playout:
+            if edge and edge[0] in self.lobby.known:
+                self.playout.path += 1
+            else:
+                self.playout.clear()
         self.need_key = True
         self.promoted_parts.clear()
         self.upstream, self.broken = edge, None
@@ -1183,20 +1414,24 @@ class Network:
             writer = began = None
             try:
                 promoting = bool(warm)
+                pushed = False
                 if warm:
-                    ((reader,writer),monitor),warm = warm,None
-                    # Не допускаем одновременного чтения контрольного ответа и медиа.
-                    await asyncio.gather(monitor, return_exceptions=True)
-                    if self.closed or self.readers.get(part) is not task:
-                        return
-                    writer.write(b"P")
-                    await writer.drain()
+                    ((reader,writer),monitor,pushed),warm = warm,None
+                    if pushed:
+                        require(await asyncio.wait_for(monitor,3) is True)
+                    else:
+                        # Старый ведущий или промежуточный узел ждёт подтверждения.
+                        await asyncio.gather(monitor, return_exceptions=True)
+                        if self.closed or self.readers.get(part) is not task:
+                            return
+                        writer.write(b"P")
+                        await writer.drain()
                 else:
                     reader, writer = await self.lobby.signal_stream(*self.lobby.known[parent])
                     if self.closed or self.readers.get(part) is not task:
                         return
                     await self.live.send(writer, self.hello(part, ticket=token))
-                start = await asyncio.wait_for(reader.readexactly(1), 3)
+                start = b"A" if pushed else await asyncio.wait_for(reader.readexactly(1), 3)
                 if promoting and start == b"K":
                     # Единственный ответ на проверку, уже отправленную до смены ветви.
                     start = await asyncio.wait_for(reader.readexactly(1), 3)
@@ -1205,11 +1440,11 @@ class Network:
                     return
                 if part == "video":
                     self.need_key = True
-                    self.live.preview.queue.clear()
                 if promoting:
                     self.promoted_parts.add(part)
                     if len(self.promoted_parts) == 2:
                         self.switches += 1
+                        self.fast_switches += int(pushed)
                         self.promoted_parts.clear()
                 self.live.connected.add(part)
                 began = time.monotonic()
@@ -1231,95 +1466,75 @@ class Network:
 
     async def receive(self, part, reader, writer):
         audio = part == "audio"
-        playout = None
-        if audio and self.view:
-            buffer = asyncio.StreamReader(limit=16384)
-            playout = asyncio.create_task(self.live.play(buffer))
         now = window = time.monotonic()
         recovery = AudioRecovery(now) if audio else None
         count = volume = 0
-        try:
-            while not self.closed and self.readers.get(part) is asyncio.current_task():
-                header = await asyncio.wait_for(reader.readexactly(HEADER.size), 3 if audio else 5)
-                fields = HEADER.unpack(header)
-                epoch, track, seq, stamp, key, n = fields
-                require(track <= AUDIO and audio == (track == AUDIO) and key <= 1
-                        and (n <= 1275 and not key if audio else 3 < n <= MAX_FRAME))
-                now = time.monotonic()
-                if recovery:
-                    delay = recovery.pause(now, count, window)
-                    if delay:
-                        # Держим только заголовок. После разрыва пакеты могут
-                        # прийти разом. До нового окна не читаем и не декодируем.
-                        await asyncio.sleep(delay)
-                        if self.closed or self.readers.get(part) is not asyncio.current_task():
-                            return
-                        now = time.monotonic()
-                if now-window >= 1:
-                    window, count, volume = now, 0, 0
-                count += 1
-                volume += n
-                require(count <= (100 if audio else 170) and volume <= 2800000)
-                data = await asyncio.wait_for(reader.readexactly(n+80), 3)
-                if self.closed or self.readers.get(part) is not asyncio.current_task():
-                    return
-                record = header+data
-                if epoch > self.rx.epoch:
-                    # Управление идёт отдельно от кадров и может прийти чуть позже.
-                    async def catch_up():
-                        while epoch > self.rx.epoch:
-                            await self.rx.changed.wait()
-                    await asyncio.wait_for(catch_up(), 1.5)
-                last = self.rx.last[track]
-                good = self.rx.verify(record, fields)
-                if not audio:
-                    writer.write(b"A")
-                    await writer.drain()
-                if self.closed or self.readers.get(part) is not asyncio.current_task():
-                    return
-                if not good:
+        while not self.closed and self.readers.get(part) is asyncio.current_task():
+            header = await asyncio.wait_for(reader.readexactly(HEADER.size), 3 if audio else 5)
+            fields = HEADER.unpack(header)
+            epoch, track, seq, stamp, key, n = fields
+            require(track <= AUDIO and audio == (track == AUDIO) and key <= 1
+                    and (n <= 1275 and not key if audio else 3 < n <= MAX_FRAME))
+            now = time.monotonic()
+            if recovery:
+                delay = recovery.pause(now, count, window)
+                if delay:
+                    # Держим только заголовок. После разрыва пакеты могут
+                    # прийти разом. До нового окна не читаем и не декодируем.
+                    await asyncio.sleep(delay)
+                    if self.closed or self.readers.get(part) is not asyncio.current_task():
+                        return
+                    now = time.monotonic()
+            if now-window >= 1:
+                window, count, volume = now, 0, 0
+            count += 1
+            volume += n
+            require(count <= (100 if audio else 170) and volume <= 2800000)
+            data = await asyncio.wait_for(reader.readexactly(n+80), 3)
+            if self.closed or self.readers.get(part) is not asyncio.current_task():
+                return
+            record = header+data
+            if epoch > self.rx.epoch:
+                # Управление идёт отдельно от кадров и может прийти чуть позже.
+                async def catch_up():
+                    while epoch > self.rx.epoch:
+                        await self.rx.changed.wait()
+                await asyncio.wait_for(catch_up(), 1.5)
+            last = self.rx.last[track]
+            good = self.rx.verify(record, fields)
+            if not audio:
+                writer.write(b"A")
+                await writer.drain()
+            if self.closed or self.readers.get(part) is not asyncio.current_task():
+                return
+            if not good:
+                continue
+            if self.outputs and (not self.view or (not audio and track != self.selected)):
+                if not await self.allowance.debit(len(record), False):
+                    self.configure({})
+                    self.assign_spares({})
+            self.forward(record, track, key)
+            if not self.view:
+                continue
+            if audio:
+                self.playout.put("audio", self.rx.open(record, fields))
+            elif self.selected == track:
+                if seq != last+1:
+                    self.need_key = True
+                if not key and self.need_key:
                     continue
-                if self.outputs and (not self.view or (not audio and track != self.selected)):
-                    if not await self.allowance.debit(len(record), False):
-                        self.configure({})
-                        self.assign_spares({})
-                self.forward(record, track, key)
-                if not self.view:
-                    continue
-                if audio:
-                    require(not playout.done() and len(buffer._buffer) <= 16384)
-                    if not n:
-                        buffer.feed_data(b"\0\0")
-                    else:
-                        opus = self.rx.open(record, fields)
-                        buffer.feed_data(n.to_bytes(2,"big")+opus)
-                    require(not playout.done())
-                elif self.selected == track:
-                    if seq != last+1:
-                        self.need_key = True
-                    if not key and self.need_key:
-                        continue
-                    picture = self.rx.open(record, fields)
-                    require(key == self.live.track["keyframe"](picture, self.live.fmt, 2))
-                    if key:
-                        require(struct.unpack_from("<HH",picture,6)==self.live.profiles[track][:2])
-                    self.live.preview.put(track, stamp, picture, key)
-                    q = self.live.preview.queue
-                    self.need_key = q.need_key
-                    if q.dropped or len(q.frames)>4:
-                        self.local.pressure = now+1.1
-                        q.dropped = False
-                    self.count += 1
-                    self.total += n
-                    if now-self.started >= 1:
-                        self.fps = min(120,round(self.count/(now-self.started)))
-                        self.kbps = min(50000,round(self.total*.008/(now-self.started)))
-                        self.count = self.total = 0
-                        self.started = now
-        finally:
-            if playout:
-                playout.cancel()
-                await asyncio.gather(playout, return_exceptions=True)
+                picture = self.rx.open(record, fields)
+                require(key == self.live.track["keyframe"](picture, self.live.fmt, 2))
+                if key:
+                    require(struct.unpack_from("<HH",picture,6)==self.live.profiles[track][:2])
+                self.playout.put("video",picture,stamp,track,key)
+                self.count += 1
+                self.total += n
+                if now-self.started >= 1:
+                    self.fps = min(120,round(self.count/(now-self.started)))
+                    self.kbps = min(50000,round(self.total*.008/(now-self.started)))
+                    self.count = self.total = 0
+                    self.started = now
 
     def status(self):
         data = {"relay":{"slots":self.slots, "branches":sum("video" in e.tasks for e in self.outputs.values()),

@@ -93,9 +93,11 @@ class Peer:
                 c.sync=None
             if helper:
                 await self.wait(lambda:self.live.network.rx and self.live.network.allowance.slots==1,20)
-                assert not self.live.network.rx.aead
+                assert not self.live.network.rx.aead and self.live.network.playout is None
         loaded=Path(self.live.network.offer.__code__.co_filename)
-        return hashlib.sha256(loaded.read_bytes()).hexdigest()
+        player=Path(self.live.play.__code__.co_filename)
+        assert player.parent==loaded.parent
+        return [hashlib.sha256(f.read_bytes()).hexdigest() for f in (loaded,player)]
 
     async def poll(self):
         decoder=av.CodecContext.create("vp8","r")

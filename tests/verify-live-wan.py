@@ -52,8 +52,9 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
     if candidate:
         # Все модули, которые загружаются относительно __file__, живут в каталоге
         # одноразового клиента. Установка проверяется отдельно.
-        entries["Browser/altnet-linux/air_relay.py"]=hashlib.sha256(
-            (viewer["LINUX"]/"air_relay.py").read_bytes()).hexdigest()
+        for file in ("air_relay.py","air_live.py"):
+            entries["Browser/altnet-linux/"+file]=hashlib.sha256(
+                (viewer["LINUX"]/file).read_bytes()).hexdigest()
     code=viewer["digest"](entries)
     for name in viewer["MODULES"]:
         file=viewer["LINUX"]/(name+".py")
@@ -119,7 +120,7 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
         event("distinctEndpoints",5)
         for agent in agents:
             loaded=check_reply(agent.call("start",group=group))
-            assert loaded==entries["Browser/altnet-linux/air_relay.py"]
+            assert loaded==[entries["Browser/altnet-linux/"+f] for f in ("air_relay.py","air_live.py")]
         event("verifiedActiveCode",True)
         def diagnostics():
             for i,a in enumerate(agents,1):

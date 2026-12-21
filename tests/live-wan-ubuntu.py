@@ -33,6 +33,8 @@ def gap(times):
 
 
 def check_media(report):
+    pushed,avg_a,avg_v,max_a,max_v,lost_a,lost_v,raw_a,raw_v=report["playout"]
+    assert pushed==1 and 0<=avg_a<=max_a<=600 and 0<=avg_v<=max_v<=600
     assert report["switches"]==1 and report["rx"]>65536 and report["tx"]>0
     for key in ("before","after"):
         sec,frames,hd,last,audio,gap_audio,gap_video=report[key]
@@ -55,6 +57,15 @@ async def observe(peer,slot,count):
         return (net.upstream and net.upstream[0] in peer.relays and len(net.primed)==2
                 and not net.failed_spare and net.backup[0]==peer.host
                 and len(peer.sound)>80 and len(peer.frames)>10)
+    net=peer.live.network
+    playout=net.playout
+    original=playout.put
+    arrivals={"audio":[],"video":[]}
+    def timed(part,data,*args):
+        if data:
+            arrivals[part].append((playout.path,clock()))
+        original(part,data,*args)
+    playout.put=timed
     receive=peer.live.network.receive
     async def monitored(part,reader,writer):
         try:return await receive(part,reader,writer)
@@ -67,25 +78,44 @@ async def observe(peer,slot,count):
     stage("verified relay and reserve, decoding VP8 and Opus")
     await asyncio.sleep(13)
     assert ready() and peer.promoted is None
+    assert net.early=={"audio","video"}
+    previous=playout.path
     mark=clock()
     before=sample(peer,mark)
     stage("baseline "+str(before))
     assert await slot("ready",True)
     await peer.wait(lambda:peer.promoted and peer.live.network.upstream
                     and peer.live.network.upstream[0]==peer.host,150)
-    await peer.wait(lambda:peer.frames[-1][0]>peer.promoted and peer.sound[-1]>peer.promoted,35)
+    def new_tracks():
+        return (playout.path>previous and all(playout.first.get(p,(None,))[0]==playout.path
+                for p in arrivals) and peer.frames[-1][0]>playout.first["video"][1]
+                and peer.sound[-1]>playout.first["audio"][1])
+    await peer.wait(new_tracks,35)
+    first={p:playout.first[p][1] for p in arrivals}
+    current=playout.path
     stage("both tracks promoted")
     await asyncio.sleep(26)
     end=clock()
     assert not peer.poller.done() and peer.live.network.upstream[0]==peer.host
     after=sample(peer,end)
-    def across(times):
-        cut=next(i for i,t in enumerate(times) if t>=peer.promoted)
+    assert new_tracks() and playout.path==current
+    def across(times,threshold):
+        cut=next(i for i,t in enumerate(times) if t>=threshold)
         start=max(i for i,t in enumerate(times) if t<=mark)
         return gap(times[start:cut+1])
-    hd=next((round((t-peer.promoted)*1000) for t,h in peer.frames if t>=peer.promoted and h==720),None)
+    def incoming(part):
+        events=arrivals[part]
+        at=next(t for path,t in events if path==current)
+        return across([t for path,t in events],at)
+    def average(part):
+        return round(playout.wait_total[part]*1000/playout.count[part])
+    metrics=[net.fast_switches,average("audio"),average("video"),
+             playout.max_wait["audio"],playout.max_wait["video"],
+             playout.drops["audio"],playout.drops["video"],incoming("audio"),incoming("video")]
+    hd=next((round((t-peer.promoted)*1000) for t,h in peer.frames if t>=max(first["video"],peer.promoted) and h==720),None)
     result=dict(before=before,after=after,switches=peer.live.network.switches,
-                gapAudio=across(peer.sound),gapVideo=across([t for t,h in peer.frames]),
+                playout=metrics,gapAudio=across(peer.sound,first["audio"]),
+                gapVideo=across([t for t,h in peer.frames],first["video"]),
                 rx=count("rx"),tx=count("tx"),backHD=hd if hd is not None else 0xffffffff)
     assert result["rx"]>65536 and result["tx"]>0 and result["switches"]>0
     stage("aggregate "+json.dumps(result))
@@ -126,7 +156,7 @@ async def run(cfg,root,stack):
         stage("three pinned TLS endpoints verified")
         assert await slot("go",timeout=275)
         loaded=await peer.start(group)
-        assert loaded==hashlib.sha256((LINUX/"air_relay.py").read_bytes()).hexdigest()
+        assert loaded==[hashlib.sha256((LINUX/f).read_bytes()).hexdigest() for f in ("air_relay.py","air_live.py")]
         stage("viewer joined through pinned Yggdrasil peers")
         result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx))
         assert proc.poll() is None

@@ -362,6 +362,103 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(flight.allows(96*1024))
         self.assertEqual(flight.bytes,0)
 
+    def test_adaptive_playout_clock(self):
+        c=dist.PlayoutClock()
+        self.assertAlmostEqual(c.due("audio",0,0),.10)
+        due=[c.due("audio",.003,0) for _ in range(4)]
+        self.assertTrue(all(.018<b-a<.022 for a,b in zip(due,due[1:])))
+        c.due("audio",.35,0)
+        self.assertAlmostEqual(c.target,.34)
+        for i in range(1300):
+            c.due("audio",.37+i*.02,0)
+        self.assertAlmostEqual(c.target,.08)
+        a=c.due("video",30,10)
+        b=c.due("video",30,110)
+        self.assertTrue(.096<b-a<.106)
+        self.assertEqual(c.due("video",44,121),44)
+
+    async def test_preserve_verified_audio_on_switch_and_cancel_on_exit(self):
+        tree=network()
+        tree.live.muted=False
+        tree.live.preview=viewer(0)
+        tree.live.job=asyncio.create_task
+        tree.live.connected=set()
+        tree.upstream=[uid(5),uid(6)]
+        history=[]
+        async def output(reader):
+            while True:
+                size=int.from_bytes(await reader.readexactly(2),"big")
+                history.append(await reader.readexactly(size))
+        tree.live.play=output
+        pl=tree.playout=dist.Playout(tree)
+        try:
+            pl.put("audio",b"old")
+            pl.path+=1
+            pl.put("audio",b"new")
+            self.assertFalse(history)
+            await asyncio.sleep(.2)
+            self.assertEqual(history,[b"old",b"new"])
+            self.assertEqual(pl.first["audio"][0],1)
+            pl.put("audio",b"mute")
+            pl.discard("audio")
+            tree.live.muted=True
+            pl.put("audio",b"forbidden")
+            pl.put("video",b"picture",100,2,True)
+            tree.close()
+            await asyncio.sleep(.15)
+            self.assertEqual(history,[b"old",b"new"])
+            self.assertFalse(tree.live.preview.queue.frames)
+            self.assertFalse(pl.work)
+        finally:
+            pl.clear()
+
+    async def test_playout_bounds(self):
+        tree=network()
+        tree.live.muted=False
+        tree.live.preview=viewer(0)
+        tree.live.job=asyncio.create_task
+        pl=dist.Playout(tree)
+        try:
+            for i in range(100):
+                pl.put("audio",b"x"*1275)
+            self.assertLessEqual(pl.size["audio"],16384)
+            self.assertLessEqual(len(pl.pending["audio"]),28)
+            self.assertTrue(pl.drops["audio"])
+            for i in range(3):
+                pl.put("video",b"v"*96000,i*30,0,i==0)
+            self.assertTrue(tree.need_key)
+            self.assertFalse(pl.pending["video"])
+            self.assertTrue(pl.drops["video"])
+        finally:
+            pl.clear()
+
+    async def test_new_reserve_needs_host_approval(self):
+        tree=network()
+        parent,child=uid(1),uid(2)
+        tree.members={parent:member(2),child:member()}
+        for m in tree.members.values():m.adaptive=True
+        tree.refresh()
+        ticket=tree.tickets[child]
+        src=asyncio.StreamReader()
+        dst=asyncio.StreamReader()
+        tree.live.tasks=set()
+        req=tree.hello("listen-audio",ticket=ticket)
+        with self.assertRaises(ValueError):
+            await tree.serve({"id":child},dict(req,ticket=uid(88)),src,Pipe(dst))
+        job=asyncio.create_task(tree.serve({"id":child},req,src,Pipe(dst)))
+        try:
+            self.assertEqual(await asyncio.wait_for(dst.readexactly(1),1),b"R")
+            tree.publish(5,0,False,b"secret")
+            await asyncio.sleep(.02)
+            self.assertFalse(dst._buffer)
+            tree.revoke({(parent,1)})
+            await asyncio.gather(job,return_exceptions=True)
+            self.assertFalse(dst._buffer)
+            self.assertNotIn(child,tree.outputs)
+        finally:
+            job.cancel()
+            await asyncio.gather(job,return_exceptions=True)
+
     def test_audio_burst_after_stall(self):
         guard = dist.AudioRecovery(0.)
         # Обычный всплеск без предшествующего простоя не получает отсрочку.
@@ -546,7 +643,7 @@ class Simulation(unittest.TestCase):
             endpoint.active, endpoint.source, endpoint.fmt = session, "screen","720p30"
             endpoint.profiles = live.modes(track.FORMATS[endpoint.fmt])
             endpoint.connected, endpoint.preview = set(), viewer(0)
-            endpoint.limit, endpoint.busy, endpoint.silent = 0, False, True
+            endpoint.limit, endpoint.busy, endpoint.silent, endpoint.muted = 0, False, True, False
             endpoint.play = lambda r,me=name:play(r,me)
             endpoint.network=dist.Network(endpoint,viewer,live.layers,4 if i<=80 else 0,True,session)
         root = clients[uid(0)]
