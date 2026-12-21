@@ -71,6 +71,8 @@ async def main():
     busy=False
     paused=False
     delayed=False
+    holds={}
+    arrivals={"audio":[],"video":[]}
     process=None
     async def renew():
         decoder=av.CodecContext.create('vp8','r')
@@ -146,18 +148,31 @@ async def main():
                 except ValueError:pass
                 await open_guest(dict(bad,device=peers[0]['device']))
                 if relay and idx==2:
-                    # Ограничиваем только подтверждения видео на последнем переходе.
                     receive=client.live.network.receive
+                    play=client.live.network.playout
+                    put=play.put
+                    def observe(part,data,*args):
+                        if data:arrivals[part].append(clock())
+                        put(part,data,*args)
+                    play.put=observe
                     async def constrained_branch(part,reader,writer):
+                        # Однократно задерживаем чтение очередного фрагмента,
+                        # не меняя проверку пакетов или системный маршрут.
+                        class Input:
+                            async def readexactly(self,n):
+                                data=await reader.readexactly(n)
+                                delay=holds.pop(part,0)
+                                if delay:await asyncio.sleep(delay)
+                                return data
                         if part=="audio":
-                            return await receive(part,reader,writer)
+                            return await receive(part,Input(),writer)
                         class Ack:
                             def write(self,data):self.data=data
                             async def drain(self):
                                 if delayed:await asyncio.sleep(.105)
                                 writer.write(self.data)
                                 await writer.drain()
-                        return await receive(part,reader,Ack())
+                        return await receive(part,Input(),Ack())
                     client.live.network.receive=constrained_branch
                 try:
                     await client.command('airTrackOpen',dict(live=key,action='mic'))
@@ -175,6 +190,26 @@ async def main():
             if not idx:
                 assert len(client.live.network.members if relay else client.live.sound)==2
                 await client.command('airTrackOpen',dict(live=key,action='mic'))
+        elif op=='jitter':
+            if idx!=2:return True
+            results=[]
+            for ms in (80,120,160):
+                assert client.live.network.upstream[0]==ids[1] and not holds
+                start=clock()
+                holds.update(audio=ms/1000,video=ms/1000)
+                await asyncio.sleep(.8)
+                assert not holds and client.live.network.upstream[0]==ids[1]
+                def gap(series):
+                    times=[t for t in series if start-.18<t]
+                    assert len(times)>=10
+                    return round(1000*max(b-a for a,b in zip(times,times[1:])))
+                row=dict(holdMs=ms,rawAudio=gap(arrivals["audio"]),rawVideo=gap(arrivals["video"]),
+                         audioGap=gap(sound['opus']),videoGap=gap([t for t,h in samples]))
+                assert row['rawAudio']>=ms-2 and row['rawVideo']>=ms-2
+                results.append(row)
+            assert sum(r['audioGap'] for r in results)<sum(r['rawAudio'] for r in results)
+            assert sum(r['videoGap'] for r in results)<sum(r['rawVideo'] for r in results)
+            return results
         elif op=='freeze':
             frozen=True
             await asyncio.sleep(1)
@@ -389,6 +424,9 @@ def main(out, long=False, relay=False):
             data=all_nodes('sample',seconds=seconds,busy=phase=='pressure',delay=phase=='congested')
             print(phase,data,flush=True)
             results[phase]=data
+        if relay:
+            policies["jitter"]=all_nodes("jitter")[2]
+            print("playout",policies["jitter"],flush=True)
         counted=all_nodes('freeze')
         print('Opus blocks sent / decoded:',[r[0] for r in counted],flush=True)
         assert counted[0][0]>(2350 if relay else 3500) and counted[0]==counted[1]==counted[2]

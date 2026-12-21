@@ -522,6 +522,7 @@ class Live:
         voice = self.lobby.voice
         pulse = None
         codec = voice.Opus()
+        owner = self.network
         buffer = []
         started = False
         start = time.monotonic()
@@ -535,6 +536,8 @@ class Live:
                     start = now
                 count += 1
                 check(size <= 1275 and count <= 100)
+                if owner and (owner.closed or owner.playout.player is not asyncio.current_task()):
+                    return
                 self.silent = not size
                 if not size or self.muted:
                     if size:
@@ -545,7 +548,10 @@ class Live:
                     buffer.clear()
                     started = False
                     continue
-                buffer.append(codec.decode(await asyncio.wait_for(reader.readexactly(size), 2)))
+                packet = await asyncio.wait_for(reader.readexactly(size), 2)
+                if owner and (owner.closed or owner.playout.player is not asyncio.current_task()):
+                    return
+                buffer.append(codec.decode(packet))
                 # У распределённого зрителя уже есть синхронный буфер обеих дорожек.
                 if not started and not self.network and len(buffer) < 4:
                     continue

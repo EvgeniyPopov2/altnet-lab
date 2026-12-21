@@ -626,25 +626,31 @@ class Playout:
         count, budget = (28,16384) if audio else (18,256*1024)
         due = self.clock.due(part,now,stamp)
         size = len(data)
-        if len(queue)>=count or self.size[part]+size>budget or due-now>.54:
+        if len(queue)>=count or self.size[part]+size>budget:
             if audio:
-                # Сохраняем самые свежие блоки. Память и отставание ограничены.
-                while queue and (len(queue)>=count or self.size[part]+size>budget or due-now>.54):
+                while queue and (len(queue)>=count or self.size[part]+size>budget):
                     self.size[part] -= len(queue.popleft()[2])
                     self.drops[part] += 1
-                    if due-now>.54:
-                        # Не выпускать переполненную очередь одной пачкой.
-                        due = now+len(queue)*.020
-                        for i,(_,a,d,s,t,k,p) in enumerate(queue):
-                            queue[i] = now+i*.020,a,d,s,t,k,p
-                        self.clock.last[part] = now, stamp, due
             else:
-                self.drops[part] += len(queue)
+                self.drops[part] += len(queue)+int(not key)
                 self.discard(part)
                 self.net.local.pressure = now+1.1
                 if not key:
                     return
                 due = self.clock.due(part,now,stamp)
+        if due-now>.54:
+            # Пришедшая разом серия ещё помещается в память. Сдвигаем
+            # начало показа вперёд и сохраняем зависимости между кадрами.
+            # Для Opus оставляем штатные 20 мс на блок.
+            interval = .020 if audio else min(.5/max(1,len(queue)),
+                (due-queue[0][0])/len(queue) if queue else 0.)
+            for i,(_,a,d,s,t,k,p) in enumerate(queue):
+                queue[i] = now+i*interval,a,d,s,t,k,p
+            due = now+len(queue)*interval
+            self.clock.last[part] = now,stamp,due
+            waiting = self.work.pop(part,None)
+            if waiting:
+                waiting.cancel()
         if not audio and key:
             self.net.need_key = False
         queue.append((due,now,data,stamp,track,key,self.path))

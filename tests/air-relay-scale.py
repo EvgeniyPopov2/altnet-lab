@@ -412,6 +412,27 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         finally:
             pl.clear()
 
+    async def test_burst_does_not_break_video_chain(self):
+        tree=network()
+        tree.live.muted=False
+        tree.live.preview=viewer(0)
+        tree.live.job=asyncio.create_task
+        pl=dist.Playout(tree)
+        try:
+            for i in range(10):
+                pl.put("video",bytes([i]),100*i,3,i==0)
+            for i in range(27):
+                pl.put("audio",bytes([i]))
+            for part,count in (("audio",27),("video",10)):
+                q=pl.pending[part]
+                self.assertEqual([x[2][0] for x in q],list(range(count)))
+                self.assertEqual(pl.drops[part],0)
+                self.assertTrue(all(b[0]>a[0] for a,b in zip(q,list(q)[1:])))
+                self.assertLessEqual(q[-1][0]-time.monotonic(),.541)
+            self.assertFalse(tree.need_key)
+        finally:
+            pl.clear()
+
     async def test_playout_bounds(self):
         tree=network()
         tree.live.muted=False
