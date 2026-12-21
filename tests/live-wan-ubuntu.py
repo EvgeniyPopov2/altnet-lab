@@ -232,6 +232,15 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     assert not peer.poller.done() and peer.live.network.upstream[0]==peer.host
     after=sample(peer,end)
     assert new_tracks() and playout.path==current
+    # Общий максимум включает ожидание второго зрителя. Отдельно
+    # измеряем интервал между выходами декодера вокруг первой подачи
+    # с нового пути. Это локальная оценка, синхронизация часов не нужна.
+    def boundary(times,threshold):
+        cut=next(i for i,t in enumerate(times) if t>=threshold)
+        assert cut>0
+        return round((times[cut]-times[cut-1])*1000)
+    stage("decoder boundary ms "+str([boundary(peer.sound,first["audio"]),
+        boundary([t for t,h in peer.frames],first["video"])]))
     def across(times,threshold):
         cut=next(i for i,t in enumerate(times) if t>=threshold)
         start=max(i for i,t in enumerate(times) if t<=mark)

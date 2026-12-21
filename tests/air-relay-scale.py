@@ -1197,7 +1197,29 @@ class Simulation(unittest.TestCase):
         try:
             for endpoint in clients.values():
                 endpoint.network.start()
-            await wait_for(lambda:all(len(ep.connected)==2 for ep in receivers))
+            # Два сокета могут открыться ещё со старым назначением. До
+            # единственного кадра проверяем применение плана на обоих концах
+            # каждого ребра, включая поколение ключа и маску слоёв.
+            def ready(ep):
+                net, host = ep.network, root.network
+                who = net.me
+                member = host.members.get(who)
+                if not member or not member.config or not net.rx or not net.upstream:
+                    return False
+                parent, token = net.upstream
+                if (not parent or net.rx.epoch != host.source.epoch or
+                        host.routes.get(who) != parent or host.tokens.get(who) != token or
+                        member.config["quality"] != net.selected or len(ep.connected) != 2):
+                    return False
+                edge = clients[parent].network.outputs.get(who)
+                if edge is None or edge.token != token:
+                    return False
+                return ((parent == host.me or
+                         host.members[parent].config["children"].get(who) == [token, edge.mask])
+                        and all(p in edge.tasks and (token, p) in net.online
+                                for p in ("audio", "video")))
+
+            await wait_for(lambda:all(len(ep.connected)==2 if pair else ready(ep) for ep in receivers))
             if pair:
                 watcher=clients[uid(3)]
                 net=watcher.network
@@ -1306,9 +1328,7 @@ class Simulation(unittest.TestCase):
                 clients[name].close()
             survivors = [ep for ep in receivers if ep.active]
             await wait_for(lambda:len(root.network.members)==total-4 and
-                all(ep.network.rx and ep.network.rx.epoch==root.network.source.epoch
-                    and ep.network.upstream and ep.network.upstream[0]==root.network.routes[ep.network.me]
-                    and len(ep.connected)==2 for ep in survivors))
+                all(ready(ep) for ep in survivors))
             self.assertGreater(root.network.source.epoch,old_epoch)
             self.assertTrue(set(first).isdisjoint(root.network.outputs))
             before = len(audio)
