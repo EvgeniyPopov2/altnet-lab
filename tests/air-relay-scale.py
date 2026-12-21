@@ -168,6 +168,39 @@ class Security(unittest.IsolatedAsyncioTestCase):
         tree.refresh()
         self.assertEqual(tree.routes[uid(2)],tree.root)
 
+    def test_parallel_capacity_on_replan(self):
+        from random import Random
+        g=Random(55009)
+        trials=active=0
+        for count in [1,2,3,4,5,8,11,24,128,256]:
+            for _run in range(10):
+                t=network()
+                for i in range(1,count+1):
+                    slots=g.choice([0,0,0,2,4])
+                    node=t.members[uid(i)]=member(slots,not slots or bool(g.randrange(2)),g.randrange(5))
+                    node.adaptive=True
+                    node.parallel=not slots
+                for _ in range(12):
+                    t.refresh()
+                    self.assertLessEqual(len(t.outputs)+len(t.reserved),dist.ROOTS)
+                    for who,m in t.members.items():
+                        config=m.config
+                        self.assertLessEqual(len(config["children"])+len(config["warm"]),m.slots)
+                        if who in t.twins:
+                            parent,ticket=t.twins[who]
+                            self.assertEqual(len({parent,t.routes[who],t.root}),3)
+                            self.assertNotEqual(t.spares.get(who),parent)
+                            self.assertEqual(t.routes[parent],t.root)
+                            self.assertEqual(t.routes[t.routes[who]],t.root)
+                            self.assertEqual(t.members[parent].config["children"][who],[ticket,1<<config["quality"]])
+                            m.paired=ticket
+                            active+=1
+                        m.slots=g.randint(0,m.maximum)
+                        m.grade=g.randrange(4)
+                    trials+=1
+        self.assertEqual(trials,1200)
+        self.assertGreater(active,0)
+
     def test_many(self):
         tree = network()
         tree.members = {uid(i):member(4 if i<=80 else 0, True, i%5) for i in range(1,257)}
@@ -803,11 +836,20 @@ class Simulation(unittest.TestCase):
                 for helper in receivers[:2]:
                     self.assertIsNone(helper.network.rx.aead)
                 got=[]
+                silence=asyncio.Event()
                 original=net.playout.put
-                def collect(part,*args):
-                    got.append(part)
-                    original(part,*args)
+                def collect(part,data,*args):
+                    # Во время ожидания сеть также передаёт пустые блоки тишины.
+                    # Считаем только тестовую речь и изображения.
+                    if data:
+                        got.append(part)
+                    elif part=="audio":
+                        silence.set()
+                    original(part,data,*args)
                 net.playout.put=collect
+                root.network.publish(5,0,False,b"")
+                await asyncio.wait_for(silence.wait(),3)
+                self.assertFalse(got)
                 frame=b"\x10\x00\x00\x9d\x01\x2a"+dist.struct.pack("<HH",1280,720)+b"x"*4096
                 root.network.publish(0,123,True,frame)
                 root.network.publish(5,0,False,b"audio")
