@@ -104,19 +104,24 @@ async def single_loss(peer,slot,ramp):
                 and net.second[0] in peer.relays and len(net.online)==4
                 and len(net.primed)==2 and not net.failed_spare and net.backup[0]==peer.host
                 and net.parallel_bytes and net.late_bytes and len(peer.sound)>180 and len(peer.frames)>15)
+    # Только в сравнительном тесте A регистрирует ранние предупреждения
+    # с момента подключения, но до начала опыта не отправляет их ведущему.
+    # Обычный аварийный переход, проверка пакетов и квоты действуют всегда.
+    prior_signals=0
+    if ramp is not None:
+        detect=net.risk
+        def observe_only(now):
+            nonlocal prior_signals
+            if detect(now):
+                prior_signals+=1
+                if prior_signals==1:stage("early warning during reference")
+            return []
+        net.risk=observe_only
     await peer.wait(paired,115)
     # Считаем только события после подтверждения мест и обеих ветвей.
     # До этого у подключения могут быть собственные аварийные переходы.
     offset=(net.switches,net.fast_switches,net.handoffs) if ramp is not None else (0,0,0)
     stage("prior switches, pushed, handoffs "+str(offset))
-    # В контрольном интервале A не отправляет предупреждения, как в
-    # --ramp --reference на ВМ. Без этого сеть может сама переключить
-    # путь до начала опыта. При реальном отказе контроль не засчитывается.
-    if ramp is not None:
-        assert net.predict
-        net.predict=False
-        net.trends.clear()
-        stage("reference window without prediction")
     split=await measure_split(peer,slot)
     assert paired() and (net.switches,net.fast_switches,net.handoffs)==offset
     second=net.second
@@ -125,8 +130,11 @@ async def single_loss(peer,slot,ramp):
     a,v=peer.sound[-1],peer.frames[-1][0]
     assert await slot("paired",True)
     if ramp is not None:
-        assert not net.predict and not ramp and not net.trends and paired()
-        net.predict=True
+        assert net.predict and not ramp and paired()
+        stage("warnings observed before measurement "+str(prior_signals))
+        net.trends.clear()
+        del net.risk
+        assert net.risk==detect
         ramp.update(token=net.upstream[1],steps=0,deadline=clock()+8)
         mark=clock()
     await peer.wait(lambda:net.handoffs==offset[2]+1 and net.upstream==second and not net.second,40)
