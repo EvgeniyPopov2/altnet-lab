@@ -16,9 +16,11 @@ type Props = {
   resources?: { path: string; mime: string; data: string }[];
   pagePath?: string;
   className?: string;
+  autoplay?:boolean;
+  onEnded?:()=>void;
   movie?: {start:number;duration:number;progress:(at:number)=>void};
 };
-export default function LocalSiteFrame({ html, paths, fragment, title, frameRef, resources, pagePath, className, assetCount, loadMedia, movie }: Props) {
+export default function LocalSiteFrame({ html, paths, fragment, title, frameRef, resources, pagePath, className, assetCount, loadMedia, movie, autoplay, onEnded }: Props) {
   const [src, setSrc] = useState("");
   const [error, setError] = useState(false);
   const pathKey = JSON.stringify(paths);
@@ -26,14 +28,16 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
     if(!movie || loadMedia?.film?.id!==0 || assetCount!==1)return;
     const receive=(event:MessageEvent)=>{
       if(!event.source || event.source!==frameRef.current?.contentWindow || event.origin!=="null" ||
-          event.data?.type!=="altnet.movie-progress" || event.data.id!==0)return;
+          event.data?.id!==0)return;
+      if(event.data.type==="altnet.media-ended"){onEnded?.();return;}
+      if(event.data.type!=="altnet.movie-progress")return;
       const {at,ended}=event.data;
       if(!Number.isFinite(at)||at<=0||at>movie.duration+.3||typeof ended!=="boolean")return;
       movie.progress(ended?movie.duration:Math.min(movie.duration,at));
     };
     window.addEventListener("message",receive);
     return ()=>window.removeEventListener("message",receive);
-  },[assetCount,frameRef,loadMedia,movie]);
+  },[assetCount,frameRef,loadMedia,movie,onEnded]);
   useEffect(() => {
     if (!loadMedia || !assetCount) return;
     let live = true;
@@ -117,7 +121,13 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
       if (at !== undefined) {
         if (!Number.isFinite(at) || at < 0 || at > 86400) return;
         const quality=event.data.quality;
-        times.set(id,{at,playback:playbackState(event.data),quality:Number.isInteger(quality) && quality>=0 && quality<3 ? quality : -1});
+        const playback=playbackState(event.data);
+        if(loadMedia!.privateVideo){
+          const {sound,subtitles}=event.data;
+          if(Number.isInteger(sound)&&sound>=0&&sound<4)playback.sound=sound;
+          if(Number.isInteger(subtitles)&&subtitles>=0&&subtitles<4)playback.subtitles=subtitles;
+        }
+        times.set(id,{at,playback,quality:Number.isInteger(quality) && quality>=0 && quality<(loadMedia!.privateVideo?5:3) ? quality : -1});
       } else {
         readers.get(id)?.dispose();
         readers.delete(id);
@@ -156,6 +166,7 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
       e.currentTarget.contentWindow?.postMessage({type:"altnet.private-play"},"*");
     }:movie?e=>{
       e.currentTarget.contentWindow?.postMessage({type:"altnet.movie-position",at:movie.start},"*");
+      if(autoplay)e.currentTarget.contentWindow?.postMessage({type:"altnet.private-play"},"*");
     }:undefined} sandbox="allow-scripts" srcDoc={src} className={className ?? "w-full h-[70vh] bg-white"} />
   ) : (
     <p role="status">Открываем страницу…</p>

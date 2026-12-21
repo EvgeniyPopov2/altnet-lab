@@ -55,6 +55,7 @@ class Policy(unittest.TestCase):
             self.assertEqual(heights(cores=cores, ram=ram), levels)
 
     def test_source_and_ceiling(self):
+        self.assertEqual(heights(w=3840,h=2160,ceiling=2160),[360,1080,2160])
         self.assertEqual(heights(h=480), [360, 480])
         self.assertEqual(heights(w=321, h=181), [180])
         self.assertEqual(heights(ceiling=360), [360])
@@ -71,7 +72,7 @@ class Policy(unittest.TestCase):
             with self.assertRaises(enc.Rejected):
                 heights(**where)
         for override in [dict(container='url'), dict(size=enc.LIMIT+1), dict(size=True),
-                         dict(budget=-1), dict(ceiling=2160)]:
+                         dict(budget=-1), dict(ceiling=4320)]:
             with self.assertRaisesRegex(enc.Rejected, 'invalid'):
                 enc.Encoder(dict(size=3, container='mp4', budget=enc.LIMIT, ceiling=720) | override)
 

@@ -183,16 +183,29 @@ def video(q,client):
    return buf if binary else json.loads(buf)
   try:
    assert step(dict(kind="clip",receive=False,size=1))["ok"]
-   for encoded in result["data"]["checked"]:
+   for index,encoded in enumerate(result["data"]["checked"]):
     chunk=base64.b64decode(encoded)
     assert len(chunk)<8*196608 and step(dict(n=len(chunk)),chunk)["ok"]
+    if q.get("mode")=="mkv" and index==1:
+     length=step(dict(phase="poll",text=True))["size"]
+     data=step(dict(phase="read"))
+     assert len(data)==length and "Эфир AltNet" in data.decode() and b"<i>" not in data
+     checked.append(dict(subtitles=True))
+     continue
     length=step(dict(phase="poll"))["size"]
     data=step(dict(phase="read"))
     assert len(data)==length and data.startswith(b"\x1aE\xdf\xa3")
     decoded=subprocess.check_output(["ffprobe","-v","error","-count_frames","-show_entries",
-         "stream=codec_type,nb_read_frames","-of","json","pipe:0"],input=data,timeout=30)
+         "stream=codec_type,width,height,nb_read_frames","-of","json","pipe:0"],input=data,timeout=30)
     frames={s["codec_type"]:int(s["nb_read_frames"]) for s in json.loads(decoded)["streams"]}
-    assert frames["video"]>0 and frames["audio"]>0
+    assert frames["audio"]>0
+    if q.get("mode")=="mp3":assert "video" not in frames
+    else:assert frames["video"]>0
+    if q.get("mode")=="mkv":
+     rows=json.loads(decoded)["streams"]
+     assert rows[0]["width"]==3840 and rows[0]["height"]==2160 and len(rows)==3
+     assert all(x["codec_type"]=="audio" and int(x["nb_read_frames"])>0 for x in rows[1:])
+     frames.update(height=2160,width=3840,audioTracks=2)
     checked.append(frames)
   finally:p.terminate()
  assert len(checked)==2 and not store.ROOT.exists()
@@ -239,10 +252,11 @@ with subprocess.Popen(["./node","codec.cjs"],stdin=subprocess.PIPE,stdout=subpro
  assert proc.wait(timeout=15)==0
 """
 
-def main(out,big=False,video=False):
+def main(out,big=False,video=False,mode="test"):
+    assert mode in ("test","mkv","mp3")
     assert not (big and video)
     manifest=json.loads((out/"manifest.json").read_text())
-    report=out/("video-ygg.json" if video else "linked-ygg.json")
+    report=out/(mode+"-ygg.json" if mode!="test" else "video-ygg.json" if video else "linked-ygg.json")
     assert __debug__ and not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
         path=Path(d)
@@ -283,7 +297,7 @@ def main(out,big=False,video=False):
             assert expect(agents[j].read(),j,mode)
         for i in range(3):assert cmd(i,"write")
         if video:
-            movie=out/"fixture/test.film"
+            movie=out/{"test":"fixture/test.film","mkv":"media-fixture1/mkv.film","mp3":"media-fixture3/mp3.film"}[mode]
             assert movie.is_file() and not movie.is_symlink() and movie.stat().st_size<16*1024**2
             with connections[0].open_sftp() as files:files.put(str(movie),homes[0]+"/test.film")
         if big or video:obj=cmd(0,"prepare",video=video)
@@ -302,7 +316,7 @@ def main(out,big=False,video=False):
             assert size==expect(agents[1].read(),1,"keep")
             agents[1].send(dict(op="serveVideo",local=ips[1],peer=ips[2],**data))
             assert agents[1].read()==17938
-            checks["video"]=cmd(2,"play",local=ips[2],peer=ips[1],**data)
+            checks["video"]=cmd(2,"play",local=ips[2],peer=ips[1],mode=mode,**data)
             assert expect(agents[1].read(),1,"serveVideo")
             print("Checked video",checks["video"],flush=True)
         for agent in agents:agent.send(dict(op="scan"))
@@ -346,4 +360,5 @@ def main(out,big=False,video=False):
     print(checks)
 
 if __name__=="__main__":
-    main(Path(sys.argv[1]).resolve(strict=True),"--large" in sys.argv[2:],"--video" in sys.argv[2:])
+    mode=next((x for x in ("mkv","mp3") if "--"+x in sys.argv[2:]),"test")
+    main(Path(sys.argv[1]).resolve(strict=True),"--large" in sys.argv[2:],mode!="test" or "--video" in sys.argv[2:],mode)

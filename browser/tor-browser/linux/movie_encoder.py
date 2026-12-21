@@ -17,7 +17,8 @@ MIB = 1024**2
 LIMIT = 1024*MIB
 CHUNK = 2*MIB
 # Публикация кодируется один раз. Сохраняем полосу звука при любом разрешении.
-RATES = {360: 465, 720: 1440, 1080: 3150}
+RATES = {360: 465, 720: 1440, 1080: 3150, 2160: 10500}
+MUSIC=("mp3","ogg","opus","flac","m4a","wav","aac")
 
 
 def index_space(duration):
@@ -73,9 +74,12 @@ def pick(width, height, duration, cores, total_mem, budget, ceiling):
     require(2 <= width <= 8192 and 2 <= height <= 8192 and width*height <= 34_000_000)
     require(2 <= duration <= 86400 and math.isfinite(duration))
     cap = 360 if cores < 2 or total_mem < 1400*MIB else 720 if cores < 4 or total_mem < 3000*MIB else 1080
+    ultra=ceiling==2160 and height>=2160 and cores>=4 and total_mem>=3000*MIB
+    if ultra:cap=2160
     levels = []
     left = budget
     for target, rate in RATES.items():
+        if ultra and target==720:continue
         if target > min(cap, ceiling):
             break
         h = min(height, target)//2*2
@@ -109,9 +113,11 @@ def sandbox(tool):
 
 
 def input_args(container):
-    require(container in ("webm", "mp4"))
-    args = ["-protocol_whitelist", "file", "-f", "matroska" if container=="webm" else "mov"]
-    if container=="mp4":
+    formats={"webm":"matroska","mkv":"matroska","mp4":"mov","avi":"avi","mp3":"mp3",
+             "flac":"flac","m4a":"mov","wav":"wav","ogg":"ogg","opus":"ogg","aac":"aac"}
+    require(container in formats)
+    args = ["-protocol_whitelist", "file", "-f", formats[container]]
+    if container in ("mp4","m4a"):
         args += ["-enable_drefs", "0", "-use_absolute_path", "0"]
     return args+["-i", "/proc/self/fd/0"]
 
@@ -151,7 +157,7 @@ class Encoder:
         self.ceiling = msg["ceiling"]
         quota = msg["budget"]
         require(type(self.size) is int and 0 < self.size <= LIMIT)
-        require(self.container in ("mp4", "webm") and self.ceiling in RATES)
+        require(self.container in ("mp4","webm","mkv","avi",*MUSIC) and self.ceiling in RATES)
         require(type(quota) is int and 0 <= quota <= LIMIT)
         require(all(os.access("/usr/bin/"+name, os.X_OK) for name in ("bwrap", "ffmpeg", "ffprobe")), "tools")
         self.memory = available()
@@ -170,9 +176,10 @@ class Encoder:
         self.cpus = None
         self.overall = 0
         self.read_index = 0
+        self.checked = None
 
     def push(self, data):
-        require(not self.levels and 0 < len(data) <= CHUNK and self.source.tell()+len(data) <= self.size)
+        require(not self.levels and self.checked is None and 0 < len(data) <= CHUNK and self.source.tell()+len(data) <= self.size)
         require(shutil.disk_usage("/dev/shm").free > len(data)+32*MIB and available() > 384*MIB, "space")
         self.source.write(data)
 
@@ -194,7 +201,12 @@ class Encoder:
         args = sandbox("ffmpeg")+["-nostdin", "-y", "-nostats", "-progress", "pipe:2",
                                   "-filter_threads", "1", "-threads", str(threads)]
         args += input_args(self.container)
-        args += ["-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1",
+        if self.container in MUSIC:
+            args+=["-map","0:a:0","-vn","-sn","-dn","-map_metadata","-1","-map_metadata:s","-1","-map_chapters","-1",
+                   "-reserve_index_space",str(index_space(self.duration)),"-c:a","libopus","-ac","2","-ar","48000",
+                   "-b:a","160k","-fflags","+bitexact","-f","webm","/proc/self/fd/1"]
+        else:
+            args += ["-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1",
                  "-vf", filters, "-pix_fmt", "yuv420p", "-c:v", "libvpx-vp9", "-threads", str(threads),
                  "-deadline", "good", "-cpu-used", "4", "-lag-in-frames", "0",
                  "-row-mt", "1", "-tile-columns", "1" if level["height"] >= 720 else "0",
@@ -211,8 +223,33 @@ class Encoder:
     def poll(self):
         if not self.levels:
             require(self.source.tell()==self.size)
-            w,h,self.duration,self.fps = inspect(self.source,self.container)
-            self.levels = pick(w,h,self.duration,self.cores,self.memory,self.budget,self.ceiling)
+            if self.container in MUSIC or self.container in ("mkv","avi"):
+                sys.path.insert(0,str(Path(__file__).resolve().parent))
+                from document_cdr import stream_scan,tracks
+                self.source.flush()
+                # Проверка больших файлов не должна блокировать опрос и отмену из интерфейса.
+                if self.checked is None:
+                    import threading
+                    from concurrent.futures import Future
+                    self.checked=Future()
+                    def scan_source():
+                        try:
+                            with open(f"/proc/self/fd/{self.source.fileno()}","rb") as copy:
+                                stream_scan(copy)
+                            self.checked.set_result(True)
+                        except Exception:
+                            self.checked.set_result(False)
+                    threading.Thread(target=scan_source,daemon=True).start()
+                if not self.checked.done():return {"checking":True}
+                require(self.checked.result(),"scan")
+            if self.container in MUSIC:
+                _,_,self.duration,_=tracks(self.source,self.container)
+                require(2<=self.duration<=14400)
+                self.fps=1
+                self.levels=[dict(width=0,height=0,rate=160)]
+            else:
+                w,h,self.duration,self.fps = inspect(self.source,self.container)
+                self.levels = pick(w,h,self.duration,self.cores,self.memory,self.budget,self.ceiling)
             self.caps = parallel_limits(self.levels,self.duration,self.cores,self.budget)
             self.pending = list(range(len(self.levels)))
             self.files = [None]*len(self.levels)

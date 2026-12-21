@@ -1,3 +1,4 @@
+import {MediaDoors,type MediaTab} from "./MediaShelf";
 import { useState } from "react";
 import {receivedBoard} from "../core/communities/useChannels";
 import {CommunityCard,CommunityEditor} from "./Community";
@@ -42,8 +43,8 @@ function Examples({ servers, onOpenServer }: { servers: { id: string }[]; onOpen
   </section>;
 }
 
-type DiscoverProps={hub:Communities;demo:{id:string}[];onOpenServer:(id:string)=>void;openProfile:()=>void};
-export default function ExploreDiscover({hub,demo,onOpenServer,openProfile}:DiscoverProps){
+type DiscoverProps={onMedia?:(tab:MediaTab)=>void;hub:Communities;demo:{id:string}[];onOpenServer:(id:string)=>void;openProfile:()=>void};
+export default function ExploreDiscover({hub,demo,onMedia,onOpenServer,openProfile}:DiscoverProps){
   const [query,search]=useState(""),[category,choose]=useState(""),[mine,onlyMine]=useState(false);
   const [creating,create]=useState(false),[error,fail]=useState(false);
   const {owner,rows}=hub;
@@ -60,6 +61,7 @@ export default function ExploreDiscover({hub,demo,onOpenServer,openProfile}:Disc
       <div><h1>Путешествия</h1><p>Сообщества из подписанных карточек · {hub.profile==="fast"?"Быстрый":"Анонимный"} профиль</p></div>
       {owner.primary&&<button type="button" className="cm-btn cm-primary" data-community-create aria-expanded={creating} onClick={()=>create(!creating)}><Plus size={16}/>Создать сообщество</button>}
     </div>
+    {onMedia&&<MediaDoors open={onMedia}/>}
     {creating&&owner.primary&&<CommunityEditor key={owner.revision} owner={owner} profile={hub.profile}
       cancel={()=>create(false)} done={id=>{create(false);if(id)onOpenServer(id);}}/>}
     {hub.error&&<p role="alert">Список серверов недоступен. <button className="an-text-action" onClick={hub.retry}>Повторить</button></p>}

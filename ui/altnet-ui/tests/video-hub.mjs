@@ -10,7 +10,7 @@ const client=await chromium.launch(process.env.DESIGN_BROWSER?{executablePath:pr
 const errors=[];
 const profiles=[];
 const clips=await Promise.all(["Звук северного ветра","Свет на орбите","Дневник экспедиции","Архитектура звука","Письма с Луны","Карта далёких миров"].map(async(title,i)=>({
-  title,cid:CID.createV1(0x71,await sha256.digest(new TextEncoder().encode("alt-test-"+i))).toString()
+  title,kind:i%3===0?"music":i%3===1?"short":"film",cid:CID.createV1(0x71,await sha256.digest(new TextEncoder().encode("alt-test-"+i))).toString()
 })));
 try {
   for(const [i,name] of ["Маяк","Север","Орбита"].entries()){
@@ -62,6 +62,50 @@ try {
   await p.locator('[data-video-follow="'+c.card.id+'"]').click();
   await p.locator('[data-video-follow][aria-pressed=true]').waitFor();
   await tab("Подписки");await count(3);
+  await tab("Музыка");
+  assert.equal(await p.locator(".ms-item").count(),2);
+  await p.getByRole("button",{name:"Мои подписки",exact:true}).click();
+  assert.equal(await p.locator(".ms-item").count(),1);
+  await p.locator(".ms-add summary").first().click();
+  await p.getByLabel("Название нового плейлиста").first().fill("Север ночью");
+  await p.getByRole("button",{name:"Создать и добавить"}).first().click();
+  await p.locator(".ms-add [aria-pressed=true]").first().waitFor();
+  await tab("Клипы");
+  assert.equal(await p.locator(".ms-reels .ms-item").count(),2);
+  await p.locator(".ms-add summary").first().click();
+  await p.locator(".ms-add button").first().click();
+  await p.locator(".ms-add [aria-pressed=true]").first().waitFor();
+  await tab("Плейлисты");
+  await p.getByText("Север ночью · 2").waitFor();
+  await p.getByRole("button",{name:"Выше"}).nth(1).click();
+  await p.locator(".ms-item").first().getByText("Письма с Луны").waitFor();
+  await p.getByText("Ссылки из других сервисов",{exact:false}).click();
+  await p.getByLabel("Ссылка на медиа").fill("https://youtu.be/AbC1234_uYX?si=private");
+  await p.getByLabel("Название ссылки").fill("Избранное с YouTube");
+  await p.locator(".ms-add form button").last().click();
+  await p.getByText("Избранное с YouTube",{exact:false}).first().waitFor();
+  assert(!await p.evaluate(()=>Object.values(localStorage).some(x=>typeof x==="string"&&/Север ночью|AbC1234_uYX|Избранное с YouTube/.test(x))));
+  await p.locator('.an-rail-link[aria-label="Путешествия"]').click();
+  await p.locator(".ms-doors button").last().click();
+  await p.getByText("Север ночью · 2").waitFor();
+  await p.locator(".ms-item").first().getByText("Письма с Луны").waitFor();
+  await tab("Музыка");
+  for(const [width,height] of [[1380,900],[390,844],[320,680]]){
+    await p.setViewportSize({width,height});
+    await p.locator(".ms-feature").waitFor();
+    await p.evaluate(()=>document.fonts.ready);
+    await p.waitForTimeout(220);
+    assert(await p.locator(".vh-page").evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1),"Музыка "+width);
+    if(shots)await p.screenshot({path:join(shots,"music-"+width+".png"),animations:"disabled"});
+  }
+  await p.setViewportSize({width:1380,height:940});
+  await p.locator('.an-rail-link[aria-label="Браузер .alt"]').click();
+  await p.locator(".ms-launch button").first().waitFor();
+  if(shots)await p.screenshot({path:join(shots,"browser-media.png")});
+  await p.locator(".ms-launch button").first().click();
+  await p.getByText("Открыть во вкладке Tor").waitFor();
+  await p.evaluate(()=>{location.hash="#section/video";});
+  await p.locator("[data-video-open]").first().waitFor();
   await tab("Для вас");
   assert.equal(await p.locator("[data-video-open]").first().getAttribute("data-video-open"),clips[3].cid);
   await p.getByRole("searchbox").fill("Луны");await count(1);

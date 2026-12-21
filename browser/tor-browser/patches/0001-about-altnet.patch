@@ -1148,7 +1148,7 @@ new file mode 100644
 index 0000000..15e7915
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecords.sys.mjs
-@@ -0,0 +1,2467 @@
+@@ -0,0 +1,2489 @@
 +/* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 +import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 +import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
@@ -2476,7 +2476,7 @@ index 0000000..15e7915
 +  if(!/^[a-f0-9]{64}$/.test(id))throw Error();
 +  let job=fileFlow;
 +  if(phase==="open"){
-+    if(job||!(receive?["txt","webm","film"]:["txt","mp4","webm","clip"]).includes(kind)||
++    if(job||!(receive?["txt","webm","film"]:["txt","mp4","webm","mkv","avi","mp3","flac","m4a","wav","ogg","opus","aac","clip"]).includes(kind)||
 +      (kind==="clip"&&size!==1)||typeof receive!=="boolean"||
 +      !Number.isSafeInteger(size)||size<=0||size>3*1024**3||
 +      (receive&&!/^cidv1-sha256-[a-f0-9]{64}$/.test(cid)))throw Error();
@@ -2505,14 +2505,14 @@ index 0000000..15e7915
 +      watch();
 +      guard();
 +      await job.proc.stdin.write(JSON.stringify({kind,size,receive,cid:receive?cid:undefined,
-+        vod:!receive&&value.vod===true&&["webm","mp4"].includes(kind)})+"\n");
++        vod:!receive&&value.vod===true&&kind!=="txt"&&kind!=="clip"})+"\n");
 +    }else if(phase==="write"){
 +      if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<1||bytes.byteLength>1572864)throw Error();
 +      await job.proc.stdin.write(JSON.stringify({n:bytes.byteLength})+"\n");
 +      await writeTransferInput(job.proc,bytes,guard);
 +    }else{
 +      if(!["read","save","poll"].includes(phase))throw Error();
-+      await job.proc.stdin.write(JSON.stringify({phase})+"\n");
++      await job.proc.stdin.write(JSON.stringify(phase==="poll"&&value.text===true?{phase,text:true}:{phase})+"\n");
 +    }
 +    const result=await movieReply(job.proc,phase==="read");
 +    guard();
@@ -2755,8 +2755,8 @@ index 0000000..15e7915
 +  const panel=msg.target,inner=msg.data.inner,win=panel.ownerDocument.defaultView;
 +  if(op==="start"){
 +    if(movieJob || !msg.data.gesture || Services.focus.activeWindow!==win ||
-+       !/^[a-f0-9]{32}$/.test(key) || !["mp4","webm"].includes(value?.container) ||
-+       ![360,720,1080].includes(value.ceiling) || !Number.isSafeInteger(value.size) ||
++       !/^[a-f0-9]{32}$/.test(key) || !["mp4","webm","mkv","avi","mp3","ogg","opus","flac","m4a","wav","aac"].includes(value?.container) ||
++       ![360,720,1080,2160].includes(value.ceiling) || !Number.isSafeInteger(value.size) ||
 +       value.size<1 || value.size>2**30 || !Number.isSafeInteger(value.budget) ||
 +       value.budget<0 || value.budget>2**30)throw Error();
 +    const profile=selectedProfile();
@@ -3523,6 +3523,26 @@ index 0000000..15e7915
 +  }finally{checkingFinger=false;}
 +}
 +
++// Только явный переход из доверенной панели в обычную вкладку системного Tor.
++// Частный SOCKS профиля, рассчитанный на onion, не является выходом в интернет.
++function mediaTab(msg,changes){
++  const panel=msg.target,win=panel.ownerDocument.defaultView;
++  if(Services.appinfo.OS!=="Linux"||msg.data.gesture!==true||Services.focus.activeWindow!==win||
++      owners.get(win)!==panel||confirmedViewerProfile()!=="anon"||!securityOwner(panel,msg.data.inner)||
++      !Array.isArray(changes)||changes.length!==1||changes[0]?.op!=="start")throw Error();
++  const url=changes[0].key;
++  if(typeof url!=="string"||url.length>320||!/^[!-~]+$/.test(url)||
++      !/^https:\/\/(?:www\.youtube\.com\/(?:watch\?v=[\w-]{11})?|www\.tiktok\.com\/(?:@[\w.-]{1,48}\/video\/\d{8,26})?|soundcloud\.com\/(?:[\w-]{1,100}\/(?:sets\/)?[\w-]{1,140})?|www\.twitch\.tv\/(?:videos\/\d{1,20}|[\w]{2,36})?|vkvideo\.ru\/(?:video-?\d+_\d+)?|music\.yandex\.ru\/(?:album\/\d+(?:\/track\/\d+)?)?)$/.test(url))throw Error();
++  const prefs=Services.prefs;
++  if(prefs.getIntPref("network.proxy.type")!==1||prefs.getStringPref("network.proxy.socks")!=="127.0.0.1"||
++     prefs.getIntPref("network.proxy.socks_port")!==9050||prefs.getIntPref("network.proxy.socks_version")!==5||
++     !prefs.getBoolPref("network.proxy.socks_remote_dns")||prefs.getStringPref("network.proxy.ssl","")||
++     prefs.getStringPref("network.proxy.http","")||prefs.getBoolPref("network.proxy.failover_direct",false)||
++     prefs.getStringPref("network.proxy.no_proxies_on","").split(/[\s,]+/).some(x=>!["","localhost","127.0.0.1","::1","[::1]"].includes(x)))throw Error();
++  win.openWebLinkIn(url,"tab",{allowInheritPrincipal:false,triggeringPrincipal:Services.scriptSecurityManager.createNullPrincipal({})});
++  return [true];
++}
++
 +const listenRecords = async msg => {
 +  const inner = msg.data?.inner, id = msg.data?.id;
 +  if (!Number.isSafeInteger(id)) return;
@@ -3555,6 +3575,8 @@ index 0000000..15e7915
 +      reply = {inner,id,ok:true,value:await contactAttachment(msg,changes)};
 +    } else if (role === "panel" && bucket === "document-cdr") {
 +      reply = {inner,id,ok:true,value:await documentCdr(msg,changes)};
++    } else if (role === "panel" && bucket === "media-tab") {
++      reply={inner,id,ok:true,value:mediaTab(msg,changes)};
 +    } else if (role === "panel" && bucket === "movie-encoder") {
 +      reply = {inner,id,ok:true,value:await movieEncode(msg,changes)};
 +    } else if (role === "panel" && bucket === "media-storage") {

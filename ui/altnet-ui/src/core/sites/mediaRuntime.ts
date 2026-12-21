@@ -36,8 +36,11 @@ export const MEDIA_RUNTIME = String.raw`(() => {
       button.className = "alt-media-load";
       button.textContent = target instanceof HTMLAudioElement ? "▶ Включить аудио" : "▶ Включить видео";
       const streamable = player && target instanceof HTMLVideoElement && typeof MediaSource !== "undefined";
-      let level, stream, buffer, objectUrl, failed = false, started = false, full = false, resume = 0;
+      let level, sound, text, stream, buffer, objectUrl, failed = false, started = false, full = false, resume = 0;
       // Одна заявка за раз. Измеряем ожидание вместе с проверкой CID и сборкой фрагмента.
+      const stage=target.getAttribute("class")==="an-stage";
+      const toolbar=stage&&document.querySelector(".an-tools");
+      let changing=false, cueTrack;
       const events = ["seeking","timeupdate","waiting","play","pause","ratechange"];
       let launchTimer, stalled = false;
       const showQuality = () => {
@@ -70,7 +73,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         button.textContent = "Загружаем…";
         target.setAttribute("aria-busy","true");
         parent.postMessage({type:"altnet.media",id,at,quality:level?Number(level.value):-1,
-          reserve,rate:target.playbackRate,stalled},"*");
+          sound:sound?Number(sound.value):0,subtitles:text?Number(text.value):-1,reserve,rate:target.playbackRate,stalled},"*");
         stalled=false;
       };
       const done = () => {
@@ -84,6 +87,37 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         stream = buffer = objectUrl = null;
         for (const type of events) target.removeEventListener(type, pump);
       };
+      const switchTrack = () => {
+        if (disposed || failed) return;
+        if(slot.pending || buffer?.updating){changing=true;return;}
+        changing=false;
+        resume=target.currentTime;
+        reset();
+        target.pause();
+        started=false;
+        boundary=-1;
+        anchor=resume;
+        if(cueTrack) for(const c of Array.from(cueTrack.cues))cueTrack.removeCue(c);
+        ask(resume);
+      };
+      const menu = (name,options,first,action) => {
+        const node=document.createElement("select");
+        node.setAttribute("aria-label",name);
+        for(let i=0;i<options.length;i++)node.add(new Option(options[i],String(i+first)));
+        node.addEventListener("change",()=>action(Number(node.value)));
+        toolbar.append(node);
+        return node;
+      };
+      if(toolbar){
+        const speeds=["0.5","0.75","1","1.25","1.5","2"];
+        menu("Скорость",speeds.map(s=>s+"×"),0,i=>{target.defaultPlaybackRate=target.playbackRate=Number(speeds[i]);}).value="2";
+        for(const name of ["playing","pause","waiting","ended"]){
+          target.addEventListener(name,()=>{
+            document.body.classList.toggle("running",name==="playing");
+            if(name==="ended")parent.postMessage({type:"altnet.media-ended",id},"*");
+          });
+        }
+      }
       const fallback = () => {
         if (full || !slots.has(id)) return;
         resume = target.currentTime;
@@ -161,6 +195,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
               boundary = part.end;
               done();
               button.remove();
+              if(changing){switchTrack();return;}
               if (!started) {
                 started = true;
                 target.controls = true;
@@ -210,6 +245,7 @@ export const MEDIA_RUNTIME = String.raw`(() => {
         else ask(streamable && !full ? resume : undefined);
       }, apply({url,part}) {
         if (disposed) return;
+        if(changing){done();switchTrack();return;}
         // Ответ из старой позиции не должен прервать новую перемотку или скрыть ошибку.
         if (started && !full && ticket !== position &&
             (!part || target.currentTime < part.start || target.currentTime >= part.end)) {
@@ -222,15 +258,38 @@ export const MEDIA_RUNTIME = String.raw`(() => {
           jitter = 0.75 * jitter + 0.25 * Math.abs(elapsed - latency);
           latency = Math.max(elapsed, 0.8 * latency + 0.2 * elapsed);
           penalty *= 0.88;
+          if(toolbar){
+            document.body.classList.toggle("music",!!part.music);
+            if(!sound && part.soundCount>1)sound=menu("Звуковая дорожка",
+              Array.from({length:part.soundCount},(_,i)=>"Звук "+(i+1)),0,switchTrack);
+            if(!text && part.subtitleCount>0){
+              text=menu("Субтитры",["Без субтитров",...Array.from({length:part.subtitleCount},(_,i)=>"Субтитры "+(i+1))],-1,switchTrack);
+              cueTrack=target.addTextTrack("subtitles","AltNet");
+              cueTrack.mode="showing";
+            }
+            if(cueTrack && part.cues){
+              for(const c of Array.from(cueTrack.cues)){
+                if(c.endTime<part.start-48||c.startTime>=part.start&&c.startTime<part.end)cueTrack.removeCue(c);
+              }
+              for(const cue of part.cues){
+                if(!Array.from(cueTrack.cues).some(c=>c.startTime===cue.start&&c.endTime===cue.end&&c.text===cue.text))
+                  cueTrack.addCue(new VTTCue(cue.start,cue.end,cue.text));
+              }
+            }
+          }
           if (part.levels && part.levels.length>1) {
             if (!level) {
               level=document.createElement("select");
               level.setAttribute("aria-label","Качество видео");
               level.title="Выбор применяется со следующего фрагмента";
-              level.style.cssText="display:block;max-width:100%;margin:6px 0;padding:5px 9px;border-radius:8px;font:inherit;color:#dcf7ff;background:#18242e;border:1px solid #476577";
+              if(!toolbar)level.style.cssText="display:block;max-width:100%;margin:6px 0;padding:5px 9px;border-radius:8px;font:inherit;color:#dcf7ff;background:#18242e;border:1px solid #476577";
               level.add(new Option("Авто","-1"));
               part.levels.forEach((v,i)=>level.add(new Option(v+"p",String(i))));
-              target.after(level);
+              if(toolbar){
+                toolbar.prepend(level);
+                level.title="Качество видео";
+                level.addEventListener("change",switchTrack);
+              }else target.after(level);
               target.addEventListener("resize",showQuality);
             }
             showQuality();
@@ -275,4 +334,4 @@ export const MEDIA_RUNTIME = String.raw`(() => {
     }
   }
 })();`;
-export const MEDIA_HASH = "i6g15PWauNOpm6jeKUNuxBoER7IMl1O0gTOp/CIeVYQ=";
+export const MEDIA_HASH = "a96zjyjd2kR5xMU925YWJpQHqBOYA4O7+O64V8bqhc0=";

@@ -71,7 +71,7 @@ export async function makeMovie(title:string, files:File[], progress:Progress, s
   const safe=title.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
   const html='<!doctype html><meta charset="utf-8"><title>'+safe+
     '</title><style>body{color-scheme:light dark;margin:0;background:#14191f;color:#f2f7fb;font:16px system-ui}main{max-width:1120px;margin:auto;padding:clamp(12px,4vw,48px)}h1{font-size:clamp(20px,4vw,32px);overflow-wrap:anywhere}video{display:block;width:100%;max-height:75vh;background:#080b0f;border-radius:12px}small{color:#abe2f7;letter-spacing:.14em}button{padding:10px 18px;margin:12px 0;background:#bceb7f;border:0;border-radius:9px;color:#18201f;font:inherit}@media(prefers-color-scheme:light){body{background:#f4f6f7;color:#18222c}small{color:#135f73}}</style>'+
-    '<main><small>ALTNET / ВИДЕО</small><h1>'+safe+'</h1><video controls playsinline preload="none" src="alt-film:0:"'+hint+'></video></main>';
+    '<main><small>ALTNET / '+(tracks[0].height?"ВИДЕО":"МУЗЫКА")+'</small><h1>'+safe+'</h1><video controls playsinline preload="none" src="alt-film:0:"'+hint+'></video></main>';
   const index=await createSitePackage(title,[{path:"index.html",title,html}],new Map([["index.html",tracks]]));
   return {...index,title,tracks,parts};
 }

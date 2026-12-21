@@ -86,10 +86,11 @@ const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},plat
  }}]});
 const assets=join(out,"dist","assets");
 const css=readFileSync(join(assets,readdirSync(assets).find(n=>/^index-.*\.css$/.test(n))),"utf8");
-const folder=join(out,"fixture");
+const mode=process.argv[3]??"test";
+const folder=join(out,({mkv:"media-fixture1",avi:"media-fixture2",mp3:"media-fixture3"})[mode]??"fixture");
 const clips=Object.fromEntries(readdirSync(folder).filter(n=>n.endsWith(".webm")).map(n=>
  [n.slice(0,64),readFileSync(join(folder,n)).toString("base64")]));
-const film=readFileSync(join(folder,"test.film")).toString("base64");
+const film=readFileSync(join(folder,mode+".film")).toString("base64");
 const report=[];
 for(const engine of [chromium,firefox]){
  const browser=await engine.launch({headless:true});
@@ -98,6 +99,15 @@ for(const engine of [chromium,firefox]){
   page.setDefaultTimeout(16000);
   await page.route("**/*",route=>route.request().url()==="https://video.test/"?
     route.fulfill({contentType:"text/html",body:'<!doctype html><html><body class="altnet-client-layout"><main style="width:94%;margin:12px auto"></main></body></html>'}):route.abort());
+  if(mode==="mkv")await page.addInitScript(()=>{
+    if(typeof SourceBuffer==="undefined")return;
+    const append=SourceBuffer.prototype.appendBuffer;
+    SourceBuffer.prototype.appendBuffer=function(bytes){
+      const result=append.call(this,bytes);
+      if(bytes.byteLength)window.lastTestSegment=new Uint8Array(bytes).slice();
+      return result;
+    };
+  });
   await page.goto("https://video.test/");
   await page.addStyleTag({content:css});
   await page.addScriptTag({content:js.outputFiles[0].text});
@@ -109,25 +119,59 @@ for(const engine of [chromium,firefox]){
   await video.evaluate(async el=>{el.muted=true;await el.play()},{},{timeout:20000});
   const ready=async t=>{
    for(let n=0;n<100;n++){
-    if(await video.evaluate((v,t)=>v.currentTime>t&&v.readyState>=2&&v.videoWidth>0,t))return;
+    if(await video.evaluate((v,t)=>v.currentTime>t&&v.readyState>=2&&(v.videoWidth>0||document.body.classList.contains("music")),t))return;
     await page.waitForTimeout(120);
    }
    throw Error("No decoded frames");
   };
   await ready(.1);
-  await video.evaluate(el=>{el.currentTime=16.2;});
-  await ready(16.3);
+  if(mode==="mkv"||mode==="avi"){
+    const quality=inner.getByLabel("Качество видео");
+    if(mode==="mkv"){
+      // Снимаем реальные фрагменты на входе декодера, чтобы сверить звук до и после выбора.
+      const capture=async()=>Buffer.from(await video.evaluate(()=>{
+        let raw="";
+        const a=window.lastTestSegment;
+        for(let i=0;i<a.length;i+=16000)raw+=String.fromCharCode(...a.subarray(i,i+16000));
+        return btoa(raw);
+      }),"base64");
+      const first=await capture();
+      await inner.getByLabel("Звуковая дорожка").selectOption("1");
+      await page.waitForFunction(()=>window.stats.scans>=2);
+      await ready(.25);
+      const second=await capture();
+      assert(first.length&&second.length&&!first.equals(second));
+      for(const [i,sample] of [first,second].entries())
+        writeFileSync(join(out,"tone-"+engine.name()+"-"+i+".webm"),sample);
+      await inner.getByLabel("Субтитры").selectOption("0");
+      await page.waitForFunction(()=>window.stats.scans>=4);
+      await ready(.4);
+      assert(await video.evaluate(v=>Array.from(v.textTracks).some(t=>t.mode==="showing"&&Array.from(t.cues).some(c=>c.text.includes("Эфир AltNet")))));
+    }
+    await quality.selectOption(mode==="mkv"?"4":"3");
+    await page.waitForFunction(n=>window.stats.scans>=n,mode==="mkv"?5:2);
+    await ready(.5);
+    const height=mode==="mkv"?2160:1080;
+    for(let i=0;i<80&&await video.evaluate(el=>el.videoHeight)!==height;i++)await page.waitForTimeout(120);
+    assert.equal(await video.evaluate(v=>v.videoHeight),height);
+    await inner.getByLabel("Скорость").selectOption("3");
+    assert.equal(await video.evaluate(v=>v.playbackRate),1.25);
+  }else{
+    await video.evaluate(el=>{el.currentTime=16.2;});
+    await ready(16.3);
+  }
   const state=await video.evaluate(el=>({width:el.videoWidth,height:el.videoHeight,time:el.currentTime,duration:el.duration}));
-  await page.locator("[data-linked-file]").screenshot({path:join(out,"playing-"+engine.name()+".png")});
+  await page.locator("[data-linked-file]").screenshot({path:join(out,"playing-"+mode+"-"+engine.name()+".png")});
   const stats=await page.evaluate(()=>window.stats);
-  assert(stats.scans>=2&&new Set(stats.pulls).size<stats.total);
+  assert(stats.scans>=2&&(mode!=="test"||new Set(stats.pulls).size<stats.total));
   await page.getByRole("button",{name:"Закрыть просмотр"}).click();
   await page.locator("iframe").waitFor({state:"detached"});
   report.push({engine:engine.name(),state,stats});
   console.log(report.at(-1));
  }catch(e){
+  await page.screenshot({path:join(out,mode+"-failure.png")});
   console.log(await page.evaluate(()=>[window.stats,document.querySelector('[role="status"]')?.textContent]));
   throw e;
  }finally{await browser.close();}
 }
-writeFileSync(join(out,"linked-video.json"),JSON.stringify(report,null,2));
+writeFileSync(join(out,mode==="test"?"linked-video.json":mode+"-play.json"),JSON.stringify(report,null,2));

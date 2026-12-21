@@ -169,7 +169,7 @@ export function CommunityRoom({row,hub,explore,video,contact,site}:{
         <Notice row={row}/>
         <div className="cm-actions">
           {!row.movie&&<button className="cm-btn cm-primary" data-community-site onClick={e=>site("ipfs://"+row.cid,e.currentTarget)}><Globe2 size={16}/> Открыть сайт</button>}
-          <button className={"cm-btn"+(row.movie?" cm-primary":"")} data-server-video onClick={video}><Clapperboard size={16}/>Видео по метке</button>
+          <button className={"cm-btn"+(row.movie?" cm-primary":"")} data-server-video onClick={video}><Clapperboard size={16}/>Видео и музыка</button>
           {!row.mine&&<button className="cm-btn" onClick={contact}><UserRound size={16}/> Карточка владельца</button>}
           {row.mine&&hub.owner.primary&&<button className="cm-btn" data-community-edit onClick={()=>edit(!editing)}><Settings2 size={16}/>Настроить</button>}
         </div>

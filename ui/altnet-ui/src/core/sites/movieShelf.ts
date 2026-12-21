@@ -1,13 +1,20 @@
+import {mediaLink} from "./mediaLinks";
 import {readAnnouncement} from "../communities/directory";
 import type {ContactPreview, ProfileView} from "../identity/accountService";
 import type {Selection} from "../identity/profileShowcase";
 import type {ReputationEntry} from "../identity/reputation";
 import {parseSiteRoot} from "./siteCid";
 
-export type Clip = {cid:string; title:string};
+export type MediaKind="music"|"short"|"film";
+export type Clip = {cid:string; title:string; kind?:MediaKind};
+export type Playlist={name:string;items:Clip[]};
+export type Link={url:string;title:string};
 export type Viewed = Clip & {at:number; duration:number};
-export type Shelf = {following:string[]; saved:Clip[]; history:Viewed[]};
+export type Shelf = {following:string[]; saved:Clip[]; history:Viewed[]; playlists?:Playlist[]; links?:Link[]};
 export type Change =
+  | {op:"playlist";name:string;first?:Clip;rename?:string;remove?:boolean}
+  | {op:"track";name:string;clip:Clip;move?:1|-1;remove?:boolean}
+  | {op:"link";link:Link;remove?:boolean}
   | {op:"follow"; id:string; value:boolean}
   | {op:"save"; clip:Clip; value:boolean}
   | {op:"watch"; clip:Viewed}
@@ -19,7 +26,9 @@ export function movieTitle(title:string) {
   return Array.from(title.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu," ").trim()).slice(0,120).join("").slice(0,120).replace(/[\uD800-\uDBFF]$/,"").trim() || "Видео AltNet";
 }
 function clean(clip:Clip):Clip {
-  return {cid:parseSiteRoot(clip.cid).toString(),title:movieTitle(clip.title)};
+  const {kind}=clip;
+  if(kind!==undefined&&!(["film","music","short"] as unknown[]).includes(kind))throw Error();
+  return {cid:parseSiteRoot(clip.cid).toString(),title:movieTitle(clip.title),...(kind?{kind}:{})};
 }
 function viewed(clip:Viewed):Viewed {
   const {at,duration}=clip;
@@ -32,11 +41,49 @@ export function readShelf(value:unknown):Shelf {
      !Array.isArray(saved)||saved.length>200||!Array.isArray(history)||history.length>80 ||
      new Set(following).size!==following.length || new Set(saved.map(c=>c.cid)).size!==saved.length ||
      new Set(history.map(c=>c.cid)).size!==history.length)throw Error();
-  return {following:[...following],saved:saved.map(clean),history:history.map(viewed)};
+  const {playlists=[],links=[]}=value as Shelf;
+  if(!Array.isArray(playlists)||playlists.length>32||!Array.isArray(links)||links.length>100)throw Error();
+  let total=0;
+  const lists=playlists.map(({name,items})=>{
+    if(!name.trim()||name.length>48||name!==movieTitle(name)||!Array.isArray(items)||(total+=items.length)>400||
+       new Set(items.map(i=>i.cid)).size!==items.length)throw Error();
+    return {name,items:items.map(clean)};
+  });
+  const bookmarks=links.map(({url,title})=>({url:mediaLink(url),title:movieTitle(title)}));
+  if(new Set(lists.map(t=>t.name.toLowerCase())).size!==lists.length||
+    new Set(bookmarks.map(t=>t.url)).size!==bookmarks.length)throw Error();
+  return {following:[...following],saved:saved.map(clean),history:history.map(viewed),
+    ...(lists.length?{playlists:lists}:{}),...(links.length?{links:bookmarks}:{})};
 }
 export function editShelf(previous:Shelf, change:Change):Shelf {
   const next={...previous};
   switch(change.op){
+    case "link":{
+      const url=mediaLink(change.link.url);
+      next.links=(previous.links??[]).filter(l=>l.url!==url);
+      if(!change.remove)next.links.unshift({...change.link,url});
+      break;
+    }
+    case "playlist":{
+      const lists=previous.playlists??[];
+      if(change.remove)next.playlists=lists.filter(t=>t.name!==change.name);
+      else if(change.rename!==undefined)next.playlists=lists.map(l=>l.name===change.name?{...l,name:change.rename!}:l);
+      else next.playlists=[...lists,{name:change.name,items:change.first?[clean(change.first)]:[]}];
+      break;
+    }
+    case "track":{
+      const list=previous.playlists?.find(t=>t.name===change.name);
+      if(!list)throw Error();
+      const items=list.items.slice(),i=items.findIndex(c=>c.cid===change.clip.cid);
+      if(change.move){
+        const j=i+change.move;
+        if(i<0||j<0||j>=items.length)throw Error();
+        [items[i],items[j]]=[items[j],items[i]];
+      }else if(change.remove){if(i>=0)items.splice(i,1);}
+      else if(i<0)items.push(clean(change.clip));
+      next.playlists=previous.playlists!.map(l=>l===list?{...l,items}:l);
+      break;
+    }
     case "follow":
       next.following=previous.following.filter(id=>id!==change.id);
       if(change.value)next.following.push(change.id);
@@ -62,7 +109,7 @@ export function resumeAt(row?:Viewed) {
 // Доказательством формата служит только проверенный индекс, авторство не предполагается.
 export function videoSelection(clip:Clip,tag=""):Selection {
   if(tag && !/^[a-z0-9-]{1,16}$/.test(tag))throw Error();
-  const prefix="▶ "+(tag?"#"+tag+" ":"");
+  const prefix="▶ "+(tag?"#"+tag+" ":"")+(clip.kind==="music"?"♫ ":clip.kind==="short"?"▸ ":"");
   const title=movieTitle(clip.title).replace(/^#[a-z0-9-]{1,16}\s+/,"");
   // Название из файла не должно превращать обычную рекомендацию в объявление.
   const label=tag&&/^◈1[a-z] /.test(title)?"Видео · "+title:title;
@@ -72,7 +119,8 @@ export function channelClips(person:ContactPreview):Listing[] {
   return (person.showcase?.items??[]).flatMap(item=>{
     const match=/^▶ (?:#([a-z0-9-]{1,16}) )?(.+)$/.exec(item.title);
     if(!match)return [];
-    try{return [{...clean({cid:item.cid,title:readAnnouncement(item)?.name??match[2]}),channel:person,tag:match[1]}];}
+    const kind=match[2].startsWith("♫ ")?"music":match[2].startsWith("▸ ")?"short":undefined;
+    try{return [{...clean({cid:item.cid,title:readAnnouncement(item)?.name??(kind?match[2].slice(2):match[2]),kind}),channel:person,tag:match[1]}];}
     catch{return [];}
   });
 }

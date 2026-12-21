@@ -1,3 +1,5 @@
+import {Launchpad} from "./MediaShelf";
+import {mediaLink,openMediaTab} from "../core/sites/mediaLinks";
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ArrowLeft, ArrowRight, BookMarked, Ellipsis, ExternalLink, Globe2, House, Pencil, Plus, RotateCw, ShieldAlert, Star, X } from "lucide-react";
 import "./browserAlt.css";
@@ -566,7 +568,7 @@ export default function BrowserAlt({
         <header className="browser-home-intro">
           <div className="browser-home-copy">
             <div className="browser-home-brand"><img src="/altnet-logo.png" alt="" width="28" height="28" /> AltNet</div>
-            <h1>Домашняя .alt</h1>
+            <h1>Новая вкладка</h1>
             <p><code>alt://site/имя</code> для локального сайта или <code>ipfs://CID</code> для проверенной копии.</p>
             <button type="button" className="browser-home-create" onClick={onOpenBuilder}><Pencil size={15} aria-hidden="true" /> Создать / опубликовать сайт</button>
           </div>
@@ -575,7 +577,7 @@ export default function BrowserAlt({
             <span>Ввести адрес <ArrowRight size={16} aria-hidden="true" /></span>
           </button>
         </header>
-
+        <Launchpad open={url=>newTab(url)}/>
         <details className="rounded-2xl border border-white/10 bg-white/5 p-4 text-white/80">
           <summary className="cursor-pointer font-semibold">Открыть IPFS-пакет CAR с устройства</summary>
           <p className="mt-2 text-sm text-white/70">Импорт пакета AltNet с файла или через Tor добавит сайт в общий список локальных публикаций. Чтобы оставить копию только в выбранном профиле, введите ipfs://CID в адресную строку и откройте файл там. Сверьте CID с автором отдельно.</p>
@@ -650,7 +652,7 @@ export default function BrowserAlt({
         <section className="browser-integration" aria-label="Браузер AltNet">
           <div>
             <strong>Нативный браузер AltNet</strong>
-            <p>Вкладки клиента открывают локальные сайты Alt и проверенные копии IPFS. Для обычных веб-сайтов используется отдельное окно на основе Tor Browser.</p>
+            <p>Вкладки клиента открывают локальные сайты Alt и проверенные копии IPFS. Ссылки на медиасервисы открываются по вашему нажатию при доступном системном Tor в клиенте Ubuntu.</p>
             {standaloneStatus && <p role="status">{standaloneStatus}</p>}
           </div>
           {standaloneAvailable && <button type="button" disabled={privacyProfile !== "anon" || standaloneStarting} onClick={() => void openStandaloneBrowser()}>
@@ -718,6 +720,14 @@ export default function BrowserAlt({
   };
 
   const renderExternal = (url: string) => {
+    let media="";
+    try{media=mediaLink(url);}catch{/* Остальные сайты остаются закрыты. */}
+    if(media)return <section className="browser-integration"><div><strong>{new URL(media).hostname}</strong>
+      <p>{media}</p><p>Запросов ещё не было. При переходе сайт узнает о посещении. Вход в аккаунт может раскрыть личность.</p>
+      {privacyProfile==="anon"?<button type="button" onClick={()=>void openMediaTab(media,privacyProfile)
+        .catch(()=>setNavigationError("Защищённая вкладка недоступна. Требуется клиент Ubuntu с системным Tor."))}>Открыть во вкладке Tor</button>:
+        <p>Внешние переходы отключены в быстром профиле.</p>}
+    </div></section>;
     return (
       <div className="rounded-2xl border border-white/10 bg-white/5 p-6 text-white/80">
         <div className="text-white/90 text-xl font-semibold mb-2">Внешний адрес</div>

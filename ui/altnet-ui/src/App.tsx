@@ -199,6 +199,7 @@ export default function App() {
   const channelLinkHandled = useCallback(() => setChannelLink(null), []);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [dmSearch, setDmSearch] = useState("");
+  const [mediaTab,setMediaTab]=useState<import("./screens/MediaShelf").MediaTab>();
   const [videoTag,setVideoTag] = useState("");
   const [serverSearch, setServerSearch] = useState("");
 
@@ -214,7 +215,7 @@ export default function App() {
       if (next === "browser" || next === "builder") { setSiteSurface(next); return; }
       setSiteSurface(null);
       setRail(next === "messages" || next === "servers" ? next : "global");
-      setVideoTag("");
+      setMediaTab(undefined);setVideoTag("");
       setSection(next);
     }
     window.addEventListener("hashchange", followSectionLink);
@@ -420,7 +421,8 @@ export default function App() {
     setMobilePanelOpen(false);
   }
 
-  function openVideo(tag="") {
+  function openVideo(tag="",tab?:import("./screens/MediaShelf").MediaTab) {
+    setMediaTab(tab);
     setSiteSurface(null);
     setVideoTag(tag);
     setRail("global");
@@ -824,10 +826,10 @@ export default function App() {
 
               {section === "video" && !siteSurface && <Suspense fallback={<p role="status">Открываем видео…</p>}>
                 {panic?<p>Просмотр остановлен в режиме «Паника».</p>:
-                  <VideoHub key={profile+videoTag+account.profiles?.[profile].id} profile={profile} initialTag={videoTag}
+                  <VideoHub initialTab={mediaTab} key={profile+videoTag+mediaTab+account.profiles?.[profile].id} profile={profile} initialTag={videoTag}
                     servers={communities.owner?[...serverList,...examples]:examples} back={showServer} openProfile={openProfile}/>}
               </Suspense>}
-              {section === "explore" && <ExploreDiscover key={communities.scope} hub={communities} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>}
+              {section === "explore" && <ExploreDiscover key={communities.scope} hub={communities} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>}
 
               {section === "mail" && <p role="status">Для доступа к почте разблокируйте профиль AltNet.</p>}
 

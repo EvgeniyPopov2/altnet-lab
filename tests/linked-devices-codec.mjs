@@ -107,8 +107,14 @@ async function run(q){
           const plain=await read(q.pos,Uint8Array.from(Buffer.from(q.block,"base64")).buffer);
           clips.set(q.pos,plain);
           if(q.pos===0){
-            const level=movieIndex(plain,f.size).levels.at(-1);
-            selected=[level.clips[0],level.clips[2]];
+            const index=movieIndex(plain,f.size),level=index.levels.at(-1);
+            if(level.height===2160){
+              assert.equal(index.audio,2);assert.equal(index.subs.length,1);
+              selected=[level.clips[0],index.subs[0]];
+            }else{
+              assert(level.clips.length>=3);
+              selected=[level.clips[0],level.clips.at(-1)];
+            }
           }
           const need=new Set();
           for(const clip of selected)for(let p=Math.floor(clip.offset/PART);p*PART<clip.offset+clip.size;p++)if(!clips.has(p))need.add(p);

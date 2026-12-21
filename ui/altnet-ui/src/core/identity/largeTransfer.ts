@@ -4,8 +4,17 @@ import type {Profile} from "./accountService";
 import type {Peer} from "../communities/rooms";
 import type {Progress} from "./fileTransfer";
 
-export const streamAccept=",video/mp4,video/webm,.mp4,.webm";
-export const largeFile=(f:File)=>f.size>MAX_FILE||/\.(webm|mp4)$/i.test(f.name);
+const mediaTypes:Record<string,string[]>={
+  mp4:["video/mp4"],webm:["video/webm","audio/webm"],mkv:["video/x-matroska","video/matroska"],
+  avi:["video/x-msvideo","video/avi","video/msvideo"],mp3:["audio/mpeg","audio/mp3"],m4a:["audio/mp4","audio/x-m4a","audio/m4a"],
+  ogg:["audio/ogg","application/ogg"],opus:["audio/ogg","audio/opus"],wav:["audio/wav","audio/x-wav","audio/wave"],
+  flac:["audio/flac","audio/x-flac"],aac:["audio/aac","audio/x-aac"]
+};
+export const streamAccept=",video/mp4,video/webm,."+Object.keys(mediaTypes).join(",.");
+const ext=(f:File)=>f.name.split(".").at(-1)?.toLowerCase()??"";
+export const playable=(f:File)=>Object.hasOwn(mediaTypes,ext(f));
+export const musicFile=(f:File)=>playable(f)&&(!["mkv","mp4","avi","webm"].includes(ext(f))||f.type==="audio/webm");
+export const largeFile=(f:File)=>f.size>MAX_FILE||playable(f);
 export type LocalSave={name:string;size:number;save:()=>Promise<string>;close:()=>Promise<void>};
 type Checked={kind:FileKind;size:number;cid:string};
 
@@ -34,10 +43,11 @@ export function streamFile(profile:Profile,peer:Peer,guard:()=>void){
   return {
     close,write,
     async prepare(file:File,progress:Progress,vod=false){
-      const kind=file.name.split(".").at(-1)?.toLowerCase();
-      if(!kind||!["txt","webm","mp4"].includes(kind)||file.size>STREAM_LIMIT||
-        file.type!==(kind==="txt"?"text/plain":"video/"+kind))
-        throw Error("Для больших вложений доступны TXT, MP4 и WebM до 3 ГиБ.");
+      const kind=ext(file);
+      if(!file.size||file.size>STREAM_LIMIT||(kind==="txt"?file.type!=="text/plain":
+        !playable(file)||!!file.type&&file.type!=="application/octet-stream"&&!mediaTypes[kind].includes(file.type)))
+        throw Error("Проверьте тип файла и размер до 3 ГиБ.");
+      vod=playable(file)&&(vod||musicFile(file)||kind==="mkv"||kind==="avi");
       await command("open",{size:file.size,kind,receive:false,...(vod?{vod}:{} )});
       for(let pos=0;pos<file.size;pos+=8*PART){
         guard();
@@ -55,13 +65,13 @@ export function streamFile(profile:Profile,peer:Peer,guard:()=>void){
     async beginPreview(){
       await command("open",{size:1,kind:"clip",receive:false});
     },
-    async preview(input:Uint8Array<ArrayBuffer>){
-      if(!input.length||input.length>4*1024**2)throw Error();
+    async preview(input:Uint8Array<ArrayBuffer>,text=false){
+      if(!input.length||input.length>16*1024**2)throw Error();
       for(let pos=0;pos<input.length;pos+=8*PART)
         await write(input.buffer.slice(pos,Math.min(input.length,pos+8*PART)));
-      const reply=await command("poll") as {size:number};
+      const reply=await command("poll",text?{text:true}:{}) as {size:number};
       const n=reply?.size;
-      if(!Number.isSafeInteger(n)||n<=0||n>4*1024**2)throw Error();
+      if(!Number.isSafeInteger(n)||n<=0||n>16*1024**2)throw Error();
       const out=new Uint8Array(n);
       for(let pos=0;pos<n;){
         const b=await this.read();

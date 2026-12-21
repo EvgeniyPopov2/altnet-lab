@@ -75,6 +75,32 @@ with scan_slot():
             with self.assertRaises(cdr.Blocked),cdr.scan_slot():
                 self.fail("admitted redirected directory")
 
+    def test_low_memory_restarts_scanner_before_output_and_keeps_slot(self):
+        from contextlib import contextmanager
+        events=[]
+        @contextmanager
+        def slot():
+            events.append("lock")
+            try:yield lambda:False
+            finally:events.append("unlock")
+        @contextmanager
+        def engine():
+            events.append("start")
+            def scan(data):
+                events.append(data)
+                if data==b"blocked":raise cdr.Blocked()
+            try:yield scan
+            finally:events.append("stop")
+        with patch.object(cdr,"scan_slot",slot),patch.object(cdr,"clip_engine",engine):
+            with self.assertRaises(cdr.Blocked):
+                with cdr.clip_scanner() as (check,waiting,release):
+                    check(b"source")
+                    release()
+                    events.append("encode")
+                    self.assertFalse(waiting())
+                    check(b"blocked")
+        self.assertEqual(events,["lock","start",b"source","stop","encode","start",b"blocked","stop","unlock"])
+
     def test_stream_rereads_overlap_even_on_last_byte(self):
         size=60*2048
         data=os.urandom(size*2+1)

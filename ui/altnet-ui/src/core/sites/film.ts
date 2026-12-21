@@ -32,7 +32,7 @@ export function checkTracks(rows: unknown): asserts rows is FilmTrack[] {
         (r.container !== "webm" && r.container !== "mp4") ||
         typeof r.size !== "number" || !Number.isSafeInteger(r.size) || r.size < 1 || (total += r.size) > MAX_FILM ||
         typeof r.duration !== "number" || !Number.isFinite(r.duration) || r.duration < 2 || r.duration > 86400 ||
-        typeof r.height !== "number" || !Number.isInteger(r.height) || r.height < 1 || r.height > 8640 ||
+        typeof r.height !== "number" || !Number.isInteger(r.height) || r.height < 0 || r.height > 8640 || (r.height===0 && (rows.length!==1||r.container!=="webm")) ||
         !Array.isArray(r.parts) || r.parts.length !== Math.ceil(r.size / VOLUME) || !r.parts.every(c => isLink(c, cbor.code)) ||
         !Array.isArray(r.chunks) || r.chunks.length !== Math.ceil(r.size / BLOCK) || !r.chunks.every(c => isLink(c, 0x55)) ||
         (i && (r.container !== rows[0].container || Math.abs(r.duration-rows[0].duration) > 0.25 ||

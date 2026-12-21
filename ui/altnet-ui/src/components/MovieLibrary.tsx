@@ -113,16 +113,17 @@ export default function MovieLibrary({profile,available,refresh,onPublished}:{pr
     </div>
     {publishing ? <>
       <label>Название видео<input data-film-title disabled={busy} maxLength={120} value={title} onChange={e=>{reset();setTitle(e.target.value);}}/></label>
-      <label>Видео и варианты качества<span className="tc-film-file"><FileVideo size={16}/>{files.length ? "Выбрано файлов · "+files.length : "Выбрать файлы"}<input data-film-files disabled={busy} type="file" multiple accept=".webm,.mp4" onChange={e=>{reset();setFiles(Array.from(e.target.files??[]));}}/></span></label>
-      {files.length===1 && <label>Подготовка видео
+      <label>Музыка или видео<span className="tc-film-file"><FileVideo size={16}/>{files.length ? "Выбрано файлов · "+files.length : "Выбрать файлы"}<input data-film-files disabled={busy} type="file" multiple accept=".webm,.mp4,.mkv,.avi,.mp3,.ogg,.opus,.flac,.m4a,.wav,.aac" onChange={e=>{reset();setFiles(Array.from(e.target.files??[]));}}/></span></label>
+      {files.length===1 && <label>Подготовка медиа
         <select data-film-encoding disabled={busy} value={encoding} onChange={e=>{reset();setEncoding(e.target.value as Encoding);}}>
           <option value="auto">Авто · до 1080p</option>
+          <option value="2160">До 4K · по ресурсам устройства</option>
           <option value="720">До 720p</option>
           <option value="360">Экономно · до 360p</option>
           <option value="source">Исходное качество · удалить метаданные</option>
         </select>
       </label>}
-      {!plan && <p>{automatic?"Подготовим компактные версии VP9 на этом устройстве. Это может занять несколько минут. Исходный файл останется без изменений.":
+      {!plan && <p>{automatic?"Видео подготовим в VP9, музыку — в Opus. Для публикации сохраняется основная звуковая дорожка без субтитров. Это может занять несколько минут. Исходный файл останется без изменений.":
         files.length===1?"Сохраним основное видео и звук без повторного сжатия. Удалим теги, главы и дополнительные дорожки.":
         files.length?"Очистим каждую версию. Нужны одинаковые монтаж, кодеки и опорные кадры. До трёх версий, вместе до 1 ГиБ.":
         "Выберите один ролик для автоматической подготовки или до трёх готовых версий. Общий размер до 1 ГиБ."}</p>}
@@ -131,7 +132,7 @@ export default function MovieLibrary({profile,available,refresh,onPublished}:{pr
       onClick={()=>void run(false)}><FileVideo size={15}/>{publishing?"Подготовить видео":"Проверить ссылку"}</button>}
     {plan && <>
       <strong>{plan.title}</strong>
-      <p>{plan.tracks.map(t=>t.height+"p · "+fmt(t.size)).join(" / ")} · {plan.parts.size} томов</p>
+      <p>{plan.tracks.map(t=>(t.height?t.height+"p":"Opus")+" · "+fmt(t.size)).join(" / ")} · {plan.parts.size} томов</p>
       <code data-film-root>ipfs://{plan.root}</code>
       {!done && !queued && !receipt && <><p>Доступно {fmt(available)}. Закреплённые части смогут получать участники через {profile==="anon"?"Tor":"Yggdrasil"}. {profile==="fast"?"Для обмена с контактами включите приём копий в быстром профиле.":""} Остановка сохранит уже записанные части.</p>
         {remote?<><p>Очередь автоматически продолжит загрузку при входе в этот профиль.</p>

@@ -13,6 +13,10 @@ export type VideoPart = {
   bytes: Uint8Array;
   levels?: number[];
   quality?: number;
+  music?:boolean;
+  soundCount?:number;
+  subtitleCount?:number;
+  cues?:{start:number;end:number;text:string}[];
 };
 export type VideoReader = {
   height: number;
@@ -24,7 +28,7 @@ export type VideoReader = {
 
 // Только проверенные байты одного вложения. Не принимаем URL, плейлисты
 // или ссылки на дополнительные дорожки из внешних файлов.
-export async function videoReader(file: VideoFile, wholeClip=false): Promise<VideoReader | null> {
+export async function videoReader(file: VideoFile, wholeClip=false, soundIndex=0, expectedAudio?:number): Promise<VideoReader | null> {
   const webm = file.container === "webm";
   const input = new Input({
     formats: [webm ? WEBM : MP4],
@@ -37,8 +41,50 @@ export async function videoReader(file: VideoFile, wholeClip=false): Promise<Vid
     const duration = await input.getDurationFromMetadata();
     if (!duration || !Number.isFinite(duration) || duration < (wholeClip?0.001:2) || duration > (wholeClip?9:86400)) return unsupported();
     const video = await input.getPrimaryVideoTrack();
-    if (!video) return unsupported();
-    const audio = await input.getPrimaryAudioTrack();
+    const sounds=wholeClip?await input.getAudioTracks():[];
+    if(wholeClip&&(expectedAudio!==undefined&&sounds.length!==expectedAudio||sounds.length>4||
+        soundIndex<0||soundIndex>=Math.max(1,sounds.length)))return unsupported();
+    const audio = wholeClip?sounds[soundIndex]:await input.getPrimaryAudioTrack();
+    if (!video) {
+      if(!webm||!audio||await audio.getCodec()!=="opus"||(await input.getAudioTracks()).length!==1)return unsupported();
+      const mime='audio/webm; codecs="opus"';
+      const config=await audio.getDecoderConfig();
+      if(!config||config.numberOfChannels>2||config.sampleRate!==48000)return unsupported();
+      const packets=new EncodedPacketSink(audio);
+      return {height:0,duration,mime,dispose:()=>input.dispose(),async part(time){
+        if(!Number.isFinite(time)||time<0||time>=duration||input.disposed)throw Error();
+        const offset=wholeClip?0:Math.floor(time/8)*8;
+        const end=Math.min(duration,offset+8);
+        let sample=await packets.getPacket(offset)??await packets.getFirstPacket();
+        if(!sample||Math.abs(sample.timestamp-offset)>.12)throw Error();
+        const pieces:Uint8Array[]=[];
+        let size=0;
+        function collect(data:Uint8Array){
+          if((size+=data.length)>1024*1024)throw Error();
+          pieces.push(data);
+        }
+        const dest=new Output({format:new WebMOutputFormat({appendOnly:true,onEbmlHeader:collect,
+          onSegmentHeader:collect,onCluster:collect}),target:new NullTarget()});
+        const source=new EncodedAudioPacketSource("opus");
+        dest.addAudioTrack(source);
+        await dest.start();
+        try{
+          let until=offset;
+          for(let n=0;sample&&sample.timestamp<end-.001;n++){
+            if(n>=4000||input.disposed||sample.data.length>8192)throw Error();
+            until=sample.timestamp+sample.duration;
+            await source.add(sample.clone({timestamp:Math.max(0,sample.timestamp-offset)}),{decoderConfig:config!});
+            sample=await packets.getNextPacket(sample);
+          }
+          if(Math.abs(until-end)>.12)throw Error();
+          await dest.finalize();
+        }catch(e){await dest.cancel().catch(()=>{});throw e;}
+        const bytes=new Uint8Array(size);
+        let i=0;
+        for(const piece of pieces){bytes.set(piece,i);i+=piece.length;}
+        return {mime,start:offset,end,duration,bytes,music:true};
+      }};
+    }
     const vc = await video.getCodec(), vd = await video.getDecoderConfig();
     const ac = await audio?.getCodec(), ad = await audio?.getDecoderConfig();
     if (!vc || !vd || (audio && (!ac || !ad))) return unsupported();

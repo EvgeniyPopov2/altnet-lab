@@ -12,6 +12,7 @@ const LIMIT=1024**3, PAGE=2*1024**2;
 function reject():never{throw Error("Не удалось безопасно пересобрать медиафайл. Проверьте формат и дорожки.");}
 const movieTypes={"video/webm":"webm","video/mp4":"mp4"} as const;
 const formats={
+  "audio/webm":[WEBM,()=>new WebMOutputFormat()],
   "video/webm":[WEBM,()=>new WebMOutputFormat()],
   "video/mp4":[MP4,()=>new Mp4OutputFormat({fastStart:false})],
   "audio/mpeg":[MP3,()=>new Mp3OutputFormat()],
@@ -20,7 +21,7 @@ const formats={
 } as const;
 type Mime=keyof typeof formats;
 export function movieType(file:File){
-  const type=/\.webm$/i.test(file.name)?"video/webm":/\.mp4$/i.test(file.name)?"video/mp4":reject();
+  const type=/\.webm$/i.test(file.name)&&file.type==="audio/webm"?"audio/webm":/\.webm$/i.test(file.name)?"video/webm":/\.mp4$/i.test(file.name)?"video/mp4":reject();
   if(file.type&&file.type!=="application/octet-stream"&&file.type!==type)reject();
   return type;
 }
@@ -28,6 +29,7 @@ export async function checkHeader(media:Blob,mime:string){
   const b=new Uint8Array(await media.slice(0,32).arrayBuffer());
   const text=String.fromCharCode(...b);
   if(b.length<12||!({
+    "audio/webm":text.startsWith("\x1a\x45\xdf\xa3"),
     "video/webm":text.startsWith("\x1a\x45\xdf\xa3"),
     "video/mp4":text.slice(4,8)==="ftyp",
     "audio/mpeg":text.startsWith("ID3")||b[0]===255&&(b[1]&224)===224,
@@ -151,6 +153,7 @@ export async function cleanMedia(source:Blob,mime:string,signal:AbortSignal,limi
     if(duration!==null&&(!Number.isFinite(duration)||duration>86400||duration<=0))reject();
     const v=await input.getPrimaryVideoTrack(),a=await input.getPrimaryAudioTrack();
     if(!!v!==video||(!video&&!a))reject();
+    if(type==="audio/webm"&&await a?.getCodec()!=="opus")reject();
     const vc=await v?.getCodec(),vd=await v?.getDecoderConfig();
     const ac=await a?.getCodec(),ad=await a?.getDecoderConfig();
     if(v&&(!vc||!vd||!["avc","vp8","vp9"].includes(vc)||!vd.codedWidth||!vd.codedHeight||

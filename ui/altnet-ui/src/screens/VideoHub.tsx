@@ -1,3 +1,5 @@
+import {AddTrack,Collection,type MediaTab} from "./MediaShelf";
+import {stageHtml} from "../core/sites/stage";
 import {useEffect,useRef,useState,useSyncExternalStore} from "react";
 import {ArrowLeft,Bookmark,Check,ChevronRight,Clapperboard,Copy,History,Link2,Play,Plus,Search,ShieldCheck,Trash2,X} from "lucide-react";
 import {accountService,type ContactPreview,type Profile,type ProfileView} from "../core/identity/accountService";
@@ -14,9 +16,9 @@ import MovieCover from "./MovieCover";
 import type {ServerItem} from "./Servers";
 import "./videoHub.css";
 
-type Props={profile:Profile; servers:ServerItem[]; initialTag:string; back:(id:string)=>void; openProfile:()=>void};
-type Playing=Awaited<ReturnType<typeof watchMovie>>&{start:number};
-const tabs=["Для вас","Подписки","Каналы","Сохранённые","История"] as const;
+type Props={profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
+type Playing=Awaited<ReturnType<typeof watchMovie>>&{start:number;kind:"film"|"music"|"short"};
+const tabs=["Для вас","Музыка","Клипы","Плейлисты","Подписки","Каналы","Сохранённые","История"] as const;
 type Tab=typeof tabs[number];
 function time(t:number){
   const n=Math.floor(t);
@@ -25,7 +27,7 @@ function time(t:number){
 }
 
 // В кадре только оболочка плеера AltNet. Название и разметка из CAR сюда не попадают.
-const playerHtml='<!doctype html><style>body{margin:0;background:#090e13;color:#eee;font:14px system-ui}video{width:100%;height:calc(100vh - 54px);display:block}button{position:absolute;z-index:2;left:50%;top:44%;transform:translate(-50%,-50%);white-space:nowrap}select{margin-left:10px!important}</style><video playsinline controls preload="none" src="alt-media:0:"></video>';
+
 
 function Studio({profile,open}:{profile:Profile;open:(cid:string)=>void}){
   const [available,setAvailable]=useState<number>();
@@ -99,10 +101,12 @@ export default function VideoHub(props:Props){
   return <Catalog {...props} owner={owner}/>;
 }
 
-function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileView}){
+function Catalog({profile,owner,servers,initialTag,initialTab,back}:Props&{owner:ProfileView}){
   const [shelf,setShelf]=useState<Shelf>();
   const [error,fail]=useState("");
-  const [tab,setTab]=useState<Tab>("Для вас");
+  const [tab,setTab]=useState<Tab>(initialTab??"Для вас");
+  const [queue,setQueue]=useState<{items:Clip[];index:number}>();
+  const [repeat,loop]=useState(false);
   const [query,search]=useState("");
   const [tag,filter]=useState(initialTag);
   const [channel,select]=useState("");
@@ -135,13 +139,20 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
   }
   function stop(){
     pending.current?.abort();pending.current=null;
-    load(false);play(undefined);copy(false);fail("");
+    setQueue(undefined);load(false);play(undefined);copy(false);fail("");
   }
   function show(next:Tab,id="",serverTag=""){
     stop();setTab(next);select(id);filter(serverTag);search("");more(24);setPanel(undefined);
     top.current?.scrollIntoView({block:"start"});
   }
-  async function open(cid:string){
+  function playList(items:Clip[],index:number){
+    const c=items[index];
+    if(!c||marks.some(m=>m.id===c.cid&&m.mark==="blocked")){
+      fail("Материал недоступен или отмечен как нежелательный.");return;
+    }
+    void open(c.cid,{items,index});
+  }
+  async function open(cid:string,next?:{items:Clip[];index:number}){
     stop();
     if(!workspaceRecords()){
       fail("Для просмотра откройте ссылку в установленном клиенте AltNet.");
@@ -154,7 +165,9 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
       const film=await watchMovie(cid,profile,controller.signal);
       if(controller.signal.aborted)return;
       const at=resumeAt(shelf?.history.find(c=>c.cid===film.cid));
-      play({...film,title:movieTitle(film.title),start:at<film.duration?at:0});
+      const kind=film.levels[0]===0?"music":film.duration<=90?"short":"film";
+      setQueue(next);
+      play({...film,kind,title:movieTitle(film.title),start:kind==="film"&&at<film.duration?at:0});
       setPanel(undefined);setAddress("");
     }catch{
       if(!controller.signal.aborted)fail("Видео недоступно. Проверьте CID ролика и подключение через "+network+".");
@@ -178,6 +191,8 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
   const matches=(s:string)=>s.toLocaleLowerCase("ru").includes(q);
   const rows:Listing[]=person?channelClips(person):channel?[]:tab==="Сохранённые"?data.saved:tab==="История"?data.history:
     recommendations(owner,data,marks,{tag:movieTag,host:server?.community?.person.id,following:tab==="Подписки"});
+  const collection=tab==="Музыка"||tab==="Клипы"||tab==="Плейлисты";
+  const media=tab==="Музыка"?"music":"short";
   const found=rows.filter(c=>matches([c.title,c.tag,c.channel?.displayName,c.channel?.callsign,c.cid].join(" ")));
   const directory=tab==="Каналы"&&!channel;
   const cards=channels.filter(c=>matches(c.displayName+" "+c.callsign) && (directory||data.following.includes(c.id)));
@@ -189,7 +204,7 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
     <header className="vh-row">
       <div className="vh-id"><ShieldCheck size={16}/> {network} · {owner.callsign}</div>
       <button className="vh-action" data-video-link aria-expanded={panel==="link"} onClick={()=>{stop();setPanel(panel==="link"?undefined:"link");}}><Link2 size={16}/>По ссылке</button>
-      <button className="vh-action vh-primary" aria-expanded={panel==="studio"} onClick={()=>{stop();setPanel(panel==="studio"?undefined:"studio");}}><Plus size={17}/>Добавить видео</button>
+      <button className="vh-action vh-primary" aria-expanded={panel==="studio"} onClick={()=>{stop();setPanel(panel==="studio"?undefined:"studio");}}><Plus size={17}/>Добавить медиа</button>
     </header>
     {panel==="link"&&<form className="vh-row" onSubmit={e=>{e.preventDefault();void open(address);}}>
       <input data-video-address autoComplete="off" spellCheck={false} aria-label="Адрес видео" placeholder="ipfs://… или CID ролика" value={address} maxLength={150} onChange={e=>setAddress(e.target.value)}/>
@@ -199,27 +214,41 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
     {loading?<div className="vh-row"><p role="status">Проверяем оглавление через {network}…</p><button className="vh-action" onClick={stop}>Отменить</button></div>:playing?
       <article className="vh-player" data-video-player={playing.cid}>
         <div className="vh-row"><button className="vh-action" data-video-close onClick={stop}><ArrowLeft size={17}/>К подборке</button>
-          <span>{time(playing.duration)} · {playing.levels.join(" / ")}p</span></div>
+          <span>{time(playing.duration)} · {playing.kind==="music"?"Opus":playing.levels.join(" / ")+"p"}</span></div>
         <h1 dir="auto">{playing.title}</h1>
         {playing.start>0 && <div className="vh-row"><span>Начало с {time(playing.start)}</span>
           <button className="vh-action" onClick={()=>play({...playing,start:0})}>С начала</button></div>}
-        <LocalSiteFrame key={playing.cid+":"+playing.start} title={playing.title} frameRef={frame} className="vh-frame"
-          html={playerHtml} paths={["index.html"]} fragment="" assetCount={1} loadMedia={playing.loadMedia}
+        <LocalSiteFrame key={playing.cid+":"+playing.start} title={playing.title} frameRef={frame} className={"vh-frame vh-"+playing.kind}
+          html={stageHtml} paths={["index.html"]} fragment="" assetCount={1} loadMedia={playing.loadMedia}
+          autoplay={!!queue}
+          onEnded={()=>{if(queue){
+            if(queue.index+1<queue.items.length)playList(queue.items,queue.index+1);
+            else if(repeat)playList(queue.items,0);
+          }}}
           movie={{start:playing.start,duration:playing.duration,progress:at=>change({op:"watch",
-            clip:{cid:playing.cid,title:playing.title,at,duration:playing.duration}})}}/>
-        <div className="vh-row">{save(playing)}
+            clip:{cid:playing.cid,title:playing.title,kind:playing.kind,at,duration:playing.duration}})}}/>
+        {queue&&<div className="vh-row">
+          <button className="vh-action" disabled={!queue.index} onClick={()=>playList(queue.items,queue.index-1)}>Назад</button>
+          <span>{queue.index+1} / {queue.items.length}</span>
+          <button className="vh-action" disabled={queue.index+1===queue.items.length} onClick={()=>playList(queue.items,queue.index+1)}>Дальше</button>
+          <button className="vh-action" aria-pressed={repeat} onClick={()=>loop(!repeat)}>Повтор списка</button>
+          {queue.items[queue.index+1]&&<small>Дальше · {queue.items[queue.index+1].title}</small>}
+        </div>}
+        <div className="vh-row">{save(playing)}<AddTrack data={data} change={change} clip={playing}/>
           <button className="vh-action" onClick={()=>void navigator.clipboard.writeText("ipfs://"+playing.cid).then(()=>copy(true),()=>fail("Скопируйте CID из строки ниже."))}><Copy size={16}/>{copied?"Скопировано":"Скопировать ссылку"}</button>
           <ReputationControl profile={profile} kind="content" id={playing.cid} label={playing.title}/></div>
         <code>{playing.cid}</code>
         <Share key={playing.cid} profile={profile} clip={playing} owner={owner} servers={servers} initialTag={movieTag}/>
       </article>:<>
     <nav className="vh-row" aria-label="Видео">
-      <div className="vh-tabs">{tabs.map(t=><button key={t} aria-label={t} title={t} aria-current={tab===t&&!channel&&!tag?"page":undefined} data-video-tab={t} onClick={()=>show(t)}>
+      <div className="vh-tabs">{tabs.map(t=><button key={t} aria-label={t} title={t} aria-current={tab===t&&!channel?"page":undefined} data-video-tab={t} onClick={()=>show(t,"",t==="Музыка"||t==="Клипы"||t==="Для вас"?initialTag:"")}>
         {t==="История"?<History size={17}/>:t==="Сохранённые"?<Bookmark size={17}/>:null}<span>{t}</span>
       </button>)}</div>
       <label><Search size={16}/><input aria-label="Поиск видео и каналов" placeholder="Найти в подборке" type="search" value={query} onChange={e=>{search(e.target.value);more(24);}}/></label>
     </nav>
     {initialTag && tag && <button className="an-text-action" onClick={()=>back(initialTag)}><ArrowLeft size={16}/>Вернуться на сервер</button>}
+    {collection?<Collection key={tab} data={data} profile={profile} change={change} tab={tab} query={q}
+      rows={tab==="Плейлисты"?[]:rows.filter(c=>c.kind===media)} play={playList}/> : <>
     {tag && <><h1>{server?.title??"#"+tag}</h1><p>Видео с меткой #{movieTag} из вашей карточки и карточек контактов. Метку выбирает владелец канала. Она не подтверждает членство на сервере.</p></>}
     {person && <div className="vh-row vh-author"><ProfileMark person={person}/><div><h1>{person.displayName}</h1><p>{person.callsign} · {person.id.slice(0,10)}</p><p>{person.showcase?.bio}</p></div>{follow(person)}</div>}
     {tab==="История" && <div className="vh-row"><p>{profile==="anon"?"Просмотры доступны до блокировки профиля.":"Последние 80 просмотров хранятся на этом устройстве в зашифрованном виде."}</p>
@@ -244,7 +273,7 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
         const mark=marks.find(m=>m.id===c.cid);
         return <article key={c.cid}>
           <button className="vh-open" data-video-open={c.cid} onClick={()=>void open(c.cid)}>
-            <span className="vh-cover"><MovieCover cid={c.cid}/><span><Play size={16} fill="currentColor"/>{resumeAt(entry)?time(resumeAt(entry)):"Смотреть"}</span>
+            <span className="vh-cover"><MovieCover cid={c.cid}/><span><Play size={16} fill="currentColor"/>{resumeAt(entry)?time(resumeAt(entry)):c.kind==="music"?"Слушать":"Смотреть"}</span>
             {entry&&<progress value={entry.at} max={entry.duration} aria-label="Просмотрено"/>}</span>
             <b dir="auto">{c.title}</b>
           </button>
@@ -259,6 +288,7 @@ function Catalog({profile,owner,servers,initialTag,back}:Props&{owner:ProfileVie
     {result===0 && <div className="vh-welcome"><MovieCover cid={owner.id}/><div><h1>{q?"Ничего не найдено":tab==="История"?"История пуста":tab==="Подписки"?"Пока нет выпусков":"Добавьте первый ролик"}</h1>
       <p>{q?"Измените запрос или выберите другую подборку.":tab==="Подписки"?"Откройте «Каналы» и выберите, за кем следить.":"Откройте ссылку IPFS или подготовьте видео в медиатеке. Чтобы поделиться, добавьте его в свой канал."}</p></div></div>}
     {Math.max(result,tab==="Подписки"?cards.length:0)>limit && <button className="vh-action" onClick={()=>more(limit+24)}>Показать ещё</button>}
+    </>}
     {tab==="Для вас" && !tag && <p className="vh-foot"><Clapperboard size={16}/> Вверху — ролики и каналы с вашей отметкой доверия и подписки. Владелец карточки выбирает подборку, авторство материала проверяйте отдельно.</p>}
     </>}
   </div>;

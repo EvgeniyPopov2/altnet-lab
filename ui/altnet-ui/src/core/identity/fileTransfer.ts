@@ -840,9 +840,9 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
             if(cursor!==until)throw Error();
             return buffer.buffer;
           }catch(error){buffer.fill(0);throw error;}
-        },async raw=>{
+        },async (raw,text)=>{
           await link?.refresh();
-          const clean=await flow.preview(raw);
+          const clean=await flow.preview(raw,text);
           try{await link?.refresh();return clean;}catch(error){clean.fill(0);throw error;}
         },verify,close);
         signal.addEventListener("abort",reader.dispose,{once:true});

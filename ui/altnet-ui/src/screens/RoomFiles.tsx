@@ -7,7 +7,7 @@ import {fileTransfer,helperDevices} from "../core/identity/fileTransfer";
 import {workspaceRecords} from "../core/nativeWorkspaceRecords";
 import {attachmentAccept,prepareAttachment,CdrError} from "../core/security/cdr";
 import {channelTargets} from "../core/communities/channelFiles";
-import {largeFile,streamAccept} from "../core/identity/largeTransfer";
+import {largeFile,streamAccept,playable} from "../core/identity/largeTransfer";
 import {trusted} from "../core/identity/custodians";
 import {samePeer,type Peer,type Store} from "../core/communities/rooms";
 
@@ -55,7 +55,7 @@ function Panel({profile,owner,root,tag,channel,targets}:Props&{targets:ReturnTyp
         tell("Шифрование · "+(done.length+1)+" / "+sendTo.length);
         const keeper=helper?.id===to.id?undefined:helper;
         const id=await fileTransfer(profile,to.id,to.device,c.signal,to.scope,keeper,automatic)
-          .send(file,()=>{},caption.trim(),prepared);
+          .send(file,()=>{},caption.trim(),prepared,playable(file));
         done.push(to.label+" · "+id.slice(-8));
       }
       tell("Подготовлено для "+done.join(", ")+(helper||automatic?". Перед отключением проверьте копии.":"."));
@@ -75,6 +75,7 @@ function Panel({profile,owner,root,tag,channel,targets}:Props&{targets:ReturnTyp
       {helper&&sendTo.some(t=>t.id===helper.id)&&<p>Для самого хранителя доставка прямая. Его файл нужно получить до отключения отправителя.</p>}
       {peer.canSend&&<>
         {targets.length>1&&<label><input type="checkbox" checked={all} onChange={e=>broadcast(e.target.checked)}/> Всем доступным участникам</label>}
+        {file&&playable(file)&&<small>Потоковое воспроизведение · версии по исходнику до 4K · вместе до 3 ГиБ</small>}
         <div className="cf-compose">
           <input type="file" ref={input} hidden accept={attachmentAccept()+streamAccept} onChange={e=>{pick(e.target.files?.[0]);e.target.value="";}}/>
           <button type="button" onClick={()=>input.current?.click()}><Paperclip size={15}/> {file?Math.ceil(file.size/1024)+" КиБ":"Выбрать файл"}</button>

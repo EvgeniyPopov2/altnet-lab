@@ -2,7 +2,7 @@ import { BLOCK } from "./film";
 
 // Подсказка от встроенного плеера влияет только на выбор из проверенных
 // дорожек. В ней нет адресов, идентификаторов и данных других вкладок.
-export type Playback = { reserve: number; rate: number; stalled: boolean };
+export type Playback = { reserve: number; rate: number; stalled: boolean; sound?:number; subtitles?:number };
 export function playbackState(value: Partial<Playback>): Playback {
   const {reserve,rate,stalled}=value;
   return {

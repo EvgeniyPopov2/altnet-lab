@@ -1,3 +1,4 @@
+import {stageHtml} from "../../core/sites/stage";
 import {useContext,useEffect,useRef,useState} from "react";
 import {CloudDownload,Play,X} from "lucide-react";
 import LocalSiteFrame from "../LocalSiteFrame";
@@ -9,7 +10,7 @@ import {prioritizeViewing} from "../../core/identity/keeperAvailability";
 import type {FileView} from "../../core/identity/deviceContent";
 import "./contactFiles.css";
 
-const player='<!doctype html><style>body{margin:0;background:#090e13;color:#eee;font:14px system-ui}video{width:100%;height:calc(100vh - 54px);display:block}button{position:absolute;z-index:2;left:50%;top:44%;transform:translate(-50%,-50%);white-space:nowrap}select{margin-left:10px!important}</style><video playsinline controls preload="none" src="alt-media:0:"></video>';
+
 
 export default function LinkedDownload({profile,file}:{profile:Profile;file:FileView}){
   const task=useRef<AbortController|null>(null);
@@ -45,7 +46,7 @@ export default function LinkedDownload({profile,file}:{profile:Profile;file:File
             return {...reader,async part(...args){
               try{
                 const fragment=await reader.part(...args);
-                if(!c.signal.aborted)say("Проверено · "+Math.ceil(fragment.end)+" с из "+Math.ceil(fragment.duration)+" с");
+                if(!c.signal.aborted)say("Проверено · "+Math.min(Math.ceil(fragment.end),Math.round(fragment.duration))+" с из "+Math.round(fragment.duration)+" с");
                 return fragment;
               }catch(e){if(!c.signal.aborted)say(error);throw e;}
             }};
@@ -62,15 +63,15 @@ export default function LinkedDownload({profile,file}:{profile:Profile;file:File
     if(!c.signal.aborted){task.current=null;wait(false);}
   }
   return <section className="id-linked" data-linked-file="">
-    {file.waiting?<small>{film?"Видео":file.kind.toUpperCase()} · {size} · Нет хранителей. На исходном устройстве выберите автодоставку при отправке.</small>:<>
+    {file.waiting?<small>{film?"Медиа":file.kind.toUpperCase()} · {size} · Нет хранителей. На исходном устройстве выберите автодоставку при отправке.</small>:<>
     <div className="id-copy-download">
-      <strong>{film?"Видео":file.kind.toUpperCase()} · {size}</strong>
+      <strong>{film?"Медиа":file.kind.toUpperCase()} · {size}</strong>
       {!busy&&film&&<button type="button" onClick={()=>void start(true)}><Play size={14}/>Смотреть</button>}
       {!busy?<button type="button" onClick={()=>void start(false)}><CloudDownload size={15}/>Сохранить</button>:
         <button type="button" onClick={stop}><X size={14}/>{movie?"Закрыть просмотр":"Отмена"}</button>}
     </div>
     {movie&&<div className="cf-screen"><LocalSiteFrame frameRef={frame} title="Просмотр из хранилища" fragment="" paths={[]}
-      assetCount={1} loadMedia={movie} className="cf-movie" html={player}/></div>}
+      assetCount={1} loadMedia={movie} className="cf-movie" html={stageHtml}/></div>}
     <small role="status">{status||"По запросу · до "+new Date(file.expires).toLocaleString("ru-RU",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})}</small></>}
   </section>;
 }

@@ -1,0 +1,116 @@
+// В памяти только доставка CAR. Индекс, CID, выбор фрагментов, подписки и плеер настоящие.
+import {createRequire} from "node:module";
+import {resolve,join} from "node:path";
+import {readFileSync,readdirSync,writeFileSync} from "node:fs";
+import assert from "node:assert/strict";
+import {rawFixture} from "./raw-fixture.mjs";
+const root=resolve("ui/altnet-ui"),out=resolve(process.argv[2]);
+const require=createRequire(join(root,"package.json"));
+const {chromium,firefox}=require("playwright");
+const {build}=require("esbuild");
+const fixture=`
+import {createRoot} from "react-dom/client";
+import {AccountService,accountService} from "./src/core/identity/accountService";
+import {videoSelection} from "./src/core/sites/movieShelf";
+import {makeMovie} from "./src/core/sites/movieLibrary";
+import {verifyFilmLink,volumeBlocks} from "./src/core/sites/film";
+import VideoHub from "./src/screens/VideoHub";
+window.run=async bodies=>{
+  window.BroadcastChannel=undefined;
+  const store=new Map(),items=[],ids=[];
+  for(const [i,src] of bodies.entries()){
+    const data=Uint8Array.from(atob(src),c=>c.charCodeAt(0));
+    const file=new File([data],"test.webm",{type:i===2?"video/webm":"audio/webm"});
+    const plan=await makeMovie(["Полярный свет","Тёплый ветер","Горизонт"][i],[file],()=>{},new AbortController().signal);
+    store.set(plan.root,plan.car.buffer.slice(plan.car.byteOffset,plan.car.byteOffset+plan.car.byteLength));
+    for(const [key,read] of plan.parts){
+      const car=await read();
+      store.set(key,car.buffer.slice(car.byteOffset,car.byteOffset+car.byteLength));
+    }
+    ids.push(plan.root);
+    items.push(videoSelection({cid:plan.root,title:plan.title,kind:plan.tracks[0].height?"short":"music"},"altdev"));
+  }
+  window.reads=[];
+  window.fixtureRecords={linuxSites:true,batch:async (bucket,[{cid,volume,proof,select}])=>{
+    if(bucket!=="site-transport")throw Error(bucket);
+    const bytes=store.get(volume??cid);
+    if(!bytes)throw Error("Not found");
+    window.reads.push({cid,volume,select});
+    if(volume){
+      await verifyFilmLink(new Uint8Array(proof),cid,volume);
+      await volumeBlocks(new Uint8Array(bytes),volume,select);
+    }
+    return [bytes];
+  }};
+  function client(){
+    let account=null;
+    return new AccountService({read:async()=>structuredClone(account),write:async(revision,next,signal)=>{
+      signal.throwIfAborted();if(revision!==(account?.revision??0))throw Error();account=structuredClone(next);
+    }},undefined,()=>"fast");
+  }
+  const a=client(),b=client(),password=crypto.randomUUID();
+  const opts={name:"Профиль",callsign:"T",fastName:"Орбита",fastCallsign:"Север",password,deviceName:"Стенд"};
+  await a.register(opts);await b.register(opts);
+  await b.rename("fast",{name:"Полюс",callsign:"Зенит",showcase:{glyph:"wave",palette:"frost",bio:"Тест",items}});
+  const id=b.getSnapshot().profiles.fast.id;
+  await a.trustContact("fast",await b.exportCard("fast"),id);
+  await a.movieShelf("fast",a.getSnapshot().profiles.fast.id,{op:"follow",id,value:true});
+  for(const k of ["getSnapshot","movieShelf","subscribe"])accountService[k]=a[k].bind(a);
+  createRoot(document.querySelector("main")).render(<VideoHub servers={[]} initialTag="" initialTab="Музыка" profile="fast" back={()=>{}} openProfile={()=>{}}/>);
+  return ids;
+};`;
+const js=await build({stdin:{contents:fixture,loader:"tsx",resolveDir:root},platform:"browser",bundle:true,jsx:"automatic",
+ write:false,define:{"process.env.NODE_ENV":'"production"'},loader:{".css":"empty"},plugins:[rawFixture,{
+ name:"test-only",setup(b){
+ b.onResolve({filter:/nativeWorkspaceRecords$/},args=>({path:args.path,namespace:"test"}));
+ b.onLoad({filter:/.*/,namespace:"test"},()=>({contents:"export function workspaceRecords(){return window.fixtureRecords}"}));
+ }}]});
+const assets=join(out,"dist","assets");
+const css=readdirSync(assets).filter(n=>n.endsWith(".css")).map(n=>readFileSync(join(assets,n),"utf8")).join("\n");
+const bodies=["media-fixture3/public-mp3-0.webm","media-fixture1/public-flac-0.webm","media-fixture1/public-mkv-2160.webm"].map(n=>readFileSync(join(out,n)).toString("base64"));
+const report=[];
+for(const engine of [chromium,firefox]){
+ const browser=await engine.launch({headless:true});
+ const page=await browser.newPage({viewport:{width:1024,height:900}});
+ try{
+  page.setDefaultTimeout(16000);
+  page.on("pageerror",e=>console.error(e.message));
+  await page.route("**/*",route=>route.request().url()==="https://video.test/"?
+    route.fulfill({contentType:"text/html",body:'<!doctype html><html><body class="altnet-client-layout"><main style="width:94%;margin:12px auto"></main></body></html>'}):route.abort());
+  await page.goto("https://video.test/");
+  await page.addStyleTag({content:css});
+  await page.addScriptTag({content:js.outputFiles[0].text});
+  const ids=await page.evaluate(b=>window.run(b),bodies);
+  await page.getByText("Мои подписки").click();
+  assert.equal(await page.locator(".ms-item").count(),2);
+  assert.equal(await page.evaluate(()=>window.reads.length),0);
+  await page.getByText("Слушать",{exact:true}).click();
+  const inner=page.frameLocator("iframe"), video=inner.locator("video");
+  const ready=async()=>{
+    await inner.locator('video[src^="blob:"]').waitFor();
+    await video.evaluate(async el=>{el.muted=true;await el.play()});
+    for(let i=0;i<100;i++){
+      if(await video.evaluate(v=>v.currentTime>.25&&v.readyState>=2))return;
+      await page.waitForTimeout(100);
+    }
+    throw Error("Нет воспроизведения");
+  };
+  await ready();
+  await video.evaluate(v=>{v.currentTime=17.3});
+  await page.locator('[data-video-player="'+ids[1]+'"]').waitFor();
+  await ready();
+  await page.locator("[data-video-close]").click();
+  await page.locator('[data-video-tab="Клипы"]').click();
+  await page.locator(".ms-reels .ms-item button").first().click();
+  await ready();
+  assert.equal(await video.evaluate(v=>v.videoHeight),2160);
+  const reads=await page.evaluate(()=>window.reads);
+  assert(ids.every(cid=>reads.some(r=>r.cid===cid&&r.volume)));
+  report.push({engine:engine.name(),verified:ids.length,requests:reads.length,queue:true,height:2160});
+  console.log(report.at(-1));
+ }catch(e){
+  console.log(await page.evaluate(()=>[window.reads,document.querySelector('[role="alert"]')?.textContent]));
+  throw e;
+ }finally{await browser.close();}
+}
+writeFileSync(join(out,"public-play.json"),JSON.stringify(report,null,2));

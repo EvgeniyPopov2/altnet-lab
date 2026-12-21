@@ -381,3 +381,37 @@ test("oversized input blocks stop before writing to the worker",async()=>{
   assert.equal(h.sent.length,1);
   assert.equal(h.kills(),1);
 });
+
+test("внешнее медиа открывается только из активной панели через системный Tor",async()=>{
+  const h=host(),tabs=[],url="https://www.youtube.com/watch?v=0123456789A";
+  h.run('securityPanels.add(panel); readPolicy=()=>({profile,panic:panic!=="0"})');
+  const pref={"network.proxy.type":1,"network.proxy.socks":"127.0.0.1","network.proxy.socks_port":9050,
+    "network.proxy.socks_version":5,"network.proxy.socks_remote_dns":true,"network.proxy.no_proxies_on":"localhost,127.0.0.1"};
+  const read=(key,fallback)=>pref[key]??fallback;
+  h.ctx.Services.prefs={getIntPref:read,getStringPref:read,getBoolPref:read};
+  h.ctx.Services.scriptSecurityManager={createNullPrincipal:()=>"isolated"};
+  h.ctx.win.openWebLinkIn=(...args)=>tabs.push(args);
+  const open=(key=url,gesture=true)=>h.send({op:"start",key},h.panel,{bucket:"media-tab",gesture});
+  assert.equal((await open()).ok,false);
+  h.ctx.profile="anon";
+  h.ctx.panic="1";
+  assert.equal((await open()).ok,false);
+  h.ctx.panic="0";
+  for(const key of ["https://www.youtube.com.example.org/","https://www.tiktok.com/redirect","https://soundcloud.com/a/b?q=x",
+    "http://www.twitch.tv/","https://localhost/","file:///tmp/x"])assert.equal((await open(key)).ok,false);
+  assert.equal((await open(url,false)).ok,false);
+  for(const [suffix,invalid] of [["socks_remote_dns",false],["socks_port",9051],["socks","localhost"],["type",0],
+    ["no_proxies_on","youtube.com"],["failover_direct",true],["ssl","example.org"]]){
+    const k="network.proxy."+suffix,original=pref[k];
+    pref[k]=invalid;
+    assert.equal((await open()).ok,false);
+    pref[k]=original;
+  }
+  assert.equal(tabs.length,0);
+  assert.equal((await open()).ok,true);
+  assert.equal(tabs.length,1);
+  assert.equal(tabs[0][0],url);
+  assert.equal(tabs[0][1],"tab");
+  assert.equal(tabs[0][2].allowInheritPrincipal,false);
+  assert.equal(tabs[0][2].triggeringPrincipal,"isolated");
+});

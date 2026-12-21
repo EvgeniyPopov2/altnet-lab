@@ -1,3 +1,4 @@
+import {stageHtml} from "../../core/sites/stage";
 import {useReplica} from "./useReplica";
 import {CopyDownload} from "./DeviceCopies";
 import {captureChat} from "../../core/identity/deviceSpace";
@@ -10,7 +11,7 @@ import { ArrowDownToLine, FileLock2, Paperclip, Pause, RefreshCw, ShieldCheck, T
 import type {Peer} from "../../core/communities/rooms";
 import {riskMessage} from "../../core/identity/reserve";
 import {trusted} from "../../core/identity/custodians";
-import {streamAccept,type LocalSave} from "../../core/identity/largeTransfer";
+import {streamAccept,playable,type LocalSave} from "../../core/identity/largeTransfer";
 import {Custody,HelperPicker} from "./FileCustody";
 import { fileTransfer,helperDevices, type Offer, type Progress, type Stage } from "../../core/identity/fileTransfer";
 import { accountService, type ContactPreview, type Profile } from "../../core/identity/accountService";
@@ -127,7 +128,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
         if(!c.signal.aborted)inform("Получаем и проверяем фрагмент…");
         try{
           const data=await reader.part(at,quality,state);
-          if(!c.signal.aborted)inform("Проверено · "+data.levels?.[data.quality??0]+"p · "+Math.ceil(data.end)+" с из "+Math.ceil(data.duration)+" с");
+          if(!c.signal.aborted)inform("Проверено · "+(data.music?"Музыка":data.levels?.[data.quality??0]+"p")+" · "+Math.min(Math.ceil(data.end),Math.round(data.duration))+" с из "+Math.round(data.duration)+" с");
           return data;
         }catch(e){
           if(!c.signal.aborted)inform("Просмотр приостановлен. Проверьте соединение и доступность локальной проверки.");
@@ -201,7 +202,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     try{
       const api=transfer(c.signal);
       if(op==="send"){
-        const sent=await api.send(file,report,draft.trim(),undefined,vod&&!!file&&/\.(webm|mp4)$/i.test(file.name));
+        const sent=await api.send(file,report,draft.trim(),undefined,vod&&!!file&&playable(file));
         pick(undefined);write("");confirm("");
         inform(automatic?"Файл подготовлен. Проверьте, сколько копий принято, прежде чем отключаться.":helper?"Предложение готово. Перед отключением дождитесь копии № "+sent.slice(-8)+" у хранителя.":"Предложение готово. Для получения оставьте профиль открытым.");
       }else if(op==="renew"&&item){
@@ -283,7 +284,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
   },[profile,issuer,device]);
   return <div className="cf-body" data-file-state={busy?"busy":offline?"offline":"idle"}>
     {automatic&&<p>Автодоставка между доверенными контактами. Для получения нужны четыре из шести частей или две из трёх в малой группе. Перед отключением проверьте доступность.</p>}
-    {!channel&&<p>{automatic?"":helper?"Хранитель должен подтвердить копию. Он видит объём и отпечаток адресата.":"Напрямую, пока отправитель в сети."} Срок — 7 дней. Текст и видео MP4/WebM до 3 ГиБ, документы и ZIP до 64 МиБ, изображения до 10 МиБ. Большие файлы временно обрабатываются на диске. Видео пересобирается в WebM.</p>}
+    {!channel&&<p>{automatic?"":helper?"Хранитель должен подтвердить копию. Он видит объём и отпечаток адресата.":"Напрямую, пока отправитель в сети."} Срок — 7 дней. Текст, MP4, WebM, MKV, AVI и музыка до 3 ГиБ, документы и ZIP до 64 МиБ, изображения до 10 МиБ. Большие файлы временно обрабатываются на диске. Видео пересобирается в WebM.</p>}
     <div className="cf-actions">
       <input hidden ref={input} type="file" accept={attachmentAccept()+streamAccept} onChange={e=>{
         const file=e.target.files?.[0];e.target.value="";
@@ -294,11 +295,11 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     </div>
     {!channel&&<label className="cf-view-option"><input type="checkbox" checked={vod} disabled={!!busy}
       onChange={e=>enableVod(e.currentTarget.checked)} data-film-send=""/> Добавить потоковый просмотр видео
-      {vod&&<small>Для медленной сети добавим 120p. Остальные версии — до 180p и 540p. Нужны дополнительное время и место. Получателю нужен обновлённый клиент. Общий предел с копиями — 3 ГиБ.</small>}</label>}
+      {vod&&<small>Автокачество от 120p до 4K по исходнику и запасу места. Музыка, MKV и AVI готовятся автоматически. Нужны дополнительное время и место. Получателю нужен обновлённый клиент. Общий предел с копиями — 3 ГиБ.</small>}</label>}
     {movie&&<section aria-label="Защищённое видео" className="cf-screen">
       <div className="cf-actions"><strong>Видео · {route}</strong><button type="button" onClick={stopMovie}>Закрыть просмотр</button></div>
       <LocalSiteFrame frameRef={frame} title="Защищённый просмотр" fragment="" paths={[]} assetCount={1} loadMedia={movie}
-        className="cf-movie" html={'<!doctype html><style>body{margin:0;background:#090e13;color:#eee;font:14px system-ui}video{width:100%;height:calc(100vh - 54px);display:block}button{position:absolute;z-index:2;left:50%;top:44%;transform:translate(-50%,-50%);white-space:nowrap}select{margin-left:10px!important}</style><video playsinline controls preload="none" src="alt-media:0:"></video>'}/>
+        className="cf-movie" html={stageHtml}/>
       <small>Проверяем каждый фрагмент. Для сохранения закройте просмотр и получите весь файл.</small>
     </section>}
     {thread&&<form className="cf-compose" onSubmit={e=>{e.preventDefault();if(!busy&&(picked||draft.trim()))void run("send",undefined,picked);}}>
@@ -328,7 +329,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       const done=item.count*PART>=item.size;
       const receiving=busy===item.id&&progress?.stage==="receive";
       return <div className="cf-row" data-file-row={item.sent?"sent":"incoming"} key={item.id} data-file-count={item.count} data-file-paused={item.paused}>
-        <div><strong>{item.sent?"От вас":"Для вас"}{!item.delivery?.note&&" · "+(item.kind==="film"?"Видео":item.kind.toUpperCase())+" · "+size(item.size)}</strong>
+        <div><strong>{item.sent?"От вас":"Для вас"}{!item.delivery?.note&&" · "+(item.kind==="film"?"Медиа":item.kind.toUpperCase())+" · "+size(item.size)}</strong>
           {item.sent&&item.hashes&&<small data-file-safety="">{safety[item.id]?safety[item.id].text+" · "+new Date(safety[item.id].at).toLocaleTimeString("ru-RU"):"Доступность не проверена"} · до {new Date(item.expires).toLocaleString("ru-RU")}</small>}
           {item.delivery?.caption&&<p dir="auto" data-file-caption="">{item.delivery.caption}</p>}
           <small title={item.cid}>№ {item.id.slice(-8)} · {item.sent?item.hashes?(item.hashes.length===6?(proof===item.id?"Проверено · от четырёх частей":"Шесть частей"+((item.helpers?.length??0)>6?" и резерв":"")):(proof===item.id?"Доступны две или три части":"Три части"+(item.helpers?.length===4?" и резерв":""))):proof===item.id?"Копия подтверждена":automatic?item.helpers?.length?"Назначено · "+item.helpers.length:"Без копий":"Раздаётся":item.delivery?.note?"Проверено":item.paused?"Пауза":done?"Зашифровано":item.saved?size(item.count*PART):"Новое"}</small></div>

@@ -407,22 +407,78 @@ def stream_text(source,out):
         reader.detach()
 
 
-def stream_video(source,out,kind,preview=False):
+MUSIC=("mp3","ogg","opus","flac","m4a","wav","aac")
+MEDIA=("webm","mp4","mkv","avi",*MUSIC)
+VOD2=b"ALTVOD2\n"
+HD_MAX=16*MIB
+
+
+def tracks(source,kind):
+    import tempfile,math
     sys.path.insert(0,str(Path(__file__).resolve().parent))
     import movie_encoder as media
-    w,h,duration,_=media.inspect(source,kind)
-    require(0<w<=4096 and 0<h<=4096 and w*h<=8847360 and 0<duration<=14400)
-    if preview:require(w<=1920 and h<=540 and duration<=9)
     source.seek(0)
-    cmd=media.sandbox("ffmpeg")+["-nostdin","-y","-xerror","-threads","2"]+media.input_args(kind)+[
-        "-map","0:v:0","-map","0:a:0?","-sn","-dn","-map_metadata","-1","-map_metadata:s","-1",
-        "-map_chapters","-1","-c:v","libvpx-vp9","-deadline","realtime","-cpu-used","5","-threads","2",
-        "-b:v","0","-crf","30","-pix_fmt","yuv420p","-fpsmax","60","-c:a","libopus","-b:a","128k",
-        "-f","webm","/proc/self/fd/1"]
+    # Не запрашиваем заголовки с названиями дорожек, тегами или вложенными картинками.
+    cmd=media.sandbox("ffprobe")+["-show_entries","stream=codec_type,codec_name,index:format=duration",
+        "-of","json"]+media.input_args(kind)
+    with tempfile.TemporaryFile(dir="/dev/shm") as result:
+        ret=subprocess.run(cmd,stdin=source,stdout=result,stderr=subprocess.DEVNULL,
+                           timeout=15,preexec_fn=lambda:media.limits(65536))
+        require(ret.returncode==0)
+        result.seek(0)
+        info=json.load(result)
+    rows=info["streams"]
+    require(1<=len(rows)<=64)
+    audio=sum(t["codec_type"]=="audio" for t in rows)
+    music=kind in MUSIC or not any(t["codec_type"]=="video" for t in rows)
+    require(0<=audio<=4 and (not music or audio==1))
+    duration=float(info["format"]["duration"])
+    require(math.isfinite(duration) and 0<duration<=14400)
+    subs=[t["index"] for t in rows if t.get("codec_name") in ("subrip","ass","ssa","webvtt","mov_text")
+          and t["codec_type"]=="subtitle"][:4]
+    return music,audio,duration,subs
+
+
+def captions(source,kind,index,root):
+    import tempfile,movie_encoder as media
+    require(type(index) is int and 0<=index<64)
+    source.seek(0)
+    with tempfile.TemporaryFile(dir=root) as text:
+        cmd=media.sandbox("ffmpeg")+["-nostdin","-y","-xerror"]+media.input_args(kind)+[
+            "-map",f"0:{index}","-map_metadata","-1","-map_chapters","-1","-c:s","srt","-f","srt","/proc/self/fd/1"]
+        ret=subprocess.run(cmd,stdin=source,stdout=text,stderr=subprocess.DEVNULL,
+                           timeout=45,preexec_fn=lambda:media.limits(MIB))
+        require(ret.returncode==0 and 0<text.seek(0,2)<=MIB)
+        text.seek(0)
+        # Удаляем разметку и команды позиционирования. Клиент повторяет фильтрацию.
+        value=re.sub(r"<[^>\n]{0,256}>|\{[^}\n]{0,256}\}","",text.read().decode("utf-8"))
+        return "".join(x for x in value if x in "\n\r" or not unicodedata.category(x).startswith("C")).encode()
+
+
+def stream_video(source,out,kind,preview=False,release=None):
+    music,audio,duration,_=tracks(source,kind)
+    import movie_encoder as media
+    if not music:
+        w,h,duration,_=media.inspect(source,kind)
+        require(0<w<=4096 and 0<h<=4096 and w*h<=8847360 and 0<duration<=14400)
+        if preview:
+            require(w<=4096 and h<=2160)
+            # Учитываем реальную геометрию после проверки фрагмента, а не заявленный уровень.
+            if release and media.available() < 192*MIB + w*h*112:
+                release()
+    if preview:require(duration<=9)
+    source.seek(0)
+    cmd=media.sandbox("ffmpeg")+["-nostdin","-y","-xerror","-threads","2"]+media.input_args(kind)
+    if not music:
+        cmd+=["-map","0:v:0","-c:v","libvpx-vp9","-deadline","realtime","-cpu-used","5","-threads","2",
+              "-b:v","0","-crf","30","-pix_fmt","yuv420p","-fpsmax","60"]
+    cmd+=["-map","0:a?","-sn","-dn","-map_metadata","-1","-map_metadata:s","-1","-map_chapters","-1",
+          "-c:a","libopus","-b:a","160k" if music else "128k","-ac","2","-ar","48000",
+          "-f","webm","/proc/self/fd/1"]
     import shutil
     if preview:
-        cmd[-3:-3]=["-t","8","-frames:v","242","-ac","2"]
-    cap=min(VOD_MAX if preview else STREAM_LIMIT,shutil.disk_usage(Path.home()).free-128*MIB)
+        cmd[-3:-3]=["-t","8"]+([] if music else ["-frames:v","242"])
+    cap=min(HD_MAX if preview else STREAM_LIMIT,shutil.disk_usage(Path.home()).free-128*MIB)
     require(cap>0)
     result=subprocess.run(cmd,stdin=source,stdout=out,stderr=subprocess.DEVNULL,timeout=7100,
                           preexec_fn=lambda:media.limits(cap))
@@ -436,60 +492,73 @@ VOD_SECONDS=8
 VOD_MAX=4*MIB
 
 
-def vod_preview(source,kind,out,root,*,limit=STREAM_LIMIT):
+def vod_preview(source,kind,out,root,*,limit=STREAM_LIMIT,subtitles=()):
     import tempfile,shutil,math
-    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    music,count_audio,duration,_=tracks(source,kind)
     import movie_encoder as media
-    w,h,duration,fps=media.inspect(source,kind)
-    require(2<=w<=4096 and 2<=h<=4096 and w*h<=8847360 and 2<=duration<=14400)
-    fps=min(30,fps)
+    require(2<=duration<=14400)
+    if music:
+        w,h,fps=0,0,0
+        variants=[(0,0)]
+    else:
+        w,h,duration,fps=media.inspect(source,kind)
+        require(2<=w<=4096 and 2<=h<=4096 and w*h<=8847360)
+        fps=min(30,fps)
+        variants=[(120,34),(180,135),(540,780)]
+        if h>=1080:variants.append((1080,3300))
+        if h>=2160:variants.append((2160,10500))
     levels=[]
-    # Кодировщику доступен только пустой временный каталог текущего уровня.
-    # Предел числа кадров, частоты, битрейта и оценка места действуют до запуска.
+    # Предел на файл дополняет отдельные пределы длительности, памяти, диска и времени.
     with tempfile.TemporaryFile(dir=root) as clips:
-        # На медленном пути у запроса четырёх долей большая фиксированная
-        # задержка. Стараемся уместить первые 24 с в один блок (192 КиБ).
-        for target,rate in ((120,34),(180,135),(540,780)):
+        for target,rate in variants:
             frame_rate=min(fps,15) if target==120 else fps
-            audio=["-ac","1","-b:a","20k"] if target==120 else ["-b:a","48k"]
+            audio=["-ac","1","-b:a","20k"] if target==120 else ["-ac","2","-b:a","160k" if music else "96k"]
             height=min(target,h)//2*2
-            width=min(1920,max(2,round(w*height/h/2)*2))
+            width=min(4096,max(2,round(w*height/h/2)*2)) if h else 0
             if levels and height<=levels[-1]["height"]:continue
-            budget=int(duration*(rate+96)*200)+8*MIB
+            budget=int(duration*(rate+max(1,count_audio)*(160 if music else 96))*200)+8*MIB
+            if target>540 and budget>limit-clips.tell():break
             require(shutil.disk_usage(root).free>128*MIB+budget*2 and clips.tell()<limit)
+            maximum=HD_MAX if height>540 else VOD_MAX
             with tempfile.TemporaryDirectory(dir=root) as folder:
                 cmd=media.sandbox("ffmpeg")
                 cmd[1:1]=["--bind",folder,"/clips"]
                 source.seek(0)
-                cmd+=["-nostdin","-xerror","-threads","2"]+media.input_args(kind)+[
-                    "-t",str(duration),"-map","0:v:0","-map","0:a:0?","-sn","-dn",
-                    "-map_metadata","-1","-map_metadata:s","-1","-map_chapters","-1",
-                    "-vf",f"fps={frame_rate},scale={width}:{height},setsar=1","-pix_fmt","yuv420p",
-                    "-c:v","libvpx-vp9","-deadline","realtime","-cpu-used","6","-threads","2",
-                    "-b:v",f"{rate}k","-maxrate",f"{rate*2}k","-bufsize",f"{rate*2}k",
-                    "-g",str(frame_rate*VOD_SECONDS),"-force_key_frames",f"expr:gte(t,n_forced*{VOD_SECONDS})",
+                cmd+=["-nostdin","-xerror","-threads","2"]+media.input_args(kind)+["-t",str(duration)]
+                if not music:
+                    cmd+=["-map","0:v:0","-vf",f"fps={frame_rate},scale={width}:{height},setsar=1","-pix_fmt","yuv420p",
+                        "-c:v","libvpx-vp9","-deadline","realtime","-cpu-used","6","-threads","2",
+                        "-b:v",f"{rate}k","-maxrate",f"{rate*2}k","-bufsize",f"{rate*2}k",
+                        "-g",str(frame_rate*VOD_SECONDS),"-force_key_frames",f"expr:gte(t,n_forced*{VOD_SECONDS})"]
+                cmd+=["-map","0:a?","-sn","-dn","-map_metadata","-1","-map_metadata:s","-1","-map_chapters","-1",
                     "-c:a","libopus",*audio,"-f","segment","-segment_format","webm",
                     "-segment_time",str(VOD_SECONDS),"-reset_timestamps","1","/clips/%05d.webm"]
                 ret=subprocess.run(cmd,stdin=source,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                                   timeout=7100,preexec_fn=lambda:media.limits(VOD_MAX))
+                                   timeout=7100,preexec_fn=lambda:media.limits(maximum))
                 require(ret.returncode==0)
                 sizes=[]
                 count=len(os.listdir(folder))
+                if music and count>1 and duration-(count-1)*VOD_SECONDS<.04:count-=1
                 require(1<=count<=1800 and -0.25<duration-(count-1)*VOD_SECONDS<=VOD_SECONDS+.25)
                 for n in range(count):
                     clip=Path(folder)/f"{n:05d}.webm"
                     info=clip.lstat()
-                    require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=VOD_MAX)
+                    require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=maximum)
                     require(clips.tell()+info.st_size<=limit and shutil.disk_usage(root).free>128*MIB+info.st_size)
                     with clip.open("rb") as f:shutil.copyfileobj(f,clips)
                     sizes.append(info.st_size)
                 levels.append(dict(height=height,sizes=sizes))
         require(all(len(t["sizes"])==len(levels[0]["sizes"]) for t in levels))
         ms=max((len(levels[0]["sizes"])-1)*8000+1,min(len(levels[0]["sizes"])*8000,round(duration*1000)))
-        header=json.dumps(dict(ms=ms,levels=levels),separators=(",",":")).encode()
-        require(len(header)<=65536 and len(header)+12+clips.tell()<limit)
-        require(shutil.disk_usage(root).free>128*MIB+clips.tell()+65548)
-        out.write(VOD_MAGIC+struct.pack(">I",len(header))+header)
+        fields=dict(ms=ms,levels=levels)
+        extended=music or count_audio>1 or bool(subtitles) or levels[-1]["height"]>540
+        if extended:
+            fields.update(audio=count_audio,subs=[len(t) for t in subtitles])
+            for data in subtitles:clips.write(data)
+        header=json.dumps(fields,separators=(",",":")).encode()
+        require(len(header)<=(180000 if extended else 65536) and len(header)+12+clips.tell()<limit)
+        require(shutil.disk_usage(root).free>128*MIB+clips.tell()+len(header)+12)
+        out.write((VOD2 if extended else VOD_MAGIC)+struct.pack(">I",len(header))+header)
         clips.seek(0)
         shutil.copyfileobj(clips,out)
 
@@ -497,20 +566,28 @@ def vod_preview(source,kind,out,root,*,limit=STREAM_LIMIT):
 def vod_original(raw,original):
     import shutil
     raw.seek(0)
-    require(raw.read(8)==VOD_MAGIC)
+    magic=raw.read(8)
+    require(magic in (VOD_MAGIC,VOD2))
+    extended=magic==VOD2
     n=struct.unpack(">I",raw.read(4))[0]
-    require(0<n<=65536)
+    require(0<n<=(180000 if extended else 65536))
     info=json.loads(raw.read(n))
-    require(type(info) is dict and set(info)=={"ms","levels"} and type(info["ms"]) is int and
-            2000<=info["ms"]<=14400000 and type(info["levels"]) is list and 1<=len(info["levels"])<=3)
+    require(type(info) is dict and set(info)==({"ms","levels","audio","subs"} if extended else {"ms","levels"}) and type(info["ms"]) is int and
+            2000<=info["ms"]<=14400000 and type(info["levels"]) is list and 1<=len(info["levels"])<=(5 if extended else 3))
     end=raw.tell()
-    h=0
+    if extended:
+        require(type(info["audio"]) is int and 0<=info["audio"]<=4 and type(info["subs"]) is list and len(info["subs"])<=4)
+        for length in info["subs"]:
+            require(type(length) is int and 0<length<=MIB)
+            end+=length
+    h=-1 if extended else 0
     for row in info["levels"]:
         require(type(row) is dict and set(row)=={"height","sizes"} and type(row["height"]) is int and
-                h<row["height"]<=540 and type(row["sizes"]) is list and len(row["sizes"])==(info["ms"]+7999)//8000)
+                h<row["height"]<=(2160 if extended else 540) and type(row["sizes"]) is list and len(row["sizes"])==(info["ms"]+7999)//8000)
         h=row["height"]
+        if not h:require(len(info["levels"])==1 and info["audio"]==1 and not info["subs"])
         for length in row["sizes"]:
-            require(type(length) is int and 0<length<=VOD_MAX)
+            require(type(length) is int and 0<length<=(HD_MAX if h>540 else VOD_MAX))
             end+=length
     require(end<raw.seek(0,2))
     raw.seek(end)
@@ -523,7 +600,9 @@ def vod_build(raw,clean,kind,root):
     with tempfile.TemporaryFile(dir=root) as original:
         stream_clean(raw,original,kind)
         size=original.seek(0,2)
-        vod_preview(original,"webm",clean,root,limit=STREAM_LIMIT-size)
+        music,_,_,indexes=tracks(raw,kind)
+        subtitles=[] if music else [captions(raw,kind,i,root) for i in indexes]
+        vod_preview(original,"webm",clean,root,limit=STREAM_LIMIT-size,subtitles=subtitles)
         require(shutil.disk_usage(root).free>128*MIB+size)
         original.seek(0)
         shutil.copyfileobj(original,clean)
@@ -532,8 +611,25 @@ def vod_build(raw,clean,kind,root):
 
 @contextmanager
 def clip_scanner():
+    # Слот принадлежит всей операции, включая паузу на перекодирование.
+    # Другой просмотр не сможет занять освобождённую память своим сканером.
+    with scan_slot() as waiting, ExitStack() as tasks:
+        scan=tasks.enter_context(clip_engine())
+        def release():
+            nonlocal scan
+            tasks.close()
+            scan=None
+        def check(data):
+            nonlocal scan
+            if scan is None:scan=tasks.enter_context(clip_engine())
+            scan(data)
+        yield check,waiting,release
+
+
+@contextmanager
+def clip_engine():
     import tempfile,select
-    with scan_slot() as waiting, tempfile.NamedTemporaryFile(dir="/dev/shm",delete=False) as sample:
+    with tempfile.NamedTemporaryFile(dir="/dev/shm",delete=False) as sample:
         path=Path(sample.name)
         try:
             cmd=isolate(True)+["--ro-bind",str(path),"/clip","/usr/bin/stdbuf","-oL",
@@ -555,7 +651,7 @@ def clip_scanner():
                 try:
                     check(b"AltNet")
                     path.unlink()
-                    yield check,waiting
+                    yield check
                 finally:
                     if p.poll() is None:
                         p.stdin.close()
@@ -573,7 +669,7 @@ def clip_worker(request,reply):
         # Загрузка баз может идти одновременно с получением блока.
         # Никакие данные не возвращаются до обеих проверок.
         reply({"ok":True})
-        check,waiting=engine.enter_context(clip_scanner())
+        check,waiting,release=engine.enter_context(clip_scanner())
         until=time.monotonic()+14400
         left=0
         while True:
@@ -597,23 +693,27 @@ def clip_worker(request,reply):
                 continue
             if "n" in msg:
                 n=msg["n"]
-                require(type(n) is int and 0<n<=STREAM_BLOCK and raw.tell()+n<=VOD_MAX)
+                require(type(n) is int and 0<n<=STREAM_BLOCK and raw.tell()+n<=HD_MAX)
                 chunk=sys.stdin.buffer.read(n)
                 require(len(chunk)==n)
                 raw.write(chunk)
                 reply({"ok":True})
                 continue
-            require(msg=={"phase":"poll"} and raw.tell())
-            if not check:check,waiting=engine.enter_context(clip_scanner())
+            require(msg in ({"phase":"poll"},{"phase":"poll","text":True}) and raw.tell())
+            if not check:check,waiting,release=engine.enter_context(clip_scanner())
             raw.seek(0)
             check(raw.read())
             clean.seek(0)
             clean.truncate()
-            stream_video(raw,clean,"webm",preview=True)
+            if msg.get("text") is True:
+                require(raw.tell()<=MIB)
+                stream_text(raw,clean)
+            else:
+                stream_video(raw,clean,"webm",preview=True,release=release)
             raw.seek(0)
             raw.truncate()
             left=clean.seek(0,2)
-            require(0<left<=VOD_MAX)
+            require(0<left<=HD_MAX)
             clean.seek(0)
             check(clean.read())
             clean.seek(0)
@@ -677,7 +777,7 @@ def stream_worker():
     if kind=="clip":
         require(not receive and size==1)
         return clip_worker(request,reply)
-    require(kind in (("txt","webm","film") if receive else ("txt","webm","mp4")))
+    require(kind in (("txt","webm","film") if receive else ("txt",*MEDIA)))
     require(shutil.disk_usage(root).free>128*MIB+size*2)
     with tempfile.TemporaryFile(dir=root) as raw,os.fdopen(os.open(root,os.O_TMPFILE|os.O_RDWR,0o600),'w+b') as clean:
         reply({"ok":True})
@@ -701,7 +801,7 @@ def stream_worker():
                     with tempfile.TemporaryFile(dir=root) as original:
                         vod_original(raw,original)
                         status=stream_clean(original,clean,"webm")
-                elif not receive and spec.get("vod") is True and kind in ("webm","mp4"):
+                elif not receive and kind in MEDIA and (spec.get("vod") is True or kind in MUSIC):
                     status=vod_build(raw,clean,kind,root)
                 else:
                     status=stream_clean(raw,clean,kind)
