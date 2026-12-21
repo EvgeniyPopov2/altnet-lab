@@ -200,7 +200,7 @@ class TransitTrend:
     """Рост минимальной задержки в последовательных окнах, часы не синхронизируем."""
     def __init__(self):
         self.bins = deque(maxlen=4)
-        self.history = deque(maxlen=3)
+        self.history = deque(maxlen=5)
         self.last = None
         self.growth = 0.
 
@@ -226,11 +226,12 @@ class TransitTrend:
     def rising(self, now, threshold):
         return self.last is not None and now-self.last <= .50 and self.growth >= threshold
 
-    def confirmed(self, now, threshold):
+    def confirmed(self, now, threshold, windows=3):
         # Повторный опрос не подтверждает рост. Нужны ещё два закрытых
         # окна и отсутствие разгрузки в уже поступающих пакетах.
-        return (self.rising(now,threshold) and len(self.history)==3
-                and min(self.history)>=threshold and self.bins[-1][1]>=self.bins[-2][1])
+        return (self.rising(now,threshold) and len(self.history)>=windows
+                and min(list(self.history)[-windows:])>=threshold
+                and self.bins[-1][1]>=self.bins[-2][1])
 
 
 class RouteTrend:
@@ -256,7 +257,9 @@ class RouteTrend:
                 self.video.last is not None and now-self.video.last<1.5)
 
     def warning(self, now):
-        return (self.audio.confirmed(now,.10) or
+        # По одному только звуку более пологий рост подтверждаем дольше.
+        # Интервалы захвата видео колеблются даже при плавном росте очереди.
+        return (self.audio.confirmed(now,.10) or self.audio.confirmed(now,.045,5) or
                 (self.audio.confirmed(now,.045) and self.video.confirmed(now,.045)) or
                 (self.audio.last is None and self.video.confirmed(now,.13)) or
                 self.video.confirmed(now,.18))
@@ -686,6 +689,14 @@ class AudioRecovery:
 
 class VideoCredit:
     """Ограничиваем байты в пути, учитывая базовую задержку конкретного соседа."""
+    MAX_PENDING = 24
+
+    @classmethod
+    def headroom(cls, delay_ms, fps):
+        # Пока придёт ответ, в пути окажется примерно RTT × частота кадров.
+        # Оставляем два места для разброса задержки и опорного кадра.
+        return delay_ms*fps <= (cls.MAX_PENDING-2)*1000
+
     def __init__(self):
         self.pending = deque()
         self.bytes = 0
@@ -727,7 +738,7 @@ class VideoCredit:
         self.base = min(d for _,_,d in self.arrivals)
         # На длинном пути ожидание каждого второго кадра само вызывало
         # переполнение очереди. Максимум 24 подтверждения и 160 КиБ на ветвь.
-        self.limit = min(24, max(6, int(36*self.base)+4))
+        self.limit = min(self.MAX_PENDING, max(6, int(36*self.base)+4))
         span = now-self.arrivals[0][0]
         if self.base < .12:
             self.capacity = 160*1024
@@ -1393,6 +1404,30 @@ class Network:
             return trial,blocked|omit
         return routes,blocked
 
+    def can_raise_video(self, who, level, now):
+        # Проверяем только текущую выдачу. Обратная связь от прежнего
+        # билета и соседнего зрителя не разрешает повышение качества.
+        parent = self.routes.get(who)
+        token = self.tokens.get(who)
+        if not token:
+            return False
+        if parent == self.root:
+            output = self.outputs.get(who)
+            if not output or output.token!=token or now-output.confirmed>5 or not output.rtt:
+                return False
+            delay = 1000*output.rtt
+        else:
+            helper = self.members.get(parent)
+            if not helper or helper.stripes is None:
+                # Клиенты без измерений сохраняют прежний регулятор.
+                return True
+            stats = helper.stripes.get(token)
+            if not stats:
+                return False
+            delay = stats[1]
+        fps = self.live.profiles[level-1][2]
+        return VideoCredit.headroom(delay,fps)
+
     def refresh(self):
         # Одна смена ключа на группу одновременных входов. До неё ни один
         # новый зритель не получает ни прежнего ключа, ни разрешения на ветвь.
@@ -1443,7 +1478,8 @@ class Network:
                 m.fps = m.kbps = 0
                 q.last_pressure = now
                 m.quality.healthy = None
-            if m.distant and q.level and m.fps < (0,18,12,10,6)[q.level]:
+            if m.distant and q.level and (m.fps < (0,18,12,10,6)[q.level] or
+                    not self.can_raise_video(i,q.level,now)):
                 # До первых кадров и при отставании декодера не наращиваем
                 # поток по одному лишь отсутствию жалобы на перегрузку.
                 q.last_pressure = now

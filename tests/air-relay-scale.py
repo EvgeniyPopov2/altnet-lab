@@ -399,6 +399,42 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(g.pause(2.4,100,2.),0.)
         self.assertEqual(g.pause(3.2,100,3.1),0.)
 
+    def test_slow_audio_drift_does_not_depend_on_video_cadence(self):
+        trend=dist.RouteTrend()
+        for n in range(1,151):
+            now=n*.0216
+            trend.observe(now,(1,5,n,0,False,32))
+            if n%4==0:
+                trend.observe(now,(1,0,n//4,round(1000*now),False,300))
+            if n<=85:self.assertFalse(trend.warning(now))
+        self.assertTrue(trend.warning(now))
+        self.assertFalse(trend.video.rising(now,.001))
+        self.assertFalse(trend.warning(now+.6))
+
+    def test_video_step_must_fit_actual_return_time(self):
+        tree=network()
+        tree.live.profiles=live.modes((1280,720,30))
+        peer,helper=uid(2),uid(1)
+        tree.members={peer:member()}
+        tree.refresh()
+        e=tree.outputs[peer]
+        e.rtt,e.confirmed=1.6,100
+        self.assertTrue(tree.can_raise_video(peer,4,101))
+        self.assertFalse(tree.can_raise_video(peer,3,101))
+        self.assertFalse(tree.can_raise_video(peer,4,106))
+        e.rtt,e.confirmed=.09,108
+        self.assertTrue(tree.can_raise_video(peer,1,108))
+        tree.members[helper]=member(2,False)
+        tree.refresh()
+        m=tree.members[helper]
+        self.assertEqual(tree.routes[peer],helper)
+        m.stripes={e.token:[255,70]}
+        self.assertFalse(tree.can_raise_video(peer,3,108))
+        m.stripes[tree.tokens[peer]]=[255,1900]
+        self.assertFalse(tree.can_raise_video(peer,4,108))
+        m.stripes[tree.tokens[peer]]=[255,100]
+        self.assertTrue(tree.can_raise_video(peer,1,109))
+
     def test_short_rising_burst_does_not_spend_standby(self):
         trend=dist.RouteTrend()
         for n in range(1,51):
