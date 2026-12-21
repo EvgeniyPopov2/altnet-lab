@@ -8,7 +8,7 @@ import {TrackDisplay,trackFormats,type TrackFormat,type TrackSource,type Packet}
 import "./liveStudio.css";
 
 type Status={mic:boolean;audio:boolean;video:boolean;level:number|null;gpu:boolean;error?:string;
-  relay?:{branches:number;slots:number;only:boolean;assigned:boolean;indirect:boolean;capacity:number;waiting:number};
+  relay?:{branches:number;slots:number;only:boolean;assigned:boolean;indirect:boolean;capacity:number;waiting:number;prepared?:number;switched?:number;available?:number;reason?:string};
   viewers:{id:string;indirect?:boolean;level:number|null;fps:number;kbps:number;audio:boolean}[]};
 type Props={owner:ProfileView;tag:string;channel:Channel;leader:boolean;host:ContactPreview;device?:string;
   members:(Peer&{epoch:number})[];film?:Screening};
@@ -157,12 +157,18 @@ export default function LiveStudio({owner,tag,channel,leader,host,device,members
       </select></label>
       {slots>0&&<>
         <label><input type="checkbox" disabled={opening} checked={only} onChange={e=>relayOnly(e.target.checked)}/> Только раздача</label>
-        <small>Передача проверенным контактам расходует исходящий трафик. В режиме «Только раздача» ключ просмотра не выдаётся. Выход остановит передачу.</small>
+        <small>Помогаем только проверенным контактам. «Эфир» учитывает скорость, заряд и лимит трафика. Резерв ждёт без передачи видео и звука. В режиме «Только раздача» ключ просмотра не выдаётся.</small>
       </>}
     </div>}
     {running&&route&&<div className="live-share" role="status">
-      <span><Antenna size={16}/> {leader?"Раздача":!route.assigned?(forward?"Ждём зрителей":"Ожидаем свободное место"):route.indirect?"Через участника":"От ведущего"}</span>
+      <span><Antenna size={16}/> {leader?"Раздача":!route.assigned?(forward?(route.available===0?"Раздача на паузе":"Ждём зрителей"):"Ожидаем свободное место"):route.indirect?"Через участника":"От ведущего"}</span>
       {route.slots>0&&<strong>{forward?"Только раздача · ":""}{route.branches} / {route.slots} ветвей</strong>}
+      {!!route.prepared&&<span className="live-backup"><ShieldCheck size={15}/>{leader?`Готовых резервов · ${route.prepared}`:"Резерв готов"}</span>}
+      {!!route.switched&&<span>Переходов на резерв · {route.switched}</span>}
+      {!leader&&route.slots>0&&route.available!==undefined&&route.available<route.slots&&
+        <small>{route.available?`Доступно подключений · ${route.available}. `:forward?"":"Раздача приостановлена. "}{
+          route.reason==="battery"?"Низкий заряд":route.reason==="traffic"?"Лимит трафика":route.reason==="economy"?"Экономия ресурсов":
+          route.reason==="policy"?"Ограничения сетевого центра":"Нестабильная связь"}. «Эфир» проверит условия снова.</small>}
       {route.waiting>0&&<span>Ждут места · {route.waiting}</span>}
     </div>}
     <div className="live-stage" hidden={!running||forward}>

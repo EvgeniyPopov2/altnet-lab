@@ -18,7 +18,11 @@ actor = test["intro"] + r"""
 import asyncio, math, secrets, struct, traceback, subprocess, hashlib
 import av, base64
 os.environ.update(HOME=os.getcwd(),TMPDIR=os.getcwd(),XDG_DATA_HOME=os.getcwd())
+from types import SimpleNamespace
+from pathlib import Path
 import voice_transport as voice, contact_air as air
+import network_store as store
+store.STATE=Path(os.getcwd())/'test-policy'
 clock=time.monotonic
 sound={}
 packets=[]
@@ -80,7 +84,15 @@ async def main():
                 last.update(report)
             await asyncio.sleep(.018)
     pulse=asyncio.create_task(renew())
+    window=None
+    async def open_guest(payload):
+        # Тот же TransferWindow, что и при обычном входе с синхронизацией.
+        previous=client.sync
+        client.sync=SimpleNamespace(copies=SimpleNamespace(window=window))
+        try:await client.command('airTrackOpen',payload)
+        finally:client.sync=previous
     async def step(q):
+        nonlocal window
         global wave,frozen
         nonlocal ids,peers,idx,allow,busy,paused,process,delayed
         op=q["op"]
@@ -88,6 +100,8 @@ async def main():
             idx=q['i']
             wave=struct.pack('<960h',*(int(5900*math.sin(2*math.pi*(400+idx*150)*n/48000)) for n in range(960)))
             client.me=dict(client.address(secrets.token_hex(32)),id=secrets.token_hex(32),name="Hall "+str(idx+1))
+            if idx==1 and relay:
+                window=store.TransferWindow(client.me['id'])
             return client.me
         elif op=='setup':
             peers=q['group']
@@ -130,7 +144,7 @@ async def main():
                     await client.command('airTrackOpen',bad)
                     assert False
                 except ValueError:pass
-                await client.command('airTrackOpen',dict(bad,device=peers[0]['device']))
+                await open_guest(dict(bad,device=peers[0]['device']))
                 if relay and idx==2:
                     # Ограничиваем только подтверждения видео на последнем переходе.
                     receive=client.live.network.receive
@@ -192,15 +206,79 @@ async def main():
             return dict(branches=route.get("branches"),via=route.get("indirect"),returnHD=next((round(t-start,2) for t,h in frames if h==720),None),fps=round(len(frames)/elapsed,1),heights=sizes,videoGap=gap([t for t,h in frames]),
                 lastHeight=frames[-1][1] if frames else 0,gpu=last.get('gpu'),viewers=len(last.get('viewers',[])),
                 audioFps=round(len(audio)/elapsed,1),audioGap=gap(audio) if idx else None)
+        elif op=='prepared':
+            net=client.live.network
+            if idx==1:
+                await wait(lambda:net.delivery.rate and window.resources.budget['sent']>0)
+                assert net.allowance.slots>0
+            elif idx==2:
+                await wait(lambda:len(net.primed)==2 and net.backup and net.backup[0]==ids[0])
+                assert not any(bytes(r._buffer) not in (b"",b"K") or r.at_eof() for r,w in net.primed.values())
+            else:
+                await wait(lambda:net.status()['relay']['prepared']==1)
+        elif op in ('lowBattery','restorePower','traffic','restoreTraffic'):
+            net=client.live.network
+            resume=op.startswith('restore')
+            if idx==1:
+                if op in ('lowBattery','restorePower'):
+                    store.battery_state=lambda:(80,False) if resume else (18,True)
+                else:
+                    with store.policy_lock(store.STATE):
+                        row=store.monthly(store.STATE,ids[1],change=dict(mode="normal",limitMiB=0,sendMiB=0 if resume else 1))
+                        assert row['sent']>=1048576
+                window.resources.next_sample=net.allowance.poll=0
+                await wait(lambda:bool(net.allowance.slots)==resume and bool(net.outputs)==resume)
+                if not resume:
+                    assert net.allowance.reason==('traffic' if op=='traffic' else 'battery')
+                    sent=store.window_budget(store.STATE,ids[1])['sent']
+                    await asyncio.sleep(.8)
+                    assert sent==store.window_budget(store.STATE,ids[1])['sent']
+                assert not net.rx.aead
+                return dict(slots=net.allowance.slots,reason=net.allowance.reason)
+            if idx==2:
+                await wait(lambda:last.get('relay',{}).get('assigned') and last['relay']['indirect']==resume)
+                routed=clock()
+                await wait(lambda:samples[-1][0]>routed and sound['opus'][-1]>routed)
+                if not resume:assert net.switches >= (2 if op=='lowBattery' else 3)
+                return dict(via=resume,switches=net.switches,audioVideo=True)
+            await wait(lambda:net.routes.get(ids[2])==ids[1 if resume else 0])
         elif op=='relayOnly':
             if idx==1:
                 before=(len(samples),len(packets))
-                await client.command('airTrackOpen',dict(common,action='watch',host=ids[0],
+                await open_guest(dict(common,action='watch',host=ids[0],
                     device=peers[0]['device'],slots=4,only=True))
                 net=client.live.network
                 await wait(lambda:net.rx and net.outputs and len(client.live.connected)==2)
                 await asyncio.sleep(2)
                 assert not net.rx.aead and before==(len(samples),len(packets))
+        elif op=='breakLink':
+            # У посредника работает управляющий канал. Теряем только
+            # обслуживаемую им ветвь. На остальные соединения ВМ не влияем.
+            net=client.live.network
+            if idx==1:
+                edge=net.outputs[ids[2]]
+                assert set(edge.tasks)=={'audio','video'}
+                accept=net.serve
+                async def refused(sender,info,reader,writer):
+                    if sender['id']==ids[2]:raise ConnectionError()
+                    return await accept(sender,info,reader,writer)
+                net.serve=refused
+                try:
+                    for job in list(edge.tasks.values()):job.cancel()
+                    await wait(lambda:ids[2] not in net.outputs)
+                    assert not net.rx.aead
+                finally:net.serve=accept
+            elif idx==2:
+                start=clock()
+                before=net.switches
+                await wait(lambda:net.switches>before and net.upstream and net.upstream[0]==ids[0])
+                routed=clock()
+                await wait(lambda:samples[-1][0]>routed and sound['opus'][-1]>routed)
+                return dict(usedWarm=True,bothWithinMs=round((clock()-start)*1000),
+                    audioGapMs=round(max((b-a for a,b in zip(sound['opus'],sound['opus'][1:]) if b>=start),default=0)*1000))
+            else:
+                await wait(lambda:net.routes.get(ids[2])==ids[0])
+                assert ids[1] in net.members and len(net.outputs)==1
         elif op=='disconnect':
             if relay:
                 if idx==1:
@@ -210,7 +288,12 @@ async def main():
                     await wait(lambda:last.get('relay',{}).get('assigned') and not last['relay']['indirect'])
                     routed=clock()
                     await wait(lambda:samples[-1][0]>routed and sound['opus'][-1]>routed)
-                    return dict(bothWithinMs=round((clock()-start)*1000),
+                    assert client.live.network.switches>=1
+                    frame=next(t for t,h in samples if t>routed)
+                    tone=next(t for t in sound['opus'] if t>routed)
+                    return dict(usedWarm=True,bothWithinMs=round((max(frame,tone)-start)*1000),
+                                firstFrameMs=round((frame-start)*1000),firstAudioMs=round((tone-start)*1000),
+                                videoGapMs=round(max((b-a for (a,_),(b,_) in zip(samples,samples[1:]) if b>=start),default=0)*1000),
                                 audioGapMs=round(max((b-a for a,b in zip(sound['opus'],sound['opus'][1:]) if b>=start),default=0)*1000))
             elif not idx:
                 for (who,_),task in list(client.live.connections.items()):
@@ -285,7 +368,10 @@ def main(out, long=False, relay=False):
         all_nodes("setup",group=group)
         all_nodes("host")
         all_nodes("join")
-        if relay:time.sleep(7)
+        policies={}
+        if relay:
+            time.sleep(7)
+            all_nodes("prepared")
         all_nodes("silence")
         all_nodes("speak")
         time.sleep(2)
@@ -310,6 +396,13 @@ def main(out, long=False, relay=False):
             time.sleep(3)
             results['blind']=all_nodes('sample',seconds=6)
             print('blind',results['blind'],flush=True)
+            for op in ('lowBattery','restorePower','traffic','restoreTraffic'):
+                if not op.startswith('restore'):all_nodes("prepared")
+                policies[op]=all_nodes(op)
+                print(op,policies[op],flush=True)
+            all_nodes("prepared")
+            policies['breakLink']=all_nodes('breakLink')
+            print("breakLink",policies['breakLink'],flush=True)
         all_nodes('revoke')
         all_nodes('expired')
     for phase,data in results.items():
@@ -329,7 +422,7 @@ def main(out, long=False, relay=False):
             assert all(v["lastHeight"]==720 and v["fps"]>=22 for v in viewers)
     report.write_text(json.dumps(dict(package=manifest["package"],synthetic=True,relay=relay,network="Yggdrasil",
         source="720p30 moving test pattern, Opus sine",defaultMuted=True,denyViewerMic=True,
-        opusBlocks=counted[0][0],opusIdentical=True,pinCheck=True,reconnect=True,transition=transition_times[2],revoke=True,lease=True,results=results),indent=2))
+        opusBlocks=counted[0][0],opusIdentical=True,pinCheck=True,reconnect=True,policies=policies,transition=transition_times[2],revoke=True,lease=True,results=results),indent=2))
     print("Live ok", flush=True)
 
 if __name__=="__main__":

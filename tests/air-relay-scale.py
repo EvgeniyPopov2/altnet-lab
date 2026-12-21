@@ -6,7 +6,7 @@ import sys
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 
@@ -220,6 +220,191 @@ class Security(unittest.IsolatedAsyncioTestCase):
 
 
 
+class Window:
+    """Изолированный аналог локального бюджета быстрого профиля."""
+    def __init__(self, token):
+        self.token, self.anonymous, self.paused = token, False, False
+        self.resources = SimpleNamespace(battery=None,draining=None,low=False,empty=False,
+            hot=False,warm=False,tight_ram=False,economical=lambda:False,
+            budget=dict(sent=0,received=0,limitMiB=0,month="2026-01",blocked=False))
+
+    async def probe(self):
+        return True
+
+    async def require_budget(self,upload):
+        if self.resources.budget["blocked"]:
+            raise ValueError()
+
+    def allows(self,upload):
+        return not self.paused
+
+    async def debit(self,amount,upload):
+        if self.resources.budget["blocked"]:
+            raise ValueError()
+        self.resources.budget["sent" if upload else "received"] += amount
+
+
+class Adaptive(unittest.IsolatedAsyncioTestCase):
+    async def test_policy(self):
+        w = Window(uid(1))
+        lobby = SimpleNamespace(me={"id":uid(1)},sync=SimpleNamespace(copies=SimpleNamespace(window=w)))
+        budget = dist.Allowance(lobby,4,True)
+        g = w.resources
+        now = time.monotonic()
+        await budget.sample(now)
+        self.assertEqual((budget.slots,budget.grade),(4,3))
+        self.assertTrue(await budget.debit(1024, True))
+        self.assertTrue(await budget.debit(1024, True))
+        self.assertEqual(g.budget["sent"],65536)
+        g.draining,g.battery=True,38
+        await budget.sample(now+2)
+        self.assertEqual(budget.slots,1)
+        g.low = True
+        await budget.sample(now+4)
+        self.assertEqual((budget.slots,budget.reason),(0,"battery"))
+        self.assertFalse(await budget.debit(42,True))
+        g.draining,g.low=False,False
+        g.budget.update(sendMiB=1,sent=900000)
+        await budget.sample(now+6)
+        self.assertEqual((budget.slots,budget.reason),(0,"traffic"))
+        g.budget.update(sendMiB=128,sent=0)
+        await budget.sample(now+8)
+        self.assertEqual(budget.slots,4)
+        w.paused=True
+        self.assertFalse(await budget.debit(42,True))
+        self.assertEqual(g.budget["sent"],0)
+        w.anonymous=True
+        denied=dist.Allowance(lobby,4,True)
+        await denied.sample(now)
+        self.assertFalse(denied.slots)
+        w.anonymous,w.token=False,uid(2)
+        self.assertIsNone(dist.Allowance(lobby,4,True).window)
+
+    def test_confirmations_and_stability(self):
+        a,b=dist.Delivery(),dist.Delivery()
+        for i in range(20):
+            a.ack(i/10,18000,.04)
+            b.ack(i/10,2000,.2)
+        self.assertGreater(a.score(2),b.score(2))
+        a.failures.extend([2,3])
+        self.assertLess(a.score(4),b.score(4))
+        self.assertEqual(a.score(45),2)
+        tree=network()
+        tree.members={uid(1):member(2),uid(2):member(2),uid(3):member()}
+        for m in tree.members.values():m.adaptive=True
+        tree.members[uid(1)].grade,tree.members[uid(2)].grade=3,1
+        tree.refresh()
+        self.assertEqual(tree.routes[uid(3)],uid(1))
+        self.assertEqual(tree.spares[uid(3)],uid(2))
+        old=tree.tickets[uid(3)]
+        tree.members[uid(3)].ready=old
+        tree.consider(uid(1),tree.members[uid(1)],[0,0])
+        tree.refresh()
+        self.assertEqual(tree.routes[uid(3)],uid(2))
+        self.assertEqual(tree.tokens[uid(3)],old)
+        self.assertNotIn(uid(3),tree.members[uid(1)].config["children"])
+        tree.consider(uid(1),tree.members[uid(1)],[2,3])
+        self.assertEqual(tree.members[uid(1)].slots,0)
+        with self.assertRaises(ValueError):
+            tree.consider(uid(1),tree.members[uid(1)],[4,3])
+
+    def test_rerank_live_offers(self):
+        tree=network()
+        fast,other,viewer_id=uid(2),uid(1),uid(3)
+        tree.members={other:member(2),fast:member(2),viewer_id:member()}
+        for m in tree.members.values():m.adaptive=True
+        # Один зритель и два добровольца. Подтверждения получены
+        # на том же интервале и влияют на выбор независимо от порядка входа.
+        def report(name,size,delay,initial=False):
+            sender=network()
+            sender.allowance.slots,sender.allowance.grade=2,3
+            now=time.monotonic()
+            for i in range(21):
+                sender.delivery.ack(now-2+i/10,size,delay)
+            tree.consider(name,tree.members[name],sender.offer(),initial)
+            return sender
+
+        a=report(fast,18000,.04,True)
+        b=report(other,7500,.09,True)
+        tree.refresh()
+        self.assertEqual(tree.routes[viewer_id],fast)
+        self.assertEqual(tree.spares[viewer_id],other)
+        ticket=tree.tickets[viewer_id]
+        tree.members[viewer_id].ready=ticket
+        # Падение на один класс не перестраивает действующую ветвь.
+        report(fast,7500,.09)
+        tree.refresh()
+        self.assertEqual(tree.routes[viewer_id],fast)
+        a.delivery.failures.extend([time.monotonic()]*2)
+        tree.consider(fast,tree.members[fast],a.offer())
+        tree.refresh()
+        self.assertEqual(tree.routes[viewer_id],other)
+        self.assertEqual(tree.tokens[viewer_id],ticket)
+        self.assertEqual(tree.spares[viewer_id],tree.root)
+        b.allowance.hold('traffic')
+        tree.consider(other,tree.members[other],b.offer())
+        tree.refresh()
+        self.assertNotIn(other,tree.routes.values())
+        self.assertNotIn(other,tree.spares.values())
+
+    def test_expiry_and_limits(self):
+        tree=network()
+        tree.members={uid(i):member(4 if i<=80 else 0) for i in range(1,257)}
+        for m in tree.members.values():m.adaptive=True
+        tree.refresh()
+        self.assertEqual(len(tree.routes),256)
+        self.assertTrue(tree.spares)
+        self.assertLessEqual(len(tree.reserved)+len(tree.outputs),4)
+        for who,m in tree.members.items():
+            self.assertLessEqual(len(m.config['children'])+len(m.config['warm']),m.maximum)
+            if who in tree.spares:
+                self.assertNotEqual(tree.routes[who],tree.spares[who])
+                self.assertNotIn(tree.spares[who],json.dumps(dist.assignment(m.config)))
+        child,parent=next(iter(tree.spares.items()))
+        tree.avoid[child,parent]=time.monotonic()+60
+        tree.refresh()
+        self.assertNotEqual(tree.spares.get(child),parent)
+        tree.avoid[child,parent]=time.monotonic()-1
+        tree.refresh()
+        self.assertNotIn((child,parent),tree.avoid)
+        tree.interrupted[child,parent]=time.monotonic()+40
+        tree.consider(parent,tree.members[parent],[0,0])
+        self.assertNotIn((child,parent),tree.interrupted)
+
+    async def test_unresponsive_reserve(self):
+        tree=network()
+        reader,writer=asyncio.StreamReader(),Mock()
+        token=uid(2)
+        reader.feed_data(b"K")
+        reader.feed_eof()
+        tree.primed['video']=(reader,writer)
+        with patch.object(dist,'RESERVE_INTERVAL',.001):
+            task=asyncio.create_task(tree.monitor_spare('video',token))
+            tree.preparing['video']=task
+            await asyncio.wait_for(task,1)
+        self.assertEqual(writer.write.call_count,2)
+        self.assertEqual(tree.failed_spare,token)
+        self.assertFalse(tree.primed)
+        writer.close.assert_called_once()
+
+    async def test_reserve_does_not_authorize_media(self):
+        tree=network()
+        parent,child=uid(1),uid(2)
+        tree.members={parent:member(2),child:member()}
+        for m in tree.members.values():m.adaptive=True
+        tree.refresh()
+        ticket=tree.tickets[child]
+        self.assertIn(child,tree.reserved)
+        self.assertNotIn(child,tree.outputs)
+        for part in ("audio","video"):
+            with self.assertRaises(ValueError):
+                await tree.serve({"id":child},tree.hello(part,ticket=ticket),None,None)
+        tree.revoke({(parent,1)})
+        self.assertFalse(tree.reserved)
+        with self.assertRaises(ValueError):
+            await tree.serve({"id":child},tree.hello("ready-audio",ticket=ticket),None,None)
+
+
 class Pipe:
     """Изолированный дуплекс. Таймеры, диспетчер и формат пакетов настоящие."""
     def __init__(self, reader):
@@ -292,6 +477,7 @@ class Simulation(unittest.TestCase):
             name = uid(i)
             lobby = SimpleNamespace(known=known, me={"id":name}, guests=set(),
                 route_current=lambda:True, signal_stream=lambda p,d,me=name:connect(me,p,d))
+            lobby.sync = SimpleNamespace(copies=SimpleNamespace(window=Window(name)))
             endpoint = clients[name] = live.Live(lobby,vars(track),None,None,send)
             endpoint.host, endpoint.owner = not i,uid(0)
             endpoint.active, endpoint.source, endpoint.fmt = session, "screen","720p30"

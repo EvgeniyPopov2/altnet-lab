@@ -36,8 +36,9 @@
 .live-studio .live-share input[type=checkbox]{width:17px;min-width:17px;height:17px;min-height:17px;flex:0 0 17px;margin:0;accent-color:var(--beam)}
 .live-share select{font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:8px;padding:5px}
 .live-share option{color:CanvasText;background:Canvas}
-.live-share small{flex:1 0 100%;line-height:1.55;opacity:.82}
+.live-share small{flex:1 0 100%;line-height:1.55;font-size:12px;opacity:1}
 .live-share strong{font-variant-numeric:tabular-nums}
 .live-studio .live-stage[hidden]{display:none}
 .live-studio .live-list{max-height:17rem;overflow:auto}
 .live-studio .live-list>div{flex-wrap:wrap;gap:4px}
+.live-share .live-backup{color:var(--beam);font-weight:600}

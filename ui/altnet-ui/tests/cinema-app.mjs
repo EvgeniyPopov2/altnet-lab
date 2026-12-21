@@ -81,7 +81,7 @@ try{
           if(op==="airTrackPoll"){
             window.livePrefs=arg;
             return {frames:[{data:window.testFrame,ms:Math.round(performance.now())}],audio:true,video:true,level:2,
-              relay:{branches:i?0:1,slots:i?window.liveSession?.slots:4,assigned:true,indirect:!!i,waiting:0,capacity:256},
+              relay:{branches:i?0:1,slots:i?window.liveSession?.slots:4,assigned:!window.liveSession?.only,indirect:!!i,waiting:0,capacity:256,prepared:window.liveSession?.only?0:1,available:window.liveSession?.only?0:4,reason:window.liveSession?.only?"battery":""},
               viewers:(window.liveSession?.allow??[]).map(v=>({...v,level:2,kbps:258,fps:15})),mic:!!window.liveSession?.mic};
           }
         }
@@ -333,6 +333,7 @@ try{
   await b.setViewportSize({width:390,height:844});
   await b.locator("[data-live-panel]").scrollIntoViewIfNeeded();
   assert(await b.locator("[data-live-panel]").evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.clientWidth<=390));
+  await b.getByText("Резерв готов",{exact:true}).waitFor();
   await screen(b,"live-mobile");
   await b.setViewportSize({width:1360,height:910});
   await b.locator("[data-live-stop]").click();
@@ -348,6 +349,7 @@ try{
   assert.equal(await b.evaluate(()=>window.liveSession.only),true);
   assert(!await b.locator(".live-stage").isVisible());
   await b.locator(".live-share strong").waitFor();
+  await b.getByText(/Низкий заряд/).waitFor();
   await screen(b,"relay-only");
   await b.setViewportSize({width:1360,height:910});
   assert.equal(await b.locator("[data-live-mic]").count(),0);

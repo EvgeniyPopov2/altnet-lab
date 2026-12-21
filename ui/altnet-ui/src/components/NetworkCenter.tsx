@@ -105,7 +105,7 @@ function MonthlyTraffic(){
       onClick={async()=>{if(await queue.budget({mode:b.mode,limitMiB:Number(amount),receiveMiB:Number(incoming),sendMiB:Number(outgoing)})){setReceive(undefined);setSend(undefined);setDraft(undefined);setSaved(true);}}}>
       <Check size={15}/>Сохранить лимит</button>
     {saved&&<small role="status">Лимит сохранён</small>}
-    <small>Приём и раздача публикаций в этом профиле, включая просмотр и повторы. Блоки учитываются заранее, до 256 КиБ за раз. Звонки, сообщения и служебный трафик сюда не входят. 0 отключает лимит.</small>
+    <small>Учитываем публикации и добровольную ретрансляцию «Эфира», включая приём в режиме «Только раздача». Трафик резервируется заранее. Личный просмотр эфира, звонки, сообщения и служебный трафик сюда не входят. 0 отключает лимит.</small>
   </details>;
 }
 
