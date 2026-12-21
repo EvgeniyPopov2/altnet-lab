@@ -86,7 +86,7 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
                 script=script.replace("import contact_air as air","sys.path.insert(0,os.getcwd());import contact_air as air")
             agents.append(lab["Agent"](stack,c,home,script))
         local=[check_reply(a.call("init",role=r)) for a,r in zip(agents,("Host","Relay","Relay"))]
-        gates={i:[Gate(stack,clients[k],i,code,live=True) for k in (0,i-3)] for i in (4,5)}
+        gates={i:[Gate(stack,clients[k],i,code,live=True) for k in (i-3,0)] for i in (4,5)}
         invites={}
         def offer(name,value):
             for pair in gates.values():
@@ -129,6 +129,9 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False):
                 except Exception:pass
         stack.callback(diagnostics)
         offer("link",local)
+        assert all(wait("connected",285))
+        event("verifiedControlPaths",True)
+        offer("go",True)
         assert all(wait("ready",210))
         event("before",check_reply(agents[0].call("tree",direct=False)))
         event("cut",measure(agents[1:]))

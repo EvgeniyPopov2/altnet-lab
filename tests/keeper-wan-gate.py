@@ -100,8 +100,8 @@ def main(live=False):
     global OUT,IN
     assert __debug__
     if live:
-        OUT={"config","link","finish"}
-        IN={"livePeer","ready","liveReport","closed"}
+        OUT={"config","link","go","finish"}
+        IN={"livePeer","connected","ready","liveReport","closed"}
     tor=runpy.run_path("/opt/altnet-browser/Browser/altnet-linux/bridge_tor.py")["command"]
     key=X25519PrivateKey.generate()
     def b32(data):return base64.b32encode(data).rstrip(b"=")

@@ -99,6 +99,23 @@ async def run(cfg,root,stack):
         assert await slot("livePeer",peer.client.me)
         group=await slot("link",timeout=420)
         assert [p["name"] for p in group]==["Host","Relay","Relay"]
+        # Дождаться обоих проверенных входов до запуска медиа. Иначе первый
+        # зритель мог ждать холодную сеть второго несколько минут в эфире.
+        import contact_air as air
+        async def handshake(contact):
+            deadline=clock()+205
+            while clock()<deadline:
+                try:
+                    _,writer=await peer.client.signal_stream(*air.member(contact))
+                    writer.close()
+                    return
+                except (OSError,ValueError,asyncio.TimeoutError):
+                    await asyncio.sleep(2)
+            raise TimeoutError()
+        await asyncio.gather(*(handshake(p) for p in group))
+        assert await slot("connected",True)
+        stage("three pinned TLS endpoints verified")
+        assert await slot("go",timeout=275)
         loaded=await peer.start(group)
         assert loaded==hashlib.sha256((LINUX/"air_relay.py").read_bytes()).hexdigest()
         stage("viewer joined through pinned Yggdrasil peers")

@@ -371,10 +371,11 @@ class VideoCredit:
         sent, amount = self.pending.popleft()
         self.bytes -= amount
         delay = now-sent
-        self.base = delay if self.base is None else min(delay,self.base+.0005)
-        self.arrivals.append((now,amount))
+        self.arrivals.append((now,amount,delay))
         while now-self.arrivals[0][0]>2:
             self.arrivals.popleft()
+        previous = self.base or delay
+        self.base = min(d for _,_,d in self.arrivals)
         # На длинном пути ожидание каждого второго кадра само вызывало
         # переполнение очереди. Максимум 24 подтверждения и 160 КиБ на ветвь.
         self.limit = min(24, max(6, int(36*self.base)+4))
@@ -382,10 +383,10 @@ class VideoCredit:
         if self.base < .12:
             self.capacity = 160*1024
         elif span >= .45:
-            throughput = sum(n for t,n in list(self.arrivals)[1:])/span
+            throughput = sum(n for t,n,d in list(self.arrivals)[1:])/span
             self.capacity = min(160*1024,max(32*1024,int(throughput*self.base*1.35)+16384))
         # Смотрим на рост времени в очереди, а не на дальность сети.
-        stalled = delay > max(.55, self.base*1.55+.18)
+        stalled = delay > max(.55, previous*1.55+.18)
         if stalled:
             self.capacity = min(self.capacity,48*1024)
         return amount,delay,stalled
@@ -499,7 +500,7 @@ class Output:
                 if self.delivery:
                     self.delivery.ack(now, amount, delay)
                 acknowledgements.append(now)
-                if len(self.frames) >= 5 or stalled and len(flight.pending) >= 3:
+                if len(self.frames) >= 5 or stalled and flight.bytes >= 32000:
                     self.slow = now+1.1
                     if len(acknowledgements) >= 5:
                         span = acknowledgements[-1]-acknowledgements[0]
