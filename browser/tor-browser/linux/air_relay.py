@@ -758,6 +758,7 @@ class Output:
         self.token, self.mask = token, mask
         self.budget, self.delivery = budget, delivery
         self.audio = asyncio.Queue(8)
+        self.distant_audio = False
         self.frames = deque()
         self.ready = asyncio.Event()
         self.wait_key = 31
@@ -862,9 +863,20 @@ class Output:
     async def send_media(self, part, reader, writer):
         # У каждого перехода своё окно. Возвращаем перегрузку именно по этой ветви.
         if part == "audio":
+            first = True
             while not self.closed:
                 data = await self.audio.get()
-                require(not reader.at_eof())
+                # На длинном пути одна запись TLS на два самостоятельных
+                # блока Opus экономит пакеты. Не задерживаем начало потока,
+                # пустые блоки и локальные ветви. Декодер работает по 20 мс.
+                if (not first and (self.distant_audio or self.rtt>=.65)
+                        and len(data)>HEADER.size+80):
+                    if self.audio.empty():
+                        await asyncio.sleep(.022)
+                    if not self.audio.empty():
+                        data += self.audio.get_nowait()
+                first = False
+                require(not self.closed and not reader.at_eof())
                 require(not self.budget or await self.budget.debit(len(data), True))
                 require(not self.closed)
                 writer.write(data)
@@ -1538,6 +1550,8 @@ class Network:
         shares = self.split_plan(now,routes,tokens,children,selected)
         self.assign_spares(warm.get(self.root, {}))
         self.assign_mirrors()
+        for who,output in self.mirrors.items():
+            output.distant_audio = self.members[who].distant
         for who, m in self.members.items():
             upstream = [routes[who], tokens[who]] if who in tokens else None
             config = dict(epoch=self.source.epoch, edge=upstream, children=children.get(who, {}),

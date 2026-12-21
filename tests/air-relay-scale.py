@@ -435,6 +435,56 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         m.stripes[tree.tokens[peer]]=[255,100]
         self.assertTrue(tree.can_raise_video(peer,1,109))
 
+    async def test_opus_coalescing_preserves_records_and_quota(self):
+        src=network().source
+        sounds=[bytes([i])*100 for i in range(5)]
+        records=[src.seal(5,0,False,d) for d in sounds]
+        for rtt,mirror,writes in ((.04,False,5),(.9,False,3),(0,True,3)):
+            sent,charges=[],[]
+            async def debit(amount,upload):
+                self.assertTrue(upload)
+                charges.append(amount)
+                return True
+            output=dist.Output(uid(1),0,SimpleNamespace(debit=debit))
+            output.rtt,output.distant_audio=rtt,mirror
+            for record in records:output.enqueue(record,5,False)
+            async def drain():
+                if output.audio.empty():output.close()
+            writer=SimpleNamespace(write=sent.append,drain=drain)
+            await asyncio.wait_for(output.send_media("audio",asyncio.StreamReader(),writer),1)
+            self.assertEqual(len(sent),writes)
+            self.assertEqual(charges,list(map(len,sent)))
+            self.assertEqual(sent[0],records[0])
+            self.assertEqual(b"".join(sent),b"".join(records))
+            rx=dist.Receiver(src.context,src.public,[0]*6)
+            rx.install(src.epoch,src.key.hex())
+            decoded=[]
+            for data in sent:
+                while data:
+                    fields=dist.HEADER.unpack_from(data)
+                    size=dist.HEADER.size+80+fields[-1]
+                    record,data=data[:size],data[size:]
+                    self.assertTrue(rx.verify(record,fields))
+                    decoded.append(rx.open(record,fields))
+            self.assertEqual(decoded,sounds)
+
+    async def test_coalesced_audio_cannot_pass_after_revocation(self):
+        src=network().source
+        output=dist.Output(uid(1),0)
+        output.rtt=1
+        sent=[]
+        data=src.seal(5,0,False,b"audio")
+        output.enqueue(data,5,False)
+        output.enqueue(src.seal(5,0,False,b"next"),5,False)
+        async def drain():pass
+        writer=SimpleNamespace(write=sent.append,drain=drain)
+        async def revoke(delay):
+            self.assertLessEqual(delay,.025)
+            output.close()
+        with patch.object(dist.asyncio,'sleep',revoke),self.assertRaises(ValueError):
+            await asyncio.wait_for(output.send_media("audio",asyncio.StreamReader(),writer),1)
+        self.assertEqual(sent,[data])
+
     async def test_video_before_quality_command_is_presented_once(self):
         tree=network()
         tree.live.profiles=live.modes((1280,720,30))
