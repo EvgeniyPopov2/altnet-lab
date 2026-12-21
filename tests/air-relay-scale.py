@@ -454,6 +454,43 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         m.stripes[tree.tokens[peer]]=[255,100]
         self.assertTrue(tree.can_raise_video(peer,1,109))
 
+    async def test_video_backpressure_before_next_ack_leaves_audio_intact(self):
+        src=network().source
+        peer=dist.Output(uid(1),4)
+        reader=asyncio.StreamReader()
+        writes=[]
+        async def drain():pass
+        writer=SimpleNamespace(write=writes.append,drain=drain)
+        async def until(predicate):
+            for _ in range(150):
+                if predicate():return
+                await asyncio.sleep(.005)
+            self.fail("video sender did not reach expected state")
+        job=asyncio.create_task(peer.send_media('video',reader,writer))
+        try:
+            peer.enqueue(src.seal(2,0,True,b'image'),2,True)
+            await until(lambda:len(writes)==1)
+            reader.feed_data(b'A')
+            await until(lambda:peer.video_capacity)
+            for n in range(1,11):
+                peer.enqueue(src.seal(2,50*n,False,b'delta'),2,False)
+            await until(lambda:peer.credit_wait is not None)
+            self.assertFalse(peer.slow)
+            peer.credit_wait-=.31
+            peer.enqueue(src.seal(2,550,False,b'delta'),2,False)
+            self.assertEqual(peer.cap,3)
+            self.assertGreater(peer.slow,time.monotonic())
+            self.assertLess(len(peer.frames),12)
+            sound=src.seal(5,0,False,b'voice')
+            peer.enqueue(sound,5,False)
+            self.assertEqual(peer.audio.get_nowait(),sound)
+            reader.feed_data(b'A'*6)
+            await until(lambda:peer.credit_wait is None)
+        finally:
+            job.cancel()
+            await asyncio.gather(job,return_exceptions=True)
+        self.assertIsNone(peer.credit_wait)
+
     async def test_opus_coalescing_preserves_records_and_quota(self):
         src=network().source
         sounds=[bytes([i])*100 for i in range(5)]

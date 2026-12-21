@@ -32,6 +32,15 @@ def gap(times):
     return round(max(b-a for a,b in zip(times,times[1:]))*1000)
 
 
+def continuity(audio,frames,begin,end):
+    # Не пропускаем середину проверки между двумя 12-секундными срезами.
+    def maximum(times):
+        return gap([begin]+[t for t in times if begin<t<end]+[end])
+    voice=maximum(audio)
+    video=maximum(t for t,_ in frames)
+    return voice,video
+
+
 def check_media(report):
     pushed,avg_a,avg_v,max_a,max_v,lost_a,lost_v,raw_a,raw_v=report["playout"]
     assert pushed==1 and 0<=avg_a<=max_a<=600 and 0<=avg_v<=max_v<=600
@@ -292,7 +301,11 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     assert not net.mirror
     await asyncio.sleep(26)
     end=clock()
-    assert not peer.poller.done() and peer.live.network.upstream[0]==peer.host
+    voice_gap,frame_gap=continuity(peer.sound,peer.frames,mark-12,end)
+    stage("whole interval ms "+str((voice_gap,frame_gap)))
+    if voice_gap>120 or frame_gap>500:
+        print(f"::warning::Playback gap detected. Audio {voice_gap} ms, video {frame_gap} ms.",flush=True)
+    assert not peer.poller.done() and net.upstream and net.upstream[0]==peer.host
     after=sample(peer,end)
     assert new_tracks() and playout.path==current
     # Общий максимум включает ожидание второго зрителя. Отдельно

@@ -47,6 +47,15 @@ class LiveWAN(unittest.TestCase):
         for change in (dict(playout=[1]),dict(address="201::1"),dict(rx=-1),dict(before=[1]),dict(switches=True)):
             self.assertFalse(valid("liveReport",dict(report,**change)))
 
+    def test_continuity_includes_missing_middle_and_tail(self):
+        audio=[n*.02 for n in range(2001)]
+        frames=[(n*.1,180) for n in range(401)]
+        sample=viewer["continuity"]
+        self.assertEqual(sample(audio,frames,0,40),(20,100))
+        self.assertEqual(sample([t for t in audio if not 19<t<21],
+                                [p for p in frames if not 18<p[0]<22],0,40),(2000,4000))
+        self.assertEqual(sample(audio[:1001],[],0,40),(20000,40000))
+
     def test_measurement_distinguishes_audio_and_video_counters(self):
         path=viewer["measured_lane"]
         audio=[[0]*6,[0]*6]

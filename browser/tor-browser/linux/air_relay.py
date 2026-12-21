@@ -776,6 +776,7 @@ class Output:
         self.layer_share = {}
         self.rtt = self.rate = 0.
         self.video_capacity = 0
+        self.credit_wait = None
         self.confirmed = 0.
         self.video_sent = self.video_skipped = self.audio_sent = 0
         self.frames_sent = self.frames_skipped = 0
@@ -793,6 +794,7 @@ class Output:
             return
         self.wait_key |= mask & ~self.mask
         self.mask = mask
+        self.credit_wait = None
         # Не задерживаем новый опорный кадр за снятыми ступенями качества.
         self.frames = deque(p for p in self.frames if mask & (1 << HEADER.unpack_from(p)[1]))
         self.size = sum(map(len, self.frames))
@@ -805,6 +807,7 @@ class Output:
         self.size = 0
         self.wait_key = 31
         self.queued_key = None
+        self.credit_wait = None
 
     def begin_video(self, epoch):
         # На первом подключении по повышенному билету ключевой кадр уже
@@ -833,6 +836,13 @@ class Output:
             self.video_skipped += len(record)
             self.frames_skipped += 1
             return
+        if self.credit_wait is not None and len(self.frames)>=2:
+            # При остановке подтверждений обычный обработчик ACK молчит.
+            # Снижаем нагрузку до переполнения, не переключая звуковую ветвь.
+            now = time.monotonic()
+            if now-self.credit_wait>=.30:
+                self.cap = max(self.cap if self.slow>now else 0,min(4,track+1))
+                self.slow = now+1.1
         if key and self.frames and len(record)>=HEADER.size:
             # При задержке отправки независимый кадр заменяет старый хвост
             # только своей ступени. Другие ветви могут ждать свой ключ.
@@ -892,6 +902,7 @@ class Output:
             # первого ответа. Затем снова работаем по фактическим подтверждениям.
             flight.limit,flight.capacity = 3,16*1024
         self.video_capacity = 0
+        self.credit_wait = None
         credit = asyncio.Event()
         credit.set()
 
@@ -902,8 +913,11 @@ class Output:
                 if not self.frames or not credit.is_set():
                     continue
                 if not flight.allows(len(self.frames[0])):
+                    if self.video_capacity and self.credit_wait is None:
+                        self.credit_wait = time.monotonic()
                     credit.clear()
                     continue
+                self.credit_wait = None
                 record = self.frames.popleft()
                 self.size -= len(record)
                 if not self.frames:
@@ -945,6 +959,7 @@ class Output:
         finally:
             tx.cancel()
             await asyncio.gather(tx, return_exceptions=True)
+            self.credit_wait = None
 
 
 class PlayoutClock:
