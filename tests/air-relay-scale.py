@@ -411,6 +411,24 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(trend.video.rising(now,.001))
         self.assertFalse(trend.warning(now+.6))
 
+    def test_video_step_needs_space_in_bytes_and_no_sender_backlog(self):
+        tree=network()
+        tree.live.profiles=live.modes((1280,720,30))
+        peer=uid(2)
+        tree.members={peer:member()}
+        tree.refresh()
+        e=tree.outputs[peer]
+        e.rtt,e.confirmed=1.2,100
+        e.video_capacity=32*1024
+        self.assertTrue(tree.can_raise_video(peer,4,100))
+        self.assertFalse(tree.can_raise_video(peer,3,100))
+        e.video_capacity=64*1024
+        self.assertTrue(tree.can_raise_video(peer,3,100))
+        for i in range(3):e.enqueue(tree.source.seal(0,i,i==0,b"frame"),0,i==0)
+        self.assertFalse(tree.can_raise_video(peer,3,100))
+        e.reset_video()
+        self.assertFalse(tree.can_raise_video(peer,3,102))
+
     def test_video_step_must_fit_actual_return_time(self):
         tree=network()
         tree.live.profiles=live.modes((1280,720,30))
@@ -418,12 +436,13 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         tree.members={peer:member()}
         tree.refresh()
         e=tree.outputs[peer]
+        e.video_capacity=32*1024
         e.rtt,e.confirmed=1.6,100
         self.assertTrue(tree.can_raise_video(peer,4,101))
         self.assertFalse(tree.can_raise_video(peer,3,101))
         self.assertFalse(tree.can_raise_video(peer,4,106))
-        e.rtt,e.confirmed=.09,108
-        self.assertTrue(tree.can_raise_video(peer,1,108))
+        e.rtt,e.confirmed=.09,109
+        self.assertTrue(tree.can_raise_video(peer,1,109))
         tree.members[helper]=member(2,False)
         tree.refresh()
         m=tree.members[helper]

@@ -692,10 +692,13 @@ class VideoCredit:
     MAX_PENDING = 24
 
     @classmethod
-    def headroom(cls, delay_ms, fps):
+    def headroom(cls, delay_ms, fps, bitrate, capacity):
         # Пока придёт ответ, в пути окажется примерно RTT × частота кадров.
         # Оставляем два места для разброса задержки и опорного кадра.
-        return delay_ms*fps <= (cls.MAX_PENDING-2)*1000
+        # Частота может почти не меняться при росте битрейта втрое.
+        # Нужен также запас по байтам для всплесков размера ключевого кадра.
+        return (delay_ms*fps <= (cls.MAX_PENDING-2)*1000 and
+                delay_ms*bitrate <= .80*capacity*8000)
 
     def __init__(self):
         self.pending = deque()
@@ -772,6 +775,7 @@ class Output:
         self.share = FULL
         self.layer_share = {}
         self.rtt = self.rate = 0.
+        self.video_capacity = 0
         self.confirmed = 0.
         self.video_sent = self.video_skipped = self.audio_sent = 0
         self.frames_sent = self.frames_skipped = 0
@@ -887,6 +891,7 @@ class Output:
             # При подключении зрителя не заполняем его путь пачкой видео до
             # первого ответа. Затем снова работаем по фактическим подтверждениям.
             flight.limit,flight.capacity = 3,16*1024
+        self.video_capacity = 0
         credit = asyncio.Event()
         credit.set()
 
@@ -921,6 +926,7 @@ class Output:
                 now = time.monotonic()
                 amount,delay,stalled = flight.ack(now)
                 self.confirmed = now
+                self.video_capacity = flight.capacity
                 self.rtt = .8*self.rtt+.2*delay if self.rtt else delay
                 if len(flight.arrivals)>1:
                     span = now-flight.arrivals[0][0]
@@ -1427,7 +1433,10 @@ class Network:
             output = self.outputs.get(who)
             if not output or output.token!=token or now-output.confirmed>5 or not output.rtt:
                 return False
+            if len(output.frames)>2 or now-output.confirmed>max(.5,output.rtt):
+                return False
             delay = 1000*output.rtt
+            capacity = output.video_capacity
         else:
             helper = self.members.get(parent)
             if not helper or helper.stripes is None:
@@ -1437,8 +1446,11 @@ class Network:
             if not stats:
                 return False
             delay = stats[1]
-        fps = self.live.profiles[level-1][2]
-        return VideoCredit.headroom(delay,fps)
+            # У помощника нет отдельного поля с числом байтов в пути.
+            # Берём нижнюю границу его окна после замера скорости.
+            capacity = (160 if delay<120 else 32)*1024
+        fps,bitrate = self.live.profiles[level-1][2:]
+        return VideoCredit.headroom(delay,fps,bitrate,capacity)
 
     def refresh(self):
         # Одна смена ключа на группу одновременных входов. До неё ни один
