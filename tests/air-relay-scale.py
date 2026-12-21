@@ -362,6 +362,42 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(flight.allows(96*1024))
         self.assertEqual(flight.bytes,0)
 
+    def test_first_feedback_burst(self):
+        flight=dist.VideoCredit()
+        for i in range(16):
+            self.assertTrue(flight.allows(3000))
+            flight.sent(i*.06,3000)
+        self.assertFalse(flight.allows(1))
+        self.assertFalse(flight.congested(1,8,False))
+        self.assertFalse(flight.congested(1.2,5,False))
+        self.assertFalse(flight.congested(1.3,1,False))
+        self.assertFalse(flight.congested(2,8,False))
+        self.assertTrue(flight.congested(2.31,7,False))
+        self.assertTrue(flight.congested(2.32,1,True))
+        self.assertFalse(flight.congested(2.33,1,False))
+        flight=dist.VideoCredit()
+        flight.sent(0,55*1024)
+        self.assertFalse(flight.allows(1025))
+
+    def test_new_path_cannot_inherit_old_throughput(self):
+        tree=network()
+        helper,user=uid(1),uid(2)
+        viewer=member()
+        tree.members={helper:member(2),user:viewer}
+        tree.refresh()
+        self.assertEqual(tree.routes[user],helper)
+        viewer.distant=True
+        viewer.fps,viewer.kbps=30,1500
+        q=viewer.quality.quality
+        q.level=2
+        q.last_change=q.last_pressure=time.monotonic()-20
+        viewer.quality.healthy=q.last_change
+        del tree.members[helper]
+        tree.refresh()
+        self.assertEqual(tree.routes[user],tree.root)
+        self.assertEqual((viewer.fps,viewer.kbps),(0,0))
+        self.assertEqual(viewer.config["quality"],2)
+
     def test_expiry_and_limits(self):
         tree=network()
         tree.members={uid(i):member(4 if i<=80 else 0) for i in range(1,257)}

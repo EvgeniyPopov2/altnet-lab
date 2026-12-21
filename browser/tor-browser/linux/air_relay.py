@@ -353,14 +353,27 @@ class VideoCredit:
     def __init__(self):
         self.pending = deque()
         self.bytes = 0
-        self.limit = 6
+        # До первого подтверждения вмещаем секунду небольшой ступени.
+        # Для крупных кадров по-прежнему действует начальный предел байтов.
+        self.limit = 16
         self.capacity = 56*1024
+        self.backlog = None
         self.base = None
         self.arrivals = deque(maxlen=32)
 
     def allows(self, size):
         return not self.pending or (len(self.pending) < self.limit and
                                     self.bytes+size <= max(self.capacity, size))
+
+    def congested(self, now, queued, stalled):
+        # Одна пачка подтверждений после первого оборота ещё не означает
+        # перегрузку. Переполнение очереди обрабатывается сразу в enqueue().
+        if queued < 5:
+            self.backlog = None
+        elif self.backlog is None:
+            self.backlog = now
+        return ((self.backlog is not None and now-self.backlog >= .30)
+                or (stalled and self.bytes >= 32000))
 
     def sent(self, now, size):
         self.pending.append((now, size))
@@ -500,7 +513,7 @@ class Output:
                 if self.delivery:
                     self.delivery.ack(now, amount, delay)
                 acknowledgements.append(now)
-                if len(self.frames) >= 5 or stalled and flight.bytes >= 32000:
+                if flight.congested(now, len(self.frames), stalled):
                     self.slow = now+1.1
                     if len(acknowledgements) >= 5:
                         span = acknowledgements[-1]-acknowledgements[0]
@@ -660,12 +673,23 @@ class Network:
             if not m.view:
                 continue
             q = m.quality.quality
-            if m.distant and q.level and m.fps < (0,16,10,8,5)[q.level]:
+            if m.distant and self.routes.get(i) != routes[i]:
+                # Прежняя оценка скорости не относится к новому пути.
+                # Не меняем ступень вверх во время запроса опорного кадра.
+                m.fps = m.kbps = 0
+                q.last_pressure = now
+                m.quality.healthy = None
+            if m.distant and q.level and m.fps < (0,18,12,10,6)[q.level]:
                 # До первых кадров и при отставании декодера не наращиваем
                 # поток по одному лишь отсутствию жалобы на перегрузку.
                 q.last_pressure = now
                 m.quality.healthy = None
+            old = m.config.get("quality") if m.config else None
             targets[i] = m.quality.choose(now, pressure[i])
+            if m.distant and old is not None and targets[i] > old:
+                # После отката ждём устойчивого приёма на этой ступени.
+                # При новой перегрузке снижение по-прежнему немедленное.
+                m.quality.cooldown = max(m.quality.cooldown, now+6)
         mapping = self.layers(targets.values())
         selected = {i:mapping[v] for i,v in targets.items()}
         self.demand = set(selected.values()) or {0}
