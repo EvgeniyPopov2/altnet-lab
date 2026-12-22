@@ -472,14 +472,20 @@ async def run(cfg,root,stack):
         # Дождаться обоих проверенных входов до запуска медиа. Иначе первый
         # зритель мог ждать холодную сеть второго несколько минут в эфире.
         import contact_air as air
+        # Резерв принимает только уже проверенных участников. Основной
+        # запуск повторно загружает тот же состав при входе в зал.
+        peer.client.known={p["id"]:air.member(p) for p in group}
+        assert len(peer.client.known)==3
         async def handshake(contact,reserve=None):
             deadline=clock()+205
             while clock()<deadline:
                 try:
                     _,writer=await peer.client.signal_stream(*air.member(contact),reserve=reserve)
+                    assert writer.get_extra_info("sockname")[0]==(reserve[1] if reserve else ip)
                     writer.close()
+                    stage("TLS ready "+("secondary" if reserve else contact["name"]))
                     return
-                except (OSError,ValueError,asyncio.TimeoutError):
+                except (OSError,asyncio.TimeoutError):
                     await asyncio.sleep(2)
             raise TimeoutError()
         await asyncio.gather(handshake(group[0],peer.client.air_reserve),*(handshake(p) for p in group))
