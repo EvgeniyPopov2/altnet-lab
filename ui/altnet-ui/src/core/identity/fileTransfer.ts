@@ -87,7 +87,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     return items;
   }
   function network(){
-    if((scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
+    if((scope==="dm-story"||scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
   }
   async function call(action:Action,details:Record<string,unknown>={},via=false){
     guard();
@@ -543,11 +543,12 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     await keep(r,()=>{},true,{pair:Array.from(available.values()),lane});
     return true;
   }
-  async function retrieve(offer:Offer,progress:Progress,index?:number){
+  async function retrieve(offer:Offer,progress:Progress,index?:number,cacheOnly=false){
     guard();
     const {id,header}=offer;
     const own=offer.sent===true;
     const meta=await box.inspect(id,header,own);
+    if(cacheOnly&&(scope!=="dm-story"||own||helper||automatic||meta.size>10*1048576))throw Error();
     if(own&&scope!=="dm-story"&&(!isMedia(meta.kind)||scope!=="dm"))throw Error();
     if((meta.delivery?.scope??"dm")!==scope||meta.delivery?.note)throw Error("Другая переписка.");
     if(meta.kind==="circle"&&profile!=="fast")throw Error();
@@ -595,6 +596,8 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       }
       if(await fileDigest(data)!==meta.cid)throw Error("Контрольная сумма вложения не совпадает.");
       guard();
+      // A cache fill yields no bytes. Playback still requires the full local scan.
+      if(cacheOnly)return {cached:true};
       if(meta.kind==="mail"){
         const message=await unpackLetter(data,guard,index);
         if(message.letter.files.length)await mirror(meta,data,false);
@@ -693,7 +696,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if(!committed)try{await update("forget",{id});}catch{/* Черновик ограничен по времени. */}
       }
     },
-    async postStory<K extends "png"|"circle"|"voice">(file:File,kind:K,prepared=false){
+    async postStory<K extends "png"|"circle"|"voice">(file:File,kind:K,prepared=false,pinned=false){
       guard();
       if(scope!=="dm-story"||automatic||helper||kind==="circle"&&profile!=="fast")throw Error();
       const clean=prepared&&checkedStory(file)?file:kind==="png"?await storyPicture(file):await prepareMessage(file,kind);
@@ -701,7 +704,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       guard();requireCleanAttachment(clean);
       const raw=new Uint8Array(await clean.arrayBuffer());
       try{
-        const sealed=await box.encode(raw,kind,{scope,caption:kind==="voice"?"music-v1":"v1",note:false});
+        const sealed=await box.encode(raw,kind,{scope,caption:(pinned?"pin-":"")+(kind==="voice"?"music-v1":"v1"),note:false});
         guard();await update("send",sealed);
         return {id:sealed.id,kind};
       }finally{raw.fill(0);}
@@ -1069,10 +1072,13 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       if(!("letter" in result))throw Error();
       return result;
     },
+    async cacheStory(offer:Offer){
+      await retrieve(offer,()=>{},undefined,true);
+    },
     async receive(offer:Offer,progress:Progress){
       if(scope==="dm-pack"||scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
       const result=await retrieve(offer,progress);
-      if("letter" in result)throw Error();
+      if("letter" in result||"cached" in result)throw Error();
       return result;
     }
   };

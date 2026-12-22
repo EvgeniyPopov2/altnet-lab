@@ -319,7 +319,7 @@ def main(out,big=False,video=False,mode="test"):
             checks["video"]=cmd(2,"play",local=ips[2],peer=ips[1],mode=mode,**data)
             assert expect(agents[1].read(),1,"serveVideo")
             print("Checked video",checks["video"],flush=True)
-        for agent in agents:agent.send(dict(op="scan"))
+        for i,agent in enumerate(agents):agent.send(dict(op="scan",index=i+1))
         for i,agent in enumerate(agents):assert expect(agent.read(),i,"scan")
         checks["installedCdrAndClamAVAllThree"]=True
         checks["personalShelfThreeWayAfterLockAndScan"]=True
@@ -346,6 +346,17 @@ def main(out,big=False,video=False,mode="test"):
                 blocks.append([pos,read])
             checks["verifiedRandomAccess"]=blocks
             checks["wrongReaderIdEnumerationAndTamperingRejected"]=True
+        for i in range(3):assert cmd(i,"albumEnable")
+        for _ in range(6):
+            for i,j in [(0,1),(1,0),(0,2),(2,0),(1,2),(2,1)]:transfer(i,j)
+        for i,agent in enumerate(agents):agent.send(dict(op="albumScan",index=i+1))
+        for i,agent in enumerate(agents):assert expect(agent.read(),i,"albumScan")
+        checks["pinnedArchivesAfterLockIsolatedAndScanned"]=True
+        assert cmd(0,"albumRemove")
+        for i in (1,2):
+            transfer(0,i)
+            assert cmd(i,"albumGone",by=identity[0]["device"])
+        checks["archiveRemovedOnTwoMirrors"]=True
         for i in (0,1):transfer(2,i,"delayed")
         lost=identity[2]["device"]
         assert cmd(0,"revoke",id=lost)

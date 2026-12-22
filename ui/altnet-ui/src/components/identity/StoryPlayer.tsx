@@ -7,16 +7,7 @@ import {accountService} from "../../core/identity/accountService";
 import "./series.css";
 
 import {stickerUrl} from "./stickerImages";
-function useUrl(file?:Blob){
-  const [view,set]=useState<{blob:Blob;url:string}>();
-  useEffect(()=>{
-    if(!file)return;
-    const url=URL.createObjectURL(file);
-    set({blob:file,url});
-    return ()=>URL.revokeObjectURL(url);
-  },[file]);
-  return view?.blob===file?view?.url:undefined;
-}
+import {useUrl} from "./useStoryUrl";
 type Move=(change:Partial<Design>)=>void;
 export function Frame({slide,file,move,running=false,quiet=false}:{slide:Design;file?:File;move?:Move;running?:boolean;quiet?:boolean}){
   const media=useUrl(file),video=useRef<HTMLVideoElement>(null);

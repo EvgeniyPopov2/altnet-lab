@@ -1,3 +1,4 @@
+import {storyEnd} from "../../core/identity/dialog";
 import {lazy,Suspense,useEffect,useRef,useState} from "react";
 import {CircleDashed,ArrowUp,CheckCheck,Clock3,Forward,Pin,Reply,Search,Settings2,Smile,Sticker,X} from "lucide-react";
 import {accountService,type Profile} from "../../core/identity/accountService";
@@ -45,14 +46,14 @@ export default function DirectChat({profile,to,name}:{profile:Profile;to:Pair;na
   const prefs=data?.preferences[to.contact]??defaults();
   const [clock,refresh]=useState(Date.now);
   const own=data?.moments[momentKey(to,true)],incoming=data?.moments[momentKey(to,false)];
-  const moment=incoming&&incoming.issued+86400000>clock&&(incoming.series||incoming.asset||incoming.status||incoming.story)?incoming:undefined;
-  const mine=own&&own.issued+86400000>clock?own:undefined;
+  const moment=incoming&&storyEnd(incoming)>clock&&(incoming.series||incoming.asset||incoming.status||incoming.story)?incoming:undefined;
+  const mine=own&&storyEnd(own)>clock?own:undefined;
+  const next=Math.min(mine?storyEnd(mine):Infinity,moment?storyEnd(moment):Infinity);
   useEffect(()=>{
-    const next=Math.min(mine?.issued??Infinity,moment?.issued??Infinity)+86400000;
     if(!Number.isFinite(next))return;
     const timer=window.setTimeout(()=>refresh(Date.now()),Math.max(1,next-Date.now()));
     return ()=>window.clearTimeout(timer);
-  },[mine?.issued,moment?.issued]);
+  },[next]);
   const lines=(data?.messages??[]).filter(r=>r.contact===to.contact&&r.device===to.device);
   const sources=new Set(lines.map(r=>r.origin));
   const rows=[...sources].flatMap(by=>timeline(channel(lines,by,to))).sort((a,b)=>a.event.time-b.event.time);

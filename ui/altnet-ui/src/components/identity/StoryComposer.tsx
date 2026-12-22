@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {ArrowLeft,ArrowRight,ImagePlus,Plus,Trash2,X} from "lucide-react";
 import {accountService,type Profile} from "../../core/identity/accountService";
+import Music from "./StoryMusicLibrary";
 import {blankSlide,melodies,themes,type Draft} from "../../core/identity/storySeries";
 import {catalog} from "../../core/identity/stickerCatalog";
 import {CdrError,checkedStory,prepareMessage,storyPicture} from "../../core/security/cdr";
@@ -17,6 +18,7 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
   const [react,allowReact]=useState(mine?.access?.react??true),[reply,allowReply]=useState(mine?.access?.reply??true);
   const [progress,step]=useState(""),[archive,keep]=useState(false),[busy,wait]=useState(false),[error,hint]=useState("");
   const input=useRef<HTMLInputElement>(null),song=useRef<HTMLInputElement>(null),job=useRef<AbortController|null>(null);
+  const [pinned,pin]=useState(false),[music,library]=useState(false);
   const [status,title]=useState(mine?.status??""),[advanced,expand]=useState(false),[preview,watch]=useState(false);
   const [draft,set]=useState<Draft>({slides:[{...blankSlide(),text:mine?.series?"":mine?.story??""}],volume:40,melody:0});
   const [index,show]=useState(0),[before,remember]=useState<File>();
@@ -94,17 +96,17 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
         signal.throwIfAborted();if(audience)step((i+1)+" / "+peers.length);
         try{
           await publishStory(profile,peer,title,clear?"":row.text,clear||advanced?undefined:file,signal,
-            {react,reply},mine?.issued,advanced?prepared:undefined);
+            {react,reply},mine?.issued,advanced?prepared:undefined,!clear&&pinned);
         }catch(e){if(!audience&&!saved)throw e;failed.push(peer.device.slice(0,6));}
       }
       if(signal.aborted)return;
       const receipt=saved?"Архив сохранён. ":"";
       if(failed.length){hint(receipt+"В очереди "+(peers.length-failed.length)+" из "+peers.length+". Не удалось добавить устройства "+failed.join(", ")+".");return;}
-      done(receipt+(audience?"В очереди · устройств "+peers.length:clear?"Очистка в очереди":"Обновление в очереди · 24 часа"));
+      done(receipt+(audience?"В очереди · устройств "+peers.length:clear?"Очистка в очереди":pinned?"Закреплено · 7 дней":"Обновление в очереди · 24 часа"));
     });
   }
   return <form className="dm-story dm-maker" onSubmit={e=>{e.preventDefault();submit();}}>
-    <header><strong>{audience?"Выбрано устройств · "+audience.length:"Для "+name}</strong><b>24 часа</b></header>
+    <header><strong>{audience?"Выбрано устройств · "+audience.length:"Для "+name}</strong><b>{pinned?"7 дней":"24 часа"}</b></header>
     <input placeholder="Статус" aria-label="Статус" value={status} onChange={e=>title(e.target.value)} maxLength={64} disabled={busy}/>
     {!advanced?<button className="reel-add" type="button" disabled={busy} onClick={enter}><Plus size={16}/>Серия · текст, музыка и стикеры</button>:<>
       <fieldset disabled={busy} className="reel-tools">
@@ -149,6 +151,8 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
           });
         }}/>
         <button type="button" onClick={()=>song.current?.click()}>Выбрать трек · Opus до 60 с</button>
+        <button type="button" aria-expanded={music} onClick={()=>library(!music)}>{music?"Свернуть библиотеку":"Музыкальная библиотека"}</button>
+        {music&&<Music profile={profile} choose={(melody,track)=>{patch({track,melody});library(false);}}/>}
         {!!(draft.track||draft.melody)&&<label>Громкость · {draft.volume}%<input type="range" value={draft.volume} onChange={e=>patch({volume:+e.target.value})}/></label>}
       </fieldset>}
     </>}
@@ -157,7 +161,8 @@ export default function Composer({profile,to,name,mine,done,audience,onBusy}:Pro
       <label><input type="checkbox" checked={react} disabled={busy} onChange={e=>allowReact(e.target.checked)}/>Реакции</label>
       <label><input type="checkbox" checked={reply} disabled={busy} onChange={e=>allowReply(e.target.checked)}/>Ответы</label>
     </div>
-    <label className="reel-archive"><input type="checkbox" checked={archive} disabled={busy} onChange={e=>keep(e.target.checked)}/>Сохранить в моём архиве на этом устройстве</label>
+    <label className="reel-pin"><input type="checkbox" checked={pinned} disabled={busy} onChange={e=>pin(e.target.checked)}/>Закрепить у получателей на 7 дней</label>
+    <label className="reel-archive"><input type="checkbox" checked={archive} disabled={busy} onChange={e=>keep(e.target.checked)}/>Сохранить в моём архиве</label>
     {existing&&<small>Публикация заменит прежнюю историю целиком.</small>}
     <div className="dm-options">
       <button type="submit" disabled={busy||audience?.length===0}>{busy?progress||"Сохраняем…":"Поделиться"}</button>

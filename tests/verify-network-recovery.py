@@ -52,9 +52,13 @@ def prepare_clients(out,connections,homes,entry='mail-recovery-codec.mjs'):
     # prepare() уже сверил этот же файл со штатным хешем Node.
     digest=hashlib.sha256(tar.read_bytes()).hexdigest()
     code=subprocess.check_output(["node","-e","""
-      const b=require('esbuild').buildSync({entryPoints:[process.argv[1]],
-          bundle:true,format:'cjs',platform:'node',write:false});
-      process.stdout.write(b.outputFiles[0].contents);
+      const plugins=process.argv[1]==='../../tests/linked-devices-codec.mjs'?[{name:'fixture-records',setup(build){
+        build.onResolve({filter:/nativeWorkspaceRecords$/},()=>({path:'bridge',namespace:'lab'}));
+        build.onLoad({filter:/.*/,namespace:'lab'},()=>({contents:'export const workspaceRecords=()=>globalThis.window?.altNetRecords;'}));
+      }}]:[];
+      require('esbuild').build({entryPoints:[process.argv[1]],
+          bundle:true,format:'cjs',platform:'node',write:false,plugins})
+          .then(b=>process.stdout.write(b.outputFiles[0].contents));
     ""","../../tests/"+entry],cwd=repo/"ui/altnet-ui")
     def prepare(pair):
         c,home=pair

@@ -81,15 +81,16 @@ export function enqueue(s:Space,origin:string,to:Pair,action:Action,id=random())
 }
 export type StoryAsset=Picture;
 export type AudienceRights={react:boolean;reply:boolean};
-export type Moment={issued:number;status:string;story:string;asset?:StoryAsset;series?:Reel;access?:AudienceRights&{token:string}};
+export type Moment={pinned?:true;issued:number;status:string;story:string;asset?:StoryAsset;series?:Reel;access?:AudienceRights&{token:string}};
 export type Feedback={token:string;rev:number;reaction:string;replies:string[]};
-export type StoryState={responses?:Record<string,Feedback>;hiddenStories?:string[];viewedStories?:Record<string,number>};
-export const visibleStory=(m?:Moment,now=Date.now())=>!!(m&&m.issued+86400000>now&&(m.series||m.asset||m.status||m.story));
+export type StoryState={cacheStories?:boolean;offlineStories?:Record<string,{issued:number;bytes:number;ready:boolean;expires:number}>;pinUntil?:Record<string,number>;responses?:Record<string,Feedback>;hiddenStories?:string[];viewedStories?:Record<string,number>};
+export const storyEnd=(m:Moment)=>m.issued+86400000*(m.pinned?7:1);
+export const visibleStory=(m?:Moment,now=Date.now())=>!!(m&&storyEnd(m)>now&&(m.series||m.asset||m.status||m.story));
 export type Moments=Record<string,Moment>;
-const day=86400000;
 export const momentKey=(p:Pair,mine:boolean)=>(mine?"s":"r")+":"+p.contact+":"+p.device;
 function checkMoment(value:Moment,now:number){
-  fields(value,["issued","status","story",...("asset" in value?["asset"]:[]),...("access" in value?["access"]:[]),...("series" in value?["series"]:[])]);
+  if("pinned" in value)requireValue(value.pinned===true,fail);
+  fields(value,[...("pinned" in value?["pinned"]:[]),"issued","status","story",...("asset" in value?["asset"]:[]),...("access" in value?["access"]:[]),...("series" in value?["series"]:[])]);
   if("series" in value){requireValue(!value.asset&&!!value.access,fail);checkSeries(value.series!);requireValue(value.story===value.series!.slides[0].text,fail);}
   if("access" in value){
     fields(value.access,["react","reply","token"]);
@@ -102,16 +103,23 @@ function checkMoment(value:Moment,now:number){
   requireValue(seq(value.issued)&&value.issued<=now+60000&&typeof value.status==="string"&&value.status.length<=64&&
     typeof value.story==="string"&&value.story.length<=500&&!/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(value.status+value.story),fail);
 }
-export function shareMoment(s:Space,to:Pair,status:string,story:string,asset?:StoryAsset,rights?:AudienceRights,series?:Reel){
+export function shareMoment(s:Space,to:Pair,status:string,story:string,asset?:StoryAsset,rights?:AudienceRights,series?:Reel,pinned=false){
   const k=momentKey(to,true),now=Date.now();
-  const value={issued:Math.max(now,(s.moments?.[k]?.issued??0)+1),status:status.trim(),story:story.trim(),...(asset?{asset}:{}),
+  const value={...(pinned?{pinned:true as const}:{}),issued:Math.max(now,(s.moments?.[k]?.issued??0)+1),status:status.trim(),story:story.trim(),...(asset?{asset}:{}),
     ...(series?{series}:{}),...(rights&&(status.trim()||story.trim()||asset||series)?{access:{react:rights.react,reply:rights.reply,token:random()}}:{})};
   checkMoment(value,now);
+  if(pinned)(s.pinUntil??={})[k]=storyEnd(value);
   (s.moments??={})[k]=value;
   delete s.responses?.[k];
 }
 export function liveMoments(s:Space,now=Date.now()){
-  return Object.fromEntries(Object.entries(s.moments??{}).filter(([,m])=>m.issued+day>now));
+  const result:Moments={};
+  for(const [k,m] of Object.entries(s.moments??{})){
+    if(storyEnd(m)>now)result[k]=m;
+    // Keep only an empty withdrawal if a short replacement expired before an older pin.
+    else if((s.pinUntil?.[k]??0)>now)result[k]={issued:m.issued,status:"",story:"",pinned:true};
+  }
+  return result;
 }
 // Личный ответ живёт только вместе с конкретной историей на этой паре устройств.
 function validateResponse(f:Feedback){
@@ -139,7 +147,7 @@ export const packetLimit=48000;
 type Packet={v:1;through:number;receipt:string;items:Entry[];moment?:Moment;response?:Feedback};
 export function packet(messages:Line[],origin:string,to:Pair,moment?:Moment,response?:Feedback){
   const lines=channel(messages,origin,to),last=lines.filter(r=>!r.sent).at(-1)?.event;
-  const p:Packet={v:1,through:last?.seq??0,receipt:last?.id??"",items:[],...(response?{response}:{}),...(moment&&moment.issued+day>Date.now()?{moment}:{})};
+  const p:Packet={v:1,through:last?.seq??0,receipt:last?.id??"",items:[],...(response?{response}:{}),...(moment&&storyEnd(moment)>Date.now()?{moment}:{})};
   for(const r of lines)if(r.sent&&!r.ack){
     p.items.push(r.event);
     if(bytes(JSON.stringify(p)).length>packetLimit){p.items.pop();break;}
@@ -175,7 +183,8 @@ export function receive(s:Space,origin:string,to:Pair,data:Uint8Array){
   for(const r of own)if(!r.ack&&r.event.seq<=p.through)write(s,{...r,ack:true});
   for(const r of fresh)write(s,r);
   const k=momentKey(to,false);
-  if(p.moment&&p.moment.issued+day>now&&p.moment.issued>(s.moments?.[k]?.issued??0)){
+  if(p.moment&&storyEnd(p.moment)>now&&p.moment.issued>(s.moments?.[k]?.issued??0)){
+    if(p.moment.pinned)(s.pinUntil??={})[k]=storyEnd(p.moment);
     (s.moments??={})[k]=p.moment;
     delete s.responses?.[k];
     delete s.viewedStories?.[k];

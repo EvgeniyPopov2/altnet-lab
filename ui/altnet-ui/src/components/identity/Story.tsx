@@ -1,3 +1,4 @@
+import {storyEnd} from "../../core/identity/dialog";
 import {useEffect,useRef,useState} from "react";
 import {CircleDashed,Play,Send,LockKeyhole} from "lucide-react";
 import {accountService,type Profile} from "../../core/identity/accountService";
@@ -72,7 +73,7 @@ export function StoryBody({profile,to,value,mine=false}:Omit<Target,"name">&{val
     {value.asset&&<Media key={value.asset.id} asset={value.asset} profile={profile} to={to} mine={mine}/>}
     {value.series&&<Player key={value.issued} series={value.series} load={(asset,signal)=>readStory(profile,to,asset,mine,signal)}/>}
     {!value.series&&value.story&&<p dir="auto">{value.story}</p>}
-    <small>До {new Date(value.issued+86400000).toLocaleString("ru-RU")}</small>
+    <small>До {new Date(storyEnd(value)).toLocaleString("ru-RU")}</small>
     <StoryDiscussion key={value.issued} profile={profile} to={to} value={value} mine={mine}/>
   </>;
 }

@@ -42,6 +42,12 @@ export function ReplicaSettings({profile,persona}:Props){
         try{await account.deviceSpace(profile,s=>{s.library=enabled;});set("");}catch(e){set(message(e));}
       }}/>Синхронизировать мои стикеры и GIF</label>
     <small>Разрешите на своих устройствах. Передаются личные наборы, названия и отметки избранного. До 32 МиБ для копий. Отключение убирает местные копии других устройств.</small>
+    <label className="id-check"><input type="checkbox" data-album-switch="" disabled={!data?.enabled||!data.media}
+      checked={!!(data?.enabled&&data.media&&data.albumSync)} onChange={async e=>{
+        const enabled=e.currentTarget.checked;
+        try{await account.deviceSpace(profile,s=>{s.albumSync=enabled;});set("");}catch(e){set(message(e));}
+      }}/>Синхронизировать личный архив историй</label>
+    <small>Передаются и старые серии, их музыка и закрепления. Разрешите на обоих устройствах. До 64 МиБ для копий. Отключение удаляет здесь копии с других устройств.</small>
     <DeviceChannels profile={profile} owner={persona}/>
     {devices.map(d=>{
       const p=data?.peers[d.id];
@@ -50,6 +56,7 @@ export function ReplicaSettings({profile,persona}:Props){
         <small>{p?.login?"Последний вход · "+when(p.login):"Вход ещё не подтверждён"}</small>
         <small className="id-sharing" data-active={!!sharing}>{sharing?"Обмен историей разрешён":!data?.enabled?"История отключена здесь":"Ожидаем подтверждения"}</small>
         {sharing&&data?.media&&<small>{p?.media?"Каналы и файлы подключены":"Ждём разрешения на каналы и вложения"}</small>}
+        {sharing&&data?.albumSync&&data.media&&<small>{p?.album?"Архив подключён":"Ждём разрешения на архив"}</small>}
         {sharing&&data?.library&&data.media&&<small>{p?.shelf?"Обмен наборами включён":"Ждём разрешения на медиатеку"}</small>}
       </div>;
     })}

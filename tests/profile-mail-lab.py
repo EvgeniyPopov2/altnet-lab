@@ -191,6 +191,7 @@ async def main(stack):
             calls.append("scan" if not cfg.get("media") else "local-"+key)
             return clean.stdout
         assert value["profile"]==profile
+        if action=="feedOffline":assert key in ("inbox","read","resume")
         if key not in ("list","pull","offers","pick","proof","index","reserveCapacity","capacity"):
             return store.local(dict(value,owner=identity["id"],action=key),data)
         assert not data
@@ -262,7 +263,7 @@ async def main(stack):
         if cfg.get("dialogs"):
             assert discover and not chain and message["index"] in adjacent
             if cfg.get("series"):
-                assert action in ("feedPublish","feedAnswer","feedCollect","feedRemove","feedConfirm")
+                assert action in ("feedPublish","feedAnswer","feedCollect","feedRemove","feedConfirm","feedOffline")
                 message["series"]=True
                 if action=="feedPublish" and message["index"]==0:
                     def frame(args):
@@ -283,7 +284,7 @@ async def main(stack):
                     message["samples"]=samples
             else:
                 assert action in ("retryDM","queue","publish","acceptDM","confirmDM","markDM","readDM",
-                                  "feedPublish","feedAnswer","feedCollect","feedRemove","feedConfirm")
+                                  "feedPublish","feedAnswer","feedCollect","feedRemove","feedConfirm","feedOffline")
         elif registry:
             assert action in ("claim","query","outage","pollName","checkName","isolated","deny","denied","allowName","ordinary")
         elif delivery:

@@ -6,26 +6,32 @@ import type {SpaceStore} from "./deviceSpace";
 import {checkedStory} from "../security/cdr";
 import {checkDesign,type Draft,type Reel} from "./storySeries";
 
-type Part={start:number;type:string;bytes:number};
-type Stored=Reel<Part,Part>;
-type RecordInfo={id:string;time:number;status:string;bytes:number;draft:Stored};
-export type ArchiveChange={op:"add";draft:Draft;status:string}|{op:"read"|"remove";id:string};
-export type ArchiveView={items:{id:string;time:number;status:string;count:number;bytes:number}[];opened?:Draft};
-const chunk=512*1024,capacity=32*1024*1024;
-// Отдельная область ключей. Нет получателей, идентификаторов сети и ссылок на временные вложения.
-export async function storyArchive(session:AccountSession,profile:Profile,store:SpaceStore,guard:()=>void,change?:ArchiveChange):Promise<ArchiveView>{
-  const key="altnet.stories.v1."+await digest(profile+"|"+session.personas[profile].id+"|"+session.deviceIds[profile]);
+export type Part={start:number;type:string;bytes:number};
+export type Stored=Reel<Part,Part>;
+type RecordInfo={pinned?:boolean;id:string;time:number;status:string;bytes:number;draft:Stored};
+export type ArchiveChange={op:"add";draft:Draft;status:string}|{op:"read"|"remove";id:string}|{op:"pin";id:string;pinned:boolean};
+export type ArchiveView={items:{pinned?:boolean;id:string;time:number;status:string;count:number;bytes:number}[];opened?:Draft};
+export const chunk=512*1024,capacity=32*1024*1024;
+export async function archiveIndex(session:AccountSession,profile:Profile,store:SpaceStore,guard:()=>void,music=false){
+  const key=(music?"altnet.songs.v1.":"altnet.stories.v1.")+await digest(profile+"|"+session.personas[profile].id+"|"+session.deviceIds[profile]);
   guard();
   const raw=store.getItem(key);
-  const seal=(s:string)=>communityData(session,profile,"write",s,"story-archive");
   const open=(s:string)=>communityData(session,profile,"read",s,"story-archive");
-  const index:{key:string;items:RecordInfo[]}=raw===null?{key,items:[]}:JSON.parse(await open(raw));
+  const index:{key:string;items:RecordInfo[];revision?:number}=raw===null?{key,items:[]}:JSON.parse(await open(raw));
   requireValue(index.key===key&&index.items.length<=40);
   function check(){guard();requireValue(store.getItem(key)===raw);}
   check();
+  return {index,open,check,key};
+}
+// Отдельная область ключей. Нет получателей, идентификаторов сети и ссылок на временные вложения.
+export async function storyArchive(session:AccountSession,profile:Profile,store:SpaceStore,guard:()=>void,change?:ArchiveChange,music=false):Promise<ArchiveView>{
+  const {index,open,check,key}=await archiveIndex(session,profile,store,guard,music);
+  const seal=(s:string)=>communityData(session,profile,"write",s,"story-archive");
+  if(change&&change.op!=="read")index.revision=(index.revision??1)+1;
   let opened:Draft|undefined;
   if(change?.op==="add"){
     const {status,draft}=change,id=random(),slots:string[]=[];
+    if(music)requireValue(draft.track?.type==="audio/ogg"&&draft.slides.length===1&&!draft.slides[0].asset&&!!status.trim());
     const prior=index.items.reduce((v,r)=>v+r.bytes,0);
     requireValue(index.items.length<40&&draft.slides.length>=1&&draft.slides.length<=8&&status.length<=64);
     let bytes=0;
@@ -61,7 +67,11 @@ export async function storyArchive(session:AccountSession,profile:Profile,store:
     requireValue(row);
     const {draft,id}=row;
     const slot=(p:Part,n:number)=>key+"."+id+"."+(p.start+n);
-    if(change.op==="remove"){
+    if(change.op==="pin"){
+      row.pinned=change.pinned;
+      const next=await seal(JSON.stringify(index));
+      check();store.setItem(key,next);
+    }else if(change.op==="remove"){
       requireValue(store.removeItem);
       index.items=index.items.filter(x=>x!==row);
       const next=await seal(JSON.stringify(index));
@@ -90,5 +100,5 @@ export async function storyArchive(session:AccountSession,profile:Profile,store:
     }
   }
   guard();
-  return {opened,items:index.items.map(({time,id,status,draft,bytes})=>({time,id,bytes,status:status||draft.slides[0].text.slice(0,60)||"Моя серия",count:draft.slides.length}))};
+  return {opened,items:index.items.map(({time,id,status,draft,bytes,pinned})=>({time,id,bytes,pinned,status:status||draft.slides[0].text.slice(0,60)||"Моя серия",count:draft.slides.length})).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned))};
 }

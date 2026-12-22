@@ -698,6 +698,15 @@ describe("Подписанные вложения историй",()=>{
       expect(meta.delivery).toEqual(delivery);
       await expect(receiver.link(f.id,f.header,false)).rejects.toThrow();
     }
+    for(const kind of ["circle","png","voice"] as const){
+      const f=await sender.encode(bytes,kind,{...delivery,caption:kind==="voice"?"pin-music-v1":"pin-v1"});
+      const meta=await receiver.inspect(f.id,f.header,false);
+      expect(meta.expires).toBeGreaterThanOrEqual(start+7*86400000);
+      expect(meta.expires).toBeLessThanOrEqual(Date.now()+7*86400000);
+      await expect(receiver.link(f.id,f.header,false)).rejects.toThrow();
+    }
+    await expect(sender.encode(bytes,"voice",{...delivery,caption:"pin-v1"})).rejects.toThrow();
+    await expect(sender.encode(bytes,"png",{...delivery,caption:"pin-music-v1"})).rejects.toThrow();
     await expect(sender.encode(bytes,"voice",delivery)).rejects.toThrow();
     const music=await sender.encode(bytes,"voice",{...delivery,caption:"music-v1"});
     expect((await receiver.inspect(music.id,music.header,false)).kind).toBe("voice");

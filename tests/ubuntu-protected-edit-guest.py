@@ -53,6 +53,7 @@ def story_audience(step):
         click(browser,'.story-sheet [aria-label="Добавить кадр"]')
         click(browser,'.story-sheet textarea')
         subprocess.run(["xdotool","type","--delay","45","Second-Frame-TEST"],check=True,timeout=10,capture_output=True)
+        click(browser,'.reel-pin input')
         click(browser,'.reel-archive input')
         click(browser,'.story-sheet [type=submit]')
         wait(lambda:visible('.story-sheet .story-row'),phase,15)
@@ -65,6 +66,8 @@ def story_audience(step):
     assert browser.panel("""const d=win.document;return Array.from({length:win.localStorage.length},(_,i)=>win.localStorage.key(i))
       .filter(k=>k?.startsWith('altnet.device-space.v1.'))
       .some(k=>!win.localStorage.getItem(k).includes('Private-Story-TEST'));""")
+    assert visible(".story-focus .story-badge")
+    checks["sevenDayPin"+str(step)]=True
     phase="story-archive-"+str(step)
     assert browser.panel("""const d=win.document;return Array.from({length:win.localStorage.length},(_,i)=>win.localStorage.key(i))
       .filter(k=>k?.startsWith('altnet.stories.v1.'))
@@ -79,6 +82,15 @@ def story_audience(step):
         click(browser,'[aria-label="Следующий кадр"]')
     wait(lambda:browser.panel("return win.document.querySelector('.reel-title')?.textContent==='Second-Frame-TEST';"),phase,12)
     checks["archiveMusic"+str(step)]=True
+    if step==1:
+        click(browser,'.reel-history>.reel-controls button:nth-child(2)')
+    wait(lambda:browser.panel("return !!win.document.querySelector('.reel-history>.reel-controls')?.innerText.includes('Открепить');"),phase,15)
+    checks["archivePinned"+str(step)]=True
+    click(browser,'.story-sheet nav button:nth-last-child(2)')
+    wait(lambda:visible('.music-item'),phase,12)
+    click(browser,'.music-item button')
+    wait(lambda:browser.panel("return win.document.querySelector('.music-listen audio')?.currentTime>0;"),phase,20)
+    checks["libraryMusic"+str(step)]=True
     click(browser,'.story-sheet button[aria-label="Закрыть истории"]')
     checks["privateStory"+str(step)]=True
 

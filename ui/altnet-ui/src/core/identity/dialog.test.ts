@@ -14,6 +14,21 @@ const wire=(s:Space,local=a,peer=b)=>packet(view(s,local),local.device,peer)!;
 const pull=(s:Space,data:Uint8Array)=>receive(s,b.device,a,data);
 const ack=(s:Space,data:Uint8Array)=>receive(s,a.device,b,data);
 describe("Проверенные личные сообщения",()=>{
+  it("закрепление истекает через неделю, более короткая замена защищает от повтора старого пакета",()=>{
+    const s=make(),r=make(),k=momentKey(b,true),received=momentKey(a,false);
+    shareMoment(s,b,"","На неделю",undefined,{react:true,reply:true},undefined,true);
+    const pin=s.moments![k],old=packet([],a.device,b,pin)!;
+    pull(r,old);
+    expect(liveMoments(r,pin.issued+6*86400000)[received]?.story).toBe("На неделю");
+    expect(liveMoments(r,pin.issued+7*86400000)).toEqual({});
+    expect(()=>pull(r,bytes(fromBytes(old).replace('"pinned":true','"pinned":"true"')))).toThrow();
+    shareMoment(s,b,"","На день");
+    pull(r,packet([],a.device,b,s.moments![k])!);
+    r.moments=liveMoments(r,pin.issued+2*86400000);
+    expect(r.moments[received].story).toBe("");
+    pull(r,old);expect(r.moments[received].story).toBe("");
+  });
+
   it("серия связана с парой и не принимает произвольные поля или внешние медиа",()=>{
     const s=make(),r=make(),key=momentKey(b,true);
     const slide={...blankSlide(),text:"Один",sticker:"bitty-1"};

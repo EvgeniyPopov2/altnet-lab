@@ -8,7 +8,9 @@ import {joinLanes} from "../ui/altnet-ui/src/core/identity/stripes";
 import {fileExchange,createAccount,checkRead,unlockAccount,lockAccount} from "../ui/altnet-ui/src/core/identity/account";
 import {space} from "../ui/altnet-ui/src/core/identity/deviceSpace";
 import {createInterface} from "node:readline";
-import {AccountService} from "../ui/altnet-ui/src/core/identity/accountService";
+import {blankSlide} from "../ui/altnet-ui/src/core/identity/storySeries";
+import {storyPicture} from "../ui/altnet-ui/src/core/security/cdr";
+import {accountService,AccountService} from "../ui/altnet-ui/src/core/identity/accountService";
 import {captureChat,captureLook,collectMail,mergeMail} from "../ui/altnet-ui/src/core/identity/deviceSpace";
 import {captureChannels,captureFile,captureLink,chunk} from "../ui/altnet-ui/src/core/identity/deviceContent";
 import {fileDigest,PART,linkedReader} from "../ui/altnet-ui/src/core/identity/attachmentCrypto";
@@ -50,6 +52,7 @@ const password="fixture-no-personal-data-027";
 const s=new AccountService({read:async()=>structuredClone(account),write:async(revision,next,signal)=>{
   signal?.throwIfAborted();assert.equal(revision,account?.revision??0);account=structuredClone(next);
 }},undefined,()=>profile);
+accountService.uploadSignal=()=>s.uploadSignal();
 const me=()=>s.getSnapshot().profiles[profile];
 const identity=()=>({id:me().id,device:me().deviceId,other:s.getSnapshot().profiles.anon.deviceId});
 const book=()=>({rows:[],drafts:[],plans:[],deleted:{},settings:defaults()});
@@ -189,15 +192,22 @@ async function run(q){
       profile="fast";
       return identity();
     }
+    case "albumEnable":
+      await s.deviceSpace(profile,state=>{state.albumSync=true;});return true;
+    case "albumRemove":{
+      const [a]=(await s.storyArchive(profile)).items;
+      await s.storyArchive(profile,{op:"remove",id:a.id});return true;
+    }
+    case "albumGone":
+      assert(!(await s.deviceSpace(profile)).remoteStories.some(a=>a.by===q.by));return true;
+    case "albumScan":
     case "scan":{
       const session=await unlockAccount(account.vault,password);
-      const old=window.location;
       try{
         const st=await space(session,profile,window.localStorage,()=>{});
         const f=Object.values(st.s.files).find(x=>x.by!==st.device);
         const [item]=(await s.deviceSpace(profile)).shared;
         // This guest has no Gecko UI. Use the same installed scanner with the same stdin as the native bridge.
-        window.location={protocol:"resource:",hostname:"altnet-workspace"};
         window.altNetRecords={linuxSites:true,batch:async (bucket,[change])=>{
           assert.equal(bucket,"document-cdr");assert.equal(change.op,"sanitize");assert(["txt","png"].includes(change.key));
           const result=spawnSync("/usr/bin/python3",["-IB","/opt/altnet-browser/Browser/altnet-linux/document_cdr.py",change.key],
@@ -205,15 +215,34 @@ async function run(q){
           assert.equal(result.status,0);
           return [Uint8Array.from(result.stdout).buffer];
         }};
+        if(q.op==="albumScan"){
+          s.lock();await s.unlock(password);
+          const {remoteStories}=await s.deviceSpace(profile);
+          assert.equal(remoteStories.length,2);
+          for(const row of remoteStories){
+            assert(row.ready&&row.pinned&&row.received===2&&row.status!=="Архив "+q.index);
+            const opened=await s.sharedStory(profile,row.by,row.id);
+            assert.equal(opened.slides[0].text,row.status);
+            assert.equal(opened.slides[0].asset.type,"image/png");
+            assert.equal(opened.melody,2);
+          }
+          assert(!JSON.stringify([...storage]).includes("Архив "));
+          profile="anon";assert.deepEqual((await s.deviceSpace(profile)).remoteStories,[]);profile="fast";
+          return true;
+        }
         const decoded=await st.library.open(item.by,item.id);
         const pic=Buffer.from(await decoded.arrayBuffer());
         assert.equal(decoded.type,"image/png");
         assert.equal(pic.readUInt32BE(0),0x89504e47);
         assert.equal(pic.readUInt32BE(16),48);
+        const status="Архив "+q.index;
+        const draft={slides:[{...blankSlide(),text:status,asset:await storyPicture(decoded)}],volume:35,melody:2};
+        const [saved]=(await s.storyArchive(profile,{op:"add",draft,status})).items;
+        await s.storyArchive(profile,{op:"pin",id:saved.id,pinned:true});
         const clean=await st.files.download(f.by,f.id);
         assert.equal(await fileDigest(new Uint8Array(await clean.arrayBuffer())),f.cid);
         return true;
-      }finally{delete window.altNetRecords;window.location=old;lockAccount(session);}
+      }finally{delete window.altNetRecords;lockAccount(session);}
     }
     case "revoke":
       await s.revokePair(profile,q.id);return true;
@@ -221,6 +250,7 @@ async function run(q){
       assert(me().devices.find(d=>d.id===q.id).revoked);
       assert(!(await s.deviceSpace(profile)).files.some(f=>f.by===q.id));
       assert(!(await s.deviceSpace(profile)).shared.some(f=>f.by===q.id));
+      assert(!(await s.deviceSpace(profile)).remoteStories.some(f=>f.by===q.id));
       await assert.rejects(s.prepareOwnDevicePacket(profile,q.id));
       if(delayed)await assert.rejects(s.receiveOwnDevicePacket(profile,q.id,delayed));
       if(q.both){

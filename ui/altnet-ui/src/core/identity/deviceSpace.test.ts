@@ -344,6 +344,84 @@ describe("Локальная медиатека",()=>{
 });
 
 describe("Личная медиатека",()=>{
+  it.each(["anon","fast"] as Profile[])("архив по взаимному разрешению, закрепление, музыка, отзыв и удаление копий · %s",async route=>{
+    const a=client(),b=client();
+    await a.register(opts);await join(a,b);current=route;
+    const lock=new AbortController();
+    vi.spyOn(accountService,"uploadSignal").mockReturnValue(lock.signal);
+    const raw=new TextEncoder().encode("OggS"+"x".repeat(33700));
+    const batch=vi.fn().mockImplementation(async()=>[raw.slice().buffer]);
+    vi.spyOn(nativeRecords,"workspaceRecords").mockReturnValue({linuxSites:true,batch});
+    const track=await prepareMessage(new Blob([raw]),"voice");
+    const draft={slides:[{...blankSlide(),text:"Личный кадр"}],track,volume:32,melody:0};
+    const added=await a.storyArchive(current,{op:"add",draft,status:"Серия"});
+    const key=added.items[0].id;
+    const songs=await a.storyArchive(current,{op:"add",draft,status:"Только мелодия"},true);
+    expect(songs.items).toHaveLength(1);
+    expect((await a.storyArchive(current)).items).toHaveLength(1);
+    const settings=(c:AccountService,on:boolean)=>c.deviceSpace(current,s=>{s.enabled=s.media=true;s.albumSync=on;});
+    const sync=async(count:number)=>{for(let i=0;i<count;i++){await send(b,a);expect(await send(a,b)).not.toContain("Личный кадр");}};
+    const mirror=async()=>(await b.deviceSpace(current)).remoteStories;
+    await settings(a,true);await settings(b,false);await sync(2);
+    expect(await mirror()).toEqual([]);
+    await settings(b,true);await sync(3);
+    await expect(b.sharedStory(current,id(a),key)).rejects.toThrow();
+    await sync(5);
+    expect(await mirror()).toMatchObject([{id:key,ready:true,parts:3,pinned:false}]);
+    expect((await b.storyArchive(current)).items).toHaveLength(0);
+    expect((await b.storyArchive(current,undefined,true)).items).toHaveLength(0);
+    const open=()=>b.sharedStory(current,id(a),key);
+    expect((await open()).track?.size).toBe(raw.length);
+    batch.mockResolvedValueOnce(["blocked"]);
+    await expect(open()).rejects.toThrow();
+    const oldVersion=await a.ownDeviceSyncVersion(current);
+    await a.storyArchive(current,{op:"pin",id:key,pinned:true});
+    expect(await a.ownDeviceSyncVersion(current)).not.toBe(oldVersion);
+    await sync(1);
+    expect((await mirror())[0].pinned).toBe(true);
+    b.lock();await b.unlock(password);expect((await open()).slides[0].text).toBe("Личный кадр");
+    current=route==="fast"?"anon":"fast";expect(await mirror()).toEqual([]);current=route;
+    const slots=()=>[...fake.keys()].filter(k=>k.startsWith("altnet.device-part."));
+    expect(slots()).toHaveLength(3);
+    const [one,two]=slots(),before=fake.get(one)!;
+    fake.set(one,fake.get(two)!);await expect(open()).rejects.toThrow();fake.set(one,before);
+    expect(JSON.stringify([...fake])).not.toMatch(/Личный кадр|Только мелодия|OggS/);
+    await settings(b,false);expect(slots()).toHaveLength(0);await expect(open()).rejects.toThrow();
+    await settings(b,true);await sync(7);expect((await mirror())[0].ready).toBe(true);
+    await a.storyArchive(current,{op:"remove",id:key});await sync(1);
+    expect(await mirror()).toEqual([]);expect(slots()).toHaveLength(0);
+    expect((await a.storyArchive(current,undefined,true)).items).toHaveLength(1);
+  },60000);
+
+  it.each(["anon","fast"] as Profile[])("автоматическая очередь видит изменения отдельно от переписки · %s",async route=>{
+    const a=client(),b=client();
+    await a.register(opts);await join(a,b);current=route;
+    for(const c of [a,b])await c.deviceSpace(route,s=>{s.login=Date.now();s.enabled=s.media=s.albumSync=true;});
+    const accepted=new Map<string,string>();
+    async function drain(){
+      for(let step=0;step<12;step++){
+        let moved=false;
+        for(const [src,dst] of [[a,b],[b,a]]){
+          const version=await src.ownDeviceSyncVersion(route);
+          if(accepted.get(id(src))===version)continue;
+          const q=await src.prepareOwnDevicePacketForQueue(route,id(dst));
+          await dst.receiveOwnDevicePacket(route,id(src),q.packet);
+          accepted.set(id(src),q.version);moved=true;
+        }
+        if(!moved)return;
+      }
+      throw Error("Очередь не остановилась");
+    }
+    await drain();
+    const draft={slides:[{...blankSlide(),text:"Архив"}],volume:35,melody:1};
+    const [item]=(await a.storyArchive(route,{op:"add",draft,status:"Запись"})).items;
+    await drain();
+    expect((await b.sharedStory(route,id(a),item.id)).melody).toBe(1);
+    await a.storyArchive(route,{op:"pin",id:item.id,pinned:true});await drain();
+    expect((await b.deviceSpace(route)).remoteStories[0].pinned).toBe(true);
+    await a.storyArchive(route,{op:"remove",id:item.id});await drain();
+    expect((await b.deviceSpace(route)).remoteStories).toHaveLength(0);
+  },30000);
   it("архив отделён от другого профиля, сохраняется после входа и проверяет порядок частей",async()=>{
     const a=client();
     await a.register(opts);

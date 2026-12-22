@@ -1101,14 +1101,23 @@ export class AccountService {
     return file;
   }
   // Передача другим устройствам требует отдельного разрешения на обоих концах.
-  async storyArchive(profile:Profile,change?:ArchiveChange){
+  async sharedStory(profile:Profile,by:string,id:string){
+    checkProfile(profile);
+    const signal=this.begin();
+    const replica=await this.replica(this.requireLive(),profile,signal);
+    const draft=await replica.album.open(by,id);
+    const latest=await this.deviceSpace(profile);
+    if(!latest.remoteStories.some(x=>x.by===by&&x.id===id&&x.ready))throw Error(closed);
+    return draft;
+  }
+  async storyArchive(profile:Profile,change?:ArchiveChange,music=false){
     checkProfile(profile);
     const signal=this.begin(),session=this.requireLive().session;
     const check=()=>{
       this.guard(signal);
       if(this.requireLive().session!==session||this.syncProfile()!==profile)throw Error(closed);
     };
-    const work=this.shelfWrites.then(()=>{check();return storyArchive(session,profile,this.spaceStore??window.localStorage,check,change);});
+    const work=this.shelfWrites.then(()=>{check();return storyArchive(session,profile,this.spaceStore??window.localStorage,check,change,music);});
     this.shelfWrites=work.then(()=>{},()=>{});
     return work;
   }
@@ -1738,7 +1747,7 @@ export class AccountService {
       const addition="space" in received?received.space:undefined;
       if(addition!==undefined){
         const copy=await this.replica(live,profile,signal);
-        acceptSpace(copy.s,sender,addition);
+        acceptSpace(copy.s,sender,addition,profile);
       }
       const ownerCard=received.updatedCard ?? cryptoAccount.invitation(live.session,profile);
       const advanced=received.updatedCard ? await cryptoAccount.advanceOwnCard(live.session,profile,received.updatedCard) : null;
@@ -1827,7 +1836,7 @@ export class AccountService {
       if(this.syncProfile()!==profile)throw Error("Профиль изменился.");
       await this.commit(advanced?.session ?? live.session,advanced?.vault ?? live.row.vault,{...live.book,[profile]:contacts,reputation:nextMarks,receivedReputation:nextInbox,
         ownReputationV2:ownHistory,deviceSync:{...journal,[profile]:documents}},live,signal);
-      if(addition!==undefined)await this.deviceSpace(profile,s=>acceptSpace(s,sender,addition));
+      if(addition!==undefined)await this.deviceSpace(profile,s=>acceptSpace(s,sender,addition,profile));
       return {sender:received.sender,conflicts:entries.filter(e=>e.state==="conflict"),incomplete:entries.filter(e=>e.state==="incomplete")};
       } catch(error) {
         if(!advanced?.vault)throw error;
@@ -1943,7 +1952,8 @@ export class AccountService {
     const journal=[...(live.book.deviceSync?.[profile]??[])].sort();
     const replica=await this.replica(live,profile,this.begin());
     const space=replica.exists?replica.s:undefined;
-    return digest(JSON.stringify({profile,card:cryptoAccount.invitation(live.session,profile),contacts,marks,received,own,journal,space}));
+    const albumRevision=await replica.album.version();
+    return digest(JSON.stringify({profile,card:cryptoAccount.invitation(live.session,profile),contacts,marks,received,own,journal,space,albumRevision}));
   }
 }
 export const accountService = new AccountService();

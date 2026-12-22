@@ -214,11 +214,25 @@ async function main(){
           else await assert.rejects(prepareSeries(profile,{slides:[{...slides[1],asset:new File(["x"],"x",{type:"video/webm"})}],melody:0,volume:50},ctrl.signal));
           prepared=await prepareSeries(profile,{slides,track:sample("music","audio/ogg"),melody:0,volume:35},ctrl.signal);
           archived=(await account.storyArchive(profile,{op:"add",draft:prepared,status:"Встреча"})).items[0].id;
+          const music=(await account.storyArchive(profile,{op:"add",draft:{slides:[{...blankSlide(),text:"Аудио"}],melody:0,volume:35,track:prepared.track},status:"Аудио"},true)).items[0];
+          await account.storyArchive(profile,{op:"pin",id:music.id,pinned:true},true);
+          const song=await account.storyArchive(profile,{op:"read",id:music.id},true);
+          assert(song.items[0].pinned&&song.items.length===1&&song.opened.track.size===prepared.track.size);
+          await account.storyArchive(profile,{op:"pin",id:archived,pinned:true});
           assert(!JSON.stringify([...storage]).includes("Второй кадр"));
         }
-        await publishStory(profile,to,"Встреча",secret,undefined,ctrl.signal,{react:index===0,reply:true},undefined,prepared);
+        await publishStory(profile,to,"Встреча",secret,undefined,ctrl.signal,{react:index===0,reply:true},undefined,prepared,!!series);
         await sync();
+      }else if(action==="feedOffline"){
+        assert.equal(n,2);
+        const snapshot=await account.deviceSpace(profile),m=snapshot.moments[key];
+        assert(snapshot.offlineStories[key].ready&&m.pinned);
+        const read=a=>readStory(profile,to,a,false,ctrl.signal);
+        assert.equal((await read(m.series.slides[0].asset)).type,"image/png");
+        assert.equal((await read(m.series.track)).type,"audio/ogg");
+        if(profile==="fast")assert.equal((await read(m.series.slides[1].asset)).type,"video/webm");
       }else if(action==="feedAnswer"){
+        if(series)await account.deviceSpace(profile,s=>{s.cacheStories=true;});
         await sync();
         const state=await account.deviceSpace(profile),m=state.moments[key];
         assert.deepEqual(Object.keys(state.moments),[key]);
@@ -229,11 +243,14 @@ async function main(){
           assert.equal(slides.length,2);
           assert.equal(slides[0].sticker,"bitty-1");assert.equal(slides[1].text,"Второй кадр");assert.equal(volume,35);
           firstAsset=slides[0].asset;
-          const read=a=>readStory(profile,to,a,false,ctrl.signal);
-          assert.equal((await read(firstAsset)).type,"image/png");
-          assert.equal((await read(track)).type,"audio/ogg");
-          if(profile==="fast")assert.equal((await read(slides[1].asset)).type,"video/webm");
-          else assert.equal(slides[1].asset,undefined);
+          assert(m.pinned&&state.offlineStories[key]?.ready);
+          if(n===0){
+            const read=a=>readStory(profile,to,a,false,ctrl.signal);
+            assert.equal((await read(firstAsset)).type,"image/png");
+            assert.equal((await read(track)).type,"audio/ogg");
+            if(profile==="fast")assert.equal((await read(slides[1].asset)).type,"video/webm");
+            else assert.equal(slides[1].asset,undefined);
+          }
           assert.deepEqual((await account.storyArchive(profile)).items,[]);
         }
         if(n===0)await respondToStory(profile,to,m.access.token,{reaction:"🔥"});
@@ -267,7 +284,10 @@ async function main(){
         await sync();
         const state=await account.deviceSpace(profile);
         assert.equal(state.moments[key].story,n===0?"":secret);
-        if(series&&n===0)await assert.rejects(readStory(profile,to,firstAsset,false,ctrl.signal));
+        if(series&&n===0){
+          assert.equal(state.offlineStories[key],undefined);
+          await assert.rejects(readStory(profile,to,firstAsset,false,ctrl.signal));
+        }
         if(n===0)assert.equal(state.responses[key],undefined);
         else assert.deepEqual(state.responses[key].replies,[note(n)]);
         assert(!JSON.stringify(state).includes(note(2-n)));

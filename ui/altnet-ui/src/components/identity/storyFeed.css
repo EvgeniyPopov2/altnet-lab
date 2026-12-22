@@ -36,3 +36,23 @@
 .story-react{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));margin:6px 0;gap:3px}
 .story-react button{font-size:18px;padding:4px;min-width:32px}
 @media (prefers-reduced-motion:no-preference){.story-sheet[open],.story-focus{animation:dm-unfold .18s ease-out}.story-entry button:hover .story-orbit{transform:translateY(-2px)}}
+
+.story-sheet nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+.story-sheet .story-offline,.story-sheet .reel-pin,.dm-maker .reel-pin{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+.story-sheet .story-offline{padding:10px 12px;border-radius:14px;background:var(--dm-mix);margin-bottom:10px}
+.story-sheet .story-offline small,.story-music small{display:block;opacity:.76;line-height:1.45}
+.story-sheet .story-offline input,.dm-maker .reel-pin input{width:17px;height:17px;accent-color:var(--an-accent)}
+.story-sheet .story-badge{display:inline-block;color:var(--an-accent);margin:8px 10px 4px 0}
+.story-music{display:grid;gap:10px;min-width:0;padding:12px;border:1px solid var(--an-line);border-radius:16px;background:linear-gradient(145deg,var(--dm-mix),transparent 80%)}
+.music-head,.music-item,.story-music>strong,.reel-history>strong{display:flex;align-items:center;gap:6px;min-width:0}
+.music-head input:not([hidden]){flex:1;min-width:0;width:90px;padding:8px 10px;border:1px solid var(--an-line);color:inherit;background:var(--an-panel);border-radius:10px;font:inherit}
+.music-list{min-width:0;max-height:34dvh;overflow-y:auto;scrollbar-width:thin}
+.music-item{border-bottom:1px solid var(--an-line);padding:4px 0;gap:2px;flex-wrap:wrap}
+.story-music .music-item button{padding:8px;min-height:36px;border:0}
+.story-music .music-item button:first-child{display:flex;flex:1 1 92px;justify-content:flex-start;align-items:center;text-align:left;gap:8px;min-width:0}
+.music-item span{min-width:0;overflow-wrap:anywhere}
+.music-item svg,.story-music strong svg,.reel-history svg{color:var(--an-accent);flex-shrink:0}
+.music-item[data-playing=true]{background:var(--dm-mix);border-radius:12px}
+.music-listen audio{display:block;width:100%;height:42px}
+.music-listen{min-width:0}
+@media(min-width:450px){.story-sheet nav{grid-template-columns:repeat(6,minmax(0,1fr))}}

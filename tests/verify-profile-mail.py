@@ -118,10 +118,14 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
    for j in (0,2):go(1,"feedCollect",index=j)
    go(1,"feedRemove",index=0)
    for j in (0,2):go(j,"feedConfirm",index=1)
-   for j in members:go(j,"stop")
+   go(1,"stop")
+   if series:go(2,"feedOffline",index=1)
+   for j in (0,2):go(j,"stop")
    for step in (2,3,4,5,7,8):assert "pull" in result[str(step)]["calls"]
    if series:
-    for step in (2,3):
+    assert not any(key.startswith("local-") for key in result["3"]["calls"])
+    assert "pull" not in result["9"]["calls"] and "list" not in result["9"]["calls"]
+    for step in (2,9):
      row=result[str(step)]
      assert row["result"]["series"] and "local-png" in row["calls"] and "local-voice" in row["calls"]
      assert ("local-circle" in row["calls"])==fast

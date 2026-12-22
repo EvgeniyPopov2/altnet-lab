@@ -43,8 +43,11 @@ function valid(meta: Descriptor) {
     const {scope,caption,note}=meta.delivery;
     requireValue(typeof scope==="string" && (scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt"||scope==="dm-sync"||scope==="dm-story"||scope==="dm-pack"||scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
     if(scope==="dm-pack")requireValue(meta.kind==="txt"&&meta.size<=8*1048576&&note===false&&caption==="v1");
-    if(scope==="dm-story")requireValue((meta.kind==="voice"?caption==="music-v1":(meta.kind==="png"||meta.kind==="circle")&&caption==="v1")&&
-      meta.size<=10*1024*1024&&meta.expires<=Date.now()+86400000+60000&&note===false);
+    if(scope==="dm-story"){
+      const pin=caption==="pin-v1"||caption==="pin-music-v1";
+      requireValue((meta.kind==="voice"?caption===(pin?"pin-music-v1":"music-v1"):(meta.kind==="png"||meta.kind==="circle")&&caption===(pin?"pin-v1":"v1"))&&
+        meta.size<=10*1024*1024&&meta.expires<=Date.now()+(pin?7:1)*86400000+60000&&note===false);
+    }
     if(scope==="dm-sync")requireValue(meta.kind==="txt"&&meta.size<=48000&&note===false&&caption==="v1");
     if(scope==="mail-route")requireValue(meta.kind==="txt"&&meta.size<=MAIL_PACKET_LIMIT&&note===false&&
       typeof caption==="string"&&/^r1:[da]:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}:[0-9]{13}:[1-5]$/.test(caption));
@@ -122,7 +125,7 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
     async writer(size:number,cid:string,kind:FileKind,delivery?:Delivery) {
       guard();
       const id=hex(crypto.getRandomValues(new Uint8Array(32)));
-      const meta=valid({id,size,cid,kind,...(delivery?{delivery}:{}),expires:Date.now()+(delivery?.scope==="dm-story"?1:7)*86400000});
+      const meta=valid({id,size,cid,kind,...(delivery?{delivery}:{}),expires:Date.now()+(delivery?.scope==="dm-story"&&delivery.caption!=="pin-v1"&&delivery.caption!=="pin-music-v1"?1:7)*86400000});
       const signature=await sign(SIGN,{context:binding(true),meta},secret);
       const header=await seal(BOX,signature,await key(true,id,"meta"));
       requireValue(header.length<=4096);
@@ -146,7 +149,7 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
       guard();
       requireValue(data.length<=MAX_FILE);
       const id=hex(crypto.getRandomValues(new Uint8Array(32)));
-      const meta=valid({id,kind,...(delivery?{delivery}:{}),size:data.length,cid:await fileDigest(data),expires:Date.now()+(delivery?.scope==="dm-story"?1:7)*86400000});
+      const meta=valid({id,kind,...(delivery?{delivery}:{}),size:data.length,cid:await fileDigest(data),expires:Date.now()+(delivery?.scope==="dm-story"&&delivery.caption!=="pin-v1"&&delivery.caption!=="pin-music-v1"?1:7)*86400000});
       const signature=await sign(SIGN,{context:binding(true),meta},secret);
       const header=await seal(BOX,signature,await key(true,id,"meta"));
       const body=await key(true,id,"body");
