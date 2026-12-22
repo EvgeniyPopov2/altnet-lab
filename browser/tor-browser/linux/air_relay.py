@@ -59,7 +59,131 @@ def integer(value, maximum):
     return type(value) is int and 0 <= value <= maximum
 
 
+class ControlLink:
+    """Один диалог поверх двух закреплённых TLS-соединений.
+
+    Первичный поток сохраняет прежний формат. На страховочном перед каждым
+    сообщением идёт его номер в том же диалоге. Повтор не продлевает ожидание.
+    """
+    def __init__(self, reader, writer, send, budget, current):
+        self.send_primary, self.budget, self.current = send, budget, current
+        self.writers, self.readers = {}, {}
+        self.sent = self.received = 0
+        self.pending = {}
+        self.changed = asyncio.Event()
+        self.closed = self.used = False
+        self.ticket = None
+        self.connecting = None
+        self.add(False,reader,writer)
+
+    def add(self, guard, reader, writer):
+        require(not self.closed and guard not in self.writers and (not guard or not self.used))
+        self.used |= guard
+        self.writers[guard] = writer
+        self.readers[guard] = asyncio.create_task(self.pump(guard,reader))
+        return self.readers[guard]
+
+    def dual(self):
+        return len(self.writers)==2
+
+    def drop(self, guard):
+        if guard not in self.writers:
+            return
+        task = self.readers.pop(guard)
+        if task is not asyncio.current_task():
+            task.cancel()
+        self.writers.pop(guard).close()
+        if not self.writers:
+            self.close()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.connecting and self.connecting is not asyncio.current_task():
+            self.connecting.cancel()
+        for guard in list(self.writers):
+            self.drop(guard)
+        self.pending.clear()
+        self.changed.set()
+
+    async def pump(self, guard, reader):
+        serial = 0
+        try:
+            while not self.closed:
+                if guard:
+                    number = int.from_bytes(await reader.readexactly(8),"big")
+                    require(number and (not serial or number==serial+1))
+                    serial = number
+                else:
+                    serial += 1
+                size = int.from_bytes(await reader.readexactly(4),"big")
+                require(0<size<=4096)
+                body = await reader.readexactly(size)
+                if self.closed or self.readers.get(guard) is not asyncio.current_task():
+                    return
+                if guard and self.dual() and self.budget.download:
+                    if not await self.budget.debit(size+12,False) and self.dual():
+                        return
+                    if self.closed or self.readers.get(guard) is not asyncio.current_task():
+                        return
+                # Не разрешаем медленному каналу бесконечно догонять другой.
+                if serial+2<self.received:
+                    return
+                require(serial<=self.received+2)
+                # Зритель отвечает только на уже отправленные назначения.
+                if not self.budget.download:
+                    require(serial<=self.sent)
+                if serial<=self.received:
+                    continue
+                require(self.pending.setdefault(serial,body)==body)
+                if self.received+1 in self.pending:
+                    self.changed.set()
+        except (OSError, EOFError):
+            pass
+        except Exception:
+            # Нарушение формата не маскируем как потерю сети.
+            self.close()
+        finally:
+            self.drop(guard)
+
+    async def receive(self):
+        await asyncio.wait_for(self.changed.wait(),6)
+        require(not self.closed and self.current())
+        self.received += 1
+        value = json.loads(self.pending.pop(self.received))
+        require(isinstance(value,dict))
+        if self.received+1 not in self.pending:
+            self.changed.clear()
+        return value
+
+    async def send(self, value):
+        self.sent += 1
+        data = json.dumps(value,ensure_ascii=False,separators=(",",":")).encode()
+        require(0<len(data)<=4096)
+        frame = len(data).to_bytes(4,"big")+data
+        if self.dual() and not self.budget.download and not await self.budget.debit(len(frame)+8,True):
+            # Ограничение относится только к дублированию.
+            if self.dual():
+                self.drop(True)
+        require(not self.closed and self.current())
+        if not self.used:
+            return await self.send_primary(self.writers[False],value)
+        for guard,writer in list(self.writers.items()):
+            try:
+                # Не ждём drain зависшего сокета. Ограничиваем его очередь.
+                if getattr(writer,'transport',None) and writer.transport.get_write_buffer_size()+len(frame)+8>16384:
+                    self.drop(guard)
+                    continue
+                writer.write((self.sent.to_bytes(8,"big") if guard else b"")+frame)
+            except (OSError,RuntimeError):
+                self.drop(guard)
+        require(not self.closed)
+
+
 async def message(reader):
+    if isinstance(reader,ControlLink):
+        return await reader.receive()
     async def read():
         size = int.from_bytes(await reader.readexactly(4), "big")
         require(0 < size <= 4096)
@@ -609,6 +733,7 @@ class Reservation:
 class Member:
     def __init__(self, slots, view, limit, task, viewer):
         self.slots, self.view, self.task = slots, view, task
+        self.link = None
         self.quality = viewer(limit)
         self.change = asyncio.Event()
         self.priority = asyncio.Event()
@@ -1353,6 +1478,8 @@ class Network:
         self.urgent = asyncio.Event()
         self.alarms = 0
         self.priority_updates = 0
+        self.control_link = None
+        self.guard_count = self.control_starts = self.control_losses = 0
         self.alarm_sent = None
         self.playout = Playout(self) if view and not live.host else None
 
@@ -1370,10 +1497,15 @@ class Network:
         self.source = None
         for member in self.members.values():
             member.config = None
+            if member.link:
+                member.link.close()
             member.task.cancel()
         self.members.clear()
 
     def detach(self):
+        if self.control_link:
+            self.control_link.close()
+            self.control_link = None
         if self.playout:
             self.playout.clear()
         self.clear_spare()
@@ -1423,6 +1555,8 @@ class Network:
         for who in removed:
             member = self.members.pop(who)
             member.config = None
+            if member.link:
+                member.link.close()
             member.task.cancel()
             if who in self.outputs:
                 self.outputs.pop(who).close()
@@ -1709,6 +1843,7 @@ class Network:
         self.assign_mirrors()
         for who,output in self.mirrors.items():
             output.distant_audio = self.members[who].distant
+        issued = sum(bool(m.link and m.link.ticket) for m in self.members.values())
         for who, m in self.members.items():
             upstream = [routes[who], tokens[who]] if who in tokens else None
             config = dict(epoch=self.source.epoch, edge=upstream, children=children.get(who, {}),
@@ -1716,6 +1851,14 @@ class Network:
             if m.adaptive:
                 backup = [spares[who],tickets[who]] if who in tickets else None
                 config.update(backup=backup,warm=warm.get(who,{}))
+                # Только конечный зритель с резервом у ведущего. Билет
+                # отдельный от разрешений на медиа и живёт один вход.
+                if (m.link and spares.get(who)==self.root and self.mirror_budget.allowed()
+                        and not m.link.ticket and issued<ROOTS):
+                    m.link.ticket = secrets.token_hex(32)
+                    issued += 1
+                if m.link and m.link.ticket:
+                    config["controlGuard"] = m.link.ticket
             if who in shares:
                 config["shares"] = shares[who]
             if who in twins:
@@ -1750,6 +1893,12 @@ class Network:
             self.live.error = "Раздача остановлена. Запустите трансляцию заново."
             self.live.close()
 
+    async def send_control(self, writer, value):
+        if isinstance(writer,ControlLink):
+            await writer.send(value)
+        else:
+            await self.live.send(writer,value)
+
     async def priority_reply(self, who, member, reader, writer):
         # TLS сохраняет порядок. До ответа на предыдущий опрос разрешаем
         # ровно одно внеочередное назначение по тому же соединению.
@@ -1767,7 +1916,7 @@ class Network:
                 member.change.clear()
                 member.priority.clear()
                 ahead = config,time.monotonic()
-                await asyncio.wait_for(self.live.send(writer,assignment(config)),3)
+                await asyncio.wait_for(self.send_control(writer,assignment(config)),3)
                 self.priority_updates += 1
             return await incoming,ahead
         finally:
@@ -1791,6 +1940,11 @@ class Network:
             require(view)
             member.slots = 0
         self.members[who] = member
+        if adaptive and view and not slots and self.mirror_budget.window:
+            def current():
+                return (not self.closed and self.members.get(who) is member
+                        and any(i==who for i,_ in self.live.allowed) and self.lobby.route_current())
+            reader = writer = member.link = ControlLink(reader,writer,self.live.send,self.mirror_budget,current)
         self.lobby.guests.discard(task)
         self.live.tasks.add(task)
         previous = None
@@ -1807,7 +1961,7 @@ class Network:
                     update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, predictRoute=1, reserveAlarm=1, mirrorAudio=1)
                 first = previous is None
                 sent = time.monotonic()
-                await asyncio.wait_for(self.live.send(writer, update), 3)
+                await asyncio.wait_for(self.send_control(writer, update), 3)
                 previous = config
                 reply,ahead = await self.priority_reply(who,member,reader,writer)
                 if first and view and time.monotonic()-sent > .20:
@@ -1833,7 +1987,7 @@ class Network:
                     self.feedback(who,member,reply)
                 # Между запросами ответов не ожидаем. Уход посредника
                 # обнаруживаем по закрытию TLS, не ждём следующего опроса.
-                eof = asyncio.create_task(reader.read(1))
+                eof = asyncio.create_task(member.link.changed.wait() if member.link else reader.read(1))
                 changed = asyncio.create_task(member.change.wait())
                 try:
                     done, _ = await asyncio.wait((eof, changed), timeout=.85,
@@ -1847,6 +2001,8 @@ class Network:
                 if done and not member.priority.is_set():
                     await asyncio.sleep(.04)
         finally:
+            if member.link:
+                member.link.close()
             if self.members.get(who) is member:
                 del self.members[who]
                 self.losses[who] = time.monotonic()+40
@@ -2170,6 +2326,17 @@ class Network:
             await self.control(who, info, reader, writer, task)
             return
         require(set(info) == {"dist","live","part","ticket","source","format"} and identifier(info["ticket"]))
+        if part=="guard":
+            member = self.members.get(who)
+            link = member.link if member else None
+            require(self.source and link and link.ticket and link.current() and not link.used
+                    and self.mirror_budget.allowed() and member.view and not member.maximum
+                    and (self.spares.get(who)==self.root or self.routes.get(who)==self.root)
+                    and secrets.compare_digest(link.ticket,info["ticket"]))
+            writer.write(b"G")
+            self.lobby.guests.discard(task)
+            await link.add(True,reader,writer)
+            return
         if part in ("ready-audio","ready-video","listen-audio","listen-video"):
             mode,part = part.split("-")
             await self.accept_spare(who, part, info["ticket"], reader, writer, task, mode=="listen")
@@ -2231,6 +2398,24 @@ class Network:
             slots = min(1,slots)
         return [slots,grade]
 
+    async def protect_control(self, link, ticket):
+        writer = None
+        try:
+            reader,writer = await self.lobby.signal_stream(*self.lobby.known[self.root])
+            if not link.current() or link.closed or not self.extra.allowed():
+                return
+            await self.live.send(writer,self.hello("guard",ticket=ticket))
+            require(await asyncio.wait_for(reader.readexactly(1),5)==b"G")
+            if link.current() and not link.closed and self.extra.allowed():
+                link.add(True,reader,writer)
+                self.guard_count += 1
+                writer = None
+        except (OSError, EOFError, ValueError, asyncio.TimeoutError):
+            pass
+        finally:
+            if writer:
+                writer.close()
+
     async def follow(self):
         delay = .5
         while not self.closed:
@@ -2239,8 +2424,14 @@ class Network:
                 await self.allowance.sample(time.monotonic())
                 reader, writer = await self.lobby.signal_stream(*self.lobby.known[self.root])
                 requested = time.monotonic()
+                self.control_starts += 1
                 await self.live.send(writer, self.hello("control", slots=self.slots, offer=self.offer(),
                                                          view=self.view, limit=self.live.limit))
+                link = None
+                if self.view and not self.slots and self.extra.window:
+                    def current():
+                        return not self.closed and self.control_link is link and self.lobby.route_current()
+                    reader = link = self.control_link = ControlLink(reader,writer,self.live.send,self.extra,current)
                 while not self.closed:
                     update = await message(reader)
                     elapsed = time.monotonic()-requested
@@ -2258,6 +2449,14 @@ class Network:
                         self.apply(update)
                         if first and self.playout:
                             self.playout.clock.initial_delay(elapsed)
+                    if link:
+                        ticket = update.get("controlGuard")
+                        if (ticket and link.connecting is None and self.extra.allowed()
+                                and self.backup and self.backup[0]==self.root):
+                            require(identifier(ticket))
+                            link.connecting = asyncio.create_task(self.protect_control(link,ticket))
+                        if link.dual() and not self.extra.allowed():
+                            link.drop(True)
                     if self.mirror and (not self.extra.allowed() or self.live.muted):
                         self.listen_mirror(None)
                     if self.second and not self.extra.allowed():
@@ -2286,7 +2485,7 @@ class Network:
                         if self.supports_mirror:
                             features["mirror"] = bool(self.extra.allowed() and not self.live.muted
                                                       and now>=self.mirror_retry)
-                    await asyncio.wait_for(self.live.send(writer, dict(**features,
+                    await asyncio.wait_for(self.send_control(link or writer, dict(**features,
                         limit=self.live.limit, busy=busy, broken=self.broken,
                         fps=self.fps if now-self.started < 2 else 0,
                         kbps=self.kbps if now-self.started < 2 else 0, missing=self.missing, need=bool(need),
@@ -2295,8 +2494,12 @@ class Network:
                         slow={e.token:e.cap for e in self.outputs.values() if e.slow > now},
                         audio=not self.live.silent and "audio" in self.live.connected)), 3)
             except Exception:
-                pass
+                if not self.closed:
+                    self.control_losses += 1
             finally:
+                if self.control_link:
+                    self.control_link.close()
+                    self.control_link = None
                 if not self.closed:
                     self.detach()
                 if writer:

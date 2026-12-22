@@ -1710,6 +1710,106 @@ async def send(writer, obj):
     await writer.drain()
 
 
+class GuardTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.open = True
+        self.spent = []
+        self.permitted = True
+        async def debit(n,upload):
+            self.spent.append((n,upload))
+            return self.permitted
+        self.budget = SimpleNamespace(download=False,debit=debit)
+        self.wire = [asyncio.StreamReader() for i in range(4)]
+        self.first,self.second,self.partner,self.other = self.wire
+        self.a = dist.ControlLink(self.first,Pipe(self.partner),send,self.budget,lambda:self.open)
+        self.b = dist.ControlLink(self.partner,Pipe(self.first),send,
+                                  SimpleNamespace(download=True,debit=debit),lambda:self.open)
+        self.a.add(True,self.second,Pipe(self.other))
+        self.b.add(True,self.other,Pipe(self.second))
+
+    async def asyncTearDown(self):
+        for link in (self.a,self.b):
+            link.close()
+        await asyncio.sleep(0)
+        self.assertFalse(self.a.pending or self.b.pending)
+
+    async def test_control_survives_either_socket(self):
+        for i in range(2):
+            await self.a.send({"n":i})
+        self.assertEqual(await self.b.receive(),{"n":0})
+        self.assertEqual(await self.b.receive(),{"n":1})
+        self.assertEqual(sum(upload for n,upload in self.spent),2)
+        self.first.feed_eof()
+        await asyncio.sleep(.01)
+        self.assertFalse(self.a.dual() or self.b.dual())
+        self.assertFalse(self.a.closed or self.b.closed)
+        await self.b.send({"answer":2})
+        self.assertEqual(await self.a.receive(),{"answer":2})
+        self.assertEqual(sum(upload for n,upload in self.spent),2)
+        self.second.feed_eof()
+        with self.assertRaises(ValueError):
+            await asyncio.wait_for(self.a.receive(),.25)
+        self.assertTrue(self.a.closed)
+
+    async def test_late_copy_never_counts_as_new_feedback(self):
+        for i in (1,2):
+            body=json.dumps({"n":i}).encode()
+            packet=len(body).to_bytes(4,"big")+body
+            self.other.feed_data(i.to_bytes(8,"big")+packet)
+            self.assertEqual(await self.b.receive(),{"n":i})
+            self.partner.feed_data(packet)
+        await asyncio.sleep(.01)
+        self.assertFalse(self.b.pending or self.b.changed.is_set())
+        self.assertEqual(self.b.received,2)
+
+    async def test_invalid_length_or_skipped_reply_closes_both(self):
+        self.other.feed_data((3).to_bytes(8,"big")+b"\0\0\0\2{}")
+        self.first.feed_data((4097).to_bytes(4,"big"))
+        await asyncio.sleep(.01)
+        self.assertTrue(self.a.closed and self.b.closed)
+
+    async def test_limit_removes_duplicate_only(self):
+        self.permitted=False
+        await self.a.send({"single":1})
+        self.assertEqual(await self.b.receive(),{"single":1})
+        self.assertEqual(set(self.a.writers),{False})
+        with self.assertRaises(ValueError):
+            self.a.add(True,self.second,Pipe(self.other))
+
+    async def test_revocation_during_accounting_disallows_write(self):
+        async def revoke(*args):
+            self.open=False
+            return True
+        self.budget.debit=revoke
+        with self.assertRaises(ValueError):await self.a.send({"epoch":5})
+        self.assertFalse(self.b.pending)
+        self.assertFalse(self.partner._buffer or self.other._buffer)
+
+    async def test_control_ticket_scope(self):
+        host=network()
+        user=uid(2)
+        host.live.allowed={(user,1)}
+        peer=host.members[user]=member()
+        peer.adaptive=True
+        host.refresh()
+        host.mirror_budget.allowed=lambda:True
+        peer.link=self.a
+        self.a.ticket=uid(111)
+        packet=host.hello("guard",ticket=self.a.ticket)
+        # Второй вход по тому же билету, чужое устройство, неверное
+        # назначение и повторное использование для медиа запрещены.
+        for who, change in [(user,{}),(uid(7),{}),(user,dict(part="audio"))]:
+            with self.assertRaises(ValueError):
+                await host.serve({"id":who},{**packet,**change},None,None)
+        self.a.used=False
+        for change in (dict(ticket=uid(112)),dict(live="expired")):
+            with self.assertRaises(ValueError):
+                await host.serve({"id":user},{**packet,**change},None,None)
+        peer.view=False
+        with self.assertRaises(ValueError):
+            await host.serve({"id":user},packet,None,None)
+
+
 class Simulation(unittest.TestCase):
     def test_control_and_media(self):
         asyncio.run(self.stream())

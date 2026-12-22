@@ -330,10 +330,11 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     gate=StableStandby()
     def stable():
         identity=None
-        if (ready() and peer.promotions==net.switches and not net.broken
+        if (ready() and net.control_link and net.control_link.dual()
+                and peer.promotions==net.switches and not net.broken
                 and net.early=={"audio","video"} and not net.second
                 and all((net.upstream[1],p) in net.online for p in ("audio","video"))):
-            identity=(net.switches,net.fast_switches,net.handoffs,
+            identity=(net.switches,net.fast_switches,net.handoffs,net.control_link,
                       *(net.online[net.upstream[1],p] for p in ("audio","video")),
                       *(net.primed[p][0] for p in ("audio","video")))
         return gate.observe(identity,clock())
@@ -362,8 +363,23 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     current=playout.path
     stage("promoted, additional audio bytes, first copies "+str((net.mirror_bytes,net.mirror_wins)))
     assert not net.mirror
-    await asyncio.sleep(26)
+    # Внутри тех же 26 с после перехода отключаем только первое
+    # управление. Успех требует тех же сокетов обеих дорожек и того же
+    # приёмника. Переподключение к ведущему не считается восстановлением.
+    link=net.control_link
+    lanes=net.online.copy()
+    rx=net.rx
+    assert link and link.dual() and len(lanes)==2
+    await asyncio.sleep(4)
+    assert link.dual() and net.control_link is link
+    failed_at=clock()
+    received=link.received
+    link.writers[False].transport.abort()
+    await asyncio.sleep(22)
     end=clock()
+    stage("control loss interval ms "+str(continuity(peer.sound,peer.frames,failed_at-1,end)))
+    stage("control continuity "+str([int(net.control_link is link),int(net.rx is rx),
+          int(net.online==lanes),int(set(link.writers)=={True}),link.received-received]))
     voice_gap,frame_gap=continuity(peer.sound,peer.frames,mark-12,end)
     raw=continuity([t for _,t in arrivals["audio"]],[(t,0) for _,t in arrivals["video"]],mark-12,end)
     stage("whole incoming ms "+str(raw))
@@ -373,6 +389,8 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     assert not peer.poller.done() and net.upstream and net.upstream[0]==peer.host
     after=sample(peer,end)
     assert new_tracks() and playout.path==current
+    assert net.control_link is link and set(link.writers)=={True} and link.received>received
+    assert net.rx is rx and net.online==lanes
     # Общий максимум включает ожидание второго зрителя. Отдельно
     # измеряем интервал между выходами декодера вокруг первой подачи
     # с нового пути. Это локальная оценка, синхронизация часов не нужна.
@@ -466,6 +484,9 @@ async def run(cfg,root,stack):
               if getattr(peer.live,"seen",None) else None)))
         raise
     finally:
+        net=peer.live.network
+        if net:
+            stage("control starts, losses, guards "+str([net.control_starts,net.control_losses,net.guard_count]))
         if hasattr(peer,"frame_timing"):
             stage("video timing ms "+json.dumps(peer.frame_timing.rows))
         stage("last seconds "+json.dumps([r[:3] for r in peer.trace[-35:]]))

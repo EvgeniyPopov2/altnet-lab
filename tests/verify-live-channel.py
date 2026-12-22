@@ -62,6 +62,8 @@ async def main():
     global wave
     relay=RELAY_TEST
     buffer_test=BUFFER_TEST
+    control_test=CONTROL_TEST
+    controls=[]
     client=air.Lobby(voice)
     client.next_bridge_lease=float('inf')
     key='c123456789012345:123'
@@ -151,6 +153,12 @@ async def main():
                     await client.command('airTrackOpen',bad)
                     assert False
                 except ValueError:pass
+                if idx==2 and control_test:
+                    original=client.live.send
+                    async def watch_control(writer,packet):
+                        if packet.get("part")=="control":controls.append(writer)
+                        await original(writer,packet)
+                    client.live.send=watch_control
                 await open_guest(dict(bad,device=peers[0]['device']))
                 if relay and idx==2:
                     receive=client.live.network.receive
@@ -245,6 +253,30 @@ async def main():
                 row['bothWithinMs']=round(1000*(max(pl.first[p][1] for p in ('audio','video'))-start))
                 row['bothBeforeDeadline']=0<row['bothWithinMs']<6000
             return row
+        elif op=='loseControl':
+            if idx!=2:return True
+            net=client.live.network
+            await asyncio.sleep(1)
+            assert net.upstream[0]==ids[0] and net.fast_switches==1 and len(controls)==1
+            if not q["reference"]:
+                await wait(lambda:net.control_link and net.control_link.dual())
+            before=net.playout.path
+            epoch=net.rx.epoch
+            lanes=net.online.copy()
+            assert len(lanes)==2
+            start=clock()
+            # Закрываем только прежнее управление. Обе дорожки оставляем в покое.
+            controls[0].transport.abort()
+            await asyncio.sleep(7)
+            assert not pulse.done() and net.rx and net.upstream[0]==ids[0]
+            def gap(ts):
+                times=[max(t for t in ts if t<=start)]+[t for t in ts if t>start]+[clock()]
+                return round(1000*max(t-s for s,t in zip(times,times[1:])))
+            return dict(samePath=before==net.playout.path,sameStreams=lanes==net.online,
+                        sameEpoch=epoch==net.rx.epoch,controlStarts=len(controls),
+                        audioGap=gap(sound['opus']),videoGap=gap([t for t,h in samples]),
+                        audio=sum(t>start for t in sound['opus']),video=sum(t>start for t,h in samples),
+                        height=samples[-1][1])
         elif op=='buffer':
             if idx!=2:return True
             net=client.live.network
@@ -436,7 +468,7 @@ async def main():
                 assert before==(len(samples),len(sound['opus']))
             elif not idx:
                 if relay:
-                    assert set(client.live.network.members)=={ids[1]}
+                    assert set(client.live.network.members)==(set() if control_test else {ids[1]})
                     # В короткой проверке второй узел остаётся зрителем, в длинной он только ретранслятор.
                     assert set(client.live.network.outputs)==({ids[1]} if q.get("watching") else set())
                 else:assert set(client.live.peers)==set(client.live.sound)=={ids[1]}
@@ -463,17 +495,19 @@ async def main():
 asyncio.run(main())
 """
 
-def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False, mirror=False, buffer=False):
+def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False, mirror=False, buffer=False, control=False):
     assert not mirror or cuts
     assert not cuts or (relay and not long and not ramp)
-    assert (not ramp or relay) and (not reference or ramp or buffer)
+    assert (not ramp or relay) and (not reference or ramp or buffer or control)
+    assert not control or (relay and not any((long,ramp,cuts,buffer)))
     assert not buffer or (relay and not long and not ramp and not cuts)
-    script=actor.replace("RELAY_TEST",str(relay)).replace("BUFFER_TEST",str(buffer))
+    script=actor.replace("RELAY_TEST",str(relay)).replace("BUFFER_TEST",str(buffer)).replace("CONTROL_TEST",str(control))
     length = 30 if long else 10
     manifest = json.loads((out/"manifest.json").read_text())
     report = out/(("relay" if relay else "live")+("-long" if long else "")+".json")
     if cuts:report=out/("cuts-mirror.json" if mirror else "cuts.json")
     if ramp:report=out/("ramp-reference.json" if reference else "ramp.json")
+    if control:report=out/("control-reference.json" if reference else "control.json")
     if buffer:report=out/("buffer-reference.json" if reference else "buffer.json")
     assert __debug__ and not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
@@ -500,7 +534,7 @@ def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False, 
                 if isinstance(r,dict) and 'error' in r:
                     raise RuntimeError(i+1, r["error"], r["where"])
             return replies
-        group = all_nodes("new",mirror=mirror)
+        group = all_nodes("new",mirror=mirror or control)
         all_nodes("setup",group=group)
         all_nodes("host")
         all_nodes("join")
@@ -511,6 +545,20 @@ def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False, 
         all_nodes("silence")
         all_nodes("speak")
         time.sleep(2)
+        if control:
+            transition=all_nodes("disconnect")[2]
+            result=all_nodes("loseControl",reference=reference)[2]
+            print("control",transition,result,flush=True)
+            all_nodes("revoke")
+            all_nodes("expired")
+            if not reference:
+                assert result["samePath"] and result["sameStreams"] and result["sameEpoch"]
+                assert result["controlStarts"]==1 and result["height"]==720
+                assert result["audioGap"]<=120 and result["videoGap"]<=500
+                assert result["audio"]>=320 and result["video"]>=154
+            report.write_text(json.dumps(dict(package=manifest["package"],synthetic=True,network="Yggdrasil",
+                transition=transition,viewer=result,revoke=True,lease=True),indent=2))
+            return
         if buffer:
             result=all_nodes("buffer")[2]
             print("viewer buffer",result,flush=True)
@@ -616,5 +664,5 @@ def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False, 
     print("Live ok", flush=True)
 
 if __name__=="__main__":
-    assert set(sys.argv[2:]) <= {"--long","--relay","--ramp","--reference","--cuts","--mirror","--buffer"}
-    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv,"--ramp" in sys.argv,"--reference" in sys.argv,"--cuts" in sys.argv,"--mirror" in sys.argv,"--buffer" in sys.argv)
+    assert set(sys.argv[2:]) <= {"--long","--relay","--ramp","--reference","--cuts","--mirror","--buffer","--control-loss"}
+    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv,"--ramp" in sys.argv,"--reference" in sys.argv,"--cuts" in sys.argv,"--mirror" in sys.argv,"--buffer" in sys.argv,"--control-loss" in sys.argv)
