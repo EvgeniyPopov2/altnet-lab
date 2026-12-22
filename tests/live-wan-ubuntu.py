@@ -283,7 +283,7 @@ def stable_hd(report):
     sec,frames,hd,last,audio,ga,gv=report["steady"]
     return (sec==30 and frames==hd and last==720 and 27*sec<=frames<=32*sec
             and 48*sec<=audio<=52*sec and 0<ga<=report["gapAudio"]<=120
-            and 0<gv<=150 and not report["switches"])
+            and 0<gv<=150 and not report["switches"] and not report["missing"])
 
 
 async def observe(peer,slot,count,first_viewer,anticipate,paths,balanced=False):
@@ -395,7 +395,10 @@ async def observe(peer,slot,count,first_viewer,anticipate,paths,balanced=False):
         assert ready() and net.control_link.dual() and paths["primary"].poll() is None
         assert paths["backup"].poll() is None and not net.broken
         voice,video=continuity(peer.sound,peer.frames,start,end)
+        series=[n for t,n in sequences if start<=t<=end]
+        assert len(series)>1 and all(b>a for a,b in zip(series,series[1:]))
         result=dict(before=before,steady=sample(peer,end,30),rx=count("rx"),tx=count("tx"),
+                    opus=len(series),missing=series[-1]-series[0]+1-len(series),
                     switches=net.switches-offset[0],gapAudio=voice,gapVideo=video)
         stage("relay window "+json.dumps(result))
         if not stable_hd(result):

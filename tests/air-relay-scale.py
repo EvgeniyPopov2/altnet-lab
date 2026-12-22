@@ -1701,6 +1701,21 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         c.profile(60,8000000)
         self.assertLess(c.target,.18)
 
+    def test_video_read_waits_only_for_bounded_decoder_space(self):
+        pl=dist.Playout(network())
+        queue=pl.pending["video"]
+        for i in range(25):
+            queue.append((100+i*.03,99,b"v"*8192,i,0,False,0))
+            pl.size["video"]+=8192
+        self.assertEqual(pl.read_delay(32768,100),0)
+        pl.clock.initial_delay(1)
+        self.assertEqual(pl.read_delay(8192,100),0)
+        self.assertAlmostEqual(pl.read_delay(32768,100),.062)
+        self.assertEqual(pl.read_delay(96*1024,100),.24)
+        self.assertEqual(pl.read_delay(32768,101),.001)
+        self.assertEqual(len(queue),25)
+        self.assertFalse(any(pl.drops.values()))
+
     async def test_long_viewer_queue_is_bounded_and_purged(self):
         tree=network()
         tree.live.muted=False

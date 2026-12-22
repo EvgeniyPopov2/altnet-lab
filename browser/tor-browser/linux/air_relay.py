@@ -1437,6 +1437,19 @@ class Playout:
             self.discard(part)
         self.clock = PlayoutClock()
 
+    def read_delay(self, size, now):
+        # После подъёма на HD в очереди ещё лежат кадры с более длинным
+        # временем показа. Даём декодеру освободить место до чтения тела.
+        # Оставляем до 48 КиБ под всплеск, но не ждём дольше 240 мс.
+        if not self.clock.extended or self.size["video"]+size <= 208*1024:
+            return 0.
+        needed = self.size["video"]+size-208*1024
+        for due,_,data,*_ in self.pending["video"]:
+            needed -= len(data)
+            if needed<=0:
+                return min(.24,max(.001,due-now+.002))
+        return 0.
+
     def put(self, part, data, stamp=0, track=None, key=False):
         now = time.monotonic()
         audio = part == "audio"
@@ -3161,6 +3174,17 @@ class Network:
             require(track <= AUDIO and audio == (track == AUDIO) and key <= 1
                     and (n <= 1275 and not key if audio else 3 < n <= MAX_FRAME))
             now = time.monotonic()
+            # Не задерживаем звук, раздачу или слияние параллельных ветвей.
+            # Ограничения на размер и частоту, проверка и ACK остаются в силе.
+            if (not audio and self.view and not self.slots and self.playout
+                    and self.upstream and self.upstream[1]==token and not self.second
+                    and track==self.selected and epoch==self.rx.epoch):
+                delay = self.playout.read_delay(n,now)
+                if delay:
+                    await asyncio.sleep(delay)
+                    if self.closed or self.readers.get(slot) is not task:
+                        return
+                    now = time.monotonic()
             if recovery:
                 twin = self.second and self.second[1]==token
                 recovery.retry = self.retry_twin if twin else self.retry_audio

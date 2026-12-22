@@ -259,6 +259,41 @@ async def actor():
                 elif op=="resume":
                     assert client.role=="Relay" and not client.live.active
                     result=await client.watch()
+                elif op=="sealed":
+                    net=client.live.network
+                    assert client.role=="Relay" and len(net.outputs)==1 and net.rx
+                    edge,=net.outputs.values()
+                    assert not net.rx.aead and not client.frames and not client.sound
+                    result=edge.audio_sent>0 and edge.video_sent>0 and set(edge.tasks)=={"audio","video"}
+                elif op=="screen":
+                    assert client.role=="Viewer" and q["seconds"]==30
+                    net=client.live.network
+                    present=net.present
+                    numbers=[]
+                    def capture(record,fields,last,now):
+                        present(record,fields,last,now)
+                        if fields[1]==5 and clock()<=start+q["seconds"]:numbers.append(fields[2])
+                    net.present=capture
+                    switches=net.switches
+                    start=clock()
+                    try:
+                        await asyncio.sleep(q["seconds"])
+                    finally:
+                        net.present=present
+                    end=start+q["seconds"]
+                    def gap(events):
+                        points=[start,*events,end]
+                        return round(1000*max(b-a for a,b in zip(points,points[1:])))
+                    frames=[(t,h) for t,h in client.frames if start<t<=end]
+                    audio=[t for t in client.sound if start<t<=end]
+                    assert net.upstream[0] in client.relays and len(net.primed)==2 and not client.poller.done()
+                    assert numbers and all(y>x for x,y in zip(numbers,numbers[1:]))
+                    ga,gv=gap(audio),gap(t for t,_ in frames)
+                    pl=net.playout
+                    result=dict(dropped=pl.drops,peakBytes=pl.peak_bytes,peakWaitMs=pl.max_wait,
+                                steady=[30,len(frames),sum(h==720 for t,h in frames),frames[-1][1],
+                                       len(audio),ga,gv],switches=net.switches-switches,
+                                opus=len(numbers),missing=numbers[-1]-numbers[0]+1-len(numbers),gapAudio=ga,gapVideo=gv)
                 elif op=="tree":result=client.verify_tree(q["direct"])
                 elif op=="trace":result=client.trace
                 elif op=="clock":result=time.monotonic_ns()
