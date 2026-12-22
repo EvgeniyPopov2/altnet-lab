@@ -134,6 +134,66 @@ class Security(unittest.IsolatedAsyncioTestCase):
         f.sent(13.,800)
         self.assertIsNone(f.allowance_for(16,30,1800000))
 
+    def test_ack_gap_cannot_promote_or_follow_a_new_token(self):
+        tree=network()
+        peer=uid(2)
+        m=tree.members[peer]=member()
+        tree.live.profiles=live.modes((1280,720,30))
+        m.distant=m.hearing=True
+        q=m.quality.quality
+        q.level=4
+        tree.refresh()
+        m.fps=8
+        edge=tree.outputs[peer]
+        f=edge.flight=dist.VideoCredit()
+        now=time.monotonic()
+        q.last_change=q.last_pressure=m.quality.healthy=now-4
+        edge.last_probe=f,4,now-.3
+        edge.confirmed=now-.2
+        self.assertTrue(tree.brief_ack_gap(peer,4,now))
+        tree.refresh()
+        self.assertEqual(q.level,4)
+        self.assertEqual(m.quality.healthy,now-4)
+        self.assertFalse(tree.brief_ack_gap(peer,4,now+.6))
+        edge.credit_wait=now
+        self.assertFalse(tree.brief_ack_gap(peer,4,now))
+        edge.credit_wait=None
+        edge.flight=dist.VideoCredit()
+        self.assertFalse(tree.brief_ack_gap(peer,4,now))
+        edge.flight=f
+        tree.tokens[peer]=uid(33)
+        self.assertFalse(tree.brief_ack_gap(peer,4,now))
+
+    async def test_first_mirror_fills_in_flight_voice_only_once(self):
+        tree=network()
+        helper,child=uid(1),uid(2)
+        tree.members={helper:member(2),child:member()}
+        for m in tree.members.values():m.adaptive=True
+        m=tree.members[child]
+        m.mirror=m.parallel=True
+        m.return_ip="200::2"
+        tree.live.tasks=set()
+        tree.refresh()
+        m.ready=tree.tickets[child]
+        budget=tree.mirror_budget
+        budget.window=Window(tree.me)
+        await budget.sample(time.monotonic())
+        tree.refresh()
+        edge=tree.mirrors[child]
+        for i in range(10):
+            tree.publish(dist.AUDIO,0,False,b"tone")
+        self.assertTrue(edge.audio.empty())
+        history=edge.last_voice(time.monotonic(),tree.source.epoch)
+        self.assertTrue(history)
+        async def end(*args):pass
+        edge.send_media=end
+        packet=tree.hello("audio",ticket=edge.token)
+        for expected in [b"A"+history,b"A"]:
+            writer=Mock()
+            await tree.serve({"id":child},packet,None,writer)
+            self.assertEqual(b"".join(v.args[0] for v in writer.write.call_args_list),expected)
+        self.assertGreater(budget.window.resources.budget["sent"],0)
+
     def test_return_scope(self):
         tree=network()
         who=uid(2)

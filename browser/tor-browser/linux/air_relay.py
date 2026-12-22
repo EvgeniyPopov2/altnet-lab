@@ -1019,6 +1019,8 @@ class Output:
         self.budget, self.delivery = budget, delivery
         self.audio = asyncio.Queue(8)
         self.tail = None
+        self.voice_started = False
+        self.last_probe = None
         self.distant_audio = False
         self.frames = deque()
         self.ready = asyncio.Event()
@@ -1081,7 +1083,7 @@ class Output:
                 self.flight.probe = mask,limit,capacity,min(3.,max(self.flight.base,self.rtt)*1.6+.28)
                 self.flight.limit = max(self.flight.limit,limit)
                 self.flight.capacity = max(self.flight.capacity,capacity)
-        self.next_window = None
+        self.next_window = self.last_probe = None
         self.credit_wait = None
         # Не задерживаем новый опорный кадр за снятыми ступенями качества.
         self.frames = deque(p for p in self.frames if mask & (1 << HEADER.unpack_from(p)[1]))
@@ -1262,7 +1264,7 @@ class Output:
             tx.cancel()
             await asyncio.gather(tx, return_exceptions=True)
             self.credit_wait = None
-            self.flight = None
+            self.last_probe = self.next_window = self.flight = None
 
 
 class PlayoutClock:
@@ -1686,9 +1688,12 @@ class Network:
         if track == AUDIO:
             self.last_voice = time.monotonic()
             for who,mirror in self.mirrors.items():
-                if who in self.members and "audio" in mirror.tasks and self.mirror_budget.allowed():
-                    mirror.enqueue(packet, track, key)
-                    if self.members[who].return_ip:
+                if who in self.members and self.mirror_budget.allowed():
+                    if "audio" in mirror.tasks:
+                        mirror.enqueue(packet, track, key)
+                    # Уже выдан билет. Быстрая копия может начать с номера
+                    # на несколько пакетов впереди ещё работающего посредника.
+                    if self.members[who].return_ip and ("audio" in mirror.tasks or not mirror.voice_started):
                         mirror.remember_voice(self.last_voice,packet)
         self.forward(packet, track, key)
 
@@ -1851,6 +1856,7 @@ class Network:
                 allowance = output.flight.allowance_for(now,*target[2:])
                 if allowance:
                     output.next_window = output.flight,1<<(level-1),now,*allowance
+                    output.last_probe = output.flight,level,now
                     return True
                 if delay>=1000:
                     return False
@@ -1868,6 +1874,16 @@ class Network:
             capacity = (160 if delay<120 else 32)*1024
         fps,bitrate = self.live.profiles[level-1][2:]
         return VideoCredit.headroom(delay,fps,bitrate,capacity)
+
+    def brief_ack_gap(self, who, level, now):
+        edge = self.outputs.get(who)
+        if not edge or not edge.last_probe or not edge.flight:
+            return False
+        flight, previous, at = edge.last_probe
+        return (flight is edge.flight and previous==level and now-at<.85
+                and now-edge.confirmed<1.1 and now>=flight.blocked_until
+                and edge.credit_wait is None and not edge.frames and flight.backlog is None
+                and edge.token==self.tokens.get(who) and edge.mask==1<<level)
 
     def refresh(self):
         # Одна смена ключа на группу одновременных входов. До неё ни один
@@ -1931,8 +1947,17 @@ class Network:
                 values = [fps for level,at,fps in m.cadence if level==q.level and now-at<6]
                 if values:
                     cadence = min(1.5*m.fps,sum(values)/len(values))
-            if m.distant and q.level and (cadence < (0,18,12,10,6)[q.level] or
+            minimum = (0,18,12,10,6)[q.level]
+            if m.distant and q.level and (cadence < minimum or
                     not self.can_raise_video(i,q.level,now)):
+                # На длинном пути между пачками ACK удерживаем текущую
+                # ступень. Не повышаем её без нового подтверждения. Реальная
+                # перегрузка, отсутствие звука или смена пути отменяют запас.
+                if (m.hearing and cadence>=minimum and routes[i]==self.root
+                        and max(pressure[i],m.quality.pressure,m.quality.cooldown)<=now
+                        and q.since is None and self.brief_ack_gap(i,q.level,now)):
+                    targets[i] = max(m.quality.limit,q.level)
+                    continue
                 # До первых кадров и при отставании декодера не наращиваем
                 # поток по одному лишь отсутствию жалобы на перегрузку.
                 q.last_pressure = now
@@ -2543,16 +2568,18 @@ class Network:
                 while not edge.audio.empty():
                     edge.audio.get_nowait()
             writer.write(b"A")
-            if part=="audio" and edge.tail and self.source and edge is not mirror:
-                # На смене потоков более быстрая команда могла оборвать
-                # зеркальную выдачу раньше последних пакетов. Один короткий
-                # хвост на новом билете, без повторного шифрования.
+            if part=="audio" and self.source and not edge.voice_started:
+                # Один хвост на первом подключении по билету. При возврате
+                # на тот же билет порядковый номер уже мог продвинуться.
+                edge.voice_started = True
+                owner = self.mirrors if edge is mirror else self.outputs
                 epoch = self.source.epoch
                 history = edge.last_voice(time.monotonic(),epoch)
-                edge.tail = None
+                if edge is not mirror:
+                    edge.tail = None
                 if (history and self.mirror_budget.allowed()
                         and await self.mirror_budget.debit(len(history),True)):
-                    require(not self.closed and self.outputs.get(who) is edge and not edge.closed)
+                    require(not self.closed and owner.get(who) is edge and not edge.closed)
                     if (self.source.epoch==epoch and self.mirror_budget.allowed()
                             and who in self.members and self.members[who].view):
                         writer.write(history)
