@@ -173,7 +173,13 @@ class CallProbe:
                 if self.started:
                     self.paint()
                     info = await c.command("airVideoFrames",dict(room=self.room,known=self.known))
-                    assert not info["error"]
+                    if info["error"]:
+                        # Only local failure classes may leave the isolated test.
+                        if info["error"].startswith("Камера не передаёт"):
+                            raise BrokenPipeError("capture")
+                        if info["error"].startswith("Не удалось вернуть"):
+                            raise OSError("device")
+                        raise AssertionError("consent")
                     self.paused |= info["reconnecting"]
                     frame = info["frames"].get(self.peer)
                     if frame and "jpeg" in frame:

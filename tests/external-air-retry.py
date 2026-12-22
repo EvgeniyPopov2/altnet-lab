@@ -191,7 +191,7 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         writer=Mock()
         writer.drain=AsyncMock()
         first=await voice["resume_audio"](reader, writer)
-        codec, meter, output = Mock(), Mock(), Mock()
+        codec, meter, output = Mock(), Mock(distant_video=set()), Mock()
         codec.decode.side_effect=lambda packet:packet
         output.play=AsyncMock()
         with self.assertRaises(asyncio.IncompleteReadError):
