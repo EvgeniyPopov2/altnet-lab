@@ -157,6 +157,8 @@ def verify(folder, manifest, ssh, delivery, profile):
                     if value:return value
                     if time.monotonic()>=check:
                         status()
+                        counters=[g.exchange("statistics") for g in (first,other)]
+                        print("WAN totals",[(v["open"],v["up"],v["down"]) for v in counters],flush=True)
                         check=time.monotonic()+12
                     time.sleep(.65)
                 raise TimeoutError()

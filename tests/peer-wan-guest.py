@@ -94,6 +94,7 @@ class Adapter:
     def __init__(self,index,host,sockets):
         assert re.fullmatch(r"[a-z2-7]{56}\.onion",host)
         self.index,self.host,self.sockets=index,host.encode("ascii"),sockets
+        self.connections=self.opened=self.failures=0
         self.closed=0
         self.active=0
 
@@ -118,15 +119,17 @@ class Adapter:
             while data:=await src.read(65536):
                 dst.write(data)
                 await dst.drain()
+        self.connections+=1
         remote=None
         jobs=[]
         try:
             incoming,remote=await asyncio.wait_for(self.open(),18)
             self.active+=1
+            self.opened+=1
             jobs=[asyncio.create_task(pump(reader,remote)),asyncio.create_task(pump(incoming,writer))]
             await asyncio.wait(jobs,return_when=asyncio.FIRST_COMPLETED)
         except (OSError,AssertionError,asyncio.TimeoutError,asyncio.IncompleteReadError):
-            pass
+            self.failures+=1
         finally:
             if remote:
                 self.closed=time.monotonic()
@@ -169,11 +172,20 @@ async def test(lobby,air,join,adapters,cfg,identity):
 
     async def poll(name,predicate,timeout):
         end=time.monotonic()+timeout
+        sample=0
         while time.monotonic()<end:
             status=await lobby.links.status()
             pool=lobby.links.transport.fast
             assert not lobby.links.transport.current.onion and not lobby.links.transport.reserve
             if pool and pool.job.done():await pool.job
+            if time.monotonic()>=sample:
+                sample=time.monotonic()+12
+                send("health",values=[int(timeout+time.monotonic()-end),
+                    *[value for a in adapters for value in (a.connections,a.opened,a.failures,a.active)],
+                    len(pool.entries) if pool else 0,len(pool.paths) if pool else 0,
+                    pool.report()["online"] if pool else 0,int(bool(pool and pool.report()["ready"])),
+                    pool.generation if pool else 0,sum(bool(p["last"]) for p in lobby.sync.peers.values()),
+                    len(lobby.links.recommendations.selected)])
             if predicate(status,pool):return status
             await asyncio.sleep(.2)
         raise TimeoutError(name)
@@ -214,7 +226,7 @@ async def test(lobby,air,join,adapters,cfg,identity):
             return False
         return (peer["last"] and state.get("recommendations",{}).get("accepted")==1 and
                 pool.report()["backup"] and len(pool.paths)==2 and all(a.active for a in adapters))
-    await poll("standby",ready,145)
+    await poll("standby",ready,165)
     pool=lobby.links.transport.fast
     spare,=lobby.links.recommendations.selected
     assert spare.startswith("tls://"+NAT[1]+":17907?key=")

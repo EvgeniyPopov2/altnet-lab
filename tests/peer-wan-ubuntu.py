@@ -73,9 +73,14 @@ def main():
             child.stdin.close()
             try:
                 for event in ("confirm","accepted","ready","promoted","timing","closed"):
-                    line=child.stdout.readline()
-                    if not line:raise RuntimeError("guest stopped")
-                    frame=json.loads(line)
+                    while True:
+                        line=child.stdout.readline()
+                        if not line:raise RuntimeError("guest stopped")
+                        frame=json.loads(line)
+                        if frame.get("event")!="health":break
+                        values=frame["values"]
+                        assert len(values)==16 and all(type(v) is int and 0<=v<10000 for v in values)
+                        print("Health",event,values,flush=True)
                     if frame.get("event")=="error":
                         if re.fullmatch("[A-Za-z0-9_]{1,60}",frame["kind"]) and all(
                                 type(n) is int and 0<n<100000 for n in frame["lines"]):
