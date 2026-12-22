@@ -1211,9 +1211,26 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(f.pause(1.,(4,3,6,200,1,1000)))
         self.assertFalse(f.pause(1.,(4,2,6,800,0,1000)))
         f.tcp=None
-        f.base=.6
+        f.sent(.4,100)
+        f.ack(1.)
         self.assertAlmostEqual(f.pause(1.,(4,2,6,350,0,1000)),.09)
         self.assertFalse(dist.VideoCredit().pause(1.,frame))
+
+    def test_sudden_ack_stall_beats_old_minimum_without_kernel_timing(self):
+        f=dist.VideoCredit()
+        f.sent(.01,500)
+        f.ack(.03)
+        f.sent(.1,500)
+        f.ack(.64)
+        self.assertLess(f.base,.025)
+        f.last_frame=.64,1,0,20
+        frame=(1,0,6,103,0,900)
+        self.assertAlmostEqual(f.pause(.64,frame),.06225)
+        f.sent(.64,500)
+        f.ack(.66)
+        self.assertAlmostEqual(f.pause(.66,frame),.04225)
+        f.last_frame=1.8,1,0,20
+        self.assertEqual(f.pause(1.8,frame),0.)
 
     async def test_paced_layer_switch_does_not_send_stale_frame(self):
         src=network().source

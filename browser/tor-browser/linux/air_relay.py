@@ -733,6 +733,7 @@ class VideoCredit:
         self.tcp = None
         self.sample_after = 0.
         self.last_frame = None
+        self.smooth_until = 0.
         self.paced = 0
         self.max_drain = 0.
 
@@ -750,7 +751,9 @@ class VideoCredit:
         self.capacity = 16*1024
 
     def pause(self, now, frame):
-        if not self.last_frame or max(self.base or 0., self.tcp[0] if self.tcp else 0.)<.25:
+        if not self.last_frame:
+            return 0.
+        if now>=self.smooth_until and (not self.tcp or self.tcp[0]<.25):
             return 0.
         sent,epoch,track,stamp = self.last_frame
         generation,layer,_,current,_,_ = frame
@@ -783,6 +786,11 @@ class VideoCredit:
         sent, amount = self.pending.popleft()
         self.bytes -= amount
         delay = now-sent
+        # Минимум за две секунды не видит внезапную остановку. Даже
+        # первый поздний ответ растягивает выдачу текущей очереди (12 × 90 мс).
+        # Сам по себе он не снижает качество и не меняет маршрут.
+        if delay>=.25:
+            self.smooth_until = now+1.1
         self.arrivals.append((now,amount,delay))
         while now-self.arrivals[0][0]>2:
             self.arrivals.popleft()
