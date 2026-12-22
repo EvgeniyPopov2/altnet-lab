@@ -191,11 +191,15 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         writer=Mock()
         writer.drain=AsyncMock()
         first=await voice["resume_audio"](reader, writer)
-        codec, meter, output = Mock(), Mock(distant_video=set()), Mock()
+        codec, meter, output = Mock(), voice["Meter"](), Mock()
+        # These are packet labels rather than aligned PCM samples.
+        meter.feed = Mock()
+        self.assertFalse(meter.video_playout())
         codec.decode.side_effect=lambda packet:packet
         output.play=AsyncMock()
         with self.assertRaises(asyncio.IncompleteReadError):
             await self.room.session.receive(reader, codec, meter, output, first)
+        self.assertEqual([call.args for call in codec.decode.call_args_list],[(b"abc",),(b"def",)])
         self.assertEqual([call.args for call in output.play.await_args_list],[(b"abc",),(b"def",)])
 
     async def test_reconnect_commits_once_and_checks_the_room_before_audio(self):

@@ -242,6 +242,11 @@ async def test(lobby,air,join,adapters,cfg,identity):
     assert lobby.sync.network.catalog().rev==1 and lobby.links.saved==(primary,)
     peer=next(iter(lobby.sync.peers.values()))
     assert peer["id"]==owner and peer["entryTrust"]=="trusted"
+    # Проверяем исходный путь сразу после сверки каталога. Иначе при
+    # долгом запуске запасного пира оценка маршрутов может сменить
+    # основной вход прямо во время измерения до начала звонка.
+    await transfer(owner)
+    assert lobby.links.transport.fast.active.uri==primary and adapters[0].active==1
     def ready(state,pool):
         if not (pool and pool.active and pool.active.attached and pool.active.uri==primary):
             return False
@@ -252,12 +257,6 @@ async def test(lobby,air,join,adapters,cfg,identity):
     spare,=lobby.links.recommendations.selected
     assert spare.startswith("tls://"+NAT[1]+":17907?key=")
     assert primary.split("=")[1]!=spare.split("=")[1] and spare not in lobby.links.saved
-    assert pool.paths[spare].online and not pool.paths[spare].attached
-    await transfer(owner)
-    assert pool.active.uri==primary and adapters[0].active==1
-    # За время контрольного обмена резерв мог заново подключиться.
-    # Не начинаем звонок без повторной проверки обеих привязок.
-    await poll("standby_after_transfer",ready,45)
     assert pool.paths[spare].online and not pool.paths[spare].attached
     assert pool.active.uri==primary and adapters[0].active==1 and adapters[1].active==1
     if cfg.get("video"):
