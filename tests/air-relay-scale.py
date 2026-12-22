@@ -1801,6 +1801,22 @@ class Simulation(unittest.TestCase):
         root = clients[uid(0)]
         root.allowed = {(uid(i),i) for i in range(1,total+1)}
         receivers = list(clients.values())[1:]
+        # В опыте с 256 зрителями посылаем ровно один кадр каждой
+        # ступени. Первый ответ может изменить ступень уже после открытия
+        # сокета. Нужен план, учитывающий ответы всех участников.
+        first_plan = False
+        if not pair:
+            replied = set()
+            feedback, refresh = root.network.feedback, root.network.refresh
+            def acknowledged(who, member, reply):
+                feedback(who, member, reply)
+                replied.add(who)
+            def planned():
+                nonlocal first_plan
+                refresh()
+                first_plan = len(replied)==total
+            root.network.feedback = acknowledged
+            root.network.refresh = planned
         try:
             for endpoint in clients.values():
                 endpoint.network.start()
@@ -1826,7 +1842,8 @@ class Simulation(unittest.TestCase):
                         and all(p in edge.tasks and (token, p) in net.online
                                 for p in ("audio", "video")))
 
-            await wait_for(lambda:all(len(ep.connected)==2 if pair else ready(ep) for ep in receivers))
+            await wait_for(lambda:(pair or first_plan) and
+                           all(len(ep.connected)==2 if pair else ready(ep) for ep in receivers))
             if pair:
                 watcher=clients[uid(3)]
                 net=watcher.network
