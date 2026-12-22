@@ -167,7 +167,7 @@ class Peer:
                     self.trace.append([net.selected,len(self.frames),len(self.sound),round(net.delivery.lag*1000),
                                        round(net.delivery.rate/1000),edges,
                                        route["prepared"],route["preventive"],route["alarms"],
-                                       [transit(e) for e in net.outputs.values()]])
+                                       [transit(e) for e in net.outputs.values()],net.priority_updates])
                     self.trace=self.trace[-70:]
                 if route["switched"]>self.promotions:
                     self.promotions=route["switched"]

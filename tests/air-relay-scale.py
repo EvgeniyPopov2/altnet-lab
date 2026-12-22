@@ -36,6 +36,81 @@ def network():
 
 
 class Security(unittest.IsolatedAsyncioTestCase):
+    async def test_rekey_does_not_wait_for_old_poll_and_preserves_reply_order(self):
+        tree=network()
+        who=uid(4)
+        tree.live.allowed={(who,1)}
+        tree.live.tasks=set()
+        writes=asyncio.Queue()
+        async def output(writer,obj):writes.put_nowait(obj)
+        tree.live.send=output
+        stream=asyncio.StreamReader()
+        seen=[]
+        observe=tree.feedback
+        def feedback(w,m,data):
+            observe(w,m,data)
+            seen.append(data["fps"])
+        tree.feedback=feedback
+        job=asyncio.create_task(tree.control(who,tree.hello("control",slots=0,view=True,limit=0),stream,None,None))
+        def reply(fps):
+            value=dict(limit=0,busy=False,broken=None,missing=[],fps=fps,kbps=0,audio=True,need=False,slow={})
+            raw=json.dumps(value).encode()
+            stream.feed_data(len(raw).to_bytes(4,"big")+raw)
+        try:
+            await asyncio.sleep(0)
+            tree.refresh()
+            old=await asyncio.wait_for(writes.get(),1)
+            tree.source.rotate()
+            tree.refresh()
+            new=await asyncio.wait_for(writes.get(),1)
+            self.assertGreater(new["epoch"],old["epoch"])
+            self.assertNotEqual(new["key"],old["key"])
+            self.assertNotIn("floor",new)
+            tree.source.rotate()
+            tree.refresh()
+            reply(7)
+            await asyncio.sleep(.035)
+            self.assertEqual(seen,[7])
+            self.assertTrue(writes.empty())
+            reply(8)
+            third=await asyncio.wait_for(writes.get(),1)
+            self.assertEqual(third["epoch"],tree.source.epoch)
+            self.assertEqual(seen,[7,8])
+        finally:
+            job.cancel()
+            await asyncio.gather(job,return_exceptions=True)
+
+    async def test_priority_cannot_grant_revoked_or_blind_member_a_key(self):
+        for revoke in (True,False):
+            tree=network()
+            who=uid(1)
+            tree.live.allowed={(who,1)}
+            peer=tree.members[who]=member(2,False)
+            tree.refresh()
+            peer.priority.clear()
+            tree.source.rotate()
+            tree.refresh()
+            self.assertTrue(peer.priority.is_set())
+            writes=asyncio.Queue()
+            async def output(writer,obj):writes.put_nowait(obj)
+            tree.live.send=output
+            reader=asyncio.StreamReader()
+            if revoke:
+                tree.revoke(set())
+                with self.assertRaises(ValueError):
+                    await asyncio.wait_for(tree.priority_reply(who,peer,reader,None),1)
+                self.assertTrue(writes.empty())
+            else:
+                job=asyncio.create_task(tree.priority_reply(who,peer,reader,None))
+                try:
+                    notice=await asyncio.wait_for(writes.get(),1)
+                    self.assertIsNone(notice["key"])
+                    reader.feed_data(bytes(4))
+                    with self.assertRaises(ValueError):await asyncio.wait_for(job,1)
+                finally:
+                    job.cancel()
+                    await asyncio.gather(job,return_exceptions=True)
+
     async def test_pins_and_tickets(self):
         tree = network()
         child = uid(1)

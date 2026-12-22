@@ -611,6 +611,7 @@ class Member:
         self.slots, self.view, self.task = slots, view, task
         self.quality = viewer(limit)
         self.change = asyncio.Event()
+        self.priority = asyncio.Event()
         self.change.set()
         self.config = None
         self.fps = self.kbps = 0
@@ -1296,6 +1297,7 @@ class Network:
         self.alarm_capable = False
         self.urgent = asyncio.Event()
         self.alarms = 0
+        self.priority_updates = 0
         self.alarm_sent = None
         self.playout = Playout(self) if view and not live.host else None
 
@@ -1666,7 +1668,11 @@ class Network:
             if who in self.mirrors:
                 config["mirror"] = self.mirrors[who].token
             if config != m.config:
+                old = m.config
                 m.config = config
+                if old and (old["epoch"]!=config["epoch"] or
+                            (upstream and upstream==old.get("backup"))):
+                    m.priority.set()
                 m.change.set()
 
     async def coordinate(self):
@@ -1688,6 +1694,31 @@ class Network:
         except Exception:
             self.live.error = "Раздача остановлена. Запустите трансляцию заново."
             self.live.close()
+
+    async def priority_reply(self, who, member, reader, writer):
+        # TLS сохраняет порядок. До ответа на предыдущий опрос разрешаем
+        # ровно одно внеочередное назначение по тому же соединению.
+        incoming = asyncio.create_task(message(reader))
+        urgent = asyncio.create_task(member.priority.wait())
+        ahead = None
+        try:
+            await asyncio.wait((incoming,urgent),return_when=asyncio.FIRST_COMPLETED)
+            if not incoming.done() and member.priority.is_set():
+                require(not self.closed and self.members.get(who) is member and
+                        any(uid==who for uid,_ in self.live.allowed))
+                config = member.config
+                require(config and config["epoch"]==self.source.epoch and
+                        (member.view or config["key"] is None))
+                member.change.clear()
+                member.priority.clear()
+                ahead = config,time.monotonic()
+                await asyncio.wait_for(self.live.send(writer,assignment(config)),3)
+                self.priority_updates += 1
+            return await incoming,ahead
+        finally:
+            urgent.cancel()
+            incoming.cancel()
+            await asyncio.gather(urgent,incoming,return_exceptions=True)
 
     async def control(self, who, info, reader, writer, task):
         require(self.source and any(uid == who for uid,_ in self.live.allowed)
@@ -1715,6 +1746,7 @@ class Network:
             while self.members.get(who) is member:
                 config = member.config
                 member.change.clear()
+                member.priority.clear()
                 update = {} if config == previous else assignment(config)
                 if previous is None:
                     update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, predictRoute=1, reserveAlarm=1, mirrorAudio=1)
@@ -1722,7 +1754,7 @@ class Network:
                 sent = time.monotonic()
                 await asyncio.wait_for(self.live.send(writer, update), 3)
                 previous = config
-                reply = await message(reader)
+                reply,ahead = await self.priority_reply(who,member,reader,writer)
                 if first and view and time.monotonic()-sent > .20:
                     # Оставляем место звуку при первом заполнении длинного пути.
                     # Обычный регулятор дальше пробует вернуть исходное качество.
@@ -1734,6 +1766,16 @@ class Network:
                 if self.members.get(who) is not member:
                     return
                 self.feedback(who, member, reply)
+                if ahead:
+                    previous,at = ahead
+                    # Оба ответа обязательны и проверяются по порядку.
+                    # Ожидание первого не продлевает срок второго.
+                    left = 6-(time.monotonic()-at)
+                    require(left>0)
+                    reply = await asyncio.wait_for(message(reader),left)
+                    if self.members.get(who) is not member:
+                        return
+                    self.feedback(who,member,reply)
                 # Между запросами ответов не ожидаем. Уход посредника
                 # обнаруживаем по закрытию TLS, не ждём следующего опроса.
                 eof = asyncio.create_task(reader.read(1))
@@ -1747,7 +1789,7 @@ class Network:
                     eof.cancel()
                     changed.cancel()
                     await asyncio.gather(eof, changed, return_exceptions=True)
-                if done:
+                if done and not member.priority.is_set():
                     await asyncio.sleep(.04)
         finally:
             if self.members.get(who) is member:
