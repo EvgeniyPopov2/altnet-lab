@@ -163,7 +163,7 @@ def verify(folder, manifest, ssh, delivery, profile):
                     time.sleep(.65)
                 raise TimeoutError()
             proof=wait(lambda:other.exchange("confirm"),660)
-            candidate=wait(lambda:a.call("pending"),100)
+            candidate=wait(lambda:a.call("pending"),165)
             assert hashlib.sha256((link+"|"+candidate["code"]).encode()).hexdigest()==proof
             checked=account(identity,candidate)
             assert a.call("approve",pin=candidate["pin"],account=checked)

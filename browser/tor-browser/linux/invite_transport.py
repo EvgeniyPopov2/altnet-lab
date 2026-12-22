@@ -486,7 +486,8 @@ class DirectPath:
     def __init__(self, uri):
         self.uri, self.worker = uri, Transport()
         self.started = time.monotonic()
-        self.online = self.attached = False
+        self.online = self.attached = self.bootstrap = False
+        self.cancel_link = False
         self.failures = self.local_misses = 0
         self.rtt = self.rate = self.handshake = self.previous = None
         self.next_rtt = self.rate_at = 0
@@ -538,16 +539,24 @@ class DirectPath:
                 self.rtt = sample if self.rtt is None else .65*self.rtt+.35*sample
 
     async def attach(self):
+        if self.bootstrap:
+            # One invitation pin: both ends already belong to this worker.
+            return self.attached
         # Ubuntu Yggdrasil 0.4 has a read-only admin socket. Keep the
         # authenticated standby and the old primary until both pins of a
         # new linked worker are confirmed. Never change system peers.
         linked = Transport()
         try:
             await linked.update([self.uri], managed=True)
-            for _ in range(25):
+            # A second TCP+TLS handshake may take longer than the original
+            # standby probe. Bound the wait and interrupt it on policy change.
+            deadline = time.monotonic()+10
+            while time.monotonic() < deadline:
                 await asyncio.sleep(.1)
+                if self.cancel_link:
+                    return False
                 rows = await linked.peers()
-                if linked.match(rows, self.uri) and linked.match(rows, linked.local):
+                if not self.cancel_link and linked.match(rows, self.uri) and linked.match(rows, linked.local):
                     self.worker, linked = linked, self.worker
                     self.previous = None
                     self.attached = self.online = True
@@ -601,12 +610,20 @@ class FastPool:
                 continue
             path = self.paths[uri] = DirectPath(uri)
             try:
-                await path.worker.update([uri], detached=True)
+                # With no alternative there is no selection race. Start the
+                # only pinned path linked, but report it only after BOTH
+                # local and remote identities have been seen together.
+                path.bootstrap = len(self.entries) == 1
+                if path.bootstrap:
+                    await path.worker.update([uri], managed=True)
+                else:
+                    await path.worker.update([uri], detached=True)
             except (OSError, ValueError):
                 await self.drop(path)
         # One unavailable local admin socket cannot block sampling the other.
         await asyncio.gather(*(p.sample() for p in self.paths.values()))
-        candidates = sorted((p for p in self.paths.values() if p.online and p is not self.active),
+        candidates = sorted((p for p in self.paths.values() if p.online and p is not self.active
+                             and (not p.bootstrap or p.attached)),
                             key=lambda p:p.cost())
         old = self.active
         if candidates:
@@ -631,19 +648,27 @@ class FastPool:
         else:
             self.wins = 0
         for path in list(self.paths.values()):
-            if path is self.active and path.online and not path.attached and path.local_misses >= 2:
+            if path.bootstrap and path is not self.active and not path.attached:
+                if now-path.started > 12:
+                    await self.drop(path)
+            elif path is self.active and path.online and not path.attached and path.local_misses >= 2:
                 if not await path.attach():
                     await self.drop(path)
             elif not path.online and path.failures >= 3 and now-path.started > 8:
                 await self.drop(path)
 
     async def replace(self, entries):
+        for uri, path in self.paths.items():
+            if uri not in entries:
+                path.cancel_link = True
         async with self.guard:
             self.entries = tuple(entries)
             self.challenger, self.wins = None, 0
             for uri, path in list(self.paths.items()):
-                if uri not in self.entries:
+                if uri not in self.entries or (path.bootstrap and path is not self.active and len(entries)>1):
                     await self.drop(path, failed=False)
+                else:
+                    path.cancel_link = False
             self.cooldown = {u:t for u,t in self.cooldown.items() if u in self.entries}
 
     async def run(self):

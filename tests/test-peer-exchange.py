@@ -212,12 +212,15 @@ class PoolTests(unittest.IsolatedAsyncioTestCase):
     async def test_keep_live_path_and_retire_only_withdrawn_worker(self):
         routes = api["CallRoutes"]()
         pool = routes.fast = api["FastPool"]([one])
-        active = pool.active = pool.paths[one] = NS(uri=one, worker=NS(close=AsyncMock()))
+        active = pool.active = pool.paths[one] = api["DirectPath"](one)
+        active.bootstrap = True
+        active.worker.close = AsyncMock()
         pool.job = asyncio.create_task(asyncio.sleep(30))
         try:
             await routes.update([one,two])
             self.assertIs(pool.active,active)
-            spare = pool.paths[two] = NS(uri=two, worker=NS(close=AsyncMock()))
+            spare = pool.paths[two] = api["DirectPath"](two)
+            spare.worker.close = AsyncMock()
             await routes.update([one])
             spare.worker.close.assert_awaited_once()
             active.worker.close.assert_not_awaited()

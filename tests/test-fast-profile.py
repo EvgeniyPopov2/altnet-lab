@@ -52,6 +52,44 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(w.match([{**row,"key":"0"*64}],one))
         self.assertIsNone(w.match([{**row,"remote":two}],one))
 
+    async def test_only_invitation_peer_uses_one_connection_and_both_pins(self):
+        pool = api["FastPool"]([one])
+        worker = api["Transport"]()
+        worker.local = two
+        rows = [dict(key=one.split("=")[1],remote=one.split("?")[0])]
+        worker.update, worker.peers, worker.close = AsyncMock(), AsyncMock(return_value=rows), AsyncMock()
+        with patch.dict(api["DirectPath"].__init__.__globals__, {
+                "Transport":lambda:worker, "socket_metrics":AsyncMock(return_value=None)}):
+            await pool.step()
+            self.assertFalse(pool.report()["ready"])
+            rows.append(dict(key=two.split("=")[1], remote=two.split("?")[0]))
+            await pool.step()
+            self.assertTrue(pool.report()["ready"])
+            self.assertIs(pool.active.worker,worker)
+            worker.update.assert_awaited_once_with([one],managed=True)
+            await pool.replace([two])
+            self.assertIsNone(pool.active)
+            worker.close.assert_awaited_once()
+
+    async def test_slow_standby_recheck_and_revocation(self):
+        for revoke in (False,True):
+            candidate = api["DirectPath"](one)
+            previous = candidate.worker
+            previous.close = AsyncMock()
+            linked = api["Transport"]()
+            linked.local, linked.update, linked.close = two, AsyncMock(), AsyncMock()
+            async def peers():
+                if linked.peers.await_count<=30:
+                    return []
+                candidate.cancel_link = revoke
+                return [dict(key=u.split("=")[1],remote=u.split("?")[0]) for u in (one,two)]
+            linked.peers = AsyncMock(side_effect=peers)
+            with patch.dict(candidate.attach.__globals__, {"Transport":lambda:linked}), patch.object(asyncio,"sleep",AsyncMock()):
+                self.assertEqual(await candidate.attach(),not revoke)
+            self.assertIs(candidate.worker,previous if revoke else linked)
+            (linked if revoke else previous).close.assert_awaited_once()
+            candidate.worker.close.assert_not_awaited()
+
     async def test_no_automatic_fallback_between_families(self):
         routes = api["CallRoutes"]()
         with self.assertRaises(ValueError):

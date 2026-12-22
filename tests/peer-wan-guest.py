@@ -132,7 +132,7 @@ class Adapter:
             self.failures+=1
         finally:
             if remote:
-                self.closed=time.monotonic()
+                if not self.closed:self.closed=time.monotonic()
                 self.active-=1
                 remote.close()
             writer.close()
