@@ -1,12 +1,47 @@
 """Самопроверка измерителя обрыва. Сети и устройств не требует."""
 from pathlib import Path
+import json
+import sys
 import runpy
 import unittest
 
 api = runpy.run_path(str(Path(__file__).with_name("peer-call-probe.py")))
 
 
+def recovery_budget(report):
+    """Проверяется полный отчёт после сверки счётчиков и закрытия стенда."""
+    if (report["overlay"]!="Yggdrasil" or report["host"]["sync"] is not True
+            or report["host"]["challenges"]<2 or report["timing"]["resumed"]!=1
+            or report["timing"]["bytes"]!=16384 or report["timing"]["switchMs"]<=0
+            or min(report["spareBytes"][k] for k in ("up","down"))<16384):
+        raise ValueError("unverified route")
+    for side in ("hostMedia","guestMedia"):
+        for media,limit,minimum in (("audio",7000,60),("video",10000,4)):
+            gap,fresh,before,after,_,_=report[side][media]
+            if (not all(type(v) is int for v in (gap,fresh,before,after))
+                    or not 0<=gap<=limit or not 0<fresh<=limit or min(before,after)<minimum):
+                raise ValueError(f"{side} {media} recovery")
+
+
 class ProbeTests(unittest.TestCase):
+    def test_deadlines_cover_both_fresh_content_and_longest_pause(self):
+        report=dict(overlay="Yggdrasil",host=dict(sync=True,challenges=2),
+                    timing=dict(resumed=1,bytes=16384,switchMs=500),
+                    spareBytes=dict(up=20000,down=20000))
+        for side in ("hostMedia","guestMedia"):
+            report[side]=dict(audio=[7000,7000,400,400,1,1],video=[10000,10000,80,80,1,1])
+        recovery_budget(report)
+        for side in ("hostMedia","guestMedia"):
+            for medium in ("audio","video"):
+                for index in (0,1):
+                    report[side][medium][index]+=1
+                    with self.assertRaises(ValueError):
+                        recovery_budget(report)
+                    report[side][medium][index]-=1
+        report["spareBytes"]["down"]=0
+        with self.assertRaises(ValueError):
+            recovery_budget(report)
+
     def test_stage_times_do_not_export_unknown_fields(self):
         times = api["stage_times"]({"standbyWake":2.1,"mediaReady":3.2,"other":3.7},2.)
         self.assertEqual(len(times),14)
@@ -80,4 +115,11 @@ class ProbeTests(unittest.TestCase):
 
 
 if __name__=="__main__":
-    unittest.main()
+    if sys.argv[1:2]==["--check-wan"]:
+        if len(sys.argv)<3:
+            raise SystemExit("Expected wan.json")
+        for path in sys.argv[2:]:
+            recovery_budget(json.loads(Path(path).read_text(encoding="utf-8")))
+        print(f"Verified {len(sys.argv)-2} calls within 7 s audio and 10 s video")
+    else:
+        unittest.main()
