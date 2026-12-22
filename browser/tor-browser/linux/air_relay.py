@@ -74,6 +74,8 @@ class ControlLink:
         self.changed = asyncio.Event()
         self.closed = self.used = False
         self.ticket = None
+        self.last_main = 0.
+        self.main_replies = 0
         self.connecting = None
         self.add(False,reader,writer)
 
@@ -135,6 +137,12 @@ class ControlLink:
                 # Зритель отвечает только на уже отправленные назначения.
                 if not self.budget.download:
                     require(serial<=self.sent)
+                if not guard:
+                    now = time.monotonic()
+                    if now-self.last_main>4:
+                        self.main_replies = 0
+                    self.main_replies = min(3,self.main_replies+1)
+                    self.last_main = now
                 if serial<=self.received:
                     continue
                 require(self.pending.setdefault(serial,body)==body)
@@ -213,6 +221,10 @@ def plan(root, members, avoid, previous=None, prepared=None, twins=None):
                 (prior not in members or not members[prior].slots))) and (
                 spare in candidates or (spare == root and used[root] < ROOTS)):
             parent = spare
+        elif prior==root and node.keep_return and used[root]<ROOTS:
+            # Освобождение прежнего слота не доказывает, что зритель
+            # снова принимает данные по первому туннелю.
+            parent = root
         elif prior in candidates and ((twins and who in twins) or
                 (not node.maximum and node.adaptive and node.fps and node.hearing)):
             # Битрейт низкой ступени не измеряет пропускную способность.
@@ -736,6 +748,8 @@ class Member:
         self.slots, self.view, self.task = slots, view, task
         self.link = None
         self.return_ip = None
+        self.keep_return = False
+        self.promoted_at = None
         self.quality = viewer(limit)
         self.change = asyncio.Event()
         self.priority = asyncio.Event()
@@ -759,6 +773,20 @@ class Member:
         self.start_until = 0.
         self.reserve_failures = 0
         self.reserve_since = None
+
+    def watch_return(self, now, promoted=False):
+        if promoted and self.return_ip and self.link:
+            self.link.main_replies = 0
+            self.promoted_at = now
+        if self.promoted_at is not None:
+            link = self.link
+            # До возврата трёх новых ответов по основной ветви одно
+            # истечение таймера не отнимает работающую выдачу у ведущего.
+            if (not link or link.closed or True not in link.writers or
+                    (now-self.promoted_at>=15 and False in link.writers
+                     and link.main_replies>=3 and now-link.last_main<=3)):
+                self.promoted_at = None
+        self.keep_return = self.promoted_at is not None
 
     def warmup(self, now, awaiting):
         # На длинном пути первоначальная пачка больших опорных кадров
@@ -1816,8 +1844,13 @@ class Network:
         for i,(other,ticket) in self.twins.items():
             if i in self.members and self.members[i].paired==ticket:
                 prepared[i] = other
+        for member in self.members.values():
+            member.watch_return(now)
         routes = plan(self.root, self.members, blocked, self.routes, prepared, self.twins)
         routes,blocked = self.anticipate(now,routes,blocked,prepared)
+        for who,parent in routes.items():
+            if parent==self.root and prepared.get(who)==self.root and self.routes.get(who)!=parent:
+                self.members[who].watch_return(now,True)
         pressure = {self.root:self.since}
         ceilings = {self.root:0}
         for child, parent in routes.items():
@@ -2101,11 +2134,11 @@ class Network:
 
     def accepts_return(self, who, address):
         member = self.members.get(who)
-        return bool(self.source and not self.closed and member and member.link and member.link.current()
+        return bool(self.source and not self.closed and member and member.link and not member.link.closed and member.link.current()
                     and member.view and not member.maximum and member.return_ip==address)
 
     def bind_return(self, who, member, address):
-        require(member.link and member.link.current() and member.view and not member.maximum
+        require(member.link and not member.link.closed and member.link.current() and member.view and not member.maximum
                 and member.return_ip is None and isinstance(address,str) and "%" not in address)
         ip = ipaddress.IPv6Address(address)
         require(ip in ipaddress.IPv6Network("200::/8") and str(ip)==address
@@ -2494,7 +2527,18 @@ class Network:
     async def protect_control(self, link, ticket):
         writer = None
         try:
-            reader,writer = await self.reserve_stream(self.root)
+            # Повтор допустим только до первой передачи разового билета.
+            for delay in (0.,1.,3.):
+                if delay:
+                    await asyncio.sleep(delay)
+                if link.closed or not link.current() or not self.extra.allowed():
+                    return
+                try:
+                    reader,writer = await self.reserve_stream(self.root)
+                    break
+                except (OSError, EOFError, asyncio.TimeoutError):
+                    if delay==3.:
+                        return
             if not link.current() or link.closed or not self.extra.allowed():
                 return
             await self.live.send(writer,self.hello("guard",ticket=ticket))
@@ -2865,7 +2909,12 @@ class Network:
                         writer.write(b"P")
                         await writer.drain()
                 else:
-                    reader, writer = await self.lobby.signal_stream(*self.lobby.known[parent])
+                    link = self.control_link
+                    if (parent==self.root and self.return_path and link and True in link.writers
+                            and (False not in link.writers or failures%2)):
+                        reader, writer = await self.reserve_stream(parent)
+                    else:
+                        reader, writer = await self.lobby.signal_stream(*self.lobby.known[parent])
                     if self.closed or self.readers.get(slot) is not task:
                         return
                     await self.live.send(writer, self.hello(part, ticket=token))

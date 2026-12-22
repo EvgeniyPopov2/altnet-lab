@@ -36,13 +36,41 @@ def network():
 
 
 class Security(unittest.IsolatedAsyncioTestCase):
+    def test_return_waits_for_current_primary_replies(self):
+        tree=network()
+        peer,helper=uid(2),uid(1)
+        m=member()
+        tree.members={peer:m,helper:member(2,False)}
+        m.return_ip="200::2"
+        m.link=SimpleNamespace(writers={False:1,True:2},closed=False,last_main=10,main_replies=3)
+        m.watch_return(10,True)
+        def plan():
+            return dist.plan(tree.root,tree.members,set(),{peer:tree.root,helper:tree.root})[peer]
+        self.assertEqual(m.link.main_replies,0)
+        m.watch_return(19)
+        self.assertEqual(plan(),tree.root)
+        m.link.main_replies=3
+        m.watch_return(40)
+        self.assertEqual(plan(),tree.root)
+        m.link.last_main=41
+        m.watch_return(41)
+        self.assertEqual(plan(),helper)
+        m.watch_return(42,True)
+        m.link.writers.pop(False)
+        m.link.main_replies,m.link.last_main=3,80
+        m.watch_return(80)
+        self.assertEqual(plan(),tree.root)
+        m.link.closed=True
+        m.watch_return(81)
+        self.assertFalse(m.keep_return)
+
     def test_return_scope(self):
         tree=network()
         who=uid(2)
         tree.lobby.me["address"]="200::1"
         tree.lobby.known={who:({"address":"200::2"},None)}
         child=tree.members[who]=member()
-        child.link=SimpleNamespace(current=lambda:True)
+        child.link=SimpleNamespace(current=lambda:True,closed=False)
         for bad in (None,1,"127.0.0.1","::1","200::2","200::1","200::5%lo","300::1","0200::4"):
             with self.assertRaises(ValueError):tree.bind_return(who,child,bad)
         tree.bind_return(who,child,"200::3")

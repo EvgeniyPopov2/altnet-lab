@@ -108,7 +108,7 @@ def main(live=False):
     global OUT,IN
     assert __debug__
     if live:
-        OUT={"config","link","go","finish","together","sample"}
+        OUT={"config","link","go","finish","together","sample","cutComplete"}
         IN={"livePeer","connected","probe","paired","survived","ready","liveReport","closed"}
     tor=runpy.run_path("/opt/altnet-browser/Browser/altnet-linux/bridge_tor.py")["command"]
     key=X25519PrivateKey.generate()

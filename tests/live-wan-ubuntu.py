@@ -293,6 +293,13 @@ async def observe(peer,slot,count,first_viewer,anticipate,paths):
         original(part,data,*args)
     playout.put=timed
     receive=peer.live.network.receive
+    present=net.present
+    sequences=[]
+    def record_sequence(record,fields,last,now):
+        present(record,fields,last,now)
+        if fields[1]==5:
+            sequences.append((clock(),fields[2]))
+    net.present=record_sequence
     ramp={} if anticipate and first_viewer else None
     peer.frame_timing=FrameTiming()
     media_sources={}
@@ -361,6 +368,8 @@ async def observe(peer,slot,count,first_viewer,anticipate,paths):
     before=sample(peer,mark)
     stage("baseline "+str(before))
     assert await slot("ready",True)
+    # Не отключаем Tor при самопроизвольной смене до контрольного отказа.
+    assert await slot("cutComplete",timeout=170)
     await peer.wait(lambda:peer.promotions>offset[0] and peer.promoted>=mark and peer.live.network.upstream
                     and peer.live.network.upstream[0]==peer.host,150)
     def new_tracks():
@@ -408,6 +417,11 @@ async def observe(peer,slot,count,first_viewer,anticipate,paths):
     assert not peer.poller.done() and net.upstream and net.upstream[0]==peer.host
     after=sample(peer,end)
     stage("recovery hd "+str(after))
+    series=[n for t,n in sequences if mark-12<=t<=end]
+    assert len(series)>1 and all(b>a for a,b in zip(series,series[1:]))
+    stage("Opus received and missing "+str([len(series),series[-1]-series[0]+1-len(series)]))
+    windows=[sample(peer,end-seconds) for seconds in (24,12,0)]
+    stage("recovery windows "+str(windows))
     assert new_tracks() and playout.path==current
     assert net.control_link is link and set(link.writers)=={True} and link.received>received
     assert net.rx is rx and net.online==lanes

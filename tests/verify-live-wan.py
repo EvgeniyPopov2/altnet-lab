@@ -165,6 +165,7 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False,stand
         assert all(wait("ready",210))
         event("before",check_reply(agents[0].call("tree",direct=False)))
         event("cut",measure(agents[1:]))
+        offer("cutComplete",True)
         reports=wait("liveReport",210)
         event("reports",reports)
         event("after",check_reply(agents[0].call("tree",direct=True)))
