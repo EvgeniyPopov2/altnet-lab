@@ -119,9 +119,18 @@ async def measure_split(peer,slot):
         await asyncio.sleep(12)
     finally:
         rx.verify=old
-    assert not invalid and net.rx is rx and net.pair_ready()
-    assert tickets==(net.upstream[1],net.second[1])
-    media=sample(peer,clock())
+    # Различаем ошибку счётчика и потерю пути до намеренного отключения.
+    # В журнал попадают только флаги, счётчики и интервалы, без билетов.
+    same_pair=bool(net.upstream and net.second and tickets==(net.upstream[1],net.second[1]))
+    stage("pair sample flags "+str([int(v) for v in
+          (not invalid, net.rx is rx, net.pair_ready(), same_pair, net.switches, net.handoffs)]))
+    end=clock()
+    stage("pair interval ms "+str(continuity(peer.sound,peer.frames,end-12,end)))
+    assert not invalid
+    assert net.rx is rx
+    assert net.pair_ready()
+    assert same_pair
+    media=sample(peer,end)
     voice=sum(mask==3 for (_,t,_),(_,_,mask) in seen.items() if t==5)
     video=[v for (_,t,_),v in seen.items() if t!=5]
     result=[sum(n for n,_,m in video if m&bit) for bit in (1,2)]
