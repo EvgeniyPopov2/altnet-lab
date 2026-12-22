@@ -891,6 +891,7 @@ class Meter:
         self.reset()
         self.packet_at = self.late_until = 0.
         self.distant_video=set()
+        self.camera_senders=set()
         self.video_until=0.
         self.playout=None
 
@@ -1197,7 +1198,7 @@ class Room:
                     pcm = self.session.noise.process(pcm)
                     self.session.local.feed(pcm)
                 for _, meter, queue in self.members.values():
-                    distant = bool(meter.distant_video)
+                    distant = bool(meter.distant_video or meter.camera_senders)
                     if distant not in frames:
                         packet = b""
                         if pcm is not None:
@@ -1219,7 +1220,7 @@ class Room:
         while True:
             first=await queue.get()
             group=[first]
-            if meter.distant_video and first!=b"\x00\x00":
+            if (meter.distant_video or meter.camera_senders) and first!=b"\x00\x00":
                 # На дальнем маршруте пять исходных 20-мс кадров могут разделить
                 # один заголовок TLS/TCP. Граница каждого кадра сохраняется.
                 deadline=time.monotonic()+.084

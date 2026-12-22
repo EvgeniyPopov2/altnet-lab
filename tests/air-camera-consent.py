@@ -44,6 +44,22 @@ class CameraConsent(unittest.IsolatedAsyncioTestCase):
         self.room.members["other"] = object()
         self.video.snapshot({})
 
+    async def test_pending_camera_packs_speech_only_for_verified_pair_and_cleans_up(self):
+        self.lobby.roster.append(dict(id="self"))
+        path=SimpleNamespace(onion=None)
+        self.lobby.links=SimpleNamespace(saved=[],transport=SimpleNamespace(current=path))
+        meter=SimpleNamespace(camera_senders=set())
+        member=self.room.members["other"]=("test",meter,None)
+        for onion in (None,object()):
+            path.onion=onion
+            async def preparing(*args):
+                self.assertEqual(len(meter.camera_senders),int(onion is None))
+                raise asyncio.CancelledError
+            self.video.send_frames=preparing
+            with self.assertRaises(asyncio.CancelledError):
+                await self.video.send("other",member)
+            self.assertFalse(meter.camera_senders)
+
     async def test_prepared_socket_rejects_replaced_consent_or_contact(self):
         me = dict(id="self")
         self.lobby.roster.append(me)

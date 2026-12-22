@@ -620,6 +620,21 @@ class Video:
             await asyncio.gather(feedback,return_exceptions=True)
 
     async def send(self, who, membership):
+        # На длинном пути заголовки отдельных звуковых пакетов могут
+        # заполнить очередь ещё до согласования камеры. Используем ту же
+        # упаковку, что и при видео, без доступа к камере у получателя.
+        preparing = None
+        if (self.connection(who) is membership
+                and self.direct_pair(who,self.lobby.room,self.lobby.known.get(who))):
+            preparing = object()
+            membership[1].camera_senders.add(preparing)
+        try:
+            await self.send_frames(who, membership)
+        finally:
+            if preparing is not None:
+                membership[1].camera_senders.discard(preparing)
+
+    async def send_frames(self, who, membership):
         peer, cert = self.lobby.known[who]
         room = self.lobby.room
         version = 5
