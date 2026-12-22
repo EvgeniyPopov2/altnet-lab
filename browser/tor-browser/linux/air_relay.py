@@ -1325,8 +1325,11 @@ class Playout:
             # Для Opus оставляем штатные 20 мс на блок.
             interval = .020 if audio else min((horizon-.04)/max(1,len(queue)),
                 (due-queue[0][0])/len(queue) if queue else 0.)
-            for i,(_,a,d,s,t,k,p) in enumerate(queue):
-                queue[i] = now+i*interval,a,d,s,t,k,p
+            for i,(old,a,d,s,t,k,p) in enumerate(queue):
+                # Скачок метки при смене пути не должен отодвигать уже
+                # принятые кадры за срок годности и лишать их опорного кадра.
+                when = now+i*interval
+                queue[i] = (when if audio else min(old,when)),a,d,s,t,k,p
             due = now+len(queue)*interval
             self.clock.last[part] = now,stamp,due
             waiting = self.work.pop(part,None)
@@ -1372,8 +1375,14 @@ class Playout:
                 if now-arrival>(self.clock.MAX_AGE if self.clock.extended else .60):
                     self.drops[part] += 1
                     if part == "video":
-                        self.discard(part)
-                        return
+                        # Пропускаем только зависимый хвост. Следующий
+                        # проверенный опорный кадр начинает новую цепочку.
+                        while queue and not queue[0][5]:
+                            self.size[part] -= len(queue.popleft()[2])
+                            self.drops[part] += 1
+                        if not queue:
+                            self.discard(part)
+                            return
                     continue
                 if part == "audio":
                     if self.live.muted:

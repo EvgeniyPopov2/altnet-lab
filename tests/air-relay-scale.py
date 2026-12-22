@@ -1519,6 +1519,55 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         finally:
             pl.clear()
 
+    async def test_promotion_cannot_age_queued_video_past_deadline(self):
+        tree=network()
+        tree.live.preview=viewer(0)
+        tree.live.job=asyncio.create_task
+        pl=dist.Playout(tree)
+        try:
+            pl.clock.extend(0,1.5)
+            with patch.object(dist,"time",SimpleNamespace(monotonic=lambda:now)):
+                for i in range(3):
+                    now=i*.10
+                    pl.put("video",b"old",100*i,3,i==0)
+                deadlines=[item[0] for item in pl.pending["video"]]
+                now=1.1
+                pl.path+=1
+                pl.put("video",b"new",1500,3,True)
+                q=list(pl.pending["video"])
+                self.assertEqual(len(q),4)
+                self.assertTrue(all(r[0]<=d for r,d in zip(q,deadlines)))
+                self.assertTrue(all(r[0]-r[1]<=pl.clock.MAX_QUEUE for r in q))
+                self.assertTrue(all(a[0]<b[0] for a,b in zip(q,q[1:])))
+        finally:
+            pl.clear()
+
+    async def test_expired_chain_preserves_independent_reserve_frame(self):
+        tree=network()
+        tree.live.preview=viewer(0)
+        tree.live.job=asyncio.create_task
+        tree.upstream=[uid(5),uid(6)]
+        pl=dist.Playout(tree)
+        try:
+            pl.clock.extend(0,1.5)
+            with patch.object(dist,"time",SimpleNamespace(monotonic=lambda:now)):
+                now=0.
+                pl.put("video",b"old",0,3,True)
+                now=.2
+                pl.put("video",b"unusable",200,3,False)
+                pl.path+=1
+                now=.3
+                pl.put("video",b"new",300,3,True)
+                now=1.91
+                await pl.work["video"]
+            self.assertEqual(pl.drops["video"],2)
+            self.assertEqual(pl.size["video"],0)
+            self.assertEqual(tree.live.preview.queue.pop(),(300,b"new"))
+            self.assertEqual(pl.first["video"][0],1)
+            self.assertFalse(tree.need_key)
+        finally:
+            pl.clear()
+
     async def test_playout_bounds(self):
         tree=network()
         tree.live.muted=False
