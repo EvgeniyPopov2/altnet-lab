@@ -8,6 +8,8 @@ import {card,history} from "../ui/altnet-ui/src/core/identity/accountRoster";
 import {unwrapParcel} from "../ui/altnet-ui/src/core/mail/routeDelivery";
 import {makeRoster} from "../ui/altnet-ui/src/core/identity/nameVote";
 import {registeredOwner,registryProgress} from "../ui/altnet-ui/src/core/mail/nameRegistry";
+import {post,exchange,startDialogs,publishStory} from "../ui/altnet-ui/src/core/identity/dialogSync";
+import {channel,timeline,momentKey} from "../ui/altnet-ui/src/core/identity/dialog";
 import {openMail} from "../ui/altnet-ui/src/core/mail/mailbox";
 import {address} from "../ui/altnet-ui/src/core/mail/letter";
 const input=createInterface({input:process.stdin,terminal:false})[Symbol.asyncIterator]();
@@ -101,6 +103,8 @@ async function main(){
   const secret="Спрятанное письмо";
   const body="Письмо с проверкой\nзащищённого вложения.";
   const content="Проверка номер 042\n".repeat(delivery?9600:1);
+  let retryFailed=false,restored;
+  const resumed=new Promise(resolve=>{restored=resolve;});
   globalThis.labRecords={linuxSites:true,batch:async(bucket,[{key,value}])=>{
     const scan=bucket==="document-cdr";
     const bytes=scan?value:value.bytes;
@@ -110,7 +114,11 @@ async function main(){
     }
     output({rpc:true,scan,key,fields:scan?{}:{...value,bytes:undefined},data:bytes?Buffer.from(bytes).toString("base64"):""});
     const reply=await receive();
-    if(reply.failed)throw Error("Недоступно");
+    if(reply.failed){
+      if(key==="list")retryFailed=true;
+      throw Error("Недоступно");
+    }
+    if(retryFailed&&key==="list")setTimeout(restored,20);
     const result=Uint8Array.from(Buffer.from(reply.data,"base64"));
     return [result.buffer];
   }};
@@ -120,8 +128,77 @@ async function main(){
     for(const word of [secret,body,content,"evgeniy",me.id,people[2]?.id].filter(Boolean))assert.ok(!JSON.stringify(records).includes(word));
   }
   output({ready:true});
+  async function dialog(action,index){
+    const p=people[index],to={contact:p.id,device:p.device};
+    const lines=async()=>channel((await account.deviceSpace(profile)).messages,me.deviceId,to);
+    const poll=()=>exchange(profile,me.deviceId,to,ctrl.signal,()=>1,new Set());
+    if(action==="queue"){
+      const blocked=new AbortController();
+      blocked.abort();
+      await post(profile,to,{kind:"text",text:secret,target:""});
+      await publishStory(profile,to,"В Эфире",secret);
+      await assert.rejects(exchange(profile,me.deviceId,to,blocked.signal,()=>1,new Set()));
+      assert.equal((await lines()).length,1);
+      const first=(await lines())[0];
+      assert.ok(first.sent&&!first.ack);
+      assert.ok(!JSON.stringify([...storage]).includes(secret));
+      account.lock();
+      await assert.rejects(poll());
+      await account.unlock(password);
+      assert.deepEqual((await lines())[0],first);
+      return {offline:true,locked:true,queueRestored:true};
+    }
+    if(action==="retryDM"){
+      assert.equal(n,0);assert.equal(profile,"fast");
+      globalThis.document={hidden:false};
+      Object.assign(window,{setTimeout,clearTimeout});
+      const stop=startDialogs(profile,me.deviceId,()=>1);
+      try{
+        await Promise.race([resumed,new Promise((_,reject)=>setTimeout(()=>reject(Error("retry")),60000))]);
+      }finally{stop();}
+      assert.ok(retryFailed);
+      return {retried:true};
+    }
+    await poll();
+    const rows=timeline(await lines());
+    assert.equal(rows.length,1);
+    const [row]=rows;
+    assert.equal(row.body,secret);
+    assert.ok(!JSON.stringify([...storage]).includes(secret));
+    if(action==="publish"){
+      assert.ok(row.sent&&!row.ack&&!row.seen);
+      return {pending:true};
+    }
+    if(action==="acceptDM"){
+      assert.ok(!row.sent&&!row.seen);
+      assert.equal((await account.deviceSpace(profile)).moments[momentKey(to,false)].story,secret);
+      account.lock();await account.unlock(password);
+      await poll();
+      assert.equal((await lines()).length,1);
+      return {stored:true,replayedOnce:true,story:true};
+    }
+    if(action==="confirmDM"){
+      assert.ok(row.sent&&row.ack&&!row.seen);
+      return {delivered:true,unread:true};
+    }
+    if(action==="markDM"){
+      assert.ok(!row.sent&&!row.seen);
+      await post(profile,to,{kind:"seen",text:"",target:row.event.id});
+      await post(profile,to,{kind:"react",text:"🔥",target:row.event.id});
+      await poll();
+      return {marked:true};
+    }
+    assert.equal(action,"readDM");
+    assert.ok(row.sent&&row.ack&&row.seen&&row.theirs==="🔥");
+    assert.equal(await account.exportCard(other),untouched);
+    return {read:true,reacted:true,isolated:true};
+  }
   for(;;){
     const {action,expected,index}=await receive();
+    if(["retryDM","queue","publish","acceptDM","confirmDM","markDM","readDM"].includes(action)){
+      output(await dialog(action,index));
+      continue;
+    }
     if(registry&&action!=="stop"){
       const name="evgeniy",address=name+"@mail.alt";
       const r=()=>api.snapshot().registry;

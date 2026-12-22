@@ -1,3 +1,6 @@
+import MessageRecorder from "./MessageRecorder";
+import PersonalStickers from "./PersonalStickers";
+import DirectChat from "./DirectChat";
 import {stageHtml} from "../../core/sites/stage";
 import {useReplica} from "./useReplica";
 import {CopyDownload} from "./DeviceCopies";
@@ -39,23 +42,27 @@ export default function ContactFiles({profile,contact,thread=false}:{profile:Pro
     return <p data-files-blocked="">Обмен вложениями отключён отметкой «Избегать».</p>;
   const helpers=helperDevices(profile,[contact.id]);
   const helper=helpers.find(p=>p.device===via);
+  const selector=devices.length>1&&<label>Устройство контакта <select value={device.id} onChange={e=>choose(e.target.value)}>
+        {devices.map(d=><option key={d.id} value={d.id}>{d.label} · {d.id.slice(0,8)}</option>)}</select></label>;
   const panel=<>
-      {devices.length>1&&<label>Устройство контакта <select value={device.id} onChange={e=>choose(e.target.value)}>
-        {devices.map(d=><option key={d.id} value={d.id}>{d.label} · {d.id.slice(0,8)}</option>)}</select></label>}
       <HelperPicker options={helpers} value={via} change={route}/>
       {via&&via!=="auto"&&!helper?<p>Хранитель недоступен. Выберите способ доставки.</p>:
-        <TransferList key={profile+contact.id+device.id+via} profile={profile} issuer={contact.id} device={device.id} helper={helper} automatic={via==="auto"} thread={thread}/>}
+        <TransferList key={profile+contact.id+device.id+via} profile={profile} issuer={contact.id} device={device.id} helper={helper} automatic={via==="auto"} thread={thread} record={thread&&open}/>}
       <Custody key={device.id} profile={profile} peer={{id:contact.id,device:device.id}}/>
     </>;
   if(thread)return <section className="cf cf-thread" data-dm-thread=""><h2><FileLock2 size={18}/> {contact.callsign}
-    <small>{profile==="anon"?"Tor":"Yggdrasil"}</small></h2>{panel}</section>;
+    <small>{profile==="anon"?"Tor":"Yggdrasil"}</small></h2>
+    {selector}
+    <DirectChat key={profile+contact.id+device.id} profile={profile} to={{contact:contact.id,device:device.id}} name={contact.callsign}/>
+    <details onToggle={e=>expand(e.currentTarget.open)}><summary><Paperclip size={16}/>Файлы, голосовые и прежние сообщения</summary>{panel}</details>
+  </section>;
   return <details className="cf" data-contact-files="" onToggle={e=>expand(e.currentTarget.open)}>
     <summary><FileLock2 size={18}/>Защищённые вложения <span>{profile==="anon"?"Tor":"Yggdrasil"}</span></summary>
-    {open&&panel}
+    {open&&<>{selector}{panel}</>}
   </details>;
 }
 
-export function TransferList({profile,issuer,device,helper,scope="dm",automatic=false,thread=false,incomingEnabled=true}:{profile:Profile;issuer:string;device:string;helper?:Peer;automatic?:boolean;scope?:string;thread?:boolean;incomingEnabled?:boolean}){
+export function TransferList({profile,issuer,device,helper,scope="dm",automatic=false,thread=false,record=false,incomingEnabled=true}:{profile:Profile;issuer:string;device:string;helper?:Peer;automatic?:boolean;scope?:string;thread?:boolean;record?:boolean;incomingEnabled?:boolean}){
   const [draft,write]=useState(""),[picked,pick]=useState<File>();
   const [vod,enableVod]=useState(false);
   const [movie,showMovie]=useState<MediaLoader>();
@@ -283,6 +290,10 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[profile,issuer,device]);
   return <div className="cf-body" data-file-state={busy?"busy":offline?"offline":"idle"}>
+    {record&&!channel&&!picked&&<>
+      <MessageRecorder profile={profile} busy={!!busy} pick={(file,title)=>{pick(file);write(title);enableVod(true);}}/>
+      <PersonalStickers busy={!!busy} profile={profile} pick={file=>{pick(file);write("Стикер");}}/>
+    </>}
     {automatic&&<p>Автодоставка между доверенными контактами. Для получения нужны четыре из шести частей или две из трёх в малой группе. Перед отключением проверьте доступность.</p>}
     {!channel&&<p>{automatic?"":helper?"Хранитель должен подтвердить копию. Он видит объём и отпечаток адресата.":"Напрямую, пока отправитель в сети."} Срок — 7 дней. Текст, MP4, WebM, MKV, AVI и музыка до 3 ГиБ, документы и ZIP до 64 МиБ, изображения до 10 МиБ. Большие файлы временно обрабатываются на диске. Видео пересобирается в WebM.</p>}
     <div className="cf-actions">
@@ -302,11 +313,11 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
         className="cf-movie" html={stageHtml}/>
       <small>Проверяем каждый фрагмент. Для сохранения закройте просмотр и получите весь файл.</small>
     </section>}
-    {thread&&<form className="cf-compose" onSubmit={e=>{e.preventDefault();if(!busy&&(picked||draft.trim()))void run("send",undefined,picked);}}>
-      {picked&&<button disabled={!!busy} type="button" onClick={()=>pick(undefined)}>{size(picked.size)} · убрать</button>}
-      <input data-dm-text="" aria-label="Сообщение" disabled={!!busy} maxLength={280} value={draft} onChange={e=>write(e.target.value)}
+    {thread&&picked&&<form className="cf-compose" onSubmit={e=>{e.preventDefault();if(!busy&&picked)void run("send",undefined,picked);}}>
+      {picked&&<button disabled={!!busy} type="button" onClick={()=>{pick(undefined);write("");}}>{size(picked.size)} · убрать</button>}
+      <input data-dm-caption="" aria-label="Подпись к файлу" disabled={!!busy} maxLength={280} value={draft} onChange={e=>write(e.target.value)}
         placeholder={picked?"Подпись к файлу":"Сообщение"}/>
-      <button type="submit" data-dm-send="" disabled={!!busy||(!picked&&!draft.trim())}>Отправить</button>
+      <button type="submit" data-dm-send-file="" disabled={!!busy||!picked}>Отправить</button>
     </form>}
     {offline&&<small>Ожидание {route}. {profile==="anon"?"Проверьте парное соединение Tor и обмен карточками.":"Проверьте быстрый маршрут контакта."}</small>}
     {progress&&<div className="cf-progress" role="status" data-file-stage={progress.stage} data-file-done={progress.current}>
@@ -331,6 +342,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       return <div className="cf-row" data-file-row={item.sent?"sent":"incoming"} key={item.id} data-file-count={item.count} data-file-paused={item.paused}>
         <div><strong>{item.sent?"От вас":"Для вас"}{!item.delivery?.note&&" · "+(item.kind==="film"?"Медиа":item.kind.toUpperCase())+" · "+size(item.size)}</strong>
           {item.sent&&item.hashes&&<small data-file-safety="">{safety[item.id]?safety[item.id].text+" · "+new Date(safety[item.id].at).toLocaleTimeString("ru-RU"):"Доступность не проверена"} · до {new Date(item.expires).toLocaleString("ru-RU")}</small>}
+          {ready?.id===item.id&&item.kind==="png"&&<img className="dm-checked-image" src={ready.url} alt="Проверенное изображение"/>}
           {item.delivery?.caption&&<p dir="auto" data-file-caption="">{item.delivery.caption}</p>}
           <small title={item.cid}>№ {item.id.slice(-8)} · {item.sent?item.hashes?(item.hashes.length===6?(proof===item.id?"Проверено · от четырёх частей":"Шесть частей"+((item.helpers?.length??0)>6?" и резерв":"")):(proof===item.id?"Доступны две или три части":"Три части"+(item.helpers?.length===4?" и резерв":""))):proof===item.id?"Копия подтверждена":automatic?item.helpers?.length?"Назначено · "+item.helpers.length:"Без копий":"Раздаётся":item.delivery?.note?"Проверено":item.paused?"Пауза":done?"Зашифровано":item.saved?size(item.count*PART):"Новое"}</small></div>
         <div className="cf-actions">

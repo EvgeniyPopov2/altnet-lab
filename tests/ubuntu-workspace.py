@@ -83,6 +83,7 @@ def offline_attachment(browser,peer,task,helper,count,channel=False,approve=None
         browser.panel("win.location.hash='#section/messages';return true;")
         tap('button[data-dm-contact="'+peer.split("/")[0]+'"]')
         base='[data-dm-thread] '
+        tap(base+'> details > summary')
     see(base+'.cf-body')
     if task in ("keep","held"):
         tap(base+"[data-custody] summary")
@@ -101,17 +102,21 @@ def offline_attachment(browser,peer,task,helper,count,channel=False,approve=None
     caption="Письмо из канала" if channel else "Привет из сети"
     if task=="send":
         assert browser.panel(r"""
-          const el=win.document.querySelector(args[0]+'input[type=file]');
+          const el=win.document.querySelector(args[0]+'input[type=file][hidden]');
           const text='\ufeff'+'AltNet-safe-'.repeat(args[1])+'\r\n';
           const dt=new content.DataTransfer();
           dt.items.add(new content.File(Cu.cloneInto([text],content),'private.txt',Cu.cloneInto({type:'text/plain'},content)));
           el.files=dt.files;
           el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
-          const field=win.document.querySelector(args[0]+args[2]);
-          Object.getOwnPropertyDescriptor(content.HTMLInputElement.prototype,'value').set.call(field,args[3]);
+          return true;""",base,count)
+        selector=base+('[data-channel-caption]' if channel else '[data-dm-caption]')
+        see(selector)
+        assert browser.panel(r"""
+          const field=win.document.querySelector(args[0]);
+          Object.getOwnPropertyDescriptor(content.HTMLInputElement.prototype,'value').set.call(field,args[1]);
           field.dispatchEvent(new content.Event('input',Cu.cloneInto({bubbles:true},content)));
-          return true;""",base,count,'[data-channel-caption]' if channel else '[data-dm-text]',caption)
-        tap(base+('[data-channel-send]' if channel else '[data-dm-send]'))
+          return true;""",selector,caption)
+        tap(base+('[data-channel-send]' if channel else '[data-dm-send-file]'))
         see(base+'[data-file-row=sent]',210 if count==710000 else 100)
         see(base+'[data-file-proof=false]')
         return True

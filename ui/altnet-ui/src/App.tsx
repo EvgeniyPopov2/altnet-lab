@@ -41,6 +41,7 @@ import { accountService } from "./core/identity/accountService";
 import IdentityPanel, { IdentityWelcome } from "./components/identity/IdentityPanel";
 import {DeviceChannels} from "./components/identity/DeviceCopies";
 import {SessionNotice} from "./components/identity/ReplicaSettings";
+import { DialogAgent,DialogList } from "./components/identity/DialogAgent";
 import { VerifiedContact } from "./components/identity/IdentityContacts";
 import { ProfileMark } from "./components/identity/ProfileCard";
 import type { ContactPreview } from "./core/identity/accountService";
@@ -638,9 +639,11 @@ export default function App() {
               />
             </div>
             <div className="flex-1 overflow-y-auto space-y-1 pr-1">
-              {trusted?.filter(person=>(person.displayName+" "+person.callsign).toLocaleLowerCase("ru-RU").includes(dmSearch.trim().toLocaleLowerCase("ru-RU"))).map(person=>
-                <ListItem key={person.id} person={person} title={person.displayName} subtitle={person.callsign+" · Проверен"} active={trustedDmId===person.id}
-                  onClick={()=>{setTrustedDmId(person.id);setSection("messages");setMobilePanelOpen(false);}}/>)}
+              {!panic&&trusted&&account.status==="unlocked"&&<DialogList key={profile+account.profiles?.[profile].id} profile={profile} contacts={trusted} search={dmSearch}>
+                {(person,subtitle)=><ListItem key={person.id} person={person} title={person.displayName} subtitle={subtitle} active={trustedDmId===person.id}
+                  onClick={()=>{setTrustedDmId(person.id);setSection("messages");setMobilePanelOpen(false);}}/>}
+              </DialogList>}
+              {!!trusted?.length&&<div className="text-xs text-white/60 px-2 py-2">Примеры · только на устройстве</div>}
               {dmList.filter((d) => d.title.toLocaleLowerCase("ru-RU").includes(dmSearch.trim().toLocaleLowerCase("ru-RU"))).map((d) => (
                 <ListItem
                   key={d.id}
@@ -768,6 +771,7 @@ export default function App() {
           </div>
         </header>
         <BridgeConnection panic={panic} />
+        {!panic&&account.status==="unlocked"&&account.profiles&&<DialogAgent profile={profile} origin={account.profiles[profile].deviceId}/>}
         {!panic&&account.status==="unlocked"&&<CustodyAgent profile={profile} key={profile+account.profiles?.[profile].id}/>}
         <ContactAirWindow enabled={profile==="fast" && !panic}/>
 
@@ -794,7 +798,7 @@ export default function App() {
               {section === "feed" && <WorkspaceHome contacts={dmList} servers={serverList} profile={profile} panic={panic}
                 openDm={showConversation} openServer={showServer} explore={openExplore} openProfile={openProfile} security={openSecurityCenter} changeProfile={setProfile}/>}
 
-              {section === "messages" && trustedDm && <div className="an-preferences"><VerifiedContact key={profile+trustedDm.id} contact={trustedDm} profile={profile} onOpenSite={openSharedSite}/></div>}
+              {section === "messages" && !panic && trustedDm && <div className="an-preferences"><VerifiedContact key={profile+trustedDm.id} contact={trustedDm} profile={profile} onOpenSite={openSharedSite}/></div>}
               {section === "messages" && selectedDm && !trustedDm && (
                 <Suspense fallback={<div role="status" className="p-4 text-sm">Открываем раздел…</div>}>
                 <Messages

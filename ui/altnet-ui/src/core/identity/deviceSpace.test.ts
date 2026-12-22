@@ -1,3 +1,4 @@
+import {enqueue,setPrefs,packet} from "./dialog";
 import {captureChannels,captureFile,captureLink,chunk} from "./deviceContent";
 import * as nativeRecords from "../nativeWorkspaceRecords";
 import {fileDigest} from "./attachmentCrypto";
@@ -51,6 +52,8 @@ describe("личные устройства",()=>{
     await a.register(opts);await join(a,b);await join(a,c);
     await enable(a);
     await a.deviceSpace(current,(s,d)=>{
+      enqueue(s,d,{contact,device:contact},{kind:"text",text:"Северный диалог",target:""});
+      setPrefs(s,d,contact,{folder:"Северный архив",archive:true});
       captureLook(s,d,{appearance:"folio",accent:"blue"});
       captureChat(s,d,[{id:contact,contact,device:contact,expires,note:true,sent:false,text:"Северный ветер"}]);
     });
@@ -64,6 +67,10 @@ describe("личные устройства",()=>{
     await b.receiveOwnDevicePacket(current,id(a),token);
     await expect(b.receiveOwnDevicePacket(current,id(a),token.slice(0,-5)+"abcde")).rejects.toThrow();
     expect((await b.deviceSpace(current)).lines).toHaveLength(1);
+    const replica=await b.deviceSpace(current);
+    expect(replica.messages.map(r=>r.event.text)).toEqual(["Северный диалог"]);
+    expect(replica.preferences[contact].archive).toBe(true);
+    expect(packet(replica.messages,id(b),{contact,device:contact})).toBeUndefined();
     expect((await b.deviceSpace(current)).look?.appearance).toBe("folio");
     expect((await a.deviceSpace(current)).peers[id(b)].login).toBeGreaterThan(0);
     expect(Array.from(fake.values()).join()).not.toContain("Северный");

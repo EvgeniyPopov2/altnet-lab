@@ -7,7 +7,7 @@ import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 const PROTOCOL = "altnet-native-v1";
 const PHASES = new Set(["starting", "paused", "waiting", "ready", "recovering", "checking"]);
 const INTERNET = new Set(["unchecked", "checking", "verified", "https", "unreachable"]);
-const ASSET_PATH = /^(?:index\.html|altnet-logo\.png|vite\.svg|assets\/[A-Za-z0-9_.-]{1,200}\.(?:js|css|jpg|jpeg|png|webp|svg|woff2?|ico)|icons\/aura\/[A-Za-z0-9_-]{1,200}\.svg|licenses\/mediabunny\.txt|fonts\/manrope\/(?:Manrope-Regular\.ttf|OFL\.txt))$/;
+const ASSET_PATH = /^(?:index\.html|altnet-logo\.png|vite\.svg|assets\/[A-Za-z0-9_.-]{1,200}\.(?:js|css|jpg|jpeg|png|webp|svg|woff2?|ico)|icons\/aura\/[A-Za-z0-9_-]{1,200}\.svg|licenses\/(?:mediabunny|shamir-secret-sharing)\.txt|fonts\/manrope\/(?:Manrope-Regular\.ttf|OFL\.txt))$/;
 const ASSET_CHUNK = 8192;
 const ASSET_LIMIT = 10 * 1024 * 1024;
 const ASSET_QUEUE_LIMIT = 16;

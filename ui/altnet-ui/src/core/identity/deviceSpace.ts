@@ -1,4 +1,5 @@
 /** Реплика открытой карточки. В пакет попадает только разрешённая часть данных. */
+import {liveMoments,type Moments,dialogView,checkLine,checkPrefs,type Preferences,type Line} from "./dialog";
 import {contentView,fileStorage,receiveContent,type ContentState,type Extra,type Progress} from "./deviceContent";
 import {digest,fields,random,requireValue} from "./accountCrypto";
 import type {Profile} from "./accountRoster";
@@ -15,9 +16,10 @@ const prefs=["theme","density","pane","pages","snippets","hover","group","sort",
   "sendArchive","font","size","markup","autosave","quote","quick","signature","replySignature","signatures","templates",
   "boxes","primary","tags"] as const;
 type Options=Pick<Settings,typeof prefs[number]>;
-type Item={k:string;n:number;by:string;value:Row|Editing|ChatLine|Options|Looks|null};
+type Item={k:string;n:number;by:string;value:Row|Editing|ChatLine|Line|Preferences|Options|Looks|null};
 type Peer=Progress&{epoch:string;through:number;ack:number;want:boolean;rev:number;login:number;read:number};
-export type Space=ContentState&{v:1;rev:number;epoch:string;enabled:boolean;login:number;clock:number;paused?:string[];records:Record<string,Item>;peers:Record<string,Peer>};
+export type Stamp={name:string;id:string;png:string};
+export type Space=ContentState&{moments?:Moments;stamps?:Stamp[];v:1;rev:number;epoch:string;enabled:boolean;login:number;clock:number;paused?:string[];records:Record<string,Item>;peers:Record<string,Peer>};
 type Page={extra?:Extra;forRev:number;rev:number;epoch:string;enabled:boolean;login:number;forEpoch:string;ack:number;after:number;changes:Item[]};
 const fresh=():Space=>({v:1,rev:0,epoch:random(),enabled:false,login:0,clock:0,records:{},peers:{}});
 const blank=():Peer=>({epoch:"",through:0,ack:0,want:false,rev:0,login:0,read:0});
@@ -32,7 +34,9 @@ function validItem(x:Item){
   fields(x,["k","n","by","value"]);
   requireValue(validId(x.by)&&isSeq(x.n)&&x.n>0&&typeof x.k==="string"&&size(x)<106000,fail);
   const k=x.k,v=x.value;
-  if(k==="look"){
+  if(k.startsWith("dialog:"))checkLine(k,x.by,v as Line);
+  else if(k.startsWith("style:"))checkPrefs(k,v as Preferences);
+  else if(k==="look"){
     fields(v,["appearance","accent"]);
     const l=v as Looks;
     requireValue(["pulse","folio"].includes(l.appearance)&&["default","amber","blue","violet","mint"].includes(l.accent),fail);
@@ -134,7 +138,7 @@ export function captureLook(s:Space,device:string,value:Looks){
   if(s.enabled)put(s,device,"look",value);
 }
 export function viewSpace(s:Space,device?:string,active?:(by:string)=>boolean){
-  return {...contentView(s,device,active),enabled:s.enabled,login:s.login,look:s.enabled?s.records.look?.value as Looks|undefined:undefined,
+  return {moments:liveMoments(s),stamps:s.stamps,...dialogView(s,device),...contentView(s,device,active),enabled:s.enabled,login:s.login,look:s.enabled?s.records.look?.value as Looks|undefined:undefined,
     peers:s.peers,lines:s.enabled?Object.values(s.records).filter(x=>x.k.startsWith("dm:")).map(x=>x.value as ChatLine)
       .filter(x=>x.expires>Date.now()):[],count:Object.keys(s.records).length};
 }
@@ -209,6 +213,7 @@ export async function space(session:AccountSession,profile:Profile,store:SpaceSt
   return {s,device,files,exists:raw!==null,check,async save(){
     if(enabled!==s.enabled||!!media!==!!s.media)s.rev++;
     files.prune();
+    if(s.moments)s.moments=liveMoments(s);
     const body=JSON.stringify(s);
     if(body===initial&&raw!==null)return;
     requireValue(store&&size(s)<=2200000,big);

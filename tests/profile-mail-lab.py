@@ -206,6 +206,10 @@ async def main(stack):
                 if stopped:
                     calls.append("unreachable" if key=="list" else "index-offline")
                     return None
+                if action=="retryDM" and fast and key=="list":
+                    if "offline" not in calls:emit(disconnected=True)
+                    calls.append("offline")
+                    return None
                 if attempt==4:raise
                 await asyncio.sleep(3)
     emit(ready=True)
@@ -218,6 +222,16 @@ async def main(stack):
             assert node.wait(timeout=10)==0
             emit(stopped=True)
             return
+        if cfg.get("dialogs") and action in ("pauseDM","resumeDM"):
+            assert fast and n==1
+            if action=="pauseDM":
+                srv.close()
+                await srv.wait_closed()
+            else:
+                srv=await asyncio.start_server(conn.receive,host,17916,ssl=ctx,ssl_handshake_timeout=5)
+                stack.callback(srv.close)
+            emit(done=True)
+            continue
         if registry and action=="isolate":
             # Приостанавливается только тестовая служба, в том числе её сетевой обработчик.
             # Управление стендом и сеть Ubuntu остаются доступными.
@@ -228,7 +242,10 @@ async def main(stack):
             assert json.loads(sys.stdin.readline())==dict(action="join")
             emit(joined=True)
             continue
-        if registry:
+        if cfg.get("dialogs"):
+            assert discover and not chain and message["index"] in adjacent
+            assert action in ("retryDM","queue","publish","acceptDM","confirmDM","markDM","readDM")
+        elif registry:
             assert action in ("claim","query","outage","pollName","checkName","isolated","deny","denied","allowName","ordinary")
         elif delivery:
             assert action in (("ask","accept","sendRoute","reroute","confirmRoute"),("forward","return","relayData"),

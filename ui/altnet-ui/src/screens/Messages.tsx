@@ -380,13 +380,7 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
     });
   }
 
-  function setDelivery(messageId: string, d: NonNullable<DmMessage["delivery"]>) {
-    updateMessage(messageId, (m) => {
-      const rank = (x?: DmMessage["delivery"]) => (x === "read" ? 3 : x === "delivered" ? 2 : x === "sent" ? 1 : 0);
-      if (rank(m.delivery) >= rank(d)) return m;
-      return { ...m, delivery: d, updatedAt: Date.now() };
-    });
-  }
+
 
   async function copyText(text: string) {
     try {
@@ -552,7 +546,7 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
       updatedAt: now,
       author: "me",
       text,
-      delivery: "sent",
+      // Пример хранится только локально. Сетевые квитанции доступны в проверенных диалогах.
       replyTo: replyToId ?? undefined,
       attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
     };
@@ -563,9 +557,6 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
     setReplyToId(null);
     setPendingAttachments([]);
 
-    // мок: прогресс доставки
-    window.setTimeout(() => setDelivery(msg.id, "delivered"), 700);
-    window.setTimeout(() => setDelivery(msg.id, "read"), 1600);
   }
 
 

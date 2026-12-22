@@ -7,6 +7,7 @@ ws=runpy.run_path(str(root/'ubuntu-workspace.py'))
 click=runpy.run_path(str(root/'ubuntu-password-driver.py'))['click']
 bundle=(root/'protected-edit-fixture.js').read_text(encoding='utf-8')
 wait=ws['wait']
+dialogs=sys.argv[3:]==["--dialogs"]
 phase='start'
 checks={}
 fixture=ws['WINDOW']+r"""
@@ -92,11 +93,11 @@ try:
         pids=set()
         for step in range(3):
             phase='launch-'+str(step)
-            with ws['session'](Path(folder),executable=sys.argv[2],headless=step!=1,require_tor_status=False) as browser:
+            with ws['session'](Path(folder),executable=sys.argv[2],headless=step!=1 and not dialogs,require_tor_status=False) as browser:
                 browser.client.sock.settimeout(100)
                 browser.client.call('WebDriver:SetTimeouts',{'script':90000})
                 wait(lambda:visible('.altnet-header-actions'),phase,40)
-                assert browser.panel("return await win.altNetSecurity.read()")==dict(profile="anon",panic=step==2,revision=4 if step==2 else 1,sessionLocked=True)
+                assert browser.panel("return await win.altNetSecurity.read()")==dict(profile="anon",panic=step==2 and not dialogs,revision=dialog_revision if step==2 and dialogs else 4 if step==2 else 1,sessionLocked=True)
                 pids.add(browser.script('return Services.appinfo.processID;'))
                 if step==0:
                     phase='seed'
@@ -106,6 +107,36 @@ try:
                     if data.get('err'):
                         checks['line']=data['line']
                         raise RuntimeError()
+                    continue
+                if step==2 and dialogs:
+                    phase='reopen-dialog'
+                    browser.panel("win.location.hash='#section/profile';return true;")
+                    wait(lambda:visible('[data-identity-action=unlock]'),phase,25)
+                    field('password',data['password'])
+                    click(browser,'[data-identity-action=unlock]')
+                    wait(lambda:visible('[data-identity-action=lock]'),phase,30)
+                    browser.panel("win.location.hash='#section/messages';return true;")
+                    time.sleep(1)
+                    if visible(".altnet-mobile-nav__item:nth-child(2)"):
+                        click(browser,".altnet-mobile-nav__item:nth-child(2)")
+                    phase='contact-list-'+str(step)
+                    wait(lambda:visible('[data-dm-contact]'),phase,20)
+                    time.sleep(1)
+                    click(browser,'[data-dm-contact]')
+                    phase='contact-thread-'+str(step)
+                    time.sleep(1)
+                    checks["selected"]=visible("[data-identity-contact]")
+                    checks["thread"]=visible("[data-dm-thread]")
+                    checks["compose"]=visible("[data-dm-text]")
+                    wait(lambda:browser.panel("return win.document.querySelectorAll('.dm-flow article').length===2&&win.document.querySelector('.dm-flow .dm-art')?.naturalWidth>0;"),phase,25)
+                    assert browser.panel("""const d=win.document;
+                      return d.querySelector('.dm-flow').innerText.includes('DM-offline-test') &&
+                        d.querySelector('.dm-flow .dm-art').naturalWidth>0 &&
+                        [...d.querySelectorAll('.dm-status')].every(el=>el.innerText.includes("В очереди")) &&
+                        Array.from({length:win.localStorage.length},(_,i)=>win.localStorage.key(i))
+                        .filter(k=>k?.startsWith("altnet.device-space.v1."))
+                        .some(k=>{const cipher=win.localStorage.getItem(k);return cipher?.length>200&&!cipher.includes("DM-offline-test");});""")
+                    checks.update(lockedRestart=True,offlineQueue=True,sticker=True,noPlaintext=True)
                     continue
                 if step==2:
                     phase='verify'
@@ -150,6 +181,38 @@ try:
                 assert not checks['preview']['alert']
                 field('expectedFingerprint',data['id'])
                 change('trust','trust')
+                if dialogs:
+                    phase='trusted-dialog'
+                    browser.panel("win.location.hash='#section/messages';return true;")
+                    time.sleep(1)
+                    if visible(".altnet-mobile-nav__item:nth-child(2)"):
+                        click(browser,".altnet-mobile-nav__item:nth-child(2)")
+                    phase='contact-list-'+str(step)
+                    wait(lambda:visible('[data-dm-contact]'),phase,20)
+                    time.sleep(1)
+                    click(browser,'[data-dm-contact]')
+                    phase='contact-thread-'+str(step)
+                    time.sleep(1)
+                    checks["selected"]=visible("[data-identity-contact]")
+                    checks["thread"]=visible("[data-dm-thread]")
+                    checks["compose"]=visible("[data-dm-text]")
+                    wait(lambda:visible('[data-dm-text]'),phase,20)
+                    phase='queue-offline'
+                    click(browser,'[data-dm-text]')
+                    subprocess.run(["xdotool","type","--delay","55","DM-offline-test"],check=True,timeout=8,capture_output=True)
+                    wait(lambda:visible("button[data-dm-send]:enabled"),"draft",10)
+                    click(browser,'button[data-dm-send]')
+                    wait(lambda:visible('.dm-status'),phase,12)
+                    phase='sticker'
+                    click(browser,'button[title="Стикеры"]')
+                    wait(lambda:visible('.dm-stickers button'),phase,10)
+                    click(browser,'.dm-stickers button')
+                    wait(lambda:browser.panel("return win.document.querySelector('.dm-flow .dm-art')?.naturalWidth>0;"),phase,15)
+                    assert browser.panel("return win.document.querySelectorAll('.dm-status').length===2;")
+                    dialog_revision=browser.panel("return (await win.altNetSecurity.read()).revision;")
+                    checks.update(sent=True,packLoaded=True)
+                    time.sleep(2)
+                    continue
                 contact='button[data-identity-contact]'
                 click(browser,contact)
                 wait(lambda:visible('.rep-inline select'),'rating',10)

@@ -86,7 +86,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     return items;
   }
   function network(){
-    if((scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
+    if((scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route")&&slots?.()===0)throw Error("Сетевой центр приостановил передачу.");
   }
   async function call(action:Action,details:Record<string,unknown>={},via=false){
     guard();
@@ -687,7 +687,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     },
     async send(file:File|undefined,progress:Progress,caption="",prepared?:File,vod=false){
       guard();
-      if(scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
+      if(scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
       if(!file&&!caption.trim())throw Error("Пустое сообщение.");
       progress("prepare");
       const delivery=scope!=="dm"||caption?{scope,caption,note:!file}:undefined;
@@ -862,6 +862,12 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     },
     // Служебные пакеты доступны только соседу. Никогда не попадают в почтовые вложения и к хранителям.
     // Посредник снимает только внешнюю обёртку. Внутренний конверт остаётся зашифрованным.
+    async postDialog(data:Uint8Array<ArrayBuffer>){
+      if(scope!=="dm-sync"||helper||automatic)throw Error();
+      const sealed=await box.encode(data,"txt",{scope,caption:"v1",note:false});
+      guard();network();
+      await update("send",sealed);
+    },
     async postRoute(data:Uint8Array<ArrayBuffer>,caption:string,verify:()=>void){
       if(scope!=="mail-route")throw Error();
       const encrypted=await box.encode(data,"txt",{scope,caption,note:false});
@@ -870,7 +876,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       return encrypted.id;
     },
     async routeBytes(offer:Offer,verify:()=>void){
-      if(scope!=="mail-route"||offer.saved&&!offer.sent)throw Error();
+      if((scope!=="mail-route"&&scope!=="dm-sync")||offer.saved&&!offer.sent)throw Error();
       const meta=await box.inspect(offer.id,offer.header,offer.sent);
       if(meta.delivery?.scope!==scope)throw Error();
       const decrypt=await box.reader(meta,offer.sent);
@@ -1034,7 +1040,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       return result;
     },
     async receive(offer:Offer,progress:Progress){
-      if(scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
+      if(scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
       const result=await retrieve(offer,progress);
       if("letter" in result)throw Error();
       return result;
