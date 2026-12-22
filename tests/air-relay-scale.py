@@ -2033,6 +2033,32 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.b.pending or self.b.changed.is_set())
         self.assertEqual(self.b.received,2)
 
+    async def test_slow_split_copy_is_skipped_without_losing_the_spare(self):
+        self.b.split_route=True
+        body=b"{}"
+        frame=len(body).to_bytes(4,"big")+body
+        for i in range(6):
+            self.partner.feed_data(frame)
+            self.assertEqual(await self.b.receive(),{})
+        for i in range(1,7):
+            self.other.feed_data(i.to_bytes(8,"big")+frame)
+        await asyncio.sleep(.01)
+        self.assertTrue(self.b.dual())
+        self.assertEqual(self.b.received,6)
+        self.assertFalse(self.b.pending or self.b.changed.is_set())
+        self.partner.feed_eof()
+        self.other.feed_data((7).to_bytes(8,"big")+frame)
+        self.assertEqual(await self.b.receive(),{})
+        self.assertEqual(self.b.received,7)
+
+    async def test_split_stale_window_is_bounded(self):
+        self.b.split_route=True
+        self.b.received=10
+        self.other.feed_data((1).to_bytes(8,"big")+b"\0\0\0\2{}")
+        await asyncio.sleep(.01)
+        self.assertEqual(set(self.b.writers),{False})
+        self.assertFalse(self.b.pending or self.b.changed.is_set())
+
     async def test_invalid_length_or_skipped_reply_closes_both(self):
         self.other.feed_data((3).to_bytes(8,"big")+b"\0\0\0\2{}")
         self.first.feed_data((4097).to_bytes(4,"big"))

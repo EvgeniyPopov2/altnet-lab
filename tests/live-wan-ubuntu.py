@@ -307,7 +307,7 @@ async def observe(peer,slot,count,first_viewer,anticipate,paths):
         media_sources[asyncio.current_task()]=writer.get_extra_info("sockname")[0]
         if part=="video":
             reader=writer=peer.frame_timing.measure(reader,writer,
-                lambda:bool(net.upstream and net.upstream[0]==peer.host),lambda:net.rx.epoch)
+                lambda:bool(net.upstream and net.upstream[0]==peer.host),lambda:getattr(net.rx,"epoch",0))
         if ramp is not None and part=="audio":
             ticket=next(k for (k,p),t in net.readers.items() if t is asyncio.current_task())
             original_reader=reader
@@ -395,6 +395,8 @@ async def observe(peer,slot,count,first_viewer,anticipate,paths):
     link=net.control_link
     lanes=net.online.copy()
     rx=net.rx
+    stage("handover paths "+str([int(bool(link and False in link.writers)),
+          int(bool(link and True in link.writers)),len(lanes)]))
     assert link and link.dual() and len(lanes)==2
     await asyncio.sleep(4)
     assert link.dual() and net.control_link is link

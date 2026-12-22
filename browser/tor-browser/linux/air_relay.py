@@ -76,6 +76,7 @@ class ControlLink:
         self.ticket = None
         self.last_main = 0.
         self.main_replies = 0
+        self.split_route = False
         self.connecting = None
         self.add(False,reader,writer)
 
@@ -112,6 +113,7 @@ class ControlLink:
 
     async def pump(self, guard, reader):
         serial = 0
+        behind = None
         try:
             while not self.closed:
                 if guard:
@@ -130,9 +132,17 @@ class ControlLink:
                         return
                     if self.closed or self.readers.get(guard) is not asyncio.current_task():
                         return
-                # Не разрешаем медленному каналу бесконечно догонять другой.
+                # При срочном переключении быстрая линия иногда обгоняет
+                # вторую на несколько ответов. Устаревшие копии выбрасываем
+                # сразу. Они не подтверждают маршрут и не продлевают допуск.
                 if serial+2<self.received:
-                    return
+                    now = time.monotonic()
+                    if behind is None:
+                        behind = now
+                    if not self.split_route or serial+8<self.received or now-behind>3:
+                        return
+                    continue
+                behind = None
                 require(serial<=self.received+2)
                 # Зритель отвечает только на уже отправленные назначения.
                 if not self.budget.download:
@@ -2221,6 +2231,7 @@ class Network:
                 and all(address!=p["address"] for p,_ in self.lobby.known.values())
                 and all(address!=m.return_ip for m in self.members.values()))
         member.return_ip = address
+        member.link.split_route = True
         self.urgent.set()
 
     async def reserve_stream(self, parent):
@@ -2682,7 +2693,9 @@ class Network:
                             offered = getattr(self.lobby,"air_reserve",None)
                         if update.get("returnReady") is True:
                             require(offered)
+                            require(link)
                             self.return_path = offered
+                            link.split_route = True
                         if offered and not self.return_path:
                             # Выдача по первому адресу начинается сразу. Ждём
                             # подтверждения привязки лишь для резерва у ведущего.
