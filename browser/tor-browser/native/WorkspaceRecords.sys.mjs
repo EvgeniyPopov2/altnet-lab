@@ -1247,14 +1247,98 @@ async function writeTransferInput(proc,buffer,check){
   }
 }
 
+// Запись доступна только активной внутренней панели. Нет глобального
+// разрешения браузеру и нет входных параметров выбора устройств или файлов.
+let recording=null;
+async function messageCapture(msg,changes){
+  const panel=msg.target,inner=msg.data.inner,win=panel.ownerDocument.defaultView;
+  if(Services.appinfo.OS!=="Linux"||!Array.isArray(changes)||changes.length!==1)throw Error();
+  const {op,key,value}=changes[0];
+  if(!["voice","circle"].includes(key)||!["fast","anon"].includes(value)||
+     key==="circle"&&value!=="fast")throw Error();
+  if(op!=="start"){
+    const job=recording;
+    if(!job||panel!==job.panel||job.inner!==inner||job.kind!==key||job.profile!==value)throw Error();
+    if(op==="cancel"){job.close();return [true];}
+    job.check();
+    if(op==="stop"&&job.proc&&!job.stopped){
+      job.stopped=true;
+      await job.proc.stdin.write(new TextEncoder().encode("q").buffer);
+      return [true];
+    }
+    if(op!=="read"||job.reading||!job.proc)throw Error();
+    job.reading=true;
+    try{
+      const data=[];
+      let size=0;
+      for(;;){
+        const chunk=await job.proc.stdout.read();
+        job.check();
+        if(!chunk.byteLength)break;
+        size+=chunk.byteLength;
+        if(size>10*1024*1024)throw Error();
+        data.push(chunk);
+      }
+      const result=await job.proc.wait();
+      job.check();
+      if(result.exitCode!==0||!size)throw Error();
+      const bytes=new Uint8Array(size);
+      let offset=0;
+      for(const chunk of data){bytes.set(new Uint8Array(chunk),offset);offset+=chunk.byteLength;}
+      return [bytes.buffer];
+    }finally{job.close();}
+  }
+  if(recording||msg.data.gesture!==true||Services.focus.activeWindow!==win)throw Error();
+  const epoch=securityEpoch,generation=documentEpoch,session=privateSession;
+  const job={panel,inner,kind:key,profile:value,check(){
+    if(recording!==job||securityEpoch!==epoch||documentEpoch!==generation||securityBusy||securityFailed||
+       passwordChange||session!==privateSession||!voiceReady(msg,value)||!hasAccountRecord()||
+       !securityOwner(panel,inner)||scope(msg)!=="panel"||readPolicy()?.panic||
+       Services.focus.activeWindow!==win||Date.now()>job.until)throw Error();
+    if(value==="anon"){
+      if(session)checkReplicaOwner(msg,session);
+      else if(protectedRows(localDatabase()))throw Error();
+    }
+  },close(){
+    if(recording===job)recording=null;
+    if(job.timer)clearTimeout(job.timer);
+    if(job.proc){transports.delete(job.proc);void job.proc.kill();}
+  }};
+  recording=job;
+  job.until=Date.now()+65000;
+  try{
+    job.check();
+    const text=key==="circle"?"Включить камеру и микрофон для кружочка?":"Включить микрофон для голосового сообщения?";
+    if(!Services.prompt.confirm(win,"AltNet · Запись",text+"\nДо 60 секунд. Перед отправкой вы сможете проверить запись.")){
+      job.close();return [false];
+    }
+    job.check();
+    const {Subprocess}=ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+    const path=PathUtils.join(Services.dirsvc.get("GreD",Ci.nsIFile).path,"altnet-linux","document_cdr.py");
+    job.proc=await Subprocess.call({command:"/usr/bin/python3",arguments:["-IB",path,"--capture",key]});
+    job.until=Date.now()+67000;
+    job.check();
+    transports.add(job.proc);
+    function watch(){
+      try{job.check();job.timer=setTimeout(watch,250);}
+      catch{job.close();}
+    }
+    watch();
+    return [true];
+  }catch{job.close();throw Error();}
+}
+
 async function documentCdr(msg,changes){
   const large=changes?.[0]?.op==="sanitize-transfer";
   const limit=(large?64:10)*1024*1024;
   if(Services.appinfo.OS!=="Linux" || checkingDocument || !Array.isArray(changes) || changes.length!==1)throw Error();
   const {op,key,value}=changes[0];
-  if((!large && op!=="sanitize") || !documentTypes.has(key) || !(value instanceof ArrayBuffer) ||
+  // Типы диалогов не расширяют список разрешённых вложений внешней почты.
+  const media=!large&&["voice","circle","gif","animated","transcribe"].includes(key);
+  if((!large && op!=="sanitize") || (!documentTypes.has(key)&&!media) || !(value instanceof ArrayBuffer) ||
      !value.byteLength || value.byteLength>limit)throw Error();
   const panel=msg.target,inner=msg.data.inner,profile=selectedProfile(),epoch=securityEpoch;
+  if(key==="circle"&&profile!=="fast")throw Error();
   // A local account need not have provisioned Tor keys or started the voice transport.
   // Never downgrade an existing protected account to the ordinary local path.
   const owner=profile==="anon"?privateSession:null, generation=documentEpoch;
@@ -2422,6 +2506,8 @@ const listenRecords = async msg => {
       reply = {inner,id,ok:true,value:await torReplicaSettings(msg,changes)};
     } else if (role === "panel" && bucket === "contact-attachments") {
       reply = {inner,id,ok:true,value:await contactAttachment(msg,changes)};
+    } else if (role === "panel" && bucket === "message-capture") {
+      reply = {inner,id,ok:true,value:await messageCapture(msg,changes)};
     } else if (role === "panel" && bucket === "document-cdr") {
       reply = {inner,id,ok:true,value:await documentCdr(msg,changes)};
     } else if (role === "panel" && bucket === "media-tab") {

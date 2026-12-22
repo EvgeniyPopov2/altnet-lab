@@ -47,10 +47,10 @@ export default function PersonalStickers({profile,pick,busy}:{profile:Profile;pi
   }
   return <details className="dm-custom">
     <summary>Мои стикеры · {list.length}</summary>
-    <p>Локальные наборы до 48 стикеров и 350 КиБ. Из GIF сохраняется первый кадр. Адресат получит проверяемое изображение.</p>
+    <p>Локальные наборы до 48 стикеров и 350 КиБ. Для движения используйте «GIF и анимации». Адресат получит проверяемое изображение.</p>
     <label>Набор <input maxLength={32} list="dm-packs" value={name} onChange={e=>rename(e.target.value)}/></label>
     <datalist id="dm-packs">{sets.map(x=><option key={x}>{x}</option>)}</datalist>
-    <label>Добавить <input type="file" disabled={loading||busy} accept="image/png,image/webp,image/gif,image/jpeg" onChange={e=>{
+    <label>Добавить <input type="file" disabled={loading||busy} accept="image/png,image/webp,image/jpeg" onChange={e=>{
       const file=e.target.files?.[0];e.target.value="";if(file)void add(file);
     }}/></label>
     {notice&&<p role="status">{notice}</p>}

@@ -9,7 +9,8 @@ import {placement,spread} from "./placement";
 import {distinctSample,observation,trusted,type Candidate} from "./custodians";
 import {streamFile,largeFile} from "./largeTransfer";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
-import { prepareAttachment, requireCleanAttachment } from "../security/cdr";
+import {checkMedia,extension,isMedia,type MediaKind} from "./messageMedia";
+import { prepareMessage,prepareAttachment, requireCleanAttachment } from "../security/cdr";
 import { accountService, type Profile } from "./accountService";
 import { bytes, digest, fromBytes } from "./accountCrypto";
 import { FIND_LIMIT } from "./mailIntroduction";
@@ -33,7 +34,7 @@ export const peerTag=(p:Peer)=>digest("AltNet attachment peer v1:"+p.id+":"+p.de
 const unit=PART+16;
 export type Stage = "prepare"|"encrypt"|"check"|"receive"|"restore";
 export type Progress = (stage:Stage,current?:number,total?:number)=>void;
-const kindsByType = (type:string) => (Object.keys(kinds) as FileKind[]).find(k=>kinds[k]===type);
+const kindsByType = (type:string) => (Object.keys(kinds) as FileKind[]).find(k=>!isMedia(k)&&kinds[k]===type);
 const decoder=new TextDecoder("utf-8",{fatal:true});
 
 export function fileTransfer(profile:Profile,issuer:string,device:string,signal:AbortSignal,scope="dm",helper?:Peer,automatic=false,slots?:ReadSlots) {
@@ -545,25 +546,31 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   async function retrieve(offer:Offer,progress:Progress,index?:number){
     guard();
     const {id,header}=offer;
-    const meta=await box.inspect(id,header,false);
+    const own=offer.sent===true;
+    const meta=await box.inspect(id,header,own);
+    if(own&&(!isMedia(meta.kind)||scope!=="dm"))throw Error();
     if((meta.delivery?.scope??"dm")!==scope||meta.delivery?.note)throw Error("Другая переписка.");
-    const decrypt=await box.reader(meta);
+    if(meta.kind==="circle"&&profile!=="fast")throw Error();
+    const decrypt=await box.reader(meta,own);
     const total=Math.ceil(meta.size/PART);
-    if(offer.saved)await update("resume",{id});
-    else await update("start",{id,header});
+    const known=own?total:offer.count;
+    if(!own){
+      if(offer.saved)await update("resume",{id});
+      else await update("start",{id,header});
+    }
     const streaming=meta.size>MAX_FILE||meta.kind==="webm"||meta.kind==="film";
     const stream=streaming?streamFile(profile,{id:issuer,device},guard):null;
     const data=new Uint8Array(stream?0:meta.size);
     let keep=false;
     try{
       if(stream)await stream.start(meta);
-      const sources=automatic&&offer.count<total?((offer.partial?undefined:offer.sources)??(await directory()).filter(r=>r.id===id&&r.header===header).map(r=>r.source)):[];
-      const network=blocks(id,offer.count,total,meta.size+16*total,sources);
+      const sources=automatic&&known<total?((offer.partial?undefined:offer.sources)??(await directory()).filter(r=>r.id===id&&r.header===header).map(r=>r.source)):[];
+      const network=blocks(id,known,total,meta.size+16*total,sources);
       for(let part=0;part<total;){
-        const cached=part<offer.count;
+        const cached=part<known;
         progress(cached?"restore":"receive",part,total);
-        const span=cached?Math.min(stream?8:1,offer.count-part):0;
-        const batch=cached?{data:await call("read",{id,part,...(span>1?{span}:{})}),span}: (await network.next()).value;
+        const span=cached?Math.min(stream?8:1,known-part):0;
+        const batch=cached?{data:await call(own?"reread":"read",{id,part,...(own||span>1?{span}:{})}),span}: (await network.next()).value;
         if(!batch)throw Error("Не хватает частей.");
         const decoded=new Uint8Array(Math.min(batch.span*PART,meta.size-part*PART));
         try{
@@ -601,9 +608,10 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       if(clean==="blocked")throw Error("Проверка отклонила вложение. Файл не выдан.");
       if(!(clean instanceof ArrayBuffer)||!clean.byteLength||clean.byteLength>MAX_FILE)
         throw Error("Нет подтверждения локальной проверки. Проверьте базы ClamAV.");
-      await mirror(meta,data,false);
+      if(isMedia(meta.kind))checkMedia(meta.kind,clean);
+      if(!own)await mirror(meta,data,false);
       guard();
-      return new File([clean],"altnet-"+id.slice(0,8)+"."+meta.kind,{type:kinds[meta.kind],lastModified:0});
+      return new File([clean],"altnet-"+id.slice(0,8)+"."+extension(meta.kind),{type:kinds[meta.kind],lastModified:0});
     }finally{if(stream&&!keep)await stream.close();if(data.byteLength)data.fill(0);}
   }
   return {
@@ -685,13 +693,14 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if(!committed)try{await update("forget",{id});}catch{/* Черновик ограничен по времени. */}
       }
     },
-    async send(file:File|undefined,progress:Progress,caption="",prepared?:File,vod=false){
+    async send(file:File|undefined,progress:Progress,caption="",prepared?:File,vod=false,media?:MediaKind){
       guard();
       if(scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
       if(!file&&!caption.trim())throw Error("Пустое сообщение.");
       progress("prepare");
-      const delivery=scope!=="dm"||caption?{scope,caption,note:!file}:undefined;
-      if(file&&largeFile(file)){
+      if(media&&(!isMedia(media)||!file||prepared||vod||scope!=="dm"||media==="circle"&&profile!=="fast"))throw Error();
+      const delivery=media||scope!=="dm"||caption?{scope,caption,note:!file}:undefined;
+      if(file&&!media&&largeFile(file)){
         const flow=streamFile(profile,{id:issuer,device},guard);
         let draft="";
         try{
@@ -720,10 +729,10 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
           if(draft)try{await update("forget",{id:draft});}catch{/* Временная запись истечёт сама. */}
         }
       }
-      const copy=file?(prepared??(await prepareAttachment(file,true)).file):undefined;
+      const copy=media&&file?await prepareMessage(file,media):file?(prepared??(await prepareAttachment(file,true)).file):undefined;
       guard();
       if(copy)requireCleanAttachment(copy);
-      const kind=copy?kindsByType(copy.type):"txt";
+      const kind=media??(copy?kindsByType(copy.type):"txt");
       if(!kind)throw Error("Тип файла не поддерживается.");
       progress("encrypt");
       const raw=copy?new Uint8Array(await copy.arrayBuffer()):new Uint8Array([0]);

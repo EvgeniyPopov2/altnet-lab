@@ -40,8 +40,10 @@ def stage(c,home,code,tar):
    sf.put(str(src),home+'/'+dst)
   with sf.open(home+'/mail.cjs','wb') as f:f.write(code)
  assert run(c,f'cd {home} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',120)=='v24.13.0'
+ with c.open_sftp() as sf:sf.remove(home+'/node.tar.xz')
 
-def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,registry=False,dialogs=False):
+def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,registry=False,dialogs=False,media=False):
+ if media:dialogs=True
  if dialogs:discover=True
  # Для цепочки без общего контакта нужны четыре независимых хранилища и четыре ключа.
  # У реестра два проверяющих на node2. Все проверяемые сетевые связи идут между разными ВМ.
@@ -68,7 +70,7 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
    i,o,e=c.exec_command(cmd,timeout=920)
    stack.callback(i.channel.shutdown_write)
    x[n-1]=(i,o,e)
-   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host,discover=discover,chain=chain,delivery=delivery,registry=registry,dialogs=dialogs))+'\n').encode());i.flush()
+   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host,discover=discover,chain=chain,delivery=delivery,registry=registry,dialogs=dialogs,media=media))+'\n').encode());i.flush()
   def send(j,**msg):
    i=x[j][0]
    i.write((json.dumps(msg)+'\n').encode());i.flush()
@@ -109,6 +111,16 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
    elif registry or dialogs:result[str(len(result))]=dict(action=action,participant=j,**r)
    else:result[(action+str(j)) if chain else action]=r
    print(profile,j+1,action,r,flush=True)
+  if media:
+   for a,b in [(0,1),(1,2)]:
+    go(a,"sendMedia",index=b)
+    go(b,"playMedia",index=a)
+    delivery_report=result[str(len(result)-1)]
+    assert delivery_report["result"]["speech"] and delivery_report["calls"].count("pull")>= (4 if fast else 3)
+   for j in members:go(j,"stop")
+   with (out/("media-"+profile+".json")).open("x") as f:
+    json.dump(dict(profile=profile,transportBuild=sha,trial=result),f,indent=2)
+   return
   if dialogs:
    for a,b in [(0,1),(1,2)]:
     go(a,"queue",index=b)
@@ -222,11 +234,11 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
  with (out/('mail-'+profile+'.json')).open('x') as f:json.dump(report,f,indent=2)
 
 if __name__=="__main__":
- if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ("--discover","--chain","--delivery","--registry","--dialogs")) or sys.argv[2] not in ("anon","fast"):
-  raise SystemExit("Укажите каталог с manifest.json, маршрут anon или fast и при необходимости --discover, --chain, --delivery, --registry или --dialogs.")
+ if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ("--discover","--chain","--delivery","--registry","--dialogs","--media")) or sys.argv[2] not in ("anon","fast"):
+  raise SystemExit("Укажите каталог с manifest.json, маршрут anon или fast и при необходимости --discover, --chain, --delivery, --registry --dialogs или --media.")
  out=Path(sys.argv[1]).resolve(strict=True)
  profile=sys.argv[2]
- report_prefix='dialogs-' if '--dialogs' in sys.argv else 'registry-' if '--registry' in sys.argv else 'delivery-' if '--delivery' in sys.argv else 'chain-' if '--chain' in sys.argv else 'mail-'
+ report_prefix='media-' if '--media' in sys.argv else 'dialogs-' if '--dialogs' in sys.argv else 'registry-' if '--registry' in sys.argv else 'delivery-' if '--delivery' in sys.argv else 'chain-' if '--chain' in sys.argv else 'mail-'
  assert not (out/(report_prefix+profile+'.json')).exists()
  sha=json.loads((out/'manifest.json').read_text())['package']
  assert re.fullmatch('[a-f0-9]{64}',sha)
@@ -234,4 +246,4 @@ if __name__=="__main__":
  with tempfile.TemporaryDirectory(dir=out) as folder:
   (Path(folder)/tar.name).hardlink_to(tar)
   lab['prepare'](Path(folder))
-  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv,"--chain" in sys.argv,"--delivery" in sys.argv,"--registry" in sys.argv,"--dialogs" in sys.argv)
+  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv,"--chain" in sys.argv,"--delivery" in sys.argv,"--registry" in sys.argv,"--dialogs" in sys.argv,"--media" in sys.argv)

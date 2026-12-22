@@ -167,11 +167,26 @@ async def main(stack):
         value,key=req["fields"],req["key"]
         data=base64.b64decode(req["data"],validate=True)
         if req["scan"]:
-            assert n in ((0,3) if delivery else (0,2)) and key=="txt"
+            if cfg.get("media"):
+                assert key in ("voice","gif","animated","transcribe") or fast and key=="circle"
+            else:
+                assert n in ((0,3) if delivery else (0,2)) and key=="txt"
             scanner=lib["app"]/"Browser/altnet-linux/document_cdr.py"
-            clean=await asyncio.to_thread(subprocess.run,["/usr/bin/python3","-IB",str(scanner),"txt"],
-                      input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=140,check=True)
-            calls.append("scan")
+            clean=await asyncio.to_thread(subprocess.run,["/usr/bin/python3","-IB",str(scanner),key],
+                      input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=235,check=True)
+            if cfg.get("media") and key!="transcribe":
+                assert b"fixture-private" not in clean.stdout
+                if key in ("voice","circle"):
+                    check=subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json","pipe:0"],input=clean.stdout,timeout=10)
+                    tracks=json.loads(check)["streams"]
+                    assert sum(t["codec_name"]=="opus" for t in tracks)==1
+                    if key=="circle":assert any(t["codec_name"]=="vp8" and t["width"]==t["height"]==384 for t in tracks)
+                else:
+                    from PIL import Image
+                    import io
+                    with Image.open(io.BytesIO(clean.stdout)) as gif:assert gif.n_frames>1
+                subprocess.run(["ffmpeg","-v","error","-xerror","-i","pipe:0","-f","null","-"],input=clean.stdout,check=True,timeout=20)
+            calls.append("scan" if not cfg.get("media") else "local-"+key)
             return clean.stdout
         assert value["profile"]==profile
         if key not in ("list","pull","offers","pick","proof","index","reserveCapacity","capacity"):
@@ -244,7 +259,18 @@ async def main(stack):
             continue
         if cfg.get("dialogs"):
             assert discover and not chain and message["index"] in adjacent
-            assert action in ("retryDM","queue","publish","acceptDM","confirmDM","markDM","readDM")
+            if cfg.get("media"):
+                assert action in ("sendMedia","playMedia")
+                if action=="sendMedia":
+                    def sample(args,data=None):
+                        return enc(subprocess.check_output(["ffmpeg","-v","error",*args.split(), "pipe:1"],input=data,timeout=25))
+                    say=subprocess.check_output(["espeak-ng","-v","ru","-s","132","--stdout","добрый день. сегодня хорошая погода. Москва. Санкт Петербург. раз, два, три, четыре, пять."],timeout=10)
+                    gif=sample("-f lavfi -i testsrc=s=80x80:r=6 -t 1 -f gif")
+                    samples=dict(voice=sample("-i pipe:0 -metadata title=fixture-private -c:a libopus -f ogg",say),gif=gif,animated=gif)
+                    if fast:samples["circle"]=sample("-f lavfi -i testsrc2=s=320x240:r=24 -f lavfi -i sine -t 1 -c:a libopus -c:v libvpx -metadata title=fixture-private -f webm")
+                    message["samples"]=samples
+            else:
+                assert action in ("retryDM","queue","publish","acceptDM","confirmDM","markDM","readDM")
         elif registry:
             assert action in ("claim","query","outage","pollName","checkName","isolated","deny","denied","allowName","ordinary")
         elif delivery:

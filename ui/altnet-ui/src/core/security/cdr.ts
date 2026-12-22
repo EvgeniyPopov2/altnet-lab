@@ -1,3 +1,4 @@
+import {checkMedia,extension,isMedia,mediaTypes,type MediaKind} from "../identity/messageMedia";
 import { accountService } from "../identity/accountService";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
 
@@ -182,4 +183,46 @@ export async function prepareAttachment(file: File, transfer=false): Promise<Cdr
   documentSessions.set(clean, session);
   ready.add(clean);
   return {file: clean, removedMetadata: true, notes: ["Файл пересобран и дважды проверен локально."]};
+}
+
+// Изолированный процесс получает только данные, без имени и пути. Повторно
+// проверяем сеанс после каждого перехода между приложением и службой.
+async function processMedia(file:Blob,kind:MediaKind|"transcribe"){
+  const bridge=workspaceRecords();
+  if(!bridge?.linuxSites)throw new CdrError("SCAN_UNAVAILABLE","Нужен установленный клиент Ubuntu.");
+  if(!file.size||file.size>DEFAULT_MAX_UPLOAD_BYTES)
+    throw new CdrError("TOO_LARGE","У записи должен быть размер до 10 МиБ.");
+  const session=accountService.uploadSignal();
+  const value=await file.arrayBuffer();
+  session.throwIfAborted();
+  try{
+    const [result]=await bridge.batch("document-cdr",[{op:"sanitize",key:kind,value}]);
+    session.throwIfAborted();
+    if(result==="blocked")throw new CdrError("BLOCKED","Проверка отклонила запись или анимацию. Проверьте формат и длительность.");
+    if(!(result instanceof ArrayBuffer)||!result.byteLength)throw Error();
+    return {result,session};
+  }catch(e){
+    if(e instanceof CdrError)throw e;
+    throw new CdrError("SCAN_UNAVAILABLE",kind==="transcribe"?
+      "Локальное распознавание недоступно. Проверьте русскую модель Vosk и ClamAV.":
+      "Не удалось завершить проверку. Проверьте профиль и базы ClamAV.");
+  }finally{if(value.byteLength)new Uint8Array(value).fill(0);}
+}
+export async function prepareMessage(file:Blob,kind:MediaKind){
+  if(!isMedia(kind))throw Error();
+  const {result,session}=await processMedia(file,kind);
+  session.throwIfAborted();
+  checkMedia(kind,result);
+  const clean=new File([result],"altnet."+extension(kind),{type:mediaTypes[kind],lastModified:0});
+  documentSessions.set(clean,session);
+  ready.add(clean);
+  return clean;
+}
+export async function transcribe(file:Blob){
+  const {result,session}=await processMedia(file,"transcribe");
+  session.throwIfAborted();
+  if(result.byteLength>24000)throw Error();
+  const {text}=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(result));
+  if(typeof text!=="string"||text.length>5000||/[\p{Cc}\p{Cf}]/u.test(text))throw Error();
+  return text;
 }

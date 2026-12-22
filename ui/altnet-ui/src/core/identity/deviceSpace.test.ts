@@ -1,3 +1,4 @@
+import {prepareMessage,transcribe} from "../security/cdr";
 import {enqueue,setPrefs,packet} from "./dialog";
 import {captureChannels,captureFile,captureLink,chunk} from "./deviceContent";
 import * as nativeRecords from "../nativeWorkspaceRecords";
@@ -294,5 +295,49 @@ describe("личные устройства",()=>{
     accept(s,other,yes);accept(s,other,{...yes,enabled:false,rev:2});accept(s,other,yes);
     expect(s.peers[other].want).toBe(false);
     expect(()=>accept(s,other,{...yes,rev:3,forRev:s.rev,forEpoch:s.epoch,changes:[{by:contact,n:1,k:"look",value:{appearance:"pulse",accent:"mint"}}]})).toThrow();
+  });
+});
+
+describe("Локальная медиатека",()=>{
+  it("закрывает исходники, сохраняет только проверенный GIF и разделяет профили",async()=>{
+    const a=client();
+    await a.register(opts);
+    const lock=new AbortController();
+    vi.spyOn(accountService,"uploadSignal").mockReturnValue(lock.signal);
+    const batch=vi.fn().mockResolvedValueOnce(["blocked"])
+      .mockResolvedValueOnce([new TextEncoder().encode("GIF89a-clean").buffer]);
+    vi.spyOn(nativeRecords,"workspaceRecords").mockReturnValue({linuxSites:true,batch});
+    const raw=new File(["original-data"],"private-title.gif",{type:"image/gif"});
+    const add=(file:File)=>a.motionShelf(current,{op:"add",name:"Только мне",kind:"gif",file});
+    await expect(add(raw)).rejects.toThrow();
+    await expect(prepareMessage(raw,"gif")).rejects.toThrow();
+    const clean=await prepareMessage(raw,"gif");
+    const [item]=await add(clean);
+    expect(await item.file.text()).toBe("GIF89a-clean");
+    await expect(add(clean)).rejects.toThrow("уже есть");
+    expect(JSON.stringify([...fake])).not.toMatch(/Только мне|GIF89a|private-title|original-data/);
+    const [marked]=await a.motionShelf(current,{op:"favorite",id:item.id});
+    expect(marked.favorite).toBe(true);
+    current="anon";
+    expect(await a.motionShelf(current)).toEqual([]);
+    await expect(a.motionShelf("fast")).rejects.toThrow();
+    current="fast";
+    const key=[...fake.keys()].find(k=>k.startsWith("altnet.motion."))!;
+    fake.set(key.slice(0,-1)+"1",fake.get(key)!);
+    await expect(a.motionShelf(current)).rejects.toThrow();
+    fake.delete(key.slice(0,-1)+"1");
+    expect(await a.motionShelf(current,{op:"remove",id:item.id})).toEqual([]);
+    lock.abort();
+    await expect(add(clean)).rejects.toThrow();
+  },20000);
+  it("не возвращает расшифровку после блокировки или без локального сервиса",async()=>{
+    const audio=new Blob(["OggS"]);
+    await expect(transcribe(audio)).rejects.toThrow();
+    const lock=new AbortController();
+    vi.spyOn(accountService,"uploadSignal").mockReturnValue(lock.signal);
+    const batch=vi.fn(async()=>{lock.abort();return [new TextEncoder().encode('{"text":"слова"}').buffer];});
+    vi.spyOn(nativeRecords,"workspaceRecords").mockReturnValue({linuxSites:true,batch});
+    await expect(transcribe(audio)).rejects.toThrow();
+    expect(batch).toHaveBeenCalledOnce();
   });
 });

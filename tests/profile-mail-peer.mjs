@@ -3,6 +3,7 @@
 import {createInterface} from "node:readline";
 import {strict as assert} from "node:assert";
 import {accountService as account} from "../ui/altnet-ui/src/core/identity/accountService";
+import {transcribe} from "../ui/altnet-ui/src/core/security/cdr";
 import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
 import {card,history} from "../ui/altnet-ui/src/core/identity/accountRoster";
 import {unwrapParcel} from "../ui/altnet-ui/src/core/mail/routeDelivery";
@@ -110,7 +111,7 @@ async function main(){
     const bytes=scan?value:value.bytes;
     if(!scan){
       assert.equal(value.profile,profile);
-      if(bytes)for(const token of [secret,body,content.slice(0,18),"evgeniy"])assert.ok(!Buffer.from(bytes).includes(token));
+      if(bytes)for(const token of [secret,body,content.slice(0,18),"evgeniy","fixture-private","OpusHead","GIF89a"])assert.ok(!Buffer.from(bytes).includes(token));
     }
     output({rpc:true,scan,key,fields:scan?{}:{...value,bytes:undefined},data:bytes?Buffer.from(bytes).toString("base64"):""});
     const reply=await receive();
@@ -194,7 +195,50 @@ async function main(){
     return {read:true,reacted:true,isolated:true};
   }
   for(;;){
-    const {action,expected,index}=await receive();
+    const {action,expected,index,samples}=await receive();
+    if(action==="sendMedia"||action==="playMedia"){
+      const peer=people[index];
+      const files=fileTransfer(profile,peer.id,peer.device,ctrl.signal);
+      const kinds=profile==="fast"?["voice","circle","gif","animated"]:["voice","gif","animated"];
+      const ok={};
+      if(samples){
+        assert.equal(action,"sendMedia");
+        if(profile==="anon")await assert.rejects(files.send(new File(["x"],"x"),()=>{},"",undefined,false,"circle"));
+        for(const kind of kinds){
+          const sample=new File([Buffer.from(samples[kind],"base64")],"local-source");
+          const id=await files.send(sample,()=>{},"",undefined,false,kind);
+          const sent=(await files.list("outbox")).filter(x=>x.kind===kind&&x.id===id);
+          assert.equal(sent.length,1);
+          if(kind==="voice"){
+            assert.equal((await files.receive(sent[0],()=>{})).type,"audio/ogg");
+            ok.sentPlayback=true;
+          }
+          ok[kind]=true;
+        }
+      }else{
+        assert.equal(action,"playMedia");
+        const rows=await files.list("list",true);
+        for(const kind of kinds){
+          const matches=rows.filter(x=>x.kind===kind);
+          assert.equal(matches.length,1);
+          const file=await files.receive(matches[0],()=>{});
+          const bytes=Buffer.from(await file.arrayBuffer());
+          assert.ok(!bytes.includes("fixture-private")&&bytes.length>100);
+          if(kind==="voice"){
+            assert.equal(file.type,"audio/ogg");
+            const words=await transcribe(file);
+            assert.ok(words.includes("добрый день")&&words.includes("два три"));
+            ok.speech=true;
+          }else if(kind==="circle")assert.equal(file.type,"video/webm");
+          else assert.equal(file.type,"image/gif");
+          ok[kind]=true;
+        }
+        assert.equal((await files.list("inbox")).filter(x=>kinds.includes(x.kind)).length,kinds.length);
+      }
+      assert.equal(await account.exportCard(other),untouched);
+      output({...ok,isolated:true});
+      continue;
+    }
     if(["retryDM","queue","publish","acceptDM","confirmDM","markDM","readDM"].includes(action)){
       output(await dialog(action,index));
       continue;
@@ -334,7 +378,7 @@ async function main(){
             const data=await link.routeBytes(offer,()=>{});
             const inner=unwrapParcel(data);
             assert.equal(inner.id,job.id);
-            for(const word of [secret,body,content.slice(0,18),"evgeniy"])assert.ok(!Buffer.from(data).includes(word));
+            for(const word of [secret,body,content.slice(0,18),"evgeniy","fixture-private","OpusHead","GIF89a"])assert.ok(!Buffer.from(data).includes(word));
             const prev=people[index];
             await assert.rejects(account.fileContact(profile,prev.id,prev.device).box.inspect(inner.id,inner.header,false));
           }else assert.ok(job.returned&&job.returned.peer.id===job.back.id);

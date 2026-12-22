@@ -825,6 +825,203 @@ def stream_worker():
             reply(block)
 
 
+# Для переписки используем короткие автономные файлы. Внешние ссылки, имя
+# исходника и команды кодировщика не принимаются через интерфейс клиента.
+MESSAGES = {"voice", "circle", "gif", "animated", "transcribe"}
+SPEECH = Path("/opt/altnet-speech-ru-v1")
+
+
+def decoder_headroom():
+    try:
+        table = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        return int(table["MemTotal"].split()[0]) >= 3*1024**2 and int(table["MemAvailable"].split()[0]) >= 768*1024
+    except (OSError, KeyError, ValueError, IndexError):
+        return False
+
+
+def message_job(kind, data):
+    require(kind in MESSAGES and len(data) <= 10*MIB and LIMIT == 10*MIB)
+    for name in ("main", "daily"):
+        if not any((SCAN_DIR/(name+ext)).is_file() for ext in (".cvd", ".cld")):
+            raise RuntimeError()
+    cmd = isolate(False) + ["--setenv", "OPENBLAS_NUM_THREADS", "1",
+                            "--setenv", "GLIBC_TUNABLES", "glibc.malloc.arena_max=2"]
+    if kind == "transcribe":
+        if not SPEECH.is_dir():
+            raise RuntimeError()
+        for item in (SPEECH, *SPEECH.rglob("*")):
+            info = item.lstat()
+            if info.st_uid != 0 or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
+                raise RuntimeError()
+        cmd += ["--ro-bind", str(SPEECH), "/speech"]
+    cmd += ["/usr/bin/python3", "-IB", "/worker.py", "--worker", kind]
+    # При нехватке памяти освобождаем базы на время декодирования. Слот
+    # остаётся за операцией. verify заново поднимет сканер для результата.
+    with clip_scanner() as (verify, _, release):
+        verify(data)
+        if kind == "transcribe" or not decoder_headroom():
+            release()
+        with os.fdopen(os.memfd_create("message"), "w+b") as result:
+            job = subprocess.run(cmd, input=data, timeout=85, stdout=result,
+                                 stderr=subprocess.DEVNULL, preexec_fn=limits)
+            if job.returncode == 11:
+                raise RuntimeError()
+            require(job.returncode == 0)
+            result.seek(0)
+            output = bounded(result.read(LIMIT+1))
+        if kind != "transcribe":
+            verify(output)
+        return output
+
+
+def animation(kind, data):
+    from PIL import Image, ImageOps
+    require(data.startswith((b"GIF87a", b"GIF89a")) and len(data) <= 4*MIB)
+    frames, times = [], []
+    with Image.open(BytesIO(data), formats=["GIF"]) as source:
+        require(max(source.size) <= 1024)
+        edge = 192 if kind == "animated" else 360
+        for n in range(121):
+            try:
+                source.seek(n)
+            except EOFError:
+                break
+            require(n < 120 and max(source.size) <= 1024 and
+                    (n+1)*source.width*source.height <= 32_000_000)
+            times.append(max(40, min(2000, int(source.info.get("duration", 100)))))
+            require(sum(times) <= 12000)
+            frame = ImageOps.contain(source.convert("RGBA"), (min(source.width, edge), min(source.height, edge)))
+            frame.info.clear()
+            frames.append(frame)
+    require(len(frames) >= 2)
+    result = BytesIO()
+    frames[0].save(result, format="GIF", save_all=True, append_images=frames[1:],
+                   duration=times, loop=0, disposal=2, optimize=False)
+    require(result.tell() <= (1 if kind == "animated" else 4)*MIB)
+    return result.getvalue()
+
+
+def recognize(pcm):
+    # Минимальный интерфейс к установленной библиотеке. Автозагрузки моделей нет.
+    import ctypes as c
+    lib = c.CDLL("/speech/libvosk.so")
+    ptr, text, num = c.c_void_p, c.c_char_p, c.c_int
+    def function(name, result, *args):
+        f = getattr(lib, "vosk_" + name)
+        f.argtypes, f.restype = args, result
+        return f
+    function("set_log_level", None, num)(-1)
+    model = function("model_new", ptr, text)(b"/speech/ru")
+    if not model:
+        raise RuntimeError()
+    try:
+        rec = function("recognizer_new", ptr, ptr, c.c_float)(model, 16000.)
+        if not rec:
+            raise RuntimeError()
+        try:
+            accept = function("recognizer_accept_waveform", num, ptr, text, num)
+            result = function("recognizer_result", text, ptr)
+            words = []
+            for start in range(0, len(pcm), 8000):
+                block = pcm[start:start+8000]
+                code = accept(rec, block, len(block))
+                require(code in (0, 1))
+                if code:
+                    words.append(json.loads(result(rec))["text"])
+            words.append(json.loads(function("recognizer_final_result", text, ptr)(rec))["text"])
+            return json.dumps({"text": " ".join(" ".join(words).split())[:5000]},
+                              ensure_ascii=False).encode()
+        finally:
+            function("recognizer_free", None, ptr)(rec)
+    finally:
+        function("model_free", None, ptr)(model)
+
+
+def recording(kind, data):
+    if kind in ("gif", "animated"):
+        return animation(kind, data)
+    circle = kind == "circle"
+    webm = data.startswith(b"\x1aE\xdf\xa3")
+    require(webm or (not circle and data.startswith(b"OggS")))
+    # Явные контейнер, кодеки и единственный файловый объект в пустой /tmp.
+    src = Path("/tmp/recording")
+    src.write_bytes(data)
+    args = ["-protocol_whitelist", "file", "-f", "matroska" if webm else "ogg", "-i", str(src)]
+    common = ["-loglevel", "error", "-max_alloc", str(64*MIB)]
+    result = subprocess.run(["/usr/bin/ffprobe", *common, *args, "-show_entries",
+                             "stream=codec_name,codec_type,width,height,channels:format=duration",
+                             "-of", "json"], stdout=subprocess.PIPE, timeout=15, check=True)
+    require(len(result.stdout) < 32768)
+    info = json.loads(result.stdout)
+    streams = info["streams"]
+    require(len(streams) == (2 if circle else 1))
+    require(sum(s["codec_type"] == "audio" and s["codec_name"] == "opus" and
+                0 < s["channels"] <= 2 for s in streams) == 1)
+    if circle:
+        require(webm and any(s["codec_type"] == "video" and s["codec_name"] == "vp8" and
+                             0 < s["width"] <= 1920 and 0 < s["height"] <= 1920 for s in streams))
+    duration = info.get("format", {}).get("duration")
+    if duration is not None:
+        require(0 < float(duration) <= 62)
+    cmd = ["/usr/bin/ffmpeg", *common, "-nostdin", "-xerror", "-threads", "1", *args,
+           "-t", "60", "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn",
+           "-map", "0:a:0", "-ac", "1", "-threads", "2"]
+    if kind == "transcribe":
+        cmd += ["-vn", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le"]
+    else:
+        cmd += ["-c:a", "libopus", "-b:a", "48k", "-ar", "48000"]
+        if circle:
+            cmd += ["-map", "0:v:0", "-vf", r"crop=min(iw\,ih):min(iw\,ih),scale=384:384,setsar=1,fps=24",
+                    "-c:v", "libvpx", "-pix_fmt", "yuv420p", "-deadline", "realtime", "-cpu-used", "6",
+                    "-b:v", "600k", "-g", "48", "-threads:v", "2", "-f", "webm"]
+        else:
+            cmd += ["-vn", "-f", "ogg"]
+    target = Path("/tmp/output")
+    subprocess.run([*cmd, str(target)], check=True, timeout=65)
+    require(0 < target.stat().st_size <= LIMIT)
+    output = target.read_bytes()
+    if kind == "transcribe":
+        require(320 <= len(output) <= 1920000)
+        return recognize(output)
+    return output
+
+
+def capture(kind):
+    # Собственный процесс видит один локальный звуковой сокет и при необходимости
+    # одну камеру. URI, системный звук, пути и аргументы от панели не принимаются.
+    require(kind in ("voice", "circle") and os.getuid() != 0)
+    pulse = Path("/run/user") / str(os.getuid()) / "pulse/native"
+    require(pulse.is_socket() and pulse.resolve() == pulse and pulse.stat().st_uid == os.getuid())
+    box = isolate(False) + ["--ro-bind", str(pulse), "/tmp/pulse",
+                            "--setenv", "PULSE_SERVER", "unix:/tmp/pulse"]
+    def audio(*args):
+        return subprocess.check_output(box + ["/usr/bin/pactl", *args], timeout=4,
+                                       stderr=subprocess.DEVNULL).decode().strip()
+    source = audio("get-default-source")
+    require(re.fullmatch(r"[a-zA-Z0-9._-]{1,160}", source) and not source.endswith(".monitor"))
+    sinks = json.loads(audio("-f", "json", "list", "sinks"))
+    require(all(row.get("monitor_source") != source for row in sinks))
+    cmd = ["/usr/bin/ffmpeg", "-hide_banner", "-loglevel", "quiet", "-stdin",
+           "-thread_queue_size", "64", "-f", "pulse", "-fragment_size", "1920", "-i", source]
+    if kind == "circle":
+        import runpy
+        videos = runpy.run_path(str(Path(__file__).with_name("air_video.py")))
+        device = videos["camera_args"]("")[-1]
+        require(re.fullmatch(r"/dev/video[0-9]{1,4}", device) and Path(device).resolve() == Path(device))
+        box += ["--dev-bind", device, device]
+        cmd += ["-thread_queue_size", "8", "-f", "video4linux2", "-i", device,
+                "-vf", r"crop=min(iw\,ih):min(iw\,ih),scale=384:384,setsar=1,fps=24",
+                "-c:v", "libvpx", "-pix_fmt", "yuv420p", "-b:v", "700k", "-g", "48",
+                "-deadline", "realtime", "-cpu-used", "6", "-threads:v", "2"]
+    cmd += ["-map_metadata", "-1", "-ac", "1", "-ar", "48000", "-c:a", "libopus",
+            "-b:a", "48k", "-t", "60", "-fs", "9500000",
+            "-f", "webm" if kind == "circle" else "ogg", "pipe:1"]
+    # exec сохраняет привязку к родителю. Запись завершается по 'q', при
+    # закрытии сеанса или по лимиту. Никаких файлов записи в домашнем каталоге.
+    limits()
+    os.execv(box[0], box + cmd)
+
+
 def main(args):
     global LIMIT
     if args and args[0]=="--transfer":
@@ -832,14 +1029,16 @@ def main(args):
         args=args[1:]
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if len(args)==2 and args[0]=="--capture":
+        return capture(args[1])
     if args==["--stream"]:
         return stream_worker()
     data = bounded(sys.stdin.buffer.read(LIMIT+1))
     if len(args) == 2 and args[0] == "--worker" and os.getcwd() == "/tmp" and __file__ == "/worker.py":
-        result = sanitize(args[1], data, Budget())[1]
+        result = recording(args[1], data) if args[1] in MESSAGES else sanitize(args[1], data, Budget())[1]
     else:
         require(len(args) == 1)
-        result = checked(args[0], data)
+        result = message_job(args[0], data) if args[0] in MESSAGES else checked(args[0], data)
     sys.stdout.buffer.write(bounded(result))
 
 

@@ -7,7 +7,8 @@ ws=runpy.run_path(str(root/'ubuntu-workspace.py'))
 click=runpy.run_path(str(root/'ubuntu-password-driver.py'))['click']
 bundle=(root/'protected-edit-fixture.js').read_text(encoding='utf-8')
 wait=ws['wait']
-dialogs=sys.argv[3:]==["--dialogs"]
+recording=sys.argv[3:]==["--media-recording"]
+dialogs=recording or sys.argv[3:]==["--dialogs"]
 phase='start'
 checks={}
 fixture=ws['WINDOW']+r"""
@@ -137,6 +138,17 @@ try:
                         .filter(k=>k?.startsWith("altnet.device-space.v1."))
                         .some(k=>{const cipher=win.localStorage.getItem(k);return cipher?.length>200&&!cipher.includes("DM-offline-test");});""")
                     checks.update(lockedRestart=True,offlineQueue=True,sticker=True,noPlaintext=True)
+                    if recording:
+                        phase="reopen-motion"
+                        click(browser,".dm-collection>button")
+                        wait(lambda:visible(".dm-shelf button[aria-pressed=true]"),phase,10)
+                        assert browser.panel("""return win.document.querySelector('.dm-shelf').innerText.includes('MotionQA') &&
+                          Array.from({length:win.localStorage.length},(_,i)=>win.localStorage.key(i))
+                          .filter(k=>k?.startsWith('altnet.motion.v1.'))
+                          .some(k=>!win.localStorage.getItem(k).includes('MotionQA'));""")
+                        for _ in range(2):click(browser,".dm-shelf button[aria-label^='Удалить']")
+                        wait(lambda:not visible(".dm-shelf button[aria-pressed=true]"),phase,10)
+                        checks.update(restoredMotion=True)
                     continue
                 if step==2:
                     phase='verify'
@@ -211,6 +223,91 @@ try:
                     assert browser.panel("return win.document.querySelectorAll('.dm-status').length===2;")
                     dialog_revision=browser.panel("return (await win.altNetSecurity.read()).revision;")
                     checks.update(sent=True,packLoaded=True)
+                    phase="media-panel"
+                    assert browser.panel("return win.document.querySelectorAll('.dm-record button').length===1 && win.document.querySelector('.dm-record').innerText.includes('Голосовое');")
+                    checks["noCameraAnon"]=True
+                    assert browser.panel("""try{
+                       await win.altNetRecords.batch('message-capture',[{op:'start',key:'voice',value:'anon'}]);return false;
+                    }catch{return true;}""")
+                    checks["noSyntheticCapture"]=True
+                    click(browser,'.dm-collection>button')
+                    wait(lambda:browser.panel("return [...win.document.querySelectorAll('.dm-shelf img')].filter(el=>el.naturalWidth>0).length===3;"),phase,12)
+                    click(browser,'.dm-shelf button')
+                    wait(lambda:visible('[data-dm-send-file]'),phase,12)
+                    assert browser.panel("return win.document.querySelector('[data-dm-caption]').value==='GIF'")
+                    checks.update(localAnimation=True)
+                    click(browser,'.cf-compose button[type=button]')
+                    if recording:
+                        phase="dedicated-mic"
+                        def pulse(*args):
+                            return subprocess.check_output(["pactl",*args],timeout=5).decode().strip()
+                        # Только тестовый стенд без настоящего устройства ввода.
+                        assert pulse("get-default-source")=="auto_null.monitor"
+                        token=pulse("load-module","module-null-source","source_name=altnet_qa")
+                        assert token.isdigit()
+                        try:
+                            pulse("set-default-source","altnet_qa")
+                            assert pulse("get-default-source")=="altnet_qa"
+                            assert browser.script(ws['WINDOW']+r"""
+                                const observer=dialog=>{
+                                  if(dialog.document.documentURI!=="chrome://global/content/commonDialog.xhtml"||
+                                     dialog.Dialog?.args?.title!=="AltNet · Запись")return;
+                                  Services.obs.removeObserver(observer,"common-dialog-loaded");
+                                  w.__approvedCapture=true;
+                                  dialog.setTimeout(()=>dialog.document.getElementById("commonDialog").acceptDialog(),400);
+                                };
+                                Services.obs.addObserver(observer,"common-dialog-loaded");return true;
+                            """)
+                            phase="record-start"
+                            click(browser,".dm-record button")
+                            time.sleep(2.5)
+                            checks["approvedCapture"]=browser.script(ws['WINDOW']+"return !!w.__approvedCapture;")
+                            checks["recordNotice"]=visible(".dm-record small[role=status]")
+                            wait(lambda:visible(".dm-timer") and visible(".dm-record button"),phase,15)
+                            phase="recording"
+                            time.sleep(6)
+                            assert visible(".dm-timer")
+                            click(browser,".dm-record button")
+                            phase="playback"
+                            wait(lambda:browser.panel("return win.document.querySelector('.dm-player audio')?.readyState>0;"),phase,14)
+                            click(browser,".dm-transport button")
+                            wait(lambda:browser.panel("return win.document.querySelector('.dm-player audio')?.currentTime>0;"),phase,10)
+                            checks.update(nativeMic=True,nativePlayback=True)
+                            phase="transcribe-local"
+                            click(browser,".dm-words button")
+                            wait(lambda:visible(".dm-words p") or visible(".dm-words [role=alert]"),phase,120)
+                            assert visible(".dm-words p")
+                            checks.update(offlineTranscript=True)
+                        finally:
+                            pulse("set-default-source","auto_null.monitor")
+                            pulse("unload-module",token)
+                            assert pulse("get-default-source")=="auto_null.monitor"
+                        phase="private-library"
+                        click(browser,".dm-record>button:last-of-type")
+                        click(browser,".dm-collection>button")
+                        wait(lambda:visible(".dm-shelf img"),phase,10)
+                        assert browser.panel("""
+                            const d=win.document,title=d.querySelector('.dm-library input[maxlength="42"]');
+                            Object.getOwnPropertyDescriptor(content.HTMLInputElement.prototype,"value").set.call(title,"MotionQA");
+                            title.dispatchEvent(new content.Event("input",Cu.cloneInto({bubbles:true},content)));
+                            return true;
+                        """)
+                        wait(lambda:browser.panel("return !!win.document.querySelector('.dm-options:last-of-type button:enabled');"),phase,8)
+                        assert browser.panel("""
+                            const d=win.document,el=d.querySelector('.dm-library input[type=file]');
+                            const src=d.querySelector('.dm-shelf img').src;
+                            if(!src.startsWith('data:image/gif;base64,'))return false;
+                            const a=Uint8Array.from(atob(src.split(',')[1]),x=>x.charCodeAt(0));
+                            const dt=new content.DataTransfer();
+                            dt.items.add(new content.File(Cu.cloneInto([a],content),"source.gif",Cu.cloneInto({type:"image/gif"},content)));
+                            el.files=dt.files;
+                            el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+                            return true;
+                        """)
+                        wait(lambda:visible(".dm-shelf button[aria-pressed=false]"),phase,120)
+                        click(browser,".dm-shelf button[aria-pressed=false]")
+                        wait(lambda:visible(".dm-shelf button[aria-pressed=true]"),phase,10)
+                        checks.update(privateLibrary=True)
                     time.sleep(2)
                     continue
                 contact='button[data-identity-contact]'

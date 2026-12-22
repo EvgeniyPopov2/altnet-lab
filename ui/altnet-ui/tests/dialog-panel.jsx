@@ -5,6 +5,8 @@ import {accountService as account,AccountService} from "../src/core/identity/acc
 import {enqueue,receive} from "../src/core/identity/dialog";
 import {bytes,random} from "../src/core/identity/accountCrypto";
 import DirectChat from "../src/components/identity/DirectChat";
+import MotionLibrary from "../src/components/identity/MotionLibrary";
+import "../src/components/identity/messagesMedia.css";
 import MessageRecorder from "../src/components/identity/MessageRecorder";
 import PersonalStickers from "../src/components/identity/PersonalStickers";
 import "../src/index.css";
@@ -34,7 +36,10 @@ async function fixture(){
   createRoot(document.querySelector("main")).render(<section className="cf cf-thread">
     <h2>Маяк <small>Yggdrasil</small></h2>
     <DirectChat profile={profile} to={to} name="Маяк"/>
-    <MessageRecorder profile={profile} busy={false} pick={pick}/>
+    <div className="dm-clips">
+      <MessageRecorder profile={profile} busy={false} pick={pick}/>
+      <MotionLibrary profile={profile} busy={false} pick={pick}/>
+    </div>
     <PersonalStickers profile={profile} busy={false} pick={pick}/><output/>
   </section>);
 }

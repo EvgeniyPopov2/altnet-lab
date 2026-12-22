@@ -73,6 +73,34 @@ for(const engine of [chromium,firefox]){
     await check(()=>document.querySelector(".dm-custom img")?.naturalWidth>0);
     await page.locator(".dm-custom button").first().click();
     await check(()=>document.querySelector("output").textContent==="sticker.png");
+    await click("GIF и анимации");
+    await check(()=>[...document.querySelectorAll(".dm-shelf img")].filter(x=>x.naturalWidth>0).length===3);
+    const shelf=page.locator(".dm-library");
+    async function movement(){
+      const clips=shelf.locator(".dm-shelf");
+      const first=await clips.screenshot();
+      await page.waitForTimeout(330);
+      assert.ok(!first.equals(await clips.screenshot()),"Ожидалась смена кадров");
+    }
+    await movement();
+    for(const width of [320,390,1120]){
+      await page.setViewportSize({width,height:820});
+      await check(()=>document.documentElement.scrollWidth<=innerWidth);
+      if(process.env.AN_SHOTS)await shelf.screenshot({path:process.env.AN_SHOTS+"/"+engine.name()+"-"+width+".png"});
+    }
+    await shelf.getByRole("button",{name:"Стикеры",exact:true}).click();
+    await check(()=>[...document.querySelectorAll(".dm-shelf img")].filter(x=>x.naturalWidth>0).length===3);
+    await movement();
+    if(process.env.AN_SHOTS)await shelf.screenshot({path:process.env.AN_SHOTS+"/"+engine.name()+"-animated.png"});
+    await shelf.locator("input[type=checkbox]").uncheck();
+    await check(()=>document.querySelectorAll(".dm-shelf canvas").length===3);
+    const frozen=await shelf.locator(".dm-shelf").screenshot();
+    await page.waitForTimeout(330);
+    assert.ok(frozen.equals(await shelf.locator(".dm-shelf").screenshot()));
+    await shelf.locator("input[type=search]").fill("кот");
+    await shelf.locator(".dm-shelf button").click();
+    await check(()=>document.querySelector("output").textContent==="motion.gif");
+    await click("GIF и анимации");
     for(const kind of ["Голосовое","Кружок"]){
       await page.locator("output").evaluate(el=>el.textContent="");
       await click(kind);
@@ -80,9 +108,23 @@ for(const engine of [chromium,firefox]){
       await page.waitForTimeout(1400);
       await click("Стоп");
       await check(()=>document.querySelector(".dm-record :is(video,audio)")?.readyState>0);
+      await click("Воспроизвести");
+      await check(()=>document.querySelector(".dm-record :is(video,audio)")?.currentTime>0);
+      if(kind==="Голосовое"){
+        await click("В текст · RU");
+        await check(()=>document.querySelector(".dm-words [role=alert]"));
+        assert.ok(!await page.locator(".dm-words p").count());
+      }
       await click("Прикрепить запись");
-      await check(()=>/^(voice\.(ogg|wav)|circle\.webm)$/.test(document.querySelector("output").textContent));
+      await check(()=>/^(voice\.(ogg|webm)|circle\.webm)$/.test(document.querySelector("output").textContent));
     }
+    await click("Кружок");
+    await check(()=>document.querySelector(".dm-self")?.srcObject?.getTracks().length===2);
+    const tracks=await page.evaluateHandle(()=>document.querySelector(".dm-self").srcObject.getTracks());
+    await click("Отменить");
+    assert.ok(await tracks.evaluate(list=>list.every(t=>t.readyState==="ended")));
+    await tracks.dispose();
+    assert.equal(await page.locator(".dm-player").count(),0);
     assert.deepEqual(errors,[]);
     console.log(engine.name(),"queue / quote / read / sticker / search / pin / edit / local pack / mic / camera / 3 widths OK");
   }finally{await browser.close();}

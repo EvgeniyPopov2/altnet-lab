@@ -6,6 +6,7 @@ import {changeKeeper,hello,keeperFor,makeMirror,mirrorReady,receiveMirror,sentMi
 import {captureChannels,linkedFile} from "./deviceContent";
 import {linkedReader,type Descriptor} from "./attachmentCrypto";
 import {directory,readAnnouncement,readMemberships,type Membership} from "../communities/directory";
+import {editMotion} from "./motionShelf";
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
 import * as cryptoAccount from "./account";
@@ -1091,6 +1092,24 @@ export class AccountService {
     return work;
   }
   private anonymousViews:Shelf["history"]=[];
+  // Данные библиотеки хранятся отдельно от истории и никогда не участвуют
+  // в синхронизации диалогов. Ключ слота привязан к профилю и устройству.
+  async motionShelf(profile:Profile,change?:import("./motionShelf").MotionChange){
+    checkProfile(profile);
+    const signal=this.begin();
+    const update=async()=>{
+      const session=this.requireLive().session;
+      const check=()=>{
+        this.guard(signal);
+        if(this.requireLive().session!==session||this.syncProfile()!==profile)throw Error(closed);
+      };
+      check();
+      return editMotion(session,profile,window.localStorage,check,change);
+    };
+    const work=this.shelfWrites.then(update);
+    this.shelfWrites=work.then(()=>{},()=>{});
+    return work;
+  }
   private shelfWrites:Promise<void>=Promise.resolve();
   movieShelf(profile:Profile,owner:string,change?:MovieChange) {
     checkProfile(profile);

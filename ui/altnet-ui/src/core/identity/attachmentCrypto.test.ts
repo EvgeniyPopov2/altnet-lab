@@ -669,3 +669,18 @@ describe("Вложения для одного устройства",()=>{
     expect(seen).toEqual(["resume","read","pull",...mode==="disconnect"?["pull"]:[],...mode==="tamper"?[]:["append","scan"]]);
   });
 });
+
+it("короткие записи требуют заголовок личного диалога и отдельный лимит",async()=>{
+  const {sender,receiver}=await pair();
+  const raw=new Uint8Array([79,103,103,83]);
+  const dm={scope:"dm",caption:"",note:false};
+  for(const kind of ["gif","animated","voice","circle"] as const){
+    await expect(sender.encode(raw,kind)).rejects.toThrow();
+    await expect(sender.encode(raw,kind,{...dm,note:true})).rejects.toThrow();
+    await expect(sender.writer(10*1024*1024+1,await fileDigest(raw),kind,dm)).rejects.toThrow();
+  }
+  const encrypted=await sender.encode(raw,"voice",dm);
+  const meta=await receiver.inspect(encrypted.id,encrypted.header,false);
+  const altered=await receiver.reader({...meta,kind:"gif"});
+  await expect(altered(0,encrypted.bytes)).rejects.toThrow();
+});

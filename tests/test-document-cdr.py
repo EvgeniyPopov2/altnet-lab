@@ -31,6 +31,47 @@ def clean(raw):
     return cdr.sanitize("zip", raw, cdr.Budget())[1]
 
 
+class MessageTests(unittest.TestCase):
+    def test_animation_rebuilt_without_comments(self):
+        from PIL import Image
+        raw = BytesIO()
+        a, b = [Image.new("RGB", (380, 128), color) for color in ("red", "blue")]
+        a.save(raw, format="GIF", save_all=True, append_images=[b], duration=120, comment=b"secret")
+        for kind, width in (("gif", 360), ("animated", 192)):
+            clean = cdr.animation(kind, raw.getvalue())
+            self.assertNotIn(b"secret", clean)
+            with Image.open(BytesIO(clean)) as safe:
+                self.assertEqual(safe.width, width)
+                self.assertEqual(safe.n_frames, 2)
+                self.assertEqual(safe.info["duration"], 120)
+
+    def test_static_or_oversized_animation_denied(self):
+        from PIL import Image
+        for size in (32, 1025):
+            raw = BytesIO()
+            Image.new("RGB", (size, 20)).save(raw, format="GIF")
+            with self.assertRaises(cdr.Blocked):
+                cdr.animation("animated", raw.getvalue())
+        with self.assertRaises(cdr.Blocked):
+            cdr.animation("gif", b"<svg/>")
+        with self.assertRaises(cdr.Blocked):
+            cdr.recording("circle", b"OggS")
+
+    def test_small_host_releases_signature_memory(self):
+        for total, available, keep in ((2000000, 1000000, False), (4000000, 700000, False),
+                                       (4000000, 1000000, True)):
+            info = f"MemTotal: {total} kB\nMemAvailable: {available} kB\n"
+            with patch.object(cdr.Path, "read_text", return_value=info):
+                self.assertEqual(cdr.decoder_headroom(), keep)
+        with patch.object(cdr.Path, "read_text", side_effect=OSError):
+            self.assertFalse(cdr.decoder_headroom())
+
+    def test_no_media_via_archive_or_large_operation(self):
+        self.assertFalse(cdr.MESSAGES & cdr.FORMATS)
+        with patch.object(cdr, "LIMIT", cdr.TRANSFER_LIMIT), self.assertRaises(cdr.Blocked):
+            cdr.message_job("voice", b"OggS")
+
+
 class ArchiveTests(unittest.TestCase):
     def test_metadata_does_not_change_content_id(self):
         item = zipfile.ZipInfo("office/private.txt", date_time=(2026, 6, 5, 10, 0, 0))

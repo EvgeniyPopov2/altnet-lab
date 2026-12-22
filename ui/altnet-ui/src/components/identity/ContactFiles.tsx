@@ -1,3 +1,7 @@
+import MessagePlayer from "./MessagePlayer";
+import MotionLibrary from "./MotionLibrary";
+import {mediaNames,isMedia,type MediaKind} from "../../core/identity/messageMedia";
+import "./messagesMedia.css";
 import MessageRecorder from "./MessageRecorder";
 import PersonalStickers from "./PersonalStickers";
 import DirectChat from "./DirectChat";
@@ -45,16 +49,18 @@ export default function ContactFiles({profile,contact,thread=false}:{profile:Pro
   const selector=devices.length>1&&<label>Устройство контакта <select value={device.id} onChange={e=>choose(e.target.value)}>
         {devices.map(d=><option key={d.id} value={d.id}>{d.label} · {d.id.slice(0,8)}</option>)}</select></label>;
   const panel=<>
-      <HelperPicker options={helpers} value={via} change={route}/>
+      {!thread&&<HelperPicker options={helpers} value={via} change={route}/>}
       {via&&via!=="auto"&&!helper?<p>Хранитель недоступен. Выберите способ доставки.</p>:
-        <TransferList key={profile+contact.id+device.id+via} profile={profile} issuer={contact.id} device={device.id} helper={helper} automatic={via==="auto"} thread={thread} record={thread&&open}/>}
-      <Custody key={device.id} profile={profile} peer={{id:contact.id,device:device.id}}/>
+        <TransferList key={profile+contact.id+device.id+via} profile={profile} issuer={contact.id} device={device.id} helper={helper} automatic={via==="auto"} thread={thread} record={thread}/>}
+      {thread&&<details><summary>Доставка и хранители</summary><HelperPicker options={helpers} value={via} change={route}/>
+        <Custody key={device.id} profile={profile} peer={{id:contact.id,device:device.id}}/></details>}
+      {!thread&&<Custody key={device.id} profile={profile} peer={{id:contact.id,device:device.id}}/>}
     </>;
   if(thread)return <section className="cf cf-thread" data-dm-thread=""><h2><FileLock2 size={18}/> {contact.callsign}
     <small>{profile==="anon"?"Tor":"Yggdrasil"}</small></h2>
     {selector}
     <DirectChat key={profile+contact.id+device.id} profile={profile} to={{contact:contact.id,device:device.id}} name={contact.callsign}/>
-    <details onToggle={e=>expand(e.currentTarget.open)}><summary><Paperclip size={16}/>Файлы, голосовые и прежние сообщения</summary>{panel}</details>
+    {panel}
   </section>;
   return <details className="cf" data-contact-files="" onToggle={e=>expand(e.currentTarget.open)}>
     <summary><FileLock2 size={18}/>Защищённые вложения <span>{profile==="anon"?"Tor":"Yggdrasil"}</span></summary>
@@ -64,6 +70,10 @@ export default function ContactFiles({profile,contact,thread=false}:{profile:Pro
 
 export function TransferList({profile,issuer,device,helper,scope="dm",automatic=false,thread=false,record=false,incomingEnabled=true}:{profile:Profile;issuer:string;device:string;helper?:Peer;automatic?:boolean;scope?:string;thread?:boolean;record?:boolean;incomingEnabled?:boolean}){
   const [draft,write]=useState(""),[picked,pick]=useState<File>();
+  const [media,setMedia]=useState<MediaKind>();
+  function attach(file:File,title:string,kind:MediaKind){
+    pick(file);write(title);setMedia(kind);enableVod(false);
+  }
   const [vod,enableVod]=useState(false);
   const [movie,showMovie]=useState<MediaLoader>();
   const frame=useRef<HTMLIFrameElement>(null);
@@ -209,8 +219,8 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     try{
       const api=transfer(c.signal);
       if(op==="send"){
-        const sent=await api.send(file,report,draft.trim(),undefined,vod&&!!file&&playable(file));
-        pick(undefined);write("");confirm("");
+        const sent=await api.send(file,report,draft.trim(),undefined,vod&&!!file&&playable(file),media);
+        pick(undefined);write("");setMedia(undefined);confirm("");
         inform(automatic?"Файл подготовлен. Проверьте, сколько копий принято, прежде чем отключаться.":helper?"Предложение готово. Перед отключением дождитесь копии № "+sent.slice(-8)+" у хранителя.":"Предложение готово. Для получения оставьте профиль открытым.");
       }else if(op==="renew"&&item){
         setRenewal("");
@@ -241,7 +251,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       if(!c.signal.aborted){
         retry.current=Date.now()+15000;
         const verifying=error instanceof Error && /Проверка отклонила|ClamAV|Контрольная сумма/.test(error.message);
-        if(verifying&&item){
+        if(verifying&&item&&!item.sent){
           try{await transfer(c.signal).pause(item.id);}catch{/* профиль уже закрыт */}
         }
         inform(error instanceof CdrError||verifying||(error instanceof Error&&error.message.startsWith("Для больших"))?(error as Error).message:
@@ -282,7 +292,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     const off=accountService.subscribe(()=>{
       try{accountService.fileContact(profile,issuer,device);if(helper)accountService.fileContact(profile,helper.id,helper.device);}catch{
         task.current?.abort();task.current=null;
-        showMovie(undefined);setReady(undefined);setLocal(undefined);setRows([]);setBusy("");setProgress(undefined);setOffline(true);
+        showMovie(undefined);pick(undefined);setMedia(undefined);write("");setReady(undefined);setLocal(undefined);setRows([]);setBusy("");setProgress(undefined);setOffline(true);
       }
     });
     return ()=>{active.current=false;task.current?.abort();task.current=null;clearTimeout(first);clearInterval(clock);off();};
@@ -291,20 +301,23 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
   },[profile,issuer,device]);
   return <div className="cf-body" data-file-state={busy?"busy":offline?"offline":"idle"}>
     {record&&!channel&&!picked&&<>
-      <MessageRecorder profile={profile} busy={!!busy} pick={(file,title)=>{pick(file);write(title);enableVod(true);}}/>
+      <div className="dm-clips"><MessageRecorder profile={profile} busy={!!busy} pick={attach}/>
+        <MotionLibrary profile={profile} busy={!!busy} pick={attach}/></div>
       <PersonalStickers busy={!!busy} profile={profile} pick={file=>{pick(file);write("Стикер");}}/>
     </>}
+    <details className="dm-extra" open={!record||undefined}><summary>Условия передачи и потоковое видео</summary>
     {automatic&&<p>Автодоставка между доверенными контактами. Для получения нужны четыре из шести частей или две из трёх в малой группе. Перед отключением проверьте доступность.</p>}
     {!channel&&<p>{automatic?"":helper?"Хранитель должен подтвердить копию. Он видит объём и отпечаток адресата.":"Напрямую, пока отправитель в сети."} Срок — 7 дней. Текст, MP4, WebM, MKV, AVI и музыка до 3 ГиБ, документы и ZIP до 64 МиБ, изображения до 10 МиБ. Большие файлы временно обрабатываются на диске. Видео пересобирается в WebM.</p>}
+    </details>
     <div className="cf-actions">
       <input hidden ref={input} type="file" accept={attachmentAccept()+streamAccept} onChange={e=>{
         const file=e.target.files?.[0];e.target.value="";
         if(file&&!channel){if(thread)pick(file);else void run("send",undefined,file);}
       }}/>
-      {!channel&&<button type="button" disabled={!!busy} data-file-send="" title="Выбрать файл" onClick={()=>input.current?.click()}><Paperclip size={15}/>{thread?"Прикрепить":"Предложить файл"}</button>}
+      {!channel&&<button type="button" disabled={!!busy||!!picked} data-file-send="" title="Выбрать файл" onClick={()=>input.current?.click()}><Paperclip size={15}/>{thread?"Прикрепить":"Предложить файл"}</button>}
       <button type="button" disabled={!!busy} onClick={()=>void refresh()}><RefreshCw size={14}/>Обновить</button>
     </div>
-    {!channel&&<label className="cf-view-option"><input type="checkbox" checked={vod} disabled={!!busy}
+    {!channel&&!media&&<label className="cf-view-option"><input type="checkbox" checked={vod} disabled={!!busy}
       onChange={e=>enableVod(e.currentTarget.checked)} data-film-send=""/> Добавить потоковый просмотр видео
       {vod&&<small>Автокачество от 120p до 4K по исходнику и запасу места. Музыка, MKV и AVI готовятся автоматически. Нужны дополнительное время и место. Получателю нужен обновлённый клиент. Общий предел с копиями — 3 ГиБ.</small>}</label>}
     {movie&&<section aria-label="Защищённое видео" className="cf-screen">
@@ -314,7 +327,7 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       <small>Проверяем каждый фрагмент. Для сохранения закройте просмотр и получите весь файл.</small>
     </section>}
     {thread&&picked&&<form className="cf-compose" onSubmit={e=>{e.preventDefault();if(!busy&&picked)void run("send",undefined,picked);}}>
-      {picked&&<button disabled={!!busy} type="button" onClick={()=>{pick(undefined);write("");}}>{size(picked.size)} · убрать</button>}
+      {picked&&<button disabled={!!busy} type="button" onClick={()=>{pick(undefined);write("");setMedia(undefined);}}>{size(picked.size)} · убрать</button>}
       <input data-dm-caption="" aria-label="Подпись к файлу" disabled={!!busy} maxLength={280} value={draft} onChange={e=>write(e.target.value)}
         placeholder={picked?"Подпись к файлу":"Сообщение"}/>
       <button type="submit" data-dm-send-file="" disabled={!!busy||!picked}>Отправить</button>
@@ -340,10 +353,11 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
       const done=item.count*PART>=item.size;
       const receiving=busy===item.id&&progress?.stage==="receive";
       return <div className="cf-row" data-file-row={item.sent?"sent":"incoming"} key={item.id} data-file-count={item.count} data-file-paused={item.paused}>
-        <div><strong>{item.sent?"От вас":"Для вас"}{!item.delivery?.note&&" · "+(item.kind==="film"?"Медиа":item.kind.toUpperCase())+" · "+size(item.size)}</strong>
+        <div><strong>{item.sent?"От вас":"Для вас"}{!item.delivery?.note&&" · "+(isMedia(item.kind)?mediaNames[item.kind]:item.kind==="film"?"Медиа":item.kind.toUpperCase())+" · "+size(item.size)}</strong>
           {item.sent&&item.hashes&&<small data-file-safety="">{safety[item.id]?safety[item.id].text+" · "+new Date(safety[item.id].at).toLocaleTimeString("ru-RU"):"Доступность не проверена"} · до {new Date(item.expires).toLocaleString("ru-RU")}</small>}
+          {ready?.id===item.id&&isMedia(item.kind)&&<MessagePlayer key={ready.id} kind={item.kind} url={ready.url} file={ready.file}/>}
           {ready?.id===item.id&&item.kind==="png"&&<img className="dm-checked-image" src={ready.url} alt="Проверенное изображение"/>}
-          {item.delivery?.caption&&<p dir="auto" data-file-caption="">{item.delivery.caption}</p>}
+          {item.delivery?.caption&&(!isMedia(item.kind)||mediaNames[item.kind]!==item.delivery.caption)&&<p dir="auto" data-file-caption="">{item.delivery.caption}</p>}
           <small title={item.cid}>№ {item.id.slice(-8)} · {item.sent?item.hashes?(item.hashes.length===6?(proof===item.id?"Проверено · от четырёх частей":"Шесть частей"+((item.helpers?.length??0)>6?" и резерв":"")):(proof===item.id?"Доступны две или три части":"Три части"+(item.helpers?.length===4?" и резерв":""))):proof===item.id?"Копия подтверждена":automatic?item.helpers?.length?"Назначено · "+item.helpers.length:"Без копий":"Раздаётся":item.delivery?.note?"Проверено":item.paused?"Пауза":done?"Зашифровано":item.saved?size(item.count*PART):"Новое"}</small></div>
         <div className="cf-actions">
           {receiving?<button type="button" data-file-pause="" onClick={()=>void pause(item.id)}><Pause size={15}/>Пауза</button>:
@@ -353,8 +367,8 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
              setLocal(undefined);
            }}>Сохранить в загрузки</button>:
            ready?.id===item.id?<a download={ready.file.name} href={ready.url}><ShieldCheck size={15}/>Сохранить</a>:
-           !item.sent&&!item.delivery?.note&&<button type="button" disabled={!!busy} data-file-receive="" onClick={()=>void run("receive",item)}>
-            <ArrowDownToLine size={15}/>{done?"Проверить":item.saved?"Продолжить":"Получить"}</button>}
+           (!item.sent||isMedia(item.kind))&&!item.delivery?.note&&<button type="button" disabled={!!busy} data-file-receive="" onClick={()=>void run("receive",item)}>
+            <ArrowDownToLine size={15}/>{done||item.sent?isMedia(item.kind)?"Открыть":"Проверить":item.saved?"Продолжить":"Получить"}</button>}
           {!item.sent&&item.kind==="film"&&<button type="button" data-film-watch="" disabled={!!busy||!!local} onClick={()=>watch(item)}>▶ Смотреть</button>}
           {item.sent&&item.helper&&(automatic||helper)&&<button type="button" data-file-proof={proof===item.id} disabled={!!busy} onClick={()=>void run("proof",item)}>{item.hashes?"Проверить части":"Проверить копию"}</button>}
           {item.sent&&!item.delivery?.note&&<button type="button" disabled={!!busy} data-file-renew=""

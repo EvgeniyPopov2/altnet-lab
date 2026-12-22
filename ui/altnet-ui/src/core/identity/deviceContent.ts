@@ -2,6 +2,7 @@ import {base64url} from "jose";
 import {communityData,signRead,type AccountSession} from "./account";
 import type {Profile} from "./accountRoster";
 import {binaryString,boundedText,digest,fields,requireValue} from "./accountCrypto";
+import {checkMedia,isMedia,extension,mediaLimit} from "./messageMedia";
 import {fileDigest,kinds,MAX_FILE,STREAM_LIMIT,MAIL_LIMIT,type FileKind} from "./attachmentCrypto";
 import type {Space,SpaceStore} from "./deviceSpace";
 import {canRead,type Store,type Content,type Role} from "../communities/rooms";
@@ -85,7 +86,7 @@ function verifyFile(m:Copy,by:string){
   fields(m,["n","by","id","contact","device","scope","kind","size","cid","expires","sent","caption","parts"]);
   requireValue(m.by===by&&validId(by)&&validId(m.id)&&validId(m.contact)&&validId(m.device)&&
     typeof m.scope==="string"&&(m.scope==="dm"||m.scope==="mail"||roomScope.test(m.scope))&&
-    typeof m.kind==="string"&&Object.hasOwn(kinds,m.kind)&&m.kind!=="film"&&m.kind!=="webm"&&(m.kind==="mail")===(m.scope==="mail")&&
+    typeof m.kind==="string"&&Object.hasOwn(kinds,m.kind)&&m.kind!=="film"&&m.kind!=="webm"&&(!isMedia(m.kind)||m.scope==="dm"&&m.size<=mediaLimit(m.kind))&&(m.kind==="mail")===(m.scope==="mail")&&
     seq(m.size)&&m.size>0&&m.size<=(m.kind==="mail"?MAIL_LIMIT:MAX_FILE)&&seq(m.n)&&m.n>0&&seq(m.n+count(m.size))&&
     m.parts===count(m.size)&&Number.isSafeInteger(m.expires)&&m.expires<=Date.now()+8*86400000&&
     typeof m.cid==="string"&&/^cidv1-sha256-[a-f0-9]{64}$/.test(m.cid)&&typeof m.sent==="boolean"&&
@@ -282,7 +283,8 @@ export function fileStorage(session:AccountSession,profile:Profile,store:SpaceSt
       const [safe]=await api.batch("document-cdr",[{op:f.size>10*1024*1024?"sanitize-transfer":"sanitize",key:f.kind,value:data.buffer}]);
       guard();
       requireValue(safe instanceof ArrayBuffer&&safe.byteLength&&safe.byteLength<=MAX_FILE,"Проверка не пройдена. Вложение не выдано.");
-      return new File([safe],"altnet-"+id.slice(0,8)+"."+f.kind,{type:kinds[f.kind],lastModified:0});
+      if(isMedia(f.kind))checkMedia(f.kind,safe);
+      return new File([safe],"altnet-"+id.slice(0,8)+"."+extension(f.kind),{type:kinds[f.kind],lastModified:0});
     }finally{if(data.byteLength)data.fill(0);}
   }};
 }
