@@ -8,12 +8,12 @@ import {configure,post,wakeDialog} from "../../core/identity/dialogSync";
 import {catalog} from "../../core/identity/stickerCatalog";
 import {useReplica} from "./useReplica";
 
-const images=import.meta.glob<string>("./stickers/*.webp",{eager:true,import:"default",query:"?url"});
+import {stickerUrl} from "./stickerImages";
 const EmojiPicker=lazy(()=>import("./EmojiPicker"));
 const replace=(s:string)=>s.replace(/(^|\s)(:\)|:\(|:D|;\)|<3)(?=$|\s)/g,(_,space,code:string)=>space+({":)":"🙂",":(":"🙁",":D":"😃",";)":"😉","<3":"❤️"} as Record<string,string>)[code]);
 const label=(key:string)=>(key.startsWith("bitty-")?"Bitty":"Nocta")+" · "+catalog[key];
 function Art({id}:{id:string}){
-  return <img loading="lazy" decoding="async" className="dm-art" src={images["./stickers/"+id+".webp"]} alt={label(id)}/>;
+  return <img loading="lazy" decoding="async" className="dm-art" src={stickerUrl(id)} alt={label(id)}/>;
 }
 function Mark({id,auto,send}:{id:string;auto:boolean;send:()=>Promise<boolean>}){
   const el=useRef<HTMLButtonElement>(null);
@@ -45,7 +45,7 @@ export default function DirectChat({profile,to,name}:{profile:Profile;to:Pair;na
   const prefs=data?.preferences[to.contact]??defaults();
   const [clock,refresh]=useState(Date.now);
   const own=data?.moments[momentKey(to,true)],incoming=data?.moments[momentKey(to,false)];
-  const moment=incoming&&incoming.issued+86400000>clock&&(incoming.asset||incoming.status||incoming.story)?incoming:undefined;
+  const moment=incoming&&incoming.issued+86400000>clock&&(incoming.series||incoming.asset||incoming.status||incoming.story)?incoming:undefined;
   const mine=own&&own.issued+86400000>clock?own:undefined;
   useEffect(()=>{
     const next=Math.min(mine?.issued??Infinity,moment?.issued??Infinity)+86400000;

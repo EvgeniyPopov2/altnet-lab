@@ -699,6 +699,9 @@ describe("Подписанные вложения историй",()=>{
       await expect(receiver.link(f.id,f.header,false)).rejects.toThrow();
     }
     await expect(sender.encode(bytes,"voice",delivery)).rejects.toThrow();
+    const music=await sender.encode(bytes,"voice",{...delivery,caption:"music-v1"});
+    expect((await receiver.inspect(music.id,music.header,false)).kind).toBe("voice");
+    await expect(sender.encode(bytes,"png",{...delivery,caption:"music-v1"})).rejects.toThrow();
     await expect(sender.encode(bytes,"txt",delivery)).rejects.toThrow();
     await expect(sender.encode(bytes,"png",{...delivery,caption:"raw-name"})).rejects.toThrow();
   });

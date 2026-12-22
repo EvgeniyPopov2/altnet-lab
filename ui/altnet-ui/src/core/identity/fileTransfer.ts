@@ -10,7 +10,7 @@ import {distinctSample,observation,trusted,type Candidate} from "./custodians";
 import {streamFile,largeFile} from "./largeTransfer";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
 import {checkMedia,extension,isMedia,type MediaKind} from "./messageMedia";
-import { storyPicture,prepareMessage,prepareAttachment, requireCleanAttachment } from "../security/cdr";
+import { checkedStory,storyPicture,prepareMessage,prepareAttachment, requireCleanAttachment } from "../security/cdr";
 import { accountService, type Profile } from "./accountService";
 import { bytes, digest, fromBytes } from "./accountCrypto";
 import { FIND_LIMIT } from "./mailIntroduction";
@@ -693,14 +693,15 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if(!committed)try{await update("forget",{id});}catch{/* Черновик ограничен по времени. */}
       }
     },
-    async postStory(file:File,kind:"png"|"circle"){
+    async postStory<K extends "png"|"circle"|"voice">(file:File,kind:K,prepared=false){
       guard();
       if(scope!=="dm-story"||automatic||helper||kind==="circle"&&profile!=="fast")throw Error();
-      const clean=kind==="png"?await storyPicture(file):await prepareMessage(file,"circle");
+      const clean=prepared&&checkedStory(file)?file:kind==="png"?await storyPicture(file):await prepareMessage(file,kind);
+      if(clean.type!==(kind==="png"?"image/png":kind==="voice"?"audio/ogg":"video/webm"))throw Error();
       guard();requireCleanAttachment(clean);
       const raw=new Uint8Array(await clean.arrayBuffer());
       try{
-        const sealed=await box.encode(raw,kind,{scope,caption:"v1",note:false});
+        const sealed=await box.encode(raw,kind,{scope,caption:kind==="voice"?"music-v1":"v1",note:false});
         guard();await update("send",sealed);
         return {id:sealed.id,kind};
       }finally{raw.fill(0);}

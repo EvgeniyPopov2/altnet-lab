@@ -5,7 +5,17 @@ workspace=runpy.run_path(str(Path(__file__).with_name("ubuntu-workspace.py")))
 wait=workspace["wait"]
 window=workspace["WINDOW"]
 def click(browser, selector):
-    assert browser.panel("const el=win.document.querySelector(args[0]);if(!el)return false;el.scrollIntoView({block:'center',behavior:'instant'});return true;",selector)
+    assert browser.panel("""
+        const el=win.document.querySelector(args[0]);
+        if(!el)return false;
+        el.scrollIntoView(Cu.cloneInto({block:'center',behavior:'instant'},content));
+        const dialog=el.closest('.story-sheet');
+        if(dialog&&!el.closest('.story-sheet>header')){
+          const box=dialog.getBoundingClientRect(),r=el.getBoundingClientRect();
+          dialog.scrollTop+=r.y+r.height/2-box.y-box.height/2;
+        }
+        return true;
+    """,selector)
     time.sleep(.5)
     x,y=browser.panel("""
         const el=win.document.querySelector(args[0]),r=el.getBoundingClientRect();

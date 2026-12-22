@@ -44,6 +44,16 @@ def story_audience(step):
         click(browser,'.story-rights label:last-child input')
         click(browser,'.story-sheet textarea')
         subprocess.run(["xdotool","type","--delay","50","Private-Story-TEST"],check=True,timeout=8,capture_output=True)
+        click(browser,'.story-sheet .reel-add')
+        click(browser,'.reel-tools summary')
+        click(browser,'.reel-picker button:nth-child(2)')
+        click(browser,'.reel-tools summary')
+        assert browser.panel("""const el=win.document.querySelector('.reel-tools select');
+          el.value='1';el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));return true;""")
+        click(browser,'.story-sheet [aria-label="Добавить кадр"]')
+        click(browser,'.story-sheet textarea')
+        subprocess.run(["xdotool","type","--delay","45","Second-Frame-TEST"],check=True,timeout=10,capture_output=True)
+        click(browser,'.reel-archive input')
         click(browser,'.story-sheet [type=submit]')
         wait(lambda:visible('.story-sheet .story-row'),phase,15)
         checks["privateSelection"]=True
@@ -55,6 +65,20 @@ def story_audience(step):
     assert browser.panel("""const d=win.document;return Array.from({length:win.localStorage.length},(_,i)=>win.localStorage.key(i))
       .filter(k=>k?.startsWith('altnet.device-space.v1.'))
       .some(k=>!win.localStorage.getItem(k).includes('Private-Story-TEST'));""")
+    phase="story-archive-"+str(step)
+    assert browser.panel("""const d=win.document;return Array.from({length:win.localStorage.length},(_,i)=>win.localStorage.key(i))
+      .filter(k=>k?.startsWith('altnet.stories.v1.'))
+      .some(k=>!win.localStorage.getItem(k).includes('Second-Frame-TEST'));""")
+    click(browser,'.story-sheet nav button:last-child')
+    wait(lambda:visible('.reel-history .story-row'),phase,20)
+    click(browser,'.reel-history .story-row')
+    wait(lambda:browser.panel("return win.document.querySelector('.reel-history .reel-stamp')?.naturalWidth>0;"),phase,18)
+    click(browser,'.reel-player .reel-controls button:nth-child(2)')
+    wait(lambda:browser.panel("return win.document.querySelector('.reel-player audio')?.currentTime>0;"),phase,20)
+    if browser.panel("return win.document.querySelector('.reel-title')?.textContent==='Private-Story-TEST';"):
+        click(browser,'[aria-label="Следующий кадр"]')
+    wait(lambda:browser.panel("return win.document.querySelector('.reel-title')?.textContent==='Second-Frame-TEST';"),phase,12)
+    checks["archiveMusic"+str(step)]=True
     click(browser,'.story-sheet button[aria-label="Закрыть истории"]')
     checks["privateStory"+str(step)]=True
 
@@ -291,6 +315,25 @@ try:
                         phase="stamp-editor"
                         click(browser,'.dm-studio summary')
                         import struct,zlib,base64
+                        photo=root/"subject-photo.jpg"
+                        if photo.exists():
+                            phase="subject-photo"
+                            assert browser.panel("""const el=win.document.querySelector('.dm-studio input[type=file]');
+                                const a=Uint8Array.from(atob(args[0]),x=>x.charCodeAt(0)),dt=new content.DataTransfer();
+                                dt.items.add(new content.File(Cu.cloneInto([a],content),"source.jpg",Cu.cloneInto({type:"image/jpeg"},content)));
+                                el.files=dt.files;
+                                el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+                                return true;""",base64.b64encode(photo.read_bytes()).decode())
+                            wait(lambda:visible("[data-stamp-object]"),phase,135)
+                            click(browser,'[data-stamp-object]')
+                            wait(lambda:visible('[data-stamp-object="photo"]'),phase,40)
+                            wait(lambda:browser.panel("""const el=win.document.querySelector('.stamp-editor canvas');
+                                const ctx=el.getContext('2d'),alpha=(x,y)=>ctx.getImageData(el.width*x,el.height*y,1,1).data[3];
+                                return alpha(.48,.35)>220&&alpha(.06,.3)===0&&alpha(.82,.92)===0;"""),phase,15)
+                            checks["photoModel"]=True
+                            click(browser,'.stamp-editor .dm-options:last-child button:last-child')
+                            wait(lambda:not visible(".stamp-editor"),phase,10)
+                            phase="stamp-editor"
                         def block(name,data):
                             return struct.pack(">I",len(data))+name+data+struct.pack(">I",zlib.crc32(name+data))
                         rows=b"".join(bytes(1)+b"".join(bytes([242,71,84] if 9<=x<39 and 9<=y<39 else [49,171,93]) for x in range(48)) for y in range(48))
@@ -302,6 +345,11 @@ try:
                             el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
                             return true;""",base64.b64encode(png).decode())
                         wait(lambda:visible("[data-stamp-cut]"),phase,105)
+                        click(browser,'[data-stamp-object]')
+                        wait(lambda:browser.panel("""const c=win.document.querySelector('.stamp-editor canvas').getContext('2d');
+                            return c.getImageData(0,0,1,1).data[3]===0&&c.getImageData(22,22,1,1).data[3]===255;"""),phase,12)
+                        checks["subjectDetected"]=True
+                        click(browser,'.stamp-editor [title="Сбросить"]')
                         click(browser,'[data-stamp-cut]')
                         click(browser,'[data-stamp-save]')
                         wait(lambda:browser.panel("return win.document.querySelector('.dm-studio .dm-art')?.naturalWidth===30;"),phase,20)
@@ -496,5 +544,7 @@ except Exception as exc:
     if isinstance(exc,AssertionError) and str(exc).startswith("Timed out: "):
         checks["timedOut"]=str(exc)[:65]
     checks['driverLine']=__import__('traceback').extract_tb(exc.__traceback__)[-1].lineno
+    stack=__import__('traceback').extract_tb(exc.__traceback__)
+    if len(stack)>1:checks["callerLine"]=stack[-2].lineno
     time.sleep(2)
     print(json.dumps(dict(ok=False,phase=phase,kind=type(exc).__name__,checks=checks)),flush=True)

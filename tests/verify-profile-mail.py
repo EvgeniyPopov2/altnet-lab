@@ -42,7 +42,8 @@ def stage(c,home,code,tar):
  assert run(c,f'cd {home} && tar -xJf node.tar.xz --strip-components=2 node-v24.13.0-linux-x64/bin/node && ./node --version',120)=='v24.13.0'
  with c.open_sftp() as sf:sf.remove(home+'/node.tar.xz')
 
-def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,registry=False,dialogs=False,media=False,feed=False):
+def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,registry=False,dialogs=False,media=False,feed=False,series=False):
+ if series:feed=True
  if media or feed:dialogs=True
  if dialogs:discover=True
  # Для цепочки без общего контакта нужны четыре независимых хранилища и четыре ключа.
@@ -70,7 +71,7 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
    i,o,e=c.exec_command(cmd,timeout=920)
    stack.callback(i.channel.shutdown_write)
    x[n-1]=(i,o,e)
-   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host,discover=discover,chain=chain,delivery=delivery,registry=registry,dialogs=dialogs,media=media))+'\n').encode());i.flush()
+   i.write((json.dumps(dict(n=n-1,profile=profile,sha=sha,address=host,discover=discover,chain=chain,delivery=delivery,registry=registry,dialogs=dialogs,media=media or series,series=series))+'\n').encode());i.flush()
   def send(j,**msg):
    i=x[j][0]
    i.write((json.dumps(msg)+'\n').encode());i.flush()
@@ -119,7 +120,13 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
    for j in (0,2):go(j,"feedConfirm",index=1)
    for j in members:go(j,"stop")
    for step in (2,3,4,5,7,8):assert "pull" in result[str(step)]["calls"]
-   with (out/("feed-"+profile+".json")).open("x") as f:
+   if series:
+    for step in (2,3):
+     row=result[str(step)]
+     assert row["result"]["series"] and "local-png" in row["calls"] and "local-voice" in row["calls"]
+     assert ("local-circle" in row["calls"])==fast
+    assert result["6"]["result"]["archive"]
+   with (out/(("series-" if series else "feed-")+profile+".json")).open("x") as f:
     json.dump(dict(profile=profile,transportBuild=sha,trial=result),f,indent=2)
    return
   if media:
@@ -252,11 +259,11 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
  with (out/('mail-'+profile+'.json')).open('x') as f:json.dump(report,f,indent=2)
 
 if __name__=="__main__":
- if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ("--discover","--chain","--delivery","--registry","--dialogs","--media","--feed")) or sys.argv[2] not in ("anon","fast"):
-  raise SystemExit("Укажите каталог с manifest.json, маршрут anon или fast и при необходимости --discover, --chain, --delivery, --registry --dialogs, --media или --feed.")
+ if not __debug__ or len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ("--discover","--chain","--delivery","--registry","--dialogs","--media","--feed","--series")) or sys.argv[2] not in ("anon","fast"):
+  raise SystemExit("Укажите каталог с manifest.json, маршрут anon или fast и при необходимости --discover, --chain, --delivery, --registry --dialogs, --media, --feed или --series.")
  out=Path(sys.argv[1]).resolve(strict=True)
  profile=sys.argv[2]
- report_prefix='feed-' if '--feed' in sys.argv else 'media-' if '--media' in sys.argv else 'dialogs-' if '--dialogs' in sys.argv else 'registry-' if '--registry' in sys.argv else 'delivery-' if '--delivery' in sys.argv else 'chain-' if '--chain' in sys.argv else 'mail-'
+ report_prefix='series-' if '--series' in sys.argv else 'feed-' if '--feed' in sys.argv else 'media-' if '--media' in sys.argv else 'dialogs-' if '--dialogs' in sys.argv else 'registry-' if '--registry' in sys.argv else 'delivery-' if '--delivery' in sys.argv else 'chain-' if '--chain' in sys.argv else 'mail-'
  assert not (out/(report_prefix+profile+'.json')).exists()
  sha=json.loads((out/'manifest.json').read_text())['package']
  assert re.fullmatch('[a-f0-9]{64}',sha)
@@ -264,4 +271,4 @@ if __name__=="__main__":
  with tempfile.TemporaryDirectory(dir=out) as folder:
   (Path(folder)/tar.name).hardlink_to(tar)
   lab['prepare'](Path(folder))
-  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv,"--chain" in sys.argv,"--delivery" in sys.argv,"--registry" in sys.argv,"--dialogs" in sys.argv,"--media" in sys.argv,"--feed" in sys.argv)
+  trial(profile,out,sha,tar,bundle(),"--discover" in sys.argv,"--chain" in sys.argv,"--delivery" in sys.argv,"--registry" in sys.argv,"--dialogs" in sys.argv,"--media" in sys.argv,"--feed" in sys.argv,"--series" in sys.argv)

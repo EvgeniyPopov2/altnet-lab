@@ -7,6 +7,7 @@ import {publishStory} from "../../core/identity/dialogSync";
 import {helperDevices} from "../../core/identity/fileTransfer";
 import {useReplica} from "./useReplica";
 import {StoryBody,StoryEditor} from "./Story";
+import History from "./StoryHistory";
 import "./storyFeed.css";
 
 type Item={key:string;to:Pair;name:string;label:string;value:Moment;mine:boolean;seen:boolean;activity:string};
@@ -24,7 +25,7 @@ function Sheet({close,locked,children}:{close:()=>void;locked:boolean;children:R
     {children}
   </dialog>,document.body);
 }
-type Tab="in"|"out"|"create"|"hidden";
+type Tab="in"|"out"|"create"|"hidden"|"history";
 export default function StoryFeed({profile}:{profile:Profile}){
   const {data}=useReplica(profile);
   const [tab,go]=useState<Tab>("in"),[opened,open]=useState(false),[selected,select]=useState("");
@@ -78,7 +79,7 @@ export default function StoryFeed({profile}:{profile:Profile}){
       select("");hint("Очистка в очереди. Сохранённые копии останутся у получателя.");
     }catch{hint("Проверьте доступность устройства и актуальность истории.");}finally{wait(false);ask(false);}
   }
-  if(!peers.length||!data)return null;
+  if(!data)return null;
   const adjacent=(offset:number)=>rows[rows.findIndex(x=>x.key===selected)+offset];
   return <div className="story-entry">
     <div><button type="button" onClick={()=>switchTo("in")}><CircleDashed size={17}/>Истории <b>{inbox.length}</b></button>
@@ -89,10 +90,10 @@ export default function StoryFeed({profile}:{profile:Profile}){
     </div>}
     {opened&&<Sheet close={()=>open(false)} locked={busy}>
       <header><CircleDashed size={21}/><strong>Истории</strong><button type="button" disabled={busy} onClick={()=>open(false)} aria-label="Закрыть истории"><X size={19}/></button></header>
-      <nav>{([["in","Лента"],["out","Мои"],["create","Создать"],["hidden","Скрытые"]] as const).map(([v,label])=>
+      <nav>{([["in","Лента"],["out","Мои"],["create","Создать"],["hidden","Скрытые"],["history","Архив"]] as const).map(([v,label])=>
         <button type="button" disabled={busy} key={v} aria-pressed={tab===v} onClick={()=>switchTo(v)}>{label}</button>)}</nav>
       {notice&&<p role="status">{notice}</p>}
-      {tab==="create"?<>
+      {tab==="history"?<History key={profile} profile={profile}/>:tab==="create"&&!peers.length?<p>Для публикации нужен проверенный контакт.</p>:tab==="create"?<>
         <div className="story-scope"><strong><Users size={15}/> Кто увидит</strong>
           <div className="dm-options"><button type="button" disabled={busy} onClick={()=>pick(peers.map(p=>p.id+p.device))}>Все проверенные ({peers.length})</button>
             <button type="button" disabled={busy} onClick={()=>pick([])}>Снять выбор</button></div>
@@ -122,7 +123,7 @@ export default function StoryFeed({profile}:{profile:Profile}){
       </div>:<>
         {!rows.length&&<p>{tab==="in"?"Здесь появятся истории проверенных контактов.":"Пока нет активных историй."}</p>}
         {rows.map(x=><button className="story-row" type="button" key={x.key} onClick={()=>show(x)}>{ring(x)}
-          <span><strong>{x.label}</strong><small>{x.value.status||x.value.story.slice(0,50)||(x.value.asset?.kind==="circle"?"Видео":"Фото")}</small></span>
+          <span><strong>{x.label}</strong><small>{x.value.series?"Серия · "+x.value.series.slides.length+" · ":""}{x.value.status||x.value.story.slice(0,50)||(x.value.series?"История":x.value.asset?.kind==="circle"?"Видео":"Фото")}</small></span>
           <ChevronRight size={16}/></button>)}
       </>}
     </Sheet>}

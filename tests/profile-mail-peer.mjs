@@ -10,7 +10,8 @@ import {card,history} from "../ui/altnet-ui/src/core/identity/accountRoster";
 import {unwrapParcel} from "../ui/altnet-ui/src/core/mail/routeDelivery";
 import {makeRoster} from "../ui/altnet-ui/src/core/identity/nameVote";
 import {registeredOwner,registryProgress} from "../ui/altnet-ui/src/core/mail/nameRegistry";
-import {post,exchange,startDialogs,publishStory,readStory,respondToStory} from "../ui/altnet-ui/src/core/identity/dialogSync";
+import {blankSlide} from "../ui/altnet-ui/src/core/identity/storySeries";
+import {prepareSeries,post,exchange,startDialogs,publishStory,readStory,respondToStory} from "../ui/altnet-ui/src/core/identity/dialogSync";
 import {channel,timeline,momentKey} from "../ui/altnet-ui/src/core/identity/dialog";
 import {openMail} from "../ui/altnet-ui/src/core/mail/mailbox";
 import {address} from "../ui/altnet-ui/src/core/mail/letter";
@@ -21,7 +22,7 @@ async function main(){
   const {profile,n,discover,chain,delivery,registry}=await receive();
   const storage=new Map();
   let sealed;
-  const localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)};
+  const localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   globalThis.window=Object.assign(new EventTarget(),{localStorage,location:{protocol:"test:"}});
   globalThis.localStorage=localStorage;
   globalThis.BroadcastChannel=undefined;
@@ -195,8 +196,9 @@ async function main(){
     assert.equal(await account.exportCard(other),untouched);
     return {read:true,reacted:true,isolated:true};
   }
+  let prepared,archived,firstAsset;
   for(;;){
-    const {action,expected,index,samples}=await receive();
+    const {action,expected,index,samples,series}=await receive();
     if(action.startsWith("feed")){
       const peer=people[index],to={contact:peer.id,device:peer.device};
       const sync=()=>exchange(profile,me.deviceId,to,ctrl.signal,()=>1,new Set());
@@ -204,7 +206,17 @@ async function main(){
       const note=i=>"Только автору "+i;
       if(action==="feedPublish"){
         assert.equal(n,1);
-        await publishStory(profile,to,"Встреча",secret,undefined,ctrl.signal,{react:index===0,reply:true});
+        if(series&&samples){
+          const sample=(k,type)=>new File([Buffer.from(samples[k],"base64")],"fixture-private",{type});
+          const slides=[{...blankSlide(),text:secret,sticker:"bitty-1",asset:sample("png","image/png")},
+            {...blankSlide(),theme:2,text:"Второй кадр",seconds:3}];
+          if(profile==="fast")slides[1].asset=sample("circle","video/webm");
+          else await assert.rejects(prepareSeries(profile,{slides:[{...slides[1],asset:new File(["x"],"x",{type:"video/webm"})}],melody:0,volume:50},ctrl.signal));
+          prepared=await prepareSeries(profile,{slides,track:sample("music","audio/ogg"),melody:0,volume:35},ctrl.signal);
+          archived=(await account.storyArchive(profile,{op:"add",draft:prepared,status:"Встреча"})).items[0].id;
+          assert(!JSON.stringify([...storage]).includes("Второй кадр"));
+        }
+        await publishStory(profile,to,"Встреча",secret,undefined,ctrl.signal,{react:index===0,reply:true},undefined,prepared);
         await sync();
       }else if(action==="feedAnswer"){
         await sync();
@@ -212,6 +224,18 @@ async function main(){
         assert.deepEqual(Object.keys(state.moments),[key]);
         assert.equal(m.story,secret);
         assert.equal(m.access.react,n===0);
+        if(series){
+          const {slides,track,volume}=m.series;
+          assert.equal(slides.length,2);
+          assert.equal(slides[0].sticker,"bitty-1");assert.equal(slides[1].text,"Второй кадр");assert.equal(volume,35);
+          firstAsset=slides[0].asset;
+          const read=a=>readStory(profile,to,a,false,ctrl.signal);
+          assert.equal((await read(firstAsset)).type,"image/png");
+          assert.equal((await read(track)).type,"audio/ogg");
+          if(profile==="fast")assert.equal((await read(slides[1].asset)).type,"video/webm");
+          else assert.equal(slides[1].asset,undefined);
+          assert.deepEqual((await account.storyArchive(profile)).items,[]);
+        }
         if(n===0)await respondToStory(profile,to,m.access.token,{reaction:"🔥"});
         else await assert.rejects(respondToStory(profile,to,m.access.token,{reaction:"🔥"}));
         await respondToStory(profile,to,m.access.token,{reply:note(n)});
@@ -221,6 +245,7 @@ async function main(){
         const state=await account.deviceSpace(profile);
         assert.equal(Object.keys(state.moments).length,2);
         assert.equal(new Set(Object.values(state.moments).map(m=>m.access.token)).size,2);
+        if(series)assert.equal(new Set(Object.values(state.moments).map(x=>x.series.track.id)).size,2);
         assert.deepEqual(state.responses[key].replies,[note(index)]);
         assert.equal(state.responses[key].reaction,index===0?"🔥":"");
       }else if(action==="feedRemove"){
@@ -231,18 +256,25 @@ async function main(){
         const state=await account.deviceSpace(profile);
         assert.equal(state.responses[key],undefined);
         assert.deepEqual(Object.values(state.responses).map(f=>f.replies),[[note(2)]]);
+        if(series){
+          const local=(await account.storyArchive(profile,{op:"read",id:archived})).opened;
+          assert.deepEqual(Buffer.from(await local.track.arrayBuffer()),Buffer.from(await prepared.track.arrayBuffer()));
+          assert.deepEqual(Buffer.from(await local.slides[0].asset.arrayBuffer()),Buffer.from(await prepared.slides[0].asset.arrayBuffer()));
+          assert.equal(local.slides[1].text,"Второй кадр");
+        }
       }else{
         assert.equal(action,"feedConfirm");
         await sync();
         const state=await account.deviceSpace(profile);
         assert.equal(state.moments[key].story,n===0?"":secret);
+        if(series&&n===0)await assert.rejects(readStory(profile,to,firstAsset,false,ctrl.signal));
         if(n===0)assert.equal(state.responses[key],undefined);
         else assert.deepEqual(state.responses[key].replies,[note(n)]);
         assert(!JSON.stringify(state).includes(note(2-n)));
       }
       assert.equal(await account.exportCard(other),untouched);
       assert(!JSON.stringify([...storage]).includes("Только автору"));
-      output({checked:true,isolated:true});
+      output({checked:true,isolated:true,...(series?{series:true}:{}),...(series&&action==="feedRemove"?{archive:true}:{})});
       continue;
     }
     if(action==="checkStory"||action==="checkPrivate"){

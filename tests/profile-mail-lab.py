@@ -261,7 +261,17 @@ async def main(stack):
             continue
         if cfg.get("dialogs"):
             assert discover and not chain and message["index"] in adjacent
-            if cfg.get("media"):
+            if cfg.get("series"):
+                assert action in ("feedPublish","feedAnswer","feedCollect","feedRemove","feedConfirm")
+                message["series"]=True
+                if action=="feedPublish" and message["index"]==0:
+                    def frame(args):
+                        return enc(subprocess.check_output(["ffmpeg","-v","error",*args.split(), "pipe:1"],timeout=25))
+                    samples=dict(png=frame("-f lavfi -i testsrc=s=80x80:r=1 -frames:v 1 -threads 1 -c:v png -f image2pipe"),
+                                 music=frame("-f lavfi -i aevalsrc=0.1*sin(440*PI*t)+0.1*sin(660*PI*t) -t 3 -metadata title=fixture-private -c:a libopus -f ogg"))
+                    if fast:samples["circle"]=frame("-f lavfi -i testsrc2=s=320x240:r=24 -f lavfi -i sine -t 1 -c:a libopus -c:v libvpx -metadata title=fixture-private -f webm")
+                    message["samples"]=samples
+            elif cfg.get("media"):
                 assert action in ("sendMedia","playMedia","checkStory","checkPrivate")
                 if action=="sendMedia":
                     def sample(args,data=None):

@@ -1,3 +1,4 @@
+import {blankSlide} from "./storySeries";
 import {prepareMessage,transcribe} from "../security/cdr";
 import {enqueue,setPrefs,packet} from "./dialog";
 import {captureChannels,captureFile,captureLink,chunk} from "./deviceContent";
@@ -343,6 +344,39 @@ describe("Локальная медиатека",()=>{
 });
 
 describe("Личная медиатека",()=>{
+  it("архив отделён от другого профиля, сохраняется после входа и проверяет порядок частей",async()=>{
+    const a=client();
+    await a.register(opts);
+    const lock=new AbortController();
+    vi.spyOn(accountService,"uploadSignal").mockReturnValue(lock.signal);
+    const raw=new TextEncoder().encode("OggS"+"x".repeat(535000));
+    const batch=vi.fn().mockImplementation(async()=>[raw.slice().buffer]);
+    vi.spyOn(nativeRecords,"workspaceRecords").mockReturnValue({linuxSites:true,batch});
+    const track=await prepareMessage(new Blob([raw]),"voice");
+    const draft={slides:[{...blankSlide(),text:"Только у меня"}],track,volume:32,melody:0};
+    const stored=await a.storyArchive("fast",{op:"add",draft,status:"Песня"});
+    const key=stored.items[0].id;
+    const read=()=>a.storyArchive("fast",{op:"read",id:key});
+    const slots=[...fake.keys()].filter(k=>k.startsWith("altnet.stories.")&&k.includes(key));
+    expect(slots).toHaveLength(2);
+    expect(JSON.stringify([...fake])).not.toMatch(/Только у меня|Песня|OggS/);
+    const first=fake.get(slots[0])!;
+    fake.set(slots[0],fake.get(slots[1])!);
+    await expect(read()).rejects.toThrow();
+    fake.set(slots[0],first);
+    current="anon";
+    await expect(read()).rejects.toThrow();
+    expect((await a.storyArchive("anon")).items).toHaveLength(0);
+    current="fast";a.lock();await expect(read()).rejects.toThrow();
+    await a.unlock(password);
+    const restored=(await read()).opened!;
+    expect(restored.track?.size).toBe(raw.length);
+    expect(restored.slides[0].text).toBe("Только у меня");
+    await a.storyArchive("fast",{op:"remove",id:key});
+    expect(slots.some(k=>fake.has(k))).toBe(false);
+    await expect(read()).rejects.toThrow();
+    await expect(a.storyArchive("fast",{op:"add",draft:{...draft,track:new File(["OggS"],"raw")},status:""})).rejects.toThrow();
+  });
   it.each(["anon","fast"] as Profile[])("два согласия, докачка, отзыв согласия и обновление набора · %s",async route=>{
     const a=client(),b=client();
     await a.register(opts);await join(a,b);

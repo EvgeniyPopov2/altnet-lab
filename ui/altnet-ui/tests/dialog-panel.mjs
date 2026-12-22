@@ -14,7 +14,7 @@ for(const engine of [chromium,firefox]){
     const page=await browser.newPage({locale:"ru-RU",viewport:{width:1120,height:840}});
     const errors=[];
     page.on("console",m=>{if(m.type()==="error")console.log(m.text().slice(0,100));});
-    page.on("requestfailed",r=>console.log("failed",r.url().slice(0,85)));
+    page.on("requestfailed",r=>console.log("failed",r.resourceType(),r.failure()?.errorText,r.url().split(":")[0]));
     page.on("pageerror",e=>{errors.push(e.name);console.log(e.message.slice(0,120),e.stack?.slice(0,220));});
     await page.route("**/*",route=>{
       const url=new URL(route.request().url()),name=url.pathname.slice(1);
@@ -61,6 +61,41 @@ for(const engine of [chromium,firefox]){
     await page.locator(".story-sheet .story-row").first().click();
     await click("Убрать историю");await click("Подтвердить очистку");
     await check(()=>document.querySelector(".story-sheet")?.innerText.includes("Очистка в очереди"));
+    await click("Создать");
+    await page.locator(".story-members input").check();
+    await click("Серия · текст, музыка и стикеры");
+    await page.getByLabel("Текст истории").fill("Вечер на волне");
+    await page.locator(".reel-tools summary").click();
+    await page.locator(".reel-picker button").nth(1).click();
+    await page.locator(".reel-tools summary").click();
+    await page.getByLabel("Музыка серии").selectOption("1");
+    await click("Добавить кадр");
+    await page.getByLabel("Текст истории").fill("Слушаем вместе");
+    await click("Кадр левее");
+    await click("Кадр правее");
+    await click("Редактировать кадр 1");
+    await page.locator(".reel-archive input").check();
+    await page.locator(".reel-frame").evaluate(el=>el.scrollIntoView({block:"center"}));
+    await snap(".story-sheet","composer");
+    await click("Поделиться");
+    await check(()=>document.querySelector(".story-sheet")?.innerText.includes("Архив сохранён"));
+    assert.equal(await page.locator(".story-sheet [role=alert]").count(),0,await page.locator(".story-sheet").innerText());
+    await page.locator(".story-sheet .story-row").first().click();
+    await check(()=>document.querySelector(".reel-stamp")?.naturalWidth>0);
+    await snap(".story-sheet","series");
+    await click("Смотреть · 1/2");
+    await check(()=>document.querySelector(".reel-player audio")?.currentTime>0);
+    await click("Следующий кадр");
+    await check(()=>document.querySelector(".reel-title")?.innerText==="Слушаем вместе");
+    await click("Убрать историю");await click("Подтвердить очистку");
+    await click("Архив");
+    await page.locator(".reel-history .story-row").click();
+    await check(()=>document.querySelector(".reel-title")?.innerText==="Вечер на волне");
+    await click("Следующий кадр");
+    await snap(".story-sheet","archive");
+    await click("Удалить из архива");
+    await click("Подтвердить удаление");
+    await check(()=>document.querySelector(".reel-history")?.innerText.includes("0 из 40"));
     await click("Закрыть истории");
     await page.locator('button[title="Эмодзи"]').click();
     await page.getByLabel("Поиск эмодзи").fill("ракета");
@@ -131,6 +166,17 @@ for(const engine of [chromium,firefox]){
     await click("Очистить");
     await check(()=>document.body.innerText.includes("Очистка в очереди"));
     await page.locator(".dm-studio summary").click();
+    await page.locator('.dm-studio input[type="file"]').setInputFiles("src/screens/SiteBuilder/template-assets/animals.jpg");
+    await click("Выделить объект");
+    await check(()=>document.querySelector('[data-stamp-object="photo"]'));
+    const photo=await page.locator(".stamp-editor canvas").evaluate(el=>{
+      const ctx=el.getContext("2d");
+      const alpha=(x,y)=>ctx.getImageData(el.width*x,el.height*y,1,1).data[3];
+      return [alpha(.48,.35),alpha(.06,.3),alpha(.82,.92)];
+    });
+    assert.ok(photo[0]>220&&photo[1]===0&&photo[2]===0,"object and background on photo");
+    await snap(".stamp-editor","photo");
+    await page.locator(".stamp-editor").getByRole("button",{name:"Отмена",exact:true}).click();
     const art=await readFile("src/components/identity/stickers/bitty-1.webp");
     const composite=await page.evaluate(async data=>{
       const c=document.createElement("canvas");c.width=280;c.height=280;
@@ -139,6 +185,18 @@ for(const engine of [chromium,firefox]){
       return c.toDataURL().split(",")[1];
     },Array.from(art));
     await page.locator('.dm-studio input[type="file"]').setInputFiles({name:"test.png",mimeType:"image/png",buffer:Buffer.from(composite,"base64")});
+    await click("Выделить объект");
+    await check(()=>document.querySelector(".stamp-editor canvas")?.getContext("2d").getImageData(0,0,1,1).data[3]===0);
+    const kept=await page.locator(".stamp-editor canvas").evaluate(el=>{
+      const data=el.getContext("2d").getImageData(0,0,el.width,el.height).data;
+      let kept=0;
+      for(let i=3;i<data.length;i+=4)if(data[i]>128)kept++;
+      return kept/data.length*4;
+    });
+    assert.ok(kept>.18&&kept<.55,"subject area "+kept);
+    await snap(".stamp-editor","subject");
+    await page.locator('[title="Сбросить"]').click();
+    await click("По цвету");
     await click("Убрать фон");
     const corner=()=>page.locator(".stamp-editor canvas").evaluate(el=>Array.from(el.getContext("2d").getImageData(0,0,1,1).data));
     await check(()=>document.querySelector(".stamp-editor canvas")?.getContext("2d").getImageData(0,0,1,1).data[3]===0);

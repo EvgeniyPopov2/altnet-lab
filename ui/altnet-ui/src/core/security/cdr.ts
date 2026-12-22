@@ -208,6 +208,8 @@ async function processMedia(file:Blob,kind:MediaKind|"transcribe"){
       "Не удалось завершить проверку. Проверьте профиль и базы ClamAV.");
   }finally{if(value.byteLength)new Uint8Array(value).fill(0);}
 }
+const storyReady=new WeakSet<File>();
+export function checkedStory(file:File){if(!storyReady.has(file))return false;requireCleanAttachment(file);return true;}
 export async function prepareMessage(file:Blob,kind:MediaKind){
   if(!isMedia(kind))throw Error();
   const {result,session}=await processMedia(file,kind);
@@ -215,7 +217,7 @@ export async function prepareMessage(file:Blob,kind:MediaKind){
   checkMedia(kind,result);
   const clean=new File([result],"altnet."+extension(kind),{type:mediaTypes[kind],lastModified:0});
   documentSessions.set(clean,session);
-  ready.add(clean);
+  ready.add(clean);storyReady.add(clean);
   return clean;
 }
 // Пересборка PNG и локальная проверка нужны также до публикации истории.
@@ -232,7 +234,7 @@ export async function storyPicture(file:File){
     if(!(result instanceof ArrayBuffer)||result.byteLength<32||result.byteLength>DEFAULT_MAX_UPLOAD_BYTES||
        new DataView(result).getUint32(0)!==0x89504e47)throw new CdrError("BLOCKED","Проверка фото не пройдена.");
     const clean=new File([result],"story.png",{type:"image/png",lastModified:0});
-    ready.add(clean);documentSessions.set(clean,session);
+    ready.add(clean);documentSessions.set(clean,session);storyReady.add(clean);
     return clean;
   }finally{if(value.byteLength)new Uint8Array(value).fill(0);}
 }

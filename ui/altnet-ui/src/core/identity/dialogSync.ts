@@ -1,8 +1,10 @@
 import {accountService as account,type Profile} from "./accountService";
 import {fileDigest} from "./attachmentCrypto";
+import {assets,checkDesign,type Reel,type Draft,type Asset} from "./storySeries";
+import {checkedStory,prepareMessage,storyPicture} from "../security/cdr";
 import {random} from "./accountCrypto";
 import {fileTransfer,helperDevices} from "./fileTransfer";
-import {respond,type AudienceRights,enqueue,momentKey,shareMoment,packet,receive,setPrefs,type StoryAsset,type Pair,type Action,type Preferences} from "./dialog";
+import {respond,type AudienceRights,enqueue,momentKey,shareMoment,packet,receive,setPrefs,type Pair,type Action,type Preferences} from "./dialog";
 import type {ReadSlots} from "./rangeReader";
 
 export const wakeDialog="altnet:dialog-ready";
@@ -12,27 +14,66 @@ export async function post(profile:Profile,to:Pair,action:Action){
   check();
   window.dispatchEvent(new CustomEvent(wakeDialog,{detail:to.device}));
 }
-export async function publishStory(profile:Profile,to:Pair,status:string,story:string,file?:File,signal=account.uploadSignal(),rights:AudienceRights={react:true,reply:true},expected?:number){
+export async function prepareSeries(profile:Profile,input:Draft,signal:AbortSignal){
+  const {melody,volume}=input;
+  const draft:Draft={slides:[],melody,volume};
+  if(input.slides.length<1||input.slides.length>8)throw Error();
+  let total=0;
+  async function clean(file:File,audio=false){
+    signal.throwIfAborted();
+    if((total+=file.size)>32*1024*1024||file.size>10*1024*1024)throw Error("Превышен размер серии.");
+    const kind=audio?"voice":file.type==="video/webm"?"circle":"png";
+    if(kind==="circle"&&profile!=="fast")throw Error();
+    if(checkedStory(file))return file;
+    return kind==="png"?storyPicture(file):prepareMessage(file,kind);
+  }
+  for(const {asset,...props} of input.slides){
+    const row={...props,text:props.text.trim()};
+    checkDesign(row);
+    if(!row.text&&!asset&&!row.sticker)throw Error("Пустой кадр.");
+    draft.slides.push({...row,...(asset?{asset:await clean(asset)}:{})});
+  }
+  if(input.track)draft.track=await clean(input.track,true);
+  signal.throwIfAborted();
+  return draft;
+}
+export async function publishStory(profile:Profile,to:Pair,status:string,story:string,file?:File,signal=account.uploadSignal(),rights:AudienceRights={react:true,reply:true},expected?:number,draft?:Draft){
   const {check}=account.fileContact(profile,to.contact,to.device);
   const old=(await account.deviceSpace(profile)).moments[momentKey(to,true)];
   if(expected!==undefined&&expected!==old?.issued)throw Error();
   const kind=file?.type==="video/webm"?"circle":"png";
   if(file&&kind==="circle"&&profile!=="fast")throw Error();
-  const link=file||old?.asset?fileTransfer(profile,to.contact,to.device,signal,"dm-story"):undefined;
-  const asset=file?await link!.postStory(file,kind):undefined;
+  const link=draft?.track||draft?.slides.some(x=>x.asset)||file||assets(old).length?fileTransfer(profile,to.contact,to.device,signal,"dm-story"):undefined;
+  const staged:Asset[]=[];
   try{
+    const asset=file?await link!.postStory(file,kind):undefined;
+    if(asset)staged.push(asset);
+    let series:Reel|undefined;
+    if(draft){
+      series={slides:[],melody:draft.melody,volume:draft.volume};
+      for(const {asset:src,...design} of draft.slides){
+        signal.throwIfAborted();check();
+        const value=src?await link!.postStory(src,src.type==="video/webm"?"circle":"png",true):undefined;
+        if(value)staged.push(value);
+        series.slides.push({...design,...(value?{asset:value}:{})});
+      }
+      if(draft.track){
+        series.track=await link!.postStory(draft.track,"voice",true);
+        staged.push(series.track);
+      }
+    }
     await account.deviceSpace(profile,s=>{
       signal.throwIfAborted();check();
       const current=s.moments?.[momentKey(to,true)];
       if(current&&current.issued+86400000>Date.now()&&current.issued!==old?.issued)throw Error();
-      shareMoment(s,to,status,story,asset,rights);
+      shareMoment(s,to,status,series?.slides[0]?.text??story,asset,rights,series);
     });
   }catch(e){
-    if(asset)await link!.forget(asset.id).catch(()=>{});
+    for(const x of staged)await link!.forget(x.id).catch(()=>{});
     throw e;
   }
   window.dispatchEvent(new CustomEvent(wakeDialog,{detail:to.device}));
-  if(old?.asset)await link!.forget(old.asset.id).catch(()=>{});
+  for(const x of assets(old))await link!.forget(x.id).catch(()=>{});
 }
 
 export async function respondToStory(profile:Profile,to:Pair,token:string,change:{reply:string}|{reaction:string}){
@@ -40,11 +81,11 @@ export async function respondToStory(profile:Profile,to:Pair,token:string,change
   await account.deviceSpace(profile,s=>{check();respond(s,to,token,change);});
   window.dispatchEvent(new CustomEvent(wakeDialog,{detail:to.device}));
 }
-export async function readStory(profile:Profile,to:Pair,asset:StoryAsset,mine:boolean,signal:AbortSignal){
+export async function readStory(profile:Profile,to:Pair,asset:Asset,mine:boolean,signal:AbortSignal){
   const guard=async()=>{
     signal.throwIfAborted();
     const m=(await account.deviceSpace(profile)).moments[momentKey(to,mine)];
-    if(m?.asset?.id!==asset.id||m.asset.kind!==asset.kind||m.issued+86400000<=Date.now()||
+    if(!m||!assets(m).some(x=>x.id===asset.id&&x.kind===asset.kind)||m.issued+86400000<=Date.now()||
        asset.kind==="circle"&&profile!=="fast")throw Error();
   };
   await guard();

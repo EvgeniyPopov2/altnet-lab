@@ -6,6 +6,7 @@ import {changeKeeper,hello,keeperFor,makeMirror,mirrorReady,receiveMirror,sentMi
 import {captureChannels,linkedFile} from "./deviceContent";
 import {linkedReader,type Descriptor} from "./attachmentCrypto";
 import {directory,readAnnouncement,readMemberships,type Membership} from "../communities/directory";
+import {storyArchive,type ArchiveChange} from "./storyArchive";
 import {editMotion} from "./motionShelf";
 import {editShelf,emptyShelf,readShelf,type Shelf,type Change as MovieChange} from "../sites/movieShelf";
 import { airRequest, type AirEndpoint, type AirMember, type AirInvite } from "../rtc/contactAir";
@@ -1100,6 +1101,17 @@ export class AccountService {
     return file;
   }
   // Передача другим устройствам требует отдельного разрешения на обоих концах.
+  async storyArchive(profile:Profile,change?:ArchiveChange){
+    checkProfile(profile);
+    const signal=this.begin(),session=this.requireLive().session;
+    const check=()=>{
+      this.guard(signal);
+      if(this.requireLive().session!==session||this.syncProfile()!==profile)throw Error(closed);
+    };
+    const work=this.shelfWrites.then(()=>{check();return storyArchive(session,profile,this.spaceStore??window.localStorage,check,change);});
+    this.shelfWrites=work.then(()=>{},()=>{});
+    return work;
+  }
   async motionShelf(profile:Profile,change?:import("./motionShelf").MotionChange){
     checkProfile(profile);
     const signal=this.begin();

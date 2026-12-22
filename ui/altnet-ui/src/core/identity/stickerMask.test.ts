@@ -1,3 +1,4 @@
+import {subject} from "./subject";
 import {it,expect} from "vitest";
 import {brush,alphaOf,cutBackground,trimMask} from "./stickerMask";
 import {icons,findEmoji,initialEmoji,changeEmoji} from "./emoji";
@@ -18,6 +19,20 @@ it("границы, изолированный остров того же цве
   expect(()=>trimMask(new Uint8ClampedArray(4),2)).toThrow();
   expect(()=>cutBackground(p,mask,20,99)).toThrow();
   expect(()=>cutBackground({...p,data:data.fill(255)},mask,50)).toThrow();
+});
+it("на градиентном фоне выбирает большую фигуру или указанную вторую",()=>{
+  const data=new Uint8ClampedArray(96*64*4),frame={data,width:96,height:64};
+  for(let y=0;y<64;y++)for(let x=0;x<96;x++){
+    const inside=x>=26&&x<70&&y>=10&&y<54;
+    data.set(inside?[230,50,80,255]:x>74&&x<90&&y>20&&y<40?[248,219,24,255]:[12+x,100+y,180,255],(y*96+x)*4);
+  }
+  const first=subject(frame),second=subject(frame,30*96+83);
+  expect(first[30*96+43]).toBe(255);
+  expect(first[30*96+83]).toBe(0);
+  expect(first[400]).toBe(0);
+  expect(second[30*96+83]).toBe(255);
+  expect(second[30*96+43]).toBe(0);
+  expect(()=>subject(frame,0)).toThrow();
 });
 it("поиск, группы, недавние, избранное, варианты эмодзи",()=>{
   let prefs=initialEmoji();

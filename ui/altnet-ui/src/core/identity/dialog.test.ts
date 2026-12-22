@@ -1,3 +1,4 @@
+import {blankSlide,type Reel} from "./storySeries";
 import {describe,it,expect} from "vitest";
 import {respond,activeResponses,shareMoment,momentKey,liveMoments,channel,dialogView,enqueue,packet,receive,timeline,setPrefs} from "./dialog";
 import {bytes,fromBytes,random,keypair} from "./accountCrypto";
@@ -13,6 +14,21 @@ const wire=(s:Space,local=a,peer=b)=>packet(view(s,local),local.device,peer)!;
 const pull=(s:Space,data:Uint8Array)=>receive(s,b.device,a,data);
 const ack=(s:Space,data:Uint8Array)=>receive(s,a.device,b,data);
 describe("Проверенные личные сообщения",()=>{
+  it("серия связана с парой и не принимает произвольные поля или внешние медиа",()=>{
+    const s=make(),r=make(),key=momentKey(b,true);
+    const slide={...blankSlide(),text:"Один",sticker:"bitty-1"};
+    const series:Reel={slides:[slide,{...slide,text:"Два"}],volume:55,melody:1};
+    shareMoment(s,b,"","Один",undefined,{react:true,reply:true},series);
+    const current=s.moments![key],send=(value:Reel)=>pull(r,packet([],a.device,b,{...current,series:value})!);
+    for(const bad of [{...slide,sticker:"https://bad.invalid"},{...slide,x:101},{...slide,seconds:-2},{...slide,url:"https://bad.invalid"},{...slide,text:"Один\u202e"}]){
+      expect(()=>send({...series,slides:[bad]})).toThrow();
+    }
+    expect(()=>send({...series,slides:Array(9).fill(slide)})).toThrow();
+    expect(()=>send({...series,volume:101})).toThrow();
+    send(series);
+    expect(r.moments![momentKey(a,false)].series).toEqual(series);
+    expect(liveMoments(r,current.issued+86400000)).toEqual({});
+  });
   it("повтор при потере квитанции и перезапуск не дублируют сообщение",()=>{
     const s=make(),r=make(),id=random();
     send(s,"Один",id);send(s,"Один",id);

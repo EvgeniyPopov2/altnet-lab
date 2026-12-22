@@ -1,11 +1,11 @@
 import {useEffect,useRef,useState} from "react";
-import {CircleDashed,ImagePlus,Play,X,Send,LockKeyhole} from "lucide-react";
+import {CircleDashed,Play,Send,LockKeyhole} from "lucide-react";
 import {accountService,type Profile} from "../../core/identity/accountService";
 import {reactions,momentKey,type Pair,type Moment,type StoryAsset} from "../../core/identity/dialog";
-import {publishStory,readStory,respondToStory} from "../../core/identity/dialogSync";
-import {CdrError} from "../../core/security/cdr";
+import {readStory,respondToStory} from "../../core/identity/dialogSync";
+import Composer from "./StoryComposer";
 import {useReplica} from "./useReplica";
-import MessageRecorder from "./MessageRecorder";
+import {Player} from "./StoryPlayer";
 
 type Target={profile:Profile;to:Pair;name:string};
 function Media({profile,to,asset,mine}:{profile:Profile;to:Pair;asset:StoryAsset;mine:boolean}){
@@ -70,7 +70,8 @@ export function StoryDiscussion({profile,to,value,mine}:Omit<Target,"name">&{val
 export function StoryBody({profile,to,value,mine=false}:Omit<Target,"name">&{value:Moment;mine?:boolean}){
   return <>
     {value.asset&&<Media key={value.asset.id} asset={value.asset} profile={profile} to={to} mine={mine}/>}
-    {value.story&&<p dir="auto">{value.story}</p>}
+    {value.series&&<Player key={value.issued} series={value.series} load={(asset,signal)=>readStory(profile,to,asset,mine,signal)}/>}
+    {!value.series&&value.story&&<p dir="auto">{value.story}</p>}
     <small>До {new Date(value.issued+86400000).toLocaleString("ru-RU")}</small>
     <StoryDiscussion key={value.issued} profile={profile} to={to} value={value} mine={mine}/>
   </>;
@@ -83,70 +84,8 @@ export function StoryCard({profile,to,name,value,mine=false}:Target&{value:Momen
   </details>;
 }
 export function StoryEditor({profile,to,name,mine,done,audience,onBusy}:Target&{mine?:Moment;audience?:Pair[];onBusy?:(busy:boolean)=>void;done:(text:string)=>void}){
-  const [react,allowReact]=useState(mine?.access?.react??true),[reply,allowReply]=useState(mine?.access?.reply??true);
-  const [progress,step]=useState("");
-  const [file,choose]=useState<File>(),[busy,wait]=useState(false),[error,hint]=useState("");
-  const input=useRef<HTMLInputElement>(null),job=useRef<AbortController|null>(null);
-  const existing=mine&&(mine.asset||mine.story||mine.status);
-  useEffect(()=>()=>job.current?.abort(),[]);
-  function attach(item?:File){
-    if(item&&(!item.size||item.size>10485760||!["image/png","image/jpeg","image/webp",...(profile==="fast"?["video/webm"]:[])].includes(item.type))){
-      hint("Проверьте формат и размер файла. Максимум 10 МиБ.");return;
-    }
-    choose(item);hint("");
-  }
-  async function submit(status:string,story:string,picture?:File){
-    if(job.current)return;
-    const ctl=new AbortController();
-    const lock=accountService.uploadSignal();
-    lock.throwIfAborted();
-    lock.addEventListener("abort",()=>ctl.abort(),{once:true,signal:ctl.signal});
-    job.current=ctl;wait(true);hint("");onBusy?.(true);
-    try{
-      const peers=audience??[to];
-      const failed:string[]=[];
-      for(const [index,peer] of peers.entries()){
-        ctl.signal.throwIfAborted();
-        if(audience)step((index+1)+" / "+peers.length);
-        try{await publishStory(profile,peer,status,story,picture,ctl.signal,{react,reply});}
-        catch(e){if(!audience)throw e;failed.push(peer.device.slice(0,6));}
-      }
-      if(ctl.signal.aborted)return;
-      if(failed.length){hint("В очереди "+(peers.length-failed.length)+" из "+peers.length+". Не удалось добавить устройства "+failed.join(", ")+".");return;}
-      done(audience?"В очереди · устройств "+peers.length:status.trim()||story.trim()||picture?"Обновление в очереди · 24 часа":"Очистка в очереди");
-    }catch(e){if(!ctl.signal.aborted)hint(e instanceof CdrError?e.message:"Не удалось обновить историю. Проверьте файл, соединение и профиль.");}
-    finally{ctl.abort();wait(false);job.current=null;onBusy?.(false);step("");}
-  }
   return <>
-    {existing&&<StoryCard profile={profile} to={to} name={name} value={mine} mine/>}
-    <form className="dm-story dm-maker" onSubmit={e=>{
-      e.preventDefault();const form=new FormData(e.currentTarget);
-      const status=String(form.get("status")??""),story=String(form.get("story")??"");
-      if(!status.trim()&&!story.trim()&&!file){hint("Добавьте статус, текст или файл.");return;}
-      void submit(status,story,file);
-    }}>
-      <header><CircleDashed size={20}/><strong>{audience?"Выбрано устройств · "+audience.length:"Для "+name}</strong><b>24 часа</b></header>
-      <input placeholder="Статус" aria-label="Статус" name="status" defaultValue={mine?.status} maxLength={64} disabled={busy}/>
-      <textarea placeholder="Что нового?" aria-label="Текст истории" name="story" rows={3} defaultValue={mine?.story} maxLength={500} disabled={busy}/>
-      <input type="file" aria-label="Медиа истории" hidden ref={input} accept={"image/png,image/jpeg,image/webp"+(profile==="fast"?",video/webm":"")}
-        onChange={e=>{attach(e.target.files?.[0]);e.target.value="";}}/>
-      <div className="dm-options">
-        {file?<button type="button" onClick={()=>attach()} disabled={busy}><X size={15}/>{file.type==="video/webm"?"Видео":"Фото"} · {Math.ceil(file.size/1024)} КиБ</button>:<>
-          <button type="button" disabled={busy} onClick={()=>input.current?.click()}><ImagePlus size={16}/> {profile==="fast"?"Фото или видео":"Фото"}</button>
-          {profile==="fast"&&<MessageRecorder profile={profile} busy={busy} pick={attach} videoOnly/>}
-        </>}
-      </div>
-      <small>До 10 МиБ.{profile==="fast"?" Видео WebM с голосом до минуты, квадрат по центру.":""} Только выбранным устройствам. Получатель может сохранить копию.</small>
-      <div className="story-rights">
-        <label><input type="checkbox" checked={react} disabled={busy} onChange={e=>allowReact(e.target.checked)}/>Реакции</label>
-        <label><input type="checkbox" checked={reply} disabled={busy} onChange={e=>allowReply(e.target.checked)}/>Ответы</label>
-      </div>
-      {mine?.asset&&<small>Новая история заменит прежнюю вместе с файлом.</small>}
-      <div className="dm-options">
-        <button type="submit" disabled={busy||audience?.length===0}>{busy?progress||"Сохраняем…":"Поделиться"}</button>
-        {existing&&<button type="button" disabled={busy} onClick={()=>void submit("","")}>Очистить</button>}
-      </div>
-      {error&&<small role="alert">{error}</small>}
-    </form>
+    {mine&&(mine.asset||mine.story||mine.status||mine.series)&&<StoryCard profile={profile} to={to} name={name} value={mine} mine/>}
+    <Composer {...{profile,to,name,mine,done,audience,onBusy}}/>
   </>;
 }

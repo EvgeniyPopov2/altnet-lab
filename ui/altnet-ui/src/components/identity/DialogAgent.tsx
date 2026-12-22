@@ -39,7 +39,7 @@ export function DialogList({profile,contacts,search,children}:{profile:Profile;c
   });
   const current=tab.startsWith("f:")&&!folders.has(tab)?"*":tab;
   return <>
-    {contacts.length>0&&<StoryFeed profile={profile}/>}
+    <StoryFeed key={profile} profile={profile}/>
     {contacts.length>0&&<div className="dm-folders">
       {["*",...folders,"arch"].map(f=><button key={f} type="button" aria-pressed={current===f} onClick={()=>select(f)}>
         {f==="*"?"Чаты":f==="arch"?"Архив":f.slice(2)}</button>)}

@@ -1,10 +1,10 @@
 import {accountService} from "../../core/identity/accountService";
-import {cdrSanitizeUpload,storyPicture} from "../../core/security/cdr";
+import {checkedStory,cdrSanitizeUpload,storyPicture} from "../../core/security/cdr";
 import {workspaceRecords} from "../../core/nativeWorkspaceRecords";
 export async function sourceImage(file:File){
   const signal=accountService.uploadSignal();
   if(!["image/png","image/jpeg","image/webp"].includes(file.type))throw Error();
-  const checked=workspaceRecords()?.linuxSites?await storyPicture(file):(await cdrSanitizeUpload(file)).file;
+  const checked=checkedStory(file)?file:workspaceRecords()?.linuxSites?await storyPicture(file):(await cdrSanitizeUpload(file)).file;
   signal.throwIfAborted();
   const bitmap=await createImageBitmap(checked);
   try{

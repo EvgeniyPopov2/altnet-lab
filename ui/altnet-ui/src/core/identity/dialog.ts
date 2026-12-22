@@ -1,5 +1,6 @@
 /** One append-only stream per authenticated device pair. Never send another device's replica. */
 import {bytes,fields,fromBytes,random,requireValue} from "./accountCrypto";
+import {checkSeries,type Reel,type Picture} from "./storySeries";
 import {catalog} from "./stickerCatalog";
 import {validId} from "../mail/letter";
 import type {Space} from "./deviceSpace";
@@ -78,17 +79,18 @@ export function enqueue(s:Space,origin:string,to:Pair,action:Action,id=random())
   requireValue(authorized(lines,true,event),"Ответьте с исходного устройства или отправьте новое сообщение.");
   write(s,{origin,contact:to.contact,device:to.device,sent:true,ack:false,event});
 }
-export type StoryAsset={id:string;kind:"png"|"circle"};
+export type StoryAsset=Picture;
 export type AudienceRights={react:boolean;reply:boolean};
-export type Moment={issued:number;status:string;story:string;asset?:StoryAsset;access?:AudienceRights&{token:string}};
+export type Moment={issued:number;status:string;story:string;asset?:StoryAsset;series?:Reel;access?:AudienceRights&{token:string}};
 export type Feedback={token:string;rev:number;reaction:string;replies:string[]};
 export type StoryState={responses?:Record<string,Feedback>;hiddenStories?:string[];viewedStories?:Record<string,number>};
-export const visibleStory=(m?:Moment,now=Date.now())=>!!(m&&m.issued+86400000>now&&(m.asset||m.status||m.story));
+export const visibleStory=(m?:Moment,now=Date.now())=>!!(m&&m.issued+86400000>now&&(m.series||m.asset||m.status||m.story));
 export type Moments=Record<string,Moment>;
 const day=86400000;
 export const momentKey=(p:Pair,mine:boolean)=>(mine?"s":"r")+":"+p.contact+":"+p.device;
 function checkMoment(value:Moment,now:number){
-  fields(value,["issued","status","story",...("asset" in value?["asset"]:[]),...("access" in value?["access"]:[])]);
+  fields(value,["issued","status","story",...("asset" in value?["asset"]:[]),...("access" in value?["access"]:[]),...("series" in value?["series"]:[])]);
+  if("series" in value){requireValue(!value.asset&&!!value.access,fail);checkSeries(value.series!);requireValue(value.story===value.series!.slides[0].text,fail);}
   if("access" in value){
     fields(value.access,["react","reply","token"]);
     requireValue(rid(value.access!.token)&&typeof value.access!.react==="boolean"&&typeof value.access!.reply==="boolean",fail);
@@ -100,10 +102,10 @@ function checkMoment(value:Moment,now:number){
   requireValue(seq(value.issued)&&value.issued<=now+60000&&typeof value.status==="string"&&value.status.length<=64&&
     typeof value.story==="string"&&value.story.length<=500&&!/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(value.status+value.story),fail);
 }
-export function shareMoment(s:Space,to:Pair,status:string,story:string,asset?:StoryAsset,rights?:AudienceRights){
+export function shareMoment(s:Space,to:Pair,status:string,story:string,asset?:StoryAsset,rights?:AudienceRights,series?:Reel){
   const k=momentKey(to,true),now=Date.now();
   const value={issued:Math.max(now,(s.moments?.[k]?.issued??0)+1),status:status.trim(),story:story.trim(),...(asset?{asset}:{}),
-    ...(rights&&(status.trim()||story.trim()||asset)?{access:{react:rights.react,reply:rights.reply,token:random()}}:{})};
+    ...(series?{series}:{}),...(rights&&(status.trim()||story.trim()||asset||series)?{access:{react:rights.react,reply:rights.reply,token:random()}}:{})};
   checkMoment(value,now);
   (s.moments??={})[k]=value;
   delete s.responses?.[k];
