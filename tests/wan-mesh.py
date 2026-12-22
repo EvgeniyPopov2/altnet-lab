@@ -50,7 +50,19 @@ async def connect(cfg,root,stack,check_job,stage,six=False,independent=None):
         raise TimeoutError()
     await asyncio.sleep(2)
     if tor.poll() is not None:raise RuntimeError()
-    job=await slot("config")
+    if independent is not None:
+        # Каждый клиент сначала получает тот же ответ через свою закрытую
+        # точку. Иначе Yggdrasil может уйти в длительное ожидание нового
+        # подключения ещё до готовности Tor и публикации дескриптора.
+        async def ready(entry,port):
+            reply=await asyncio.to_thread(exchange,dict(entry,control_port=port),"config",None,230)
+            stage("authenticated isolated entry "+str(1 if port==19052 else 2))
+            return reply
+        job,other=await asyncio.gather(ready(cfg,19052),ready(cfg["backup"],19051))
+        assert other==job and independent["primary"].poll() is None
+        paths.reverse()
+    else:
+        job=await slot("config")
     stage("authenticated control channel")
     # Сначала пробуем вход, который уже ответил на запрос конфигурации.
     # Ключи обоих пиров остаются привязаны к своим адресам.
