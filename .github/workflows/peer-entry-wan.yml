@@ -1,0 +1,42 @@
+name: AltNet invitation and Yggdrasil standby on isolated WAN
+on:
+  push:
+    branches: ['qa/peer-entry-20261222-*']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Fetch signed packages, without installing network services
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          mkdir keeper-deps
+          # Do not let unrelated third-party package feeds hold up the participant.
+          opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+          if grep -Eq '^deb .*ubuntu.*jammy' /etc/apt/sources.list; then opts+=(-o Dir::Etc::sourceparts=-); fi
+          sudo apt-get "${opts[@]}" update -qq
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends python3-cryptography python3-nacl libopus0 libevent-2.1-7 iproute2
+          apt-get "${opts[@]}" download tor yggdrasil
+          for pkg in tor_*.deb yggdrasil_*.deb; do dpkg-deb -x "$pkg" keeper-deps; done
+          keeper-deps/usr/sbin/tor --version
+          keeper-deps/usr/sbin/yggdrasil -version
+          test ! -e /usr/sbin/yggdrasil
+          sudo install -m 755 keeper-deps/usr/sbin/yggdrasil /usr/sbin/yggdrasil
+      - name: Build temporary profile with the AltNet account code
+        working-directory: ui/altnet-ui
+        run: |
+          set -eu
+          npm ci --ignore-scripts --no-audit --no-fund
+          node_modules/.bin/esbuild tests/peer-wan-identity.mjs --platform=node --format=esm --bundle --outfile="$RUNNER_TEMP/identity.mjs"
+          /usr/bin/python3 -IB ../../tests/test-peer-exchange.py
+          /usr/bin/python3 -IB ../../tests/test-fast-profile.py
+      - name: Join over node2 and prove bidirectional delivery after switching to node3
+        env:
+          PEER_INVITE: ${{ secrets.ALTNET_PEER_ENTRY_20261222 }}
+        run: /usr/bin/python3 -IBu tests/peer-wan-ubuntu.py

@@ -22,6 +22,11 @@ token=secrets.token_urlsafe(32)
 
 
 def valid(slot,value):
+    if slot=="confirm":
+        return isinstance(value,str) and bool(re.fullmatch(r"[a-f0-9]{64}",value))
+    if slot=="timing":
+        return (type(value) is dict and set(value)=={"switchMs","echoMs","bytes","resumed"}
+                and all(type(t) is int and 0<t<300000 for t in value.values()))
     if slot=="livePeer":
         return (isinstance(value,dict) and set(value)=={"id","device","name","address","certificate"}
                 and value["name"]=="Viewer" and "%" not in value["address"]
@@ -110,10 +115,77 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200,b"true")
 
 
-def main(live=False):
+class PeerLink:
+    """Только для проверки отказа. Закрывается отдельный вход этого прогона."""
+    def __init__(self):
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.clients = set()
+        self.stopped = threading.Event()
+        self.lock = threading.Lock()
+        self.up = self.down = 0
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while not self.stopped.is_set():
+            try:
+                client, _ = self.server.accept()
+            except OSError:
+                return
+            with self.lock:
+                if self.stopped.is_set() or len(self.clients) >= 8:
+                    client.close()
+                    continue
+                try:
+                    remote = socket.create_connection(("127.0.0.1", 17910), timeout=3)
+                except OSError:
+                    client.close()
+                    continue
+                remote.settimeout(None)
+                self.clients.add((client, remote))
+            for upload in (True, False):
+                threading.Thread(target=self.pump, args=(client,remote,upload), daemon=True).start()
+
+    def pump(self, client, remote, upload):
+        a,b = (client, remote) if upload else (remote, client)
+        try:
+            while data := a.recv(65536):
+                b.sendall(data)
+                with self.lock:
+                    if upload:self.up += len(data)
+                    else:self.down += len(data)
+        except OSError:
+            pass
+        finally:
+            with self.lock:
+                self.clients.discard((client,remote))
+                self.close_pair((client,remote))
+
+    @staticmethod
+    def close_pair(pair):
+        for sock in pair:
+            try:sock.shutdown(socket.SHUT_RDWR)
+            except OSError:pass
+            sock.close()
+
+    def report(self, cut):
+        with self.lock:
+            if cut:
+                self.stopped.set()
+                self.server.close()
+                for pair in self.clients:self.close_pair(pair)
+                self.clients.clear()
+            return dict(up=self.up,down=self.down,open=len(self.clients),cut=self.stopped.is_set())
+
+
+def main(live=False, peers=False):
     global OUT,IN
     assert __debug__
-    if live:
+    relay = None
+    if peers:
+        OUT={"config","link","finish"}
+        IN={"confirm","ready","timing","closed"}
+        relay=PeerLink()
+    elif live:
         OUT={"config","link","go","finish","together","sample","cutComplete"}
         IN={"livePeer","connected","probe","paired","survived","ready","liveReport","balance","closed"}
     tor=runpy.run_path("/opt/altnet-browser/Browser/altnet-linux/bridge_tor.py")["command"]
@@ -127,7 +199,8 @@ def main(live=False):
             tor(stream,b"AUTHENTICATE "+Path("/run/tor/control.authcookie").read_bytes().hex().encode())
             assert b"status/circuit-established=1" in tor(stream,b"GETINFO status/circuit-established")
             entry=b"ADD_ONION NEW:ED25519-V3 Flags=DiscardPK,V3Auth MaxStreams=12 ClientAuthV3="+public
-            ports=f" Port=80,127.0.0.1:{server.server_port} Port=17907,127.0.0.1:17910".encode()
+            port=relay.server.getsockname()[1] if peers else 17910
+            ports=f" Port=80,127.0.0.1:{server.server_port} Port=17907,127.0.0.1:{port}".encode()
             reply=tor(stream,entry+ports)
             match=re.search(rb"(?m)^ServiceID=([a-z2-7]{56})$",reply)
             assert match
@@ -138,6 +211,10 @@ def main(live=False):
             for line in sys.stdin:
                 request=json.loads(line)
                 slot=request["slot"]
+                # Управление доступно только по SSH оператора, не по HTTP.
+                if peers and slot in ("statistics","disable"):
+                    print(json.dumps(relay.report(slot=="disable")),flush=True)
+                    continue
                 assert slot in OUT|IN
                 with lock:
                     if "value" in request:
@@ -145,7 +222,8 @@ def main(live=False):
                         state[slot]=request["value"]
                         lock.notify_all()
                     print(json.dumps(state.get(slot)),flush=True)
+            if relay:relay.report(True)
             server.shutdown()
 
 
-if __name__=="__main__":main(live=sys.argv[1:]==["live"])
+if __name__=="__main__":main(live=sys.argv[1:]==["live"],peers=sys.argv[1:]==["peers"])

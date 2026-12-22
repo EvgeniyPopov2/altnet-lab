@@ -15,14 +15,14 @@ spec.loader.exec_module(six)
 
 
 class Gate:
-    def __init__(self,stack,client,slot,code,*,extended=False,large=False,live=False):
+    def __init__(self,stack,client,slot,code,*,extended=False,large=False,live=False,peers=False):
         uri=six.run(client,"cat /run/yggdrasil/altnet-loopback.uri")
         key=re.fullmatch(r"tls://127\.0\.0\.1:17910\?key=([a-f0-9]{64})",uri)
         assert key
         source=(HERE/"keeper-wan-gate.py").read_text("utf-8")
         assert not large or extended
         duration=5400 if large else 2520 if extended else 1830
-        self.i,self.o,_=client.exec_command(f"sudo -n -u debian-tor timeout {duration} python3 -IBu -c "+shlex.quote(source)+(" live" if live else ""),timeout=30)
+        self.i,self.o,_=client.exec_command(f"sudo -n -u debian-tor timeout {duration} python3 -IBu -c "+shlex.quote(source)+(" peers" if peers else " live" if live else ""),timeout=30)
         stack.callback(self.close)
         self.invite=dict(json.loads(self.o.readline()),key=key[1],code=code,n=slot)
     def exchange(self,slot,**request):
