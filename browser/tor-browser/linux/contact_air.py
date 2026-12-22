@@ -487,7 +487,7 @@ class Lobby:
                 require(not self.cinema)
                 await self.tracks.receive(sender["id"], packet["room"], packet["track"], reader, writer)
                 return
-            if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] in (1,2,3,4,5):
+            if isinstance(packet, dict) and set(packet) == {"video", "room"} and type(packet["video"]) is int and packet["video"] in (1,2,3,4,5,6):
                 require(self.permit(sender["id"],2))
                 await self.video.receive(sender["id"], packet["room"], reader, writer,packet["video"])
                 return
@@ -646,7 +646,12 @@ class Lobby:
                    "selfName":self.me["name"],"peerName":peer["name"],"mode":"listen" if server else "connect"}
             context = tls(self.pair,server,[der])
             observes_route=bool(self.links and any(entry.startswith("onion://") for entry in self.links.saved))
-            context.set_alpn_protocols(self.voice.RoomChannels.protocols(server,observes_route))
+            # Координатор с управляемым прямым пулом первым обнаруживает смену
+            # пира. Стандартное согласование ALPN оставляет старые версии доступными.
+            route["fastRoom"] = bool(self.links and not observes_route and
+                                     not self.links.transport.current.onion and len(people)==2)
+            managed = route["fastRoom"] and self.links.transport.fast is not None
+            context.set_alpn_protocols(self.voice.RoomChannels.protocols(server,observes_route or managed))
             routes.append((route,context,der,peer["id"]))
         if policy is not None:
             require(not self.room)
@@ -978,7 +983,8 @@ class Lobby:
             await self.links.transport.recover_call(waiting, connected=bool(self.room and phase == "connected"))
             if self.session.room:
                 self.session.room.route_received(self.links.transport.last_incoming(),self.links.transport.last_guard_return(),
-                                                 self.links.transport.pinned_received)
+                                                 self.links.transport.pinned_received,
+                                                 getattr(self.links.transport.fast,"returned_at",0))
 
     async def commands(self, reader):
         # Keep recovery and UI commands serialized. A background window can

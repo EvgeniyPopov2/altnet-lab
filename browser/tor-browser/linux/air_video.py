@@ -3,6 +3,7 @@ import asyncio
 import base64
 from collections import namedtuple
 import io
+import secrets
 import math
 import os
 import re
@@ -232,6 +233,76 @@ class Video:
         self.devices, self.next_scan = {}, 0
         self.resume = None
         self.resume_until = 0
+        self.reserve_out = self.preparing = None
+        self.reserve_in = {}
+
+    def direct_pair(self, who, room, contact):
+        c = self.lobby
+        return bool(c.room == room and contact and c.known.get(who) == contact
+                    and contact[0] in c.roster and len(c.roster)==2 and not c.cinema
+                    and c.links and not c.links.transport.current.onion
+                    and not any(e.startswith("onion://") for e in c.links.saved))
+
+    def arm(self, who, membership, room, contact):
+        if (not self.resume or not self.direct_pair(who,room,contact)
+                or self.preparing or self.reserve_out):
+            return
+        consent = self.resume
+        async def open_idle():
+            writer = None
+            try:
+                # Только после открытия обычного VP8-канала. Никаких кадров
+                # и запросов на камеру в резервном канале до возврата голоса.
+                await asyncio.sleep(.8)
+                if self.connection(who) is not membership or self.resume is not consent:
+                    return
+                reader, writer = await self.lobby.signal_stream(*contact)
+                await self.lobby.write_video_hello(writer, room, 6)
+                if (await asyncio.wait_for(reader.readexactly(1),5)==b"W"
+                        and self.resume is consent and self.direct_pair(who,room,contact)):
+                    self.reserve_out = (who,membership,reader,writer,consent)
+                    writer = None
+            except (OSError,ValueError,asyncio.TimeoutError,asyncio.IncompleteReadError):
+                pass
+            finally:
+                if writer:writer.close()
+                if self.preparing is asyncio.current_task():self.preparing = None
+        self.preparing = asyncio.create_task(open_idle())
+
+    def take_idle(self, who, membership, room, contact):
+        item = self.reserve_out
+        if not item or item[1] is membership:
+            return None
+        self.reserve_out = None
+        _,_,reader,writer,consent = item
+        if (item[0]==who and consent is self.resume and consent is not None
+                and self.direct_pair(who,room,contact) and self.connection(who) is membership
+                and not reader.at_eof() and not writer.is_closing()):
+            return reader,writer
+        writer.close()
+        return None
+
+    async def accept_idle(self, who, room, reader, writer, old, contact):
+        if (who in self.reserve_in or not self.direct_pair(who,room,contact)
+                or who not in self.writers or self.motion_routes.get(who)!=contact[1]):
+            return None
+        self.reserve_in[who] = writer
+        try:
+            writer.write(b"W")
+            await writer.drain()
+            nonce = await reader.readexactly(16)
+            for _ in range(120):
+                if (not self.direct_pair(who,room,contact) or not self.lobby.permit(who,2)
+                        or self.reserve_in.get(who) is not writer):
+                    return None
+                current = self.connection(who)
+                if current and current is not old and who not in self.writers:
+                    writer.write(nonce)
+                    return current
+                await asyncio.sleep(.04)
+            return None
+        finally:
+            if self.reserve_in.get(who) is writer:self.reserve_in.pop(who)
 
     def connection(self, who):
         room = self.lobby.session.room
@@ -266,6 +337,12 @@ class Video:
         self.capture = asyncio.create_task(self.publish())
 
     def stop(self):
+        if self.preparing:
+            self.preparing.cancel()
+            self.preparing = None
+        if self.reserve_out:
+            self.reserve_out[3].close()
+            self.reserve_out = None
         self.resume = None
         self.resume_until = 0
         self.release_capture()
@@ -315,6 +392,8 @@ class Video:
 
     def close(self):
         self.stop()
+        for writer in self.reserve_in.values():writer.close()
+        self.reserve_in.clear()
         for who in list(self.writers):
             self.disconnected(who)
         self.remote.clear()
@@ -509,9 +588,21 @@ class Video:
             try:
                 if self.motion_contacts.get(who) == cert:
                     version = 5
-                reader, writer = await self.lobby.signal_stream(peer, cert)
+                idle = self.take_idle(who,membership,room,(peer,cert))
+                reader, writer = idle or await self.lobby.signal_stream(peer, cert)
                 start = time.monotonic()
-                await self.lobby.write_video_hello(writer, room, version)
+                if idle:
+                    version = 5
+                    nonce = secrets.token_bytes(16)
+                    writer.write(nonce)
+                    await writer.drain()
+                    if not secrets.compare_digest(await asyncio.wait_for(reader.readexactly(16),4),nonce):
+                        raise ValueError("Канал камеры не подтверждён.")
+                    if self.connection(who) is not membership or not self.resume:
+                        return
+                    self.lobby.voice.media_diagnostic(event="videoStandby")
+                else:
+                    await self.lobby.write_video_hello(writer, room, version)
                 reply = await asyncio.wait_for(reader.read(1), 12 if version == 5 else 5)
                 if version == 5 and reply == b"B":
                     self.motion_contacts[who] = cert
@@ -549,6 +640,7 @@ class Video:
                     await writer.drain()
                     if motion:
                         self.motion_routes[who] = cert
+                        self.arm(who,membership,room,(peer,cert))
                         self.quality[who] = MOTION_SOURCE
                         token = object()
                         membership[1].distant_video.add(token)
@@ -639,6 +731,11 @@ class Video:
         if (not membership or not contact or contact[0] not in self.lobby.roster
                 or self.lobby.room != room):
             return
+        if version == 6:
+            membership = await self.accept_idle(who,room,reader,writer,membership,contact)
+            if not membership:
+                return
+            version = 5
         if version == 5:
             self.motion_contacts[who] = contact[1]
         if who in self.writers:

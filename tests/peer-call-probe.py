@@ -53,6 +53,14 @@ def summary(events, cut, end, audio):
             gap(prior), gap(clean)]
 
 
+STAGES = ("standbyWake","meshEcho","mediaTcp","mediaTls","roomVerified","earlyMedia",
+          "parkedMedia","forwardMedia","reverseMedia","mediaReady","firstDecoded","videoStandby")
+
+
+def stage_times(stamps, cut):
+    return [max(1,round((stamps[key]-cut)*1000)) if key in stamps else 0 for key in STAGES]
+
+
 class CallProbe:
     def __init__(self, lobby, side, cards):
         assert __debug__ and os.geteuid() and Path("/dev/shm") in Path.cwd().parents
@@ -61,6 +69,13 @@ class CallProbe:
         self.peer, = lobby.known
         self.room = self.cut = self.active = self.last = None
         self.audio, self.video = [], []
+        self.stamps = {}
+        # Только локальные имена событий из закрытого списка. Никаких
+        # адресов, идентификаторов комнаты, кадров или диагностических файлов.
+        def observe(writer=None, *, event=None):
+            if self.cut is not None and event in STAGES:
+                self.stamps.setdefault(event,clock())
+        lobby.voice.media_diagnostic = observe
         self.after = self.started = self.paused = False
         self.known = {}
         self.source = Path.cwd()/"camera.ppm"
@@ -194,6 +209,7 @@ class CallProbe:
                 return None
         return dict(audio=summary(self.audio,self.cut,now,True),
                     video=summary(self.video,self.cut,now,False),
+                    stages=stage_times(self.stamps,self.cut),
                     width=self.frame_size[0],height=self.frame_size[1],paused=int(self.paused))
 
     async def close(self):

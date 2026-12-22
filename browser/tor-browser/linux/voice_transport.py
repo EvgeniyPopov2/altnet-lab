@@ -442,6 +442,49 @@ class RoomChannels:
         self.peer_return = asyncio.Event()
         self.confirmed_peer = asyncio.Event()
         self.waiting_since = None
+        self.fast = bool(route and route.get("fastRoom"))
+        self.switch = asyncio.Event()
+        self.switch_at = self.connected_at = 0.
+        self.prefetched = {}
+
+    def pinned_switch(self, stamp):
+        # Подсказка от своего пула. Не заменяет сверку сертификата,
+        # комнаты, одноразового запроса и подтверждения канала.
+        if not self.fast or stamp <= max(self.switch_at,self.connected_at):
+            return
+        self.switch_at = stamp
+        if self.waiting_since is not None:
+            self.confirmed_peer.set()
+            self.mesh_hint.set()
+            if not self.late_waits_for_echo:
+                self.wake.set()
+        elif self.ever_connected:
+            self.switch.set()
+
+    async def watch_switch(self):
+        # Запасные потоки уже прошли mTLS и сверку комнаты. Если другая
+        # сторона увидела отказ, начало её запроса будит и наш приёмник.
+        async def watch(slot):
+            try:
+                reader, writer = await asyncio.shield(slot)
+                if self.selected_protocol(writer) not in self.confirmed_protocols:
+                    return
+                lead = await reader.readexactly(1)
+                if lead != (b"P" if self.responds(self.server,writer) else b"!"):
+                    writer.transport.abort()
+                    return
+                self.prefetched[reader] = lead
+                self.switch.set()
+            except (OSError,ValueError,VoiceError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+                return
+        tasks = [asyncio.create_task(watch(job)) for job in (self.spare,self.early_spare) if job]
+        try:
+            await self.switch.wait()
+            media_diagnostic(event="standbyWake")
+            raise ConnectionError("Возобновляем подтверждённый канал Эфира.")
+        finally:
+            for task in tasks:task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
 
     @staticmethod
     def recoverable(exc):
@@ -472,6 +515,9 @@ class RoomChannels:
         await self.discard(slots)
 
     def prepare(self, writer):
+        self.connected_at = time.monotonic()
+        self.switch.clear()
+        self.prefetched.clear()
         protocol = self.selected_protocol(writer)
         self.reverse_negotiated = protocol in self.reverse_protocols
         if self.negotiated(writer):
@@ -519,8 +565,9 @@ class RoomChannels:
                     # имеет отдельный канал и не задержит ответ на позднем.
                     if not (dual and responder and self.late_waits_for_echo and trigger is self.wake):
                         signal = asyncio.create_task(self.signal_route(writer,payload,trigger))
+                    lead = self.prefetched.pop(reader,None)
                     if confirmed and responder:
-                        if await reader.readexactly(1)!=b"P":
+                        if (lead or await reader.readexactly(1))!=b"P":
                             raise VoiceError("Отсутствует запрос проверки резервного канала.")
                         proof=await reader.readexactly(16)
                         # После R поток больше не содержит необязательных подсказок.
@@ -531,7 +578,7 @@ class RoomChannels:
                         writer.write(b"R"+proof+(b"\0\0" if dual else b""))
                         await writer.drain()
                     elif confirmed:
-                        response=await reader.readexactly(1)
+                        response=lead or await reader.readexactly(1)
                         if response==b"!":
                             trigger.set()
                             response=await reader.readexactly(1)
@@ -581,6 +628,11 @@ class RoomChannels:
         self.peer_return.clear()
         self.confirmed_peer.clear()
         self.waiting_since = time.monotonic()
+        if self.fast and self.switch_at > self.connected_at and self.waiting_since-self.switch_at < 5:
+            self.confirmed_peer.set()
+            self.mesh_hint.set()
+            if not self.late_waits_for_echo:
+                self.wake.set()
         async def fresh():
             while True:
                 try:
@@ -1190,8 +1242,9 @@ class Room:
             self.channels.discard(channels)
             await channels.close()
 
-    def route_received(self, stamp, guard_return=0, pinned_stamp=0):
+    def route_received(self, stamp, guard_return=0, pinned_stamp=0, switched=0):
         for channel in self.channels:
+            channel.pinned_switch(switched)
             channel.refresh()
             if channel.waiting_since is None:
                 continue
@@ -1240,6 +1293,8 @@ class Room:
                 self.ready.set()
                 pumps = [asyncio.create_task(self.transmit(writer, queue, meter)),
                          asyncio.create_task(self.session.receive(reader, codec, meter, output, first_packet))]
+                if route.get("fastRoom"):
+                    pumps.append(asyncio.create_task(channels.watch_switch()))
                 await asyncio.gather(*pumps)
             except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError, asyncio.TimeoutError):
                 pass

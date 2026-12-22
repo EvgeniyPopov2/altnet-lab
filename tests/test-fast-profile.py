@@ -52,6 +52,38 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(w.match([{**row,"key":"0"*64}],one))
         self.assertIsNone(w.match([{**row,"remote":two}],one))
 
+    async def test_local_joiner_needs_three_bindings(self):
+        w = api["Transport"]()
+        w.config = {}
+        w.stage_local_link()
+        self.assertEqual(w.config["AllowedPublicKeys"],[w.link_credential["PublicKey"]])
+        self.assertTrue(w.link_endpoint.startswith("tls://127.0.0.1:"))
+        bridge = w.linker = api["Transport"]()
+        w.local = bridge.local = "tls://127.0.0.1:17910?key="+"9"*64
+        ends = [dict(key=u.split("=")[1],remote=u.split("?")[0]) for u in (w.local,w.link_endpoint)]
+        bridge.peers = AsyncMock(return_value=ends)
+        row = dict(key=w.link_credential["PublicKey"],remote="tls://127.0.0.1:50000")
+        self.assertTrue(await w.linked([row]))
+        self.assertFalse(await w.linked([dict(row,key="1"*64)]))
+        self.assertFalse(await w.linked([dict(row,remote="tls://1.1.1.1:50000")]))
+        ends[0]["key"]="0"*64
+        self.assertFalse(await w.linked([row]))
+        ends.pop(0)
+        self.assertFalse(await w.linked([row]))
+        await w.close()
+        self.assertIsNone(w.link_credential)
+        self.assertIsNone(w.linker)
+
+    async def test_switch_timestamp_only_for_busy_failed_path(self):
+        await self.pool.step()
+        self.assertEqual(self.pool.returned_at,0)
+        self.pool.busy = True
+        self.a.attached = self.a.online = False
+        self.a.failures = 2
+        await self.pool.step()
+        self.assertIs(self.pool.active,self.b)
+        self.assertGreater(self.pool.returned_at,0)
+
     async def test_only_invitation_peer_uses_one_connection_and_both_pins(self):
         pool = api["FastPool"]([one])
         worker = api["Transport"]()

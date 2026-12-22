@@ -43,6 +43,32 @@ class CameraConsent(unittest.IsolatedAsyncioTestCase):
         self.room.members["other"] = object()
         self.video.snapshot({})
 
+    async def test_prepared_socket_rejects_replaced_consent_or_contact(self):
+        me = dict(id="self")
+        self.lobby.roster.append(me)
+        self.lobby.cinema=None
+        self.lobby.links=SimpleNamespace(saved=[],transport=SimpleNamespace(current=SimpleNamespace(onion=None)))
+        self.video.start("",True)
+        saved=self.video.resume
+        member=self.room.members["other"]
+        peer=self.lobby.known["other"]
+        for reason in ("changed","onion","revoked","ok"):
+            writer=Mock()
+            writer.is_closing.return_value=False
+            reader=Mock()
+            reader.at_eof.return_value=False
+            self.video.reserve_out=("other",object(),reader,writer,saved)
+            self.video.resume=saved if reason!="revoked" else None
+            self.lobby.links.saved=["onion://test"] if reason=="onion" else []
+            contact=peer if reason!="changed" else (self.peer,b"another")
+            taken=self.video.take_idle("other",member,"first",contact)
+            if reason=="ok":
+                self.assertEqual(taken,(reader,writer))
+                writer.close.assert_not_called()
+            else:
+                self.assertIsNone(taken)
+                writer.close.assert_called_once()
+
     async def test_default_requires_new_click(self):
         self.interrupt(False)
         self.returned()

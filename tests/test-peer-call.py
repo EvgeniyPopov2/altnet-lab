@@ -7,6 +7,11 @@ api = runpy.run_path(str(Path(__file__).with_name("peer-call-probe.py")))
 
 
 class ProbeTests(unittest.TestCase):
+    def test_stage_times_do_not_export_unknown_fields(self):
+        times = api["stage_times"]({"standbyWake":2.1,"mediaReady":3.2,"other":3.7},2.)
+        self.assertEqual(len(times),12)
+        self.assertEqual([x for x in times if x],[100,1200])
+
     def test_tone(self):
         for side, allowed in enumerate(api["TONES"]):
             for mark,freq in enumerate(allowed):

@@ -55,6 +55,22 @@ class RoomRetry(unittest.IsolatedAsyncioTestCase):
         self.room = voice["Room"](voice["Session"](), ([(self.route, self.context, self.pin, "peer")], b"room fixture"))
         self.room.session.devices = Mock()
 
+    async def test_peer_promotion_needs_fresh_event_and_fast_room(self):
+        for fast in (True,False):
+            ch=voice["RoomChannels"](None,True,dict(fastRoom=fast))
+            ch.connected_at=5
+            ch.ever_connected=True
+            ch.pinned_switch(4)
+            self.assertFalse(ch.switch.is_set())
+            ch.pinned_switch(6)
+            self.assertEqual(ch.switch.is_set(),fast)
+            ch.switch.clear()
+            ch.pinned_switch(6)
+            self.assertFalse(ch.switch.is_set())
+            ch.waiting_since=7
+            ch.pinned_switch(8)
+            self.assertEqual(ch.confirmed_peer.is_set(),fast)
+
     async def test_only_listener_wakes_parked_tls_on_fresh_route_bytes(self):
         listener=voice["RoomChannels"](None,True)
         caller=voice["RoomChannels"](None,False)
@@ -285,6 +301,27 @@ class StandbyMedia(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(task.cancel)
         await asyncio.sleep(0)
         return warm, tasks
+
+    async def test_standby_wake_preserves_first_byte_and_requires_fresh_proof(self):
+        pairs=await self.pair()
+        responder,caller=self.channels
+        cls=voice["RoomChannels"]
+        with patch.object(cls,"selected_protocol",return_value=cls.dual_protocol):
+            for i,ch in enumerate(self.channels):
+                self.queues[i].put_nowait(pairs[i])
+                ch.prepare(pairs[i][1])
+                await ch.spare
+            monitor=asyncio.create_task(responder.watch_switch())
+            start=asyncio.create_task(caller.acquire())
+            await asyncio.sleep(.01)
+            caller.wake.set()
+            with self.assertRaises(ConnectionError):
+                await asyncio.wait_for(monitor,1)
+            self.assertFalse(start.done())
+            result=await asyncio.wait_for(asyncio.gather(responder.acquire(),start),1)
+            self.assertEqual(result,pairs)
+            pairs[0][1].write(b"ok")
+            self.assertEqual(await pairs[1][0].readexactly(2),b"ok")
 
     async def test_either_participant_can_wake_the_same_authenticated_spare(self):
         for index in (0, 1):

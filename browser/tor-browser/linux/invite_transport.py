@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import runpy
 import sys
+import socket
 import stat
 import tempfile
 import time
@@ -162,6 +163,55 @@ class Transport:
         self.call_entry = 0
         self.worker_wake_seen = 0
         self.tickets = {}
+        self.linker = self.link_credential = self.link_endpoint = None
+
+    @staticmethod
+    def transient_identity():
+        key = Ed25519PrivateKey.generate()
+        seed = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
+        public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        return dict(PrivateKey=(seed+public).hex(), PublicKey=public.hex())
+
+    def stage_local_link(self):
+        # Yggdrasil 0.4 не добавляет пир через admin. У отдельного резерва
+        # один локальный вход, доступный только разовому ключу этого профиля.
+        # Оба конца проверяют ключи даже при повторном занятии порта.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            port = sock.getsockname()[1]
+        identity = self.transient_identity()
+        self.link_credential = self.transient_identity()
+        endpoint = f"tls://127.0.0.1:{port}"
+        self.link_endpoint = endpoint+"?key="+identity["PublicKey"]
+        self.config.update(identity, Listen=[endpoint], AllowedPublicKeys=[self.link_credential["PublicKey"]])
+
+    async def local_link(self):
+        if not self.link_credential or self.onion or self.linker:
+            return False
+        if LOOPBACK.read_text().strip() != self.local:
+            return False
+        bridge = Transport()
+        bridge.directory = tempfile.TemporaryDirectory(prefix="altnet-local-")
+        bridge.local = self.local
+        bridge.config = dict(self.link_credential, IfName="none", Listen=[],
+            Peers=[self.local,self.link_endpoint], InterfacePeers={}, MulticastInterfaces=[],
+            AdminListen="unix://"+bridge.directory.name+"/admin.sock", NodeInfoPrivacy=True)
+        self.linker = bridge
+        await bridge.launch()
+        return True
+
+    async def linked(self, rows):
+        if not self.linker:
+            return self.match(rows, self.local) is not None
+        # Проверяем положение каждого конца. Входящий адрес соединителя
+        # имеет динамический локальный порт, обратный проверяется точно.
+        if not any(row.get("key")==self.link_credential["PublicKey"] and
+                   re.fullmatch(r"(?:tls|tcp)://127\.0\.0\.1:[0-9]+",row.get("remote","")) for row in rows):
+            return False
+        ends = await self.linker.peers()
+        return (self.linker.match(ends,self.local) is not None and
+                self.match(ends,self.link_endpoint) is not None)
+
 
     def destination(self, uri, *, authenticated=False):
         if uri not in getattr(self, 'operator', ()):
@@ -217,12 +267,11 @@ class Transport:
         self.config = dict(IfName="none", Listen=[], Peers=[*(() if detached else (local,)), *(self.destination(e, authenticated=True) for e in worker_entries)], InterfacePeers={},
                       AdminListen="unix://" + self.directory.name + "/admin.sock",
                       MulticastInterfaces=[], NodeInfoPrivacy=True)
+        if detached and not self.onion:
+            self.stage_local_link()
         if self.onion:
             # The intermediate peer keeps its identity only for this unlocked transport.
-            key = Ed25519PrivateKey.generate()
-            seed = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
-            public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-            self.config.update(PrivateKey=(seed+public).hex(), PublicKey=public.hex())
+            self.config.update(self.transient_identity())
             if warm_entry is None:
                 self.priming = asyncio.create_task(self.onion.ready())
             else:
@@ -378,7 +427,7 @@ class Transport:
         return list(rows.values()) if isinstance(rows, dict) else rows
 
     def match(self, rows, uri):
-        remote = (uri if uri == getattr(self, "local", None) else self.destination(uri)).split("?")[0]
+        remote = (uri if uri in (getattr(self, 'local', None), self.link_endpoint) else self.destination(uri)).split("?")[0]
         return next((row for row in rows if row.get("key") == uri.rsplit("=", 1)[1]
                      and row.get("remote", "").split("?")[0] == remote), None)
 
@@ -409,6 +458,10 @@ class Transport:
             await asyncio.gather(self.priming,return_exceptions=True)
             self.priming = None
         self.config = None
+        if self.linker:
+            await self.linker.close()
+            self.linker = None
+        self.link_credential = self.link_endpoint = None
         await self.stop_worker()
         if self.onion:
             await self.onion.close()
@@ -519,7 +572,7 @@ class DirectPath:
         row = self.worker.match(rows, self.uri)
         now = time.monotonic()
         self.online = row is not None
-        self.attached = self.online and self.worker.match(rows, self.worker.local) is not None
+        self.attached = self.online and await self.worker.linked(rows)
         self.local_misses = 0 if self.attached else self.local_misses+1
         if not self.online:
             self.failures += 1
@@ -542,6 +595,28 @@ class DirectPath:
         if self.bootstrap:
             # One invitation pin: both ends already belong to this worker.
             return self.attached
+        if self.online and self.worker.link_credential and not self.worker.linker:
+            # При отказе основного входа оставляем уже проверенный внешний
+            # сеанс в работе. Подключение двух локальных концов не требует WAN.
+            try:
+                if await self.worker.local_link():
+                    for _ in range(18):
+                        await asyncio.sleep(.035)
+                        if self.cancel_link:
+                            return False
+                        rows = await self.worker.peers()
+                        if (self.worker.match(rows,self.uri) and await self.worker.linked(rows)
+                                and not self.cancel_link):
+                            self.attached = True
+                            self.local_misses = self.failures = 0
+                            return True
+            except (OSError,asyncio.TimeoutError):
+                pass
+            if self.worker.linker:
+                await self.worker.linker.close()
+                self.worker.linker = None
+        if self.cancel_link:
+            return False
         # Ubuntu Yggdrasil 0.4 has a read-only admin socket. Keep the
         # authenticated standby and the old primary until both pins of a
         # new linked worker are confirmed. Never change system peers.
@@ -577,6 +652,7 @@ class FastPool:
         self.active = self.job = None
         self.generation = self.switched = self.wins = 0
         self.busy = False
+        self.returned_at = 0.
         self.challenger = None
 
     def report(self):
@@ -642,6 +718,8 @@ class FastPool:
                     self.active, self.switched, self.wins = best, now, 0
                     self.generation += 1
                     if old:
+                        if not old.attached and self.busy:
+                            self.returned_at = time.monotonic()
                         await self.drop(old, failed=not old.online)
                 else:
                     await self.drop(best)
@@ -678,7 +756,7 @@ class FastPool:
                     await self.step()
             except (OSError, ValueError, asyncio.TimeoutError):
                 await asyncio.sleep(1)
-            await asyncio.sleep(1 if self.active else .25 if self.paths else 2)
+            await asyncio.sleep(.2 if self.busy and self.paths else 1 if self.active else .25 if self.paths else 2)
 
     async def close(self):
         if self.job:
