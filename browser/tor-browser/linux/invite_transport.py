@@ -737,8 +737,12 @@ class FastPool:
             elif path is self.active and path.online and not path.attached and path.local_misses >= 2:
                 if not await path.attach():
                     await self.drop(path)
-            elif not path.online and path.failures >= 3 and now-path.started > (20 if self.busy and path is not self.active else 8):
-                await self.drop(path)
+            elif not path.online and path.failures>=3:
+                # Новый резерв может ещё согласовывать ключи, когда основной
+                # уже работает. Пауза не относится к обнаружению его отказа.
+                limit=30 if path.handshake is None and path is not self.active else 8
+                if now-path.started>limit:
+                    await self.drop(path)
 
     async def replace(self, entries):
         for uri, path in self.paths.items():

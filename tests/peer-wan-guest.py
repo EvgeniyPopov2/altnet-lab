@@ -218,6 +218,7 @@ async def test(lobby,air,join,adapters,cfg,identity):
     _,_,owner,_,_,entries=join.decode(link)
     assert len(entries)==1 and entries[0].startswith("tls://"+NAT[0]+":17907?key=")
     primary=entries[0]
+    entered=time.monotonic()
     lobby.links.redeem(link)
     status=await lobby.links.status()
     send("confirm",value=hashlib.sha256((link+"|"+status["waiting"]).encode()).hexdigest())
@@ -225,7 +226,8 @@ async def test(lobby,air,join,adapters,cfg,identity):
     candidate=status["ready"]
     assert candidate["owner"]==owner and not adapters[1].active
     assert await lobby.links.transport.connected()==[primary]
-    send("accepted")
+    accept_ms=round((time.monotonic()-entered)*1000)
+    send("accepted",value=accept_ms)
     account=await configure(candidate)
     await poll("catalog",lambda s,p:s.get("joined")==owner,35)
     assert lobby.sync.network.catalog().rev==1 and lobby.links.saved==(primary,)
@@ -243,7 +245,12 @@ async def test(lobby,air,join,adapters,cfg,identity):
     assert primary.split("=")[1]!=spare.split("=")[1] and spare not in lobby.links.saved
     assert pool.paths[spare].online and not pool.paths[spare].attached
     await transfer(owner)
-    assert pool.active.uri==primary and adapters[0].active==1 and adapters[1].active
+    assert pool.active.uri==primary and adapters[0].active==1
+    # За время контрольного обмена резерв мог заново подключиться.
+    # Не начинаем звонок без повторной проверки обеих привязок.
+    await poll("standby_after_transfer",ready,45)
+    assert pool.paths[spare].online and not pool.paths[spare].attached
+    assert pool.active.uri==primary and adapters[0].active==1 and adapters[1].active==1
     if cfg.get("video"):
         probe=runpy.run_path(str(HERE/"peer-call-probe.py"))["CallProbe"]
         call=probe(lobby,1,[account["own"],candidate["card"]])

@@ -111,10 +111,15 @@ async def codec_worker(direction):
         env={"OPENBLAS_NUM_THREADS":"1","OMP_NUM_THREADS":"1","LC_ALL":"C"},
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL)
+    cold=True
     async def convert(mode, data):
+        nonlocal cold
         proc.stdin.write(bytes([mode]) + len(data).to_bytes(2, "big") + data)
         await asyncio.wait_for(proc.stdin.drain(), 2)
-        size = int.from_bytes(await asyncio.wait_for(proc.stdout.readexactly(2), 4), "big")
+        # На первом кадре изолированный процесс ещё загружает PyAV.
+        # После старта прежние сроки обязательны для каждого кадра.
+        size = int.from_bytes(await asyncio.wait_for(proc.stdout.readexactly(2), 9 if cold else 4), "big")
+        cold=False
         if size==0 and mode==HD and direction=="encode":return None
         if not 0 < size <= (WIRE_LIMIT if direction == "encode" else JPEG_LIMIT):
             raise ValueError("Некорректный размер кадра")

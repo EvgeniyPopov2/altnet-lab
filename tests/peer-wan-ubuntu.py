@@ -101,6 +101,9 @@ def main():
                     if event=="confirm":
                         assert re.fullmatch("[a-f0-9]{64}",frame["value"])
                         exchange(credentials[1],event,frame["value"],60)
+                    elif event=="accepted":
+                        assert type(frame.get("value")) is int and 0<frame["value"]<300000
+                        print("Invitation accepted ms",frame["value"],flush=True)
                     elif event=="ready":
                         exchange(credentials[1],event,True,60)
                     elif event=="media":

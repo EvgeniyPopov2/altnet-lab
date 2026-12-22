@@ -109,6 +109,19 @@ class Routes(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(pool.active)
             worker.close.assert_awaited_once()
 
+    async def test_warming_backup_does_not_get_dropped_before_handshake(self):
+        self.b.online=False
+        self.b.failures=9
+        self.b.started-=14
+        await self.pool.step()
+        self.assertIs(self.pool.active,self.a)
+        self.b.worker.close.assert_not_awaited()
+        self.assertFalse(self.pool.report()["backup"])
+        self.b.started-=20
+        await self.pool.step()
+        self.b.worker.close.assert_awaited_once()
+        self.assertIs(self.pool.active,self.a)
+
     async def test_slow_standby_recheck_and_revocation(self):
         for revoke in (False,True):
             candidate = api["DirectPath"](one)
