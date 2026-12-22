@@ -80,6 +80,60 @@ class Security(unittest.IsolatedAsyncioTestCase):
             e.remember_voice(2,src.seal(dist.AUDIO,0,False,bytes(1275)))
         self.assertLessEqual(len(e.last_voice(2,src.epoch)),8192)
 
+    def test_distant_acks_allow_hd_without_forcing_an_overload(self):
+        from collections import deque
+        for rtt,expected in ((1.15,0),(1.6,0),(1.9,0),(2.4,1)):
+            with self.subTest(rtt=rtt),patch.object(dist.time,"monotonic",return_value=100) as clock:
+                tree=network()
+                tree.live.profiles=live.modes((1280,720,30))
+                user=uid(2)
+                m=tree.members[user]=member()
+                m.hearing=m.distant=True
+                m.quality.quality.level=4
+                tree.refresh()
+                e=tree.outputs[user]
+                f=e.flight=dist.VideoCredit()
+                pending=deque()
+                next_frame=feedback=0
+                level=4
+                for i in range(1250):
+                    now=100+i*.02
+                    clock.return_value=now
+                    while pending and pending[0]<=now:
+                        pending.popleft()
+                        _,delay,_=f.ack(now)
+                        e.rtt=delay
+                        e.confirmed=now
+                        e.video_capacity=f.capacity
+                    if now>=feedback:
+                        m.fps=tree.live.profiles[level][2] if e.confirmed else 0
+                        m.quality.acknowledge(now,True)
+                        feedback=now+rtt+.85
+                    if not i%10:
+                        tree.refresh()
+                        level=m.config["quality"]
+                    if now>=next_frame:
+                        fps,br=tree.live.profiles[level][-2:]
+                        size=round(br/8/fps)+102
+                        if f.allows(size):
+                            f.sent(now,size)
+                            pending.append(now+rtt)
+                            next_frame=now+1/fps
+                    self.assertLessEqual(len(pending),96)
+                    self.assertLessEqual(f.bytes,768*1024)
+                self.assertEqual(level,expected)
+
+    def test_long_path_does_not_confuse_a_fast_outlier_with_congestion(self):
+        f=dist.VideoCredit()
+        # Приходы строго по порядку, вместе с короткой пачкой подтверждений.
+        for i in range(18):
+            f.sent(10+i*.1,800)
+        for i in range(18):
+            f.ack(max(10.7,10+i*.1+(.70 if i==0 else 1.15)))
+        self.assertIsNotNone(f.allowance_for(12.9,30,1800000))
+        f.sent(13.,800)
+        self.assertIsNone(f.allowance_for(16,30,1800000))
+
     def test_return_scope(self):
         tree=network()
         who=uid(2)

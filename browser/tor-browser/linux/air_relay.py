@@ -748,6 +748,7 @@ class Member:
         self.slots, self.view, self.task = slots, view, task
         self.link = None
         self.return_ip = None
+        self.cadence = deque(maxlen=3)
         self.keep_return = False
         self.promoted_at = None
         self.quality = viewer(limit)
@@ -901,15 +902,19 @@ class VideoCredit:
         # на том же сокете. Бюджет хранит числа, без копий кадров в памяти.
         if (now<self.blocked_until or not self.base or len(self.arrivals)<6
                 or self.arrivals[-1][0]-self.arrivals[0][0]<.45
-                or now-self.arrivals[-1][0]>.45 or self.backlog is not None
-                or self.pending and now-self.pending[0][0]>self.base*1.35+.18):
+                or self.backlog is not None):
             return None
-        if max(d for _,_,d in self.arrivals)>self.base*1.5+.22:
+        # На длинном пути ни самый быстрый ACK, ни один опоздавший
+        # не представляют всю серию. Сравниваем медиану и верхний дециль,
+        # проверяем фактический возраст старейшего запроса в полёте.
+        delays = sorted(d for _,_,d in self.arrivals)
+        typical = delays[len(delays)//2]
+        peak = delays[9*(len(delays)-1)//10]
+        if (now-self.arrivals[-1][0]>min(.90,max(.45,typical*.65))
+                or self.pending and now-self.pending[0][0]>typical*1.5+.22
+                or peak>typical*1.55+.25 or delays[-1]>typical*2+.35):
             return None
-        # Минимальное время не покрывает пачки ACK после смены слоя.
-        # Оставляем место старому хвосту и первому ключу одновременно.
-        peak = max(d for _,_,d in self.arrivals)
-        delay = max(self.base*1.35+.24,peak+.20)
+        delay = max(typical*1.25+.22,peak+.25)
         limit = int(delay*fps)+6
         capacity = int(delay*bitrate/8)+49152
         if limit<=96 and capacity<=768*1024:
@@ -991,15 +996,15 @@ class VideoCredit:
             self.capacity = min(160*1024,max(32*1024,int(throughput*self.base*1.35)+16384))
         # Смотрим на рост времени в очереди, а не на дальность сети.
         stalled = delay > max(.55, previous*1.55+.18)
-        if self.probe and stalled:
-            # Ответы прежнего слоя ещё приходят после переключения.
-            # При потере темпа сокращаем окно, но не из-за одного
-            # отклонения, которое укладывается в согласованную задержку.
+        if stalled and self.probe:
             stalled = delay>self.probe[3] or self.backlog is not None
         if stalled:
             self.capacity = min(self.capacity,48*1024)
             self.probe = None
-            self.blocked_until = now+3
+            # Небольшой поток не должен навсегда застревать на 144p из-за
+            # разницы минимального и обычного времени подтверждения.
+            if self.bytes>=32000 or self.backlog is not None or delay>max(1.,previous*2+.35):
+                self.blocked_until = now+3
         elif self.probe:
             _,limit,capacity,_ = self.probe
             self.limit = max(self.limit,limit)
@@ -1073,7 +1078,7 @@ class Output:
             if (proposal and proposal[0] is self.flight and proposal[1]==mask
                     and time.monotonic()-proposal[2]<.5):
                 _,_,_,limit,capacity = proposal
-                self.flight.probe = mask,limit,capacity,min(3.,self.flight.base*1.5+.25)
+                self.flight.probe = mask,limit,capacity,min(3.,max(self.flight.base,self.rtt)*1.6+.28)
                 self.flight.limit = max(self.flight.limit,limit)
                 self.flight.capacity = max(self.flight.capacity,capacity)
         self.next_window = None
@@ -1917,9 +1922,16 @@ class Network:
                 # Прежняя оценка скорости не относится к новому пути.
                 # Не меняем ступень вверх во время запроса опорного кадра.
                 m.fps = m.kbps = 0
+                m.cadence.clear()
                 q.last_pressure = now
                 m.quality.healthy = None
-            if m.distant and q.level and (m.fps < (0,18,12,10,6)[q.level] or
+            cadence = m.fps
+            if (m.distant and routes[i]==self.root and m.hearing and m.fps
+                    and m.cadence and m.cadence[-1][0]==q.level):
+                values = [fps for level,at,fps in m.cadence if level==q.level and now-at<6]
+                if values:
+                    cadence = min(1.5*m.fps,sum(values)/len(values))
+            if m.distant and q.level and (cadence < (0,18,12,10,6)[q.level] or
                     not self.can_raise_video(i,q.level,now)):
                 # До первых кадров и при отставании декодера не наращиваем
                 # поток по одному лишь отсутствию жалобы на перегрузку.
@@ -2241,6 +2253,10 @@ class Network:
         q = member.quality
         q.limit = reply["limit"]
         now = time.monotonic()
+        if reply["busy"] or not member.hearing or not member.fps:
+            member.cadence.clear()
+        elif member.distant:
+            member.cadence.append((q.quality.level,now,member.fps))
         if reply["busy"]:
             q.pressure = now+1.05
         q.acknowledge(now, not reply["busy"])
