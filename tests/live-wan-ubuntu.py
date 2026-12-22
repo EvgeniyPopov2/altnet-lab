@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import secrets
 import sys
 import tempfile
 import time
@@ -276,7 +277,7 @@ class FrameTiming:
         return Track()
 
 
-async def observe(peer,slot,count,first_viewer,anticipate):
+async def observe(peer,slot,count,first_viewer,anticipate,paths):
     def ready():
         assert peer.live.network is net and peer.live.active
         return (net.upstream and net.upstream[0] in peer.relays and len(net.primed)==2
@@ -294,7 +295,9 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     receive=peer.live.network.receive
     ramp={} if anticipate and first_viewer else None
     peer.frame_timing=FrameTiming()
+    media_sources={}
     async def monitored(part,reader,writer):
+        media_sources[asyncio.current_task()]=writer.get_extra_info("sockname")[0]
         if part=="video":
             reader=writer=peer.frame_timing.measure(reader,writer,
                 lambda:bool(net.upstream and net.upstream[0]==peer.host),lambda:net.rx.epoch)
@@ -346,6 +349,12 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     offset=(net.switches,net.fast_switches,net.handoffs)
     stage("warm standby ms "+str(round((gate.since-waiting)*1000)))
     stage("verified relay and reserve, decoding VP8 and Opus")
+    main,other=peer.client.me["address"],paths["ip"]
+    def source(w):return w.get_extra_info("sockname")[0]
+    assert all(media_sources[net.readers[net.upstream[1],part]]==main for part in arrivals)
+    assert all(source(w)==other for r,w in net.primed.values())
+    assert source(net.control_link.writers[False])==main and source(net.control_link.writers[True])==other
+    stage("distinct source paths verified")
     previous=playout.path
     mark=clock()
     stage("additional audio bytes, first copies "+str((net.mirror_bytes,net.mirror_wins)))
@@ -374,8 +383,18 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     assert link.dual() and net.control_link is link
     failed_at=clock()
     received=link.received
+    assert all(media_sources[net.readers[net.upstream[1],part]]==other for part in arrivals)
+    assert paths["primary"].poll() is None
+    paths["primary"].terminate()
     link.writers[False].transport.abort()
     await asyncio.sleep(22)
+    assert paths["primary"].poll() is not None
+    stage("first tor stopped, interval ms "+str(continuity(peer.sound,peer.frames,failed_at-1,clock())))
+    # Не теряем исходный замер. Отводим время на поэтапный подъём
+    # качества и отличаем целое окно HD от одного опорного кадра.
+    stage("initial recovery "+str(sample(peer,clock())))
+    await asyncio.sleep(25)
+    assert paths["backup"].poll() is None and paths["overlay"].poll() is None
     end=clock()
     stage("control loss interval ms "+str(continuity(peer.sound,peer.frames,failed_at-1,end)))
     stage("control continuity "+str([int(net.control_link is link),int(net.rx is rx),
@@ -388,6 +407,7 @@ async def observe(peer,slot,count,first_viewer,anticipate):
         print(f"::warning::Playback gap detected. Audio {voice_gap} ms, video {frame_gap} ms.",flush=True)
     assert not peer.poller.done() and net.upstream and net.upstream[0]==peer.host
     after=sample(peer,end)
+    stage("recovery hd "+str(after))
     assert new_tracks() and playout.path==current
     assert net.control_link is link and set(link.writers)=={True} and link.received>received
     assert net.rx is rx and net.online==lanes
@@ -437,11 +457,14 @@ async def run(cfg,root,stack):
         anticipate=job["purpose"]=="live-trend-v1"
         return False
     mesh=runpy.run_path(str(HERE/"wan-mesh.py"))
-    _,slot,ip,count,rx,tx,proc,stop=await mesh["connect"](cfg,root,stack,check,stage)
+    paths={}
+    _,slot,ip,count,rx,tx,proc,stop=await mesh["connect"](cfg,root,stack,check,stage,independent=paths)
     sys.path.insert(0,str(LINUX))
     sys.path.insert(1,str(HERE.parent/"scripts"))
-    peer=runpy.run_path(str(HERE/"live-wan-peer.py"))["Peer"]("Viewer")
+    os.environ["ALTNET_AIR_RESERVE_DEVICE"]=device=secrets.token_hex(32)
+    peer=runpy.run_path(str(HERE/"live-wan-peer.py"))["Peer"]("Viewer",device)
     try:
+        assert peer.client.air_reserve==("altair0",paths["ip"])
         assert peer.client.me["address"]==ip and peer.client.interface=="tun0"
         assert await slot("livePeer",peer.client.me)
         group=await slot("link",timeout=420)
@@ -449,24 +472,24 @@ async def run(cfg,root,stack):
         # Дождаться обоих проверенных входов до запуска медиа. Иначе первый
         # зритель мог ждать холодную сеть второго несколько минут в эфире.
         import contact_air as air
-        async def handshake(contact):
+        async def handshake(contact,reserve=None):
             deadline=clock()+205
             while clock()<deadline:
                 try:
-                    _,writer=await peer.client.signal_stream(*air.member(contact))
+                    _,writer=await peer.client.signal_stream(*air.member(contact),reserve=reserve)
                     writer.close()
                     return
                 except (OSError,ValueError,asyncio.TimeoutError):
                     await asyncio.sleep(2)
             raise TimeoutError()
-        await asyncio.gather(*(handshake(p) for p in group))
+        await asyncio.gather(handshake(group[0],peer.client.air_reserve),*(handshake(p) for p in group))
         assert await slot("connected",True)
         stage("three pinned TLS endpoints verified")
         assert await slot("go",timeout=275)
         loaded=await peer.start(group)
         assert loaded==[hashlib.sha256((LINUX/f).read_bytes()).hexdigest() for f in ("air_relay.py","air_live.py")]
         stage("viewer joined through pinned Yggdrasil peers")
-        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx),cfg["n"]==4 and not standby,anticipate)
+        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx),cfg["n"]==4 and not standby,anticipate,paths)
         assert proc.poll() is None
         assert await slot("liveReport",result)
         # Второй зритель должен закончить замеры до выхода первого.
@@ -492,7 +515,7 @@ async def run(cfg,root,stack):
         stage("last seconds "+json.dumps([r[:3] for r in peer.trace[-35:]]))
         await peer.close()
     stop()
-    assert not Path("/sys/class/net/tun0").exists()
+    assert not any(Path("/sys/class/net",i).exists() for i in ("tun0","altair0"))
     assert await slot("closed",True)
     stage("viewer closed, temporary mesh stopped")
 

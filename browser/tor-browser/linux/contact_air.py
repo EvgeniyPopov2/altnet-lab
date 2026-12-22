@@ -40,13 +40,23 @@ def tunnel(name):
         return False
 
 
-def mesh_address():
+def mesh_paths():
+    # Второй TUN создаёт локальная сетевая служба. Ни карточка контакта,
+    # ни сообщение ведущего не могут выбрать интерфейс или внешний адрес.
     rows = json.loads(subprocess.check_output(["/usr/sbin/ip", "-j", "-6", "address", "show", "up"], timeout=3))
     choices = [(row["ifname"], str(ipaddress.IPv6Address(a["local"]))) for row in rows for a in row["addr_info"]
                if ipaddress.IPv6Address(a["local"]) in NETWORK and a["scope"] == "global"
                and tunnel(row["ifname"])]
+    owner = os.environ.get("ALTNET_AIR_RESERVE_DEVICE", "")
+    backup = [row for row in choices if row[0]=="altair0"] if re.fullmatch("[a-f0-9]{64}",owner) else []
+    choices = [row for row in choices if row not in backup]
     require(len(choices) == 1, "Для Эфира нужен активный интерфейс Yggdrasil с однозначным адресом.")
-    return choices[0]
+    spare = backup[0] if len(backup)==1 and backup[0][1]!=choices[0][1] else None
+    return choices[0], spare
+
+
+def mesh_address():
+    return mesh_paths()[0]
 
 
 def identity(device):
@@ -141,6 +151,7 @@ class Lobby:
         self.watch_route=None
         self.next_cert_check=0
         self.cert_stamp=None
+        self.air_reserve=None
         self.known={}
         self.pending={}
         self.cinema=None
@@ -162,6 +173,7 @@ class Lobby:
             require(self.device is None)
             self.pair,self.interface,self.endpoint=identity(device)
             self.device=device
+            self.refresh_reserve()
             self.cert_stamp=(self.pair/"cert").stat().st_mtime_ns
             self.next_cert_check=time.monotonic()+86400
             try:
@@ -172,6 +184,13 @@ class Lobby:
                 if self.watch_route:self.watch_route.close()
                 self.watch_route=None
         return self.endpoint
+
+    def refresh_reserve(self):
+        self.air_reserve = None
+        if self.device and self.device==os.environ.get("ALTNET_AIR_RESERVE_DEVICE"):
+            main, spare = mesh_paths()
+            if main==(self.interface,self.endpoint["address"]):
+                self.air_reserve = spare
 
     def route_current(self):
         if not self.endpoint:return True
@@ -187,6 +206,7 @@ class Lobby:
         stamp=(self.pair/"cert").stat().st_mtime_ns
         if not changed and stamp==self.cert_stamp and now<self.next_cert_check:return True
         _,interface,endpoint=identity(self.device)
+        self.refresh_reserve()
         self.next_cert_check=now+86400
         self.cert_stamp=(self.pair/"cert").stat().st_mtime_ns
         return interface==self.interface and endpoint==self.endpoint
@@ -250,8 +270,21 @@ class Lobby:
             self.guests.add(this)
             cert=writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
             address=writer.get_extra_info("peername")[0]
-            sender,=[v for v,d in self.known.values() if d==cert and v["address"]==address]
+            sender,=[v for v,d in self.known.values() if d==cert]
+            secondary = sender["address"]!=address
+            if secondary:
+                # Только обратный путь зрителя, зарегистрированный из его
+                # основной сессии. Никогда не используем его для звонков.
+                network = self.live.network
+                require(network and network.accepts_return(sender["id"],address))
             packet=await asyncio.wait_for(read_packet(reader),4)
+            if secondary:
+                require(isinstance(packet,dict) and network is self.live.network
+                        and network.accepts_return(sender["id"],address)
+                        and packet.get("part") in ("guard","listen-audio","listen-video","audio","video")
+                        and packet.get("dist")==1 and packet.get("live")==self.live.active)
+                await network.serve(sender,packet,reader,writer)
+                return
             if isinstance(packet, dict) and "live" in packet:
                 await self.live.serve(sender, packet, reader, writer)
                 return
@@ -304,9 +337,16 @@ class Lobby:
             self.guests.discard(this)
             writer.close()
 
-    async def signal_stream(self,peer,der):
+    async def signal_stream(self,peer,der,*,reserve=None):
         writer=None
-        sock=self.bound(peer["address"],SIGNAL_PORT)
+        if reserve is None:
+            sock=self.bound(peer["address"],SIGNAL_PORT)
+        else:
+            require(self.route_current() and self.air_reserve==reserve and reserve[0]=="altair0"
+                    and self.device==os.environ.get("ALTNET_AIR_RESERVE_DEVICE")
+                    and self.known.get(peer["id"])==(peer,der))
+            sock=self.voice.bound_socket(dict(interface=reserve[0],source=reserve[1],
+                                               peer=peer["address"],port=SIGNAL_PORT),False)
         try:
             # The first overlay SYN after unlocking can need a route lookup.
             # Keep that connection alive across retransmissions on the cold path.

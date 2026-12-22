@@ -1,6 +1,7 @@
 """Раздача прямого эфира по проверенным соединениям быстрого профиля."""
 import asyncio
 import hashlib
+import ipaddress
 import json
 import re
 import secrets
@@ -734,6 +735,7 @@ class Member:
     def __init__(self, slots, view, limit, task, viewer):
         self.slots, self.view, self.task = slots, view, task
         self.link = None
+        self.return_ip = None
         self.quality = viewer(limit)
         self.change = asyncio.Event()
         self.priority = asyncio.Event()
@@ -862,6 +864,31 @@ class VideoCredit:
         self.smooth_until = 0.
         self.paced = 0
         self.max_drain = 0.
+        self.probe = None
+        self.blocked_until = 0.
+
+    def allowance_for(self, now, fps, bitrate):
+        # Подтверждения на текущей ступени измеряют её поток, но не
+        # свободную полосу. Пробу разрешает только ровная серия ответов
+        # на том же сокете. Бюджет хранит числа, без копий кадров в памяти.
+        if (now<self.blocked_until or not self.base or len(self.arrivals)<6
+                or self.arrivals[-1][0]-self.arrivals[0][0]<.45
+                or now-self.arrivals[-1][0]>.45 or self.backlog is not None
+                or self.pending and now-self.pending[0][0]>self.base*1.35+.18):
+            return None
+        if max(d for _,_,d in self.arrivals)>self.base*1.5+.22:
+            return None
+        delay = self.base*1.20+.12
+        limit = int(delay*fps)+5
+        capacity = int(delay*bitrate/8)+32768
+        if limit<=64 and capacity<=512*1024:
+            return limit,capacity
+
+    def select(self, mask):
+        if self.probe and mask != self.probe[0]:
+            self.probe = None
+            self.capacity = min(self.capacity,160*1024)
+            self.limit = min(self.limit,self.MAX_PENDING)
 
     def sample(self, writer, now):
         if now>=self.sample_after:
@@ -935,6 +962,12 @@ class VideoCredit:
         stalled = delay > max(.55, previous*1.55+.18)
         if stalled:
             self.capacity = min(self.capacity,48*1024)
+            self.probe = None
+            self.blocked_until = now+3
+        elif self.probe:
+            _,limit,capacity = self.probe
+            self.limit = max(self.limit,limit)
+            self.capacity = max(self.capacity,capacity)
         return amount,delay,stalled
 
 
@@ -960,6 +993,7 @@ class Output:
         self.rtt = self.rate = 0.
         self.video_capacity = 0
         self.flight = None
+        self.next_window = None
         self.credit_wait = None
         self.confirmed = 0.
         self.video_sent = self.video_skipped = self.audio_sent = 0
@@ -978,6 +1012,16 @@ class Output:
             return
         self.wait_key |= mask & ~self.mask
         self.mask = mask
+        if self.flight:
+            self.flight.select(mask)
+            proposal = self.next_window
+            if (proposal and proposal[0] is self.flight and proposal[1]==mask
+                    and time.monotonic()-proposal[2]<.5):
+                _,_,_,limit,capacity = proposal
+                self.flight.probe = mask,limit,capacity
+                self.flight.limit = max(self.flight.limit,limit)
+                self.flight.capacity = max(self.flight.capacity,capacity)
+        self.next_window = None
         self.credit_wait = None
         # Не задерживаем новый опорный кадр за снятыми ступенями качества.
         self.frames = deque(p for p in self.frames if mask & (1 << HEADER.unpack_from(p)[1]))
@@ -1488,6 +1532,7 @@ class Network:
         self.alarms = 0
         self.priority_updates = 0
         self.control_link = None
+        self.return_path = None
         self.guard_count = self.control_starts = self.control_losses = 0
         self.alarm_sent = None
         self.playout = Playout(self) if view and not live.host else None
@@ -1512,6 +1557,7 @@ class Network:
         self.members.clear()
 
     def detach(self):
+        self.return_path = None
         if self.control_link:
             self.control_link.close()
             self.control_link = None
@@ -1723,8 +1769,20 @@ class Network:
                 return False
             if len(output.frames)>2 or now-output.confirmed>max(.5,output.rtt):
                 return False
+            output.next_window = None
             delay = 1000*output.rtt
             capacity = output.video_capacity
+            member = self.members[who]
+            # Не расширяем окно ретранслятора или канала без текущей
+            # обратной связи. Нельзя принять отчёт зрителя за ACK.
+            if (output.flight and member.hearing and member.distant and not member.maximum
+                    and output.mask==1<<level and output.slow<=now
+                    and output.credit_wait is None and not output.budget):
+                target = self.live.profiles[level-1]
+                allowance = output.flight.allowance_for(now,*target[2:])
+                if allowance:
+                    output.next_window = output.flight,1<<(level-1),now,*allowance
+                    return True
         else:
             helper = self.members.get(parent)
             if not helper or helper.stripes is None:
@@ -1866,6 +1924,8 @@ class Network:
                         and not m.link.ticket and issued<ROOTS):
                     m.link.ticket = secrets.token_hex(32)
                     issued += 1
+                if m.return_ip:
+                    config["returnReady"] = True
                 if m.link and m.link.ticket:
                     config["controlGuard"] = m.link.ticket
             if who in shares:
@@ -1967,7 +2027,7 @@ class Network:
                 member.priority.clear()
                 update = {} if config == previous else assignment(config)
                 if previous is None:
-                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, predictRoute=1, reserveAlarm=1, mirrorAudio=1)
+                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, predictRoute=1, reserveAlarm=1, mirrorAudio=1, returnCapable=bool(member.link))
                 first = previous is None
                 sent = time.monotonic()
                 await asyncio.wait_for(self.send_control(writer, update), 3)
@@ -2039,9 +2099,33 @@ class Network:
             member.grade, member.slots = grade, slots
             member.better = now+8
 
+    def accepts_return(self, who, address):
+        member = self.members.get(who)
+        return bool(self.source and not self.closed and member and member.link and member.link.current()
+                    and member.view and not member.maximum and member.return_ip==address)
+
+    def bind_return(self, who, member, address):
+        require(member.link and member.link.current() and member.view and not member.maximum
+                and member.return_ip is None and isinstance(address,str) and "%" not in address)
+        ip = ipaddress.IPv6Address(address)
+        require(ip in ipaddress.IPv6Network("200::/8") and str(ip)==address
+                and address!=self.lobby.me["address"]
+                and all(address!=p["address"] for p,_ in self.lobby.known.values())
+                and all(address!=m.return_ip for m in self.members.values()))
+        member.return_ip = address
+        self.urgent.set()
+
+    async def reserve_stream(self, parent):
+        contact = self.lobby.known[parent]
+        if parent==self.root and self.return_path and self.extra.allowed():
+            return await self.lobby.signal_stream(*contact,reserve=self.return_path)
+        return await self.lobby.signal_stream(*contact)
+
     def feedback(self, who, member, reply):
         if member.adaptive:
             self.consider(who, member, reply.pop("offer",None))
+            if "returnIP" in reply:
+                self.bind_return(who,member,reply.pop("returnIP"))
             ready, failed = reply.pop("ready",False),reply.pop("failed",False)
             require((ready is None or identifier(ready)) and (failed is None or identifier(failed)))
             stripes = reply.pop("stripes",None)
@@ -2150,7 +2234,7 @@ class Network:
         for attempt in range(3):
             writer = None
             try:
-                reader, writer = await self.lobby.signal_stream(*self.lobby.known[parent])
+                reader, writer = await self.reserve_stream(parent)
                 if self.closed or self.preparing.get(part) is not task:
                     return
                 push = self.push_capable and parent == self.root and self.view
@@ -2410,7 +2494,7 @@ class Network:
     async def protect_control(self, link, ticket):
         writer = None
         try:
-            reader,writer = await self.lobby.signal_stream(*self.lobby.known[self.root])
+            reader,writer = await self.reserve_stream(self.root)
             if not link.current() or link.closed or not self.extra.allowed():
                 return
             await self.live.send(writer,self.hello("guard",ticket=ticket))
@@ -2436,6 +2520,7 @@ class Network:
                 self.control_starts += 1
                 await self.live.send(writer, self.hello("control", slots=self.slots, offer=self.offer(),
                                                          view=self.view, limit=self.live.limit))
+                offered = None
                 link = None
                 if self.view and not self.slots and self.extra.window:
                     def current():
@@ -2455,6 +2540,17 @@ class Network:
                             return
                     if update:
                         first = self.rx is None
+                        if first and link and self.extra.allowed() and update.get("returnCapable") is True:
+                            offered = getattr(self.lobby,"air_reserve",None)
+                        if update.get("returnReady") is True:
+                            require(offered)
+                            self.return_path = offered
+                        if offered and not self.return_path:
+                            # Выдача по первому адресу начинается сразу. Ждём
+                            # подтверждения привязки лишь для резерва у ведущего.
+                            update = dict(update,backup=None)
+                            update.pop("mirror",None)
+                            update.pop("controlGuard",None)
                         self.apply(update)
                         if first and self.playout:
                             self.playout.clock.initial_delay(elapsed)
@@ -2482,6 +2578,8 @@ class Network:
                     need = self.need_key and self.view and self.upstream or any(
                         e.wait_key & e.mask and "video" in e.tasks for e in self.outputs.values())
                     features = {}
+                    if update and first and offered:
+                        features["returnIP"] = offered[1]
                     warning = self.risk(now)
                     if warning and not busy:
                         features["rising"] = warning
@@ -2657,7 +2755,7 @@ class Network:
                 return
             writer = None
             try:
-                reader, writer = await self.lobby.signal_stream(*self.lobby.known[self.root])
+                reader, writer = await self.reserve_stream(self.root)
                 if self.closed or self.mirror!=token or not self.extra.allowed():
                     return
                 await self.live.send(writer, self.hello("audio",ticket=token))

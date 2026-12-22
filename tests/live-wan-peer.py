@@ -34,13 +34,13 @@ def transit(edge):
 
 
 class Peer:
-    def __init__(self,role):
+    def __init__(self,role,device=None):
         assert __debug__ and role in ("Host","Relay","Viewer")
         assert Path.cwd().parent==Path("/dev/shm") and Path(os.environ["HOME"])==Path.cwd()
         self.role=role
         self.client=c=air.Lobby(voice)
         c.next_bridge_lease=float("inf")
-        c.me=dict(c.address(secrets.token_hex(32)),id=secrets.token_hex(32),name=role)
+        c.me=dict(c.address(device or secrets.token_hex(32)),id=secrets.token_hex(32),name=role)
         self.live=c.live
         self.frames=[]
         self.sound=[]
@@ -167,7 +167,9 @@ class Peer:
                     self.trace.append([net.selected,len(self.frames),len(self.sound),round(net.delivery.lag*1000),
                                        round(net.delivery.rate/1000),edges,
                                        route["prepared"],route["preventive"],route["alarms"],
-                                       [transit(e) for e in net.outputs.values()],net.priority_updates])
+                                       [transit(e) for e in net.outputs.values()],net.priority_updates,
+                                       [[m.fps,m.kbps,int(m.hearing),m.quality.quality.level,
+                                         int(bool(m.return_ip))] for m in net.members.values() if m.view]])
                     self.trace=self.trace[-70:]
                 if route["switched"]>self.promotions:
                     self.promotions=route["switched"]

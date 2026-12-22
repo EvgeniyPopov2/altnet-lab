@@ -36,6 +36,70 @@ def network():
 
 
 class Security(unittest.IsolatedAsyncioTestCase):
+    def test_return_scope(self):
+        tree=network()
+        who=uid(2)
+        tree.lobby.me["address"]="200::1"
+        tree.lobby.known={who:({"address":"200::2"},None)}
+        child=tree.members[who]=member()
+        child.link=SimpleNamespace(current=lambda:True)
+        for bad in (None,1,"127.0.0.1","::1","200::2","200::1","200::5%lo","300::1","0200::4"):
+            with self.assertRaises(ValueError):tree.bind_return(who,child,bad)
+        tree.bind_return(who,child,"200::3")
+        with self.assertRaises(ValueError):tree.bind_return(who,child,"200::4")
+        self.assertTrue(tree.accepts_return(who,"200::3"))
+        self.assertFalse(tree.accepts_return(who,"200::4"))
+        self.assertFalse(tree.accepts_return(uid(3),"200::3"))
+        child.link.current=lambda:False
+        self.assertFalse(tree.accepts_return(who,"200::3"))
+        tree.members.clear()
+        self.assertFalse(tree.accepts_return(who,"200::3"))
+
+    def test_confirmed_long_path_recovers_hd_within_flight_limit(self):
+        tree=network()
+        tree.live.profiles=live.modes((1280,720,30))
+        peer=uid(2)
+        m=member()
+        tree.members={peer:m}
+        tree.refresh()
+        e=tree.outputs[peer]
+        e.select(2)
+        e.rtt=1.15
+        e.video_capacity=96*1024
+        m.distant=True
+        f=e.flight=dist.VideoCredit()
+        now=e.confirmed=time.monotonic()
+        for i in range(19):
+            at=now-.9+i*.05
+            f.sent(at-1.15,4100)
+            f.ack(at)
+        self.assertFalse(tree.can_raise_video(peer,1,now))
+        m.hearing=True
+        self.assertIsNone(f.allowance_for(now,60,8000000))
+        self.assertIsNone(f.allowance_for(now+2,30,1800000))
+        self.assertTrue(tree.can_raise_video(peer,1,now))
+        self.assertIsNone(f.probe)
+        e.select(1)
+        self.assertGreater(f.limit,36)
+        self.assertLessEqual(f.limit,64)
+        self.assertLessEqual(f.capacity,512*1024)
+        self.assertGreater(f.capacity,300*1024)
+        f.sent(now,1000)
+        self.assertTrue(f.ack(now+3)[2])
+        self.assertIsNone(f.probe)
+        self.assertLessEqual(f.capacity,48*1024)
+        self.assertIsNone(f.allowance_for(now+3,30,1800000))
+
+    def test_probe_does_not_cross_streams(self):
+        e=dist.Output(uid(1),2)
+        f=e.flight=dist.VideoCredit()
+        e.next_window=(f,1,time.monotonic(),48,400000)
+        e.flight=dist.VideoCredit()
+        e.select(1)
+        self.assertIsNone(e.flight.probe)
+        self.assertIsNone(e.next_window)
+
+
     async def test_rekey_does_not_wait_for_old_poll_and_preserves_reply_order(self):
         tree=network()
         who=uid(4)

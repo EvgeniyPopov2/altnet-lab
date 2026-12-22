@@ -12,7 +12,7 @@ HERE=Path(__file__).resolve().parent
 exchange=runpy.run_path(str(HERE/"external-air-guest.py"))["exchange"]
 
 
-async def connect(cfg,root,stack,check_job,stage,six=False):
+async def connect(cfg,root,stack,check_job,stage,six=False,independent=None):
     auth=root/"auth"
     auth.mkdir(mode=0o700)
     for i,entry in enumerate((cfg,cfg["backup"])):
@@ -22,17 +22,24 @@ async def connect(cfg,root,stack,check_job,stage,six=False):
     assert cfg["backup"]["key"]!=cfg["key"]
     binary=Path(os.environ["RUNNER_TEMP"])/"keeper-deps/usr/sbin"
     stage("starting isolated Tor")
-    # Два локальных входа в один Tor. Yggdrasil получает разные адреса
-    # SOCKS даже для двух закрытых точек на одном и том же компьютере.
-    (root/"torrc").write_text("ClientOnly 1\nSocksPort 127.0.0.1:19050\nSocksPort 127.0.0.1:19051\n")
-    tor=subprocess.Popen([str(binary/"tor"),"-f",str(root/"torrc"),"--DataDirectory",str(root/"tor"),
-            "--ClientOnionAuthDir",str(auth)],
-            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    def end():
-        tor.terminate()
-        try:tor.wait(timeout=10)
-        except subprocess.TimeoutExpired:tor.kill();tor.wait()
-    stack.callback(end)
+    def start_tor(name,ports):
+        conf=root/(name+".conf")
+        conf.write_text("ClientOnly 1\n"+"".join(f"SocksPort 127.0.0.1:{port}\n" for port in ports))
+        process=subprocess.Popen([str(binary/"tor"),"-f",str(conf),"--DataDirectory",str(root/name),
+                "--ClientOnionAuthDir",str(auth)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        def end():
+            if process.poll() is None:
+                process.terminate()
+                try:process.wait(timeout=10)
+                except subprocess.TimeoutExpired:process.kill();process.wait()
+        stack.callback(end)
+        return process
+    # Служебный обмен стенда проходит через оставшийся процесс даже после
+    # полного отключения Tor, через который зритель принимал основную ветвь.
+    tor=start_tor("tor",[19050,19051])
+    if independent is not None:
+        assert not six and cfg["backup"]["onion"]!=cfg["onion"]
+        independent["primary"]=start_tor("first",[19052])
     paths=[dict(entry,control_port=19050) for entry in (cfg,cfg["backup"])]
     async def slot(name,value=None,timeout=360):
         deadline=asyncio.get_running_loop().time()+timeout
@@ -47,35 +54,52 @@ async def connect(cfg,root,stack,check_job,stage,six=False):
     stage("authenticated control channel")
     # Сначала пробуем вход, который уже ответил на запрос конфигурации.
     # Ключи обоих пиров остаются привязаны к своим адресам.
-    routes=[f"socks://127.0.0.1:{19050+i}/"+p["onion"]+":17907?key="+p["key"] for i,p in enumerate(paths)]
+    def peer(p,port):
+        return f"socks://127.0.0.1:{port}/"+p["onion"]+":17907?key="+p["key"]
+    routes=[peer(p,19050+i) for i,p in enumerate(paths)] if independent is None else [peer(cfg,19052)]
     large=check_job(job)
     assert not Path("/sys/class/net/tun0").exists()
     ygg=str(binary/"yggdrasil")
-    conf=json.loads(subprocess.check_output([ygg,"-genconf","-json"],stderr=subprocess.DEVNULL))
-    conf.update(IfName="tun0",AdminListen="none",Listen=[],MulticastInterfaces=[],InterfacePeers={},
-        NodeInfoPrivacy=True,IfMTU=1400,Peers=routes)
-    # Временный процесс, без установки службы и без открытых входящих портов.
-    unit="altnet-keeper-qa-"+str(os.getpid())
-    proc=subprocess.Popen(["sudo","-n","systemd-run","--unit="+unit,"--quiet","--pipe","--collect",
-             "--property=RuntimeMaxSec="+("5300" if large else "2440" if six else "1700"),ygg,"-useconf"],stdin=subprocess.PIPE,
-             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    async def overlay(interface,entries):
+        assert not (Path("/sys/class/net")/interface).exists()
+        conf=json.loads(subprocess.check_output([ygg,"-genconf","-json"],stderr=subprocess.DEVNULL))
+        conf.update(IfName=interface,AdminListen="none",Listen=[],MulticastInterfaces=[],InterfacePeers={},
+            NodeInfoPrivacy=True,IfMTU=1400,Peers=entries)
+        # Временный процесс, без установки службы и без открытых входящих портов.
+        unit="altnet-keeper-qa-"+str(os.getpid())+"-"+interface
+        proc=subprocess.Popen(["sudo","-n","systemd-run","--unit="+unit,"--quiet","--pipe","--collect",
+                 "--property=RuntimeMaxSec="+("5300" if large else "2440" if six else "1700"),ygg,"-useconf"],stdin=subprocess.PIPE,
+                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        def stop():
+            if proc.poll() is None:
+                subprocess.run(["sudo","-n","systemctl","stop",unit],timeout=30,check=True)
+                proc.wait(timeout=20)
+        stack.callback(stop)
+        proc.stdin.write(json.dumps(conf).encode())
+        proc.stdin.close()
+        for _ in range(40):
+            await asyncio.sleep(.5)
+            assert proc.poll() is None
+            if (Path("/sys/class/net")/interface).exists():
+                net=json.loads(subprocess.check_output(["ip","-6","-j","address","show","dev",interface]))
+                ips=[a["local"] for a in net[0]["addr_info"] if a["scope"]=="global" and not a.get("tentative")]
+                if len(ips)==1:break
+        else:raise TimeoutError()
+        ip=ips[0]
+        assert ipaddress.ip_address(ip) in ipaddress.ip_network("200::/8")
+        return ip,proc,stop
+    ip,proc,end_main=await overlay("tun0",routes)
+    interfaces=["tun0"]
+    if independent is not None:
+        other,second,end_second=await overlay("altair0",[peer(cfg["backup"],19051)])
+        assert ip!=other and proc.poll() is None and second.poll() is None
+        independent.update(ip=other,overlay=second,backup=tor)
+        interfaces.append("altair0")
+        stage("two distinct private Tor clients and pinned Yggdrasil entries")
     def stop():
-        if proc.poll() is None:
-            subprocess.run(["sudo","-n","systemctl","stop",unit],timeout=30,check=True)
-            proc.wait(timeout=20)
-    stack.callback(stop)
-    proc.stdin.write(json.dumps(conf).encode())
-    proc.stdin.close()
-    for _ in range(40):
-        await asyncio.sleep(.5)
-        assert proc.poll() is None
-        if Path("/sys/class/net/tun0").exists():
-            net=json.loads(subprocess.check_output(["ip","-6","-j","address","show","dev","tun0"]))
-            ips=[a["local"] for a in net[0]["addr_info"] if a["scope"]=="global" and not a.get("tentative")]
-            if len(ips)==1:break
-    else:raise TimeoutError()
-    ip=ips[0]
-    assert ipaddress.ip_address(ip) in ipaddress.ip_network("200::/8")
-    def count(k):return int(Path("/sys/class/net/tun0/statistics/"+k+"_bytes").read_text())
+        if independent is not None:end_second()
+        end_main()
+    def count(k):
+        return sum(int((Path("/sys/class/net")/i/"statistics"/(k+"_bytes")).read_text()) for i in interfaces)
     rx,tx=count("rx"),count("tx")
     return job,slot,ip,count,rx,tx,proc,stop
