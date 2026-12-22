@@ -94,6 +94,12 @@ class Routes(unittest.IsolatedAsyncioTestCase):
                 "Transport":lambda:worker, "socket_metrics":AsyncMock(return_value=None)}):
             await pool.step()
             self.assertFalse(pool.report()["ready"])
+            # Медленная привязка одного пира не должна терять уже
+            # установленный внешний сеанс на 12-й секунде.
+            pool.paths[one].started-=16
+            await pool.step()
+            self.assertIs(pool.paths[one].worker,worker)
+            worker.close.assert_not_awaited()
             rows.append(dict(key=two.split("=")[1], remote=two.split("?")[0]))
             await pool.step()
             self.assertTrue(pool.report()["ready"])

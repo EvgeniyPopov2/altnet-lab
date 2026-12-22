@@ -42,6 +42,32 @@ def identity():
 
 
 class LinkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_confirmed_pinned_entry_wakes_initial_join(self):
+        links=Links.__new__(Links)
+        entry="tls://1.1.1.1:17907?key="+"a"*64
+        guest=dict(entries=[entry])
+        pool=SimpleNamespace(generation=1,active=None)
+        links.transport=SimpleNamespace(fast=pool)
+        links.join_epoch=None
+        links.next_try=float("inf")
+        self.assertFalse(links.can_fetch(guest,False))
+        pool.active=SimpleNamespace(uri="other",attached=True)
+        self.assertFalse(links.can_fetch(guest,False))
+        pool.active.uri=entry
+        self.assertFalse(links.can_fetch(guest,True))
+        self.assertTrue(links.can_fetch(guest,False))
+        links.next_try=float("inf")
+        self.assertFalse(links.can_fetch(guest,False))
+        pool.generation+=1
+        self.assertTrue(links.can_fetch(guest,False))
+        links.exchange=AsyncMock(side_effect=asyncio.TimeoutError())
+        links.retry_delay=16
+        await links.fetch(guest)
+        self.assertEqual(links.retry_delay,6)
+        links.exchange=AsyncMock(side_effect=InvalidSignature())
+        await links.fetch(guest)
+        self.assertEqual(links.retry_delay,12)
+
     async def test_queued_commands_cannot_starve_saved_route_or_reopen_after_lock(self):
         lobby_type=runpy.run_path(str(linux/"contact_air.py"))["Lobby"]
         links=SimpleNamespace(saved=["signed"],next_restore=0,restore_transport=AsyncMock())

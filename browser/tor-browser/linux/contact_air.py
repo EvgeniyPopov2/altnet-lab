@@ -108,6 +108,9 @@ def tls(pair, server, certs):
     ctx.check_hostname=False
     ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
     ctx.verify_mode=ssl.CERT_REQUIRED
+    # В голосовых каналах этот список заменяется согласованием RoomChannels.
+    # Незнакомые с расширением клиенты продолжают использовать обычную камеру.
+    ctx.set_alpn_protocols([video_module["HD_PROTOCOL"]])
     ctx.verify_flags |= getattr(ssl,"VERIFY_X509_PARTIAL_CHAIN",0)
     if certs: ctx.load_verify_locations(cadata="".join(ssl.DER_cert_to_PEM_cert(d) for d in certs))
     ctx.load_cert_chain(pair/"cert",pair/"key")

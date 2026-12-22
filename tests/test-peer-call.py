@@ -23,7 +23,32 @@ def recovery_budget(report):
                 raise ValueError(f"{side} {media} recovery")
 
 
+def verified_hd(report):
+    recovery_budget(report)
+    for side in ("hostMedia","guestMedia"):
+        data=report[side]
+        before,first,count,stall,duration,blocks=data["hd"]
+        if ((data["width"],data["height"])!=(1280,720) or before<30 or count<80
+                or first<=0 or stall>=60 or blocks*20<duration-120):
+            raise ValueError(f"{side} HD or speech continuity")
+
+
 class ProbeTests(unittest.TestCase):
+    def test_upscaled_video_is_not_hd(self):
+        from PIL import Image,ImageDraw
+        frame=Image.new("RGB",(1280,720))
+        draw=ImageDraw.Draw(frame)
+        for x in range(1088,1216,4):
+            draw.rectangle((x,64,x+1,128),"white")
+        self.assertTrue(api["hd_detail"](frame))
+        self.assertFalse(api["hd_detail"](frame.resize((320,180)).resize(frame.size)))
+
+    def test_speech_gap_until_end_of_hd_window(self):
+        tones=[(i/50,1) for i in range(498)]
+        stats=api["hd_stats"]([(-1,0),(3,1)],tones,0,10)
+        self.assertEqual(stats[:4],[1,3000,1,40])
+        self.assertIsNone(api["hd_stats"]([(-1,0)],tones,0,10))
+
     def test_deadlines_cover_both_fresh_content_and_longest_pause(self):
         report=dict(overlay="Yggdrasil",host=dict(sync=True,challenges=2),
                     timing=dict(resumed=1,bytes=16384,switchMs=500),
@@ -115,11 +140,12 @@ class ProbeTests(unittest.TestCase):
 
 
 if __name__=="__main__":
-    if sys.argv[1:2]==["--check-wan"]:
+    if sys.argv[1:2] in (["--check-wan"],["--check-hd"]):
         if len(sys.argv)<3:
             raise SystemExit("Expected wan.json")
         for path in sys.argv[2:]:
-            recovery_budget(json.loads(Path(path).read_text(encoding="utf-8")))
+            check=verified_hd if sys.argv[1]=="--check-hd" else recovery_budget
+            check(json.loads(Path(path).read_text(encoding="utf-8")))
         print(f"Verified {len(sys.argv)-2} calls within 7 s audio and 10 s video")
     else:
         unittest.main()

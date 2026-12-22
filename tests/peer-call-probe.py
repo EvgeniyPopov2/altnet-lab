@@ -62,6 +62,22 @@ def stage_times(stamps, cut):
     return [max(1,round((stamps[key]-cut)*1000)) if key in stamps else 0 for key in STAGES]
 
 
+def hd_detail(rgb):
+    # Полосы по два пикселя различимы только в настоящем источнике HD.
+    if rgb.size!=(1280,720):return False
+    return sum(rgb.getpixel((x,96))[0]-rgb.getpixel((x+2,96))[0] for x in range(1088,1216,4))>32*90
+
+
+def hd_stats(hd,audio,cut,now):
+    before=sum(cut-WINDOW<=t<cut and not mark for t,mark in hd)
+    fresh=[t for t,mark in hd if t>=cut and mark]
+    tones=[t for t,mark in audio if t>=cut and mark]
+    if not fresh or not tones:return None
+    gap=max(b-a for a,b in zip(tones,tones[1:]+[now]))
+    return [before,round((fresh[0]-cut)*1000),sum(t>now-WINDOW for t in fresh),
+            max(0,round(gap*1000)-20),round((now-tones[0])*1000),len(tones)]
+
+
 class CallProbe:
     def __init__(self, lobby, side, cards):
         assert __debug__ and os.geteuid() and Path("/dev/shm") in Path.cwd().parents
@@ -69,7 +85,7 @@ class CallProbe:
         self.client, self.side, self.cards = lobby, side, cards
         self.peer, = lobby.known
         self.room = self.cut = self.active = self.last = None
-        self.audio, self.video = [], []
+        self.audio, self.video, self.hd = [], [], []
         self.stamps = {}
         # Только локальные имена событий из закрытого списка. Никаких
         # адресов, идентификаторов комнаты, кадров или диагностических файлов.
@@ -109,7 +125,7 @@ class CallProbe:
         def camera(device):
             assert device == "fixture"
             return ["/usr/bin/ffmpeg","-nostdin","-loglevel","error","-re","-f","image2",
-                    "-framerate","15","-loop","1","-pattern_type","none","-i",str(self.source)]
+                    "-probesize","32","-analyzeduration","1","-framerate","15","-loop","1","-pattern_type","none","-i",str(self.source)]
         env = self.client.video.start.__globals__
         env.update(camera_args=camera, camera_devices=lambda:{"fixture":"QA"},
                    camera_identity=lambda name:(name,probe.side,probe.source))
@@ -120,14 +136,16 @@ class CallProbe:
         if tick == self.last_tick:
             return
         self.last_tick = tick
-        frame = Image.new("RGB",(640,360),(28,40,59))
+        frame = Image.new("RGB",(1280,720),(28,40,59))
         draw = ImageDraw.Draw(frame)
-        draw.rectangle((0,0,180,120), COLORS[self.side][int(self.after)])
+        draw.rectangle((0,0,360,240), COLORS[self.side][int(self.after)])
+        for x in range(1088,1216,4):
+            draw.rectangle((x,64,x+1,128), (250,250,250))
         for i in range(12):
             x = ((tick*(i%3+2)+i*93)%555)
             y = 131+i*18
-            draw.rectangle((x,y,x+72,y+12), (40+i*15,180,220-i*10))
-        draw.ellipse((230+tick*6%300,20,310+tick*6%300,100), (240,210,120))
+            draw.rectangle((2*x,2*y,2*x+144,2*y+24), (40+i*15,180,220-i*10))
+        draw.ellipse((460+tick*12%440,40,620+tick*12%440,200), (240,210,120))
         tmp = self.source.with_suffix(".tmp")
         frame.save(tmp,format="PPM")
         tmp.replace(self.source)
@@ -136,7 +154,7 @@ class CallProbe:
         from PIL import Image
         data = base64.b64decode(packet["jpeg"],validate=True)
         with Image.open(io.BytesIO(data)) as im:
-            assert im.format=="JPEG" and im.width<=640 and im.height<=360
+            assert im.format=="JPEG" and im.size in ((160,90),(320,180),(640,360),(1280,720))
             rgb = im.convert("RGB")
             pixel = rgb.getpixel((im.width//8,im.height//6))
             mark = next((i for i,c in enumerate(COLORS[1-self.side])
@@ -144,7 +162,10 @@ class CallProbe:
             assert mark is not None
             signature = hashlib.sha256(rgb.tobytes()).digest()
             if signature != self.last:
-                self.video.append((clock(),mark))
+                now=clock()
+                self.video.append((now,mark))
+                if hd_detail(rgb):
+                    self.hd.append((now,mark))
                 self.frame_size = rgb.size
                 self.last = signature
 
@@ -193,13 +214,17 @@ class CallProbe:
             self.job.result()
             raise RuntimeError("Stopped")
         return [int(bool(self.room)),int(self.started),len(self.audio),len(self.video),
-                sum(mark for _,mark in self.audio),sum(mark for _,mark in self.video)]
+                sum(mark for _,mark in self.audio),sum(mark for _,mark in self.video),self.frame_size[0],len(self.hd),sum(mark for _,mark in self.hd)]
 
     def ready(self):
         self.health()
         return all(items and items[0][0] <= clock()-WINDOW and
                    sum(t >= clock()-WINDOW for t,_ in items)>=n and clock()-items[-1][0]<limit
                    for items,n,limit in ((self.audio,100,1.),(self.video,6,2.)))
+
+    def ready_hd(self):
+        return (self.ready() and self.hd and clock()-self.hd[-1][0]<.8
+                and sum(t>clock()-WINDOW for t,_ in self.hd)>=35)
 
     def changed(self, at=None):
         assert not self.after and self.started
@@ -219,7 +244,10 @@ class CallProbe:
         for items in (self.audio,self.video):
             if not any(self.cut<=t<=now-WINDOW and mark for t,mark in items):
                 return None
-        return dict(audio=summary(self.audio,self.cut,now,True),
+        hd=hd_stats(self.hd,self.audio,self.cut,now)
+        if not hd or hd[2]<80 or self.frame_size!=(1280,720) or now-self.hd[-1][0]>.55:
+            return None
+        return dict(hd=hd,audio=summary(self.audio,self.cut,now,True),
                     video=summary(self.video,self.cut,now,False),
                     stages=stage_times(self.stamps,self.cut),
                     width=self.frame_size[0],height=self.frame_size[1],paused=int(self.paused))

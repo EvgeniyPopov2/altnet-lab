@@ -322,6 +322,7 @@ class Links:
         self.route_probe = ((), 0, False)
         self.next_try = 0
         self.retry_delay = 2
+        self.join_epoch = None
         self.key = serialization.load_pem_private_key((self.lobby.pair/"key").read_bytes(), password=None)
         self.recommendations = EntryExchange(self)
 
@@ -406,7 +407,7 @@ class Links:
         ctx.load_cert_chain(self.lobby.pair/"cert", self.lobby.pair/"key")
         sock = self.lobby.bound(None, PORT, True)
         try:
-            self.server = await asyncio.start_server(self.handle, sock=sock, ssl=ctx, ssl_handshake_timeout=4, backlog=8)
+            self.server = await asyncio.start_server(self.handle, sock=sock, ssl=ctx, ssl_handshake_timeout=7, backlog=8)
         except BaseException:
             sock.close()
             raise
@@ -502,6 +503,7 @@ class Links:
             self.save(GUEST, dict(link=link, until=until, entries=entries, code=code(secret, self.sync.local_pin)))
         self.next_try = 0
         self.retry_delay = 2
+        self.join_epoch = None
 
     async def handle(self, reader, writer):
         task = asyncio.current_task()
@@ -552,7 +554,7 @@ class Links:
         writer = None
         try:
             await asyncio.get_running_loop().sock_connect(sock,(address, PORT))
-            reader, writer = await asyncio.open_connection(sock=sock, ssl=ctx, server_hostname="", ssl_handshake_timeout=4)
+            reader, writer = await asyncio.open_connection(sock=sock, ssl=ctx, server_hostname="", ssl_handshake_timeout=7 if item.get("entries") and not any(bootstrap["via_tor"](e) for e in item["entries"]) else 4)
             der = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
             check(hmac.compare_digest(pin, digest(der)))
             challenge = bytes.fromhex((await self.read(reader))["challenge"])
@@ -588,10 +590,29 @@ class Links:
             raise ValueError("Это устройство уже подключено к другой сети.")
         return packet
 
+    def can_fetch(self, guest, transport_error):
+        # Для прямого приглашения ждём обе сверенные привязки. Задержка
+        # старого маршрута не переносится на новый подтверждённый путь.
+        entries=guest.get("entries")
+        if entries and not any(bootstrap["via_tor"](uri) for uri in entries):
+            pool=self.transport.fast
+            if (transport_error or not pool or not pool.active or not pool.active.attached
+                    or pool.active.uri not in entries):
+                return False
+            epoch=(pool,pool.generation)
+            if epoch!=self.join_epoch:
+                self.join_epoch=epoch
+                self.next_try=0
+                self.retry_delay=2
+        return time.monotonic()>=self.next_try
+
     async def fetch(self, item):
         try:
-            await asyncio.wait_for(self.exchange(item),9)
-        except (OSError, ValueError, KeyError, TypeError, InvalidSignature, asyncio.IncompleteReadError, asyncio.TimeoutError):
+            direct=bool(item.get("entries")) and not any(bootstrap["via_tor"](uri) for uri in item["entries"])
+            await asyncio.wait_for(self.exchange(item),16 if direct else 9)
+        except (OSError,asyncio.IncompleteReadError,asyncio.TimeoutError):
+            self.retry_delay=min(6 if direct else 30,self.retry_delay*2)
+        except (ValueError, KeyError, TypeError, InvalidSignature):
             self.retry_delay=min(30,self.retry_delay*2)
         finally:
             self.next_try=time.monotonic()+self.retry_delay
@@ -684,7 +705,7 @@ class Links:
             status["waiting"]=guest["code"]
             if transport_error:
                 status["transportError"] = True
-            if (not self.job or self.job.done()) and time.monotonic()>=self.next_try:
+            if (not self.job or self.job.done()) and self.can_fetch(guest,transport_error):
                 self.next_try=time.monotonic()+3
                 self.job=asyncio.create_task(self.fetch(guest))
         return status

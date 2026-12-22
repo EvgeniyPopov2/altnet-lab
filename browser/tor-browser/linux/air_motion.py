@@ -9,12 +9,14 @@ import time
 
 
 # width, height, fps, целевой битрейт без заголовков транспорта.
-MODES = ((160, 90, 15, 16000), (320, 180, 15, 32000), (160, 90, 6, 10000), (160, 90, 15, 10500))
+MODES = ((160, 90, 15, 16000), (320, 180, 15, 32000), (160, 90, 6, 10000), (160, 90, 15, 10500),
+         (1280,720,15,270000))
+HD = 4
 # The lean 15-fps encoder produces ordinary 160x90 VP8. Existing receivers
 # already present these pictures at 15 fps using wire profile zero.
-WIRE_MODE = (0, 1, 2, 0)
+WIRE_MODE = (0, 1, 2, 0, HD)
 # Бюджет отправителя включает запас на заголовки IP, TCP и TLS каждой записи.
-WIRE_BPS = (29500, 46000, 18500, 20500)
+WIRE_BPS = (29500, 46000, 18500, 20500, 352000)
 RECORD_BYTES = 880
 RECORD_OVERHEAD = 108
 WIRE_LIMIT = 16000
@@ -70,22 +72,32 @@ def worker(direction):
             current, pts = mode, 0
         if direction == "encode":
             with Image.open(io.BytesIO(data)) as im:
-                if im.size != (640, 360):
+                if im.size not in ((640,360),(1280,720)) or (mode==HD and im.size!=(1280,720)):
                     raise ValueError("camera geometry")
                 frame = av.VideoFrame.from_image(im).reformat(width, height, "yuv420p")
             frame.pts = pts
             pts += 1
             packet, = codec.encode(frame)
             result = bytes(packet)
+            if mode==HD and len(result)>WIRE_LIMIT:
+                # Только внутренний ответ кодера. Не отправляем неполный
+                # опорный кадр и не продолжаем цепочку зависимых кадров.
+                current=None
+                sink.write(bytes(2))
+                sink.flush()
+                continue
             if not valid_packet(result, mode, reset):
                 raise ValueError("encoder output")
         else:
             frame, = codec.decode(av.Packet(data))
             if (frame.width, frame.height) != (width, height):
                 raise ValueError("decoded geometry")
-            out = io.BytesIO()
-            frame.to_image().save(out, "JPEG", quality=76, subsampling=2)
-            result = out.getvalue()
+            picture=frame.to_image()
+            for quality in (76,56,36,22,10,5):
+                out=io.BytesIO()
+                picture.save(out,"JPEG",quality=quality,subsampling=2)
+                result=out.getvalue()
+                if len(result)<=JPEG_LIMIT:break
         if not 0 < len(result) <= JPEG_LIMIT:
             raise ValueError("output size")
         sink.write(len(result).to_bytes(2, "big") + result)
@@ -103,6 +115,7 @@ async def codec_worker(direction):
         proc.stdin.write(bytes([mode]) + len(data).to_bytes(2, "big") + data)
         await asyncio.wait_for(proc.stdin.drain(), 2)
         size = int.from_bytes(await asyncio.wait_for(proc.stdout.readexactly(2), 4), "big")
+        if size==0 and mode==HD and direction=="encode":return None
         if not 0 < size <= (WIRE_LIMIT if direction == "encode" else JPEG_LIMIT):
             raise ValueError("Некорректный размер кадра")
         return await asyncio.wait_for(proc.stdout.readexactly(size), 2)
@@ -118,18 +131,41 @@ async def codec_worker(direction):
         await proc.communicate()
 
 
-async def send(reader, writer, active, latest, rtt, report, *, pending_probe=False, voice_waiting=lambda:False):
+def allow_hd(rate, latency, baseline, late, queued):
+    return rate>=11 and not late and queued<=min(52,round(16*baseline)+12) and latency<=baseline+max(.45,baseline*.3)
+
+
+def voice_warning(meter):
+    reserve=meter.reserve_ms()
+    if reserve is None:
+        return meter.audio_delayed()
+    return reserve<100
+
+
+async def send(reader, writer, active, latest, rtt, report, *, pending_probe=False, voice_waiting=lambda:False, hd=False):
+    if hd:
+        from PIL import Image
     pending = deque()
     mode = 1
     baseline = max(.04, min(rtt, 3.5))
     last_ack = None
     next_upgrade = 0.
     reduced_at = 0.
+    have_source = False
+    # Меняем разрешение только между кадрами, после подтверждений от
+    # получателя. Пропущенный срок отправки кадра важнее средней скорости.
+    def leave_hd(now):
+        nonlocal mode,next_upgrade
+        mode=1
+        next_upgrade=now+7
     def reduce(now):
         nonlocal mode, reduced_at, next_upgrade
         # One delayed group of acknowledgements can describe the same short stall.
         # Drop resolution first. Reduce cadence only if the smaller pictures
         # have had a full feedback interval and still interfere with the call.
+        if mode == HD:
+            leave_hd(now)
+            return
         if mode == 1:
             mode, reduced_at = 0, now
         elif mode == 0 and now-reduced_at >= max(3.2,baseline):
@@ -153,7 +189,9 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
             now = time.monotonic()
             latency = now - stamp
             last_ack = now
-            if reply == b"S" and latency > baseline + .35:
+            if mode==HD and (reply==b"S" or latency>baseline+max(.85,baseline*.6)):
+                leave_hd(now)
+            elif reply == b"S" and latency > baseline + .35:
                 reduce(now)
             if start is None:
                 # Пустое эхо и медиапакет на Tor могут иметь разную задержку.
@@ -169,7 +207,11 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                 congested = latency > baseline + max(.38,baseline*.30)
                 overloaded = (rate < 10.5 and len(pending) > 18 or
                               congested and late*ACK_EVERY > frames*.5 and rate < 13)
-                if mode in (0,1) and overloaded:
+                if mode==HD and (rate<9 or overloaded or congested):
+                    leave_hd(now)
+                elif mode==1 and hd and have_source and now>=next_upgrade and allow_hd(rate,latency,baseline,late,len(pending)):
+                    mode=HD
+                elif mode in (0,1) and overloaded:
                     reduce(now)
                 elif mode == 3 and now-reduced_at>=max(6,baseline*2) and rate<7 and late*ACK_EVERY>frames*.65:
                     mode, reduced_at, next_upgrade = 2, now, now+4
@@ -220,12 +262,14 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                 now = time.monotonic()
                 if pending and now - (last_ack or pending[0][0]) > 16:
                     raise TimeoutError("Поток камеры")
+                if mode==HD and (voice_waiting() or (pending and now-pending[0][0]>baseline+1.1)):
+                    leave_hd(now)
                 if (mode == 1 and last_ack is not None and now-last_ack > max(1.3, baseline*.75)
                         and len(pending) > max(30, baseline*15+8) and now-pending[0][0] > baseline+.80):
                     reduce(now)
                 # Останавливаем подачу новых картинок, пока не пройдёт очередь
                 # на маршруте. Уже отправленные опорные кадры остаются в потоке.
-                if batch and (len(batch)>=3 or now-last_frame>.14 or mode==2):
+                if batch and (mode==HD or len(batch)>=3 or now-last_frame>.14 or mode==2):
                     if outgoing.full():
                         await asyncio.sleep(.008)
                         continue
@@ -237,9 +281,19 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                         or voice_waiting() or len(pending) >= 90 or sum(n for _, n in pending) > 48000):
                     await asyncio.sleep(.005)
                     continue
-                selected = mode
-                previous, jpeg = sample
-                data = await encode(selected, jpeg)
+                previous,jpeg=sample
+                if hd:
+                    with Image.open(io.BytesIO(jpeg)) as image:
+                        have_source=image.size==(1280,720)
+                    if mode==HD and not have_source:leave_hd(now)
+                selected=mode
+                data=await encode(selected,jpeg)
+                if selected==HD and (not data or time.monotonic()-now>.14 or mode!=HD):
+                    # При перегрузке не накапливаем HD в очереди. Смена
+                    # режима сбрасывает кодер и даёт новый опорный кадр.
+                    leave_hd(time.monotonic())
+                    selected=mode
+                    data=await encode(selected,jpeg)
                 if not active():
                     return
                 batch.append(bytes([WIRE_MODE[selected]]) + len(data).to_bytes(2, "big") + data)
@@ -251,7 +305,7 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def receive(reader, writer, active, display, meter):
+async def receive(reader, writer, active, display, meter, *, hd=False):
     pictures = deque(maxlen=14)
     async def present():
         while active():
@@ -272,7 +326,7 @@ async def receive(reader, writer, active, display, meter):
                     playback.result()
                 header = await asyncio.wait_for(reader.readexactly(3), 16)
                 mode, size = header[0], int.from_bytes(header[1:], "big")
-                if mode > 2 or not 3 < size <= WIRE_LIMIT:
+                if (mode>2 and not (hd and mode==HD)) or not 3 < size <= WIRE_LIMIT:
                     raise ValueError("Размер видеопакета")
                 now = time.monotonic()
                 allowance = min(36., allowance + (now - updated) * 18) - 1
@@ -294,7 +348,8 @@ async def receive(reader, writer, active, display, meter):
                 if count % ACK_EVERY == 0:
                     # Report the speech gap even if the delayed audio arrived
                     # just before the fourth picture that triggers this ACK.
-                    writer.write(b"S" if meter.audio_delayed() else b"V")
+                    delayed=voice_warning(meter) if hd else meter.audio_delayed()
+                    writer.write(b"S" if delayed else b"V")
                     await writer.drain()
     finally:
         playback.cancel()

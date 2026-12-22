@@ -669,7 +669,10 @@ class FastPool:
         if path is self.active:
             self.active = None
             self.generation += 1
-        self.cooldown[path.uri] = time.monotonic() + (12 if failed else 2)
+        # При единственном закреплённом входе нет другой точки для
+        # перебора. Сохраняем ограничение частоты повторных запусков.
+        retry = 4 if path.bootstrap and len(self.entries)==1 else 12
+        self.cooldown[path.uri] = time.monotonic() + (retry if failed else 2)
         await path.worker.close()
         self.paths.pop(path.uri, None)
 
@@ -727,12 +730,14 @@ class FastPool:
             self.wins = 0
         for path in list(self.paths.values()):
             if path.bootstrap and path is not self.active and not path.attached:
-                if now-path.started > 12:
+                # Первая привязка требует установления сразу двух соединений.
+                # Не обрываем медленное TLS-согласование каждые 12 секунд.
+                if now-path.started > 30:
                     await self.drop(path)
             elif path is self.active and path.online and not path.attached and path.local_misses >= 2:
                 if not await path.attach():
                     await self.drop(path)
-            elif not path.online and path.failures >= 3 and now-path.started > 8:
+            elif not path.online and path.failures >= 3 and now-path.started > (20 if self.busy and path is not self.active else 8):
                 await self.drop(path)
 
     async def replace(self, entries):
@@ -806,7 +811,7 @@ class CallRoutes:
             await reserve.close()
 
     async def update(self, entries):
-        # Up to four local and four learned candidates, still at most two workers.
+        # Up to four local and four learned candidates, still at most two external peers.
         direct = bool(entries and not via_tor(entries[0]))
         if len(entries) > (2*LIMIT if direct else LIMIT) or len(set(map(via_tor, entries))) > 1:
             raise ValueError("Разные способы входа нельзя объединять.")

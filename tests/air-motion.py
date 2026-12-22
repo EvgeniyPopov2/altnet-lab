@@ -17,6 +17,29 @@ import air_motion as motion
 
 
 class Motion(unittest.IsolatedAsyncioTestCase):
+    def test_speech_and_load_gate_hd(self):
+        self.assertTrue(motion.allow_hd(14,.6,.5,0,10))
+        for args in [(14,.6,.5,1,10),(14,1.3,.5,0,10),(10,.6,.5,0,10),(14,.6,.5,0,42)]:
+            self.assertFalse(motion.allow_hd(*args))
+        self.assertTrue(motion.voice_warning(SimpleNamespace(reserve_ms=lambda:0)))
+        self.assertFalse(motion.voice_warning(SimpleNamespace(reserve_ms=lambda:310)))
+
+    async def test_720p_needs_negotiation_and_preserves_wire_limits(self):
+        with Image.new("RGB",(1280,720),"blue") as im:
+            src=io.BytesIO()
+            im.save(src,"JPEG")
+        async with motion.codec_worker("encode") as enc,motion.codec_worker("decode") as dec:
+            for mode in (1,4,4,1,4):
+                data=await enc(mode,src.getvalue())
+                self.assertLessEqual(len(data),motion.WIRE_LIMIT)
+                jpeg=await dec(mode,data)
+                with Image.open(io.BytesIO(jpeg)) as image:
+                    self.assertEqual(image.size,motion.MODES[mode][:2])
+        reader=asyncio.StreamReader()
+        reader.feed_data(bytes([4,0,64]))
+        with self.assertRaises(ValueError):
+            await motion.receive(reader,Mock(),lambda:True,Mock(),Mock())
+
     def test_budgeted_opus_keeps_every_twenty_millisecond_block(self):
         import voice_transport as voice
         codec=voice.Opus(speech_budget=True)

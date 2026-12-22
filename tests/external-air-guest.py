@@ -75,7 +75,7 @@ def exchange(cfg, slot, value=None, timeout=180):
     until=time.monotonic()+timeout
     failures=0
     codes={}
-    coordinated="coordinator" in cfg
+    coordinated="coordinator" in cfg or cfg.get("isolate_control") is True
     while time.monotonic()<until:
         options=opts
         if coordinated:

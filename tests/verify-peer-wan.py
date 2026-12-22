@@ -94,7 +94,7 @@ async def main():
                     call=CallProbe(lobby,0,[req["card"],req["account"]["own_card"]])
                 send(True)
             if op=="screens":
-                send(dict(ready=call.ready(),counts=call.health()))
+                send(dict(ready=bool(call.ready_hd()),counts=call.health()))
             if op=="mark":
                 call.changed()
                 send(True)
@@ -208,6 +208,7 @@ def verify(folder, manifest, ssh, delivery, profile, *, video=False):
                     data=result[target]
                     assert data["audio"][2]>=60 and data["audio"][3]>=60
                     assert min(data["video"][2:4])>=4
+                    assert (data["width"],data["height"])==(1280,720) and data["hd"][0]>=30 and data["hd"][2]>=80
                 print("Media restored",result["hostMedia"],result["guestMedia"],flush=True)
                 approved=False
                 other.exchange("measured",value=True)

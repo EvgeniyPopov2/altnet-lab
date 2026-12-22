@@ -17,6 +17,14 @@ STANDARD = Profile(320, 180, 6, 56, 24576)
 HIGH = Profile(640, 360, 12, 64, 49152)
 CAPTURE_FPS = 15
 MOTION_SOURCE = HIGH._replace(fps=CAPTURE_FPS)
+HD_SOURCE = Profile(1280,720,CAPTURE_FPS,76,HIGH.limit)
+HD_PROTOCOL = "altnet-air-camera/7"
+
+
+def negotiated_hd(writer):
+    tls=writer.get_extra_info("ssl_object")
+    return bool(tls and tls.selected_alpn_protocol()==HD_PROTOCOL)
+
 PROFILES = (LOW, STANDARD, HIGH)
 DISTANT = (Profile(160,90,3,36,1600), Profile(320,180,6,46,4500), Profile(640,360,6,45,9000))
 DISTANT_BYTES = 18*1024
@@ -86,9 +94,39 @@ def camera_identity(device):
     return entry.resolve(strict=True), entry.stat().st_ino, node.st_rdev, node.st_ino
 
 
-def encode_args():
+def capture_size(device):
+    # Запрашиваем 720p только у устройства, сообщившего этот дискретный
+    # режим. Не открываем устройство повторно во время потока.
+    import fcntl
+    import struct
+    try:
+        with open(device,"rb",buffering=0,opener=lambda path,flags:os.open(path,flags|os.O_NONBLOCK|os.O_NOFOLLOW)) as camera:
+            for i in range(32):
+                fmt=bytearray(64)
+                struct.pack_into("II",fmt,0,i,1)
+                fcntl.ioctl(camera,0xc0405602,fmt)  # VIDIOC_ENUM_FMT
+                pixel=bytes(fmt[44:48])
+                if pixel not in (b"MJPG",b"YUYV",b"NV12"):continue
+                for j in range(64):
+                    item=bytearray(44)
+                    struct.pack_into("I4s",item,0,j,pixel)
+                    try:fcntl.ioctl(camera,0xc02c564a,item)  # VIDIOC_ENUM_FRAMESIZES
+                    except OSError:break
+                    if struct.unpack_from("III",item,8)==(1,1280,720):
+                        return ["-input_format",{b"MJPG":"mjpeg",b"YUYV":"yuyv422",b"NV12":"nv12"}[pixel],
+                                "-video_size","1280x720"]
+    except OSError:
+        pass
+    return []
+
+
+def encode_args(hd=False):
+    # Маленькую камеру не растягиваем до HD.
+    geometry=("scale=w='if(gte(iw,1280)*gte(ih,720),1280,640)':h='if(gte(iw,1280)*gte(ih,720),720,360)'"
+              ":force_original_aspect_ratio=increase,crop=w='if(gte(iw,1280)*gte(ih,720),1280,640)':h='if(gte(iw,1280)*gte(ih,720),720,360)'"
+              if hd else "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2")
     return ["-an", "-threads", "1", "-filter_threads", "1", "-vf",
-            f"fps={CAPTURE_FPS},scale={HIGH.width}:{HIGH.height}:force_original_aspect_ratio=decrease,pad={HIGH.width}:{HIGH.height}:(ow-iw)/2:(oh-ih)/2",
+            f"fps={CAPTURE_FPS},{geometry}",
             "-map_metadata","-1","-c:v","mjpeg","-flags:v","+bitexact","-pix_fmt","yuvj420p",
             "-q:v","7","-f","image2pipe","pipe:1"]
 
@@ -99,13 +137,15 @@ def encode_frame(jpeg, profiles):
     encoded = {}
     if (HIGH in profiles or MOTION_SOURCE in profiles) and frame_ok(jpeg,(HIGH,)):
         encoded.update((p,jpeg) for p in profiles if p in (HIGH,MOTION_SOURCE))
+    if HD_SOURCE in profiles and frame_ok(jpeg,(HD_SOURCE,)):
+        encoded[HD_SOURCE]=jpeg
     remaining=set(profiles)-encoded.keys()
     if remaining:
         with Image.open(io.BytesIO(jpeg)) as image:
-            if image.size != (HIGH.width,HIGH.height):
+            if image.size not in ((640,360),(1280,720)):
                 raise ValueError("Неожиданный формат камеры")
             for p in remaining:
-                geometries=[p]
+                geometries=[HIGH if p==HD_SOURCE and image.width<1280 else p]
                 if p in DISTANT:
                     geometries.extend(smaller for smaller in reversed(DISTANT) if smaller.width<p.width)
                 for geometry in geometries:
@@ -239,8 +279,8 @@ class Video:
     def direct_pair(self, who, room, contact):
         c = self.lobby
         return bool(c.room == room and contact and c.known.get(who) == contact
-                    and contact[0] in c.roster and len(c.roster)==2 and not c.cinema
-                    and c.links and not c.links.transport.current.onion
+                    and contact[0] in c.roster and len(c.roster)==2 and not getattr(c,"cinema",None)
+                    and getattr(c,"links",None) and not c.links.transport.current.onion
                     and not any(e.startswith("onion://") for e in c.links.saved))
 
     def arm(self, who, membership, room, contact):
@@ -328,7 +368,10 @@ class Video:
     def open_capture(self, args, peers):
         self.error = ""
         try:
-            self.process = self.lobby.voice.start_audio(args + encode_args(), True)
+            hd = len(peers)==1 and all(self.direct_pair(who,self.lobby.room,self.lobby.known[who]) for who in peers)
+            if hd and args[-1].startswith("/dev/video"):
+                args=args[:-2]+capture_size(args[-1])+args[-2:]
+            self.process = self.lobby.voice.start_audio(args + encode_args(hd), True)
         except OSError as exc:
             self.stop()
             raise ValueError("Для Эфира требуется установленная поддержка камеры FFmpeg.") from exc
@@ -405,7 +448,7 @@ class Video:
         tasks = []
         pipe = None
         try:
-            reader = asyncio.StreamReader(limit=128 * 1024)
+            reader = asyncio.StreamReader(limit=512 * 1024)
             pipe, _ = await asyncio.get_running_loop().connect_read_pipe(
                 lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(os.dup(self.process.stdout.fileno()), "rb", buffering=0))
             for who, membership in self.targets.items():
@@ -624,10 +667,11 @@ class Video:
                     self.motion_contacts[who] = cert
                     # Собеседник уже подтвердил комнату. На известном дальнем
                     # маршруте проба и выбор кодека могут лететь вместе.
-                    pending_probe = prefer_motion or self.motion_routes.get(who) == cert or rtt >= 1 / HIGH.fps
+                    hd = self.direct_pair(who,room,(peer,cert)) and negotiated_hd(writer)
+                    pending_probe = hd or prefer_motion or self.motion_routes.get(who) == cert or rtt >= 1 / HIGH.fps
                     if pending_probe:
                         motion = True
-                        writer.write(b"?M")
+                        writer.write(b"?H" if hd else b"?M")
                     else:
                         start = time.monotonic()
                         writer.write(b"?")
@@ -641,15 +685,16 @@ class Video:
                     if motion:
                         self.motion_routes[who] = cert
                         self.arm(who,membership,room,(peer,cert))
-                        self.quality[who] = MOTION_SOURCE
+                        source=HD_SOURCE if hd else MOTION_SOURCE
+                        self.quality[who] = source
                         token = object()
                         membership[1].distant_video.add(token)
                         try:
                             await motion_codec["send"](reader, writer,
                                 lambda: self.connection(who) is membership and self.lobby.room == room,
-                                lambda: self.encoded.get(MOTION_SOURCE), rtt,
+                                lambda: self.encoded.get(source), rtt,
                                 lambda *values: self.lobby.voice.media_diagnostic(event="videoQ."+".".join(map(str,values))),
-                                pending_probe=pending_probe,
+                                pending_probe=pending_probe, hd=hd,
                                 voice_waiting=lambda: membership[2] is not None and membership[2].qsize()>=3)
                         finally:
                             membership[1].distant_video.discard(token)
@@ -756,7 +801,8 @@ class Video:
                 writer.write(b"P")
                 await writer.drain()
                 mode = await asyncio.wait_for(reader.readexactly(1), 12)
-                if mode == b"M":
+                hd = (mode==b"H" and self.direct_pair(who,room,contact) and negotiated_hd(writer))
+                if mode == b"M" or hd:
                     self.motion_routes[who] = contact[1]
                     def display(jpeg):
                         self.serial += 1
@@ -764,7 +810,7 @@ class Video:
                     membership[1].distant_video.add(token)
                     await motion_codec["receive"](reader, writer,
                         lambda: self.connection(who) is membership and self.lobby.room == room
-                                and self.writers.get(who) is writer, display, membership[1])
+                                and self.writers.get(who) is writer, display, membership[1],hd=hd)
                     return
                 if mode != b"J":
                     return

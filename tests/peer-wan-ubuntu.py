@@ -37,6 +37,8 @@ def start(stack, root, entry):
             except subprocess.TimeoutExpired:proc.kill();proc.wait()
     stack.callback(stop)
     entry["control_port"]=port
+    # Для повторов управляющего запроса используем новую изоляцию SOCKS.
+    entry["isolate_control"]=True
     return proc
 
 
@@ -83,7 +85,7 @@ def main():
                         frame=json.loads(line)
                         if frame.get("event")=="signals":
                             counts=frame["values"]
-                            assert video and len(counts)==6 and all(type(n) is int and 0<=n<100000 for n in counts)
+                            assert video and len(counts)==9 and all(type(n) is int and 0<=n<100000 for n in counts)
                             print("Signals",counts,flush=True)
                             continue
                         if frame.get("event")!="health":break

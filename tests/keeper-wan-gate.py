@@ -25,12 +25,15 @@ def valid(slot,value):
     if slot=="confirm":
         return isinstance(value,str) and bool(re.fullmatch(r"[a-f0-9]{64}",value))
     if slot=="media":
-        return (type(value) is dict and set(value)=={"audio","video","paused","width","height","stages"}
+        return (type(value) is dict and set(value)=={"audio","video","paused","width","height","stages","hd"}
                 and type(value["stages"]) is list and len(value["stages"])==14
                 and all(type(t) is int and 0<=t<300000 for t in value["stages"])
                 and all(type(value[k]) is list and len(value[k])==6 and
                         all(type(t) is int and 0<=t<300000 for t in value[k]) for k in ("audio","video"))
-                and all(type(value[k]) is int and 0<value[k]<=640 for k in ("width","height"))
+                and type(value["hd"]) is list and len(value["hd"])==6
+                and all(type(t) is int and 0<=t<300000 for t in value["hd"])
+                and all(type(value[k]) is int for k in ("width","height"))
+                and (value["width"],value["height"])==(1280,720)
                 and type(value["paused"]) is int and value["paused"] in (0,1))
     if slot=="timing":
         return (type(value) is dict and set(value)=={"switchMs","echoMs","bytes","resumed"}
