@@ -217,6 +217,43 @@ class StableStandby:
         return self.since is not None and now-self.since>=minimum
 
 
+class FrameTiming:
+    """Разделяем приём тела и обработку до отправки ACK. Только в стенде."""
+    def __init__(self):
+        self.rows=[[0]*5 for _ in range(2)]
+
+    def measure(self,reader,writer,phase):
+        timing=self
+        class Track:
+            header=True
+            last=None
+            async def readexactly(self,n):
+                data=await reader.readexactly(n)
+                now=clock()
+                if self.header:
+                    self.begin=now
+                    self.row=timing.rows[int(phase())]
+                    if self.last is not None:
+                        self.row[1]=max(self.row[1],round((now-self.last)*1000))
+                    self.last=now
+                else:
+                    self.received=now
+                self.header=not self.header
+                return data
+            def write(self,data):
+                assert data==b"A" and self.header
+                now=clock()
+                self.row[0]+=1
+                self.row[2]=max(self.row[2],round((self.received-self.begin)*1000))
+                self.row[3]=max(self.row[3],round((now-self.received)*1000))
+                writer.write(data)
+            async def drain(self):
+                start=clock()
+                await writer.drain()
+                self.row[4]=max(self.row[4],round((clock()-start)*1000))
+        return Track()
+
+
 async def observe(peer,slot,count,first_viewer,anticipate):
     def ready():
         assert peer.live.network is net and peer.live.active
@@ -234,7 +271,10 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     playout.put=timed
     receive=peer.live.network.receive
     ramp={} if anticipate and first_viewer else None
+    peer.frame_timing=FrameTiming()
     async def monitored(part,reader,writer):
+        if part=="video":
+            reader=writer=peer.frame_timing.measure(reader,writer,lambda:bool(net.upstream and net.upstream[0]==peer.host))
         if ramp is not None and part=="audio":
             ticket=next(k for (k,p),t in net.readers.items() if t is asyncio.current_task())
             original_reader=reader
@@ -399,6 +439,8 @@ async def run(cfg,root,stack):
               if getattr(peer.live,"seen",None) else None)))
         raise
     finally:
+        if hasattr(peer,"frame_timing"):
+            stage("video timing ms "+json.dumps(peer.frame_timing.rows))
         stage("last seconds "+json.dumps([r[:3] for r in peer.trace[-35:]]))
         await peer.close()
     stop()

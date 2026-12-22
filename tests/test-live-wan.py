@@ -11,6 +11,29 @@ viewer=runpy.run_path(str(HERE/"live-wan-ubuntu.py"))
 valid=gate["valid"]
 
 
+class Timing(unittest.IsolatedAsyncioTestCase):
+    async def test_video_ack_timing_is_local_and_transparent(self):
+        timing=viewer["FrameTiming"]()
+        sent=[]
+        async def read(n):return bytes(n)
+        async def drain():pass
+        writer=SimpleNamespace(write=sent.append,drain=drain)
+        reader=SimpleNamespace(readexactly=read)
+        probe=timing.measure(reader,writer,lambda:True)
+        scope=viewer["FrameTiming"].measure.__globals__
+        before=scope["clock"]
+        try:
+            scope["clock"]=iter([1,1.080,1.082,1.083,1.086]).__next__
+            self.assertEqual(await probe.readexactly(22),bytes(22))
+            self.assertEqual(await probe.readexactly(120),bytes(120))
+            probe.write(b"A")
+            await probe.drain()
+        finally:
+            scope["clock"]=before
+        self.assertEqual(sent,[b"A"])
+        self.assertEqual(timing.rows,[[0]*5,[1,0,80,2,3]])
+
+
 class LiveWAN(unittest.TestCase):
     def test_scoped_contact(self):
         peer=dict(id="a"*64,device="b"*64,name="Viewer",address="201::1",

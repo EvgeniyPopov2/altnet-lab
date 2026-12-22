@@ -1169,6 +1169,84 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(other,tree.routes.values())
         self.assertNotIn(other,tree.spares.values())
 
+    def test_kernel_rtt_and_optional_fields(self):
+        raw=bytearray(148)
+        for offset,n in [(68,650000),(100,7),(144,516)]:
+            dist.struct.pack_into("=I",raw,offset,n)
+        stream=Mock()
+        read=stream.get_extra_info.return_value.getsockopt
+        with patch.object(dist.sys,"platform","linux"), patch.object(dist.socket,"TCP_INFO",11,create=True):
+            read.return_value=bytes(raw)
+            self.assertEqual(dist.tcp_sample(stream),(.65,7,516))
+            read.return_value=bytes(raw[:104])
+            self.assertEqual(dist.tcp_sample(stream),(.65,7,0))
+            read.return_value=bytes(raw[:68])
+            self.assertIsNone(dist.tcp_sample(stream))
+            read.side_effect=OSError()
+            self.assertIsNone(dist.tcp_sample(stream))
+        self.assertIsNone(dist.tcp_sample(None))
+
+    def test_first_flight_remains_bounded_and_unconfirmed(self):
+        for kernel,limit in [(None,3),((.02,0,0),3),((1.,0,0),10),((12.,0,0),16)]:
+            f=dist.VideoCredit()
+            f.tcp=kernel
+            f.warmup()
+            self.assertEqual(f.limit,limit)
+            self.assertEqual(f.capacity,16384)
+            f.sent(1.,15000)
+            self.assertFalse(f.allows(2000))
+            self.assertFalse(f.arrivals)
+            self.assertIsNone(f.base)
+
+    def test_pacing_per_stream_excludes_local_churn_and_long_gaps(self):
+        f=dist.VideoCredit()
+        f.last_frame=1.,4,2,100
+        frame=(4,2,6,200,0,1800)
+        self.assertFalse(f.pause(1.,frame))
+        f.tcp=(.4,0,0)
+        self.assertAlmostEqual(f.pause(1.,frame),.075)
+        self.assertAlmostEqual(f.pause(1.05,frame),.025)
+        self.assertFalse(f.pause(1.1,frame))
+        self.assertFalse(f.pause(1.,(5,2,6,200,1,1000)))
+        self.assertFalse(f.pause(1.,(4,3,6,200,1,1000)))
+        self.assertFalse(f.pause(1.,(4,2,6,800,0,1000)))
+        f.tcp=None
+        f.base=.6
+        self.assertAlmostEqual(f.pause(1.,(4,2,6,350,0,1000)),.09)
+        self.assertFalse(dist.VideoCredit().pause(1.,frame))
+
+    async def test_paced_layer_switch_does_not_send_stale_frame(self):
+        src=network().source
+        peer=dist.Output(uid(1),4)
+        reader=asyncio.StreamReader()
+        writes=[]
+        async def drain():pass
+        writer=SimpleNamespace(write=writes.append,drain=drain)
+        async def until(predicate):
+            for _ in range(250):
+                if predicate():return
+                await asyncio.sleep(.002)
+            self.fail("no progress")
+        with patch.object(dist,"tcp_sample",return_value=(.85,0,0)):
+            task=asyncio.create_task(peer.send_media("video",reader,writer))
+            try:
+                first=src.seal(2,0,True,b"first")
+                peer.enqueue(first,2,True)
+                peer.enqueue(src.seal(2,125,False,b"old"),2,False)
+                await until(lambda:peer.flight and peer.flight.paced)
+                reader.feed_data(b"A")
+                await until(lambda:peer.confirmed)
+                self.assertEqual(writes,[first])
+                peer.select(8)
+                fresh=src.seal(3,170,True,b"new")
+                peer.enqueue(fresh,3,True)
+                await until(lambda:len(writes)>1)
+                self.assertEqual(writes,[first,fresh])
+            finally:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+            self.assertIsNone(peer.flight)
+
     def test_delay_and_congestion(self):
         flight=dist.VideoCredit()
         with self.assertRaises(ValueError):flight.ack(0)

@@ -21,6 +21,18 @@ clock=time.monotonic
 LIVE="c123456789012345:123"
 
 
+def transit(edge):
+    # Один снимок в секунду, без билетов, идентификаторов и адресов.
+    f=edge.flight
+    if not f:return []
+    rtt,retries,waiting=f.tcp or (-.001,-1,-1)
+    now=clock()
+    peak=max((delay for _,_,delay in f.arrivals),default=0.)
+    oldest=now-f.pending[0][0] if f.pending else 0.
+    return [round(1000*edge.rtt),round(1000*peak),round(1000*oldest),
+            round(1000*rtt),retries,waiting,len(f.pending),f.bytes,f.paced,round(1000*f.max_drain)]
+
+
 class Peer:
     def __init__(self,role):
         assert __debug__ and role in ("Host","Relay","Viewer")
@@ -154,7 +166,8 @@ class Peer:
                     edges=[[e.mask,len(e.frames),int(e.slow>clock()),len(e.tasks)] for e in net.outputs.values()]
                     self.trace.append([net.selected,len(self.frames),len(self.sound),round(net.delivery.lag*1000),
                                        round(net.delivery.rate/1000),edges,
-                                       route["prepared"],route["preventive"],route["alarms"]])
+                                       route["prepared"],route["preventive"],route["alarms"],
+                                       [transit(e) for e in net.outputs.values()]])
                     self.trace=self.trace[-70:]
                 if route["switched"]>self.promotions:
                     self.promotions=route["switched"]

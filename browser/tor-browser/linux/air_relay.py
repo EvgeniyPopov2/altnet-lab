@@ -4,7 +4,9 @@ import hashlib
 import json
 import re
 import secrets
+import socket
 import struct
+import sys
 import time
 from collections import deque
 
@@ -687,6 +689,24 @@ class AudioRecovery:
         return 0.
 
 
+def tcp_sample(writer):
+    """RTT, повторы и очередь ядра только у уже открытого потока Linux."""
+    if not sys.platform.startswith("linux") or not hasattr(socket,"TCP_INFO"):
+        return None
+    try:
+        sock = writer.get_extra_info("socket")
+        info = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 148)
+        # linux/tcp.h, struct tcp_info. Старые ядра не отдают tcpi_notsent_bytes.
+        if not isinstance(info, bytes) or len(info)<104:
+            return None
+        rtt = struct.unpack_from("=I",info,68)[0]/1e6
+        retries = struct.unpack_from("=I",info,100)[0]
+        waiting = struct.unpack_from("=I",info,144)[0] if len(info)>=148 else 0
+        return rtt,retries,waiting
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
 class VideoCredit:
     """Ограничиваем байты в пути, учитывая базовую задержку конкретного соседа."""
     MAX_PENDING = 24
@@ -710,6 +730,35 @@ class VideoCredit:
         self.backlog = None
         self.base = None
         self.arrivals = deque(maxlen=32)
+        self.tcp = None
+        self.sample_after = 0.
+        self.last_frame = None
+        self.paced = 0
+        self.max_drain = 0.
+
+    def sample(self, writer, now):
+        if now>=self.sample_after:
+            self.tcp = tcp_sample(writer)
+            self.sample_after = now+.25
+
+    def warmup(self):
+        # TLS уже измерил расстояние до соседа. Три кадра при 8 кадрах/с
+        # заканчивались задолго до первого подтверждения на длинном пути.
+        # Не расширяем исходное окно байтов добровольного ретранслятора.
+        delay = self.tcp[0] if self.tcp else 0.
+        self.limit = min(16,max(3,2+int(8*delay)))
+        self.capacity = 16*1024
+
+    def pause(self, now, frame):
+        if not self.last_frame or max(self.base or 0., self.tcp[0] if self.tcp else 0.)<.25:
+            return 0.
+        sent,epoch,track,stamp = self.last_frame
+        generation,layer,_,current,_,_ = frame
+        if (epoch,track)!=(generation,layer) or not 0<current-stamp<=500:
+            return 0.
+        # Сокращаем отставание, но не выталкиваем всю очередь одним
+        # залпом после пачки ACK. Учитываем время уже проведённое в drain.
+        return max(0.,sent+min(.09,(current-stamp)*.00075)-now)
 
     def allows(self, size):
         return not self.pending or (len(self.pending) < self.limit and
@@ -776,6 +825,7 @@ class Output:
         self.layer_share = {}
         self.rtt = self.rate = 0.
         self.video_capacity = 0
+        self.flight = None
         self.credit_wait = None
         self.confirmed = 0.
         self.video_sent = self.video_skipped = self.audio_sent = 0
@@ -883,7 +933,8 @@ class Output:
                 # На длинном пути одна запись TLS на два самостоятельных
                 # блока Opus экономит пакеты. Не задерживаем начало потока,
                 # пустые блоки и локальные ветви. Декодер работает по 20 мс.
-                if (not first and (self.distant_audio or self.rtt>=.65)
+                if (not first and (self.distant_audio or self.rtt>=.25 or
+                                   (self.flight and self.flight.tcp and self.flight.tcp[0]>=.25))
                         and len(data)>HEADER.size+80):
                     if self.audio.empty():
                         await asyncio.sleep(.022)
@@ -896,11 +947,12 @@ class Output:
                 writer.write(data)
                 await asyncio.wait_for(writer.drain(), 2)
             return
-        flight = VideoCredit()
+        self.flight = flight = VideoCredit()
+        flight.sample(writer,time.monotonic())
         if self.budget:
             # При подключении зрителя не заполняем его путь пачкой видео до
             # первого ответа. Затем снова работаем по фактическим подтверждениям.
-            flight.limit,flight.capacity = 3,16*1024
+            flight.warmup()
         self.video_capacity = 0
         self.credit_wait = None
         credit = asyncio.Event()
@@ -918,6 +970,15 @@ class Output:
                     credit.clear()
                     continue
                 self.credit_wait = None
+                now = time.monotonic()
+                flight.sample(writer,now)
+                frame = HEADER.unpack_from(self.frames[0])
+                delay = flight.pause(now,frame)
+                if delay>.001:
+                    flight.paced += 1
+                    await asyncio.sleep(delay)
+                    # За время ожидания могли смениться очередь и ступень.
+                    continue
                 record = self.frames.popleft()
                 self.size -= len(record)
                 if not self.frames:
@@ -927,9 +988,12 @@ class Output:
                     return
                 if self.closed or not self.mask & (1 << HEADER.unpack_from(record)[1]):
                     continue
-                flight.sent(time.monotonic(),len(record))
+                sent = time.monotonic()
+                flight.sent(sent,len(record))
+                flight.last_frame = sent,frame[0],frame[1],frame[3]
                 writer.write(record)
                 await asyncio.wait_for(writer.drain(), 3)
+                flight.max_drain = max(flight.max_drain,time.monotonic()-sent)
 
         tx = asyncio.create_task(transmit())
         acknowledgements = deque(maxlen=10)
@@ -960,6 +1024,7 @@ class Output:
             tx.cancel()
             await asyncio.gather(tx, return_exceptions=True)
             self.credit_wait = None
+            self.flight = None
 
 
 class PlayoutClock:
