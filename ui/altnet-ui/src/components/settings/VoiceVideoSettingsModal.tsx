@@ -215,7 +215,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
 
   const camPreview = useCameraPreview({
-    active: open && tab === "video" && videoTesting && (profile !== "anon" || vv.allowVideoInAnon),
+    active: open && tab === "video" && videoTesting && profile === "fast",
     deviceId: vv.cameraDeviceId,
     videoElRef: videoPreviewRef,
   });
@@ -242,14 +242,10 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
     return () => window.clearTimeout(t);
   }, [open, videoTesting, refreshDevices]);
 
-  // Если policy запретила видео (ANON без allowVideoInAnon) — принудительно выключаем тест.
+  // Возврат в быстрый профиль не должен снова включать камеру.
   useEffect(() => {
-    if (!open) return;
-    if (profile !== "anon") return;
-    if (vv.allowVideoInAnon) return;
-    if (videoTesting) setVideoTesting(false);
-  }, [open, profile, vv.allowVideoInAnon, videoTesting]);
-
+    if (!open || profile !== "fast" || tab !== "video") setVideoTesting(false);
+  }, [open, profile, tab]);
 
   // Захват hotkey (мок)
   const [capturingHotkey, setCapturingHotkey] = useState(false);
@@ -287,7 +283,6 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
     setVideoTesting(false);
   }, [open]);
 
-  const canShowVideoControls = profile !== "anon" || vv.allowVideoInAnon;
 
   const inputDevices = media.audioInputs;
   const outputDevices = media.audioOutputs;
@@ -660,43 +655,26 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                   </div>
                 )}
 
-                {tab === "video" && (
+                {tab === "video" && profile !== "fast" && (
+                  <PolicyLockHint
+                    title="Через Tor доступен голосовой звонок по приглашению"
+                    message="Для камеры, показа экрана и группового «Эфира» обоим участникам нужно выбрать быстрый профиль. AltNet не меняет профиль автоматически."
+                  />
+                )}
+                {tab === "video" && profile === "fast" && (
                   <div className="space-y-6">
-                    {profile === "anon" && !vv.allowVideoInAnon && (
-                      <PolicyLockHint
-                        title="Видео отключено политикой (ANON)"
-                        message="В анонимном профиле видео по умолчанию запрещено (fail-closed). Чтобы разрешить — включите «Разрешить видео в анонимном профиле» ниже. Включайте только при явном согласии."
-                      />
-                    )}
-
-                    <div className="rounded-xl border border-white/10 bg-white/5 p-4">
-                      <Switch
-                        checked={vv.allowVideoInAnon}
-                        disabled={profile !== "anon"}
-                        onChange={(v) => patchVv({ allowVideoInAnon: v })}
-                        label={profile === "anon" ? "Разрешить видео в анонимном профиле" : "Разрешить видео в Anon"}
-                        hint={
-                          profile === "anon"
-                            ? "Явное согласие: пониженная приватность/качество."
-                            : "Эта настройка актуальна только для профиля Anon."
-                        }
-                      />
-                    </div>
-
                     <div className="space-y-4">
                       <SectionTitle>Устройство видео</SectionTitle>
                       <select
                         aria-label="Устройство видео"
                         value={vv.cameraDeviceId}
-                        disabled={!canShowVideoControls || !media.supported}
+                        disabled={!media.supported}
                         onChange={(e) => patchVv({ cameraDeviceId: e.target.value })}
                         /* мок */
 
                         className={[
                           "w-full rounded-xl border px-3 py-2 text-sm outline-none",
-                          !canShowVideoControls
-                            ? "border-white/10 bg-white/5 text-white/30 cursor-not-allowed"
-                            : "border-white/10 bg-white/5 text-white/90 focus:border-white/20",
+                          "border-white/10 bg-white/5 text-white/90 focus:border-white/20",
                         ].join(" ")}
                       >
                         {cameraDevices.map((d) => (
@@ -706,12 +684,6 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                         ))}
                       </select>
 
-                      {!canShowVideoControls && (
-                        <PolicyLockHint
-                          title="Видео-настройки заблокированы"
-                          message="Пока вы не разрешите видео в профиле Anon, камера и связанные параметры недоступны."
-                        />
-                      )}
                     </div>
 
                     <div className="mt-4 rounded-xl border border-white/10 bg-white/5 p-4">
@@ -728,20 +700,16 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                           type="button"
                           className={[
                             "rounded-lg px-3 py-2 text-sm font-semibold text-white transition",
-                            !media.supported || !canShowVideoControls
+                            !media.supported
                               ? "cursor-not-allowed bg-white/10 text-white/40"
                               : "bg-indigo-600 hover:bg-indigo-500",
                           ].join(" ")}
-                          disabled={!media.supported || !canShowVideoControls}
+                          disabled={!media.supported}
                           onClick={() => setVideoTesting((v) => !v)}
                           title={
                             !media.supported
                               ? "getUserMedia/enumerateDevices недоступны"
-                              : !canShowVideoControls
-                                ? "Недоступно в текущем профиле"
-                                : videoTesting
-                                  ? "Остановить"
-                                  : "Начать"
+                              : videoTesting ? "Остановить" : "Начать"
                           }
                         >
                           {videoTesting ? "Остановить" : "Давайте проверим"}
@@ -774,11 +742,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
 
                         {!camPreview.running && (
                           <div className="absolute inset-0 flex items-center justify-center px-4 text-center text-sm text-white/50">
-                            {canShowVideoControls
-                              ? videoTesting
-                                ? "Запуск предпросмотра… (проверьте разрешения браузера)"
-                                : "Нажмите “Давайте проверим”, чтобы запустить предпросмотр"
-                              : "Недоступно"}
+                            {videoTesting ? "Запускаем камеру…" : "Запустите проверку, чтобы увидеть изображение"}
                           </div>
                         )}
                       </div>
@@ -830,7 +794,7 @@ export default function VoiceVideoSettingsModal({ open, profile, onClose }: Prop
                         <li>Ввод: <span className="text-white/85">{modeTitle(vv.inputMode)}</span></li>
                         <li>Профиль обработки: <span className="text-white/85">{procTitle(vv.inputProcessingProfile)}</span></li>
                         <li>NS preset: <span className="text-white/85">{audio.preset}</span> · AEC: {audio.aec ? "on" : "off"} · AGC: {audio.agc ? "on" : "off"} · DTX: {audio.dtx ? "on" : "off"}</li>
-                        <li>Видео в Anon: <span className="text-white/85">{vv.allowVideoInAnon ? "разрешено" : "выключено"}</span></li>
+                        <li>Видео · <span className="text-white/85">только в быстром профиле</span></li>
                         <li>QoS: <span className="text-white/85">{vv.highPriorityPackets ? "high-priority" : "обычно"}</span> · Ducking: {duckingTitle(vv.ducking)}</li>
                       </ul>
                     </div>

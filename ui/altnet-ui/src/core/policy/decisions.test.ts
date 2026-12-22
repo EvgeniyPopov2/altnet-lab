@@ -131,13 +131,13 @@ describe("policy decisions", () => {
     expectDenied(dec, "ANON_CALL_UNAVAILABLE");
   });
 
-  it("call: video blocked in anon by default", () => {
+  it.each([false, true])("call: legacy video permission %s never enables anonymous video", (allowVideoInAnon) => {
     const dec = checkStartCall(
       mkCallInput({
         kind: "video",
         localProfile: "anon",
         contact: mkContact("c-anon", true, false),
-        allowVideoInAnon: false,
+        allowVideoInAnon,
       }),
     );
     expectDenied(dec, "ANON_CALL_UNAVAILABLE");

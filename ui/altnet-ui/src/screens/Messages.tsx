@@ -11,7 +11,6 @@ import { checkSendMessage, checkStartCall } from "../core/policy/decisions";
 import { computeRtcPolicy } from "../core/policy/rtc";
 import { SecurityCoach } from "../core/security/coach";
 import { usePanicMode } from "../core/security/usePanicMode";
-import { useVoiceVideoSettings } from "../core/settings/voiceVideo";
 import type { CallWindowModel } from "../components/rtc/CallWindow";
 import { GuardedActionButton } from "../components/policy/GuardedActionButton";
 
@@ -198,7 +197,6 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
   const e2eReady = false;
   const anonPathReady = false;
   const hasTurnAllowList = false;
-  const [vv] = useVoiceVideoSettings(profile);
 
   const esm = useMemo(() => computeEsm(profile, dm.caps), [profile, dm.caps]);
 
@@ -223,9 +221,8 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
       e2eReady,
       anonPathReady,
       hasTurnAllowList,
-      allowVideoInAnon: vv.allowVideoInAnon,
     });
-  }, [panic, profile, dm.caps, e2eReady, anonPathReady, hasTurnAllowList, vv.allowVideoInAnon]);
+  }, [panic, profile, dm.caps, e2eReady, anonPathReady, hasTurnAllowList]);
 
   const videoCallPreview = useMemo(() => {
     if (panic) {
@@ -248,9 +245,8 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
       e2eReady,
       anonPathReady,
       hasTurnAllowList,
-      allowVideoInAnon: vv.allowVideoInAnon,
     });
-  }, [panic, profile, dm.caps, e2eReady, anonPathReady, hasTurnAllowList, vv.allowVideoInAnon]);
+  }, [panic, profile, dm.caps, e2eReady, anonPathReady, hasTurnAllowList]);
 
   const [draft, setDraft] = useState("");
   const [replyToId, setReplyToId] = useState<string | null>(null);
@@ -586,7 +582,6 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
       e2eReady,
       anonPathReady,
       hasTurnAllowList,
-      allowVideoInAnon: vv.allowVideoInAnon,
     });
 
     if (!decision.ok) {
@@ -952,8 +947,7 @@ function Conversation({ profile, dm, onStartCall, onOpenVoiceVideoSettings, onOp
 
           <div className="sm:col-span-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2">
             <div className="text-sm text-white/80">
-              Видео в Anon:{" "}
-              <span className="font-semibold text-white">{vv.allowVideoInAnon ? "разрешено" : "выключено"}</span>
+              Видео · <span className="font-semibold text-white">только в быстром профиле</span>
             </div>
             <div className="mt-0.5 text-xs text-white/60">Меняется в «Голос и видео» (⚙️).</div>
           </div>

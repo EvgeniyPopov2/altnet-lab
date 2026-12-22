@@ -35,6 +35,68 @@ def network():
     return dist.Network(host, viewer, live.layers, 0, True, host.active)
 
 
+class RelayHeadroom(unittest.TestCase):
+    def test_balance_by_load_preserving_a_healthy_ticket(self):
+        root,a,b,x,y,z=map(uid,range(6))
+        peers={a:member(4,False),b:member(4,False),x:member(),y:member(),z:member()}
+        peers[x].kbps,peers[y].kbps=1800,90
+        routes=dist.plan(root,peers,set())
+        self.assertEqual([routes[i] for i in (x,y,z)],[a,b,b])
+        peers[z].adaptive=peers[z].hearing=True
+        peers[z].fps=24
+        peers[a].kbps,peers[x].kbps,peers[y].kbps=900,100,1800
+        self.assertEqual(dist.plan(root,peers,set(),routes)[z],b)
+        self.assertEqual(dist.plan(root,peers,{(z,b)},routes)[z],a)
+
+    def test_probe_needs_current_ack_and_full_both_tracks(self):
+        e=dist.Output(uid(1),2,SimpleNamespace(slots=1),dist.Delivery())
+        e.flight=dist.VideoCredit()
+        e.tasks={"audio":True,"video":True}
+        e.rtt,e.confirmed=.9,10.
+        profiles=live.modes((1280,720,30))
+        self.assertIsNone(e.helper_probe(profiles,10.))
+        for i in range(10):
+            e.flight.sent(8.2+i*.1,3600)
+            e.flight.ack(9.1+i*.1)
+        p=e.helper_probe(profiles,10.)
+        self.assertEqual(p[:3],(e.flight,1,10.))
+        self.assertLessEqual(p[3],96)
+        self.assertLessEqual(p[4],768*1024)
+        self.assertIsNone(e.helper_probe(profiles,12.))
+        for prop,value in (("slow",11.),("share",100),("mask",6),("credit_wait",9.)):
+            with patch.object(e,prop,value):
+                self.assertIsNone(e.helper_probe(profiles,10.))
+        e.budget.slots=0
+        self.assertIsNone(e.helper_probe(profiles,10.))
+
+    def test_probe_scoped_to_ticket_level_and_deadline(self):
+        tree=network()
+        a,x=uid(1),uid(2)
+        h=tree.members[a]=member(2,False)
+        m=tree.members[x]=member()
+        h.adaptive=m.adaptive=True
+        tree.refresh()
+        m.hearing=True
+        token=tree.tokens[x]
+        h.config["children"][x][1]=2
+        def report(probes):
+            tree.feedback(a,h,dict(limit=0,busy=False,audio=False,broken=None,
+                need=False,offer=[2,2],ready=None,failed=None,fps=0,kbps=0,missing=[],
+                slow={},stripes={token:[dist.FULL,920]},probes=probes))
+        for bad in ([token],{token:True},{token:4},{uid(9):0}):
+            with self.assertRaises(ValueError):report(bad)
+        report({token:0})
+        now=h.probed_at
+        self.assertTrue(tree.can_raise_video(x,1,now))
+        self.assertFalse(tree.can_raise_video(x,2,now))
+        self.assertFalse(tree.can_raise_video(x,1,now+2))
+        report({token:1})
+        self.assertFalse(tree.can_raise_video(x,1,h.probed_at))
+        report({token:0})
+        tree.tokens[x]=uid(3)
+        self.assertFalse(tree.can_raise_video(x,1,h.probed_at))
+
+
 class Security(unittest.IsolatedAsyncioTestCase):
     def test_return_waits_for_current_primary_replies(self):
         tree=network()

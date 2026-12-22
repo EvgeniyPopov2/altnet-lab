@@ -12,6 +12,18 @@ valid=gate["valid"]
 
 
 class Timing(unittest.IsolatedAsyncioTestCase):
+    def test_continuous_hd_requires_both_picture_and_sound(self):
+        report=dict(before=[12,120,0,180,580,80,150],steady=[30,870,870,720,1470,80,98],
+                    switches=0,gapAudio=88,gapVideo=301,rx=1000000,tx=40000)
+        self.assertTrue(valid("balance",report))
+        self.assertTrue(viewer["stable_hd"](report))
+        for change in (dict(gapAudio=121),dict(switches=1),dict(steady=[30,870,1,720,1470,80,98]),
+                       dict(steady=[30,870,870,720,1330,80,98])):
+            self.assertFalse(viewer["stable_hd"](dict(report,**change)))
+        for change in (dict(extra=1),dict(gapVideo=-1),dict(steady=[True]*7),dict(steady=[])):
+            self.assertFalse(valid("balance",dict(report,**change)))
+
+
     async def test_video_ack_timing_is_local_and_transparent(self):
         timing=viewer["FrameTiming"]()
         sent=[]

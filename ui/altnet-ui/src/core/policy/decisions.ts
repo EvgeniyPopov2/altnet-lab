@@ -43,7 +43,7 @@ export type CallCheckInput = {
   hasTurnAllowList: boolean;
 
   /**
-   * Разрешаем ли видео в anon-family (по умолчанию нет).
+   * @deprecated Игнорируется, в анонимном профиле видео запрещено.
    */
   allowVideoInAnon?: boolean;
 };
@@ -128,8 +128,10 @@ export function checkStartCall(input: CallCheckInput): PolicyDecision {
       title: "Нет безопасного пути",
       message: "Не удалось найти общий защищённый путь до собеседника. Соединение заблокировано (fail-closed).",
       details: [
-        "Если собеседник в анонимном профиле — вам нужен совместимый анонимный путь (Tor).",
-        "Проверьте профиль и состояние сети.",
+        input.kind === "video"
+          ? "Для видео обоим участникам нужен быстрый профиль и проверенные быстрые адреса."
+          : "Проверьте доступность адреса для выбранного профиля.",
+        "Профиль не переключается автоматически.",
       ],
       esm,
     };
@@ -138,6 +140,16 @@ export function checkStartCall(input: CallCheckInput): PolicyDecision {
   const rtc = computeRtcPolicy(esm);
 
   if (esm.family === "anon") {
+    if (input.kind === "video") {
+      return {
+        ok: false,
+        code: "ANON_CALL_UNAVAILABLE",
+        title: "В анонимном профиле камера недоступна",
+        message: "Для видео обоим участникам нужно выбрать быстрый профиль.",
+        details: [rtc.note],
+        esm,
+      };
+    }
     if (!input.anonPathReady) {
       return {
         ok: false,
@@ -152,7 +164,7 @@ export function checkStartCall(input: CallCheckInput): PolicyDecision {
     return {
       ok: false,
       code: "ANON_CALL_UNAVAILABLE",
-      title: "Эфир в анонимном профиле недоступен",
+      title: "Нужно приглашение в «Эфир через Tor»",
       message: rtc.note,
       details: [],
       esm,

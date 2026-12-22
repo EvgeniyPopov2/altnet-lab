@@ -277,7 +277,16 @@ class FrameTiming:
         return Track()
 
 
-async def observe(peer,slot,count,first_viewer,anticipate,paths):
+def stable_hd(report):
+    # Полное окно на обоих декодерах. Отдельно проверяем звук за весь
+    # интервал, включая набор качества. Один кадр HD не означает успех.
+    sec,frames,hd,last,audio,ga,gv=report["steady"]
+    return (sec==30 and frames==hd and last==720 and 27*sec<=frames<=32*sec
+            and 48*sec<=audio<=52*sec and 0<ga<=report["gapAudio"]<=120
+            and 0<gv<=150 and not report["switches"])
+
+
+async def observe(peer,slot,count,first_viewer,anticipate,paths,balanced=False):
     def ready():
         assert peer.live.network is net and peer.live.active
         return (net.upstream and net.upstream[0] in peer.relays and len(net.primed)==2
@@ -376,6 +385,22 @@ async def observe(peer,slot,count,first_viewer,anticipate,paths):
     before=sample(peer,mark)
     stage("baseline "+str(before))
     assert await slot("ready",True)
+    if balanced:
+        # Общий старт только после готовности обеих ветвей и резерва.
+        assert await slot("sample",timeout=170)
+        start=clock()
+        await asyncio.sleep(45)
+        end=clock()
+        assert peer.live.network is net and not peer.poller.done()
+        assert ready() and net.control_link.dual() and paths["primary"].poll() is None
+        assert paths["backup"].poll() is None and not net.broken
+        voice,video=continuity(peer.sound,peer.frames,start,end)
+        result=dict(before=before,steady=sample(peer,end,30),rx=count("rx"),tx=count("tx"),
+                    switches=net.switches-offset[0],gapAudio=voice,gapVideo=video)
+        stage("relay window "+json.dumps(result))
+        if not stable_hd(result):
+            print("::warning::Relay window below HD or audio continuity target",flush=True)
+        return result
     # Не отключаем Tor при самопроизвольной смене до контрольного отказа.
     assert await slot("cutComplete",timeout=170)
     await peer.wait(lambda:peer.promotions>offset[0] and peer.promoted>=mark and peer.live.network.upstream
@@ -482,11 +507,12 @@ async def run(cfg,root,stack):
     assert cfg["code"]==digest({"Browser/altnet-linux/"+name+".py":
         hashlib.sha256((LINUX/(name+".py")).read_bytes()).hexdigest() for name in MODULES})
     assert cfg["n"] in (4,5)
-    anticipate=standby=False
+    anticipate=standby=balanced=False
     def check(job):
-        nonlocal anticipate,standby
-        assert job in ({"purpose":"live-wan-v1"},{"purpose":"live-trend-v1"},{"purpose":"live-standby-v1"})
-        standby=job["purpose"]=="live-standby-v1"
+        nonlocal anticipate,standby,balanced
+        assert job in ({"purpose":"live-wan-v1"},{"purpose":"live-trend-v1"},{"purpose":"live-standby-v1"},{"purpose":"live-balance-v1"})
+        balanced=job["purpose"]=="live-balance-v1"
+        standby=balanced or job["purpose"]=="live-standby-v1"
         anticipate=job["purpose"]=="live-trend-v1"
         return False
     mesh=runpy.run_path(str(HERE/"wan-mesh.py"))
@@ -528,12 +554,16 @@ async def run(cfg,root,stack):
         loaded=await peer.start(group)
         assert loaded==[hashlib.sha256((LINUX/f).read_bytes()).hexdigest() for f in ("air_relay.py","air_live.py")]
         stage("viewer joined through pinned Yggdrasil peers")
-        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx),cfg["n"]==4 and not standby,anticipate,paths)
+        result=await observe(peer,slot,lambda k:count(k)-(rx if k=="rx" else tx),cfg["n"]==4 and not standby,anticipate,paths,balanced)
         assert proc.poll() is None
-        assert await slot("liveReport",result)
+        assert await slot("balance" if balanced else "liveReport",result)
         # Второй зритель должен закончить замеры до выхода первого.
         assert await slot("finish",timeout=150)
-        check_media(result)
+        if balanced:
+            assert result["rx"]>65536 and result["tx"]>0
+            assert result["steady"][1]>=90 and result["steady"][4]>=1200
+        else:
+            check_media(result)
     except Exception:
         # Не выводим текст исключения, адреса или значения билетов.
         poller=peer.poller

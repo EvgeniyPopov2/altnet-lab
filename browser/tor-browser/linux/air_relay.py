@@ -216,6 +216,9 @@ def plan(root, members, avoid, previous=None, prepared=None, twins=None):
     """Учитываем квоту и отдаём приоритет подтверждённой работающей ветви."""
     previous, prepared = previous or {}, prepared or {}
     routes, depth, used = {}, {root:0}, {root:0}
+    # Считаем отдельно загрузку выхода и общей ветви у ведущего.
+    # Новому зрителю сразу резервируем долю, не ждём первого отчёта.
+    branch, load, traffic = {}, {}, {}
     volunteers = []
     ranks = {k:m.grade for k,m in members.items()}
     for who in sorted(members, key=lambda uid: (-bool(members[uid].slots),
@@ -245,13 +248,29 @@ def plan(root, members, avoid, previous=None, prepared=None, twins=None):
             parent = root
         elif candidates:
             def priority(p):
-                return (depth[p], -ranks[p]+used[p]/members[p].slots-(1.2 if p==prior else 0))
+                slots = members[p].slots
+                group = branch[p]
+                # При близкой оценке сначала задействуем независимую ветвь.
+                # Слабая/экономичная ветвь не равна полноценному помощнику.
+                busy = .6*used[p]/slots + .4*load[p]/slots
+                cost = busy + .45*traffic[group]/members[group].slots
+                return (depth[p], ranks[p]==0, cost-ranks[p]-(1.2 if p==prior else 0))
             parent = min(candidates, key=priority)
         elif used[root] < ROOTS:
             parent = root
         else:
             continue
         routes[who] = parent
+        if parent == root:
+            branch[who] = who
+            traffic[who] = 0.
+        else:
+            branch[who] = branch[parent]
+            # Не даём завышенному отчёту одного получателя вытеснить остальных.
+            weight = min(3., max(.25, node.kbps/680)) if node.kbps else 1.
+            load[parent] += weight
+            traffic[branch[parent]] += weight
+        load[who] = 0.
         used[parent] += 1
         used[who] = 0
         depth[who] = depth[parent]+1
@@ -779,6 +798,8 @@ class Member:
         self.mirror = False
         self.paired = None
         self.stripes = None
+        self.probes = None
+        self.probed_at = 0.
         self.warning = None
         self.hold_until = 0.
         self.start_until = 0.
@@ -1078,6 +1099,20 @@ class Output:
         backlog = (self.size+2048)/max(4096,self.rate)
         delay = self.rtt+min(.8,backlog)+(.75 if now<self.slow else 0)
         return min(5000,max(10,round(delay*1000)))
+
+    def helper_probe(self, profiles, now):
+        # Только полная выдача одной ступени. Не экстраполируем из доли
+        # разделённого видео или суммарных ACK нескольких дорожек.
+        if (not self.budget or not self.budget.slots or not profiles or not self.flight
+                or self.share != FULL or self.mask not in (2,4,8,16)
+                or self.closed or self.credit_wait is not None or self.frames
+                or not self.rtt or now-self.confirmed > min(1.5,max(.5,self.rtt))
+                or self.slow>now or "video" not in self.tasks or "audio" not in self.tasks):
+            return None
+        target = self.mask.bit_length()-2
+        allowance = self.flight.allowance_for(now,*profiles[target][2:])
+        if allowance:
+            return self.flight,1<<target,now,*allowance
 
     def select(self, mask):
         if self.mask == mask:
@@ -1566,6 +1601,7 @@ class Network:
         self.audio_windows = {}
         self.splits = {}
         self.split_capable = False
+        self.relay_probe = False
         self.merge = VideoMerge(self)
         self.pending_layer = PendingLayer()
         self.trends = {}
@@ -1659,6 +1695,7 @@ class Network:
         self.alarm_capable = False
         self.predict = False
         self.split_capable = False
+        self.relay_probe = False
         self.merge.clear()
         self.pending_layer.clear()
         self.push_capable = False
@@ -1754,7 +1791,12 @@ class Network:
             if who not in self.outputs:
                 self.outputs[who] = Output(token, mask, None if self.source else self.allowance, self.delivery)
             else:
-                self.outputs[who].select(mask)
+                edge = self.outputs[who]
+                if (self.relay_probe and edge.mask==mask*2 and mask in (1,2,4,8)):
+                    # К моменту смены слоя канал мог измениться. Размер окна
+                    # выбирает только отправитель по текущему соединению.
+                    edge.next_window = edge.helper_probe(self.live.profiles,time.monotonic())
+                edge.select(mask)
 
     def split_plan(self, now, routes, tokens, children, selected):
         # Настройки привязаны к одноразовым билетам, а не к адресам.
@@ -1879,6 +1921,11 @@ class Network:
             if not stats:
                 return False
             delay = stats[1]
+            if helper.probes is not None and delay>=120:
+                m = self.members[who]
+                return (m.hearing and not m.maximum and not m.paired and stats[0]==FULL
+                        and who not in self.twins and now-helper.probed_at<1.6
+                        and helper.probes.get(token)==level-1)
             # У помощника нет отдельного поля с числом байтов в пути.
             # Берём нижнюю границу его окна после замера скорости.
             capacity = (160 if delay<120 else 32)*1024
@@ -1952,7 +1999,7 @@ class Network:
                 q.last_pressure = now
                 m.quality.healthy = None
             cadence = m.fps
-            if (m.distant and routes[i]==self.root and m.hearing and m.fps
+            if (m.distant and m.hearing and m.fps
                     and m.cadence and m.cadence[-1][0]==q.level):
                 values = [fps for level,at,fps in m.cadence if level==q.level and now-at<6]
                 if values:
@@ -2145,7 +2192,7 @@ class Network:
                 member.priority.clear()
                 update = {} if config == previous else assignment(config)
                 if previous is None:
-                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, predictRoute=1, reserveAlarm=1, mirrorAudio=1, returnCapable=bool(member.link))
+                    update.update(public=self.source.public, floor=list(self.source.numbers), pushReserve=True, pairCapable=True, splitVideo=1, relayProbe=1, predictRoute=1, reserveAlarm=1, mirrorAudio=1, returnCapable=bool(member.link))
                 first = previous is None
                 sent = time.monotonic()
                 await asyncio.wait_for(self.send_control(writer, update), 3)
@@ -2253,6 +2300,17 @@ class Network:
                         and all(identifier(k) and isinstance(v,list) and len(v)==2
                                 and integer(v[0],FULL) and v[0] and integer(v[1],5000) and v[1]
                                 for k,v in stripes.items()))
+            probes = reply.pop("probes",None)
+            if probes is not None:
+                require(isinstance(probes,dict) and stripes is not None
+                        and len(probes)<=member.maximum
+                        and all(k in stripes and stripes[k][0]==FULL and integer(v,3)
+                                for k,v in probes.items()))
+                # Запоздавшие ответы на предыдущий билет не дают полномочий.
+                current = {token:mask for token,mask in member.config["children"].values()}
+                member.probed_at = time.monotonic()
+                probes = {k:v for k,v in probes.items() if current.get(k)==2<<v}
+            member.probes = probes
             member.stripes = stripes
             warning = reply.pop("rising",[])
             require(isinstance(warning,list) and len(warning)<=2
@@ -2737,6 +2795,10 @@ class Network:
                     if self.split_capable:
                         features["stripes"] = {e.token:[e.share,e.cost(now)] for e in self.outputs.values()
                                                if "video" in e.tasks and e.confirmed}
+                        if self.relay_probe and self.slots:
+                            features["probes"] = {
+                                e.token:probe[1].bit_length()-1 for e in self.outputs.values()
+                                if (probe:=e.helper_probe(self.live.profiles,now))}
                     if self.supports_pair and self.extra.maximum:
                         active = self.second[1] if self.pair_ready() else None
                         features["pair"] = [self.extra.allowed(), active, self.failed_second]
@@ -2780,6 +2842,7 @@ class Network:
             self.push_capable = update.get("pushReserve") is True
             self.supports_pair = update.get("pairCapable") is True
             self.split_capable = update.get("splitVideo")==1
+            self.relay_probe = self.split_capable and update.get("relayProbe")==1
             self.predict = update.get("predictRoute")==1
             self.alarm_capable = update.get("reserveAlarm")==1
             self.supports_mirror = update.get("mirrorAudio")==1

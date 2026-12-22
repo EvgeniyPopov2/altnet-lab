@@ -85,7 +85,8 @@ export default function AnonymousAirRoom({allowed}:{allowed:boolean}) {
     <div className="air-entry-body">
       {!api || !allowed ? <p>{!allowed?"Звонок сейчас недоступен.":"Откройте голосовую комнату в приложении AltNet для Ubuntu."}</p>
       : !state ? <>
-        <p>Пригласите одного человека. Микрофон каждый включает сам после соединения.</p>
+        <p>Голосовой звонок на двоих. Микрофон каждый включает сам после соединения.</p>
+        <p>Для видео и показа экрана оба участника должны выбрать быстрый профиль.</p>
         <label><input type="checkbox" checked={reserve} onChange={e=>setReserve(e.target.checked)}/> Подготовить резерв Tor для этого звонка</label>
         {reserve && <small>Дополнительный процесс Tor использует память и трафик до выхода из комнаты. Доступно для системного Tor.</small>}
         <button disabled={busy} onClick={()=>void act("anonCreate",reserve || null)}>Создать приглашение</button>

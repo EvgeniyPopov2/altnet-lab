@@ -46,7 +46,8 @@ def measure(agents):
                 uncertaintyMs=round(sum(rtt for rtt,offset in clocks)/2e6,2))
 
 
-def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False,standby=False):
+def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False,standby=False,balanced=False):
+    standby = standby or balanced
     assert not (anticipate and standby)
     assert __debug__ and not (folder/"wan.json").exists()
     entries=dict(manifest["entries"])
@@ -96,7 +97,7 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False,stand
         for i,(first,other) in gates.items():
             assert first.invite["key"]!=other.invite["key"]
             invites[i]=dict(first.invite,backup=other.invite)
-        offer("config",dict(purpose="live-standby-v1" if standby else "live-trend-v1" if anticipate else "live-wan-v1"))
+        offer("config",dict(purpose="live-balance-v1" if balanced else "live-standby-v1" if standby else "live-trend-v1" if anticipate else "live-wan-v1"))
         status=stack.enter_context(delivery(invites))
         def wait(name,timeout,subset=None):
             selected=subset or gates
@@ -164,18 +165,29 @@ def verify(folder,manifest,ssh,delivery,*,candidate=False,anticipate=False,stand
         offer("together",True)
         assert all(wait("ready",210))
         event("before",check_reply(agents[0].call("tree",direct=False)))
-        event("cut",measure(agents[1:]))
-        offer("cutComplete",True)
-        reports=wait("liveReport",210)
-        event("reports",reports)
-        event("after",check_reply(agents[0].call("tree",direct=True)))
+        if balanced:
+            offer("sample",True)
+            reports=wait("balance",160)
+            event("reports",reports)
+            event("after",check_reply(agents[0].call("tree",direct=False)))
+            event("stableHD",all(viewer["stable_hd"](r) for r in reports))
+        else:
+            event("cut",measure(agents[1:]))
+            offer("cutComplete",True)
+            reports=wait("liveReport",210)
+            event("reports",reports)
+            event("after",check_reply(agents[0].call("tree",direct=True)))
         offer("finish",True)
         assert all(wait("closed",120))
         event("viewersClosed",True)
-        assert data["cut"]["skewMs"]+data["cut"]["uncertaintyMs"]<100
-        assert data["before"]["branches"]==data["after"]["branches"]==2
-        for i,report in enumerate(reports):
-            viewer["check_media"](report)
-            assert bool(report["parallel"])==(i==0 and not standby)
+        if balanced:
+            assert all(r["rx"]>65536 and r["tx"]>0 and r["steady"][0]==30 for r in reports)
+            assert all(r["steady"][1]>=90 and r["steady"][4]>=1200 for r in reports)
+        else:
+            assert data["cut"]["skewMs"]+data["cut"]["uncertaintyMs"]<100
+            assert data["before"]["branches"]==data["after"]["branches"]==2
+            for i,report in enumerate(reports):
+                viewer["check_media"](report)
+                assert bool(report["parallel"])==(i==0 and not standby)
     data["verified"]=True
     (folder/"wan.json").write_text(json.dumps(data,indent=2))

@@ -25,12 +25,6 @@ export type VoiceVideoSettings = {
 
   // Видео
   cameraDeviceId: string;
-  /**
-   * В анонимном профиле видео по умолчанию выключено политикой.
-   * Этот флаг — явное согласие пользователя (пониженная приватность/качество).
-   */
-  allowVideoInAnon: boolean;
-
   // Advanced (моки)
   highPriorityPackets: boolean;
   ducking: DuckingMode;
@@ -85,7 +79,6 @@ export function getDefaultVoiceVideoSettings(profile: PrivacyProfile): VoiceVide
     vadThreshold: isAnon ? 70 : 65,
     pttHotkey: "Не назначено",
     cameraDeviceId: "default",
-    allowVideoInAnon: false,
     highPriorityPackets: false,
     ducking: "when_others_speak",
   };
@@ -110,7 +103,6 @@ export function readVoiceVideoSettings(profile: PrivacyProfile): VoiceVideoSetti
     vadThreshold: typeof o.vadThreshold === "number" ? clamp01x100(o.vadThreshold) : def.vadThreshold,
     pttHotkey: typeof o.pttHotkey === "string" ? o.pttHotkey : def.pttHotkey,
     cameraDeviceId: typeof o.cameraDeviceId === "string" ? o.cameraDeviceId : def.cameraDeviceId,
-    allowVideoInAnon: typeof o.allowVideoInAnon === "boolean" ? o.allowVideoInAnon : def.allowVideoInAnon,
     highPriorityPackets: typeof o.highPriorityPackets === "boolean" ? o.highPriorityPackets : def.highPriorityPackets,
     ducking: isDucking(o.ducking) ? o.ducking : def.ducking,
   };

@@ -11,7 +11,6 @@ import { checkSendMessage, checkStartCall } from "../core/policy/decisions";
 import { computeRtcPolicy } from "../core/policy/rtc";
 import { SecurityCoach } from "../core/security/coach";
 import { usePanicMode } from "../core/security/usePanicMode";
-import { useVoiceVideoSettings } from "../core/settings/voiceVideo";
 import { GuardedActionButton } from "../components/policy/GuardedActionButton";
 import type { CallWindowModel } from "../components/rtc/CallWindow";
 import VoiceAirRoom from "../components/rtc/VoiceAirRoom";
@@ -316,7 +315,6 @@ export default function Servers({
   const e2eReady = false;
   const anonPathReady = false;
   const hasTurnAllowList = false;
-  const [vv] = useVoiceVideoSettings(profile);
   // Вложения в текстовый канал (CID, через CDR)
   const [busyChannels, setBusyChannels] = useState<Record<string, boolean>>({});
   const attachInputRef = useRef<HTMLInputElement | null>(null);
@@ -494,7 +492,6 @@ export default function Servers({
       e2eReady,
       anonPathReady,
       hasTurnAllowList,
-      allowVideoInAnon: vv.allowVideoInAnon,
     });
   }, [
     selectedChannel,
@@ -505,7 +502,6 @@ export default function Servers({
     e2eReady,
     anonPathReady,
     hasTurnAllowList,
-    vv.allowVideoInAnon,
   ]);
 
   const videoCallPreview = useMemo(() => {
@@ -547,7 +543,6 @@ export default function Servers({
       e2eReady,
       anonPathReady,
       hasTurnAllowList,
-      allowVideoInAnon: vv.allowVideoInAnon,
     });
   }, [
     selectedChannel,
@@ -558,7 +553,6 @@ export default function Servers({
     e2eReady,
     anonPathReady,
     hasTurnAllowList,
-    vv.allowVideoInAnon,
   ]);
 
   function denyByUi(reason: string) {
@@ -874,7 +868,6 @@ export default function Servers({
       e2eReady,
       anonPathReady,
       hasTurnAllowList,
-      allowVideoInAnon: vv.allowVideoInAnon,
     });
 
     if (!decision.ok) {
@@ -1228,7 +1221,7 @@ export default function Servers({
           </p>
           <div className="sm:col-span-2 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 px-3 py-2">
             <div className="text-sm text-white/80">
-              Видео в Anon: <span className="font-semibold text-white">{vv.allowVideoInAnon ? "разрешено" : "выключено"}</span>
+              Видео · <span className="font-semibold text-white">только в быстром профиле</span>
             </div>
             <button
               type="button"
