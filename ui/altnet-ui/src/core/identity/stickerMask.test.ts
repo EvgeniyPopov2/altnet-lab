@@ -1,0 +1,34 @@
+import {it,expect} from "vitest";
+import {brush,alphaOf,cutBackground,trimMask} from "./stickerMask";
+import {icons,findEmoji,initialEmoji,changeEmoji} from "./emoji";
+it("границы, изолированный остров того же цвета, локальное удаление, восстановление и кадрирование",()=>{
+  const data=new Uint8ClampedArray(7*7*4).fill(255),p={data,width:7,height:7};
+  for(let x=1;x<6;x++)for(let y=1;y<6;y++)if(x!==3||y!==3)data[(x+y*7)*4]=0;
+  const mask=alphaOf(p),cut=cutBackground(p,mask,20);
+  expect(trimMask(cut,7)).toEqual({x:1,y:1,width:5,height:5});
+  expect(cut[24]).toBe(255);
+  const local=cutBackground(p,cut,20,24);
+  expect(local[24]).toBe(0);
+  expect(cut[24]).toBe(255);
+  brush(p,local,3,3,1,true);
+  expect(local[24]).toBe(255);
+  brush(p,local,3,3,1,false);
+  expect(local[24]).toBe(0);
+  expect(mask[0]).toBe(255);
+  expect(()=>trimMask(new Uint8ClampedArray(4),2)).toThrow();
+  expect(()=>cutBackground(p,mask,20,99)).toThrow();
+  expect(()=>cutBackground({...p,data:data.fill(255)},mask,50)).toThrow();
+});
+it("поиск, группы, недавние, избранное, варианты эмодзи",()=>{
+  let prefs=initialEmoji();
+  expect(icons.length).toBeGreaterThan(1800);
+  expect(findEmoji(0,"ракета",prefs)[0].icon).toBe("🚀");
+  expect(findEmoji(1,"",prefs).find(x=>x.icon==="👋")?.tones).toContain("👋🏽");
+  for(const item of icons.slice(0,55))prefs=changeEmoji(prefs,{recent:item.icon});
+  expect(findEmoji(-2,"",prefs)).toHaveLength(40);
+  prefs=changeEmoji(prefs,{star:"🚀"});
+  expect(findEmoji(-1,"",prefs)[0].icon).toBe("🚀");
+  expect(changeEmoji(prefs,{clear:true}).recent).toEqual([]);
+  expect(()=>changeEmoji(prefs,{tone:99})).toThrow();
+  expect(()=>changeEmoji(prefs,{star:"abc"})).toThrow();
+});

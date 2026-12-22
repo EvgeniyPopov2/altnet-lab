@@ -262,7 +262,7 @@ async def main(stack):
         if cfg.get("dialogs"):
             assert discover and not chain and message["index"] in adjacent
             if cfg.get("media"):
-                assert action in ("sendMedia","playMedia")
+                assert action in ("sendMedia","playMedia","checkStory","checkPrivate")
                 if action=="sendMedia":
                     def sample(args,data=None):
                         return enc(subprocess.check_output(["ffmpeg","-v","error",*args.split(), "pipe:1"],input=data,timeout=25))
@@ -272,7 +272,8 @@ async def main(stack):
                     if fast:samples["circle"]=sample("-f lavfi -i testsrc2=s=320x240:r=24 -f lavfi -i sine -t 1 -c:a libopus -c:v libvpx -metadata title=fixture-private -f webm")
                     message["samples"]=samples
             else:
-                assert action in ("retryDM","queue","publish","acceptDM","confirmDM","markDM","readDM")
+                assert action in ("retryDM","queue","publish","acceptDM","confirmDM","markDM","readDM",
+                                  "feedPublish","feedAnswer","feedCollect","feedRemove","feedConfirm")
         elif registry:
             assert action in ("claim","query","outage","pollName","checkName","isolated","deny","denied","allowName","ordinary")
         elif delivery:

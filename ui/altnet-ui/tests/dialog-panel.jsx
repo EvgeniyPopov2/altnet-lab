@@ -4,6 +4,7 @@ import {createRoot} from "react-dom/client";
 import {accountService as account,AccountService} from "../src/core/identity/accountService";
 import {enqueue,receive} from "../src/core/identity/dialog";
 import {bytes,random} from "../src/core/identity/accountCrypto";
+import StoryFeed from "../src/components/identity/StoryFeed";
 import DirectChat from "../src/components/identity/DirectChat";
 import MotionLibrary from "../src/components/identity/MotionLibrary";
 import "../src/components/identity/messagesMedia.css";
@@ -27,7 +28,7 @@ async function fixture(){
   const to={contact:peer.id,device:peer.deviceId};
   await account.deviceSpace(profile,(s,origin)=>{
     const id=random();
-    receive(s,origin,to,bytes(JSON.stringify({v:1,through:0,receipt:"",items:[
+    receive(s,origin,to,bytes(JSON.stringify({v:1,through:0,receipt:"",moment:{status:"Слушаю музыку",story:"Собираю плейлист для ночного эфира",issued:Date.now(),access:{token:random(),react:true,reply:true}},items:[
       {id,seq:1,kind:"text",text:"Собираемся сегодня в Эфире?",time:Date.now()-62000,target:""}
     ]})));
     enqueue(s,origin,to,{kind:"text",text:"Да, подключусь к восьми!",target:id});
@@ -35,6 +36,7 @@ async function fixture(){
   const pick=file=>document.querySelector("output").textContent=file.name;
   createRoot(document.querySelector("main")).render(<section className="cf cf-thread">
     <h2>Маяк <small>Yggdrasil</small></h2>
+    <StoryFeed profile={profile}/>
     <DirectChat profile={profile} to={to} name="Маяк"/>
     <div className="dm-clips">
       <MessageRecorder profile={profile} busy={false} pick={pick}/>

@@ -2,7 +2,7 @@ import {accountService as account,type Profile} from "./accountService";
 import {fileDigest} from "./attachmentCrypto";
 import {random} from "./accountCrypto";
 import {fileTransfer,helperDevices} from "./fileTransfer";
-import {enqueue,momentKey,shareMoment,packet,receive,setPrefs,type StoryAsset,type Pair,type Action,type Preferences} from "./dialog";
+import {respond,type AudienceRights,enqueue,momentKey,shareMoment,packet,receive,setPrefs,type StoryAsset,type Pair,type Action,type Preferences} from "./dialog";
 import type {ReadSlots} from "./rangeReader";
 
 export const wakeDialog="altnet:dialog-ready";
@@ -12,9 +12,10 @@ export async function post(profile:Profile,to:Pair,action:Action){
   check();
   window.dispatchEvent(new CustomEvent(wakeDialog,{detail:to.device}));
 }
-export async function publishStory(profile:Profile,to:Pair,status:string,story:string,file?:File,signal=account.uploadSignal()){
+export async function publishStory(profile:Profile,to:Pair,status:string,story:string,file?:File,signal=account.uploadSignal(),rights:AudienceRights={react:true,reply:true},expected?:number){
   const {check}=account.fileContact(profile,to.contact,to.device);
   const old=(await account.deviceSpace(profile)).moments[momentKey(to,true)];
+  if(expected!==undefined&&expected!==old?.issued)throw Error();
   const kind=file?.type==="video/webm"?"circle":"png";
   if(file&&kind==="circle"&&profile!=="fast")throw Error();
   const link=file||old?.asset?fileTransfer(profile,to.contact,to.device,signal,"dm-story"):undefined;
@@ -24,7 +25,7 @@ export async function publishStory(profile:Profile,to:Pair,status:string,story:s
       signal.throwIfAborted();check();
       const current=s.moments?.[momentKey(to,true)];
       if(current&&current.issued+86400000>Date.now()&&current.issued!==old?.issued)throw Error();
-      shareMoment(s,to,status,story,asset);
+      shareMoment(s,to,status,story,asset,rights);
     });
   }catch(e){
     if(asset)await link!.forget(asset.id).catch(()=>{});
@@ -34,6 +35,11 @@ export async function publishStory(profile:Profile,to:Pair,status:string,story:s
   if(old?.asset)await link!.forget(old.asset.id).catch(()=>{});
 }
 
+export async function respondToStory(profile:Profile,to:Pair,token:string,change:{reply:string}|{reaction:string}){
+  const {check}=account.fileContact(profile,to.contact,to.device);
+  await account.deviceSpace(profile,s=>{check();respond(s,to,token,change);});
+  window.dispatchEvent(new CustomEvent(wakeDialog,{detail:to.device}));
+}
 export async function readStory(profile:Profile,to:Pair,asset:StoryAsset,mine:boolean,signal:AbortSignal){
   const guard=async()=>{
     signal.throwIfAborted();
@@ -67,7 +73,7 @@ export async function exchange(profile:Profile,origin:string,to:Pair,signal:Abor
   async function publish(){
     const snapshot=await account.deviceSpace(profile);
     guard();
-    const raw=packet(snapshot.messages,origin,to,snapshot.moments[momentKey(to,true)]);
+    const raw=packet(snapshot.messages,origin,to,snapshot.moments[momentKey(to,true)],snapshot.responses[momentKey(to,false)]);
     try{
       const cached=await link.list("outbox",true);
       guard();

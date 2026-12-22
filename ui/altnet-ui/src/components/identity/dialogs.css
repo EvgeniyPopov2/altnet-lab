@@ -59,3 +59,16 @@
 .dm-live .dm-story button[type=submit]{width:auto;border-radius:12px;padding:4px 12px}
 .dm-live .dm-flow article:has(.dm-art){background:transparent;border-color:transparent;padding-block:0}
 .dm-live .dm-flow article:has(.dm-art) footer{justify-content:center}
+
+.dm-emoji{border-radius:16px;background:var(--an-panel);border:1px solid var(--an-line);padding:9px;margin:6px 0}
+.dm-emoji>div{display:flex;align-items:center;gap:4px}
+.dm-emoji>div>input{flex:1}
+.dm-emoji select{max-width:60px}
+.dm-emoji .emoji-tabs{overflow-x:auto;scrollbar-width:thin;white-space:nowrap;font-size:12px;padding:4px 0}
+.dm-emoji .emoji-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(35px,1fr));gap:2px;max-height:min(28dvh,207px);overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
+.dm-emoji .emoji-grid button{height:38px;position:relative;font-size:22px;line-height:1}
+.dm-emoji [data-star=true]::after{content:"";position:absolute;right:3px;top:3px;border-radius:50%;background:var(--an-accent);width:5px;height:5px}
+
+.dm-emoji .emoji-grid [data-new=true]{grid-column:span 3;font-size:18px;line-height:1.2;height:auto;min-height:44px}
+.dm-emoji .emoji-grid small{font-size:11px;overflow-wrap:anywhere}
+.dm-emoji details{font-size:11px;opacity:.8;margin-top:8px;overflow-wrap:anywhere}

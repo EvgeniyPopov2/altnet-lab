@@ -3,31 +3,15 @@ import type {Stamp} from "../../core/identity/deviceSpace";
 import {useRef,useState} from "react";
 import {base64url} from "jose";
 import {accountService,type Profile} from "../../core/identity/accountService";
-import {cdrSanitizeUpload} from "../../core/security/cdr";
-import {fileDigest} from "../../core/identity/attachmentCrypto";
+import {sourceImage} from "./stickerSource";
+import StickerEditor from "./StickerEditor";
 import {requireValue} from "../../core/identity/accountCrypto";
 import {useReplica} from "./useReplica";
 
 
-// Выбор стикера прикрепляет только проверенное изображение.
-async function stamp(file:File,name:string){
-  const clean=await cdrSanitizeUpload(file);
-  const source=await createImageBitmap(clean.file);
-  try{
-    const canvas=document.createElement("canvas");
-    const scale=Math.min(1,144/Math.max(source.width,source.height));
-    canvas.width=Math.max(1,Math.round(source.width*scale));canvas.height=Math.max(1,Math.round(source.height*scale));
-    const ctx=canvas.getContext("2d");if(!ctx)throw Error();
-    ctx.imageSmoothingQuality="high";
-    ctx.drawImage(source,0,0,canvas.width,canvas.height);
-    const raw=await new Promise<Blob>((ok,no)=>canvas.toBlob(b=>b?ok(b):no(),"image/png"));
-    const result=await cdrSanitizeUpload(raw);
-    const data=new Uint8Array(await result.file.arrayBuffer());
-    return {name,png:base64url.encode(data),id:await fileDigest(data)};
-  }finally{source.close();}
-}
 export default function PersonalStickers({profile,pick,busy}:{profile:Profile;pick:(file:File)=>void;busy:boolean}){
   const {data}=useReplica(profile),input=useRef<HTMLInputElement>(null);
+  const [draft,preview]=useState<{title:string;source:ImageData}>();
   const [name,rename]=useState("Мои стикеры"),[notice,hint]=useState(""),[loading,load]=useState(false);
   const list=data?.stamps??[],sets=Array.from(new Set(list.map(s=>s.name)));
   const [query,search]=useState(""),[stars,onlyStars]=useState(false),[pending,ask]=useState("");
@@ -58,16 +42,23 @@ export default function PersonalStickers({profile,pick,busy}:{profile:Profile;pi
     load(true);hint("");
     try{
       const signal=accountService.uploadSignal();
-      const art=await stamp(file,title);
+      const source=await sourceImage(file);
       signal.throwIfAborted();
-      await accountService.deviceSpace(profile,s=>{
-        signal.throwIfAborted();
-        const next=[...(s.stamps??[]).filter(a=>a.id!==art.id),art];
-        requireValue(next.length<=48&&JSON.stringify(next).length<=360000);
-        s.stamps=next;
-      });
-    }catch{hint("Проверьте изображение и свободное место в наборе.");}
+      preview({title,source});
+    }catch{hint("Не удалось проверить изображение. Выберите PNG, JPEG или WebP.");}
     finally{load(false);}
+  }
+  async function store(art:Stamp){
+    const signal=accountService.uploadSignal();
+    await accountService.deviceSpace(profile,s=>{
+      signal.throwIfAborted();
+      const prior=s.stamps??[];
+      if(prior.some(a=>a.id===art.id))throw Error("Повтор");
+      const next=[...prior,art];
+      requireValue(next.length<=48&&JSON.stringify(next).length<=360000);
+      s.stamps=next;
+    });
+    preview(undefined);
   }
   return <details className="dm-custom dm-studio">
     <summary><Layers size={17}/> Мои стикеры <b>{list.length} / 48</b></summary>
@@ -77,9 +68,10 @@ export default function PersonalStickers({profile,pick,busy}:{profile:Profile;pi
       <input type="file" hidden ref={input} disabled={loading||busy} accept="image/png,image/webp,image/jpeg" onChange={e=>{
         const file=e.target.files?.[0];e.target.value="";if(file)void add(file);
       }}/>
-      <button type="button" disabled={!name.trim()||loading||busy} onClick={()=>input.current?.click()}><Plus size={16}/>Добавить</button>
+      <button type="button" disabled={!name.trim()||loading||busy||!!draft} onClick={()=>input.current?.click()}><Plus size={16}/>Добавить</button>
     </div>
     <small>PNG, WebP или JPEG · до 350 КиБ на коллекцию</small>
+    {draft&&<StickerEditor {...draft} cancel={()=>preview(undefined)} save={store}/>}
     {notice&&<p role="status">{notice}</p>}
     {!!sets.length&&<div className="dm-options"><input type="search" aria-label="Поиск наборов" placeholder="Поиск наборов" value={query} onChange={e=>search(e.target.value)}/>
       <button type="button" aria-label="Избранные стикеры" aria-pressed={stars} onClick={()=>onlyStars(!stars)}><Star size={15}/></button></div>}

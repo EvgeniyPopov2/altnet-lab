@@ -79,12 +79,20 @@ export function enqueue(s:Space,origin:string,to:Pair,action:Action,id=random())
   write(s,{origin,contact:to.contact,device:to.device,sent:true,ack:false,event});
 }
 export type StoryAsset={id:string;kind:"png"|"circle"};
-export type Moment={issued:number;status:string;story:string;asset?:StoryAsset};
+export type AudienceRights={react:boolean;reply:boolean};
+export type Moment={issued:number;status:string;story:string;asset?:StoryAsset;access?:AudienceRights&{token:string}};
+export type Feedback={token:string;rev:number;reaction:string;replies:string[]};
+export type StoryState={responses?:Record<string,Feedback>;hiddenStories?:string[];viewedStories?:Record<string,number>};
+export const visibleStory=(m?:Moment,now=Date.now())=>!!(m&&m.issued+86400000>now&&(m.asset||m.status||m.story));
 export type Moments=Record<string,Moment>;
 const day=86400000;
 export const momentKey=(p:Pair,mine:boolean)=>(mine?"s":"r")+":"+p.contact+":"+p.device;
 function checkMoment(value:Moment,now:number){
-  fields(value,["issued","status","story",...("asset" in value?["asset"]:[])]);
+  fields(value,["issued","status","story",...("asset" in value?["asset"]:[]),...("access" in value?["access"]:[])]);
+  if("access" in value){
+    fields(value.access,["react","reply","token"]);
+    requireValue(rid(value.access!.token)&&typeof value.access!.react==="boolean"&&typeof value.access!.reply==="boolean",fail);
+  }
   if("asset" in value){
     fields(value.asset,["id","kind"]);
     requireValue(validId(value.asset.id as string)&&(value.asset.kind==="png"||value.asset.kind==="circle"),fail);
@@ -92,33 +100,58 @@ function checkMoment(value:Moment,now:number){
   requireValue(seq(value.issued)&&value.issued<=now+60000&&typeof value.status==="string"&&value.status.length<=64&&
     typeof value.story==="string"&&value.story.length<=500&&!/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(value.status+value.story),fail);
 }
-export function shareMoment(s:Space,to:Pair,status:string,story:string,asset?:StoryAsset){
+export function shareMoment(s:Space,to:Pair,status:string,story:string,asset?:StoryAsset,rights?:AudienceRights){
   const k=momentKey(to,true),now=Date.now();
-  const value={issued:Math.max(now,(s.moments?.[k]?.issued??0)+1),status:status.trim(),story:story.trim(),...(asset?{asset}:{})};
+  const value={issued:Math.max(now,(s.moments?.[k]?.issued??0)+1),status:status.trim(),story:story.trim(),...(asset?{asset}:{}),
+    ...(rights&&(status.trim()||story.trim()||asset)?{access:{react:rights.react,reply:rights.reply,token:random()}}:{})};
   checkMoment(value,now);
   (s.moments??={})[k]=value;
+  delete s.responses?.[k];
 }
 export function liveMoments(s:Space,now=Date.now()){
   return Object.fromEntries(Object.entries(s.moments??{}).filter(([,m])=>m.issued+day>now));
 }
+// Личный ответ живёт только вместе с конкретной историей на этой паре устройств.
+function validateResponse(f:Feedback){
+  fields(f,["token","rev","reaction","replies"]);
+  requireValue(rid(f.token)&&seq(f.rev)&&(!f.reaction?f.reaction==="":reactions.includes(f.reaction))&&
+    Array.isArray(f.replies)&&f.replies.length<=8&&f.replies.every(t=>typeof t==="string"&&t===t.trim()&&
+      !!t&&t.length<=500&&!/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(t)),fail);
+}
+function permitted(m:Moment|undefined,f:Feedback){
+  return visibleStory(m)&&m?.access?.token===f.token&&(!f.reaction||m.access.react)&&(!f.replies.length||m.access.reply);
+}
+export function respond(s:Space,to:Pair,token:string,change:{reply:string}|{reaction:string}){
+  const k=momentKey(to,false),m=s.moments?.[k],old=s.responses?.[k];
+  requireValue(m?.access?.token===token&&("reply" in change?m.access.reply:m.access.react),fail);
+  const next={token,rev:(old?.rev??0)+1,reaction:"reaction" in change?change.reaction:old?.reaction??"",
+    replies:[...(old?.replies??[]),...("reply" in change?[change.reply.trim()]:[])]};
+  validateResponse(next);
+  requireValue(permitted(m,next),fail);
+  (s.responses??={})[k]=next;
+}
+export function activeResponses(s:Space){
+  return Object.fromEntries(Object.entries(s.responses??{}).filter(([k,f])=>permitted(s.moments?.[k],f)));
+}
 export const packetLimit=48000;
-type Packet={v:1;through:number;receipt:string;items:Entry[];moment?:Moment};
-export function packet(messages:Line[],origin:string,to:Pair,moment?:Moment){
+type Packet={v:1;through:number;receipt:string;items:Entry[];moment?:Moment;response?:Feedback};
+export function packet(messages:Line[],origin:string,to:Pair,moment?:Moment,response?:Feedback){
   const lines=channel(messages,origin,to),last=lines.filter(r=>!r.sent).at(-1)?.event;
-  const p:Packet={v:1,through:last?.seq??0,receipt:last?.id??"",items:[],...(moment&&moment.issued+day>Date.now()?{moment}:{})};
+  const p:Packet={v:1,through:last?.seq??0,receipt:last?.id??"",items:[],...(response?{response}:{}),...(moment&&moment.issued+day>Date.now()?{moment}:{})};
   for(const r of lines)if(r.sent&&!r.ack){
     p.items.push(r.event);
     if(bytes(JSON.stringify(p)).length>packetLimit){p.items.pop();break;}
     if(p.items.length===32)break;
   }
-  return last||p.items.length||p.moment?bytes(JSON.stringify(p)):undefined;
+  return last||p.items.length||p.moment||p.response?bytes(JSON.stringify(p)):undefined;
 }
 // Called ONLY after verifying the signed, encrypted dm-sync header, content and peer pin.
 // The enclosing deviceSpace transaction discards every mutation on failure.
 export function receive(s:Space,origin:string,to:Pair,data:Uint8Array){
   requireValue(data.length<=packetLimit,fail);
   const p:Packet=JSON.parse(fromBytes(data));
-  fields(p,["v","through","receipt","items",...(p?.moment?["moment"]:[])]);
+  fields(p,["v","through","receipt","items",...(p?.moment?["moment"]:[]),...(p&&"response" in p?["response"]:[])]);
+  if("response" in p)validateResponse(p.response!);
   const now=Date.now();
   if(p.moment)checkMoment(p.moment,now);
   requireValue(p.v===1&&Array.isArray(p.items)&&p.items.length<=32,fail);
@@ -140,7 +173,15 @@ export function receive(s:Space,origin:string,to:Pair,data:Uint8Array){
   for(const r of own)if(!r.ack&&r.event.seq<=p.through)write(s,{...r,ack:true});
   for(const r of fresh)write(s,r);
   const k=momentKey(to,false);
-  if(p.moment&&p.moment.issued+day>now&&p.moment.issued>(s.moments?.[k]?.issued??0))(s.moments??={})[k]=p.moment;
+  if(p.moment&&p.moment.issued+day>now&&p.moment.issued>(s.moments?.[k]?.issued??0)){
+    (s.moments??={})[k]=p.moment;
+    delete s.responses?.[k];
+    delete s.viewedStories?.[k];
+  }
+  // Запоздалый отклик не меняет новую историю и не мешает получить обычные сообщения.
+  const mine=momentKey(to,true),f=p.response,prior=s.responses?.[mine];
+  if(f&&permitted(s.moments?.[mine],f)&&(!prior||prior.rev<f.rev&&prior.replies.every((t,i)=>f.replies[i]===t)))
+    (s.responses??={})[mine]=f;
 }
 
 export function timeline(lines:Line[]){

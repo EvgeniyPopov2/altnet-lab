@@ -30,6 +30,34 @@ return (async()=>{
 def visible(sel):
     return browser.panel("return !!win.document.querySelector(args[0])?.getClientRects().length;",sel)
 
+def story_audience(step):
+    global phase
+    phase="story-audience-"+str(step)
+    wait(lambda:visible('.story-entry button[aria-label="Создать историю"]'),phase,20)
+    if step==1:
+        click(browser,'.story-entry button[aria-label="Создать историю"]')
+        wait(lambda:visible('.story-members label input'),phase,12)
+        assert browser.panel("""const d=win.document;return d.querySelector('.story-sheet [type=submit]').disabled&&
+          !d.querySelector('.story-sheet input[type=file]').accept.includes('video')&&
+          !d.querySelector('.story-sheet .dm-record');""")
+        click(browser,'.story-members input')
+        click(browser,'.story-rights label:last-child input')
+        click(browser,'.story-sheet textarea')
+        subprocess.run(["xdotool","type","--delay","50","Private-Story-TEST"],check=True,timeout=8,capture_output=True)
+        click(browser,'.story-sheet [type=submit]')
+        wait(lambda:visible('.story-sheet .story-row'),phase,15)
+        checks["privateSelection"]=True
+    else:
+        click(browser,'.story-track button')
+        wait(lambda:visible('.story-sheet .story-row'),phase,15)
+    click(browser,'.story-sheet .story-row')
+    wait(lambda:browser.panel("return !!win.document.querySelector('.story-focus')?.innerText.includes('Private-Story-TEST');"),phase,15)
+    assert browser.panel("""const d=win.document;return Array.from({length:win.localStorage.length},(_,i)=>win.localStorage.key(i))
+      .filter(k=>k?.startsWith('altnet.device-space.v1.'))
+      .some(k=>!win.localStorage.getItem(k).includes('Private-Story-TEST'));""")
+    click(browser,'.story-sheet button[aria-label="Закрыть истории"]')
+    checks["privateStory"+str(step)]=True
+
 def field(key,value):
     global phase
     phase='field-'+key
@@ -123,6 +151,8 @@ try:
                     phase='contact-list-'+str(step)
                     wait(lambda:visible('[data-dm-contact]'),phase,20)
                     time.sleep(1)
+                    if recording:
+                        story_audience(step)
                     click(browser,'[data-dm-contact]')
                     phase='contact-thread-'+str(step)
                     time.sleep(1)
@@ -139,6 +169,11 @@ try:
                         .some(k=>{const cipher=win.localStorage.getItem(k);return cipher?.length>200&&!cipher.includes("DM-offline-test");});""")
                     checks.update(lockedRestart=True,offlineQueue=True,sticker=True,noPlaintext=True)
                     if recording:
+                        phase="reopen-artwork"
+                        click(browser,'.dm-studio summary')
+                        wait(lambda:browser.panel("return win.document.querySelector('.dm-studio img')?.naturalWidth===30 && win.document.querySelector('.dm-flow').innerText.includes('🚀');"),phase,15)
+                        checks["reopenedCutoutAndEmoji"]=True
+                        click(browser,'.dm-studio summary')
                         phase="reopen-motion"
                         click(browser,".dm-collection>button")
                         wait(lambda:visible(".dm-shelf button[aria-pressed=true]"),phase,10)
@@ -202,6 +237,8 @@ try:
                     phase='contact-list-'+str(step)
                     wait(lambda:visible('[data-dm-contact]'),phase,20)
                     time.sleep(1)
+                    if recording:
+                        story_audience(step)
                     click(browser,'[data-dm-contact]')
                     phase='contact-thread-'+str(step)
                     time.sleep(1)
@@ -209,6 +246,19 @@ try:
                     checks["thread"]=visible("[data-dm-thread]")
                     checks["compose"]=visible("[data-dm-text]")
                     wait(lambda:visible('[data-dm-text]'),phase,20)
+                    if recording:
+                        phase="emoji-catalog"
+                        click(browser,'button[title="Эмодзи"]')
+                        wait(lambda:visible(".emoji-grid button"),phase,20)
+                        assert browser.panel("""const d=win.document,el=d.querySelector('.dm-emoji input[type=search]');
+                            Object.getOwnPropertyDescriptor(content.HTMLInputElement.prototype,'value').set.call(el,"ракета");
+                            el.dispatchEvent(new content.Event("input",Cu.cloneInto({bubbles:true},content)));
+                            return true;""")
+                        wait(lambda:browser.panel("return win.document.querySelector('.emoji-grid button')?.textContent==='🚀';"),phase,12)
+                        click(browser,".emoji-grid button")
+                        wait(lambda:browser.panel("return win.document.querySelector('[data-dm-text]').value==='🚀';"),phase,10)
+                        click(browser,'button[title="Эмодзи"]')
+                        checks["nativeEmoji"]=True
                     phase='queue-offline'
                     click(browser,'[data-dm-text]')
                     subprocess.run(["xdotool","type","--delay","55","DM-offline-test"],check=True,timeout=8,capture_output=True)
@@ -238,11 +288,31 @@ try:
                     checks.update(localAnimation=True)
                     click(browser,'.cf-compose button[type=button]')
                     if recording:
+                        phase="stamp-editor"
+                        click(browser,'.dm-studio summary')
+                        import struct,zlib,base64
+                        def block(name,data):
+                            return struct.pack(">I",len(data))+name+data+struct.pack(">I",zlib.crc32(name+data))
+                        rows=b"".join(bytes(1)+b"".join(bytes([242,71,84] if 9<=x<39 and 9<=y<39 else [49,171,93]) for x in range(48)) for y in range(48))
+                        png=bytes.fromhex("89504e470d0a1a0a")+block(b"IHDR",struct.pack(">IIBBBBB",48,48,8,2,0,0,0))+block(b"IDAT",zlib.compress(rows))+block(b"IEND",b"")
+                        assert browser.panel("""const el=win.document.querySelector('.dm-studio input[type=file]');
+                            const a=Uint8Array.from(atob(args[0]),x=>x.charCodeAt(0)),dt=new content.DataTransfer();
+                            dt.items.add(new content.File(Cu.cloneInto([a],content),"source.png",Cu.cloneInto({type:"image/png"},content)));
+                            el.files=dt.files;
+                            el.dispatchEvent(new content.Event("change",Cu.cloneInto({bubbles:true},content)));
+                            return true;""",base64.b64encode(png).decode())
+                        wait(lambda:visible("[data-stamp-cut]"),phase,105)
+                        click(browser,'[data-stamp-cut]')
+                        click(browser,'[data-stamp-save]')
+                        wait(lambda:browser.panel("return win.document.querySelector('.dm-studio .dm-art')?.naturalWidth===30;"),phase,20)
+                        click(browser,'.dm-studio summary')
+                        checks["nativeCutout"]=True
                         phase="dedicated-mic"
                         def pulse(*args):
-                            return subprocess.check_output(["pactl",*args],timeout=5).decode().strip()
+                            return subprocess.check_output(["pactl",*args],timeout=25).decode().strip()
                         # Только тестовый стенд без настоящего устройства ввода.
                         assert pulse("get-default-source")=="auto_null.monitor"
+                        phase="load-test-source"
                         token=pulse("load-module","module-null-source","source_name=altnet_qa")
                         assert token.isdigit()
                         try:
@@ -264,14 +334,32 @@ try:
                             checks["approvedCapture"]=browser.script(ws['WINDOW']+"return !!w.__approvedCapture;")
                             checks["recordNotice"]=visible(".dm-record small[role=status]")
                             wait(lambda:visible(".dm-timer") and visible(".dm-record button"),phase,15)
+                            # После выдачи разрешения на медленной ВМ инициализация
+                            # PulseAudio ещё может идти. Проверяем настоящий захват.
+                            phase="mic-reading"
+                            def live_input():
+                                return any(row.get("name")=="altnet_qa" and row.get("state")=="RUNNING"
+                                           for row in json.loads(pulse("-f","json","list","sources")))
+                            wait(live_input,phase,18)
+                            checks["inputRunning"]=True
                             phase="recording"
-                            time.sleep(6)
-                            assert visible(".dm-timer")
+                            time.sleep(9)
+                            assert visible(".dm-timer") and live_input()
                             click(browser,".dm-record button")
+                            phase="audio-ready"
+                            def playable():
+                                state=browser.panel("""
+                                    const d=win.document,el=d.querySelector('.dm-player audio');
+                                    return {audioPresent:!!el,readyState:el?.readyState??0,mediaError:el?.error?.code??0,
+                                      recordError:!!d.querySelector('.dm-record small[role=status]')};""")
+                                checks.update(state)
+                                assert not state["recordError"] and not state["mediaError"]
+                                return state["readyState"]>0
+                            wait(playable,phase,30)
                             phase="playback"
-                            wait(lambda:browser.panel("return win.document.querySelector('.dm-player audio')?.readyState>0;"),phase,14)
+                            checks["audioReady"]=True
                             click(browser,".dm-transport button")
-                            wait(lambda:browser.panel("return win.document.querySelector('.dm-player audio')?.currentTime>0;"),phase,10)
+                            wait(lambda:browser.panel("return win.document.querySelector('.dm-player audio')?.currentTime>0;"),phase,20)
                             checks.update(nativeMic=True,nativePlayback=True)
                             phase="transcribe-local"
                             click(browser,".dm-words button")

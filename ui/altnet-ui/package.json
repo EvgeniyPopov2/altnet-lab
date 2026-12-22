@@ -47,6 +47,7 @@
     "@noble/hashes": "2.4.0",
     "@types/dompurify": "^3.2.0",
     "dompurify": "3.5.0",
+    "emojibase-data": "18.0.0",
     "framer-motion": "^12.23.24",
     "ipfs-unixfs-exporter": "16.2.3",
     "jose": "6.2.18",

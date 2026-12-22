@@ -5,6 +5,7 @@ import {workspaceRecords} from "../../core/nativeWorkspaceRecords";
 import type {ContactPreview,Profile} from "../../core/identity/accountService";
 import {useReplica} from "./useReplica";
 import {timeline,channel} from "../../core/identity/dialog";
+import StoryFeed from "./StoryFeed";
 import "./dialogs.css";
 
 export function DialogAgent({profile,origin}:{profile:Profile;origin:string}){
@@ -38,6 +39,7 @@ export function DialogList({profile,contacts,search,children}:{profile:Profile;c
   });
   const current=tab.startsWith("f:")&&!folders.has(tab)?"*":tab;
   return <>
+    {contacts.length>0&&<StoryFeed profile={profile}/>}
     {contacts.length>0&&<div className="dm-folders">
       {["*",...folders,"arch"].map(f=><button key={f} type="button" aria-pressed={current===f} onClick={()=>select(f)}>
         {f==="*"?"Чаты":f==="arch"?"Архив":f.slice(2)}</button>)}

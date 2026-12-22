@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {shareMoment,momentKey,liveMoments,channel,dialogView,enqueue,packet,receive,timeline,setPrefs} from "./dialog";
+import {respond,activeResponses,shareMoment,momentKey,liveMoments,channel,dialogView,enqueue,packet,receive,timeline,setPrefs} from "./dialog";
 import {bytes,fromBytes,random,keypair} from "./accountCrypto";
 import {attachmentCrypto} from "./attachmentCrypto";
 import {device,type Persona} from "./accountRoster";
@@ -91,6 +91,39 @@ describe("Проверенные личные сообщения",()=>{
     expect(liveMoments(r)[momentKey(a,false)].asset).toBeUndefined();
     expect(liveMoments(r,Date.now()+86401000)).toEqual({});
     expect(()=>shareMoment(s,b,"","я".repeat(501))).toThrow();
+  });
+  it("ответы адресные, не заменяются повторной доставкой и истекают с историей",()=>{
+    const s=make(),r=make(),foreign=make(),key=momentKey(b,true);
+    shareMoment(s,b,"Обед","",undefined,{react:true,reply:true});
+    const story=s.moments![key],token=story.access!.token;
+    pull(r,packet([],a.device,b,story)!);
+    respond(r,a,token,{reaction:"❤️"});
+    const reply=()=>packet([],b.device,a,undefined,activeResponses(r)[momentKey(a,false)])!;
+    const early=reply();
+    respond(r,a,token,{reply:"Отлично!"});
+    const latest=reply();
+    ack(s,latest);ack(s,early);ack(s,latest);
+    expect(activeResponses(s)[key]).toMatchObject({reaction:"❤️",replies:["Отлично!"]});
+    ack(foreign,latest);
+    expect(activeResponses(foreign)).toEqual({});
+    respond(r,a,token,{reaction:""});
+    ack(s,reply());expect(activeResponses(s)[key].reaction).toBe("");
+    expect(()=>respond(r,a,token,{reply:"пусто\u0000"})).toThrow();
+    expect(()=>respond(r,a,token,{reaction:"чужой"})).toThrow();
+    for(let n=0;n<7;n++)respond(r,a,token,{reply:"Привет"});
+    expect(()=>respond(r,a,token,{reply:"лишнее"})).toThrow();
+    r.moments![momentKey(a,false)].issued-=86410000;
+    expect(activeResponses(r)).toEqual({});
+    expect(()=>respond(r,a,token,{reaction:"🔥"})).toThrow();
+    shareMoment(s,b,"Закрытая","",undefined,{react:false,reply:false});
+    ack(s,latest);
+    expect(activeResponses(s)).toEqual({});
+    const locked=s.moments![key],next=locked.access!.token;
+    pull(r,packet([],a.device,b,locked)!);
+    expect(()=>respond(r,a,next,{reply:"Нет"})).toThrow();
+    expect(()=>respond(r,a,next,{reaction:"❤️"})).toThrow();
+    ack(s,packet([],b.device,a,undefined,{token:next,reaction:"❤️",replies:["Нет"],rev:1})!);
+    expect(activeResponses(s)).toEqual({});
   });
   it("другая копия истории не ретранслирует исходящую очередь",()=>{
     const s=make();s.enabled=true;

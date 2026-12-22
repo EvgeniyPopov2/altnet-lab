@@ -90,3 +90,10 @@
 .cf .dm-studio .dm-deck{gap:7px}
 .cf .dm-studio .dm-deck>div{max-width:108px;padding:3px}
 .cf .dm-studio .dm-mini button{min-width:30px}
+
+.cf .stamp-editor{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:12px;background:var(--an-panel);border:1px solid var(--an-line);border-radius:16px;overflow-wrap:anywhere}
+.cf .stamp-editor canvas{width:auto;height:auto;max-height:36dvh;max-width:100%;margin:auto;cursor:crosshair;touch-action:none;border-radius:12px;background:repeating-conic-gradient(#8884 0 25%,#8881 0 50%) 0 0/24px 24px}
+.cf .stamp-editor label{display:flex;align-items:center;gap:8px;font-size:13px}
+.cf .stamp-editor input{accent-color:var(--an-accent);min-width:0}
+.cf .stamp-editor [type=range]{flex:1}
+.cf .stamp-editor .dm-options:last-child button:first-child{background:var(--an-accent);color:#141923}

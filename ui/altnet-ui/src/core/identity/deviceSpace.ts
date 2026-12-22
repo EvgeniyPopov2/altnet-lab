@@ -1,6 +1,6 @@
 /** Реплика открытой карточки. В пакет попадает только разрешённая часть данных. */
 import {libraryStorage,libraryView,acceptLibrary,type LibraryState,type LibraryPage,type LibraryPeer} from "./deviceLibrary";
-import {liveMoments,type Moments,dialogView,checkLine,checkPrefs,type Preferences,type Line} from "./dialog";
+import {activeResponses,type StoryState,liveMoments,type Moments,dialogView,checkLine,checkPrefs,type Preferences,type Line} from "./dialog";
 import {contentView,fileStorage,receiveContent,type ContentState,type Extra,type Progress} from "./deviceContent";
 import {digest,fields,random,requireValue} from "./accountCrypto";
 import type {Profile} from "./accountRoster";
@@ -20,7 +20,7 @@ type Options=Pick<Settings,typeof prefs[number]>;
 type Item={k:string;n:number;by:string;value:Row|Editing|ChatLine|Line|Preferences|Options|Looks|null};
 type Peer=Progress&{shelf?:LibraryPeer;epoch:string;through:number;ack:number;want:boolean;rev:number;login:number;read:number};
 export type Stamp={name:string;id:string;png:string;favorite?:boolean};
-export type Space=LibraryState&ContentState&{moments?:Moments;stamps?:Stamp[];v:1;rev:number;epoch:string;enabled:boolean;login:number;clock:number;paused?:string[];records:Record<string,Item>;peers:Record<string,Peer>};
+export type Space=StoryState&{emoji?:import("./emoji").EmojiPrefs}&LibraryState&ContentState&{moments?:Moments;stamps?:Stamp[];v:1;rev:number;epoch:string;enabled:boolean;login:number;clock:number;paused?:string[];records:Record<string,Item>;peers:Record<string,Peer>};
 type Page={shelf?:LibraryPage;extra?:Extra;forRev:number;rev:number;epoch:string;enabled:boolean;login:number;forEpoch:string;ack:number;after:number;changes:Item[]};
 const fresh=():Space=>({v:1,rev:0,epoch:random(),enabled:false,login:0,clock:0,records:{},peers:{}});
 const blank=():Peer=>({epoch:"",through:0,ack:0,want:false,rev:0,login:0,read:0});
@@ -139,7 +139,7 @@ export function captureLook(s:Space,device:string,value:Looks){
   if(s.enabled)put(s,device,"look",value);
 }
 export function viewSpace(s:Space,device?:string,active?:(by:string)=>boolean){
-  return {...libraryView(s,active),moments:liveMoments(s),stamps:s.stamps,...dialogView(s,device),...contentView(s,device,active),enabled:s.enabled,login:s.login,look:s.enabled?s.records.look?.value as Looks|undefined:undefined,
+  return {...libraryView(s,active),responses:activeResponses(s),hiddenStories:s.hiddenStories??[],viewedStories:s.viewedStories??{},emoji:s.emoji,moments:liveMoments(s),stamps:s.stamps,...dialogView(s,device),...contentView(s,device,active),enabled:s.enabled,login:s.login,look:s.enabled?s.records.look?.value as Looks|undefined:undefined,
     peers:s.peers,lines:s.enabled?Object.values(s.records).filter(x=>x.k.startsWith("dm:")).map(x=>x.value as ChatLine)
       .filter(x=>x.expires>Date.now()):[],count:Object.keys(s.records).length};
 }
@@ -221,6 +221,8 @@ export async function space(session:AccountSession,profile:Profile,store:SpaceSt
     library.prune();
     files.prune();
     if(s.moments)s.moments=liveMoments(s);
+    if(s.responses)s.responses=activeResponses(s);
+    if(s.viewedStories)for(const k of Object.keys(s.viewedStories))if(!s.moments?.[k])delete s.viewedStories[k];
     const body=JSON.stringify(s);
     if(body===initial&&raw!==null)return;
     requireValue(store&&size(s)<=2200000,big);

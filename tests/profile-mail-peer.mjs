@@ -10,7 +10,7 @@ import {card,history} from "../ui/altnet-ui/src/core/identity/accountRoster";
 import {unwrapParcel} from "../ui/altnet-ui/src/core/mail/routeDelivery";
 import {makeRoster} from "../ui/altnet-ui/src/core/identity/nameVote";
 import {registeredOwner,registryProgress} from "../ui/altnet-ui/src/core/mail/nameRegistry";
-import {post,exchange,startDialogs,publishStory,readStory} from "../ui/altnet-ui/src/core/identity/dialogSync";
+import {post,exchange,startDialogs,publishStory,readStory,respondToStory} from "../ui/altnet-ui/src/core/identity/dialogSync";
 import {channel,timeline,momentKey} from "../ui/altnet-ui/src/core/identity/dialog";
 import {openMail} from "../ui/altnet-ui/src/core/mail/mailbox";
 import {address} from "../ui/altnet-ui/src/core/mail/letter";
@@ -112,7 +112,7 @@ async function main(){
     const bytes=scan?value:value.bytes;
     if(!scan){
       assert.equal(value.profile,profile);
-      if(bytes)for(const token of [secret,body,content.slice(0,18),"evgeniy","fixture-private","OpusHead","GIF89a"])assert.ok(!Buffer.from(bytes).includes(token));
+      if(bytes)for(const token of [secret,body,content.slice(0,18),"Только автору","На связи","evgeniy","fixture-private","OpusHead","GIF89a"])assert.ok(!Buffer.from(bytes).includes(token));
     }
     output({rpc:true,scan,key,fields:scan?{}:{...value,bytes:undefined},data:bytes?Buffer.from(bytes).toString("base64"):""});
     const reply=await receive();
@@ -197,6 +197,78 @@ async function main(){
   }
   for(;;){
     const {action,expected,index,samples}=await receive();
+    if(action.startsWith("feed")){
+      const peer=people[index],to={contact:peer.id,device:peer.device};
+      const sync=()=>exchange(profile,me.deviceId,to,ctrl.signal,()=>1,new Set());
+      const key=momentKey(to,n===1);
+      const note=i=>"Только автору "+i;
+      if(action==="feedPublish"){
+        assert.equal(n,1);
+        await publishStory(profile,to,"Встреча",secret,undefined,ctrl.signal,{react:index===0,reply:true});
+        await sync();
+      }else if(action==="feedAnswer"){
+        await sync();
+        const state=await account.deviceSpace(profile),m=state.moments[key];
+        assert.deepEqual(Object.keys(state.moments),[key]);
+        assert.equal(m.story,secret);
+        assert.equal(m.access.react,n===0);
+        if(n===0)await respondToStory(profile,to,m.access.token,{reaction:"🔥"});
+        else await assert.rejects(respondToStory(profile,to,m.access.token,{reaction:"🔥"}));
+        await respondToStory(profile,to,m.access.token,{reply:note(n)});
+        await sync();
+      }else if(action==="feedCollect"){
+        await sync();
+        const state=await account.deviceSpace(profile);
+        assert.equal(Object.keys(state.moments).length,2);
+        assert.equal(new Set(Object.values(state.moments).map(m=>m.access.token)).size,2);
+        assert.deepEqual(state.responses[key].replies,[note(index)]);
+        assert.equal(state.responses[key].reaction,index===0?"🔥":"");
+      }else if(action==="feedRemove"){
+        assert.equal(index,0);
+        const issued=(await account.deviceSpace(profile)).moments[key].issued;
+        await publishStory(profile,to,"","",undefined,ctrl.signal,undefined,issued);
+        await sync();
+        const state=await account.deviceSpace(profile);
+        assert.equal(state.responses[key],undefined);
+        assert.deepEqual(Object.values(state.responses).map(f=>f.replies),[[note(2)]]);
+      }else{
+        assert.equal(action,"feedConfirm");
+        await sync();
+        const state=await account.deviceSpace(profile);
+        assert.equal(state.moments[key].story,n===0?"":secret);
+        if(n===0)assert.equal(state.responses[key],undefined);
+        else assert.deepEqual(state.responses[key].replies,[note(n)]);
+        assert(!JSON.stringify(state).includes(note(2-n)));
+      }
+      assert.equal(await account.exportCard(other),untouched);
+      assert(!JSON.stringify([...storage]).includes("Только автору"));
+      output({checked:true,isolated:true});
+      continue;
+    }
+    if(action==="checkStory"||action==="checkPrivate"){
+      const peer=people[index],to={contact:peer.id,device:peer.device};
+      const sync=()=>exchange(profile,me.deviceId,to,ctrl.signal,()=>1,new Set());
+      await sync();
+      const state=await account.deviceSpace(profile);
+      if(action==="checkStory"){
+        const k=momentKey(to,true),f=state.responses[k];
+        assert.equal(f.token,state.moments[k].access.token);
+        assert.equal(f.reaction,"🔥");assert.deepEqual(f.replies,["На связи"]);
+        assert(!Object.keys(state.responses).some(id=>id!==k&&state.responses[id].token===f.token));
+        await publishStory(profile,to,"Видно","",undefined,ctrl.signal,{react:false,reply:false});
+        await sync();
+        assert.equal((await account.deviceSpace(profile)).responses[k],undefined);
+        output({feedback:true,rotated:true});
+      }else{
+        const k=momentKey(to,false),m=state.moments[k];
+        assert.equal(m.status,"Видно");
+        assert.equal(state.responses[k],undefined);
+        await assert.rejects(respondToStory(profile,to,m.access.token,{reply:"Нет"}));
+        await assert.rejects(respondToStory(profile,to,m.access.token,{reaction:"❤️"}));
+        output({restricted:true});
+      }
+      continue;
+    }
     if(action==="sendMedia"||action==="playMedia"){
       const peer=people[index];
       const files=fileTransfer(profile,peer.id,peer.device,ctrl.signal);
@@ -264,6 +336,10 @@ async function main(){
         assert.equal(pack.title,"Созвездие");
         assert.equal(index===0?verified.animations.length:verified.stamps.length,1);
         ok[index===0?"animatedPack":"staticPack"]=true;
+        await respondToStory(profile,to,story.access.token,{reaction:"🔥"});
+        await respondToStory(profile,to,story.access.token,{reply:"На связи"});
+        await sync();
+        ok.sentResponse=true;
       }
       assert.equal(await account.exportCard(other),untouched);
       output({...ok,isolated:true});
@@ -408,7 +484,7 @@ async function main(){
             const data=await link.routeBytes(offer,()=>{});
             const inner=unwrapParcel(data);
             assert.equal(inner.id,job.id);
-            for(const word of [secret,body,content.slice(0,18),"evgeniy","fixture-private","OpusHead","GIF89a"])assert.ok(!Buffer.from(data).includes(word));
+            for(const word of [secret,body,content.slice(0,18),"Только автору","На связи","evgeniy","fixture-private","OpusHead","GIF89a"])assert.ok(!Buffer.from(data).includes(word));
             const prev=people[index];
             await assert.rejects(account.fileContact(profile,prev.id,prev.device).box.inspect(inner.id,inner.header,false));
           }else assert.ok(job.returned&&job.returned.peer.id===job.back.id);

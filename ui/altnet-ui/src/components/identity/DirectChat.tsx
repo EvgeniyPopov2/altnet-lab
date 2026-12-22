@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from "react";
+import {lazy,Suspense,useEffect,useRef,useState} from "react";
 import {CircleDashed,ArrowUp,CheckCheck,Clock3,Forward,Pin,Reply,Search,Settings2,Smile,Sticker,X} from "lucide-react";
 import {accountService,type Profile} from "../../core/identity/accountService";
 import {helperDevices} from "../../core/identity/fileTransfer";
@@ -9,7 +9,7 @@ import {catalog} from "../../core/identity/stickerCatalog";
 import {useReplica} from "./useReplica";
 
 const images=import.meta.glob<string>("./stickers/*.webp",{eager:true,import:"default",query:"?url"});
-const faces=Array.from(new Set(Array.from("😀😃😄😁😆😅😂🤣🥲😊😇🙂🙃😉😌😍🥰😘😋😛😜🤪🤨🧐🤓😎🤩🥳😏😒😞😔😟😕🙁😣😖😫😩🥺😢😭😤😠😡🤯😳🥵🥶😱😨😰😥😓🤗🤔🤭🤫🤥😶😐😑😬🙄😮😲🥱😴🤤😪😵🤐🥴🤢🤮🤧😷🤒🤕🤑🤠😈👻💀👽🤖🎃😺😻😹🙈🙉🙊💋💌💘💝💖💗💓💕💟💔🧡💛💚💙💜🖤🤍💯💥💫💦💨💬💤👋🤚🖐✋🖖👌🤏🤞🤟🤘🤙👈👉👆👇👍👎👊🤛🤜👏🙌👐🤲🤝🙏💪👀🧠👑💎🦊🐱🦉🐶🐭🐼🐵🐸🐣🐝🐞🦋🐬🐳🌲🍀🌻🌈🌙⭐🌟✨🔥🌊🍎🍇🍓🍒🍍🥑🥞🥗🍕🌭🍔🍟🍿🍫🍰🎂🍯☕🍵🍹🎁🎈🎊🎉🎮🎬🎵🎶🎤🎧🎸🎹🎻🎯🏆🥇⚽🚀🚂🚲🚗🚦🌍🏠🏔💡💻📷📱💿🔋🧩💰📚📌📎🔒🔑📢🔔📦📮✅❌❓❗💤")));
+const EmojiPicker=lazy(()=>import("./EmojiPicker"));
 const replace=(s:string)=>s.replace(/(^|\s)(:\)|:\(|:D|;\)|<3)(?=$|\s)/g,(_,space,code:string)=>space+({":)":"🙂",":(":"🙁",":D":"😃",";)":"😉","<3":"❤️"} as Record<string,string>)[code]);
 const label=(key:string)=>(key.startsWith("bitty-")?"Bitty":"Nocta")+" · "+catalog[key];
 function Art({id}:{id:string}){
@@ -134,7 +134,16 @@ export default function DirectChat({profile,to,name}:{profile:Profile;to:Pair;na
     </div>
     {targetRow&&<div className="dm-reply">{target?.edit?"Изменение":"Ответ"} · {text(targetRow).slice(0,100)}
       <button type="button" title="Отмена" onClick={()=>{if(target?.edit)setDraft("");select(undefined);}}><X size={15}/></button></div>}
-    {panel==="faces"&&<div className="dm-deck">{faces.map(f=><button type="button" key={f} onClick={()=>{setDraft(s=>s+f);input.current?.focus();}}>{f}</button>)}</div>}
+    {panel==="faces"&&<Suspense fallback={<small>Эмодзи…</small>}>
+      <EmojiPicker profile={profile} prefs={data?.emoji} pick={face=>{
+        const el=input.current;
+        if(!el)return;
+        const start=el.selectionStart,next=draft.slice(0,start)+face+draft.slice(el.selectionEnd);
+        if(next.length>4096){hint("Сообщение слишком длинное.");return;}
+        setDraft(next);
+        requestAnimationFrame(()=>{el.focus();el.setSelectionRange(start+face.length,start+face.length);});
+      }}/>
+    </Suspense>}
     {panel==="packs"&&<div className="dm-deck dm-stickers">{stickers.map(k=><button type="button" key={k} title={label(k)} disabled={busy||target?.edit} onClick={()=>void submit(k)}><Art id={k}/></button>)}</div>}
     <form onSubmit={e=>{e.preventDefault();void submit();}}>
       <button type="button" title="Эмодзи" aria-expanded={panel==="faces"} onClick={()=>flip("faces")}><Smile size={19}/></button>
