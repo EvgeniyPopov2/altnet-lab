@@ -73,9 +73,14 @@ def hd_stats(hd,audio,cut,now):
     fresh=[t for t,mark in hd if t>=cut and mark]
     tones=[t for t,mark in audio if t>=cut and mark]
     if not fresh or not tones:return None
-    gap=max(b-a for a,b in zip(tones,tones[1:]+[now]))
+    segments=list(zip(tones,tones[1:]+[now]))
+    gap,at=max((b-a,a) for a,b in segments)
+    # Отдельная метрика для перехода к HD. Учитываем интервалы,
+    # пересекающие границу окна, а также хвост до конца измерения.
+    rise=max((b-a for a,b in segments if b>=fresh[0]-2),default=0.)
     return [before,round((fresh[0]-cut)*1000),sum(t>now-WINDOW for t in fresh),
-            max(0,round(gap*1000)-20),round((now-tones[0])*1000),len(tones)]
+            max(0,round(gap*1000)-20),round((now-tones[0])*1000),len(tones),
+            round((at-cut)*1000),max(0,round(rise*1000)-20)]
 
 
 class CallProbe:

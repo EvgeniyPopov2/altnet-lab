@@ -27,7 +27,9 @@ def verified_hd(report):
     recovery_budget(report)
     for side in ("hostMedia","guestMedia"):
         data=report[side]
-        before,first,count,stall,duration,blocks=data["hd"]
+        before,first,count,stall,duration,blocks=data["hd"][:6]
+        if len(data["hd"]) not in (6,8) or (len(data["hd"])==8 and not 0<=data["hd"][7]<=stall):
+            raise ValueError(f"{side} invalid HD timeline")
         if ((data["width"],data["height"])!=(1280,720) or before<30 or count<80
                 or first<=0 or stall>=60 or blocks*20<duration-120):
             raise ValueError(f"{side} HD or speech continuity")
@@ -47,6 +49,10 @@ class ProbeTests(unittest.TestCase):
         tones=[(i/50,1) for i in range(498)]
         stats=api["hd_stats"]([(-1,0),(3,1)],tones,0,10)
         self.assertEqual(stats[:4],[1,3000,1,40])
+        self.assertEqual(stats[6:],[9940,40])
+        early=[(i/50,1) for i in range(500) if i<20 or i>39]
+        self.assertEqual(api["hd_stats"]([(3,1)],early,0,10)[6:],[380,0])
+        self.assertEqual(api["hd_stats"]([(2.6,1)],early,0,10)[6:],[380,400])
         self.assertIsNone(api["hd_stats"]([(-1,0)],tones,0,10))
 
     def test_deadlines_cover_both_fresh_content_and_longest_pause(self):

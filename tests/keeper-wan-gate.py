@@ -30,7 +30,7 @@ def valid(slot,value):
                 and all(type(t) is int and 0<=t<300000 for t in value["stages"])
                 and all(type(value[k]) is list and len(value[k])==6 and
                         all(type(t) is int and 0<=t<300000 for t in value[k]) for k in ("audio","video"))
-                and type(value["hd"]) is list and len(value["hd"])==6
+                and type(value["hd"]) is list and len(value["hd"])==8
                 and all(type(t) is int and 0<=t<300000 for t in value["hd"])
                 and all(type(value[k]) is int for k in ("width","height"))
                 and (value["width"],value["height"])==(1280,720)
