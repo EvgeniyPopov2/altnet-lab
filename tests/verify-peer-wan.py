@@ -44,6 +44,7 @@ def send(obj):
 async def main():
     lobby=air.Lobby(voice)
     received=[]
+    call=None
     server=None
     async def echo(reader,writer):
         try:
@@ -89,10 +90,24 @@ async def main():
                 der=lobby.known[peer["id"]][1]
                 server=await asyncio.start_server(echo,sock=lobby.bound(None,17911,True),
                     ssl=air.tls(lobby.pair,True,[der]),ssl_handshake_timeout=12)
+                if req.get("video"):
+                    call=CallProbe(lobby,0,[req["card"],req["account"]["own_card"]])
+                send(True)
+            if op=="screens":
+                send(dict(ready=call.ready(),counts=call.health()))
+            if op=="mark":
+                call.changed()
+                send(True)
+            if op=="result":
+                send(call.result())
+            if op=="stop":
+                await call.close()
+                call=None
                 send(True)
             if op=="verified":
                 send(dict(challenges=len(set(received)),sync=any(p["last"] for p in lobby.sync.peers.values())))
     finally:
+        if call:await call.close()
         if server:
             server.close()
             await server.wait_closed()
@@ -111,11 +126,12 @@ def account(process, data):
     return reply
 
 
-def verify(folder, manifest, ssh, delivery, profile):
+def verify(folder, manifest, ssh, delivery, profile, *, video=False):
     assert __debug__ and not (folder/"wan.json").exists()
     entry="Browser/altnet-linux/"
-    hashes=[manifest["entries"][entry+m+".py"] for m in modules]
-    for m,h in zip(modules,hashes):
+    selected=modules+(["air_video","air_motion"] if video else [])
+    hashes=[manifest["entries"][entry+m+".py"] for m in selected]
+    for m,h in zip(selected,hashes):
         assert hashlib.sha256((here.parent/"browser/tor-browser/linux"/(m+".py")).read_bytes()).hexdigest()==h
     result=dict(overlay="Yggdrasil",transport="Tor",syntheticNat=True)
     with ExitStack() as stack:
@@ -131,7 +147,7 @@ def verify(folder, manifest, ssh, delivery, profile):
         assert re.fullmatch("/dev/shm/altnet-names[.][a-zA-Z0-9]{8}",home)
         stack.callback(lab["cleanup"],c,home)
         script=("test_routes="+repr(routes)+"\n"+isolate.replace('"55ms"','"1ms"')+
-                lab["intro"]+host)
+                lab["intro"]+((here/"peer-call-probe.py").read_text()+"\n" if video else "")+host)
         # Новое пространство монтирования требует прав до их сброса.
         script=script.replace("def terminate_with_parent():",settings+"\ndef terminate_with_parent():")
         a=lab["Agent"](stack,c,home,script,privileged=True)
@@ -142,7 +158,7 @@ def verify(folder, manifest, ssh, delivery, profile):
         link=a.call("invite",account=own)
         assert link.startswith("alt://join/v2/")
         for g in (first,other):
-            g.exchange("config",value={"purpose":"fast-entry-v1","code":code})
+            g.exchange("config",value={"purpose":"fast-call-v1" if video else "fast-entry-v1","code":code})
         first.exchange("link",value=link)
         # Каналу стенда нужны только одноразовые допуски Tor. Ни один
         # открытый ключ Yggdrasil через секрет GitHub не доставляется.
@@ -157,18 +173,25 @@ def verify(folder, manifest, ssh, delivery, profile):
                     if value:return value
                     if time.monotonic()>=check:
                         status()
+                        if video and approved:
+                            print("Host media",a.call("screens")["counts"],flush=True)
                         counters=[g.exchange("statistics") for g in (first,other)]
                         print("WAN totals",[(v["open"],v["up"],v["down"]) for v in counters],flush=True)
                         check=time.monotonic()+12
                     time.sleep(.65)
                 raise TimeoutError()
+            approved=False
             proof=wait(lambda:other.exchange("confirm"),660)
             candidate=wait(lambda:a.call("pending"),165)
             assert hashlib.sha256((link+"|"+candidate["code"]).encode()).hexdigest()==proof
             checked=account(identity,candidate)
-            assert a.call("approve",pin=candidate["pin"],account=checked)
+            assert a.call("approve",pin=candidate["pin"],account=checked,video=video,card=candidate["card"])
             print("Device and confirmation code verified",flush=True)
-            assert wait(lambda:other.exchange("ready"),240) is True
+            approved=video
+            assert wait(lambda:other.exchange("ready"),330 if video else 240) is True
+            if video:
+                assert wait(lambda:a.call("screens")["ready"],60)
+                print("Verified both media before cut",flush=True)
             primary=first.exchange("statistics")
             spare=other.exchange("statistics")
             assert min(primary["open"],spare["open"])>=1 and min(primary["up"],primary["down"])>=16384
@@ -177,7 +200,19 @@ def verify(folder, manifest, ssh, delivery, profile):
             stopped=first.exchange("disable")
             assert stopped["cut"] and stopped["open"]==0
             print("Primary lab entry disabled, standby up",flush=True)
+            if video:
+                assert a.call("mark")
+                result["guestMedia"]=wait(lambda:other.exchange("media"),225)
+                result["hostMedia"]=wait(lambda:a.call("result"),85)
+                for target in ("guestMedia","hostMedia"):
+                    data=result[target]
+                    assert data["audio"][2]>=60 and data["audio"][3]>=60
+                    assert min(data["video"][2:4])>=4
+                print("Media restored",result["hostMedia"],result["guestMedia"],flush=True)
+                approved=False
+                other.exchange("measured",value=True)
             result["timing"]=wait(lambda:other.exchange("timing"),170)
+            if video:assert a.call("stop")
             result["confirmedMs"]=round(1000*(time.monotonic()-start))
             assert 0<result["timing"]["switchMs"]<=result["timing"]["echoMs"]
             assert result["timing"]["bytes"]==16384 and result["timing"]["resumed"]==1

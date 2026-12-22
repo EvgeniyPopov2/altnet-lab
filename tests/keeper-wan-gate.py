@@ -24,6 +24,12 @@ token=secrets.token_urlsafe(32)
 def valid(slot,value):
     if slot=="confirm":
         return isinstance(value,str) and bool(re.fullmatch(r"[a-f0-9]{64}",value))
+    if slot=="media":
+        return (type(value) is dict and set(value)=={"audio","video","paused","width","height"}
+                and all(type(value[k]) is list and len(value[k])==6 and
+                        all(type(t) is int and 0<=t<300000 for t in value[k]) for k in ("audio","video"))
+                and all(type(value[k]) is int and 0<value[k]<=640 for k in ("width","height"))
+                and type(value["paused"]) is int and value["paused"] in (0,1))
     if slot=="timing":
         return (type(value) is dict and set(value)=={"switchMs","echoMs","bytes","resumed"}
                 and all(type(t) is int and 0<t<300000 for t in value.values()))
@@ -182,8 +188,8 @@ def main(live=False, peers=False):
     assert __debug__
     relay = None
     if peers:
-        OUT={"config","link","finish"}
-        IN={"confirm","ready","timing","closed"}
+        OUT={"config","link","finish","measured"}
+        IN={"confirm","ready","timing","closed","media"}
         relay=PeerLink()
     elif live:
         OUT={"config","link","go","finish","together","sample","cutComplete"}

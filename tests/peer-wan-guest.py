@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import secrets
 import socket
 import subprocess
@@ -96,6 +97,7 @@ class Adapter:
         self.index,self.host,self.sockets=index,host.encode("ascii"),sockets
         self.connections=self.opened=self.failures=0
         self.closed=0
+        self.on_cut=None
         self.active=0
 
     async def open(self):
@@ -132,7 +134,9 @@ class Adapter:
             self.failures+=1
         finally:
             if remote:
-                if not self.closed:self.closed=time.monotonic()
+                if not self.closed:
+                    self.closed=time.monotonic()
+                    if self.on_cut:self.on_cut(self.closed)
                 self.active-=1
                 remote.close()
             writer.close()
@@ -170,16 +174,22 @@ async def test(lobby,air,join,adapters,cfg,identity):
         await lobby.configure(account["me"],account["contacts"],account["sync"],account["own"],account["versions"])
         return account
 
+    call=None
     async def poll(name,predicate,timeout):
         end=time.monotonic()+timeout
         sample=0
         while time.monotonic()<end:
-            status=await lobby.links.status()
+            if call:
+                call.health()
+                status={}
+            else:
+                status=await lobby.links.status()
             pool=lobby.links.transport.fast
             assert not lobby.links.transport.current.onion and not lobby.links.transport.reserve
             if pool and pool.job.done():await pool.job
             if time.monotonic()>=sample:
                 sample=time.monotonic()+12
+                if call:send("signals",values=call.health())
                 send("health",values=[int(timeout+time.monotonic()-end),
                     *[value for a in adapters for value in (a.connections,a.opened,a.failures,a.active)],
                     len(pool.entries) if pool else 0,len(pool.paths) if pool else 0,
@@ -216,7 +226,7 @@ async def test(lobby,air,join,adapters,cfg,identity):
     assert candidate["owner"]==owner and not adapters[1].active
     assert await lobby.links.transport.connected()==[primary]
     send("accepted")
-    await configure(candidate)
+    account=await configure(candidate)
     await poll("catalog",lambda s,p:s.get("joined")==owner,35)
     assert lobby.sync.network.catalog().rev==1 and lobby.links.saved==(primary,)
     peer=next(iter(lobby.sync.peers.values()))
@@ -234,6 +244,14 @@ async def test(lobby,air,join,adapters,cfg,identity):
     assert pool.paths[spare].online and not pool.paths[spare].attached
     await transfer(owner)
     assert pool.active.uri==primary and adapters[0].active==1 and adapters[1].active
+    if cfg.get("video"):
+        probe=runpy.run_path(str(HERE/"peer-call-probe.py"))["CallProbe"]
+        call=probe(lobby,1,[account["own"],candidate["card"]])
+        lobby.qa_call=call
+        await poll("media",lambda s,p:call.ready(),110)
+        assert pool.active.uri==primary and pool.report()["backup"] and pool.busy
+        assert adapters[0].active==1 and adapters[1].active
+        adapters[0].on_cut=call.changed
     generation=pool.generation
     adapters[0].closed=0
     send("ready")
@@ -243,6 +261,16 @@ async def test(lobby,air,join,adapters,cfg,identity):
     assert cut>0 and lobby.links.saved==(primary,)
     switched=time.monotonic()
     send("promoted")
+    if call:
+        assert call.cut==cut and pool.busy
+        await poll("playback",lambda s,p:call.result(),110)
+        assert pool.active.uri==spare and pool.active.attached and pool.busy
+        send("media",value=call.result())
+        assert await asyncio.to_thread(sys.stdin.readline)=="measured\n"
+        call.health()
+        assert pool.active.uri==spare and pool.active.attached and pool.busy
+        await call.close()
+        lobby.qa_call=call=None
     await transfer(owner)
     echoed=time.monotonic()
     # Помимо нового потока данных должен пройти новый штатный обмен карточками.
@@ -270,6 +298,7 @@ async def main(sockets):
             servers.append(await asyncio.start_server(a.relay,addr,17907))
         await test(lobby,air,join,adapters,cfg,identity)
     finally:
+        if getattr(lobby,"qa_call",None):await lobby.qa_call.close()
         await lobby.shutdown()
         for server in servers:server.close()
         identity.stdin.close()
