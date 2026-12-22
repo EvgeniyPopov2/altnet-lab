@@ -92,7 +92,9 @@ def isolate():
 
 
 class Adapter:
-    def __init__(self,index,host,sockets):
+    def __init__(self,index,host,sockets,isolation):
+        assert re.fullmatch(r"[a-f0-9]{24}",isolation)
+        self.isolation=isolation
         assert re.fullmatch(r"[a-z2-7]{56}\.onion",host)
         self.index,self.host,self.sockets=index,host.encode("ascii"),sockets
         self.connections=self.opened=self.failures=0
@@ -106,8 +108,15 @@ class Adapter:
         try:
             await asyncio.get_running_loop().sock_connect(sock,("127.0.0.1",19052+self.index))
             reader,writer=await asyncio.open_connection(sock=sock)
-            writer.write(b"\x05\x01\x00")
-            assert await reader.readexactly(2)==b"\x05\x00"
+            # Внутри лаборатории используем подготовленный путь именно
+            # этого входа. Для повторов после его отказа изоляция раздельна.
+            if self.failures or self.opened > (1 if self.index==0 else 0):
+                self.isolation=secrets.token_hex(12)
+            user=self.isolation.encode("ascii")
+            writer.write(b"\x05\x01\x02")
+            assert await reader.readexactly(2)==b"\x05\x02"
+            writer.write(b"\x01"+bytes([len(user)])+user+b"\x01x")
+            assert await reader.readexactly(2)==b"\x01\x00"
             writer.write(b"\x05\x01\x00\x03"+bytes([len(self.host)])+self.host+(17907).to_bytes(2,"big"))
             assert await reader.readexactly(4)==b"\x05\x00\x00\x01"
             await reader.readexactly(6)
@@ -303,7 +312,7 @@ async def main(sockets):
     import contact_air as air, voice_transport as voice, join_link as join
     identity=await asyncio.create_subprocess_exec(cfg["node"],cfg["profile"],stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
-    adapters=[Adapter(i,cfg["onions"][i],sockets[i]) for i in range(2)]
+    adapters=[Adapter(i,cfg["onions"][i],sockets[i],cfg["isolations"][i]) for i in range(2)]
     lobby=air.Lobby(voice)
     servers=[]
     try:

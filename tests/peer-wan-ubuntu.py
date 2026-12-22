@@ -72,7 +72,7 @@ def main():
             # Закрытый канал содержит только приглашение и настройки
             # лабораторных сетевых адаптеров. Резервного ключа здесь нет.
             cfg=dict(video=video,node=shutil.which("node"),profile=str(profile),link=link,
-                     onions=[c["onion"] for c in credentials])
+                     onions=[c["onion"] for c in credentials],isolations=[c["control_isolation"] for c in credentials])
             child.stdin.write(json.dumps(cfg).encode()+b"\n")
             child.stdin.flush()
             try:
