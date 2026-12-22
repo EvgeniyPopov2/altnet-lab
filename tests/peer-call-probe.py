@@ -54,7 +54,8 @@ def summary(events, cut, end, audio):
 
 
 STAGES = ("standbyWake","meshEcho","mediaTcp","mediaTls","roomVerified","earlyMedia",
-          "parkedMedia","forwardMedia","reverseMedia","mediaReady","firstDecoded","videoStandby")
+          "parkedMedia","forwardMedia","reverseMedia","mediaReady","firstDecoded","videoStandby",
+          "videoOutAtCut","videoInAtCut")
 
 
 def stage_times(stamps, cut):
@@ -203,6 +204,11 @@ class CallProbe:
     def changed(self, at=None):
         assert not self.after and self.started
         self.cut = clock() if at is None else at
+        video = self.client.video
+        if video.reserve_out:
+            self.stamps["videoOutAtCut"]=self.cut
+        if self.peer in video.reserve_in:
+            self.stamps["videoInAtCut"]=self.cut
         self.after = True
 
     def result(self):

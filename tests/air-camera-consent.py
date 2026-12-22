@@ -1,9 +1,10 @@
 """Проверки согласия на возврат камеры. Устройства и сеть не требуются."""
+import asyncio
 from pathlib import Path
 import runpy
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 
 Video = runpy.run_path(str(Path(__file__).resolve().parents[1] / "browser/tor-browser/linux/air_video.py"))["Video"]
@@ -68,6 +69,46 @@ class CameraConsent(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertIsNone(taken)
                 writer.close.assert_called_once()
+
+    async def test_incoming_standby_waits_for_same_peer_in_new_voice_session(self):
+        self.lobby.roster.append(dict(id="self"))
+        self.lobby.cinema=None
+        self.lobby.links=SimpleNamespace(saved=[],transport=SimpleNamespace(current=SimpleNamespace(onion=None)))
+        self.lobby.permit=Mock(return_value=True)
+        for reason in ("revoke","changed","closed","recovered"):
+            with self.subTest(reason=reason):
+                contact=self.lobby.known["other"]
+                old=self.room.members["other"]
+                self.video.motion_routes["other"]=contact[1]
+                self.video.writers["other"]=Mock()
+                writer=Mock(drain=AsyncMock())
+                reader=asyncio.StreamReader()
+                self.lobby.permit.return_value=True
+                task=asyncio.create_task(self.video.accept_idle("other","first",reader,writer,old,contact))
+                await asyncio.sleep(0)
+                writer.write.assert_called_once_with(b"W")
+                self.assertIsNone(await self.video.accept_idle("other","first",reader,Mock(),old,contact))
+                if reason=="revoke":
+                    self.lobby.permit.return_value=False
+                if reason=="changed":
+                    self.lobby.known["other"]=(contact[0],b"new")
+                if reason=="closed":
+                    self.video.close()
+                nonce=b"n"*16
+                reader.feed_data(nonce)
+                await asyncio.sleep(0)
+                writer.write.assert_called_once_with(b"W")
+                self.video.writers.pop("other",None)
+                current=self.room.members["other"]=object()
+                result=await asyncio.wait_for(task,1)
+                if reason=="recovered":
+                    self.assertIs(current,result)
+                    writer.write.assert_called_with(nonce)
+                else:
+                    self.assertIsNone(result)
+                    writer.write.assert_called_once_with(b"W")
+                self.assertFalse(self.video.reserve_in)
+                self.lobby.known["other"]=contact
 
     async def test_default_requires_new_click(self):
         self.interrupt(False)

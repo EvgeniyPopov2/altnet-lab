@@ -26,7 +26,7 @@ def valid(slot,value):
         return isinstance(value,str) and bool(re.fullmatch(r"[a-f0-9]{64}",value))
     if slot=="media":
         return (type(value) is dict and set(value)=={"audio","video","paused","width","height","stages"}
-                and type(value["stages"]) is list and len(value["stages"])==12
+                and type(value["stages"]) is list and len(value["stages"])==14
                 and all(type(t) is int and 0<=t<300000 for t in value["stages"])
                 and all(type(value[k]) is list and len(value[k])==6 and
                         all(type(t) is int and 0<=t<300000 for t in value[k]) for k in ("audio","video"))
@@ -129,7 +129,8 @@ class PeerLink:
         self.server = socket.create_server(("127.0.0.1", 0))
         self.clients = set()
         self.stopped = threading.Event()
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()
+        self.sending = 0
         self.up = self.down = 0
         threading.Thread(target=self.accept, daemon=True).start()
 
@@ -157,10 +158,19 @@ class PeerLink:
         a,b = (client, remote) if upload else (remote, client)
         try:
             while data := a.recv(65536):
-                b.sendall(data)
                 with self.lock:
-                    if upload:self.up += len(data)
-                    else:self.down += len(data)
+                    if self.stopped.is_set():
+                        return
+                    self.sending += 1
+                try:
+                    b.sendall(data)
+                    with self.lock:
+                        if upload:self.up += len(data)
+                        else:self.down += len(data)
+                finally:
+                    with self.lock:
+                        self.sending -= 1
+                        self.lock.notify_all()
         except OSError:
             pass
         finally:
@@ -182,6 +192,10 @@ class PeerLink:
                 self.server.close()
                 for pair in self.clients:self.close_pair(pair)
                 self.clients.clear()
+                # shutdown прерывает отправки. Фиксируем все уже переданные
+                # байты до выдачи итоговых счётчиков, включая последний пакет.
+                if not self.lock.wait_for(lambda: not self.sending, timeout=2):
+                    raise TimeoutError("peer cutoff")
             return dict(up=self.up,down=self.down,open=len(self.clients),cut=self.stopped.is_set())
 
 

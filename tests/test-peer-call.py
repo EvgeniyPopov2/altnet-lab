@@ -9,8 +9,34 @@ api = runpy.run_path(str(Path(__file__).with_name("peer-call-probe.py")))
 class ProbeTests(unittest.TestCase):
     def test_stage_times_do_not_export_unknown_fields(self):
         times = api["stage_times"]({"standbyWake":2.1,"mediaReady":3.2,"other":3.7},2.)
-        self.assertEqual(len(times),12)
+        self.assertEqual(len(times),14)
         self.assertEqual([x for x in times if x],[100,1200])
+
+    def test_cut_collects_last_completed_write(self):
+        import threading
+        from unittest.mock import Mock
+        gate = runpy.run_path(str(Path(__file__).with_name("keeper-wan-gate.py")))["PeerLink"]
+        link = object.__new__(gate)
+        link.server,source,sink=Mock(),Mock(),Mock()
+        link.up=link.down=link.sending=0
+        link.clients={(source,sink)}
+        link.stopped=threading.Event()
+        link.lock=threading.Condition()
+        sending=threading.Event()
+        source.recv.side_effect=[b"abc",b""]
+        def finish(data):
+            sending.set()
+            if not link.stopped.wait(1):
+                raise TimeoutError()
+        sink.sendall.side_effect=finish
+        pump=threading.Thread(target=link.pump,args=(source,sink,True))
+        pump.start()
+        self.assertTrue(sending.wait(1))
+        stop=link.report(True)
+        pump.join(1)
+        self.assertFalse(pump.is_alive())
+        self.assertEqual(stop,dict(up=3,down=0,open=0,cut=True))
+        self.assertEqual(stop,link.report(False))
 
     def test_tone(self):
         for side, allowed in enumerate(api["TONES"]):
