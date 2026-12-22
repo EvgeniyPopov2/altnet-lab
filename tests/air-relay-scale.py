@@ -64,6 +64,22 @@ class Security(unittest.IsolatedAsyncioTestCase):
         m.watch_return(81)
         self.assertFalse(m.keep_return)
 
+    def test_voice_tail_is_bounded_and_does_not_cross_epochs(self):
+        src=network().source
+        e=dist.Output(uid(1),0)
+        data=[]
+        for i in range(40):
+            packet=src.seal(dist.AUDIO,0,False,b"voice")
+            data.append(packet)
+            e.remember_voice(1+.02*i,packet)
+        self.assertEqual(e.last_voice(1.8,src.epoch),b"".join(data[-32:]))
+        self.assertEqual(e.last_voice(3,src.epoch),b"")
+        src.rotate()
+        self.assertEqual(e.last_voice(1.8,src.epoch),b"")
+        for i in range(30):
+            e.remember_voice(2,src.seal(dist.AUDIO,0,False,bytes(1275)))
+        self.assertLessEqual(len(e.last_voice(2,src.epoch)),8192)
+
     def test_return_scope(self):
         tree=network()
         who=uid(2)

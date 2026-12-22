@@ -906,10 +906,13 @@ class VideoCredit:
             return None
         if max(d for _,_,d in self.arrivals)>self.base*1.5+.22:
             return None
-        delay = self.base*1.20+.12
-        limit = int(delay*fps)+5
-        capacity = int(delay*bitrate/8)+32768
-        if limit<=64 and capacity<=512*1024:
+        # Минимальное время не покрывает пачки ACK после смены слоя.
+        # Оставляем место старому хвосту и первому ключу одновременно.
+        peak = max(d for _,_,d in self.arrivals)
+        delay = max(self.base*1.35+.24,peak+.20)
+        limit = int(delay*fps)+6
+        capacity = int(delay*bitrate/8)+49152
+        if limit<=96 and capacity<=768*1024:
             return limit,capacity
 
     def select(self, mask):
@@ -988,12 +991,17 @@ class VideoCredit:
             self.capacity = min(160*1024,max(32*1024,int(throughput*self.base*1.35)+16384))
         # Смотрим на рост времени в очереди, а не на дальность сети.
         stalled = delay > max(.55, previous*1.55+.18)
+        if self.probe and stalled:
+            # Ответы прежнего слоя ещё приходят после переключения.
+            # При потере темпа сокращаем окно, но не из-за одного
+            # отклонения, которое укладывается в согласованную задержку.
+            stalled = delay>self.probe[3] or self.backlog is not None
         if stalled:
             self.capacity = min(self.capacity,48*1024)
             self.probe = None
             self.blocked_until = now+3
         elif self.probe:
-            _,limit,capacity = self.probe
+            _,limit,capacity,_ = self.probe
             self.limit = max(self.limit,limit)
             self.capacity = max(self.capacity,capacity)
         return amount,delay,stalled
@@ -1005,6 +1013,7 @@ class Output:
         self.token, self.mask = token, mask
         self.budget, self.delivery = budget, delivery
         self.audio = asyncio.Queue(8)
+        self.tail = None
         self.distant_audio = False
         self.frames = deque()
         self.ready = asyncio.Event()
@@ -1027,6 +1036,24 @@ class Output:
         self.video_sent = self.video_skipped = self.audio_sent = 0
         self.frames_sent = self.frames_skipped = 0
 
+    def remember_voice(self, now, packet):
+        if self.tail is None:
+            self.tail = deque(maxlen=32)
+        self.tail.append((now,packet))
+
+    def last_voice(self, now, epoch):
+        # Только уже подписанные блоки одной разрешённой выдачи. Чужая
+        # сессия или смена ключа полностью отсекают прежнее содержимое.
+        size = 0
+        packets = []
+        for stamp,packet in reversed(self.tail or ()):
+            if (now-stamp>.65 or HEADER.unpack_from(packet)[0]!=epoch
+                    or size+len(packet)>8192):
+                break
+            packets.append(packet)
+            size += len(packet)
+        return b"".join(reversed(packets))
+
     def cost(self, now):
         if now-self.confirmed > 5:
             return 5000
@@ -1046,7 +1073,7 @@ class Output:
             if (proposal and proposal[0] is self.flight and proposal[1]==mask
                     and time.monotonic()-proposal[2]<.5):
                 _,_,_,limit,capacity = proposal
-                self.flight.probe = mask,limit,capacity
+                self.flight.probe = mask,limit,capacity,min(3.,self.flight.base*1.5+.25)
                 self.flight.limit = max(self.flight.limit,limit)
                 self.flight.capacity = max(self.flight.capacity,capacity)
         self.next_window = None
@@ -1656,6 +1683,8 @@ class Network:
             for who,mirror in self.mirrors.items():
                 if who in self.members and "audio" in mirror.tasks and self.mirror_budget.allowed():
                     mirror.enqueue(packet, track, key)
+                    if self.members[who].return_ip:
+                        mirror.remember_voice(self.last_voice,packet)
         self.forward(packet, track, key)
 
     def forward(self, packet, track, key):
@@ -1681,7 +1710,14 @@ class Network:
                     eligible.add(who)
         for who in list(self.mirrors):
             if who not in eligible:
-                self.mirrors.pop(who).close()
+                previous = self.mirrors.pop(who)
+                promoted = self.outputs.get(who)
+                if (previous.tail and promoted and who in self.members and self.members[who].return_ip
+                        and self.routes.get(who)==self.root and self.mirror_budget.allowed()
+                        and self.members[who].ready==promoted.token):
+                    promoted.tail = previous.tail
+                previous.tail = None
+                previous.close()
         for who in self.members:
             if len(self.mirrors)>=self.mirror_budget.maximum:
                 break
@@ -1811,6 +1847,8 @@ class Network:
                 if allowance:
                     output.next_window = output.flight,1<<(level-1),now,*allowance
                     return True
+                if delay>=1000:
+                    return False
         else:
             helper = self.members.get(parent)
             if not helper or helper.stripes is None:
@@ -2489,6 +2527,19 @@ class Network:
                 while not edge.audio.empty():
                     edge.audio.get_nowait()
             writer.write(b"A")
+            if part=="audio" and edge.tail and self.source and edge is not mirror:
+                # На смене потоков более быстрая команда могла оборвать
+                # зеркальную выдачу раньше последних пакетов. Один короткий
+                # хвост на новом билете, без повторного шифрования.
+                epoch = self.source.epoch
+                history = edge.last_voice(time.monotonic(),epoch)
+                edge.tail = None
+                if (history and self.mirror_budget.allowed()
+                        and await self.mirror_budget.debit(len(history),True)):
+                    require(not self.closed and self.outputs.get(who) is edge and not edge.closed)
+                    if (self.source.epoch==epoch and self.mirror_budget.allowed()
+                            and who in self.members and self.members[who].view):
+                        writer.write(history)
             await edge.send_media(part, reader, writer)
         finally:
             if not edge.closed and not self.closed and edge is not mirror:
@@ -3069,6 +3120,10 @@ class Network:
             if not audio:
                 writer.write(b"A")
             if not good:
+                if (audio and self.return_path and not mirror and self.upstream and
+                        self.upstream==[self.root,token] and self.extra.allowed()):
+                    # Повторы не попадут в проигрыватель, но заняли полосу.
+                    await self.extra.debit(len(record),False)
                 if token in self.lanes and epoch==self.rx.epoch and seq>self.rx.floor[track]:
                     self.late_bytes += len(record)
                 if not audio:

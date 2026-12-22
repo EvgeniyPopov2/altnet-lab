@@ -169,7 +169,11 @@ class Peer:
                                        route["prepared"],route["preventive"],route["alarms"],
                                        [transit(e) for e in net.outputs.values()],net.priority_updates,
                                        [[m.fps,m.kbps,int(m.hearing),m.quality.quality.level,
-                                         int(bool(m.return_ip))] for m in net.members.values() if m.view]])
+                                         int(bool(m.return_ip)),int(m.quality.pressure>clock())]
+                                        for m in net.members.values() if m.view],
+                                       [[e.flight.limit,e.flight.capacity,int(bool(e.flight.probe)),
+                                         round(1000*(e.flight.base or 0)),int(e.slow>clock())] if e.flight else []
+                                        for e in net.outputs.values()],int(net.since>clock())])
                     self.trace=self.trace[-70:]
                 if route["switched"]>self.promotions:
                     self.promotions=route["switched"]
