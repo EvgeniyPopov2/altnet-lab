@@ -61,6 +61,7 @@ async def wait(test,limit=20):
 async def main():
     global wave
     relay=RELAY_TEST
+    buffer_test=BUFFER_TEST
     client=air.Lobby(voice)
     client.next_bridge_lease=float('inf')
     key='c123456789012345:123'
@@ -80,7 +81,7 @@ async def main():
         decoder.thread_count=2
         while True:
             if client.live.active and not paused:
-                report=await client.command('airTrackPoll',dict(live=key,allow=allow,busy=busy))
+                report=await client.command('airTrackPoll',dict(live=key,allow=allow,busy=busy,limit=3 if buffer_test and idx==2 else 0))
                 for f in report.pop('frames'):
                     for frame in decoder.decode(av.Packet(base64.b64decode(f['data']))):
                         samples.append((clock(),frame.height))
@@ -244,6 +245,31 @@ async def main():
                 row['bothWithinMs']=round(1000*(max(pl.first[p][1] for p in ('audio','video'))-start))
                 row['bothBeforeDeadline']=0<row['bothWithinMs']<6000
             return row
+        elif op=='buffer':
+            if idx!=2:return True
+            net=client.live.network
+            pl=net.playout
+            rows=[]
+            for ms,warm in ((350,0),(520,1),(650,16),(650,6)):
+                await asyncio.sleep(warm)
+                assert net.upstream[0]==ids[1] and not holds and not net.switches
+                start=clock()
+                queued=[len(pl.pending[k]) for k in ("audio","video")]
+                holds.update(audio=ms/1000,video=ms/1000)
+                await asyncio.sleep(2.4)
+                end=clock()
+                assert not holds and not pulse.done() and not net.switches
+                def gap(series):
+                    times=[start]+[x for x in series if start<x<end]+[end]
+                    assert len(times)>12
+                    return round(1000*max(b-a for a,b in zip(times,times[1:])))
+                row=dict(holdMs=ms,queued=queued,targetMs=round(pl.clock.target*1000),
+                         rawAudio=gap(arrivals["audio"]),rawVideo=gap(arrivals["video"]),
+                         audioGap=gap(sound['opus']),videoGap=gap([t for t,h in samples]))
+                assert row['rawAudio']>=ms-2 and row['rawVideo']>=ms-2
+                rows.append(row)
+            return dict(rows=rows,peakBytes=getattr(pl,"peak_bytes",None),drops=pl.drops,
+                        maxWait=pl.max_wait,switched=net.switches)
         elif op=='jitter':
             if idx!=2:return True
             results=[]
@@ -437,16 +463,18 @@ async def main():
 asyncio.run(main())
 """
 
-def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False, mirror=False):
+def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False, mirror=False, buffer=False):
     assert not mirror or cuts
     assert not cuts or (relay and not long and not ramp)
-    assert (not ramp or relay) and (not reference or ramp)
-    script=actor.replace("RELAY_TEST",str(relay))
+    assert (not ramp or relay) and (not reference or ramp or buffer)
+    assert not buffer or (relay and not long and not ramp and not cuts)
+    script=actor.replace("RELAY_TEST",str(relay)).replace("BUFFER_TEST",str(buffer))
     length = 30 if long else 10
     manifest = json.loads((out/"manifest.json").read_text())
     report = out/(("relay" if relay else "live")+("-long" if long else "")+".json")
     if cuts:report=out/("cuts-mirror.json" if mirror else "cuts.json")
     if ramp:report=out/("ramp-reference.json" if reference else "ramp.json")
+    if buffer:report=out/("buffer-reference.json" if reference else "buffer.json")
     assert __debug__ and not report.exists()
     with tempfile.TemporaryDirectory(dir=out) as d:
         node = "node-v24.13.0-linux-x64.tar.xz"
@@ -483,6 +511,18 @@ def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False, 
         all_nodes("silence")
         all_nodes("speak")
         time.sleep(2)
+        if buffer:
+            result=all_nodes("buffer")[2]
+            print("viewer buffer",result,flush=True)
+            all_nodes("revoke",watching=True)
+            all_nodes("expired")
+            if not reference:
+                assert result["peakBytes"]["audio"]<=16384 and result["peakBytes"]["video"]<=256*1024
+                assert max(result["maxWait"].values())<=1800 and not result["switched"]
+                assert all(r["audioGap"]<=120 and r["videoGap"]<=500 for r in result["rows"][-2:])
+            report.write_text(json.dumps(dict(package=manifest["package"],synthetic=True,network="Yggdrasil",
+                reference=reference,viewer=result,revoke=True,lease=True),indent=2))
+            return
         if cuts:
             cuts_data=[]
             for n in range(1,4):
@@ -576,5 +616,5 @@ def main(out, long=False, relay=False, ramp=False, reference=False, cuts=False, 
     print("Live ok", flush=True)
 
 if __name__=="__main__":
-    assert set(sys.argv[2:]) <= {"--long","--relay","--ramp","--reference","--cuts","--mirror"}
-    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv,"--ramp" in sys.argv,"--reference" in sys.argv,"--cuts" in sys.argv,"--mirror" in sys.argv)
+    assert set(sys.argv[2:]) <= {"--long","--relay","--ramp","--reference","--cuts","--mirror","--buffer"}
+    main(Path(sys.argv[1]).resolve(),"--long" in sys.argv,"--relay" in sys.argv,"--ramp" in sys.argv,"--reference" in sys.argv,"--cuts" in sys.argv,"--mirror" in sys.argv,"--buffer" in sys.argv)

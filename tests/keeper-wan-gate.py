@@ -35,8 +35,9 @@ def valid(slot,value):
                 and all(type(v) is int and 0<=v<2**40 for v in value["videoSplit"])
                 and isinstance(value["parallel"],list) and len(value["parallel"]) in (0,10)
                 and all(type(v) is int and 0<=v<2**40 for v in value["parallel"])
-                and isinstance(value["playout"],list) and len(value["playout"])==9
+                and isinstance(value["playout"],list) and len(value["playout"]) in (9,12)
                 and all(type(v) is int and 0<=v<=1000000 for v in value["playout"])
+                and all(0<v<=cap for v,cap in zip(value["playout"][9:],(1500,16384,256*1024)))
                 and all(isinstance(value[k],list) and len(value[k])==7
                         and all(type(v) is int and 0<=v<=100000 for v in value[k]) for k in ("before","after"))
                 and all(type(value[k]) is int and 0<=value[k]<2**40

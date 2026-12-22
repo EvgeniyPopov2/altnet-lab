@@ -42,8 +42,15 @@ def continuity(audio,frames,begin,end):
 
 
 def check_media(report):
-    pushed,avg_a,avg_v,max_a,max_v,lost_a,lost_v,raw_a,raw_v=report["playout"]
-    assert pushed==1 and 0<=avg_a<=max_a<=600 and 0<=avg_v<=max_v<=600
+    stats=report["playout"]
+    assert len(stats) in (9,12) and all(type(v) is int and v>=0 for v in stats)
+    pushed,avg_a,avg_v,max_a,max_v,lost_a,lost_v,raw_a,raw_v=stats[:9]
+    ceiling=600
+    if len(stats)==12:
+        target,audio_bytes,video_bytes=stats[9:]
+        assert 0<target<=1500 and 0<audio_bytes<=16384 and 0<video_bytes<=256*1024
+        ceiling=1800
+    assert pushed==1 and 0<=avg_a<=max_a<=ceiling and 0<=avg_v<=max_v<=ceiling
     assert report["switches"]==1 and report["rx"]>65536 and report["tx"]>0
     if report["parallel"]:
         main,extra_path,unique,key_bytes,repeat,one,two,voices,frames,audio_count,ordered,expired=report["videoSplit"]
@@ -349,6 +356,8 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     await asyncio.sleep(26)
     end=clock()
     voice_gap,frame_gap=continuity(peer.sound,peer.frames,mark-12,end)
+    raw=continuity([t for _,t in arrivals["audio"]],[(t,0) for _,t in arrivals["video"]],mark-12,end)
+    stage("whole incoming ms "+str(raw))
     stage("whole interval ms "+str((voice_gap,frame_gap)))
     if voice_gap>120 or frame_gap>500:
         print(f"::warning::Playback gap detected. Audio {voice_gap} ms, video {frame_gap} ms.",flush=True)
@@ -377,6 +386,8 @@ async def observe(peer,slot,count,first_viewer,anticipate):
     metrics=[net.fast_switches-offset[1],average("audio"),average("video"),
              playout.max_wait["audio"],playout.max_wait["video"],
              playout.drops["audio"],playout.drops["video"],incoming("audio"),incoming("video")]
+    if playout.used_extended:
+        metrics.extend([round(playout.peak_target*1000),playout.peak_bytes["audio"],playout.peak_bytes["video"]])
     hd=next((round((t-peer.promoted)*1000) for t,h in peer.frames if t>=max(first["video"],peer.promoted) and h==720),None)
     result=dict(parallel=paired,videoSplit=split,before=before,after=after,switches=peer.live.network.switches-offset[0],
                 playout=metrics,gapAudio=across(peer.sound,first["audio"]),

@@ -51,6 +51,19 @@ class LiveWAN(unittest.TestCase):
         report=dict(parallel=[],videoSplit=[],before=row,after=row,switches=1,gapAudio=140,gapVideo=180,tx=1000,rx=100000,backHD=600,playout=[1,95,101,110,115,0,0,150,190])
         self.assertTrue(valid("liveReport",report))
         viewer["check_media"](report)
+        buffered=[1,820,910,1450,1710,0,0,830,1250,1440,8400,170000]
+        self.assertTrue(valid("liveReport",dict(report,playout=buffered)))
+        viewer["check_media"](dict(report,playout=buffered))
+        for index,invalid in ((9,1501),(10,16385),(11,262145),(10,True)):
+            bad=buffered.copy()
+            bad[index]=invalid
+            self.assertFalse(valid("liveReport",dict(report,playout=bad)))
+            with self.assertRaises(AssertionError):
+                viewer["check_media"](dict(report,playout=bad))
+        with self.assertRaises(AssertionError):
+            viewer["check_media"](dict(report,playout=buffered[:9]))
+        with self.assertRaises(AssertionError):
+            viewer["check_media"](dict(report,playout=buffered[:4]+[1801]+buffered[5:]))
         paired=dict(report,videoSplit=[64000,56000,100000,19000,1000,45,34,575,105,600,4,0],parallel=[83000,81000,131072,300,67,30,123,9000,1,170000])
         with self.assertRaises(AssertionError):
             viewer["check_media"](dict(paired,parallel=[83000,81000,131072,239,67,30,123,9000,1,170000]))

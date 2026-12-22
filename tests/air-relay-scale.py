@@ -1354,6 +1354,97 @@ class Adaptive(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(flight.allows(96*1024))
         self.assertEqual(flight.bytes,0)
 
+    def test_buffer_only_for_distributed_playback(self):
+        tree=network()
+        self.assertIsNone(tree.playout)
+        tree.live.host=False
+        tree.live.owner=uid(2)
+        helper=dist.Network(tree.live,viewer,live.layers,2,False,tree.live.active)
+        self.assertIsNone(helper.playout)
+        for slots in (0,2):
+            watcher=dist.Network(tree.live,viewer,live.layers,slots,True,tree.live.active)
+            self.assertIsNotNone(watcher.playout)
+            self.assertFalse(watcher.playout.clock.extended)
+
+    def test_late_routes_keep_cadence_through_one_second_burst(self):
+        for kind,hz in (("audio",50),("video",12)):
+            c=dist.PlayoutClock()
+            c.extend(0,1.35)
+            due=[]
+            for n in range(5*hz):
+                t=n/hz
+                arrival=2.1 if 1<=t<2.1 else t
+                due.append(c.due(kind,arrival,round(1000*t)))
+            self.assertTrue(all(.96/hz<=b-a<=1.07/hz for a,b in zip(due,due[1:])))
+            self.assertLessEqual(c.target,1.50)
+
+    def test_two_distinct_stalls_grow_then_release_the_buffer(self):
+        c=dist.PlayoutClock()
+        c.initial_delay(.12)
+        c.observe(1.,.55)
+        c.observe(1.05,.51)
+        self.assertFalse(c.extended)
+        c.observe(4.,.54)
+        self.assertTrue(c.extended)
+        self.assertGreater(c.target,1.)
+        initial=c.target
+        c.due("audio",4,0)
+        for i in range(1,301):
+            c.due("audio",4+.020*i,0)
+        self.assertAlmostEqual(c.target,initial)
+        for i in range(301,3501):
+            c.due("audio",4+.020*i,0)
+        self.assertAlmostEqual(c.target,.08)
+        self.assertLess(c.last["audio"][2]-74,.10)
+
+    def test_quiet_audio_does_not_inflate_reserve(self):
+        c=dist.PlayoutClock()
+        for i in range(200):
+            c.due("audio",i*.20,0,silence=True)
+        self.assertFalse(c.extended)
+        self.assertLessEqual(c.target,.10)
+
+    def test_profile_bounds_shared_delay_before_and_after_upshift(self):
+        c=dist.PlayoutClock()
+        c.profile(12,88000)
+        c.initial_delay(5)
+        self.assertEqual(c.target,1.50)
+        c.profile(30,1800000)
+        self.assertLess(c.target,.8)
+        c.observe(20,1.35)
+        self.assertLess(c.target,.8)
+        self.assertAlmostEqual(c.due("audio",22,0),c.due("video",22,1))
+        c.profile(60,8000000)
+        self.assertLess(c.target,.18)
+
+    async def test_long_viewer_queue_is_bounded_and_purged(self):
+        tree=network()
+        tree.live.muted=False
+        tree.live.preview=viewer(0)
+        tree.live.job=asyncio.create_task
+        tree.live.connected=set()
+        tree.upstream=[uid(5),uid(6)]
+        pl=tree.playout=dist.Playout(tree)
+        try:
+            pl.clock.initial_delay(4.)
+            for i in range(130):
+                pl.put("audio",b"v"*220)
+                pl.put("video",b"p"*3000,i*33,3,i%30==0)
+            for part,count,limit in (("audio",88,16384),("video",96,256*1024)):
+                q=pl.pending[part]
+                self.assertLessEqual(len(q),count)
+                self.assertLessEqual(pl.peak_bytes[part],limit)
+                self.assertGreater(pl.drops[part],0)
+                self.assertTrue(all(a[0]<b[0] for a,b in zip(q,list(q)[1:])))
+            pl.discard("audio")
+            self.assertFalse(pl.pending["audio"])
+            tree.close()
+            self.assertFalse(pl.work)
+            self.assertFalse(pl.pending["video"])
+            self.assertFalse(pl.clock.extended)
+        finally:
+            pl.clear()
+
     def test_adaptive_playout_clock(self):
         c=dist.PlayoutClock()
         self.assertAlmostEqual(c.due("audio",0,0),.10)

@@ -1037,37 +1037,77 @@ class Output:
 
 
 class PlayoutClock:
-    """Общая оценка разброса задержки и раздельные часы дорожек."""
+    """Общий запас для звука и видео у зрителя, по локальным монотонным часам."""
+    MAX_TARGET = 1.50
+    MAX_QUEUE = 1.74
+    MAX_AGE = 1.80
+
     def __init__(self):
         self.target = .10
         self.floor = .08
         self.last = {}
         self.updated = None
+        self.extended = False
+        self.hold_until = 0.
+        self.last_spike = None
+        self.video_limit = self.MAX_TARGET
+
+    def extend(self, now, seconds):
+        self.extended = True
+        self.hold_until = now+8
+        self.target = max(self.target,min(seconds,self.MAX_TARGET,self.video_limit))
+
+    def initial_delay(self, elapsed):
+        # Первое назначение на уже проверенном TLS. Не учитываем время
+        # поиска участника и открытия маршрута. Резерв даёт второй замер.
+        if elapsed>=.40:
+            self.extend(time.monotonic(), .45+.65*elapsed)
 
     def standby_delay(self, elapsed):
-        # Далёкому зрителю оставляем часть уже измеренной задержки
-        # подтверждения в очереди. Не сдвигаем назначенные сроки скачком.
         self.floor = max(.08,min(.26,elapsed*.45))
+        self.initial_delay(elapsed)
         if not self.last:
             self.target = max(self.target,self.floor)
 
-    def due(self, kind, now, stamp):
+    def profile(self, fps, bitrate):
+        # Оставляем место опорному кадру и всплескам размера VP8. Обе
+        # дорожки следуют меньшему пределу, даже если аудио занимает мало.
+        self.video_limit = min(self.MAX_TARGET, 80/fps, .65*256*1024*8/bitrate)
+        self.target = min(self.target,self.video_limit)
+
+    def observe(self, now, excess):
+        if excess<.20:
+            return
+        # Звук и видео часто задерживаются вместе. Один такой эпизод на
+        # близком маршруте не должен добавить зрителю секунду ожидания.
+        previous = self.last_spike
+        if previous is None or now-previous>=.5:
+            self.last_spike = now
+        if self.extended or (previous is not None and .5<=now-previous<=10):
+            self.extend(now, .30+1.6*excess)
+
+    def due(self, kind, now, stamp, *, silence=False):
         previous = self.last.get(kind)
         if previous is None:
             due = now+self.target
         else:
             arrived, old, scheduled = previous
-            step = .020 if kind == "audio" else (stamp-old)/1000
+            step = (.20 if silence else .020) if kind=="audio" else (stamp-old)/1000
             elapsed = now-arrived
-            if not 0 < step <= .5 or elapsed > 1:
-                # После долгого обрыва не ждём заполнения второй раз.
+            if not silence and 0<step<=.5 and elapsed<=self.MAX_AGE:
+                self.observe(now,elapsed-step)
+            if (not 0<step<=(self.MAX_QUEUE if self.extended else .5)
+                    or elapsed>(self.MAX_AGE if self.extended else 1)):
+                # При обрыве или скачке временной метки не требуем
+                # повторного заполнения. Сохраняем порядок уже принятых кадров.
                 due = max(now, scheduled+.001)
             else:
                 dt = max(0, now-self.updated)
-                self.target = max(self.floor, self.target-.012*dt,
-                                  min(.34, .08+max(0,elapsed-step)))
-                # Входящая пачка раскладывается по времени захвата. Запас
-                # уменьшаем плавно, резкое опоздание не добавляет ещё одну паузу.
+                decay = (.025 if self.extended else .012) if now>=self.hold_until else 0.
+                self.target = min(self.video_limit,max(self.floor, self.target-decay*dt,
+                                  min(.34, .08+max(0,elapsed-step))))
+                # Уже назначенные сроки не отодвигаем. Наращиваем запас
+                # постепенно, а входящие пачки выдаём по времени захвата.
                 error = now+self.target-(scheduled+step)
                 drift = max(-.025*step,min(.05*step,error))
                 due = max(now, scheduled+step+drift)
@@ -1084,6 +1124,9 @@ class Playout:
         self.clock = PlayoutClock()
         self.pending = {"audio":deque(), "video":deque()}
         self.size = {"audio":0, "video":0}
+        self.peak_bytes = self.size.copy()
+        self.peak_target = 0.
+        self.used_extended = False
         self.work = {}
         self.player = self.reader = None
         self.path = 0
@@ -1125,8 +1168,18 @@ class Playout:
             self.discard(part)
             return
         queue = self.pending[part]
-        count, budget = (28,16384) if audio else (18,256*1024)
-        due = self.clock.due(part,now,stamp)
+        if not audio and track is not None and getattr(self.live,"profiles",None):
+            self.clock.profile(*self.live.profiles[track][2:])
+        due = self.clock.due(part,now,stamp,silence=audio and not data)
+        self.peak_target = max(self.peak_target,self.clock.target)
+        # Увеличивается только допустимое число небольших блоков.
+        # Бюджет в байтах остаётся прежним при любом качестве.
+        extended = self.clock.extended
+        self.used_extended |= extended
+        if audio:
+            count, budget = (88 if extended else 28),16384
+        else:
+            count, budget = (96 if extended else 18),256*1024
         size = len(data)
         if len(queue)>=count or self.size[part]+size>budget:
             if audio:
@@ -1140,11 +1193,12 @@ class Playout:
                 if not key:
                     return
                 due = self.clock.due(part,now,stamp)
-        if due-now>.54:
+        horizon = self.clock.MAX_QUEUE if extended else .54
+        if due-now>horizon:
             # Пришедшая разом серия ещё помещается в память. Сдвигаем
             # начало показа вперёд и сохраняем зависимости между кадрами.
             # Для Opus оставляем штатные 20 мс на блок.
-            interval = .020 if audio else min(.5/max(1,len(queue)),
+            interval = .020 if audio else min((horizon-.04)/max(1,len(queue)),
                 (due-queue[0][0])/len(queue) if queue else 0.)
             for i,(_,a,d,s,t,k,p) in enumerate(queue):
                 queue[i] = now+i*interval,a,d,s,t,k,p
@@ -1157,6 +1211,7 @@ class Playout:
             self.net.need_key = False
         queue.append((due,now,data,stamp,track,key,self.path))
         self.size[part] += size
+        self.peak_bytes[part] = max(self.peak_bytes[part],self.size[part])
         if part not in self.work:
             self.work[part] = self.live.job(self.release(part))
 
@@ -1189,7 +1244,7 @@ class Playout:
                 due,arrival,data,stamp,track,key,path = queue.popleft()
                 self.size[part] -= len(data)
                 now = time.monotonic()
-                if now-arrival>.60:
+                if now-arrival>(self.clock.MAX_AGE if self.clock.extended else .60):
                     self.drops[part] += 1
                     if part == "video":
                         self.discard(part)
@@ -2183,10 +2238,12 @@ class Network:
             try:
                 await self.allowance.sample(time.monotonic())
                 reader, writer = await self.lobby.signal_stream(*self.lobby.known[self.root])
+                requested = time.monotonic()
                 await self.live.send(writer, self.hello("control", slots=self.slots, offer=self.offer(),
                                                          view=self.view, limit=self.live.limit))
                 while not self.closed:
                     update = await message(reader)
+                    elapsed = time.monotonic()-requested
                     if self.closed:
                         return
                     await self.allowance.sample(time.monotonic())
@@ -2197,7 +2254,10 @@ class Network:
                         if self.closed:
                             return
                     if update:
+                        first = self.rx is None
                         self.apply(update)
+                        if first and self.playout:
+                            self.playout.clock.initial_delay(elapsed)
                     if self.mirror and (not self.extra.allowed() or self.live.muted):
                         self.listen_mirror(None)
                     if self.second and not self.extra.allowed():
@@ -2344,6 +2404,8 @@ class Network:
             self.primed = {}
         self.standby(reserve)
         changed = level != self.selected
+        if self.playout and level is not None and getattr(self.live,"profiles",None):
+            self.playout.clock.profile(*self.live.profiles[level][2:])
         if changed:
             self.merge.clear()
             self.need_key = True
