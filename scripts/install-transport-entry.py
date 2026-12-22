@@ -41,11 +41,11 @@ def public_address(value):
     return addr
 
 
-def update_invitations(uri, share, folder=Path("/etc/altnet-transport")):
+def update_invitations(uri, share, folder=Path("/etc/altnet-transport"), *, contacts=False):
     folder.mkdir(mode=0o755, exist_ok=True)
     if folder.is_symlink() or folder.stat().st_uid != 0 or folder.stat().st_mode & 0o022:
         raise ValueError("Проверьте права каталога точек входа.")
-    path = folder/"invite-peers.json"
+    path = folder/("contact-peers.json" if contacts else "invite-peers.json")
     with (folder/".invite-peers.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if path.is_symlink():
@@ -63,9 +63,9 @@ def update_invitations(uri, share, folder=Path("/etc/altnet-transport")):
             write(path, json.dumps(result)+"\n", 0o644)
 
 
-def main(address, advertise=None, share=None):
+def main(address, advertise=None, share=None, contacts=None):
     addr=ipaddress.IPv4Address(address)
-    if share and not advertise:
+    if (share or contacts) and not advertise:
         raise ValueError("Для передачи адреса участникам укажите --advertise.")
     external = public_address(advertise) if advertise is not None else addr
     if external.version != addr.version:
@@ -145,6 +145,8 @@ ExecStart={proxy} 127.0.0.1:17907
     uri = f"tls://{external}:17907?key={pin}"
     if share is not None:
         update_invitations(uri, share)
+    if contacts is not None or share is False:
+        update_invitations(uri, contacts is True, contacts=True)
     print(uri)
 
 
@@ -154,7 +156,11 @@ if __name__=="__main__":
     p.add_argument("--advertise", help="Внешний IPv4 роутера при пробросе TCP 17907")
     group=p.add_mutually_exclusive_group()
     group.add_argument("--share-in-invitations", dest="share", action="store_true", help="Включать этот внешний адрес в новые приглашения")
-    group.add_argument("--stop-sharing", dest="share", action="store_false", help="Убрать свой адрес из локального списка для новых приглашений")
+    p.add_argument("--share-with-contacts", dest="contacts", action="store_true", default=None,
+                   help="Разрешить передачу публичной точки контактам и ещё через два перехода")
+    group.add_argument("--stop-sharing", dest="share", action="store_false", help="Прекратить передачу точки в приглашениях и контактам")
     p.set_defaults(share=None)
     args = p.parse_args()
-    main(args.local_ipv4, args.advertise, args.share)
+    if args.contacts and args.share is False:
+        p.error("Выберите либо публикацию, либо отзыв точки.")
+    main(args.local_ipv4, args.advertise, args.share, args.contacts)

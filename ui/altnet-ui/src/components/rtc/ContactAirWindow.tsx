@@ -227,7 +227,8 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
     aria-labelledby="contact-air-title" onCancel={e=>{e.preventDefault();dismiss();}}>
     <header className="air-head"><span><Radio size={17}/>Быстрый профиль{status?.links?.entryRoute==="tor" && " · Вход в Yggdrasil через Tor"}</span><button aria-label="Закрыть Эфир" disabled={busy} onClick={dismiss}><X size={18}/></button></header>
     <div className="air-sheet"><div className="air-title"><h2 id="contact-air-title">Эфир</h2></div>
-    {status?.links?.entryRoute!=="tor" && <FastConnection peers={status?.links?.peers}
+    {status?.links?.entryRoute!=="tor" && <FastConnection peers={status?.links?.peers} recommendations={status?.links?.recommendations}
+      disabled={busy || !!room || !!incoming} changeExchange={recommendations=>void act("airLinkRoute",{recommendations})}
       survey={measured===chosen ? status?.survey : null} selected={room || incoming ? 0 : selected.length}
       waiting={room && state?.phase==="waiting" && Object.values(status.delivery).includes("accepted")}/>}
     {status?.links?.mixedAccess && <button className="id-link" type="button" disabled={busy || !!room} onClick={()=>void act("airLinkRoute",{enable:status.links?.mixedAccess==="blocked"})}>{status.links.mixedAccess==="blocked"?"Разрешить вход в Yggdrasil через Tor для сохранённых точек":"Отключить вход в Yggdrasil через Tor"}</button>}

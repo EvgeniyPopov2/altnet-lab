@@ -1345,7 +1345,7 @@ class Panel:
             return room
         if op == "airview":
             return self.b.panel("""const d=win.document.querySelector('dialog[data-air-contacts]'); return {
-              phase:d?.dataset.contactAirPhase??"closed",text:d?.innerText??"",selected:[...d?.querySelectorAll('input:checked')??[]].map(e=>e.dataset.airContact),
+              phase:d?.dataset.contactAirPhase??"closed",text:d?.innerText??"",selected:[...d?.querySelectorAll('input[data-air-contact]:checked')??[]].map(e=>e.dataset.airContact),
               people:[...d?.querySelectorAll('[data-person]')??[]].map(e=>({name:e.querySelector('b').textContent,speaking:e.dataset.speaking==='true'}))};""")
         if op == "persona":
             self.home()

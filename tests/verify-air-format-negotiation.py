@@ -69,6 +69,19 @@ def verify(config, *, installed=None, preview=None):
                 a.copy("air.png", preview)
             assert "Пиры" in state["text"] and "Можно начать в HD" in state["text"], "HD preflight failed"
             print("HD preflight passed",flush=True)
+            assert state["selected"]==[ids[b.name]]
+            room["click"](a,".fast-meter__exchange summary")
+            room["wait"](a,lambda s:"Обмен точками входа" in s["text"])
+            if preview:
+                a.cmd("air_screen")
+                a.copy("air.png",Path(preview).with_name("entry-settings.png"))
+            room["click"](a,"[data-air-contacts] .fast-meter__exchange input")
+            room["wait"](a,lambda s:"Обмен точками выключен" in s["text"])
+            room["click"](a,"[data-air-contacts] .fast-meter__exchange input")
+            state=room["wait"](a,lambda s:"Точки от контактов" in s["text"])
+            assert state["selected"]==[ids[b.name]] and "Пиры" in state["text"]
+            room["click"](a,".fast-meter__exchange summary")
+            print("Fast entry controls passed",flush=True)
         room["action"](a,"create")
         room["wait"](b,lambda s:s["phase"]=="invited")
         room["action"](b,"accept")

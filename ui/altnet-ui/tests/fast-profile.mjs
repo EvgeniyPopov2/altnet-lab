@@ -12,10 +12,15 @@ const bundle=await build({stdin:{contents:`
   window.altNetVoice={air:async (op,body)=>{
     window.calls.push(op);
     if(op==="airEnable")return {available:["a","b"]};
+    if(op==="airLinkRoute") {
+      const arg=JSON.parse(body);
+      if(Object.keys(arg).join(",")!=="recommendations")throw Error("unexpected route change");
+      window.off=!arg.recommendations;
+    }
     const ids=JSON.parse(body).probe??[];
     const n=ids.length;
     return {state:{phase:"idle"},delivery:{},roster:[],links:window.tor?{entryRoute:"tor",entryConnected:true}:
-      {peers:{ready:true,online:2,total:2,backup:false,shared:true,rtt:14}},
+      {recommendations:{enabled:!window.off,accepted:1,pending:2},peers:{ready:true,online:2,total:2,backup:false,shared:true,rtt:14}},
       survey:n?{running:false,checked:1,total:n,up:4200,down:6500,level:window.slow?2:0,
                   rtt:window.slow?490:54,reason:window.slow?"latency":"ok"}:null};
   }};
@@ -46,10 +51,19 @@ try {
     const meter=page.getByRole("region",{name:"Качество соединения"});
     await meter.getByText("Можно начать в HD").waitFor();
     assert.match(await meter.innerText(),/той же подсети/);
+    assert.match(await meter.innerText(),/Точки от контактов · 1 · Ждут подтверждения · 2/);
     const dialog=page.getByRole("dialog");
     const fits=()=>dialog.evaluate(d=>d.scrollWidth<=d.clientWidth && d.getBoundingClientRect().width<=innerWidth);
     assert.ok(await fits());
     if(process.env.ALTNET_PREVIEW)await dialog.screenshot({path:join(process.env.ALTNET_PREVIEW,"air-"+width+".png")});
+    await meter.getByText(/Точки от контактов/).click();
+    const exchange=meter.getByRole("checkbox",{name:"Обмен точками входа"});
+    if(process.env.ALTNET_PREVIEW)await dialog.screenshot({path:join(process.env.ALTNET_PREVIEW,"exchange-"+width+".png")});
+    await exchange.uncheck();
+    await meter.getByText("Обмен точками выключен").waitFor();
+    assert.ok(await fits());
+    await exchange.check();
+    await meter.getByText(/Точки от контактов/).click();
     await page.locator('[data-air-contact="b"]').check();
     await meter.getByText(/1 из 2/).waitFor();
     assert.doesNotMatch(await meter.innerText(),/Можно начать в HD/);

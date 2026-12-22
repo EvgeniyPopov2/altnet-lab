@@ -111,6 +111,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bind",help="Адрес интерфейса этого сервера")
     parser.add_argument("--advertise",help="Публичный IP при отображении TCP 17907 через NAT")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--share-with-contacts", dest="contacts", action="store_true",
+                       help="Разрешить передачу публичной точки контактам и ещё через два перехода")
+    group.add_argument("--stop-sharing", dest="contacts", action="store_false")
+    parser.set_defaults(contacts=None)
     args = parser.parse_args()
-    print(install(args.bind,args.advertise or args.bind))
+    entry = install(args.bind,args.advertise or args.bind)
+    if args.contacts is not None:
+        common["update_invitations"](entry, args.contacts, contacts=True)
+    print(entry)
 

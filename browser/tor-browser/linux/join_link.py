@@ -4,11 +4,13 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import json
 import re
 import runpy
 import secrets
 import ssl
 import time
+from collections import Counter
 from contextlib import suppress
 from pathlib import Path
 
@@ -78,6 +80,226 @@ def code(secret, pin):
     return "%06d" % (int.from_bytes(value[:4], "big") % 1000000)
 
 
+class EntryExchange:
+    """Short-lived recommendations over the authenticated fast contact channel."""
+
+    SLOT = "fast-entry-v1"
+    SETTING = "fast-entry-policy"
+    DOMAIN = b"AltNet fast entry recommendation v1\0"
+    LIFETIME = 6 * 3600
+    REFRESH = 600
+    HOPS = 2
+
+    def __init__(self, links):
+        self.links = links
+        self.sync = links.sync
+        self.mail = links.mail
+        setting = self.mail.get(self.SETTING, "current") or {}
+        self.disabled = setting.get("disabled", 0)
+        self.local = []
+        self.refresh_at = 0
+        self.sent = {}
+        self.sources = {}
+        self.selected = {}
+        self.pending = 0
+        # The mailbox is per fast profile. Recheck signatures against the
+        # current card even after a restart or a replacement of the device.
+        for p in getattr(self.sync, "peers", {}).values():
+            if self.contact(p):
+                with suppress(ValueError, TypeError, KeyError, InvalidSignature):
+                    record = self.mail.get(self.SLOT, p["dev"])
+                    if record:
+                        self.verify(p, record, int(time.time()))
+                        self.sources[p["dev"]] = record
+
+    def contact(self, p):
+        if (p.get("own") or p.get("entryTrust") not in ("trusted", "verified")
+                or self.sync.peers.get(p["dev"]) is not p or p["id"] == self.sync.me["id"]):
+            return None
+        card = self.links.lobby.known.get(p["id"])
+        return card if card and card[0]["device"] == p["dev"] else None
+
+    def set_enabled(self, enabled):
+        check(type(enabled) is bool and not self.links.lobby.room and self.direct())
+        if enabled == (not self.disabled):
+            return
+        disabled = 0 if enabled else int(time.time())
+        with self.mail.transaction():
+            self.mail.remove(self.SETTING, "current")
+            self.mail.put(self.SETTING, "", "current", {"disabled":disabled}, 2**62, 1)
+            if disabled:
+                self.mail.clear_slot(self.SLOT)
+        self.disabled = disabled
+        self.sources.clear()
+        self.sent.clear()
+        self.selected.clear()
+        self.pending = self.refresh_at = self.links.next_restore = 0
+        self.local.clear()
+        for p in self.sync.peers.values():
+            if self.contact(p):
+                p["next"] = 0
+        self.sync.copy_wake.set()
+
+    def enabled(self):
+        return not self.disabled and self.direct()
+
+    def direct(self):
+        if self.links.transport.current.onion:
+            return False
+        for slot in (CACHE, GUEST):
+            saved = self.mail.get(slot, "current") or {}
+            if any(map(bootstrap["via_tor"], saved.get("entries", ()))):
+                return False
+        return True
+
+    @classmethod
+    def message(cls, sender, target, record):
+        value = [sender["id"], sender["device"], target["id"], target["device"],
+                 record["v"], record["issued"], record["entries"]]
+        return cls.DOMAIN + json.dumps(value, separators=(",", ":")).encode("ascii")
+
+    def verify(self, p, record, now):
+        card = self.contact(p)
+        check(card and type(record) is dict and set(record) == {"v", "issued", "entries", "signature"})
+        issued, rows, sig = record["issued"], record["entries"], record["signature"]
+        check(type(record["v"]) is int and record["v"] == 1 and type(issued) is int
+              and max(p.get("since", 0), now-self.LIFETIME) <= issued <= now+60
+              and type(rows) is list and len(rows) <= bootstrap["LIMIT"]
+              and type(sig) is str and re.fullmatch("[0-9a-f]{128}", sig))
+        hosts, pins = set(), set()
+        for row in rows:
+            check(type(row) is list and len(row) == 3)
+            uri, until, depth = row
+            check(type(uri) is str and uri.startswith("tls://") and bootstrap["peer"](uri) == uri
+                  and type(until) is int and issued < until <= issued+self.LIFETIME
+                  and type(depth) is int and 0 <= depth <= self.HOPS)
+            host, pin = uri.split("?key=")
+            check(host not in hosts and pin not in pins)
+            hosts.add(host)
+            pins.add(pin)
+        key = x509.load_der_x509_certificate(card[1]).public_key()
+        check(isinstance(key, Ed25519PublicKey))
+        key.verify(bytes.fromhex(sig), self.message(card[0], self.sync.me, record))
+
+    def receive(self, p, record):
+        if not self.enabled():
+            return
+        now = int(time.time())
+        old = self.sources.get(p["dev"])
+        if old is not None and record == old:
+            return  # Already authenticated, no deadline or storage change.
+        self.verify(p, record, now)
+        if old:
+            delta = record["issued"] - old["issued"]
+            # Always allow withdrawals, including partial ones. Coalesce
+            # additions from a rapidly changing source for one sync period.
+            previous = {u for u, _, _ in old["entries"]}
+            current = {u for u, _, _ in record["entries"]}
+            if delta <= 0 or (delta < 30 and not current < previous):
+                return
+        # A signed empty snapshot is a withdrawal. Keep its high-water mark
+        # longer than any replayable recommendation, including clock skew.
+        with self.mail.transaction():
+            self.mail.remove(self.SLOT, p["dev"])
+            self.mail.put(self.SLOT, "", p["dev"], record, now+2*self.LIFETIME)
+        self.sources[p["dev"]] = record
+        self.links.next_restore = 0
+
+    def qualified(self, fixed, *, relay=False):
+        if not self.sources or not self.enabled():
+            return {}, 0
+        now = int(time.time())
+        votes = {}
+        for dev, record in self.sources.items():
+            p = self.sync.peers.get(dev)
+            if (not p or not self.contact(p) or record["issued"] < p.get("since", 0)
+                    or record["issued"] > now+60):
+                continue
+            for uri, until, depth in record["entries"]:
+                if until > now:
+                    votes.setdefault(uri, {})[p["id"]] = (p["entryTrust"] == "trusted", until, depth)
+
+        # A recommendation cannot replace a local pin. Do not resolve
+        # conflicting qualifying host/key bindings by arrival order.
+        protected = [uri.split("?key=") for uri in fixed]
+        eligible, pending = {}, 0
+        for uri, sources in votes.items():
+            host, pin = uri.split("?key=")
+            # If a learned public address is also locally configured, the
+            # independent signed lease still permits onward recommendation.
+            if uri in fixed and not relay:
+                continue
+            if any((h == host) != (k == pin) for h, k in protected):
+                continue
+            if len(sources) >= 2 or any(v[0] for v in sources.values()):
+                eligible[uri] = sources
+            else:
+                pending += 1
+        bindings = [uri.split("?key=") for uri in eligible]
+        hosts, pins = Counter(h for h, _ in bindings), Counter(k for _, k in bindings)
+        pool = self.links.transport.fast
+        active = pool.paths if pool else {}
+        qualified = {}
+        for uri in sorted(eligible, key=lambda u: (u not in active, -len(eligible[u]), u)):
+            host, pin = uri.split("?key=")
+            if hosts[host] > 1 or pins[pin] > 1:
+                pending += 1
+            elif len(qualified) < bootstrap["LIMIT"]:
+                qualified[uri] = eligible[uri]
+        return qualified, pending
+
+    def candidates(self, fixed):
+        self.selected, self.pending = self.qualified(fixed)
+        return list(self.selected)
+
+    def offer(self, p):
+        card = self.contact(p)
+        if not card or not self.direct():
+            return None
+        now = int(time.time())
+        # For one lease period after opting out, publish only a withdrawal.
+        if self.disabled and now >= self.disabled+self.LIFETIME:
+            return None
+        if not self.disabled and time.monotonic() >= self.refresh_at:
+            self.local = bootstrap["installed_peers"](distribute=True)
+            self.refresh_at = time.monotonic()+30
+        # Only the operator's separate opt-in list can originate a lease.
+        # Neither system peers nor invitations are implicitly publishable.
+        entries = [(uri, 0, 0) for uri in self.local]
+        pool = self.links.transport.fast
+        if pool and not self.disabled:
+            approved, _ = self.qualified([*self.links.saved, *self.links.operator], relay=True)
+            for uri, sources in approved.items():
+                path = pool.paths.get(uri)
+                if p["id"] in sources or not path or not path.online:
+                    continue
+                until = min(v[1] for v in sources.values())
+                depth = max(v[2] for v in sources.values())
+                if depth < self.HOPS and until > now:
+                    entries.append((uri, until, depth+1))
+        rows = []
+        for uri, until, depth in entries:
+            host, pin = uri.split("?key=")
+            if any(row[0].startswith(host+"?") or row[0].endswith("="+pin) for row in rows):
+                continue
+            rows.append([uri, until or now+self.LIFETIME, depth])
+            if len(rows) == bootstrap["LIMIT"]:
+                break
+        old = self.sent.get(p["dev"])
+        if old and now-old["issued"] < self.REFRESH and (
+                [(u,d) for u,_,d in rows] == [(u,d) for u,_,d in old["entries"]]
+                and all(previous[1] > now and previous[1] <= row[1]
+                        for previous, row in zip(old["entries"], rows))):
+            return old
+        # Avoid signing two different snapshots with the same timestamp.
+        if old and now <= old["issued"]:
+            return None
+        record = dict(v=1, issued=now, entries=rows)
+        record["signature"] = self.links.key.sign(self.message(self.sync.me, card[0], record)).hex()
+        self.sent[p["dev"]] = record
+        return record
+
+
 class Links:
     transport_api = bootstrap
 
@@ -101,6 +323,7 @@ class Links:
         self.next_try = 0
         self.retry_delay = 2
         self.key = serialization.load_pem_private_key((self.lobby.pair/"key").read_bytes(), password=None)
+        self.recommendations = EntryExchange(self)
 
     def permitted(self, entries):
         grants = (self.mail.get(GRANTS,"current") or {}).get("entries", ())
@@ -211,7 +434,9 @@ class Links:
         if time.monotonic() >= self.next_discovery:
             self.operator = bootstrap["installed_peers"]()
             self.next_discovery = time.monotonic()+30
-        return list(dict.fromkeys([*entries, *self.operator]))[:bootstrap["LIMIT"]]
+        fixed = list(dict.fromkeys([*entries, *self.operator]))[:bootstrap["LIMIT"]]
+        learned = self.recommendations.candidates([*entries, *self.operator]) if hasattr(self, "recommendations") else []
+        return fixed + learned
 
     async def restore_transport(self, *, pending_call=False):
         """Продвигаем сохранённое подключение и при закрытой панели контактов."""
@@ -409,6 +634,10 @@ class Links:
         status={"mixedAccess": "allowed" if self.permitted(mixed) else "blocked"} if mixed else {}
         if self.transport.fast:
             status["peers"] = self.transport.fast.report()
+        if (not onion and not (guest or {}).get("entries") and hasattr(self, "recommendations")
+                and self.recommendations.direct()):
+            rec = self.recommendations
+            status["recommendations"] = dict(enabled=not rec.disabled, accepted=len(rec.selected), pending=rec.pending)
         if entries and bootstrap["via_tor"](entries[0]):
             status["entryRoute"] = "tor"
             wanted = tuple(entries)

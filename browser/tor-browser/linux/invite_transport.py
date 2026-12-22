@@ -420,13 +420,13 @@ class Transport:
 
 
 
-def installed_peers():
+def installed_peers(*, distribute=False):
     """Only operator-provisioned pins, never a fetched directory or the invitation export."""
     try:
         parent = ENTRIES.lstat()
         if not stat.S_ISDIR(parent.st_mode) or parent.st_uid or parent.st_mode & 0o022:
             return []
-        fd = os.open(ENTRIES / "peers.json", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        fd = os.open(ENTRIES / ("contact-peers.json" if distribute else "peers.json"), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(fd, "rb") as source:
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o022:
@@ -435,7 +435,7 @@ def installed_peers():
         values = json.loads(raw) if len(raw) <= 4096 else []
         if not isinstance(values, list) or len(values) > LIMIT:
             return []
-        rows = [peer(value, operator=True) for value in values]
+        rows = [peer(value, operator=not distribute) for value in values]
         if any(map(via_tor, rows)):
             return []
         return list(dict.fromkeys(rows))
@@ -564,6 +564,7 @@ class FastPool:
     def __init__(self, entries):
         self.entries = tuple(entries)
         self.paths, self.cooldown = {}, {}
+        self.guard = asyncio.Lock()
         self.active = self.job = None
         self.generation = self.switched = self.wins = 0
         self.busy = False
@@ -636,10 +637,20 @@ class FastPool:
             elif not path.online and path.failures >= 3 and now-path.started > 8:
                 await self.drop(path)
 
+    async def replace(self, entries):
+        async with self.guard:
+            self.entries = tuple(entries)
+            self.challenger, self.wins = None, 0
+            for uri, path in list(self.paths.items()):
+                if uri not in self.entries:
+                    await self.drop(path, failed=False)
+            self.cooldown = {u:t for u,t in self.cooldown.items() if u in self.entries}
+
     async def run(self):
         while True:
             try:
-                await self.step()
+                async with self.guard:
+                    await self.step()
             except (OSError, ValueError, asyncio.TimeoutError):
                 await asyncio.sleep(1)
             await asyncio.sleep(1 if self.active else .25 if self.paths else 2)
@@ -692,9 +703,17 @@ class CallRoutes:
             await reserve.close()
 
     async def update(self, entries):
-        if len(entries) > LIMIT or len(set(map(via_tor, entries))) > 1:
+        # Up to four local and four learned candidates, still at most two workers.
+        direct = bool(entries and not via_tor(entries[0]))
+        if len(entries) > (2*LIMIT if direct else LIMIT) or len(set(map(via_tor, entries))) > 1:
             raise ValueError("Разные способы входа нельзя объединять.")
-        if self.fast and (self.fast.entries != tuple(entries) or self.fast.job.done()):
+        if self.fast and direct and not self.fast.job.done():
+            if self.fast.entries != tuple(entries):
+                operator = installed_peers()
+                pins = list(dict.fromkeys(uri if uri in operator else peer(uri) for uri in entries))
+                await self.fast.replace(pins)
+            return
+        if self.fast:
             await self.fast.close()
             self.fast = None
         if entries and not via_tor(entries[0]):

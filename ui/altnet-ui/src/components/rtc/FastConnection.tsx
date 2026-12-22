@@ -1,12 +1,13 @@
-import type { FastPeers, FastSurvey } from "../../core/rtc/contactAir";
+import type { FastPeers, FastSurvey, LinkStatus } from "../../core/rtc/contactAir";
 import "./fastConnection.css";
 
 const formatRate=(kbps:number)=>kbps>=1000
   ? (kbps/1000).toLocaleString("ru-RU",{maximumFractionDigits:1})+" Мбит/с"
   : kbps+" кбит/с";
 
-export default function FastConnection({peers,survey,waiting=false,selected=0}:{
-  peers?:FastPeers; survey?:FastSurvey|null; waiting?:boolean; selected?:number;
+export default function FastConnection({peers,recommendations,disabled,changeExchange,survey,waiting=false,selected=0}:{
+  disabled?:boolean; changeExchange?:(on:boolean)=>void;
+  peers?:FastPeers; recommendations?:LinkStatus["recommendations"]; survey?:FastSurvey|null; waiting?:boolean; selected?:number;
 }){
   const checking=selected>0 && (!survey || survey.running);
   const complete=!!survey && !checking && selected>0 && survey.checked===selected;
@@ -22,7 +23,7 @@ export default function FastConnection({peers,survey,waiting=false,selected=0}:{
     selected && !complete?"Оценка доступна для "+(survey?.checked??0)+" из "+selected+". Качество уточним в звонке.":
     level===0?"Оценка для 720p · 30 кадров/с":level!==undefined?
     (survey?.reason==="latency"?"Долгий отклик":"Мало запаса скорости")+". Сохраняем разборчивость речи.":null;
-  if(!peers && !selected && !waiting)return null;
+  if(!peers && !selected && !waiting && !recommendations)return null;
   return <section className="fast-meter" aria-label="Качество соединения">
     <div className="fast-meter__headline">
       <span className="fast-meter__bars" data-bars={bars} aria-hidden="true">
@@ -39,5 +40,14 @@ export default function FastConnection({peers,survey,waiting=false,selected=0}:{
     {detail && <small>{detail}</small>}
     {peers && <small>{peers.backup?"Резерв в другой подсети":peers.shared?"Второй пир в той же подсети":peers.ready?"Резерв пока недоступен":"Проверяем доступность"}
       {!selected && peers.ready && peers.rtt ? " · до пира "+peers.rtt+" мс":""}</small>}
+    {recommendations && <details className="fast-meter__exchange">
+      <summary>{recommendations.enabled
+        ? <>Точки от контактов · {recommendations.accepted}{recommendations.pending>0 && <> · <span>Ждут подтверждения · {recommendations.pending}</span></>}</>
+        : "Обмен точками выключен"}</summary>
+      <label><input type="checkbox" checked={recommendations.enabled} disabled={disabled}
+        onChange={event=>changeExchange?.(event.currentTarget.checked)}/>Обмен точками входа</label>
+      <small>Достаточно одного доверенного контакта или двух проверенных. При подключении пир видит ваш IP. Рабочие точки могут получить другие контакты.</small>
+      <small>При выключении удалим полученные точки и отправим отзыв. Точки из приглашений останутся.</small>
+    </details>}
   </section>;
 }

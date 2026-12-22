@@ -16,7 +16,7 @@ import ssl
 import struct
 import time
 
-from cryptography.exceptions import InvalidTag
+from cryptography.exceptions import InvalidTag, InvalidSignature
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 PORT = 17908
@@ -114,6 +114,9 @@ class Mailbox:
         row=self.db.execute("SELECT body FROM mail WHERE slot=? AND k=? AND until>?",
                             (slot,b64(mac(self.key,slot+ref)),int(time.time()))).fetchone()
         return unseal(self.key,slot,row[0]) if row else None
+
+    def clear_slot(self, slot):
+        self.db.execute("DELETE FROM mail WHERE slot=?", (slot,))
 
     def remove(self,slot,ref):
         self.db.execute("DELETE FROM mail WHERE slot=? AND k=?",(slot,b64(mac(self.key,slot+ref))))
@@ -601,7 +604,7 @@ class Sync:
             check(valid_id(who) and valid_id(dev) and len(key)==32 and dev not in self.peers and dev!=self.self_device)
             dst=next((m for m,_ in self.lobby.known.values() if m["id"]==who and m["device"]==dev),None)
             self.peers[dev]={"id":who,"dev":dev,"key":key,"route":route(dst["address"],pin(dst["certificate"])) if dst else None,
-                "own":who==self.me["id"],"since":p.get("since",0),"next":0,"delay":2,"last":0,"tx":b64(mac(key,"notice:"+dev)),"rx":b64(mac(key,"notice:"+self.self_device)),
+                "entryTrust":p.get("entryTrust"),"own":who==self.me["id"],"since":p.get("since",0),"next":0,"delay":2,"last":0,"tx":b64(mac(key,"notice:"+dev)),"rx":b64(mac(key,"notice:"+self.self_device)),
                 "auth":b64(mac(key,"peer:"+dev))}
         self.tokens={c["device"]:c["hash"] for c in contacts}
         self.in_tags={p["rx"]:p for p in self.peers.values()}
@@ -688,13 +691,18 @@ class Sync:
 
     def payload(self,p,seen,wanted):
         if p.get("own") is True:return self.own_devices.outgoing(p)
+        exchange = getattr(getattr(self.lobby, "links", None), "recommendations", None)
+        entries = None
+        if exchange:
+            with suppress(ValueError, TypeError, KeyError, OSError, sqlite3.Error):
+                entries = exchange.offer(p)
         offer=neighbor=None
         if self.copies:
             with suppress(ValueError,TypeError,KeyError,OSError):
                 offer=self.copies.announce()
                 neighbor=self.copies.neighbor_payload(p,offer)
         keeper=getattr(self.copies,"keeper",None)
-        return {**(keeper.notice(p) if keeper else {}),**({"copies1":offer} if offer else {}),**({"neighbor1":neighbor} if neighbor else {}),
+        return {**({"entries1":entries} if entries else {}), **(keeper.notice(p) if keeper else {}),**({"copies1":offer} if offer else {}),**({"neighbor1":neighbor} if neighbor else {}),
                 "card":self.own if seen!=self.own_hash else None,"items":self.collect(wanted),
                 **self.network.outgoing(p),**self.reputation.outgoing(p)}
 
@@ -704,6 +712,10 @@ class Sync:
             p["last"]=time.monotonic()
             return
         self.ingest(p,data["items"])
+        exchange = getattr(getattr(self.lobby, "links", None), "recommendations", None)
+        if exchange and "entries1" in data:
+            with suppress(InvalidSignature, ValueError, TypeError, KeyError, OSError, sqlite3.Error):
+                exchange.receive(p, data["entries1"])
         if self.copies and "keeper1" in data:
             from keeper_client import remember
             with suppress(ValueError,TypeError,KeyError,OSError,sqlite3.Error):remember(self,p,data["keeper1"])
@@ -745,7 +757,7 @@ class Sync:
         # На первом обмене с большой карточкой объявления копий могут подождать.
         if len(data)>LIMIT and isinstance(obj,dict):
             lean=json.loads(data)
-            for field in ("copies1","neighbor1","keeper1"):lean.get("payload",lean).pop(field,None)
+            for field in ("entries1","copies1","neighbor1","keeper1"):lean.get("payload",lean).pop(field,None)
             data=encode(lean)
         check(len(data)<=LIMIT)
         w.write(struct.pack(">I",len(data))+data)

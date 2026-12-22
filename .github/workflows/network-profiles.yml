@@ -34,6 +34,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends python3-cryptography python3-nacl python3-numpy python3-pil
           /usr/bin/python3 -B tests/test-join-link.py
+          /usr/bin/python3 -B tests/test-peer-exchange.py
+          /usr/bin/python3 -B tests/test-fast-profile.py
+          /usr/bin/python3 -B tests/transport-entry-advertise.py
           /usr/bin/python3 -B tests/bridge-client.py
           /usr/bin/python3 -B tests/bridge-exchange-policy.py
           /usr/bin/python3 -B tests/bridge-managed-transport.py

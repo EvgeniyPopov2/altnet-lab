@@ -28,6 +28,19 @@ class EntryAddressTests(unittest.TestCase):
                 meeting["update_invitations"](entry,enabled,directory)
                 self.assertEqual(json.loads(target.read_bytes()),result)
 
+    @unittest.skipUnless(os.geteuid()==0, "Проверка прав системного файла требует root")
+    def test_contact_opt_in_never_mutates_invitation_permissions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory=Path(temp)
+            entry="tls://1.1.1.1:17907?key="+"ef"*32
+            meeting["update_invitations"](entry,True,directory)
+            contacts=directory/"contact-peers.json"
+            self.assertFalse(contacts.exists())
+            for share in (True,False):
+                meeting["update_invitations"](entry,share,directory,contacts=True)
+                self.assertEqual(json.loads(contacts.read_bytes()),[entry] if share else [])
+                self.assertEqual(json.loads((directory/"invite-peers.json").read_bytes()),[entry])
+
     def test_public_unicast(self):
         for address in ("1.1.1.1", "2606:4700:4700::1111"):
             with self.subTest(address=address):

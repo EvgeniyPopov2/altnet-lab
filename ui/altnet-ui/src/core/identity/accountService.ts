@@ -62,6 +62,10 @@ const empty = (): Book => ({fast:[],anon:[]});
 const closed = "Сначала откройте учётную запись.";
 
 // Изменение доступа к контакту должно закрывать и уже поднятый транспорт.
+function entryTrust(live:Loaded,id:string) {
+  return live.book.reputation?.fast.find(m=>m.kind==="person" && m.id===id)?.mark ?? "verified";
+}
+
 function fastPartners(live:Loaded) {
   const blocked=new Set(live.book.reputation?.fast.filter(m=>m.kind==="person"&&m.mark==="blocked").map(m=>m.id));
   return live.cards.fast.filter((c,i)=>!live.book.fast[i].removed && !blocked.has(c.id));
@@ -188,7 +192,7 @@ export class AccountService {
     for (const p of names) profiles[p] = {...view(live.session.personas[p]), paired:cryptoAccount.pairedDevices(live.session,p), ...(cryptoAccount.canRestoreMail(live.session,p)?{canRestoreMail:true}:{}), deviceId:live.session.deviceIds[p], primary:cryptoAccount.isPrimaryAccount(live.session),
       contacts:live.cards[p].filter((_, i) => !live.book[p][i].removed).map(view)};
     const reputation = validateReputation(live.book.reputation ?? {anon:[],fast:[]});
-    const airIdentity=JSON.stringify([live.session.deviceIds.fast, cryptoAccount.invitation(live.session,"fast"), live.book.fast, fastPartners(live).map(c=>c.id)]);
+    const airIdentity=JSON.stringify([live.session.deviceIds.fast, cryptoAccount.invitation(live.session,"fast"), live.book.fast, fastPartners(live).map(c=>[c.id,entryTrust(live,c.id)])]);
     if (airIdentity!==this.airIdentity) { this.airIdentity=airIdentity; this.airRevision++; }
     const inbox=live.book.receivedReputation ?? {anon:[],fast:[]};
     this.publish({status:"unlocked",profiles,reputation,sharedReputation:live.sharedReputation,accountRevision:live.row.revision,airRevision:this.airRevision,
@@ -1318,7 +1322,7 @@ export class AccountService {
     // Только CID из уже проверенных подписанных карточек быстрого профиля.
     const sites=Object.fromEntries([live.session.personas.fast,...allowed]
       .filter(c=>c.showcase?.items.length).map(c=>[c.id,c.showcase!.items.map(item=>item.cid)]));
-    return {me,own,sync:{...sync,sites,peers:[...sync.peers.map(p=>({...p,since:trustedSince[p.id]})),...ownPeers]},versions,contacts:contacts.map(c=>({member:{...c.air!,id:c.id,name:c.callsign},card:c.token}))};
+    return {me,own,sync:{...sync,sites,peers:[...sync.peers.map(p=>({...p,since:trustedSince[p.id]??0,entryTrust:entryTrust(live,p.id)})),...ownPeers]},versions,contacts:contacts.map(c=>({member:{...c.air!,id:c.id,name:c.callsign},card:c.token}))};
   }
   async applyFastUpdate(sender:string,device:string,token:string,inRoom:boolean) {
     const signal=this.begin(), live=this.requireLive();

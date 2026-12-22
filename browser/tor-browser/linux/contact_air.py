@@ -776,7 +776,11 @@ class Lobby:
         elif op=="airLinkRedeem":
             self.links.redeem(arg["link"],arg.get("allowMixed",False))
         elif op=="airLinkRoute":
-            await self.links.mixed_permission(arg.get("enable"))
+            if "recommendations" in arg:
+                require(set(arg) == {"recommendations"})
+                self.links.recommendations.set_enabled(arg["recommendations"])
+            else:
+                await self.links.mixed_permission(arg.get("enable"))
         elif op=="airLinkApprove":
             self.links.approve(arg["pin"],arg["owner"])
         elif op=="airLinkCancel":
@@ -958,6 +962,9 @@ class Lobby:
         if self.links:
             if getattr(self.links.transport, "fast", None):
                 self.links.transport.fast.busy = bool(self.room or self.live.active)
+                if self.room and getattr(self.links, "recommendations", None):
+                    # An in-progress call does not extend an expired peer lease.
+                    await self.links.restore_transport(pending_call=True)
             waiting = bool(self.room and self.room == self.last_connected_room and phase == "waiting")
             if self.room and phase == "waiting" and not waiting:
                 # The invitation can be queued while the signed entry is down.
@@ -979,7 +986,8 @@ class Lobby:
         while True:
             pending = asyncio.create_task(reader.readline())
             try:
-                while self.links and (self.room or self.links.saved or getattr(self.links,'operator',None)):
+                while self.links and (self.room or self.links.saved or getattr(self.links,'operator',None)
+                                   or (getattr(self.links,'recommendations',None) and self.known)):
                     recovering = self.last_connected_room == self.room and self.session.phase == "waiting"
                     timeout = (.35 if recovering else 1) if self.room else max(.2, self.links.next_restore - time.monotonic())
                     done, _ = await asyncio.wait([pending], timeout=timeout)
@@ -1004,7 +1012,8 @@ class Lobby:
             yield line
             # An unlocked profile can receive UI commands faster than the idle
             # timer. Service its deadline after the command, including lock/close.
-            if self.links and not self.room and (self.links.saved or getattr(self.links,'operator',None)) and time.monotonic() >= self.links.next_restore:
+            if self.links and not self.room and (self.links.saved or getattr(self.links,'operator',None)
+                                   or (getattr(self.links,'recommendations',None) and self.known)) and time.monotonic() >= self.links.next_restore:
                 if self.route_current():
                     await self.links.restore_transport()
                 else:

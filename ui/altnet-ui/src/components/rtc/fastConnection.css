@@ -43,3 +43,10 @@
   .fast-meter__rates {gap:7px 12px;font-size:12px}
   .air-dialog[data-air-contacts] [data-air-action="create"] {width:100%}
 }
+
+.fast-meter__exchange {grid-column:1/-1;border-top:1px solid var(--an-line);padding-top:7px;font-size:12px}
+.fast-meter__exchange summary {cursor:pointer;color:var(--an-accent);line-height:1.55}
+.fast-meter__exchange summary span {display:inline-block}
+.fast-meter__exchange label {display:flex;align-items:center;gap:8px;margin:10px 0;font-weight:600}
+.fast-meter__exchange input[type=checkbox] {width:17px;height:17px;accent-color:var(--an-accent);margin:0}
+.fast-meter__exchange small {display:block;margin-top:6px;max-width:62ch}

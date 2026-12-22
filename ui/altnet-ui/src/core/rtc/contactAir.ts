@@ -6,7 +6,7 @@ export type AirInvite = {cinema?:string;room:string; group:string; sender:string
 export type LinkCandidate={card:string; pin:string; address:string; owner?:string; code?:string};
 export type FastPeers={total:number; online:number; ready:boolean; backup:boolean; shared:boolean; rtt:number|null; kbps:number|null};
 export type FastSurvey={checked:number; total:number; running:boolean; rtt?:number; up?:number; down?:number; level?:number; reason?:"latency"|"speed"|"ok"};
-export type LinkStatus={peers?:FastPeers;request?:LinkCandidate; ready?:LinkCandidate; waiting?:string; joined?:string; transportError?:boolean; mixedAccess?:"allowed"|"blocked"; entryRoute?:"tor"; entryConnected?:boolean};
+export type LinkStatus={peers?:FastPeers;recommendations?:{enabled:boolean;accepted:number;pending:number};request?:LinkCandidate; ready?:LinkCandidate; waiting?:string; joined?:string; transportError?:boolean; mixedAccess?:"allowed"|"blocked"; entryRoute?:"tor"; entryConnected?:boolean};
 export type AirStatus = {liveActive?:boolean;cinema?:string;room:string|null; host:string|null; roster:string[]; delivery:Record<string,"sending"|"queued"|"delivered"|"unavailable"|"accepted"|"declined">;
   invite:AirInvite|null; state:NativeVoiceState; missed?:{offer:string;sender:string;at:number}[]; update?:{hash:string;device:string;sender:string;card:string};
   links?:LinkStatus;
