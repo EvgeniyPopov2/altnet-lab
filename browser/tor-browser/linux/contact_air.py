@@ -136,6 +136,187 @@ capture_module = runpy.run_path(str(Path(__file__).with_name("air_capture.py")))
 live_module = runpy.run_path(str(Path(__file__).with_name("air_live.py")))
 
 
+
+class FastSurvey:
+    """One bounded, authenticated speed sample per contact, kept only while unlocked."""
+    SIZE = 64*1024
+    TTL = 60
+
+    def __init__(self, lobby):
+        self.lobby = lobby
+        self.selected = ()
+        self.results = {}
+        self.sent, self.received = {}, {}
+        self.job = None
+
+    def route(self):
+        transport = self.lobby.links.transport if self.lobby.links else None
+        pool = transport.fast if transport else None
+        return (pool, pool.generation if pool else 0, bool(transport and transport.current.onion))
+
+    def allowed(self):
+        lobby = self.lobby
+        return (lobby.me and not lobby.room and not lobby.live.active and lobby.route_current()
+                and not (lobby.links and lobby.links.transport.current.onion))
+
+    def limit(self, who, times):
+        now = time.monotonic()
+        for key in list(times):
+            if now-times[key] >= self.TTL:
+                del times[key]
+        require(self.allowed() and who in self.lobby.known and who not in times and len(times) < 8)
+        times[who] = now
+
+    async def allowance(self):
+        window = getattr(getattr(self.lobby.sync, "copies", None), "window", None)
+        require(window)
+        await window.probe()  # May reuse the resource guard's previous 5s snapshot.
+        guard = window.resources
+        require(guard.ready and window.allows() and window.allows(True)
+                and not (guard.low or guard.hot or guard.warm or guard.tight_ram))
+        for upload in (True, False):
+            await window.require_budget(upload)
+        return window, self.SIZE//2 if guard.economical() else self.SIZE
+
+    async def budget(self, window, size):
+        for upload in (True, False):
+            await window.debit(size, upload)
+        require(self.allowed())
+
+    async def answer(self, who, limit, reader, writer):
+        self.limit(who, self.received)
+        window, cap = await self.allowance()
+        size = min(limit, cap)
+        await self.budget(window, size)
+        writer.write(b"R" if size == self.SIZE else b"S")
+        await writer.drain()
+        require(await reader.readexactly(1) == b"?" and self.allowed())
+        writer.write(b"!")
+        await writer.drain()
+        data = await reader.readexactly(size)
+        require(self.allowed())
+        writer.write(b"+"+data)
+        await writer.drain()
+
+    async def measure(self, who):
+        self.limit(who, self.sent)
+        peer = self.lobby.known[who]
+        window, cap = await self.allowance()
+        try:
+            reader, writer = await self.lobby.signal_stream(*peer)
+        except (ConnectionRefusedError, ConnectionResetError, asyncio.IncompleteReadError):
+            # Two freshly trusted clients may still be rebuilding their TLS
+            # listeners. Retry once, before sending any measurement request.
+            await asyncio.sleep(1.75)
+            require(self.allowed() and self.lobby.known.get(who) == peer)
+            window, cap = await self.allowance()
+            reader, writer = await self.lobby.signal_stream(*peer)
+        try:
+            require(self.allowed() and self.lobby.known.get(who) == peer)
+            await write_packet(writer, {"fastProbe":1, "size":cap})
+            reply = await reader.readexactly(1)
+            require(reply in (b"R", b"S"))
+            size = self.SIZE if reply == b"R" else self.SIZE//2
+            require(size <= cap)
+            await self.budget(window, size)
+            data = secrets.token_bytes(size)
+            start = time.monotonic()
+            writer.write(b"?")
+            await writer.drain()
+            require(await reader.readexactly(1) == b"!")
+            before = time.monotonic()
+            latency = before-start
+            require(self.allowed())
+            writer.write(data)
+            await writer.drain()
+            require(await reader.readexactly(1) == b"+")
+            middle = time.monotonic()
+            require(await reader.readexactly(size) == data)
+            finish = time.monotonic()
+            require(self.allowed() and self.lobby.known.get(who) == peer)
+            # Charge half a round trip to each direction. This includes
+            # acknowledgement time and avoids inferring line speed from a burst.
+            def speed(seconds):
+                return max(1, round(8*size/1000/max(.001, seconds)))
+            return dict(rtt=max(1, round(latency*1000)),
+                        up=speed(max(latency/2, middle-before-latency/2)),
+                        down=speed(finish-middle+latency/2))
+        finally:
+            writer.close()
+
+    async def collect(self, selected):
+        # A concurrent upload to two contacts would measure their share
+        # of the uplink, then divide that number by the group size again.
+        await asyncio.sleep(.25)
+        # Rebuilding the contact book also restarts the temporary entry
+        # workers. Bind the sample to the first ready path, not generation 0.
+        # A LAN-only peer must still work when both external entries are down.
+        for _ in range(30):
+            pool, generation, onion = self.route()
+            if not self.allowed() or onion:
+                return
+            if not pool or generation:
+                break
+            await asyncio.sleep(.1)
+        route = self.route()
+        for who in selected:
+            if not self.allowed() or self.route() != route:
+                break
+            if self.recent(who):
+                continue
+            try:
+                sample = await asyncio.wait_for(self.measure(who), 5)
+            except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+                continue
+            if self.route() == route:
+                self.results[who] = (time.monotonic(), route, sample)
+
+    def recent(self, who):
+        stamp, route, sample = self.results.get(who, (0, None, None))
+        if route == self.route() and not route[-1] and time.monotonic()-stamp < self.TTL:
+            return sample
+
+    async def select(self, contacts):
+        require(isinstance(contacts, list) and len(contacts) <= 7
+                and all(isinstance(who, str) for who in contacts))
+        chosen = tuple(dict.fromkeys(who for who in contacts if who in self.lobby.known))
+        if not self.allowed():
+            chosen = ()
+        if self.selected == chosen:
+            return
+        await self.stop()
+        self.selected = chosen
+        if chosen:
+            self.job = asyncio.create_task(self.collect(chosen))
+
+    async def stop(self):
+        if self.job:
+            self.job.cancel()
+            await asyncio.gather(self.job, return_exceptions=True)
+        self.job = None
+        self.selected = ()
+
+    def estimate(self, contacts, modes):
+        samples = [self.recent(who) for who in contacts]
+        good = [sample for sample in samples if sample]
+        if not good:
+            return {"checked":0}
+        rtt = max(s["rtt"] for s in good)
+        up = min(s["up"] for s in good)
+        down = min(s["down"] for s in good)
+        budget = min(up/len(contacts), down)*.75-80
+        level = next((i for i, mode in enumerate(modes) if mode[3]/1000 <= budget), len(modes)-1)
+        level = max(level, 2 if rtt >= 450 else 1 if rtt >= 240 else 0)
+        return dict(checked=len(good), rtt=rtt, up=up, down=down, level=level,
+                    reason="latency" if rtt >= 240 else "speed" if level else "ok")
+
+    def report(self):
+        if not self.selected:
+            return None
+        estimate = self.estimate(self.selected, track_module["spatial_modes"]("720p30"))
+        return dict(estimate, total=len(self.selected), running=bool(self.job and not self.job.done()))
+
+
 class Lobby:
     def __init__(self,voice):
         self.voice=voice
@@ -152,6 +333,7 @@ class Lobby:
         self.next_cert_check=0
         self.cert_stamp=None
         self.air_reserve=None
+        self.survey=FastSurvey(self)
         self.known={}
         self.pending={}
         self.cinema=None
@@ -284,6 +466,11 @@ class Lobby:
                         and packet.get("part") in ("guard","listen-audio","listen-video","audio","video")
                         and packet.get("dist")==1 and packet.get("live")==self.live.active)
                 await network.serve(sender,packet,reader,writer)
+                return
+            if isinstance(packet, dict) and set(packet) == {"fastProbe", "size"}:
+                require(type(packet["size"]) is int and packet["size"] in (FastSurvey.SIZE, FastSurvey.SIZE//2))
+                require(type(packet["fastProbe"]) is int and packet["fastProbe"] == 1)
+                await asyncio.wait_for(self.survey.answer(sender["id"], packet["size"], reader, writer), 5)
                 return
             if isinstance(packet, dict) and "live" in packet:
                 await self.live.serve(sender, packet, reader, writer)
@@ -506,6 +693,8 @@ class Lobby:
             pass
 
     async def shutdown(self):
+        await self.survey.stop()
+        self.survey=FastSurvey(self)
         self.live.close()
         if self.bridge_lease_job:
             await self.bridge_lease_job
@@ -531,10 +720,18 @@ class Lobby:
 
     async def command(self,op,arg):
         self.expire()
+        if op in ("airCreate","airAccept","airTrackOpen","airLinkRoute","airLinkRedeem","airLinkCancel"):
+            await self.survey.stop()
         if op in ("airTrackOpen","airTrackPoll","airTrackStop") and isinstance(arg,dict) and "live" in arg:
             if op!="airTrackStop":
                 require(self.me and not self.room and self.route_current())
-            return await self.live.command(op,arg)
+            if self.links and self.links.transport.fast:
+                self.links.transport.fast.busy = True
+            try:
+                return await self.live.command(op,arg)
+            finally:
+                if self.links and self.links.transport.fast:
+                    self.links.transport.fast.busy = bool(self.live.active or self.room)
         if op=="airEndpoint":return self.address(arg["device"])
         if op=="airEnable":
             self.session.noise.configure(arg.get("noise", "off"))
@@ -737,6 +934,8 @@ class Lobby:
             if not self.route_current():
                 await self.shutdown()
                 raise ValueError("Локальный маршрут изменился.")
+            if isinstance(arg,dict) and "probe" in arg:
+                await self.survey.select(arg["probe"])
             if self.me and time.monotonic()>=self.next_bridge_lease and (not self.bridge_lease_job or self.bridge_lease_job.done()):
                 self.next_bridge_lease=time.monotonic()+5
                 self.bridge_lease_job=asyncio.create_task(self.update_bridge_lease())
@@ -745,7 +944,7 @@ class Lobby:
         await self.advance_call(state["phase"])
         inv=next(iter(self.pending.items()),None)
         update=self.sync.next_update() if self.sync else None
-        return {"liveActive":bool(self.live.active),"replicas":self.sync.copies.report() if self.sync and self.sync.copies else None,
+        return {"survey":self.survey.report(),"liveActive":bool(self.live.active),"replicas":self.sync.copies.report() if self.sync and self.sync.copies else None,
                 **({"cinema":self.cinema} if self.cinema else {}),
                 "links":await self.links.status() if self.links else {}, "room":self.room,"host":self.host,"roster":[v["id"] for v in self.roster],"state":state,"delivery":self.delivery,
                 "update":update,"missed":self.sync.missed() if self.sync else [],
@@ -757,6 +956,8 @@ class Lobby:
         if phase == "connected" or not self.room:
             self.last_connected_room = self.room
         if self.links:
+            if getattr(self.links.transport, "fast", None):
+                self.links.transport.fast.busy = bool(self.room or self.live.active)
             waiting = bool(self.room and self.room == self.last_connected_room and phase == "waiting")
             if self.room and phase == "waiting" and not waiting:
                 # The invitation can be queued while the signed entry is down.
@@ -778,7 +979,7 @@ class Lobby:
         while True:
             pending = asyncio.create_task(reader.readline())
             try:
-                while self.links and (self.room or self.links.saved):
+                while self.links and (self.room or self.links.saved or getattr(self.links,'operator',None)):
                     recovering = self.last_connected_room == self.room and self.session.phase == "waiting"
                     timeout = (.35 if recovering else 1) if self.room else max(.2, self.links.next_restore - time.monotonic())
                     done, _ = await asyncio.wait([pending], timeout=timeout)
@@ -803,7 +1004,7 @@ class Lobby:
             yield line
             # An unlocked profile can receive UI commands faster than the idle
             # timer. Service its deadline after the command, including lock/close.
-            if self.links and not self.room and self.links.saved and time.monotonic() >= self.links.next_restore:
+            if self.links and not self.room and (self.links.saved or getattr(self.links,'operator',None)) and time.monotonic() >= self.links.next_restore:
                 if self.route_current():
                     await self.links.restore_transport()
                 else:

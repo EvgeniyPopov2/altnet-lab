@@ -5,6 +5,7 @@ import { AudioLines, Mic, MicOff, PhoneOff, Radio, UserRoundPlus, X } from "luci
 import { accountService } from "../../core/identity/accountService";
 import { airRequest, voiceSign, type AirMember, type AirStatus, type LinkCandidate } from "../../core/rtc/contactAir";
 import AirMediaControls from "./AirMediaControls";
+import FastConnection from "./FastConnection";
 import { readRtcAudioConfig } from "../../core/rtc/audio";
 import { AirTile } from "./AirStage";
 import "./voiceAir.css";
@@ -26,6 +27,11 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
   const [claim,setClaim]=useState<{candidate:LinkCandidate;id:string;name:string}>();
   const [joined,setJoined]=useState<{id:string;name:string}>();
   const dialog=useRef<HTMLDialogElement>(null), version=useRef(0), pending=useRef(false);
+  const probe=useRef<string[]>([]);
+  useEffect(()=>{
+    probe.current=open && !incoming && !status?.room && !status?.liveActive ? chosen : [];
+  },[open,incoming,status?.room,status?.liveActive,chosen]);
+  const [measured,setMeasured]=useState<string[]>([]);
   const api=typeof window!=="undefined" && !!window.altNetVoice?.air;
   useEffect(()=>onAutoDeviceSyncChange(setDesiredAutoDevices),[]);
   useEffect(()=>{
@@ -55,8 +61,10 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
       let failed=false;
       try {
         if(pending.current) return;
-        const data=await airRequest<AirStatus>("airPoll");
+        const selection=document.hidden ? [] : probe.current;
+        const data=await airRequest<AirStatus>("airPoll",{probe:selection});
         if(!alive || pending.current)return;
+        setMeasured(selection);
         setStatus(data);
         // The inbox is durable. A failed or unsupported operation is retried
         // on a later poll without interrupting an active call.
@@ -219,6 +227,9 @@ export default function ContactAirWindow({enabled}:{enabled:boolean}) {
     aria-labelledby="contact-air-title" onCancel={e=>{e.preventDefault();dismiss();}}>
     <header className="air-head"><span><Radio size={17}/>Быстрый профиль{status?.links?.entryRoute==="tor" && " · Вход в Yggdrasil через Tor"}</span><button aria-label="Закрыть Эфир" disabled={busy} onClick={dismiss}><X size={18}/></button></header>
     <div className="air-sheet"><div className="air-title"><h2 id="contact-air-title">Эфир</h2></div>
+    {status?.links?.entryRoute!=="tor" && <FastConnection peers={status?.links?.peers}
+      survey={measured===chosen ? status?.survey : null} selected={room || incoming ? 0 : selected.length}
+      waiting={room && state?.phase==="waiting" && Object.values(status.delivery).includes("accepted")}/>}
     {status?.links?.mixedAccess && <button className="id-link" type="button" disabled={busy || !!room} onClick={()=>void act("airLinkRoute",{enable:status.links?.mixedAccess==="blocked"})}>{status.links.mixedAccess==="blocked"?"Разрешить вход в Yggdrasil через Tor для сохранённых точек":"Отключить вход в Yggdrasil через Tor"}</button>}
     {incoming ? <>
       <h3>{sender} {room ? "предлагает добавить участников" : "приглашает в Эфир"}</h3>

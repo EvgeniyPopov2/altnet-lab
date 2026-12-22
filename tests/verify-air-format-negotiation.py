@@ -1,5 +1,6 @@
 """Проверка принятой HD-дорожки и её отзыва между двумя Ubuntu-клиентами."""
 import argparse
+import base64
 from contextlib import ExitStack
 import json
 from pathlib import Path
@@ -23,12 +24,29 @@ def observe(endpoint, accepts):
     raise AssertionError((endpoint.name, state))
 
 
-def verify(config):
+def verify(config, *, installed=None, preview=None):
+    endpoint = mesh["Endpoint"]
+    if installed:
+        native = runpy.run_path(str(Path(__file__).with_name("device-sync-stage.py")))
+        files = {k:Path(__file__).with_name(k).read_bytes() for k in (
+            "ubuntu-workspace.py", "ubuntu-password-driver.py", "tor-native-ui.py",
+            "ubuntu-identity-guest.py", "ubuntu-voice-room.py")}
+
+        class InstalledClient(native["DeviceEndpoint"]):
+            def start(self, browser, contact_air=False):
+                assert contact_air and browser == "/opt/altnet-browser/altnet-browser"
+                self.launch(files, installed=installed)
+
+            def copy(self, filename, dest):
+                data = self.cmd("air_test_result", name=filename)
+                Path(dest).write_bytes(base64.b64decode(data, validate=True))
+
+        endpoint = InstalledClient
     parallel = room["parallel"]
     with ExitStack() as stack:
         nodes = []
         for name in ("node1", "node2"):
-            client = mesh["Endpoint"](name, {"authTimeout":45, **config[name]})
+            client = endpoint(name, {"authTimeout":45, **config[name]})
             nodes.append(client)
             stack.callback(client.close)
         parallel(nodes, lambda e:e.start(config[e.name].get("browser","/opt/altnet-browser/altnet-browser"),contact_air=True))
@@ -43,6 +61,14 @@ def verify(config):
         a.cmd("open_contact",id=ids[b.name])
         room["click"](a,"[data-air-invite-contact]")
         room["wait"](a,lambda s:s["phase"]=="choose")
+        if installed:
+            state = room["wait"](a,lambda s:any(label in s["text"] for label in (
+                "Можно начать в HD","Начнём с","Приоритет голоса","HD пока не подтверждено")))
+            if preview:
+                a.cmd("air_screen")
+                a.copy("air.png", preview)
+            assert "Пиры" in state["text"] and "Можно начать в HD" in state["text"], "HD preflight failed"
+            print("HD preflight passed",flush=True)
         room["action"](a,"create")
         room["wait"](b,lambda s:s["phase"]=="invited")
         room["action"](b,"accept")
@@ -88,7 +114,11 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("connections",type=Path)
     parser.add_argument("result",type=Path)
+    parser.add_argument("--installed-manifest",type=Path)
+    parser.add_argument("--preview",type=Path)
     args=parser.parse_args()
-    result=verify(json.loads(args.connections.read_text(encoding="utf-8-sig")))
+    result=verify(json.loads(args.connections.read_text(encoding="utf-8-sig")),
+                  installed=json.loads(args.installed_manifest.read_text()) if args.installed_manifest else None,
+                  preview=args.preview)
     args.result.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     print("PASS",result)

@@ -1,0 +1,45 @@
+.fast-meter {
+  display: grid;
+  gap: 7px;
+  margin: 0 0 16px;
+  padding: 13px 15px;
+  border: 1px solid var(--an-line);
+  border-radius: 12px;
+  background: color-mix(in srgb,var(--an-accent) 4%,var(--an-panel));
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.fast-meter__headline,.fast-meter__rates {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+.fast-meter__headline strong {flex:1 1 125px}
+.fast-meter__count,.fast-meter small {font-size:12px;line-height:1.45;color:var(--an-muted)}
+.fast-meter__count {margin-inline-start:auto}
+.fast-meter__rates {margin:3px 0;gap:12px 18px;font-weight:600}
+.fast-meter__rates dt {font-size:11px;color:var(--an-muted);font-weight:500}
+.fast-meter__rates dd {margin:3px 0 0;white-space:nowrap}
+.fast-meter__bars {display:inline-flex;align-items:end;gap:2px;height:16px;color:var(--an-accent)}
+.fast-meter__bars[data-bars="1"],.fast-meter__bars[data-bars="2"] {color:var(--an-warning)}
+.fast-meter__bars i {width:4px;height:4px;border-radius:1px;background:var(--an-muted);opacity:.28}
+.fast-meter__bars i:nth-child(2){height:8px}
+.fast-meter__bars i:nth-child(3){height:12px}
+.fast-meter__bars i:nth-child(4){height:16px}
+.fast-meter__bars .on {background:currentColor;opacity:1}
+@media (prefers-reduced-motion:no-preference) {
+  .fast-meter__bars i {transition:background .22s ease,opacity .22s ease}
+}
+
+.air-dialog[data-air-contacts] .id-contact-list {display:grid;gap:6px}
+.air-dialog[data-air-contacts] .air-choice:has(:checked) {
+  border-color:color-mix(in srgb,var(--an-accent) 48%,var(--an-line));
+  background:color-mix(in srgb,var(--an-accent) 6%,var(--an-panel));
+}
+.air-dialog[data-air-contacts] [data-air-action="create"]:enabled {
+  background:var(--an-accent);color:var(--an-on-accent);border-color:transparent;
+}
+@media(min-width:740px) {
+  .fast-meter:has(dl) {grid-template-columns:1fr auto;column-gap:25px;align-items:center}
+  .fast-meter:has(dl) .fast-meter__rates {grid-area:1/2/4/3;align-self:stretch;border-inline-start:1px solid var(--an-line);padding-inline-start:24px}
+}
+@media(max-width:440px) {
+  .fast-meter__rates {gap:7px 12px;font-size:12px}
+  .air-dialog[data-air-contacts] [data-air-action="create"] {width:100%}
+}

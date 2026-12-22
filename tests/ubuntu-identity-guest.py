@@ -872,7 +872,7 @@ class Panel:
                     return True
                 if data.get("progressive"):
                     # Только QA-драйвер с системными правами видит изолированный документ.
-                    def media(js):
+                    def page_media(js):
                         return self.b.panel("""
                           const f=content.document.querySelector('iframe[title="Орбита"]');
                           if(!f || f.sandbox.value!=='allow-scripts')return false;
@@ -881,7 +881,7 @@ class Panel:
                           const v=d.querySelector("video"),imgs=Array.from(d.images);
                           if(!v || imgs.length!==3)return false;
                         """+js)
-                    wait(lambda:media("""return imgs[0].naturalWidth>100 &&
+                    wait(lambda:page_media("""return imgs[0].naturalWidth>100 &&
                         imgs.slice(1).every(i=>!i.hasAttribute('src')) && !v.hasAttribute('src') &&
                         d.body.innerText.includes('Северная обсерватория');"""),"отложенные медиа",40)
                     assert self.b.panel("""
@@ -890,21 +890,21 @@ class Panel:
                       return row===undefined;
                     """,data["cid"])
                     for i in [1,2]:
-                        assert media("imgs["+str(i)+"].scrollIntoView();return true;")
-                        wait(lambda:media("return imgs["+str(i)+"].naturalWidth>100;"),"прокрутка",40)
+                        assert page_media("imgs["+str(i)+"].scrollIntoView();return true;")
+                        wait(lambda:page_media("return imgs["+str(i)+"].naturalWidth>100;"),"прокрутка",40)
                     if data.get("playback"):
-                        return native["watch_video"](media,lambda:start_player(media),lambda:print('{"playing":true}',flush=True))
-                    assert media("""if(v.currentSrc || v.hasAttribute('src'))return false;
+                        return native["watch_video"](page_media,lambda:start_player(page_media),lambda:print('{"playing":true}',flush=True))
+                    assert page_media("""if(v.currentSrc || v.hasAttribute('src'))return false;
                       v.muted=true;v.scrollIntoView();d.querySelector('.alt-media-load').click();return true;""")
-                    wait(lambda:media("return !v.error && v.videoWidth===640 && v.currentTime>0.4;"),"видео",40)
+                    wait(lambda:page_media("return !v.error && v.videoWidth===640 && v.currentTime>0.4;"),"видео",40)
                     if data.get("streaming"):
-                        assert media("""if (!v.currentSrc.startsWith('blob:') || !(v.duration>17) ||
+                        assert page_media("""if (!v.currentSrc.startsWith('blob:') || !(v.duration>17) ||
                           !v.buffered.length || v.buffered.end(0)>10) return false;
                           v.currentTime=14.1;return true;""")
-                        wait(lambda:media("""return !v.error && !v.seeking && v.currentTime>14.4 &&
+                        wait(lambda:page_media("""return !v.error && !v.seeking && v.currentTime>14.4 &&
                           v.buffered.length>=2 && v.buffered.end(0)<10 && v.buffered.start(1)>11;"""),"переход вперёд",45)
-                        assert media("v.currentTime=.5;return true;")
-                        wait(lambda:media("""return v.currentSrc.startsWith('blob:') && !v.error &&
+                        assert page_media("v.currentTime=.5;return true;")
+                        wait(lambda:page_media("""return v.currentSrc.startsWith('blob:') && !v.error &&
                           !v.seeking && v.currentTime>2.35 && v.currentTime<9;"""),"возврат к началу",45)
                         if data.get("measure"):return True
                         tap(self.b,".browser-tab-tools [data-download-center]")
@@ -1732,6 +1732,14 @@ def serve(args, root, stack):
                 mic, = [row.split()[0] for row in sources if row.split()[1] == "mic.monitor"]
                 outputs = subprocess.check_output(["pactl","list","short","source-outputs"],text=True).splitlines()
                 result = any(row.split()[1] == mic for row in outputs)
+            elif op == "air_test_result" and args.device_qa:
+                # The device fixture has a private tmpfs, display and sound server.
+                import base64
+                assert root==Path("/tmp/user/profile") and Path.home()==Path("/tmp/home")
+                assert cmd["name"] in ("received.raw","air.png")
+                f=root/cmd["name"]
+                assert f.is_file() and not f.is_symlink() and f.stat().st_size<4*1024**2
+                result=base64.b64encode(f.read_bytes()).decode()
             elif op == "air_screen":
                 media["screen"](ui.b,root/"air.png")
                 result=True

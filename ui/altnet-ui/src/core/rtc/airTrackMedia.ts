@@ -12,7 +12,7 @@ export type Packet = {ms:number; data:string};
 export type TrackBatch = {track:TrackInfo; frames:Packet[]};
 export type NativeCapture = {camera:boolean;screen:boolean};
 export const qualityFPS = [60,20,10,4,1] as const;
-export type TrackSnapshot = {pending?:boolean;level?:number; local:TrackInfo|null; tracks:Record<string,TrackBatch>; error:string; capture?:NativeCapture};
+export type TrackSnapshot = {qualityReason?:string;pending?:boolean;level?:number; local:TrackInfo|null; tracks:Record<string,TrackBatch>; error:string; capture?:NativeCapture};
 const maxFrame = 96 * 1024;
 const byteBudget = 192 * 1024;
 
@@ -59,7 +59,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
   let callback=0, forceKey=true, waitingForKey=true, draining=false, buffered=0, inputStamp=-1;
   let lastKey=-2000;
   let maximumBitrate=config.bitrate!;
-  let level=0, deviceBusyUntil=0;
+  let level=0, initialLevel=0, deviceBusyUntil=0;
   let modes:SpatialMode[]|undefined;
   let currentBitrate=maximumBitrate, lastChange=-10000, lastPressure=-10000;
   const pending:Packet[]=[];
@@ -126,9 +126,9 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
     let agreed=typeof reply==="string"?format:reply.format;
     if(typeof reply!=="string" && reply.pending){
       while(!closed){
-        const status=await airRequest<{format?:TrackFormat;modes?:SpatialMode[];error?:string;pending?:boolean}>("airTrackPoll",{room,openStatus:id});
+        const status=await airRequest<{format?:TrackFormat;modes?:SpatialMode[];level?:number;error?:string;pending?:boolean}>("airTrackPoll",{room,openStatus:id});
         if(status.error) throw new Error(status.error);
-        if(!status.pending && status.format){agreed=status.format;modes=status.modes;break;}
+        if(!status.pending && status.format){agreed=status.format;modes=status.modes;initialLevel=status.level??0;break;}
         await new Promise(resolve=>window.setTimeout(resolve,150));
       }
     }
@@ -178,6 +178,7 @@ export function captureTrack(room:string, source:TrackSource, format:TrackFormat
       void drain();
     }});
     encoder.configure(config);
+    applyLevel(initialLevel);
     let origin:number|undefined, nextFrame=0;
     function draw(_now:number, metadata:VideoFrameCallbackMetadata) {
       if (closed || !encoder || !ctx) return;

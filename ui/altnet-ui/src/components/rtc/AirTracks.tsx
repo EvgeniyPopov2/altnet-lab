@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { airRequest } from "../../core/rtc/contactAir";
 import { captureTrack, qualityFPS, receiverFormats, TrackDisplay, trackFormats, type TrackFormat, type TrackSource, type TrackSnapshot } from "../../core/rtc/airTrackMedia";
 
+const reasons:Record<string,string>={
+  latency:"Долгий отклик", speed:"Мало запаса скорости", receiver:"Собеседник не успевает принимать видео",
+  delivery:"Кадры приходят с задержкой", voice:"Защищаем звук от пауз", queue:"Кадры ждут отправки",
+  credit:"Ждём подтверждения доставки", device:"Высокая нагрузка на устройство", recover:"Восстанавливаем качество"
+};
+
 function storedFormat(key:string,fallback:TrackFormat):TrackFormat {
   try {
     const saved=localStorage.getItem(key);
@@ -21,6 +27,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
   }
   const [source,setSource]=useState<TrackSource|null>(null);
   const [level,setLevel]=useState(0);
+  const [reason,setReason]=useState("");
   const [actualFormat,setActualFormat]=useState<TrackFormat|null>(null);
   const [error,setError]=useState("");
   const local=useRef<ReturnType<typeof captureTrack>|null>(null);
@@ -50,7 +57,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
         const s=await airRequest<TrackSnapshot>("airTrackPoll",{room,formats:accepted,busy,spatial:true,reserveFeedback:true});
         if(ended) return;
         if(!nativeSeen){nativeSeen=true;setFormats(supported);setNative(s.capture??{camera:false,screen:false});}
-        if(observedId && observed===local.current && s.local?.id===observedId && !s.pending) {setActualFormat(s.local.format);setLevel(s.level??0);}
+        if(observedId && observed===local.current && s.local?.id===observedId && !s.pending) {setActualFormat(s.local.format);setLevel(s.level??0);setReason(s.qualityReason??"");}
         if(observedId && observed===local.current && s.local?.id!==observedId){
           stop();if(s.error)setError(s.error);
         }
@@ -110,7 +117,7 @@ export default function AirTracks({room,names,connected,camera,device}:{room:str
     </div>}
     {source && !actualFormat && <small role="status">Согласуем передачу с участниками…</small>}
     {source && actualFormat && actualFormat!==format && <small role="status">Общий режим участников · {trackFormats[actualFormat][1]}p · {trackFormats[actualFormat][2]} кадров/с</small>}
-    {source && actualFormat && level>0 && <small role="status">Качество снижено · {mode && mode[1]+"p · "}до {mode?.[2]??Math.min(trackFormats[actualFormat][2],qualityFPS[level])} кадров/с</small>}
+    {source && actualFormat && level>0 && <small role="status">{reasons[reason]??"Качество снижено"} · {mode && mode[1]+"p · "}до {mode?.[2]??Math.min(trackFormats[actualFormat][2],qualityFPS[level])} кадров/с</small>}
     {error&&<p role="alert">{error}</p>}
   </>;
 }

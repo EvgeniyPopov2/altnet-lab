@@ -113,7 +113,7 @@ def worker(settings):
     previous = -1
     pacer = FramePacer()
     active_level = None
-    level = 0
+    level = extra[1] if len(extra)>1 else 0
     encoder = graph = None
     key = True
     with av.open(source, format=kind, options=options) as capture:
@@ -179,7 +179,7 @@ async def run(tracks, desc, geometry, camera, device, max_frame, approved_screen
             options = {k.lstrip("-"):v for k,v in options.items()}
         if tracks.local is not desc:
             return
-        settings = json.dumps([geometry,kind,source,options,max_frame,modes])
+        settings = json.dumps([geometry,kind,source,options,max_frame,modes,tracks.quality.level])
         proc = await asyncio.create_subprocess_exec(sys.executable,"-IB",str(Path(__file__).resolve()),settings,
             stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
         try:

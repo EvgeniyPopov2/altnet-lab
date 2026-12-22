@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import ctypes
+from contextlib import suppress
 import hashlib
 import ipaddress
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import runpy
 import sys
+import stat
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -34,7 +36,7 @@ def via_tor(uri):
     return uri.startswith("onion://")
 
 
-def peer(uri):
+def peer(uri, *, operator=False):
     if not isinstance(uri, str) or len(uri) > 160:
         raise ValueError("Некорректная точка входа.")
     onion = re.fullmatch(r"onion://([a-z2-7]{56})\.onion:17907\?key=([a-f0-9]{64})", uri)
@@ -47,6 +49,10 @@ def peer(uri):
     if not match:
         raise ValueError("Для входа нужен TLS-пир с закреплённым ключом.")
     address = ipaddress.ip_address(match[1].strip("[]"))
+    if operator and any(address in ipaddress.ip_network(cidr) for cidr in
+                        ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","fc00::/7")):
+        host = str(address) if address.version == 4 else f"[{address}]"
+        return f"tls://{host}:{PORT}?key={match[2]}"
     if (not address.is_global or address.is_reserved or address.is_multicast or
             (address.version == 6 and (address not in ipaddress.ip_network("2000::/3")
                                        or address.sixtofour or address.teredo))):
@@ -158,14 +164,15 @@ class Transport:
         self.tickets = {}
 
     def destination(self, uri, *, authenticated=False):
-        peer(uri)
+        if uri not in getattr(self, 'operator', ()):
+            peer(uri)
         if not via_tor(uri):
             return uri
         # Yggdrasil 0.4 передаёт имя службе SOCKS и включает TLS и проверку ключа.
         isolation = self.onion.user.decode("ascii") + ":x@" if authenticated else ""
         return f"socks://{isolation}127.0.0.1:{self.proxy_port}/" + uri[len("onion://"):]
 
-    async def update(self, entries, *, warm_entry=None):
+    async def update(self, entries, *, warm_entry=None, detached=False, managed=False):
         if self.process and self.process.returncode is None and self.entries == entries:
             proxy=self.onion
             if not proxy or not proxy.tickets or not (proxy.renew_cold or (proxy.cold_path and proxy.cold_path.lost_lease())):
@@ -196,15 +203,18 @@ class Transport:
         self.directory = tempfile.TemporaryDirectory(prefix="altnet-invite-")
         if len(entries) > LIMIT or any(via_tor(entry) != via_tor(entries[0]) for entry in entries):
             raise ValueError("Некорректная комбинация точек входа.")
+        self.operator = installed_peers() if detached or managed else ()
         for entry in entries:
-            peer(entry)
+            if entry not in self.operator:
+                peer(entry)
         if via_tor(entries[0]):
             proxy = runpy.run_path(str(Path(__file__).with_name("onion_proxy.py")))
             self.onion = proxy["OnionProxy"](entries)
             self.onion.tickets = self.tickets
             self.proxy_port = await self.onion.start()
         worker_entries = [warm_entry] if warm_entry is not None else entries
-        self.config = dict(IfName="none", Listen=[], Peers=[local, *(self.destination(e, authenticated=True) for e in worker_entries)], InterfacePeers={},
+        self.local = local
+        self.config = dict(IfName="none", Listen=[], Peers=[*(() if detached else (local,)), *(self.destination(e, authenticated=True) for e in worker_entries)], InterfacePeers={},
                       AdminListen="unix://" + self.directory.name + "/admin.sock",
                       MulticastInterfaces=[], NodeInfoPrivacy=True)
         if self.onion:
@@ -335,9 +345,9 @@ class Transport:
             # Once incoming bytes arrive the check above suppresses all probes.
             self.call_retry_at = time.monotonic() + (6 if paced else 25)
 
-    async def connected(self):
+    async def read_peers(self):
         if not self.directory:
-            return []
+            return {}
         writer = None
         try:
             reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(self.directory.name + "/admin.sock"), 1)
@@ -355,16 +365,29 @@ class Transport:
                         break
                     except ValueError:
                         pass
-            rows = json.loads(data)["response"]["peers"]
-            rows = rows.values() if isinstance(rows, dict) else rows
-            return [uri for uri in self.entries if any(
-                row.get("key") == uri.rsplit("=", 1)[1] and row.get("remote", "").split("?")[0] == self.destination(uri).split("?")[0]
-                for row in rows)]
+            result = json.loads(data)
+            return result.get("response") or {}
         except (OSError, ValueError, KeyError, asyncio.TimeoutError):
-            return []
+            return {}
         finally:
             if writer:
                 writer.close()
+
+    async def peers(self):
+        rows = (await asyncio.wait_for(self.read_peers(), 2)).get("peers", [])
+        return list(rows.values()) if isinstance(rows, dict) else rows
+
+    def match(self, rows, uri):
+        remote = (uri if uri == getattr(self, "local", None) else self.destination(uri)).split("?")[0]
+        return next((row for row in rows if row.get("key") == uri.rsplit("=", 1)[1]
+                     and row.get("remote", "").split("?")[0] == remote), None)
+
+    async def connected(self):
+        try:
+            rows = await self.peers()
+            return [uri for uri in self.entries if self.match(rows, uri) is not None]
+        except asyncio.TimeoutError:
+            return []
 
     async def stop_worker(self, grace=3):
         if self.process and self.process.returncode is None:
@@ -396,10 +419,245 @@ class Transport:
         self.entries = []
 
 
+
+def installed_peers():
+    """Only operator-provisioned pins, never a fetched directory or the invitation export."""
+    try:
+        parent = ENTRIES.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or parent.st_uid or parent.st_mode & 0o022:
+            return []
+        fd = os.open(ENTRIES / "peers.json", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o022:
+                return []
+            raw = source.read(4097)
+        values = json.loads(raw) if len(raw) <= 4096 else []
+        if not isinstance(values, list) or len(values) > LIMIT:
+            return []
+        rows = [peer(value, operator=True) for value in values]
+        if any(map(via_tor, rows)):
+            return []
+        return list(dict.fromkeys(rows))
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return []
+
+
+def separate(a, b):
+    def network(uri):
+        ip = ipaddress.ip_address(urlsplit(uri).hostname)
+        return ipaddress.ip_network((ip, 24 if ip.version == 4 else 48), strict=False)
+    return a.rsplit("=", 1)[1] != b.rsplit("=", 1)[1] and network(a) != network(b)
+
+
+async def socket_metrics(worker, uri):
+    """Linux SRTT for the pinned worker socket only. No extra network probes."""
+    if not worker.process or worker.process.returncode is not None:
+        return None
+    address = urlsplit(uri)
+    process = None
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "/usr/bin/ss", "-Hntip", "dst", address.hostname, "dport", "=", str(address.port),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        result, _ = await asyncio.wait_for(process.communicate(), .5)
+        for block in re.split(rb"\n(?=\S)", result):
+            if ("pid=%d," % worker.process.pid).encode() in block:
+                found = re.search(rb"\brtt:(\d+(?:\.\d+)?)/", block)
+                if found:
+                    # Only use kernel delivery samples which were not paced
+                    # by the application. Never treat a link estimate as HD.
+                    rate = re.search(rb"\bdelivery_rate (\d+(?:\.\d+)?)([KMGT]?)bps", block)
+                    kbps = None
+                    if rate and b"app_limited" not in block:
+                        kbps = float(rate[1])*1000**(b" KMGT".index(rate[2] or b" ")-1)
+                    return max(.1, float(found[1])), kbps
+    except (OSError, ValueError, asyncio.TimeoutError):
+        pass
+    finally:
+        if process and process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+    return None
+
+
+class DirectPath:
+    def __init__(self, uri):
+        self.uri, self.worker = uri, Transport()
+        self.started = time.monotonic()
+        self.online = self.attached = False
+        self.failures = self.local_misses = 0
+        self.rtt = self.rate = self.handshake = self.previous = None
+        self.next_rtt = self.rate_at = 0
+
+    def observe(self, row, now):
+        data = sum(int(row.get(field, 0)) for field in ("bytes_recvd", "bytes_sent"))
+        if self.previous:
+            elapsed, size = now-self.previous[0], data-self.previous[1]
+            # Idle keep-alives tell us nothing about available throughput.
+            if size >= 16384 and elapsed > .05:
+                rate = 8*size/elapsed/1000
+                self.rate = rate if self.rate is None else .7*self.rate+.3*rate
+                self.rate_at = now
+        if now-self.rate_at > 45:
+            self.rate = None
+        self.previous = (now, data)
+
+    def cost(self):
+        # Milliseconds for a representative video burst, with a neutral
+        # prior when the route has never carried application data.
+        latency = self.rtt if self.rtt is not None else min(600, self.handshake or 300)
+        return latency + 256000/max(64, self.rate or 2000)
+
+    async def sample(self):
+        try:
+            rows = await self.worker.peers()
+        except asyncio.TimeoutError:
+            rows = []
+        row = self.worker.match(rows, self.uri)
+        now = time.monotonic()
+        self.online = row is not None
+        self.attached = self.online and self.worker.match(rows, self.worker.local) is not None
+        self.local_misses = 0 if self.attached else self.local_misses+1
+        if not self.online:
+            self.failures += 1
+            self.previous = None
+            return
+        self.failures = 0
+        if self.handshake is None:
+            self.handshake = (now-self.started)*1000
+        self.observe(row, now)
+        if now >= self.next_rtt:
+            self.next_rtt = now+12
+            metrics = await socket_metrics(self.worker, self.uri)
+            if metrics:
+                sample, rate = metrics
+                if rate and self.rate is None:
+                    self.rate, self.rate_at = rate, now
+                self.rtt = sample if self.rtt is None else .65*self.rtt+.35*sample
+
+    async def attach(self):
+        # Ubuntu Yggdrasil 0.4 has a read-only admin socket. Keep the
+        # authenticated standby and the old primary until both pins of a
+        # new linked worker are confirmed. Never change system peers.
+        linked = Transport()
+        try:
+            await linked.update([self.uri], managed=True)
+            for _ in range(25):
+                await asyncio.sleep(.1)
+                rows = await linked.peers()
+                if linked.match(rows, self.uri) and linked.match(rows, linked.local):
+                    self.worker, linked = linked, self.worker
+                    self.previous = None
+                    self.attached = self.online = True
+                    self.local_misses = 0
+                    self.next_rtt = 0
+                    return True
+            return False
+        finally:
+            await linked.close()
+
+
+class FastPool:
+    """Only the chosen ephemeral worker has a link to this device's Yggdrasil."""
+    def __init__(self, entries):
+        self.entries = tuple(entries)
+        self.paths, self.cooldown = {}, {}
+        self.active = self.job = None
+        self.generation = self.switched = self.wins = 0
+        self.busy = False
+        self.challenger = None
+
+    def report(self):
+        active = self.active
+        online = [p for p in self.paths.values() if p.online]
+        ready = bool(active and active.attached)
+        spare = ready and any(p is not active and separate(active.uri, p.uri) for p in online)
+        return dict(total=len(self.entries), online=len(online), ready=ready, backup=spare,
+                    shared=ready and not spare and len(online)>1,
+                    rtt=max(1, round(active.rtt)) if ready and active.rtt else None,
+                    kbps=round(active.rate) if ready and active.rate else None)
+
+    async def drop(self, path, failed=True):
+        if path is self.active:
+            self.active = None
+            self.generation += 1
+        self.cooldown[path.uri] = time.monotonic() + (12 if failed else 2)
+        await path.worker.close()
+        self.paths.pop(path.uri, None)
+
+    async def step(self):
+        now = time.monotonic()
+        first = next(iter(self.paths), self.entries[0])
+        candidates = sorted(self.entries, key=lambda uri:0 if uri == first else 1 if separate(first, uri) else 2)
+        for uri in candidates:
+            if len(self.paths) >= 2:
+                break
+            if uri in self.paths or now < self.cooldown.get(uri, 0):
+                continue
+            if self.paths and next(iter(self.paths)).split('?key=')[1] == uri.split('?key=')[1]:
+                continue
+            path = self.paths[uri] = DirectPath(uri)
+            try:
+                await path.worker.update([uri], detached=True)
+            except (OSError, ValueError):
+                await self.drop(path)
+        # One unavailable local admin socket cannot block sampling the other.
+        await asyncio.gather(*(p.sample() for p in self.paths.values()))
+        candidates = sorted((p for p in self.paths.values() if p.online and p is not self.active),
+                            key=lambda p:p.cost())
+        old = self.active
+        if candidates:
+            best = candidates[0]
+            better = bool(old and old.attached and not self.busy and now-self.switched > 30
+                          and best.rtt and old.rtt and best.cost() < .65*old.cost())
+            self.wins = (self.wins+1 if self.challenger is best else 1) if better else 0
+            self.challenger = best
+            if not old or old.failures >= 2 or old.local_misses >= 2 or self.wins >= 4:
+                # A switch for a small improvement must not interrupt
+                # media which started while the new worker was starting.
+                if await best.attach():
+                    if better and self.busy:
+                        await self.drop(best, failed=False)
+                        return
+                    self.active, self.switched, self.wins = best, now, 0
+                    self.generation += 1
+                    if old:
+                        await self.drop(old, failed=not old.online)
+                else:
+                    await self.drop(best)
+        else:
+            self.wins = 0
+        for path in list(self.paths.values()):
+            if path is self.active and path.online and not path.attached and path.local_misses >= 2:
+                if not await path.attach():
+                    await self.drop(path)
+            elif not path.online and path.failures >= 3 and now-path.started > 8:
+                await self.drop(path)
+
+    async def run(self):
+        while True:
+            try:
+                await self.step()
+            except (OSError, ValueError, asyncio.TimeoutError):
+                await asyncio.sleep(1)
+            await asyncio.sleep(1 if self.active else .25 if self.paths else 2)
+
+    async def close(self):
+        if self.job:
+            self.job.cancel()
+            await asyncio.gather(self.job, return_exceptions=True)
+        await asyncio.gather(*(p.worker.close() for p in self.paths.values()))
+        self.paths.clear()
+        self.active = None
+
+
 class CallRoutes:
     """Резерв одного принятого звонка. Профиль владеет обоими маршрутами."""
 
     def __init__(self):
+        self.fast = None
         self.current = Transport()
         self.reserve = None
         self.warm_after = 0
@@ -417,6 +675,8 @@ class CallRoutes:
             return await path.remember(urlsplit(entry).hostname.encode("ascii"))
 
     async def restore_saved(self):
+        if self.fast:
+            return bool(await self.connected())
         if not self.current.onion or not self.current.process:
             return False
         self.restoring_saved = True
@@ -432,6 +692,20 @@ class CallRoutes:
             await reserve.close()
 
     async def update(self, entries):
+        if len(entries) > LIMIT or len(set(map(via_tor, entries))) > 1:
+            raise ValueError("Разные способы входа нельзя объединять.")
+        if self.fast and (self.fast.entries != tuple(entries) or self.fast.job.done()):
+            await self.fast.close()
+            self.fast = None
+        if entries and not via_tor(entries[0]):
+            if not self.fast:
+                operator = installed_peers()
+                pins = list(dict.fromkeys(uri if uri in operator else peer(uri) for uri in entries))
+                await self.release_reserve()
+                await self.current.close()
+                self.fast = FastPool(pins)
+                self.fast.job = asyncio.create_task(self.fast.run())
+            return
         if entries != self.current.entries:
             await self.release_reserve()
             self.warm_after = 0
@@ -439,6 +713,9 @@ class CallRoutes:
         await self.current.update(entries)
 
     async def connected(self):
+        if self.fast:
+            path = self.fast.active
+            return [path.uri] if path and path.attached else []
         return await self.current.connected()
 
     def last_guard_return(self):
@@ -573,6 +850,9 @@ class CallRoutes:
         await spare.recover_call(waiting or not matched, paced=True, rearming=connected and not matched)
 
     async def close(self):
+        if self.fast:
+            await self.fast.close()
+            self.fast = None
         await self.release_reserve()
         await self.current.close()
 

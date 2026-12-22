@@ -137,6 +137,7 @@ class Quality:
     """Частые перегрузки снижают бюджет быстро, устойчивый запас возвращает его по ступени."""
     def __init__(self):
         self.level = 0
+        self.reason = ""
         self.last_change = self.last_pressure = time.monotonic()
         self.since = None
 
@@ -385,6 +386,7 @@ class Tracks:
         status={"format":desc["format"],"pending":desc is self.opening}
         if desc["v"]>=2:
             status["modes"]=spatial_modes(desc["format"],desc["v"])
+            status["level"]=self.quality.level
         return status
 
     def start(self, source, fmt, pending=None, version=1):
@@ -397,6 +399,10 @@ class Tracks:
         check(0 < len(targets) <= 7 and all(m and self.lobby.known[p["id"]][0] == p for p,m in targets))
         self.opening=None
         self.quality = Quality()
+        if version >= 2 and getattr(self.lobby, "survey", None):
+            start = self.lobby.survey.estimate([p["id"] for p,_ in targets], spatial_modes(fmt, version))
+            self.quality.level = start.get("level", 0)
+            self.quality.reason = start.get("reason", "")
         self.previous_busy = -10.
         self.local, self.room, self.last_stamp, self.error = desc, self.lobby.room, -1, ""
         for peer, member in targets:
@@ -644,6 +650,10 @@ class Tracks:
                              and (now>=q.pressure_until or q.pressure_reason in ("credit","queue"))
                              for q in self.targets.values()))
         level = self.quality.observe(bool(reason), now,recovered)
+        if level and reason:
+            self.quality.reason = reason
+        elif level < previous:
+            self.quality.reason = "recover" if level else ""
         if level > previous:
             # Пропускаем уже устаревшие дельты. Новая ступень начинается с опорного кадра.
             for queue in self.targets.values():
@@ -758,5 +768,5 @@ class Tracks:
                     batch.append({"ms": stamp, "data": base64.b64encode(data).decode("ascii")})
                 self.stages["panel"] += len(batch)
                 frames[who] = {"track": desc, "frames": batch}
-        return {"local": self.local or self.opening, "pending": self.opening is not None, "level": self.quality.level, "tracks": frames, "error": self.error}
+        return {"local": self.local or self.opening, "pending": self.opening is not None, "level": self.quality.level, "qualityReason": self.quality.reason, "tracks": frames, "error": self.error}
 

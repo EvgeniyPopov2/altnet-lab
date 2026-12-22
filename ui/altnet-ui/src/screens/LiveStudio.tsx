@@ -3,11 +3,11 @@ import {Antenna,Camera,Eye,Maximize2,Mic,MicOff,MonitorUp,Radio,ShieldCheck,Squa
 import {accountService,type ContactPreview,type ProfileView} from "../core/identity/accountService";
 import type {Channel,Peer} from "../core/communities/rooms";
 import type {Screening,CinemaEdit} from "../core/communities/cinema";
-import {airRequest} from "../core/rtc/contactAir";
+import {airRequest,type FastPeers} from "../core/rtc/contactAir";
 import {TrackDisplay,trackFormats,type TrackFormat,type TrackSource,type Packet} from "../core/rtc/airTrackMedia";
 import "./liveStudio.css";
 
-type Status={mic:boolean;audio:boolean;video:boolean;level:number|null;gpu:boolean;error?:string;
+type Status={peers?:FastPeers;entryTor?:boolean;mic:boolean;audio:boolean;video:boolean;level:number|null;gpu:boolean;error?:string;
   relay?:{branches:number;slots:number;only:boolean;assigned:boolean;indirect:boolean;capacity:number;waiting:number;prepared?:number;switched?:number;available?:number;reason?:string};
   viewers:{id:string;indirect?:boolean;level:number|null;fps:number;kbps:number;audio:boolean}[]};
 type Props={owner:ProfileView;tag:string;channel:Channel;leader:boolean;host:ContactPreview;device?:string;
@@ -148,8 +148,11 @@ export default function LiveStudio({owner,tag,channel,leader,host,device,members
   return <section className={"live-studio"+(running?" live-running":"")} ref={stage} data-live-panel>
     <div className="live-head"><span className="live-chip"><Radio/>{status?.video?"В эфире":"Студия"}</span>
       <div><strong>{b.title}</strong><small>{host.callsign} · {b.source==="camera"?"Камера":"Экран"} · {film?.audience?.closed?"По приглашению":"Канал"}</small></div>
-      <span className="live-route" title="Быстрый профиль · Yggdrasil"><ShieldCheck/>Yggdrasil</span>
+      <span className="live-route" title="Быстрый профиль"><ShieldCheck/>{status?.entryTor?"Yggdrasil через Tor":running&&status?"Yggdrasil":"Быстрый профиль"}</span>
     </div>
+    {running && status?.peers && <small className="live-peers">Пиры {status.peers.online} / {status.peers.total}
+      {status.peers.rtt ? " · до пира "+status.peers.rtt+" мс" : ""}
+      {status.peers.backup?" · Резерв в другой подсети":status.peers.shared?" · Пиры в одной подсети":" · Нет готового резерва"}</small>}
     {!leader&&b.distributed&&!running&&<div className="live-share">
       <label>Помощь зрителям <select aria-label="Раздача потока" disabled={opening} value={slots}
         onChange={e=>{share(Number(e.target.value));relayOnly(false);}}>

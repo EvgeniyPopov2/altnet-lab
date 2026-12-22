@@ -782,6 +782,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         lobby.wakes={"contact":wake}
         lobby.session=SimpleNamespace(room=None)
         self.links.saved=("signed",)
+        self.links.next_discovery=float("inf")  # Do not read the host machine’s configured peers.
         self.links.transport=SimpleNamespace(update=AsyncMock(),restore_saved=AsyncMock(side_effect=[False,True]),
                                               recover_call=AsyncMock())
         await lobby_api.advance_call(lobby,"waiting")

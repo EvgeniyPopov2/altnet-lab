@@ -91,6 +91,8 @@ class Links:
         self.transport = bootstrap["CallRoutes"]()
         stored=self.mail.get(CACHE,"current") or {}
         self.saved=tuple(self.permitted(stored.get("entries",())))
+        self.operator = []
+        self.next_discovery = 0
         self.ticket_check=0
         self.load_tickets(stored)
         self.next_restore = 0
@@ -201,17 +203,36 @@ class Links:
             await self.remember_routes(known)
         return self.mail.get(CACHE,"current") or stored
 
+    def direct_entries(self, entries):
+        # A saved onion route (including revoked grants) must never be
+        # converted into a public dial on error or at the next unlock.
+        if any(map(bootstrap["via_tor"], entries)):
+            return list(entries)
+        if time.monotonic() >= self.next_discovery:
+            self.operator = bootstrap["installed_peers"]()
+            self.next_discovery = time.monotonic()+30
+        return list(dict.fromkeys([*entries, *self.operator]))[:bootstrap["LIMIT"]]
+
     async def restore_transport(self, *, pending_call=False):
         """Продвигаем сохранённое подключение и при закрытой панели контактов."""
         now = time.monotonic()
-        if not self.saved or now < self.next_restore or (self.lobby.room and not pending_call):
+        if now < self.next_restore or (self.lobby.room and not pending_call):
             return
         self.next_restore = now + .75
         guest = self.mail.get(GUEST, "current")
         if guest and not guest.get("joined"):
+            self.next_restore = now+3
             return
+        stored = (self.mail.get(CACHE, "current") or {}).get("entries", [])
+        if any(bootstrap["via_tor"](e) for e in stored):
+            entries = [e for e in self.saved if bootstrap["via_tor"](e)]
+        else:
+            entries = self.direct_entries(self.saved)
         try:
-            await self.transport.update(list(self.saved))
+            await self.transport.update(entries)
+            if not entries:
+                self.next_restore = now+8
+                return
             if await self.transport.restore_saved():
                 if now >= self.ticket_check and any(bootstrap["via_tor"](entry) for entry in self.saved):
                     await self.remember_routes(await self.transport.connected())
@@ -373,8 +394,10 @@ class Links:
         mixed = [e for e in entries if bootstrap["via_tor"](e)]
         permitted = self.permitted(entries)
         guest_blocked = bool(guest and any(e not in permitted for e in guest.get("entries", [])))
-        entries = permitted
-        entries = [uri for uri in entries if bootstrap["via_tor"](uri) == bootstrap["via_tor"](entries[0])][:4]
+        onion = bool(entries and bootstrap["via_tor"](entries[0]))
+        entries = [] if guest_blocked else [uri for uri in permitted if bootstrap["via_tor"](uri) == onion][:4]
+        if not onion and not (guest or {}).get("entries"):
+            entries = self.direct_entries(entries)
         transport_error = False
         try:
             await self.transport.update(entries)
@@ -384,6 +407,8 @@ class Links:
             self.check_peers_at = time.monotonic() + 30
             await self.refresh_peers(stored)
         status={"mixedAccess": "allowed" if self.permitted(mixed) else "blocked"} if mixed else {}
+        if self.transport.fast:
+            status["peers"] = self.transport.fast.report()
         if entries and bootstrap["via_tor"](entries[0]):
             status["entryRoute"] = "tor"
             wanted = tuple(entries)

@@ -363,7 +363,11 @@ class Live:
         while q.frames and len(frames) < 6:
             stamp, data = q.pop()
             frames.append({"ms":stamp, "data":base64.b64encode(data).decode("ascii")})
+        links = getattr(self.lobby, "links", None)
+        transport = links.transport if links else None
         return {"frames":frames, "mic":bool(self.mic), "error":self.error,
+                "entryTor":bool(transport and transport.current.onion),
+                "peers":transport.fast.report() if transport and transport.fast else None,
                 "audio":bool(self.mic) if self.host else "audio" in self.connected and not self.silent,
                 "video":self.preview.level is not None if self.host else "video" in self.connected,
                 "gpu":any(self.engines.values()), "level":self.preview.level,
