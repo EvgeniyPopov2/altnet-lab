@@ -196,6 +196,8 @@ function replicaTransaction(guard){
   };
   return {
     getItem(name){
+      // Чтение только зашифрованных слотов анимаций. Запись через этот интерфейс запрещена.
+      if(/^altnet\.motion\.v1\.[a-f0-9]{64}\.(?:[0-9]|1[0-9]|2[0-3])$/.test(name))return access(name);
       if(part(name))return parts.get(name)??access(name);
       if(key===undefined){key=name;prior=access(name);}
       requireState(key===name&&access(name)===prior);

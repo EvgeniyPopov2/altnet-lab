@@ -168,7 +168,7 @@ async def main(stack):
         data=base64.b64decode(req["data"],validate=True)
         if req["scan"]:
             if cfg.get("media"):
-                assert key in ("voice","gif","animated","transcribe") or fast and key=="circle"
+                assert key in ("png","voice","gif","animated","transcribe") or fast and key=="circle"
             else:
                 assert n in ((0,3) if delivery else (0,2)) and key=="txt"
             scanner=lib["app"]/"Browser/altnet-linux/document_cdr.py"
@@ -184,7 +184,9 @@ async def main(stack):
                 else:
                     from PIL import Image
                     import io
-                    with Image.open(io.BytesIO(clean.stdout)) as gif:assert gif.n_frames>1
+                    with Image.open(io.BytesIO(clean.stdout)) as image:
+                        if key=="png":assert image.format=="PNG" and image.size==(80,80)
+                        else:assert image.n_frames>1
                 subprocess.run(["ffmpeg","-v","error","-xerror","-i","pipe:0","-f","null","-"],input=clean.stdout,check=True,timeout=20)
             calls.append("scan" if not cfg.get("media") else "local-"+key)
             return clean.stdout
@@ -266,7 +268,7 @@ async def main(stack):
                         return enc(subprocess.check_output(["ffmpeg","-v","error",*args.split(), "pipe:1"],input=data,timeout=25))
                     say=subprocess.check_output(["espeak-ng","-v","ru","-s","132","--stdout","добрый день. сегодня хорошая погода. Москва. Санкт Петербург. раз, два, три, четыре, пять."],timeout=10)
                     gif=sample("-f lavfi -i testsrc=s=80x80:r=6 -t 1 -f gif")
-                    samples=dict(voice=sample("-i pipe:0 -metadata title=fixture-private -c:a libopus -f ogg",say),gif=gif,animated=gif)
+                    samples=dict(png=sample("-f lavfi -i testsrc=s=80x80:r=1 -frames:v 1 -threads 1 -c:v png -f image2pipe"),voice=sample("-i pipe:0 -metadata title=fixture-private -c:a libopus -f ogg",say),gif=gif,animated=gif)
                     if fast:samples["circle"]=sample("-f lavfi -i testsrc2=s=320x240:r=24 -f lavfi -i sine -t 1 -c:a libopus -c:v libvpx -metadata title=fixture-private -f webm")
                     message["samples"]=samples
             else:

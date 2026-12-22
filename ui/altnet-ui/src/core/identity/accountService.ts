@@ -1092,8 +1092,14 @@ export class AccountService {
     return work;
   }
   private anonymousViews:Shelf["history"]=[];
-  // Данные библиотеки хранятся отдельно от истории и никогда не участвуют
-  // в синхронизации диалогов. Ключ слота привязан к профилю и устройству.
+  async sharedArtwork(profile:Profile,by:string,id:string){
+    const signal=this.begin();
+    const replica=await this.replica(this.requireLive(),profile,signal);
+    const file=await replica.library.open(by,id);
+    replica.check();
+    return file;
+  }
+  // Передача другим устройствам требует отдельного разрешения на обоих концах.
   async motionShelf(profile:Profile,change?:import("./motionShelf").MotionChange){
     checkProfile(profile);
     const signal=this.begin();
@@ -1104,7 +1110,12 @@ export class AccountService {
         if(this.requireLive().session!==session||this.syncProfile()!==profile)throw Error(closed);
       };
       check();
-      return editMotion(session,profile,window.localStorage,check,change);
+      const rows=await editMotion(session,profile,this.spaceStore??window.localStorage,check,change);
+      if(change){
+        const replica=await this.replica(this.requireLive(),profile,signal);
+        if(replica.s.library)await this.deviceSpace(profile,s=>{check();s.libraryRev=++s.clock;});
+      }
+      return rows;
     };
     const work=this.shelfWrites.then(update);
     this.shelfWrites=work.then(()=>{},()=>{});

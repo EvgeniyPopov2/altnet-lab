@@ -78,18 +78,23 @@ export function enqueue(s:Space,origin:string,to:Pair,action:Action,id=random())
   requireValue(authorized(lines,true,event),"Ответьте с исходного устройства или отправьте новое сообщение.");
   write(s,{origin,contact:to.contact,device:to.device,sent:true,ack:false,event});
 }
-export type Moment={issued:number;status:string;story:string};
+export type StoryAsset={id:string;kind:"png"|"circle"};
+export type Moment={issued:number;status:string;story:string;asset?:StoryAsset};
 export type Moments=Record<string,Moment>;
 const day=86400000;
 export const momentKey=(p:Pair,mine:boolean)=>(mine?"s":"r")+":"+p.contact+":"+p.device;
 function checkMoment(value:Moment,now:number){
-  fields(value,["issued","status","story"]);
+  fields(value,["issued","status","story",...("asset" in value?["asset"]:[])]);
+  if("asset" in value){
+    fields(value.asset,["id","kind"]);
+    requireValue(validId(value.asset.id as string)&&(value.asset.kind==="png"||value.asset.kind==="circle"),fail);
+  }
   requireValue(seq(value.issued)&&value.issued<=now+60000&&typeof value.status==="string"&&value.status.length<=64&&
     typeof value.story==="string"&&value.story.length<=500&&!/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(value.status+value.story),fail);
 }
-export function shareMoment(s:Space,to:Pair,status:string,story:string){
+export function shareMoment(s:Space,to:Pair,status:string,story:string,asset?:StoryAsset){
   const k=momentKey(to,true),now=Date.now();
-  const value={issued:Math.max(now,(s.moments?.[k]?.issued??0)+1),status:status.trim(),story:story.trim()};
+  const value={issued:Math.max(now,(s.moments?.[k]?.issued??0)+1),status:status.trim(),story:story.trim(),...(asset?{asset}:{})};
   checkMoment(value,now);
   (s.moments??={})[k]=value;
 }

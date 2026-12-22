@@ -3,6 +3,8 @@ import MotionLibrary from "./MotionLibrary";
 import {mediaNames,isMedia,type MediaKind} from "../../core/identity/messageMedia";
 import "./messagesMedia.css";
 import MessageRecorder from "./MessageRecorder";
+import SharedArt from "./SharedArt";
+import PackTransfer from "./PackTransfer";
 import PersonalStickers from "./PersonalStickers";
 import DirectChat from "./DirectChat";
 import {stageHtml} from "../../core/sites/stage";
@@ -303,6 +305,11 @@ export function TransferList({profile,issuer,device,helper,scope="dm",automatic=
     {record&&!channel&&!picked&&<>
       <div className="dm-clips"><MessageRecorder profile={profile} busy={!!busy} pick={attach}/>
         <MotionLibrary profile={profile} busy={!!busy} pick={attach}/></div>
+      <SharedArt profile={profile} busy={!!busy} pick={(file,kind)=>{
+        if(kind==="png"){pick(file);setMedia(undefined);write("Стикер");}
+        else attach(file,mediaNames[kind],kind);
+      }}/>
+      <PackTransfer profile={profile} issuer={issuer} device={device} busy={!!busy}/>
       <PersonalStickers busy={!!busy} profile={profile} pick={file=>{pick(file);write("Стикер");}}/>
     </>}
     <details className="dm-extra" open={!record||undefined}><summary>Условия передачи и потоковое видео</summary>

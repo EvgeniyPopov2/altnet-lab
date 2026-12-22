@@ -3,7 +3,8 @@ import {CircleDashed,ArrowUp,CheckCheck,Clock3,Forward,Pin,Reply,Search,Settings
 import {accountService,type Profile} from "../../core/identity/accountService";
 import {helperDevices} from "../../core/identity/fileTransfer";
 import {momentKey,defaults,channel,timeline,reactions,stickers,type Pair,type Preferences,type Action} from "../../core/identity/dialog";
-import {publishStory,configure,post,wakeDialog} from "../../core/identity/dialogSync";
+import {StoryCard,StoryEditor} from "./Story";
+import {configure,post,wakeDialog} from "../../core/identity/dialogSync";
 import {catalog} from "../../core/identity/stickerCatalog";
 import {useReplica} from "./useReplica";
 
@@ -44,7 +45,7 @@ export default function DirectChat({profile,to,name}:{profile:Profile;to:Pair;na
   const prefs=data?.preferences[to.contact]??defaults();
   const [clock,refresh]=useState(Date.now);
   const own=data?.moments[momentKey(to,true)],incoming=data?.moments[momentKey(to,false)];
-  const moment=incoming&&incoming.issued+86400000>clock&&(incoming.status||incoming.story)?incoming:undefined;
+  const moment=incoming&&incoming.issued+86400000>clock&&(incoming.asset||incoming.status||incoming.story)?incoming:undefined;
   const mine=own&&own.issued+86400000>clock?own:undefined;
   useEffect(()=>{
     const next=Math.min(mine?.issued??Infinity,moment?.issued??Infinity)+86400000;
@@ -84,12 +85,6 @@ export default function DirectChat({profile,to,name}:{profile:Profile;to:Pair;na
     if(ok){if(!art)setDraft("");select(undefined);show("");toggle("");bottom.current=true;search("");onlyPins(false);}
     wait(false);submitting.current=false;
   }
-  async function share(status:string,story:string){
-    try{
-      await publishStory(profile,to,status,story);
-      show("");hint(status||story?"Обновление в очереди · 24 часа":"Очистка в очереди");
-    }catch{hint("Проверьте длину статуса и истории.");}
-  }
   const flip=(tab:string)=>show(panel===tab?"":tab);
   return <div className="dm-live" data-motion={prefs.motion}>
     <div className="dm-tools">
@@ -98,19 +93,8 @@ export default function DirectChat({profile,to,name}:{profile:Profile;to:Pair;na
       <button type="button" aria-pressed={pins} title="Закреплённые" onClick={()=>onlyPins(!pins)}><Pin size={16}/>{prefs.pins.length}</button>
       <button type="button" title="Настройки диалога" aria-expanded={panel==="settings"} onClick={()=>flip("settings")}><Settings2 size={17}/></button>
     </div>
-    {moment&&<details className="dm-story"><summary><CircleDashed size={16}/> {name} · {moment.status||"История"}</summary>
-      <p dir="auto">{moment.story}</p><small>До {new Date(moment.issued+86400000).toLocaleString()}</small></details>}
-    {panel==="moment"&&<form key={mine?.issued} className="dm-story" onSubmit={e=>{
-      e.preventDefault();const form=new FormData(e.currentTarget);
-      void share(String(form.get("status")),String(form.get("story")));
-    }}>
-      <strong>Для {name} · 24 часа</strong>
-      <input placeholder="Статус" aria-label="Статус" name="status" defaultValue={mine?.status} maxLength={64}/>
-      <input placeholder="Текст истории" aria-label="Текст истории" name="story" defaultValue={mine?.story} maxLength={500}/>
-      <small>Только этому устройству. Получатель может сохранить копию. Очистка передаётся при следующей связи.</small>
-      <button type="submit">Поделиться</button>
-      {mine&&(mine.story||mine.status)&&<button type="button" onClick={()=>void share("","")}>Очистить</button>}
-    </form>}
+    {moment&&<StoryCard key={moment.issued} profile={profile} to={to} name={name} value={moment}/>}
+    {panel==="moment"&&<StoryEditor key={mine?.issued} profile={profile} to={to} name={name} mine={mine} done={text=>{show("");hint(text);}}/>}
     {panel==="settings"&&<div className="dm-settings">
       <label>Папка <input maxLength={32} placeholder="Например, семья" key={prefs.folder} defaultValue={prefs.folder} onBlur={e=>update({folder:e.target.value.trim()})} onKeyDown={e=>{if(e.key==="Enter")e.currentTarget.blur();}}/></label>
       {([["archive","В архиве"],["read","Отправлять прочтение при просмотре"],["motion","Анимация стикеров"],["large","Крупные эмодзи"],["replace","Заменять :) и <3 на эмодзи"]] as const).map(([k,title])=>

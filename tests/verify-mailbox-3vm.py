@@ -29,7 +29,7 @@ def fixture(name):
     return subprocess.check_output(['node','-e',"""
         const bundle=require('esbuild').buildSync({entryPoints:['../../tests/'+process.argv[1]+'-fixture.mjs'],
           bundle:true,format:'iife',globalName:'MailFixture',platform:'browser',target:'firefox128',
-          nodePaths:[process.cwd()+'/node_modules'],write:false});
+          nodePaths:[process.cwd()+'/node_modules'],loader:{'.gif':'dataurl'},write:false});
         process.stdout.write(bundle.outputFiles[0].contents);
     """,name],cwd=root/'ui/altnet-ui')
 

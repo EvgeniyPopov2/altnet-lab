@@ -3,13 +3,14 @@
 import {createInterface} from "node:readline";
 import {strict as assert} from "node:assert";
 import {accountService as account} from "../ui/altnet-ui/src/core/identity/accountService";
+import {encodePack,inspectPack,unpack} from "../ui/altnet-ui/src/core/identity/artPack";
 import {transcribe} from "../ui/altnet-ui/src/core/security/cdr";
 import {fileTransfer,peerTag} from "../ui/altnet-ui/src/core/identity/fileTransfer";
 import {card,history} from "../ui/altnet-ui/src/core/identity/accountRoster";
 import {unwrapParcel} from "../ui/altnet-ui/src/core/mail/routeDelivery";
 import {makeRoster} from "../ui/altnet-ui/src/core/identity/nameVote";
 import {registeredOwner,registryProgress} from "../ui/altnet-ui/src/core/mail/nameRegistry";
-import {post,exchange,startDialogs,publishStory} from "../ui/altnet-ui/src/core/identity/dialogSync";
+import {post,exchange,startDialogs,publishStory,readStory} from "../ui/altnet-ui/src/core/identity/dialogSync";
 import {channel,timeline,momentKey} from "../ui/altnet-ui/src/core/identity/dialog";
 import {openMail} from "../ui/altnet-ui/src/core/mail/mailbox";
 import {address} from "../ui/altnet-ui/src/core/mail/letter";
@@ -200,7 +201,11 @@ async function main(){
       const peer=people[index];
       const files=fileTransfer(profile,peer.id,peer.device,ctrl.signal);
       const kinds=profile==="fast"?["voice","circle","gif","animated"]:["voice","gif","animated"];
-      const ok={};
+      const ok={},to={contact:peer.id,device:peer.device};
+      const share=fileTransfer(profile,peer.id,peer.device,ctrl.signal,"dm-pack");
+      const video=profile==="fast"&&(samples?n:index)===0;
+      const sync=()=>exchange(profile,me.deviceId,to,ctrl.signal,()=>1,new Set());
+      const guard=()=>ctrl.signal.throwIfAborted();
       if(samples){
         assert.equal(action,"sendMedia");
         if(profile==="anon")await assert.rejects(files.send(new File(["x"],"x"),()=>{},"",undefined,false,"circle"));
@@ -215,6 +220,15 @@ async function main(){
           }
           ok[kind]=true;
         }
+        const png=new File([Buffer.from(samples.png,"base64")],"fixture-private.png",{type:"image/png"});
+        if(profile==="anon")await assert.rejects(publishStory(profile,to,"","",new File(["x"],"x",{type:"video/webm"})));
+        const story=video?new File([Buffer.from(samples.circle,"base64")],"fixture-private.webm",{type:"video/webm"}):png;
+        await publishStory(profile,to,"Сигнал",secret,story);
+        await sync();
+        const art=n===0?new File([Buffer.from(samples.gif,"base64")],"art.gif",{type:"image/gif"}):png;
+        const pack=await encodePack("Созвездие",n===0?"animated":"png",[{name:"Маяк",file:art}],guard);
+        try{await share.postPack(pack);}finally{pack.fill(0);}
+        ok.published=true;
       }else{
         assert.equal(action,"playMedia");
         const rows=await files.list("list",true);
@@ -233,7 +247,23 @@ async function main(){
           else assert.equal(file.type,"image/gif");
           ok[kind]=true;
         }
+        assert.equal(rows.length,kinds.length);
         assert.equal((await files.list("inbox")).filter(x=>kinds.includes(x.kind)).length,kinds.length);
+        await sync();
+        const story=(await account.deviceSpace(profile)).moments[momentKey(to,false)];
+        assert.ok(story.story===secret&&story.status==="Сигнал"&&story.asset.kind===(video?"circle":"png"));
+        const content=await readStory(profile,to,story.asset,false,ctrl.signal);
+        assert.equal(content.type,video?"video/webm":"image/png");
+        ok[video?"videoStory":"photoStory"]=true;
+        const offers=await share.list("list",true);
+        assert.equal(offers.length,1);
+        const payload=await share.routeBytes(offers[0],guard);
+        const pack=unpack(payload);
+        payload.fill(0);
+        const verified=await inspectPack(pack,guard,()=>{});
+        assert.equal(pack.title,"Созвездие");
+        assert.equal(index===0?verified.animations.length:verified.stamps.length,1);
+        ok[index===0?"animatedPack":"staticPack"]=true;
       }
       assert.equal(await account.exportCard(other),untouched);
       output({...ok,isolated:true});

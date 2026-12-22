@@ -124,6 +124,7 @@ def read():
 def begin_identity(browser,fixture):
     return browser.script(ws['WINDOW']+r"""
       const s=Cu.Sandbox(Services.scriptSecurityManager.getSystemPrincipal(),{wantGlobalProperties:['crypto','TextEncoder','TextDecoder']});
+      s.structuredClone=w.structuredClone.bind(w);
       s.AbortController=w.AbortController;s.AbortSignal=w.AbortSignal;s.atob=w.atob.bind(w);s.btoa=w.btoa.bind(w);
       s.setTimeout=w.setTimeout.bind(w);s.clearTimeout=w.clearTimeout.bind(w);
       s.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
@@ -441,7 +442,18 @@ def lock():
     phase='lock'
     browser.panel("win.location.hash='#section/profile';return true;")
     wait(lambda:visible('[data-identity-action=lock]'),phase,20)
-    click(browser,'[data-identity-action=lock]')
+    # A peer may sign in between the last poll and the real click. Acknowledge
+    # the new banner, then re-check the lock target after the page settles.
+    for attempt in range(5):
+        if visible('[data-login-alert]'):
+            click(browser,'[data-login-alert] button:last-child')
+            time.sleep(.6)
+        try:
+            click(browser,'[data-identity-action=lock]')
+            break
+        except AssertionError:  # hit test failed before xdotool could click
+            if attempt==4:raise
+            time.sleep(.6)
     wait(lambda:visible('[data-identity-action=unlock]'),phase,20)
     wait(lambda:browser.panel("return (await win.altNetSecurity.read()).sessionLocked && await win.altNetSecurity.mailStatus()===null;"),phase,25)
 

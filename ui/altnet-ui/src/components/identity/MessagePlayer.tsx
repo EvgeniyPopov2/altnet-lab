@@ -14,6 +14,7 @@ export function MotionImage({url,alt,play}:{url:string;alt:string;play:boolean})
       if(!el)return;
       el.width=image.naturalWidth;el.height=image.naturalHeight;
       el.getContext("2d")?.drawImage(image,0,0);
+      el.dataset.ready="true";
     };
     image.src=url;
     return ()=>{image.onload=null;image.removeAttribute("src");};

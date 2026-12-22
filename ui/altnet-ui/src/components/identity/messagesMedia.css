@@ -46,3 +46,47 @@
 }
 @keyframes dm-unfold{from{opacity:0;transform:translateY(4px)}}
 @keyframes dm-beat{50%{opacity:.35}}
+
+.cf .dm-pack{padding:10px 0;border-top:1px solid var(--an-line);overflow-wrap:anywhere;display:grid;gap:8px;min-width:0}
+.cf .dm-custom .dm-options{margin:8px 0}
+.cf .dm-custom .dm-options :is(input,select){min-width:0;max-width:100%;flex:1 1 144px}
+.cf .dm-custom .dm-mini{display:flex;gap:2px;justify-content:center}
+.cf .dm-custom .dm-mini button{padding:6px;min-width:28px;min-height:32px}
+.cf .dm-custom button[aria-pressed=true]{color:var(--an-accent);border-color:currentColor}
+.cf .dm-custom button[aria-pressed=true] svg{fill:currentColor}
+.cf .dm-custom button:disabled{opacity:.5}
+.cf .dm-custom button{justify-content:center}
+.cf .dm-custom .dm-deck>div>button:first-child{padding:4px;aspect-ratio:1;width:100%}
+.cf .dm-custom .dm-deck img{max-height:82px;object-fit:contain}
+.dm-live form.dm-story.dm-maker,.dm-live .dm-card{
+  border-radius:17px;border:1px solid var(--an-line);background:linear-gradient(128deg,var(--dm-mix),var(--an-panel) 65%);padding:14px;min-width:0
+}
+.dm-live form.dm-story.dm-maker{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
+.dm-live .dm-maker header{display:flex;align-items:center;gap:8px}
+.dm-live .dm-maker header svg,.dm-live .dm-card summary svg{color:var(--an-accent)}
+.dm-live .dm-maker header b{font-size:11px;font-weight:600;white-space:nowrap;margin-left:auto;border:1px solid var(--an-line);border-radius:24px;padding:4px 9px}
+.dm-live .dm-maker input[hidden]{display:none}
+.dm-live .dm-maker :is(input:not([type=file]),textarea){background:var(--an-panel);border:1px solid var(--an-line);border-radius:10px;box-sizing:border-box;padding:10px}
+.dm-live .dm-maker .dm-record{margin:0;min-width:0}
+.dm-live .dm-maker .dm-options>button:not([type=submit]),.dm-live .dm-story-media button{border:1px solid var(--an-line);padding:7px 10px;font-size:13px;background:var(--an-panel)}
+.dm-live .dm-maker .dm-options button{min-height:36px}
+.dm-live .dm-maker small{margin:0;line-height:1.55}
+.dm-live .dm-card summary{cursor:pointer}
+.dm-live .dm-card summary svg{vertical-align:middle}
+.dm-live .dm-story-media{display:grid;justify-items:center;gap:6px;margin-top:8px}
+.dm-live .dm-story-media :is(img,video){max-width:100%;max-height:min(56vh,480px);object-fit:contain;border-radius:12px}
+@media (prefers-reduced-motion:no-preference){
+ .dm-live[data-motion=true] .dm-maker,.dm-live[data-motion=true] .dm-story-media{animation:dm-unfold .18s ease-out}
+}
+
+.cf .dm-custom.dm-studio[open]{border:1px solid var(--an-line);border-radius:16px;background:color-mix(in srgb,var(--an-accent) 3%,var(--an-panel));padding:12px}
+.cf .dm-studio summary{display:flex;align-items:center;gap:7px;cursor:pointer}
+.cf .dm-studio summary b{margin-left:auto;font-size:12px}
+.cf .dm-studio summary :is(svg,b),.cf .dm-studio .dm-options svg{color:var(--an-accent)}
+.cf .dm-studio small{opacity:.82}
+.cf .dm-studio .dm-options input[hidden]{display:none}
+.cf .dm-studio .dm-pack{margin-top:10px;padding-bottom:0}
+.cf .dm-studio .dm-pack .dm-options{margin:0}
+.cf .dm-studio .dm-deck{gap:7px}
+.cf .dm-studio .dm-deck>div{max-width:108px;padding:3px}
+.cf .dm-studio .dm-mini button{min-width:30px}

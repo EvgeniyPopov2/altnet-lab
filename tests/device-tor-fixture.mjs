@@ -1,5 +1,9 @@
 import {digest} from "../ui/altnet-ui/src/core/identity/accountCrypto.ts";
 import {invitation,signReputationV2,createAccount,createEnrollment,finishEnrollment,approveEnrollment,sealAccountData,sealReputationData,lockAccount,renameAccount} from "../ui/altnet-ui/src/core/identity/account.ts";
+import heart from "../ui/altnet-ui/src/components/identity/motion/heart.gif";
+import dawn from "../ui/altnet-ui/src/components/identity/motion/dawn.gif";
+import moon from "../ui/altnet-ui/src/components/identity/motion/moon.gif";
+const sample=i=>[heart,dawn,moon][i-1].split(",")[1];
 const password="mailbox-only-fixture-81";
 let pending;
 
@@ -17,7 +21,12 @@ export async function replica(vault,index,encrypted,archive,parts={}){
     const {s,device}=st;
     if(index){
       const id=String(index).repeat(64),expires=Date.now()+86400000;
-      s.enabled=true;s.media=true;
+      s.enabled=true;s.media=true;s.library=true;
+      const slot="altnet.motion.v1."+await digest("anon|"+session.personas.anon.id+"|"+device)+".0";
+      parts[slot]=await communityData(session,"anon","write",JSON.stringify({
+        slot,kind:"animated",name:"Спутник "+index,pack:"Космос",favorite:true,
+        data:sample(index).replace(/=+$/,"").replace(/\+/g,"-").replace(/\//g,"_")
+      }),"motion");
       const data=new TextEncoder().encode("Attachment "+index);
       captureChannels(s,device,{hosted:[{tag:"c"+id.slice(0,15),channels:[{id:1,name:"Зал",min:"reader"}],
         posts:[{channel:1,id:1,text:"Канал "+index,author:"Тест"}]}],inbox:[]},session.personas.anon.id,()=>"Станция");
@@ -48,7 +57,10 @@ export async function replica(vault,index,encrypted,archive,parts={}){
       const part=(await st.files.extra(f.by,{media:true},112000,device)).file;
       if(part?.body===btoa("Attachment "+i).replace(/=+$/,"")&&v.channels.some(r=>r.by===f.by&&r.posts[0].text==="Канал "+i))checked.push(i);
     }
-    return {checked,linked:linked.length,partCount:Object.keys(parts).length,mail:[1,2,3].filter(i=>mail?.rows.some(r=>r.subject==="Письмо "+i)&&mail?.drafts.some(d=>d.subject==="Ответ "+i)),
+    const expected=await Promise.all([1,2,3].map(i=>fileDigest(Uint8Array.from(atob(sample(i)),x=>x.charCodeAt(0)))));
+    const shelf=v.shared.length===2&&new Set(v.shared.map(x=>x.id)).size===2&&v.shared.every(x=>
+      x.ready&&x.favorite&&x.pack==="Космос"&&x.kind==="animated"&&expected.includes(x.id)&&x.name==="Спутник "+(expected.indexOf(x.id)+1));
+    return {checked,shelf,linked:linked.length,partCount:Object.keys(parts).length,mail:[1,2,3].filter(i=>mail?.rows.some(r=>r.subject==="Письмо "+i)&&mail?.drafts.some(d=>d.subject==="Ответ "+i)),
       ok:v.enabled,login:v.login>0,peers:Object.values(s.peers).filter(p=>p.login>0).length,
       accent:v.look?.accent==="amber",received:[1,2,3].filter(i=>v.lines.some(l=>l.text==="Строка "+i)&&
         rows.some(r=>r?.subject==="Письмо "+i)&&rows.some(r=>r?.subject==="Ответ "+i))};

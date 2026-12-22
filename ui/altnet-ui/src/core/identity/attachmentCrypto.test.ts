@@ -684,3 +684,22 @@ it("короткие записи требуют заголовок личног
   const altered=await receiver.reader({...meta,kind:"gif"});
   await expect(altered(0,encrypted.bytes)).rejects.toThrow();
 });
+
+describe("Подписанные вложения историй",()=>{
+  it("действуют сутки и исключают текст, произвольные подписи и голосовые",async()=>{
+    const {sender,receiver}=await pair();
+    const delivery={scope:"dm-story",caption:"v1",note:false};
+    const bytes=new Uint8Array([0,1,2]),start=Date.now();
+    for(const kind of ["circle","png"] as const){
+      const f=await sender.encode(bytes,kind,delivery);
+      const meta=await receiver.inspect(f.id,f.header,false);
+      expect(meta.expires).toBeGreaterThanOrEqual(start+86400000);
+      expect(meta.expires).toBeLessThanOrEqual(Date.now()+86400000);
+      expect(meta.delivery).toEqual(delivery);
+      await expect(receiver.link(f.id,f.header,false)).rejects.toThrow();
+    }
+    await expect(sender.encode(bytes,"voice",delivery)).rejects.toThrow();
+    await expect(sender.encode(bytes,"txt",delivery)).rejects.toThrow();
+    await expect(sender.encode(bytes,"png",{...delivery,caption:"raw-name"})).rejects.toThrow();
+  });
+});

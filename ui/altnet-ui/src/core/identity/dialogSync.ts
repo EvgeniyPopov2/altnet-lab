@@ -2,7 +2,7 @@ import {accountService as account,type Profile} from "./accountService";
 import {fileDigest} from "./attachmentCrypto";
 import {random} from "./accountCrypto";
 import {fileTransfer,helperDevices} from "./fileTransfer";
-import {enqueue,momentKey,shareMoment,packet,receive,setPrefs,type Pair,type Action,type Preferences} from "./dialog";
+import {enqueue,momentKey,shareMoment,packet,receive,setPrefs,type StoryAsset,type Pair,type Action,type Preferences} from "./dialog";
 import type {ReadSlots} from "./rangeReader";
 
 export const wakeDialog="altnet:dialog-ready";
@@ -12,10 +12,44 @@ export async function post(profile:Profile,to:Pair,action:Action){
   check();
   window.dispatchEvent(new CustomEvent(wakeDialog,{detail:to.device}));
 }
-export async function publishStory(profile:Profile,to:Pair,status:string,story:string){
+export async function publishStory(profile:Profile,to:Pair,status:string,story:string,file?:File,signal=account.uploadSignal()){
   const {check}=account.fileContact(profile,to.contact,to.device);
-  await account.deviceSpace(profile,s=>{check();shareMoment(s,to,status,story);});
+  const old=(await account.deviceSpace(profile)).moments[momentKey(to,true)];
+  const kind=file?.type==="video/webm"?"circle":"png";
+  if(file&&kind==="circle"&&profile!=="fast")throw Error();
+  const link=file||old?.asset?fileTransfer(profile,to.contact,to.device,signal,"dm-story"):undefined;
+  const asset=file?await link!.postStory(file,kind):undefined;
+  try{
+    await account.deviceSpace(profile,s=>{
+      signal.throwIfAborted();check();
+      const current=s.moments?.[momentKey(to,true)];
+      if(current&&current.issued+86400000>Date.now()&&current.issued!==old?.issued)throw Error();
+      shareMoment(s,to,status,story,asset);
+    });
+  }catch(e){
+    if(asset)await link!.forget(asset.id).catch(()=>{});
+    throw e;
+  }
   window.dispatchEvent(new CustomEvent(wakeDialog,{detail:to.device}));
+  if(old?.asset)await link!.forget(old.asset.id).catch(()=>{});
+}
+
+export async function readStory(profile:Profile,to:Pair,asset:StoryAsset,mine:boolean,signal:AbortSignal){
+  const guard=async()=>{
+    signal.throwIfAborted();
+    const m=(await account.deviceSpace(profile)).moments[momentKey(to,mine)];
+    if(m?.asset?.id!==asset.id||m.asset.kind!==asset.kind||m.issued+86400000<=Date.now()||
+       asset.kind==="circle"&&profile!=="fast")throw Error();
+  };
+  await guard();
+  const link=fileTransfer(profile,to.contact,to.device,signal,"dm-story");
+  const find=async(action:"inbox"|"outbox"|"list")=>(await link.list(action,true)).find(o=>o.id===asset.id&&o.kind===asset.kind);
+  const row=mine?await find("outbox"):await find("inbox")??await find("list");
+  if(!row)throw Error();
+  const file=await link.receive(row,()=>{});
+  await guard();signal.throwIfAborted();
+  if(!(file instanceof File)||row.expires<=Date.now())throw Error();
+  return file;
 }
 export async function configure(profile:Profile,to:Pair,change:Partial<Preferences>){
   const {check}=account.fileContact(profile,to.contact,to.device);

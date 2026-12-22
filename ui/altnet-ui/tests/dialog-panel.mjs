@@ -61,6 +61,16 @@ for(const engine of [chromium,firefox]){
     await page.locator('button[title="Статус и история"]').click();
     await page.getByLabel("Статус",{exact:true}).fill("Играю");
     await page.getByLabel("Текст истории").fill("Вечером в Эфире");
+    for(const width of [320,390,1120]){
+      await page.setViewportSize({width,height:820});
+      await check(()=>document.documentElement.scrollWidth<=innerWidth);
+      if(process.env.AN_SHOTS)await page.locator(".dm-maker").screenshot({path:process.env.AN_SHOTS+"/"+engine.name()+"-story-"+width+".png"});
+    }
+    await page.locator(".dm-maker input[type=file]").setInputFiles({name:"unsupported.html",mimeType:"text/html",buffer:Buffer.from("<div>not media</div>")});
+    await check(()=>document.body.innerText.includes("Проверьте формат"));
+    await page.locator(".dm-maker input[type=file]").setInputFiles({name:"private.png",mimeType:"image/png",buffer:Buffer.from("placeholder")});
+    await check(()=>document.body.innerText.includes("Фото · 1 КиБ")&&!document.body.innerText.includes("private.png"));
+    await click("Фото · 1 КиБ");
     await click("Поделиться");
     await check(()=>document.body.innerText.includes("Обновление в очереди"));
     await page.locator('button[title="Статус и история"]').click();
@@ -71,7 +81,18 @@ for(const engine of [chromium,firefox]){
     const art=await readFile("src/components/identity/stickers/bitty-1.webp");
     await page.locator('input[type="file"]').setInputFiles({name:"test.webp",mimeType:"image/webp",buffer:art});
     await check(()=>document.querySelector(".dm-custom img")?.naturalWidth>0);
-    await page.locator(".dm-custom button").first().click();
+    await click("Любимый стикер");
+    await check(()=>document.querySelector('.dm-mini button[aria-pressed=true]'));
+    await click("Переименовать");
+    await page.getByLabel("Новое название набора").fill("Космическая смена");
+    await click("Сохранить");
+    await check(()=>document.querySelector(".dm-pack strong")?.textContent==="Космическая смена");
+    for(const width of [320,390,1120]){
+      await page.setViewportSize({width,height:820});
+      await check(()=>document.documentElement.scrollWidth<=innerWidth);
+      if(process.env.AN_SHOTS)await page.locator(".dm-custom").screenshot({path:process.env.AN_SHOTS+"/"+engine.name()+"-packs-"+width+".png"});
+    }
+    await page.locator('.dm-custom button[title="Прикрепить стикер"]').first().click();
     await check(()=>document.querySelector("output").textContent==="sticker.png");
     await click("GIF и анимации");
     await check(()=>[...document.querySelectorAll(".dm-shelf img")].filter(x=>x.naturalWidth>0).length===3);
@@ -93,7 +114,9 @@ for(const engine of [chromium,firefox]){
     await movement();
     if(process.env.AN_SHOTS)await shelf.screenshot({path:process.env.AN_SHOTS+"/"+engine.name()+"-animated.png"});
     await shelf.locator("input[type=checkbox]").uncheck();
-    await check(()=>document.querySelectorAll(".dm-shelf canvas").length===3);
+    await check(()=>document.querySelectorAll(".dm-shelf canvas[data-ready=true]").length===3);
+    await page.mouse.move(1,1);
+    await shelf.evaluate(el=>Promise.all(el.getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{}))));
     const frozen=await shelf.locator(".dm-shelf").screenshot();
     await page.waitForTimeout(330);
     assert.ok(frozen.equals(await shelf.locator(".dm-shelf").screenshot()));

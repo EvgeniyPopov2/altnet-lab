@@ -1,4 +1,5 @@
 /** Реплика открытой карточки. В пакет попадает только разрешённая часть данных. */
+import {libraryStorage,libraryView,acceptLibrary,type LibraryState,type LibraryPage,type LibraryPeer} from "./deviceLibrary";
 import {liveMoments,type Moments,dialogView,checkLine,checkPrefs,type Preferences,type Line} from "./dialog";
 import {contentView,fileStorage,receiveContent,type ContentState,type Extra,type Progress} from "./deviceContent";
 import {digest,fields,random,requireValue} from "./accountCrypto";
@@ -17,10 +18,10 @@ const prefs=["theme","density","pane","pages","snippets","hover","group","sort",
   "boxes","primary","tags"] as const;
 type Options=Pick<Settings,typeof prefs[number]>;
 type Item={k:string;n:number;by:string;value:Row|Editing|ChatLine|Line|Preferences|Options|Looks|null};
-type Peer=Progress&{epoch:string;through:number;ack:number;want:boolean;rev:number;login:number;read:number};
-export type Stamp={name:string;id:string;png:string};
-export type Space=ContentState&{moments?:Moments;stamps?:Stamp[];v:1;rev:number;epoch:string;enabled:boolean;login:number;clock:number;paused?:string[];records:Record<string,Item>;peers:Record<string,Peer>};
-type Page={extra?:Extra;forRev:number;rev:number;epoch:string;enabled:boolean;login:number;forEpoch:string;ack:number;after:number;changes:Item[]};
+type Peer=Progress&{shelf?:LibraryPeer;epoch:string;through:number;ack:number;want:boolean;rev:number;login:number;read:number};
+export type Stamp={name:string;id:string;png:string;favorite?:boolean};
+export type Space=LibraryState&ContentState&{moments?:Moments;stamps?:Stamp[];v:1;rev:number;epoch:string;enabled:boolean;login:number;clock:number;paused?:string[];records:Record<string,Item>;peers:Record<string,Peer>};
+type Page={shelf?:LibraryPage;extra?:Extra;forRev:number;rev:number;epoch:string;enabled:boolean;login:number;forEpoch:string;ack:number;after:number;changes:Item[]};
 const fresh=():Space=>({v:1,rev:0,epoch:random(),enabled:false,login:0,clock:0,records:{},peers:{}});
 const blank=():Peer=>({epoch:"",through:0,ack:0,want:false,rev:0,login:0,read:0});
 const isSeq=(n:number)=>Number.isSafeInteger(n)&&n>=0&&n<2**48;
@@ -138,7 +139,7 @@ export function captureLook(s:Space,device:string,value:Looks){
   if(s.enabled)put(s,device,"look",value);
 }
 export function viewSpace(s:Space,device?:string,active?:(by:string)=>boolean){
-  return {moments:liveMoments(s),stamps:s.stamps,...dialogView(s,device),...contentView(s,device,active),enabled:s.enabled,login:s.login,look:s.enabled?s.records.look?.value as Looks|undefined:undefined,
+  return {...libraryView(s,active),moments:liveMoments(s),stamps:s.stamps,...dialogView(s,device),...contentView(s,device,active),enabled:s.enabled,login:s.login,look:s.enabled?s.records.look?.value as Looks|undefined:undefined,
     peers:s.peers,lines:s.enabled?Object.values(s.records).filter(x=>x.k.startsWith("dm:")).map(x=>x.value as ChatLine)
       .filter(x=>x.expires>Date.now()):[],count:Object.keys(s.records).length};
 }
@@ -159,10 +160,12 @@ export async function fullPage(replica:Awaited<ReturnType<typeof space>>,target:
   const {s,device,files}=replica;
   const data=page(s,device,target,budget);
   if(s.enabled&&s.media&&!s.paused)data.extra=await files.extra(device,s.peers[target]??blank(),budget-size(data.changes),target);
+  const shelf=await replica.library.outgoing(target,Math.min(budget+500,127000)-size(data));
+  if(shelf)data.shelf=shelf;
   return data;
 }
 export function accept(s:Space,by:string,input:unknown){
-  fields(input,["forRev","rev","epoch","enabled","login","forEpoch","ack","after","changes",...(input&&typeof input==="object"&&"extra" in input?["extra"]:[])]);
+  fields(input,["forRev","rev","epoch","enabled","login","forEpoch","ack","after","changes",...(input&&typeof input==="object"&&"extra" in input?["extra"]:[]),...(input&&typeof input==="object"&&"shelf" in input?["shelf"]:[])]);
   const q=input as Page;
   requireValue(id(q.epoch)&&(q.forEpoch===""||id(q.forEpoch))&&[q.forRev,q.rev,q.after,q.ack].every(isSeq)&&
     Number.isSafeInteger(q.login)&&q.login>=0&&q.login<Date.now()+5*60000&&typeof q.enabled==="boolean"&&
@@ -171,15 +174,17 @@ export function accept(s:Space,by:string,input:unknown){
   const p={...old};
   if(p.epoch!==q.epoch){
     if(old.epoch&&q.login<=old.login)return;
-    p.epoch=q.epoch;p.through=0;p.ack=0;p.rev=0;p.got=0;p.seen=0;
+    p.epoch=q.epoch;p.through=0;p.ack=0;p.rev=0;p.got=0;p.seen=0;delete p.shelf;delete s.mirrors?.[by];
   }
   if(q.rev<p.rev)return;
   p.media=!!q.extra&&q.enabled;
   p.rev=q.rev;p.login=Math.max(p.login,q.login);p.want=q.enabled;
+  if(!q.shelf||!q.extra||!q.enabled){delete p.shelf;delete s.mirrors?.[by];}
   if(q.forEpoch===s.epoch&&q.forRev===s.rev){
     requireValue(q.ack<=s.clock,fail);
     p.ack=Math.max(p.ack,q.ack);
     if(s.enabled&&s.media&&q.enabled&&q.extra)receiveContent(s,p,by,q.extra);
+    if(s.enabled&&s.media&&s.library&&p.media&&q.shelf)p.shelf=acceptLibrary(s,by,q.shelf);
     if(s.enabled&&q.after<=p.through){
       let last=q.after;
       for(const row of q.changes){
@@ -209,20 +214,22 @@ export async function space(session:AccountSession,profile:Profile,store:SpaceSt
   const initial=JSON.stringify(s),enabled=s.enabled;
   for(const [k,item] of Object.entries(s.records))if(k.startsWith("dm:")&&(item.value as ChatLine).expires<=Date.now())delete s.records[k];
   function check(){guard();requireValue(!store||store.getItem(key)===raw,"История устройств изменилась. Повторите обмен.");}
+  const lib=s.library,library=libraryStorage(session,profile,store,guard,key,s);
   const media=s.media,files=fileStorage(session,profile,store,guard,key,s);
-  return {s,device,files,exists:raw!==null,check,async save(){
-    if(enabled!==s.enabled||!!media!==!!s.media)s.rev++;
+  return {s,device,files,library,exists:raw!==null,check,async save(){
+    if(enabled!==s.enabled||!!media!==!!s.media||!!lib!==!!s.library)s.rev++;
+    library.prune();
     files.prune();
     if(s.moments)s.moments=liveMoments(s);
     const body=JSON.stringify(s);
     if(body===initial&&raw!==null)return;
     requireValue(store&&size(s)<=2200000,big);
     check();
-    await files.flush();
+    await files.flush();await library.flush();
     const sealed=await communityData(session,profile,"write",body,"device-space");
     check();
     store.setItem(key,sealed);
-    await files.clean();
+    await files.clean();await library.clean();
     if(typeof window!=="undefined"&&typeof CustomEvent==="function")window.dispatchEvent(new CustomEvent(changeEvent));
   }};
 }

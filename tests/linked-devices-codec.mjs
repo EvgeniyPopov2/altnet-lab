@@ -71,9 +71,12 @@ async function run(q){
       return identity();
     case "write":{
       const id=String(q.index).repeat(64),expires=Date.now()+86400000;
+      const png=spawnSync("ffmpeg",["-v","error","-f","lavfi","-i","color=c="+["red","blue","green"][q.index-1]+":s=48x48","-frames:v","1","-threads","1","-c:v","png","-f","image2pipe","pipe:1"]);
+      assert.equal(png.status,0);
+      const artwork={id:await fileDigest(Uint8Array.from(png.stdout)),name:"Спутник "+q.index,png:png.stdout.toString("base64url"),favorite:true};
       const dataBytes=new Uint8Array(chunk+57).fill(64+q.index),cid=await fileDigest(dataBytes);
       await s.deviceSpace(profile,(state,by)=>{
-        state.enabled=true;state.media=true;state.login=s.lastUnlock();
+        state.enabled=true;state.media=true;state.library=true;state.stamps=[artwork];state.login=s.lastUnlock();
         captureChannels(state,by,{hosted:[{tag:"c"+id.slice(0,15),channels:[{id:1,name:"Общий",min:"reader"}],
           posts:[{channel:1,id:1,text:"История "+q.index,author:"Тест"}]}],inbox:[]},me().id,()=>"Север");
         captureFile(state,by,{id,device:id,contact:id,kind:"txt",scope:"dm",sent:true,expires,
@@ -162,13 +165,17 @@ async function run(q){
         assert(mail.drafts.some(x=>x.subject==="Ответ "+i));
       }
       assert.equal(view.look.accent,"mint");
+      assert.equal(view.shared.length,2);
+      assert(view.shared.every(item=>item.ready&&item.favorite&&item.kind==="png"&&item.name!=="Спутник "+q.index));
+      assert(!JSON.stringify([...storage]).includes("Спутник"));
+      assert.equal(view.stamps.length,1);
       const copies=view.files.filter(f=>!f.linked);
       assert.equal(copies.length,2);
       if(q.big){
         const links=view.files.filter(f=>f.linked);
         assert.equal(links.length,q.index===1?0:1);
         for(const f of links)assert(f.parts===0&&(q.video?f.kind==="film":f.size===large)&&!("grant" in f)&&!("contentKey" in f));
-        assert.equal([...storage.keys()].filter(k=>k.includes("device-part")).length,6);
+        assert.equal([...storage.keys()].filter(k=>k.includes("device-part")).length,8);
       }
       for(const f of copies){
         assert.equal(f.parts,2);
@@ -178,6 +185,7 @@ async function run(q){
       assert.equal(Object.values(view.peers).filter(p=>p.login>0).length,2);
       profile="anon";
       assert.equal((await s.deviceSpace(profile)).count,0);
+      assert.deepEqual((await s.deviceSpace(profile)).shared,[]);
       profile="fast";
       return identity();
     }
@@ -187,15 +195,21 @@ async function run(q){
       try{
         const st=await space(session,profile,window.localStorage,()=>{});
         const f=Object.values(st.s.files).find(x=>x.by!==st.device);
+        const [item]=(await s.deviceSpace(profile)).shared;
         // This guest has no Gecko UI. Use the same installed scanner with the same stdin as the native bridge.
         window.location={protocol:"resource:",hostname:"altnet-workspace"};
         window.altNetRecords={linuxSites:true,batch:async (bucket,[change])=>{
-          assert.equal(bucket,"document-cdr");assert.equal(change.op,"sanitize");assert.equal(change.key,"txt");
-          const result=spawnSync("/usr/bin/python3",["-IB","/opt/altnet-browser/Browser/altnet-linux/document_cdr.py","txt"],
+          assert.equal(bucket,"document-cdr");assert.equal(change.op,"sanitize");assert(["txt","png"].includes(change.key));
+          const result=spawnSync("/usr/bin/python3",["-IB","/opt/altnet-browser/Browser/altnet-linux/document_cdr.py",change.key],
             {input:Buffer.from(change.value),timeout:170000,maxBuffer:160000});
           assert.equal(result.status,0);
           return [Uint8Array.from(result.stdout).buffer];
         }};
+        const decoded=await st.library.open(item.by,item.id);
+        const pic=Buffer.from(await decoded.arrayBuffer());
+        assert.equal(decoded.type,"image/png");
+        assert.equal(pic.readUInt32BE(0),0x89504e47);
+        assert.equal(pic.readUInt32BE(16),48);
         const clean=await st.files.download(f.by,f.id);
         assert.equal(await fileDigest(new Uint8Array(await clean.arrayBuffer())),f.cid);
         return true;
@@ -206,6 +220,7 @@ async function run(q){
     case "deny":
       assert(me().devices.find(d=>d.id===q.id).revoked);
       assert(!(await s.deviceSpace(profile)).files.some(f=>f.by===q.id));
+      assert(!(await s.deviceSpace(profile)).shared.some(f=>f.by===q.id));
       await assert.rejects(s.prepareOwnDevicePacket(profile,q.id));
       if(delayed)await assert.rejects(s.receiveOwnDevicePacket(profile,q.id,delayed));
       if(q.both){

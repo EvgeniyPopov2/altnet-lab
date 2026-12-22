@@ -326,3 +326,19 @@ test("only reputation-only atomic writes retain the native voice session", async
     assert.equal(ctx.counts.close,6);assert.equal(ctx.counts.release,6);
   } finally { sqlite.close(); }
 });
+
+test("Фоновая синхронизация может только читать 24 допустимых слота анимации",()=>{
+  const {sqlite,ctx,run}=host();
+  try{
+    const prefix="altnet.motion.v1."+"b".repeat(64)+".";
+    for(const n of ["0","9","12","23"]){
+      ctx.key=prefix+n;
+      assert.equal(run("deviceReplicaRecord(key)"),"0");
+      for(const value of ["null","'new'"])assert.throws(()=>run("deviceReplicaRecord(key,'0',"+value+")"));
+    }
+    for(const key of [prefix+"24",prefix+"01",prefix+"1.extra",prefix+"-1","altnet.motion.v1.bad.1"]){
+      ctx.key=key;
+      assert.throws(()=>run("deviceReplicaRecord(key)"));
+    }
+  }finally{sqlite.close();}
+});

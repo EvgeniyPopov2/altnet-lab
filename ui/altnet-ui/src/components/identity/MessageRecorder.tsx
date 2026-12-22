@@ -16,7 +16,7 @@ function Camera({stream}:{stream:MediaStream}){
   return <video className="dm-self" ref={element} muted autoPlay playsInline aria-label="Предпросмотр камеры"/>;
 }
 
-export default function MessageRecorder({profile,busy,pick}:{profile:Profile;busy:boolean;pick:(f:File,caption:string,kind:MediaKind)=>void}){
+export default function MessageRecorder({profile,busy,pick,videoOnly=false}:{videoOnly?:boolean;profile:Profile;busy:boolean;pick:(f:File,caption:string,kind:MediaKind)=>void}){
   const [phase,setPhase]=useState(""),[notice,hint]=useState(""),[review,preview]=useState<{url:string;file:File;video:boolean}>();
   const [camera,live]=useState<MediaStream>(),[seconds,tick]=useState(0);
   const stopNative=useRef<null|(()=>void)>(null);
@@ -115,8 +115,8 @@ export default function MessageRecorder({profile,busy,pick}:{profile:Profile;bus
   }
   return <div className="dm-record">
     {!phase&&!review&&<>
-      <button type="button" disabled={busy} onClick={()=>void record(false)}><Mic size={16}/> Голосовое</button>
-      {profile==="fast"&&<button type="button" disabled={busy} onClick={()=>void record(true)}><Video size={16}/> Кружок</button>}
+      {!videoOnly&&<button type="button" disabled={busy} onClick={()=>void record(false)}><Mic size={16}/> Голосовое</button>}
+      {profile==="fast"&&<button type="button" disabled={busy} onClick={()=>void record(true)}><Video size={16}/> {videoOnly?"Записать видео":"Кружок"}</button>}
     </>}
     {camera&&<Camera stream={camera}/>}
     {phase&&<span role="status" className="dm-timer">{phase} · {clock(seconds)} / 1:00</span>}

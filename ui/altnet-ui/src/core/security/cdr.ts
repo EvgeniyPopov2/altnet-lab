@@ -218,6 +218,24 @@ export async function prepareMessage(file:Blob,kind:MediaKind){
   ready.add(clean);
   return clean;
 }
+// Пересборка PNG и локальная проверка нужны также до публикации истории.
+export async function storyPicture(file:File){
+  const bridge=workspaceRecords(),session=accountService.uploadSignal();
+  if(!bridge?.linuxSites)throw new CdrError("SCAN_UNAVAILABLE","Для проверки фото нужен клиент Ubuntu.");
+  const source=file.type==="image/png"?file:(await cdrSanitizeUpload(file)).file;
+  if(!source.size||source.size>DEFAULT_MAX_UPLOAD_BYTES)throw new CdrError("TOO_LARGE","Фото должно быть до 10 МиБ.");
+  const value=await source.arrayBuffer();
+  session.throwIfAborted();
+  try{
+    const [result]=await bridge.batch("document-cdr",[{op:"sanitize",key:"png",value}]);
+    session.throwIfAborted();
+    if(!(result instanceof ArrayBuffer)||result.byteLength<32||result.byteLength>DEFAULT_MAX_UPLOAD_BYTES||
+       new DataView(result).getUint32(0)!==0x89504e47)throw new CdrError("BLOCKED","Проверка фото не пройдена.");
+    const clean=new File([result],"story.png",{type:"image/png",lastModified:0});
+    ready.add(clean);documentSessions.set(clean,session);
+    return clean;
+  }finally{if(value.byteLength)new Uint8Array(value).fill(0);}
+}
 export async function transcribe(file:Blob){
   const {result,session}=await processMedia(file,"transcribe");
   session.throwIfAborted();

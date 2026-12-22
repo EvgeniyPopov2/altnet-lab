@@ -116,7 +116,9 @@ def trial(profile,out,sha,tar,code,discover=False,chain=False,delivery=False,reg
     go(a,"sendMedia",index=b)
     go(b,"playMedia",index=a)
     delivery_report=result[str(len(result)-1)]
-    assert delivery_report["result"]["speech"] and delivery_report["calls"].count("pull")>= (4 if fast else 3)
+    flags=delivery_report["result"]
+    assert flags["speech"] and flags["videoStory" if fast and a==0 else "photoStory"]
+    assert flags["animatedPack" if a==0 else "staticPack"] and delivery_report["calls"].count("pull")>=(7 if fast else 6)
    for j in members:go(j,"stop")
    with (out/("media-"+profile+".json")).open("x") as f:
     json.dump(dict(profile=profile,transportBuild=sha,trial=result),f,indent=2)

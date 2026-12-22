@@ -1278,7 +1278,7 @@ index 0000000..15e7915
 +// привилегированный объект, ключи Tor и доступ к другим записям.
 +export function deviceReplicaRecord(key,expected,next) {
 +  const part=/^altnet\.device-part\.v1\.[a-f0-9]{64}$/.test(key);
-+  if(!part&&!/^altnet\.device-space\.v1\.[a-f0-9]{64}$/.test(key))throw Error("Некорректная запись устройства");
++  if(!part&&!(next===undefined&&/^altnet\.motion\.v1\.[a-f0-9]{64}\.(?:[0-9]|1[0-9]|2[0-3])$/.test(key))&&!/^altnet\.device-space\.v1\.[a-f0-9]{64}$/.test(key))throw Error("Некорректная запись устройства");
 +  const old=localOperation("panel","get",key);
 +  if(next===undefined)return old;
 +  if(part&&next===null&&old===expected)return localOperation("panel","remove",key);

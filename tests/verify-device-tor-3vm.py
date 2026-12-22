@@ -81,12 +81,12 @@ def main(dist,out,installed_manifest=None,linked=False):
         checks['twoWayThreeDevices']=True
         def verify_replica(restart=False):
             wanted=[{1,2,3}]*3
-            for _ in range(12):
+            for _ in range(24):
                 for n in nodes:guests[n].send(dict(op='replica'))
                 data=[receive(n,'replica')['info'] for n in nodes]
                 log(data)
                 if all(r['ok'] and r['login'] and r['peers']>=len(expect)-1 and (restart or r['alert']) and r['amber']
-                       and r['linked']==2 and r['partCount']==3 and r['accent'] and expect.issubset(r['received']) and expect.issubset(r['mail']) and expect.issubset(r['checked']) for r,expect in zip(data,wanted)):
+                       and r['linked']==2 and r['partCount']==5 and r['shelf'] and r['accent'] and expect.issubset(r['received']) and expect.issubset(r['mail']) and expect.issubset(r['checked']) for r,expect in zip(data,wanted)):
                     if restart and not all(r['alert'] for r in data[:2]):
                         time.sleep(5)
                         continue
@@ -120,6 +120,7 @@ def main(dist,out,installed_manifest=None,linked=False):
         if linked:
             verify_replica(True)
             checks['replicaAfterRestart']=True
+            checks['animatedLibraryBeforeAndAfterRestart']=True
             checks['allChannelPostsAndFileContentsAfterRestart']=True
         if installed:
             action(c,'showcase')

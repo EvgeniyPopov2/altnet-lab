@@ -10,7 +10,7 @@ import {distinctSample,observation,trusted,type Candidate} from "./custodians";
 import {streamFile,largeFile} from "./largeTransfer";
 import { workspaceRecords } from "../nativeWorkspaceRecords";
 import {checkMedia,extension,isMedia,type MediaKind} from "./messageMedia";
-import { prepareMessage,prepareAttachment, requireCleanAttachment } from "../security/cdr";
+import { storyPicture,prepareMessage,prepareAttachment, requireCleanAttachment } from "../security/cdr";
 import { accountService, type Profile } from "./accountService";
 import { bytes, digest, fromBytes } from "./accountCrypto";
 import { FIND_LIMIT } from "./mailIntroduction";
@@ -46,7 +46,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
   if(!api?.linuxSites)throw Error("Для передачи нужен установленный клиент Ubuntu.");
   const guard=()=>{signal.throwIfAborted();check();backup?.check();};
   async function mirror(source:Descriptor|{id:string;header:string},data:Uint8Array<ArrayBuffer>,sent:boolean){
-    if(!data.length)return;
+    if(!data.length||scope==="dm-story")return;
     try{
       guard();
       const meta="header" in source?await box.inspect(source.id,source.header,true):source;
@@ -548,7 +548,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     const {id,header}=offer;
     const own=offer.sent===true;
     const meta=await box.inspect(id,header,own);
-    if(own&&(!isMedia(meta.kind)||scope!=="dm"))throw Error();
+    if(own&&scope!=="dm-story"&&(!isMedia(meta.kind)||scope!=="dm"))throw Error();
     if((meta.delivery?.scope??"dm")!==scope||meta.delivery?.note)throw Error("Другая переписка.");
     if(meta.kind==="circle"&&profile!=="fast")throw Error();
     const decrypt=await box.reader(meta,own);
@@ -693,9 +693,22 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
         if(!committed)try{await update("forget",{id});}catch{/* Черновик ограничен по времени. */}
       }
     },
+    async postStory(file:File,kind:"png"|"circle"){
+      guard();
+      if(scope!=="dm-story"||automatic||helper||kind==="circle"&&profile!=="fast")throw Error();
+      const clean=kind==="png"?await storyPicture(file):await prepareMessage(file,"circle");
+      guard();requireCleanAttachment(clean);
+      const raw=new Uint8Array(await clean.arrayBuffer());
+      try{
+        const sealed=await box.encode(raw,kind,{scope,caption:"v1",note:false});
+        guard();await update("send",sealed);
+        return {id:sealed.id,kind};
+      }finally{raw.fill(0);}
+    },
     async send(file:File|undefined,progress:Progress,caption="",prepared?:File,vod=false,media?:MediaKind){
       guard();
-      if(scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
+      if(scope==="dm-pack"||scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
+      if(scope==="dm-story"||scope==="dm-pack")throw Error();
       if(!file&&!caption.trim())throw Error("Пустое сообщение.");
       progress("prepare");
       if(media&&(!isMedia(media)||!file||prepared||vod||scope!=="dm"||media==="circle"&&profile!=="fast"))throw Error();
@@ -871,6 +884,13 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
     },
     // Служебные пакеты доступны только соседу. Никогда не попадают в почтовые вложения и к хранителям.
     // Посредник снимает только внешнюю обёртку. Внутренний конверт остаётся зашифрованным.
+    async postPack(data:Uint8Array<ArrayBuffer>){
+      if(scope!=="dm-pack"||helper||automatic)throw Error();
+      const sealed=await box.encode(data,"txt",{scope,caption:"v1",note:false});
+      guard();network();
+      await update("send",sealed);
+      return sealed.id;
+    },
     async postDialog(data:Uint8Array<ArrayBuffer>){
       if(scope!=="dm-sync"||helper||automatic)throw Error();
       const sealed=await box.encode(data,"txt",{scope,caption:"v1",note:false});
@@ -885,7 +905,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       return encrypted.id;
     },
     async routeBytes(offer:Offer,verify:()=>void){
-      if((scope!=="mail-route"&&scope!=="dm-sync")||offer.saved&&!offer.sent)throw Error();
+      if((scope!=="mail-route"&&scope!=="dm-sync"&&scope!=="dm-pack")||offer.saved&&!offer.sent)throw Error();
       const meta=await box.inspect(offer.id,offer.header,offer.sent);
       if(meta.delivery?.scope!==scope)throw Error();
       const decrypt=await box.reader(meta,offer.sent);
@@ -1049,7 +1069,7 @@ export function fileTransfer(profile:Profile,issuer:string,device:string,signal:
       return result;
     },
     async receive(offer:Offer,progress:Progress){
-      if(scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
+      if(scope==="dm-pack"||scope==="dm-sync"||scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt")throw Error();
       const result=await retrieve(offer,progress);
       if("letter" in result)throw Error();
       return result;

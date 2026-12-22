@@ -36,12 +36,15 @@ export async function fileDigest(data: Uint8Array<ArrayBuffer>) {
 function valid(meta: Descriptor) {
   fields(meta, ["id","cid","size","kind","expires",...(meta.delivery?["delivery"]:[])]);
   requireValue((meta.kind==="mail")===(meta.delivery?.scope==="mail"));
-  if(isMedia(meta.kind))requireValue(meta.delivery?.scope==="dm"&&meta.delivery.note===false&&meta.size<=mediaLimit(meta.kind));
+  if(isMedia(meta.kind))requireValue((meta.delivery?.scope==="dm"||meta.delivery?.scope==="dm-story"&&meta.kind==="circle")&&meta.delivery.note===false&&meta.size<=mediaLimit(meta.kind));
   if(meta.kind==="mail")requireValue(meta.size<=MAIL_LIMIT&&meta.delivery?.caption==="v1"&&meta.delivery.note===false);
   if(meta.delivery){
     fields(meta.delivery,["scope","caption","note"]);
     const {scope,caption,note}=meta.delivery;
-    requireValue(typeof scope==="string" && (scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt"||scope==="dm-sync"||scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
+    requireValue(typeof scope==="string" && (scope==="mail"||scope==="mail-registry"||scope==="mail-find"||scope==="mail-route"||scope==="mail-receipt"||scope==="dm-sync"||scope==="dm-story"||scope==="dm-pack"||scope==="dm"||/^c[a-f0-9]{15}:[a-f0-9]{64}:[a-f0-9]{64}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/.test(scope)));
+    if(scope==="dm-pack")requireValue(meta.kind==="txt"&&meta.size<=8*1048576&&note===false&&caption==="v1");
+    if(scope==="dm-story")requireValue((meta.kind==="png"||meta.kind==="circle")&&meta.size<=10*1024*1024&&
+      meta.expires<=Date.now()+86400000+60000&&note===false&&caption==="v1");
     if(scope==="dm-sync")requireValue(meta.kind==="txt"&&meta.size<=48000&&note===false&&caption==="v1");
     if(scope==="mail-route")requireValue(meta.kind==="txt"&&meta.size<=MAIL_PACKET_LIMIT&&note===false&&
       typeof caption==="string"&&/^r1:[da]:[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}:[0-9]{13}:[1-5]$/.test(caption));
@@ -119,7 +122,7 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
     async writer(size:number,cid:string,kind:FileKind,delivery?:Delivery) {
       guard();
       const id=hex(crypto.getRandomValues(new Uint8Array(32)));
-      const meta=valid({id,size,cid,kind,...(delivery?{delivery}:{}),expires:Date.now()+7*86400000});
+      const meta=valid({id,size,cid,kind,...(delivery?{delivery}:{}),expires:Date.now()+(delivery?.scope==="dm-story"?1:7)*86400000});
       const signature=await sign(SIGN,{context:binding(true),meta},secret);
       const header=await seal(BOX,signature,await key(true,id,"meta"));
       requireValue(header.length<=4096);
@@ -143,7 +146,7 @@ export function attachmentCrypto(secret:SecretKey, me:Endpoint, peer:Endpoint, g
       guard();
       requireValue(data.length<=MAX_FILE);
       const id=hex(crypto.getRandomValues(new Uint8Array(32)));
-      const meta=valid({id,kind,...(delivery?{delivery}:{}),size:data.length,cid:await fileDigest(data),expires:Date.now()+7*86400000});
+      const meta=valid({id,kind,...(delivery?{delivery}:{}),size:data.length,cid:await fileDigest(data),expires:Date.now()+(delivery?.scope==="dm-story"?1:7)*86400000});
       const signature=await sign(SIGN,{context:binding(true),meta},secret);
       const header=await seal(BOX,signature,await key(true,id,"meta"));
       const body=await key(true,id,"body");

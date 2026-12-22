@@ -75,7 +75,10 @@ describe("Проверенные личные сообщения",()=>{
   });
   it("история видна выбранному адресату, удаление устойчиво к повторной доставке, срок ограничен",()=>{
     const s=make(),r=make();
-    shareMoment(s,b,"В Эфире","Встречаемся в восемь");
+    const asset={id:"a".repeat(64),kind:"circle" as const};
+    expect(()=>shareMoment(s,b,"","",{...asset,id:"not-valid"})).toThrow();
+    expect(()=>shareMoment(s,b,"","",{...asset,kind:"html" as "png"})).toThrow();
+    shareMoment(s,b,"В Эфире","Встречаемся в восемь",asset);
     const story=liveMoments(s)[momentKey(b,true)];
     expect(liveMoments(s)[momentKey(a,true)]).toBeUndefined();
     const first=packet([],a.device,b,story)!;
@@ -85,6 +88,7 @@ describe("Проверенные личные сообщения",()=>{
     pull(r,packet([],a.device,b,liveMoments(s)[momentKey(b,true)])!);
     pull(r,first);
     expect(liveMoments(r)[momentKey(a,false)].story).toBe("");
+    expect(liveMoments(r)[momentKey(a,false)].asset).toBeUndefined();
     expect(liveMoments(r,Date.now()+86401000)).toEqual({});
     expect(()=>shareMoment(s,b,"","я".repeat(501))).toThrow();
   });

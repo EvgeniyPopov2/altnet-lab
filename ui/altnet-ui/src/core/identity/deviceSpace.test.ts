@@ -341,3 +341,57 @@ describe("Локальная медиатека",()=>{
     expect(batch).toHaveBeenCalledOnce();
   });
 });
+
+describe("Личная медиатека",()=>{
+  it.each(["anon","fast"] as Profile[])("два согласия, докачка, отзыв согласия и обновление набора · %s",async route=>{
+    const a=client(),b=client();
+    await a.register(opts);await join(a,b);
+    current=route;
+    const lock=new AbortController();
+    vi.spyOn(accountService,"uploadSignal").mockReturnValue(lock.signal);
+    const raw=new TextEncoder().encode("GIF89a"+"x".repeat(47000));
+    const batch=vi.fn().mockImplementation(async()=>[raw.slice().buffer]);
+    vi.spyOn(nativeRecords,"workspaceRecords").mockReturnValue({linuxSites:true,batch});
+    const clean=await prepareMessage(new Blob([raw]),"animated");
+    const [item]=await a.motionShelf(route,{op:"add",name:"Только наше",pack:"Созвездие",kind:"animated",file:clean});
+    const on=(service:AccountService,enabled=true)=>service.deviceSpace(route,s=>{
+      s.enabled=s.media=true;s.library=enabled;s.login=Date.now();
+    });
+    await on(a);await on(b,false);
+    await send(a,b);await send(b,a);await send(a,b);
+    expect((await b.deviceSpace(route)).shared).toEqual([]);
+    await on(b);
+    await send(b,a);await send(a,b);await send(b,a);
+    const first=await send(a,b);
+    expect(first).not.toContain("Созвездие");
+    await b.receiveOwnDevicePacket(route,id(a),first);
+    expect((await b.deviceSpace(route)).shared[0]).toMatchObject({name:"Только наше",pack:"Созвездие",ready:false});
+    await expect(b.sharedArtwork(route,id(a),item.id)).rejects.toThrow();
+    await send(b,a);await send(a,b);
+    expect((await b.deviceSpace(route)).shared[0]?.ready).toBe(true);
+    const slots=()=>[...fake.keys()].filter(k=>k.startsWith("altnet.device-part.v1."));
+    expect(slots()).toHaveLength(2);
+    expect(JSON.stringify([...fake])).not.toMatch(/Созвездие|Только наше|GIF89a/);
+    const slot=slots()[0],good=fake.get(slot)!;
+    fake.set(slot,fake.get(slots()[1])!);
+    await expect(b.sharedArtwork(route,id(a),item.id)).rejects.toThrow();
+    fake.set(slot,good);
+    batch.mockResolvedValueOnce(["blocked"]);
+    await expect(b.sharedArtwork(route,id(a),item.id)).rejects.toThrow();
+    expect((await b.sharedArtwork(route,id(a),item.id)).size).toBe(raw.length);
+    await a.motionShelf(route,{op:"favorite",id:item.id});
+    await a.motionShelf(route,{op:"move",id:item.id,pack:"Другой набор"});
+    await send(a,b);
+    expect((await b.deviceSpace(route)).shared[0]).toMatchObject({pack:"Другой набор",ready:true,favorite:true});
+    expect(fake.get(slot)).toBe(good);
+    await on(b,false);
+    expect((await b.deviceSpace(route)).shared).toEqual([]);
+    expect(slots()).toHaveLength(0);
+    await expect(b.sharedArtwork(route,id(a),item.id)).rejects.toThrow();
+    expect((await a.motionShelf(route)).length).toBe(1);
+    await send(b,a);await on(b);await send(b,a);await send(a,b);
+    expect((await b.deviceSpace(route)).shared).toHaveLength(1);
+    await a.motionShelf(route,{op:"remove",id:item.id});await send(a,b);
+    expect((await b.deviceSpace(route)).shared).toHaveLength(0);
+  },60000);
+});

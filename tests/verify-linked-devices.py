@@ -301,7 +301,7 @@ def main(out,big=False,video=False,mode="test"):
             assert movie.is_file() and not movie.is_symlink() and movie.stat().st_size<16*1024**2
             with connections[0].open_sftp() as files:files.put(str(movie),homes[0]+"/test.film")
         if big or video:obj=cmd(0,"prepare",video=video)
-        for _ in range(4 if big or video else 3):
+        for _ in range(5):
             for i,j in [(0,1),(1,0),(0,2),(2,0),(1,2),(2,1)]:transfer(i,j)
         for i in range(3):assert cmd(i,"restart",big=big or video,video=video)==identity[i]
         checks["threeWayChatMailDraftSettingsAndSignIns"]=True
@@ -322,6 +322,7 @@ def main(out,big=False,video=False,mode="test"):
         for agent in agents:agent.send(dict(op="scan"))
         for i,agent in enumerate(agents):assert expect(agent.read(),i,"scan")
         checks["installedCdrAndClamAVAllThree"]=True
+        checks["personalShelfThreeWayAfterLockAndScan"]=True
         if big:
             print("Preparing two surviving lanes",flush=True)
             data=dict(file=obj,owner=identity[0]["id"],source=identity[0]["device"],reader=identity[2]["device"])

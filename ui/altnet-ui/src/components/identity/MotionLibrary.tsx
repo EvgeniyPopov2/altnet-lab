@@ -26,6 +26,7 @@ function Picture({file,name,play}:{file:File;name:string;play:boolean}){
 type Props={profile:Profile;busy:boolean;pick:(file:File,title:string,kind:MotionKind)=>void};
 function Library({profile,busy,pick}:Props){
   const [kind,show]=useState<MotionKind>("gif"),[name,rename]=useState(""),[query,search]=useState("");
+  const [pack,choosePack]=useState("Мои анимации"),[collection,choose]=useState("");
   const [items,set]=useState<MotionItem[]>([]),[loading,load]=useState(true),[error,hint]=useState("");
   const [play,animate]=useState(()=>!matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [remove,ask]=useState(""),input=useRef<HTMLInputElement>(null);
@@ -48,12 +49,12 @@ function Library({profile,busy,pick}:Props){
       const addition=action instanceof File;
       if(addition&&(!name.trim()||action.size>4*1024*1024))throw Error();
       const update:MotionChange=addition?
-        {op:"add",name:name.trim(),kind,file:await prepareMessage(action,kind)}:action;
+        {op:"add",name:name.trim(),kind,pack:pack.trim(),file:await prepareMessage(action,kind)}:action;
       job.signal.throwIfAborted();
       const next=await accountService.motionShelf(profile,update);
       job.signal.throwIfAborted();
       set(next);ask("");
-      if(addition){rename("");filter("mine");search("");}
+      if(addition){rename("");filter("mine");search("");choose("");}
     }catch(e){
       if(!job.signal.aborted)hint(e instanceof CdrError?e.message:e instanceof Error&&/^(Эта анимация|Недостаточно места)/.test(e.message)?
         e.message:"Не удалось сохранить. Проверьте название, размер и длительность GIF.");
@@ -66,8 +67,9 @@ function Library({profile,busy,pick}:Props){
     attach(new File([bytes],"motion.gif",{type:"image/gif",lastModified:0}));
   }
   const matches=(text:string)=>text.toLowerCase().includes(query.trim().toLowerCase());
-  const mine=items.filter(x=>x.kind===kind&&matches(x.name)&&(group!=="star"||x.favorite));
-  const stock=group==="all"?packs[kind].filter(([s])=>matches(s)):[];
+  const mine=items.filter(x=>x.kind===kind&&(!collection||x.pack===collection)&&matches(x.name+" "+x.pack)&&(group!=="star"||x.favorite));
+  const sets=Array.from(new Set(items.map(item=>item.pack)));
+  const stock=group==="all"&&!collection?packs[kind].filter(([s])=>matches(s)):[];
   return <section className="dm-library" aria-label="Библиотека анимаций">
     <div className="dm-options">
       <button type="button" aria-pressed={kind==="gif"} onClick={()=>show("gif")}>GIF</button>
@@ -80,6 +82,8 @@ function Library({profile,busy,pick}:Props){
       <input type="search" aria-label="Поиск анимаций" placeholder="Найти в библиотеке" value={query} onChange={e=>search(e.target.value)}/>
       <label><input type="checkbox" checked={play} onChange={e=>animate(e.target.checked)}/> Движение</label>
     </div>
+    {!!sets.length&&<div className="dm-options"><select aria-label="Набор анимаций" value={collection} onChange={e=>choose(e.target.value)}>
+      <option value="">Все наборы</option>{sets.map(n=><option key={n}>{n}</option>)}</select></div>}
     <div className="dm-shelf">
       {stock.map(([s,url])=><button type="button" key={s} disabled={locked} onClick={()=>builtin(url)} title={"Прикрепить · "+s}>
         <MotionImage url={url} alt={s} play={play}/><span>{s}</span></button>)}
@@ -91,17 +95,24 @@ function Library({profile,busy,pick}:Props){
           <button type="button" disabled={locked} aria-label="Удалить из библиотеки" onClick={()=>remove===item.id?void change({op:"remove",id:item.id}):ask(item.id)}>
             {remove===item.id?"Удалить?":<Trash2 size={15}/>}</button>
         </div>
+        <small>{item.pack}</small>
+        {!!pack.trim()&&item.pack!==pack.trim()&&<button type="button" disabled={locked}
+          title={"Перенести в «"+pack.trim()+"»"} onClick={()=>void change({op:"move",id:item.id,pack:pack.trim()})}>В «{pack.trim()}»</button>}
       </div>)}
     </div>
     {!loading&&!mine.length&&!stock.length&&<small>Нет совпадений</small>}
+    <div className="dm-options">
+      <input list="dm-motion-packs" placeholder="Набор" aria-label="Название набора анимаций" maxLength={32} value={pack} onChange={e=>choosePack(e.target.value)}/>
+      <datalist id="dm-motion-packs">{sets.map(x=><option key={x}>{x}</option>)}</datalist>
+    </div>
     <div className="dm-options">
       <input placeholder="Название" maxLength={42} aria-label="Название новой анимации" value={name} onChange={e=>rename(e.target.value)}/>
       <input hidden ref={input} type="file" accept="image/gif" onChange={e=>{
         const file=e.target.files?.[0];e.target.value="";if(file)void change(file);
       }}/>
-      <button type="button" disabled={locked||!name.trim()} onClick={()=>input.current?.click()}><ChevronsUp size={16}/>Из GIF</button>
+      <button type="button" disabled={locked||!name.trim()||!pack.trim()} onClick={()=>input.current?.click()}><ChevronsUp size={16}/>Из GIF</button>
     </div>
-    <small>Только на этом устройстве · {items.length}/24 · 12 МиБ. Импорт GIF до 4 МиБ, 120 кадров и 12 с. После обработки до {kind==="gif"?2:1} МиБ.</small>
+    <small>В этом профиле · {items.length}/24 · 12 МиБ. Импорт GIF до 4 МиБ, 120 кадров и 12 с. После обработки до {kind==="gif"?2:1} МиБ.</small>
     {(loading||error)&&<p role="status">{loading?"Проверяем на устройстве…":error}</p>}
   </section>;
 }
