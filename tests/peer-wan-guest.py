@@ -34,6 +34,9 @@ def isolate():
     assert libc.unshare(0x40000000 | 0x00020000)==0
     subprocess.run(["/usr/bin/mount","--make-rprivate","/"],check=True)
     subprocess.run(["/usr/bin/mount","-t","tmpfs","-o","size=64k,mode=755,nosuid,nodev,noexec","tmpfs","/run"],check=True)
+    # После unshare старый sysfs по-прежнему описывает сеть хоста.
+    # Проверка tun_flags должна видеть собственный TUN гостя.
+    subprocess.run(["/usr/bin/mount","-t","sysfs","-o","ro,nosuid,nodev,noexec","sysfs","/sys"],check=True)
     ip="/usr/sbin/ip"
     subprocess.run([ip,"link","set","lo","up"],check=True)
     assert not json.loads(subprocess.check_output([ip,"-j","route","show","default"]))
@@ -81,6 +84,7 @@ def isolate():
         data=json.loads(subprocess.check_output([ip,"-6","-j","address","show","up"]))
         if any(a["scope"]=="global" and not a.get("tentative") for row in data
                if row["ifname"]=="tun0" for a in row["addr_info"]):
+            assert Path("/sys/class/net/tun0/tun_flags").is_file()
             return sockets
         time.sleep(.25)
     raise TimeoutError()

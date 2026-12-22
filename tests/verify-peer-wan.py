@@ -21,6 +21,7 @@ modules = "contact_air contact_sync invite_transport join_link meeting_catalog v
 settings = r"""
 assert libc.unshare(0x00020000)==0
 subprocess.run(["/usr/bin/mount","--make-rprivate","/"],check=True)
+subprocess.run(["/usr/bin/mount","-t","sysfs","-o","ro,nosuid,nodev,noexec","sysfs","/sys"],check=True)
 for path in ("/etc/altnet-transport","/etc/altnet-browser","/run"):
     if not Path(path).exists():continue
     assert Path(path).resolve()==Path(path) and Path(path).stat().st_uid==0
