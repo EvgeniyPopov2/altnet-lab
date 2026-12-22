@@ -352,6 +352,14 @@ async def observe(peer,slot,count,first_viewer,anticipate,paths):
         await peer.wait(stable,133)
     finally:
         stage("reference resets, prior switches "+str((gate.restarts,net.switches-offset[0])))
+        # Что именно мешало начать контрольное отключение. Только флаги,
+        # без сертификатов, адресов, имён участников и билетов.
+        stage("standby state "+str(list(map(int,[
+            bool(net.upstream and net.upstream[0] in peer.relays),
+            bool(net.backup and net.backup[0]==peer.host),len(net.primed),
+            bool(net.failed_spare),bool(net.control_link and net.control_link.dual()),
+            peer.promotions==net.switches,bool(net.broken),len(net.early),bool(net.second),
+            len(net.online)]))))
     assert gate.since-waiting<=120
     offset=(net.switches,net.fast_switches,net.handoffs)
     stage("warm standby ms "+str(round((gate.since-waiting)*1000)))
@@ -419,7 +427,16 @@ async def observe(peer,slot,count,first_viewer,anticipate,paths):
     stage("recovery hd "+str(after))
     series=[n for t,n in sequences if mark-12<=t<=end]
     assert len(series)>1 and all(b>a for a,b in zip(series,series[1:]))
-    stage("Opus received and missing "+str([len(series),series[-1]-series[0]+1-len(series)]))
+    missing=series[-1]-series[0]+1-len(series)
+    stage("Opus received and missing "+str([len(series),missing]))
+    if missing:
+        times=[t for t,n in sequences if mark-12<=t<=end]
+        lost=[(round((t-peer.promoted)*1000),b-a-1)
+              for t,a,b in zip(times[1:],series,series[1:]) if b>a+1]
+        stage("Opus loss ms relative to promotion and blocks "+str(lost[:12]))
+        print(f"::warning::Missing {missing} Opus packets before playout.",flush=True)
+    if after[2]!=after[1] or not after[1]:
+        print("::warning::Final sample did not sustain 720p.",flush=True)
     windows=[sample(peer,end-seconds) for seconds in (24,12,0)]
     stage("recovery windows "+str(windows))
     assert new_tracks() and playout.path==current

@@ -173,7 +173,15 @@ class Peer:
                                         for m in net.members.values() if m.view],
                                        [[e.flight.limit,e.flight.capacity,int(bool(e.flight.probe)),
                                          round(1000*(e.flight.base or 0)),int(e.slow>clock())] if e.flight else []
-                                        for e in net.outputs.values()],int(net.since>clock())])
+                                        for e in net.outputs.values()],int(net.since>clock()),
+                                       [[int(m.distant),m.quality.limit,int(m.quality.cooldown>clock()),
+                                         int(m.quality.healthy is not None),
+                                         round(1000*(clock()-m.quality.quality.last_pressure)),
+                                         int(bool(e and e.credit_wait is not None)),
+                                         int(bool(e and e.next_window)),
+                                         int(bool(e and e.flight and e.flight.blocked_until>clock()))]
+                                        for i,m in net.members.items() if m.view
+                                        for e in [net.outputs.get(i)]]])
                     self.trace=self.trace[-70:]
                 if route["switched"]>self.promotions:
                     self.promotions=route["switched"]
