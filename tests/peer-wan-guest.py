@@ -248,7 +248,13 @@ async def test(lobby,air,join,adapters,cfg,identity):
         probe=runpy.run_path(str(HERE/"peer-call-probe.py"))["CallProbe"]
         call=probe(lobby,1,[account["own"],candidate["card"]])
         lobby.qa_call=call
-        await poll("media",lambda s,p:call.ready(),110)
+        # Резерв мог переподключаться, пока камеры начинали передачу.
+        # Без двух подтверждённых путей отказ не моделируем.
+        def both_live(state,current):
+            assert current is pool and current.active and current.active.uri==primary
+            return (call.ready() and current.report()["backup"] and current.busy
+                    and adapters[0].active==1 and adapters[1].active==1)
+        await poll("media",both_live,110)
         assert pool.active.uri==primary and pool.report()["backup"] and pool.busy
         assert adapters[0].active==1 and adapters[1].active
         adapters[0].on_cut=call.changed
