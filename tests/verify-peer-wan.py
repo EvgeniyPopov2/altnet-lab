@@ -190,7 +190,14 @@ def verify(folder, manifest, ssh, delivery, profile, *, video=False):
             approved=video
             assert wait(lambda:other.exchange("ready"),330 if video else 240) is True
             if video:
-                assert wait(lambda:a.call("screens")["ready"],60)
+                # Резерв мог переподключиться после сигнала гостя, пока
+                # встречная камера поднимала разрешение. Основной вход
+                # должен оставаться доступен на всём этом участке.
+                def ready_to_cut():
+                    if not first.exchange("statistics")["open"]:
+                        raise ConnectionError("lost primary before cut")
+                    return other.exchange("statistics")["open"] and a.call("screens")["ready"]
+                assert wait(ready_to_cut,60)
                 print("Verified both media before cut",flush=True)
             primary=first.exchange("statistics")
             spare=other.exchange("statistics")
