@@ -142,6 +142,38 @@ class Motion(unittest.IsolatedAsyncioTestCase):
                 session.cancel()
                 await asyncio.gather(session,return_exceptions=True)
 
+    async def test_recovered_camera_does_not_stop_playing_speech_for_another_prefill(self):
+        import voice_transport as voice
+        reader = asyncio.StreamReader()
+        meter = voice.Meter()
+        self.assertFalse(meter.video_playout())
+        meter.video_until=time.monotonic()+12
+        played = []
+        complete = asyncio.Event()
+        async def play(data):
+            played.append(time.monotonic())
+            if len(played)==10:
+                meter.distant_video.add("camera")
+            if len(played)==14:
+                meter.distant_video.clear()
+            if len(played)==18:
+                meter.distant_video.add("camera")
+            if len(played)==25:
+                complete.set()
+        reader.feed_data(b"\x00\x01m"*25)
+        codec = Mock(decode=lambda data: data * voice.SAMPLES*2)
+        task = asyncio.create_task(voice.Session.receive(SimpleNamespace(), reader, codec, meter, SimpleNamespace(play=play)))
+        try:
+            await asyncio.wait_for(complete.wait(), 2)
+            self.assertLess(max(b-a for a,b in zip(played,played[1:])), .08)
+            self.assertGreater(played[-1]-played[0], .30)
+            meter.distant_video.clear()
+            meter.video_until=time.monotonic()-1
+            self.assertFalse(meter.video_playout())
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
     async def test_audio_arriving_in_bursts_plays_in_order_without_the_network_gap(self):
         import voice_transport as voice
         reader = asyncio.StreamReader()

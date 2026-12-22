@@ -891,7 +891,16 @@ class Meter:
         self.reset()
         self.packet_at = self.late_until = 0.
         self.distant_video=set()
+        self.video_until=0.
         self.playout=None
+
+    def video_playout(self):
+        # Короткая потеря видеоканала не должна заново останавливать звук.
+        # Ожидание влияет только на часы вывода, не на доступ к камере.
+        now=time.monotonic()
+        if self.distant_video:
+            self.video_until=now+12.
+        return now<self.video_until
 
     def reserve_ms(self):
         if self.playout is None or not self.distant_video:return None
@@ -1271,6 +1280,7 @@ class Room:
                     channel.wake.set()
 
     async def media_loop(self, route, identity, channels):
+        recent_video=False
         while True:
             writer = codec = output = None
             pumps = []
@@ -1288,6 +1298,10 @@ class Room:
                 output, codec = Pulse(), Opus()
                 meter, queue = Meter(), asyncio.Queue(maxsize=28)
                 meter.identity = identity
+                if recovering and recent_video and route.get("fastRoom"):
+                    # При повторном подключении накапливаем запас до первого
+                    # звука, пока камера ещё договаривается о своём канале.
+                    meter.video_until=time.monotonic()+12.
                 self.members[identity] = (route["peerName"], meter, queue)
                 self.session.phase = "connected"
                 self.ready.set()
@@ -1316,8 +1330,11 @@ class Room:
                     output.close()
                 if codec:
                     codec.close()
-                if self.members.pop(identity, None) and self.session.on_peer_left:
-                    self.session.on_peer_left(identity)
+                left=self.members.pop(identity, None)
+                if left:
+                    recent_video=left[1].video_playout()
+                    if self.session.on_peer_left:
+                        self.session.on_peer_left(identity)
                 if not self.members:
                     self.ready.clear()
                     self.session.devices.mute()
@@ -1490,7 +1507,7 @@ class Session:
                     meter.reset()
                     deadline = None
                     continue
-                if meter.distant_video:
+                if meter.video_playout():
                     # Оставляем короткий запас настоящей речи, пока сеть читает
                     # следующие пакеты. Pulse получает их по часам аудиокадров.
                     now = time.monotonic()
