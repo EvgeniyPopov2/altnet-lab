@@ -29,16 +29,83 @@ class Motion(unittest.IsolatedAsyncioTestCase):
             src=io.BytesIO()
             im.save(src,"JPEG")
         async with motion.codec_worker("encode") as enc,motion.codec_worker("decode") as dec:
-            for mode in (1,4,4,1,4):
+            for mode in (1,motion.HD_START,4,4,1,4):
                 data=await enc(mode,src.getvalue())
                 self.assertLessEqual(len(data),motion.WIRE_LIMIT)
-                jpeg=await dec(mode,data)
+                jpeg=await dec(motion.WIRE_MODE[mode],data)
                 with Image.open(io.BytesIO(jpeg)) as image:
                     self.assertEqual(image.size,motion.MODES[mode][:2])
+        reader=asyncio.StreamReader()
+        reader.feed_data(bytes([motion.HD_START,0,64]))
+        with self.assertRaises(ValueError):
+            await motion.receive(reader,Mock(),lambda:True,Mock(),Mock(),hd=True)
         reader=asyncio.StreamReader()
         reader.feed_data(bytes([4,0,64]))
         with self.assertRaises(ValueError):
             await motion.receive(reader,Mock(),lambda:True,Mock(),Mock())
+
+    async def test_real_hd_drops_on_speech_warning_and_returns_without_second_audio_prefill(self):
+        import voice_transport as voice
+        video, feedback, sound = (asyncio.StreamReader() for _ in range(3))
+        meter = voice.Meter()
+        meter.distant_video.add("camera")
+        played, modes = [], []
+        done = asyncio.Event()
+        codec = voice.Opus(speech_budget=True)
+        async def drain():
+            await asyncio.sleep(0)
+        def sink(reader):
+            return SimpleNamespace(write=reader.feed_data, drain=drain)
+        async def play(pcm):
+            self.assertEqual(len(pcm), 2*voice.SAMPLES)
+            played.append(time.monotonic())
+        async def mic():
+            stamp=time.monotonic()
+            while True:
+                data=codec.encode(b"\x10\x02"*voice.SAMPLES)
+                sound.feed_data(len(data).to_bytes(2,"big")+data)
+                stamp+=.02
+                await asyncio.sleep(max(0,stamp-time.monotonic()))
+        def display(jpeg):
+            with Image.open(io.BytesIO(jpeg)) as image:
+                size=image.size
+            if not modes or size!=modes[-1]:
+                modes.append(size)
+            if modes[-3:]==[(1280,720),(320,180),(1280,720)]:
+                done.set()
+        warned = False
+        def remaining():
+            nonlocal warned
+            if not warned and (1280,720) in modes:
+                warned=True
+                return 40
+            return meter.reserve_ms()
+        samples=[]
+        for color in ("navy","blue"):
+            with Image.new("RGB",(1280,720),color) as im:
+                jpeg=io.BytesIO()
+                im.save(jpeg,"JPEG")
+                samples.append(jpeg.getvalue())
+        def capture():
+            index=int(time.monotonic()*15)
+            return index,samples[index%2]
+        tasks = [asyncio.create_task(job) for job in (
+            mic(),voice.Session.receive(SimpleNamespace(),sound,codec,meter,SimpleNamespace(play=play)),
+            motion.send(feedback,sink(video),lambda:True,capture,.05,lambda *_:None,hd=True),
+            motion.receive(video,sink(feedback),lambda:True,display,
+                           SimpleNamespace(reserve_ms=remaining,audio_delayed=meter.audio_delayed),hd=True),
+            done.wait())]
+        try:
+            finished,_=await asyncio.wait(tasks,timeout=36,return_when=asyncio.FIRST_COMPLETED)
+            for task in finished:task.result()
+            self.assertTrue(done.is_set(),modes)
+            self.assertTrue(warned)
+            self.assertGreater(len(played),400)
+            self.assertLess(max(b-a for a,b in zip(played,played[1:])),.08)
+        finally:
+            for task in tasks:task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+            codec.close()
 
     def test_budgeted_opus_keeps_every_twenty_millisecond_block(self):
         import voice_transport as voice

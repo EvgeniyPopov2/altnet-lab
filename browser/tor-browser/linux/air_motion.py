@@ -10,13 +10,16 @@ import time
 
 # width, height, fps, целевой битрейт без заголовков транспорта.
 MODES = ((160, 90, 15, 16000), (320, 180, 15, 32000), (160, 90, 6, 10000), (160, 90, 15, 10500),
-         (1280,720,15,270000))
+         (1280,720,15,270000), (1280,720,15,160000))
 HD = 4
+# Только настройка локального кодера. На проводе это тот же профиль
+# 720p. Переход на полный битрейт начинается с нового опорного кадра.
+HD_START = 5
 # The lean 15-fps encoder produces ordinary 160x90 VP8. Existing receivers
 # already present these pictures at 15 fps using wire profile zero.
-WIRE_MODE = (0, 1, 2, 0, HD)
+WIRE_MODE = (0, 1, 2, 0, HD, HD)
 # Бюджет отправителя включает запас на заголовки IP, TCP и TLS каждой записи.
-WIRE_BPS = (29500, 46000, 18500, 20500, 352000)
+WIRE_BPS = (29500, 46000, 18500, 20500, 352000, 214000)
 RECORD_BYTES = 880
 RECORD_OVERHEAD = 108
 WIRE_LIMIT = 16000
@@ -72,14 +75,14 @@ def worker(direction):
             current, pts = mode, 0
         if direction == "encode":
             with Image.open(io.BytesIO(data)) as im:
-                if im.size not in ((640,360),(1280,720)) or (mode==HD and im.size!=(1280,720)):
+                if im.size not in ((640,360),(1280,720)) or (mode in (HD,HD_START) and im.size!=(1280,720)):
                     raise ValueError("camera geometry")
                 frame = av.VideoFrame.from_image(im).reformat(width, height, "yuv420p")
             frame.pts = pts
             pts += 1
             packet, = codec.encode(frame)
             result = bytes(packet)
-            if mode==HD and len(result)>WIRE_LIMIT:
+            if mode in (HD,HD_START) and len(result)>WIRE_LIMIT:
                 # Только внутренний ответ кодера. Не отправляем неполный
                 # опорный кадр и не продолжаем цепочку зависимых кадров.
                 current=None
@@ -120,7 +123,7 @@ async def codec_worker(direction):
         # После старта прежние сроки обязательны для каждого кадра.
         size = int.from_bytes(await asyncio.wait_for(proc.stdout.readexactly(2), 9 if cold else 4), "big")
         cold=False
-        if size==0 and mode==HD and direction=="encode":return None
+        if size==0 and mode in (HD,HD_START) and direction=="encode":return None
         if not 0 < size <= (WIRE_LIMIT if direction == "encode" else JPEG_LIMIT):
             raise ValueError("Некорректный размер кадра")
         return await asyncio.wait_for(proc.stdout.readexactly(size), 2)
@@ -157,6 +160,7 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
     next_upgrade = 0.
     reduced_at = 0.
     have_source = False
+    full_hd_after = 0.
     # Меняем разрешение только между кадрами, после подтверждений от
     # получателя. Пропущенный срок отправки кадра важнее средней скорости.
     def leave_hd(now):
@@ -179,7 +183,7 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
             return
         next_upgrade = now + 4
     async def feedback():
-        nonlocal baseline, mode, next_upgrade, last_ack, reduced_at
+        nonlocal baseline, mode, next_upgrade, last_ack, reduced_at, full_hd_after
         start = None
         frames = size = late = 0
         if pending_probe and await asyncio.wait_for(reader.readexactly(1),12) != b"P":
@@ -216,6 +220,11 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                     leave_hd(now)
                 elif mode==1 and hd and have_source and now>=next_upgrade and allow_hd(rate,latency,baseline,late,len(pending)):
                     mode=HD
+                    # Одна проверка на 320×180 не доказывает, что с голосом
+                    # останется запас для полного потока дальнего канала.
+                    full_hd_after=now+12 if baseline>.12 else 0.
+                elif mode==HD and full_hd_after and now>=full_hd_after and rate>=13 and not late:
+                    full_hd_after=0.
                 elif mode in (0,1) and overloaded:
                     reduce(now)
                 elif mode == 3 and now-reduced_at>=max(6,baseline*2) and rate<7 and late*ACK_EVERY>frames*.65:
@@ -291,9 +300,9 @@ async def send(reader, writer, active, latest, rtt, report, *, pending_probe=Fal
                     with Image.open(io.BytesIO(jpeg)) as image:
                         have_source=image.size==(1280,720)
                     if mode==HD and not have_source:leave_hd(now)
-                selected=mode
+                selected=HD_START if mode==HD and full_hd_after else mode
                 data=await encode(selected,jpeg)
-                if selected==HD and (not data or time.monotonic()-now>.14 or mode!=HD):
+                if selected in (HD,HD_START) and (not data or time.monotonic()-now>.14 or mode!=HD):
                     # При перегрузке не накапливаем HD в очереди. Смена
                     # режима сбрасывает кодер и даёт новый опорный кадр.
                     leave_hd(time.monotonic())
