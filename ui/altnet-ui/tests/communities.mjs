@@ -106,6 +106,65 @@ try{
   await b.locator("[data-room-role]").selectOption("writer");
   await b.locator("[data-room-grant]").click();
   await b.locator('[data-room-granted="writer"]').waitFor();
+  const tab=name=>b.locator("[data-sv-tab="+name+"]").click();
+  const panel=b.locator(".sv-panel");
+  await tab("style");
+  await button(panel,"Вершины").click();
+  await button(panel,"Оттенок 3").click();
+  await panel.locator("[name=about]").fill("Снимаем северное сияние и делимся находками.");
+  await panel.locator("[name=rules]").fill("Публикуйте свои работы и уважайте авторов.");
+  await button(panel,"Сохранить оформление").click();
+  await b.locator("[data-sv-about]").waitFor();
+  await tab("roles");
+  await panel.locator("[name=name]").fill("Фотограф");
+  await panel.locator("[value=events]").check();
+  await button(panel,"Добавить роль").click();
+  await panel.locator("[data-sv-role]").waitFor();
+  await tab("people");
+  await panel.locator("details[data-sv-member] summary").click();
+  await panel.locator("[name=role]").check();
+  await button(panel,"Применить роли").click();
+  await panel.locator("summary .sv-chip").waitFor();
+  await tab("channels");
+  await panel.locator("[name=title]").fill("Экспедиции");
+  await button(panel,"Создать категорию").click();
+  await button(panel,"Экспедиции").waitFor();
+  await panel.locator("select[name=category]").selectOption({label:"Экспедиции"});
+  await button(panel,"Сохранить канал").click();
+  await b.locator(".sv-category small",{hasText:"Экспедиции"}).waitFor();
+  await tab("safety");
+  await panel.locator(".sv-audit",{hasText:"Права канала"}).waitFor();
+  await tab("agenda");
+  await panel.locator("[data-sv-new]").click();
+  await panel.locator("[name=title]").fill("Охота за сиянием");
+  await panel.locator("[name=detail]").fill("Обсуждаем маршрут и выбираем место для съёмки.");
+  await button(panel,"Добавить на афишу").click();
+  await panel.locator("[data-sv-going]").click();
+  await panel.locator("[data-sv-count]",{hasText:"1"}).waitFor();
+  for(const [w,h,t] of [[1380,900,"pulse"],[834,1130,"folio"],[390,844,"pulse"],[320,700,"folio"]]){
+    await view(b,"room",w,h,t);
+    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),"Афиша "+w);
+    if(shots){
+      await panel.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+      await b.screenshot({path:join(shots,"server-"+w+".png"),animations:"disabled"});
+    }
+    await tab("roles");
+    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),"Роли "+w);
+    if(shots){
+      await panel.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+      await b.screenshot({path:join(shots,"roles-"+w+".png"),animations:"disabled"});
+    }
+    await tab("agenda");
+  }
+  await tab("agenda");
+  await tab("style");
+  for(const [w,h,t] of [[1380,900,"pulse"],[390,844,"folio"]]){
+    await view(b,"room",w,h,t);
+    await panel.locator(".sv-art").evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    if(shots)await b.screenshot({path:join(shots,"cover-"+w+".png"),animations:"disabled"});
+  }
+  await tab("style");
+  assert.ok(await b.evaluate(()=>!JSON.stringify(localStorage).includes("Охота за сиянием")));
   await b.locator("[data-room-prepare]").click();
   await b.locator("[data-room-send]").waitFor();
   assert.ok(await b.evaluate(()=>Object.keys(localStorage).some(k=>k.startsWith("altnet.channels."))&&
@@ -167,6 +226,13 @@ try{
   assert.equal(await p.locator("[data-room-channel]").count(),1);
   assert.ok(!(await p.locator(".cr-panel").textContent()).includes("Редакция"));
   assert.equal(await p.locator("[data-room-grant]").count(),0);
+  await p.locator(".sv-panel .sv-chip",{hasText:"Фотограф"}).waitFor();
+  await p.locator(".cm-horizon .sv-art").waitFor();
+  await p.locator(".sv-category small",{hasText:"Экспедиции"}).waitFor();
+  assert.equal(await p.locator("[data-sv-tab]").count(),1);
+  await p.locator("[data-sv-tab=agenda]").click();
+  await p.locator("[data-sv-event]",{hasText:"Охота за сиянием"}).waitFor();
+  await p.locator("[data-sv-tab=agenda]").click();
   await view(p,"room",1380,900,"pulse");
   await p.locator("[data-server-discover]").click();
   await first.locator("[data-community-open]").waitFor();

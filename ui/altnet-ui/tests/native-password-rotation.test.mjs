@@ -274,6 +274,42 @@ describe("Почтовый ящик Tor",()=>{
       for(const guest of [a,b,owner])await guest.vault.close();
     },false),false),false);
   },60000);
+  it("Tor сверяет каждое действие читателя с последней версией прав и встречи",async()=>{
+    await fixture(async a=>fixture(async b=>{
+      const tag="c123456789012345",cid="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+      const changed=await renameAccount(a.own.session,{name:"Карта",callsign:"Комета",profile:"anon",
+        showcase:{glyph:"comet",palette:"frost",bio:"Атлас",items:[{cid,title:"#"+tag+" ◈1a Свет"}]}});
+      a.sql.prepare("UPDATE account_v1 SET vault=?").run(changed.vault);
+      lockAccount(a.own.session);a.own.session=changed.session;
+      await prepareContactPair(a,b);
+      const codeA=await a.action("offer"),codeB=await b.action("offer");
+      await a.action("accept",{code:codeB});await b.action("accept",{code:codeA});
+      for(const x of [a,b])expect(await x.action("cardsOn")).toBe("unchanged");
+      const now=Date.now();
+      const board=(seq,rev,version)=>roomExchange(a.own.session,"anon",b.own.session.personas.anon,a.peer.device,true,{
+        kind:"board",seq,role:"reader",tag,epoch:1,chat:0,posts:[],channels:[{name:"Общий",id:1,min:"reader"}],
+        portal:{rev,look:{about:"",rules:"",tone:0,mood:0},until:0,allow:[],categories:[],badges:[],targets:[],
+          routes:[{channel:1,category:0,post:false,files:false,slow:0,next:0}],
+          events:[{id:2,version,channel:1,title:"Сбор",detail:"",kind:0,start:now+60000,duration:20,going:false,count:0,manage:false,cancelled:false}]}});
+      const packet=(seq,policy,version)=>roomExchange(b.own.session,"anon",a.own.session.personas.anon,b.peer.device,true,{
+        kind:"chat",tag,epoch:1,seq,entries:seq===1?[]:[{id:seq,channel:1,policy,
+          ...(version?{text:"Действие",srv:{type:"rsvp",id:2,version,going:true}}:{text:"Публикация"})}]});
+      const incoming=(token,type="incoming")=>({type,index:0,token,hash:createHash("sha256").update(token).digest("hex")});
+      await b.receive(incoming(await board(3,3,2)));
+      const hello=await packet(1);
+      expect(await b.action("queue",{kind:"community",id:tag,packet:hello,chat:"on"})).toBe("unchanged");
+      await b.receive({type:"saved",index:0,hash:incoming(hello).hash});
+      await expect(b.receive(incoming(await packet(4,3),"channel"))).rejects.toThrow();
+      const response=await packet(5,3,2);
+      expect(await b.receive(incoming(response,"channel"))).toBe("channel");
+      await b.receive({type:"saved",index:0,hash:incoming(response).hash});
+      await b.receive(incoming(await board(6,6,6)));
+      await expect(b.receive(incoming(await packet(7,3,6),"channel"))).rejects.toThrow();
+      await expect(b.receive(incoming(await packet(8,6,2),"channel"))).rejects.toThrow();
+      expect(await b.receive(incoming(await packet(9,6,6),"channel"))).toBe("channel");
+      await a.vault.close();await b.vault.close();
+    },false),false);
+  },60000);
   it("закрытая группа Tor требует подписанного приглашения и согласия на автодоставку",async()=>{
     await fixture(async a=>fixture(async b=>{
       await prepareContactPair(a,b);

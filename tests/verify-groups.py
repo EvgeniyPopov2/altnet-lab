@@ -110,6 +110,13 @@ def main(out, profile):
         assert op(0, "privateReport") and op(2, "quiet") and op(1, "moderate") and op(0, "revoked")
         assert op(1, "moderate") and op(0, "resolved") and op(2, "receiptReport")
         print(profile, "антиспам, жалоба, отзыв прав и квитанция проверены", flush=True)
+        def server(index, stage):
+            return agents[index].call("server", stage=stage)
+        assert server(0,"start") and server(1,"join") and server(2,"join") and server(0,"votes")
+        print(profile, "сервер, закрытая категория, два ответа на мероприятие и приватная жалоба проверены", flush=True)
+        assert server(1,"moderate") and server(0,"limited") and server(2,"delayed") and server(0,"stale")
+        assert server(1,"after") and server(2,"after") and server(0,"resume")
+        print(profile, "модерация, отложенная запись, снятие роли и отмена мероприятия проверены", flush=True)
         assert op(0, "councilSetup") and op(1, "councilVote") and op(2, "councilVote")
         assert op(0, "councilApply")
         chunks = []
@@ -154,6 +161,7 @@ def main(out, profile):
         json.dump(dict(vmByParticipant=nodes, synthetic=True, profile=profile, testBundle=hashes[0],
                        basePackage=version, transport="Tor authorized onions" if profile == "anon" else "Yggdrasil test sockets",
                        quorum=True, duplicateVoteIgnored=True, singleVoteRejected=True, earlyElectionRejected=True,
+                       serverQueueResumed=True, serverRsvp=2, serverRestricted=True, serverReport=True, serverRevoked=True, serverCancelled=True,
                        archivePosts=97, archiveChunks=chunks, joinedWithoutInvite=True, duplicateAckIgnored=True,
                        councilRecovery=True, formerCouncilSourceRejected=True, simulatedHours=49,
                        offlineRestriction=True, actingOwner=True, returned=True, transferred=True,

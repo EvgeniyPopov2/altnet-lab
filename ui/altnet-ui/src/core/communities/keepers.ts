@@ -28,7 +28,7 @@ export function changeKeeper(state:Store,k:Keeper,restore:boolean){
 export function allowedCopy(board:Board,peer:Peer,e:Entry,send:boolean,now=Date.now()){
   const link=board.links?.find(x=>samePeer(x,peer));
   if(!link||!link.channels.includes(e.channel)||!shareable(e))return false;
-  if(!board.group)return !e.move&&!e.control;
+  if(!board.group)return !e.move&&!e.control&&(!board.portal||e.policy===board.portal.rev);
   const r=send?board.access:link.access;
   if(!r||!board.expires||now>=board.expires)return false;
   const c=e.control;

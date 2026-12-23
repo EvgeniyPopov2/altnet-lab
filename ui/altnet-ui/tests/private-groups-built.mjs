@@ -44,6 +44,22 @@ try{
       await p.locator("[data-room-post-add]").click();
       await p.locator("[data-room-post]").waitFor();
       assert(await p.evaluate(()=>!JSON.stringify(localStorage).includes("Сигнал сохранён на устройстве")));
+      // Отдельный сервер в подписанной карточке, данные сохраняются после блокировки.
+      await p.evaluate(()=>{location.hash="#section/explore";});
+      await p.locator("[data-community-create]").click();
+      await p.locator("[data-community-name]").fill("Станция наблюдения");
+      await p.locator("[data-community-cid]").fill("ipfs://bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq");
+      await p.locator("[data-community-publish]").click();
+      await p.locator("[data-sv-tab=roles]").click();
+      await p.locator(".sv-panel [name=name]").fill("Исследователь");
+      await button("Добавить роль").click();
+      await p.locator("[data-sv-role]").waitFor();
+      await p.locator("[data-sv-tab=agenda]").click();
+      await p.locator("[data-sv-new]").click();
+      await p.locator("[data-sv-compose] [name=title]").fill("Закрытая встреча");
+      await button("Добавить на афишу").click();
+      await p.locator("[data-sv-event]").waitFor();
+      assert(await p.evaluate(()=>!JSON.stringify(localStorage).includes("Закрытая встреча")));
       await p.goto(origin+"/admin#section/profile");
       await p.reload();
       await field("password").fill(password);
@@ -53,6 +69,16 @@ try{
       await button("Чаты").first().click();
       await p.locator("[data-group-row]").filter({hasText:"Тестовая станция"}).click();
       await p.locator("[data-room-post]").filter({hasText:"Сигнал сохранён на устройстве"}).waitFor();
+      await p.evaluate(()=>{location.hash="#section/explore";});
+      await p.locator("[data-community-open]").first().click();
+      await p.locator("[data-sv-tab=roles]").click();
+      await p.locator("[data-sv-role]",{hasText:"Исследователь"}).waitFor();
+      await p.locator("[data-sv-tab=agenda]").click();
+      await p.locator("[data-sv-event]",{hasText:"Закрытая встреча"}).waitFor();
+      await button("Отменить встречу").click();
+      await button("Убрать с афиши").click();
+      await p.locator("[data-sv-event]").waitFor({state:"detached"});
+      console.log(engine.name(),"сервер, роль, афиша после перезапуска, отмена и удаление OK");
       assert.deepEqual(errors,[]);
       console.log(engine.name(),"сборка, регистрация, совет без модераторов, перезапуск, защищённая история OK");
     }finally{await browser.close();}

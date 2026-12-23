@@ -11,7 +11,7 @@ import {hello,sentMirror,makeMirror,receiveMirror,keeperFor} from "../ui/altnet-
 import {collectRelay,redeem} from "../ui/altnet-ui/src/core/communities/rooms";
 import {collectBallot} from "../ui/altnet-ui/src/core/communities/council";
 import {grant,receiveBoard} from "../ui/altnet-ui/src/core/communities/succession";
-import {groupCommand,recoverAccount,invitation,updateInvitation,createAccount,communityData,lockAccount,roomExchange,unlockAccount} from "../ui/altnet-ui/src/core/identity/account";
+import {renameAccount,groupCommand,recoverAccount,invitation,updateInvitation,createAccount,communityData,lockAccount,roomExchange,unlockAccount} from "../ui/altnet-ui/src/core/identity/account";
 import {applyEdit,activate,checkedStore,emptyRooms,enqueueText,hosted,mergeLetter,readyPacket,
   receiveBatch,snapshotFor,streamFor,boardFrom} from "../ui/altnet-ui/src/core/communities/rooms";
 import {enrollGroup,watchRoom} from "../ui/altnet-ui/src/core/communities/groups";
@@ -116,6 +116,12 @@ async function step(q){
     const callsign="Орбита"+i;
     secret=randomUUID();
     ({session,vault,backup,recoveryCode}=await createAccount({name:"Участник",callsign,fastName:"Участник",fastCallsign:callsign,password:secret,deviceName:"Стенд"}));
+    if(i===0){
+      const previous=session;
+      ({session,vault}=await renameAccount(previous,{profile,name:"Участник",callsign,showcase:{glyph:"wave",palette:"amber",bio:"",
+        items:[{cid:"bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq",title:"#c123456789012347 ◈1a Клуб"}]}}));
+      lockAccount(previous);
+    }
     return {card:invitation(session,profile),person:session.personas[profile],device:session.deviceIds[profile]};
   }
   if(q.op==="setup"){
@@ -134,6 +140,7 @@ async function step(q){
     server.listen(profile==="anon"?0:17938,profile==="anon"?"127.0.0.1":ips[0]);
     await once(server,"listening");port=server.address().port;return port;
   }
+  if(q.op==="server")return serverStage(q.stage);
   if(q.op==="autonomy")return autonomy(q);
   if(!i){
     if(q.op==="collect"){
@@ -813,3 +820,108 @@ async function main(){
   }finally{server?.close();if(helper)lockAccount(helper);if(session)lockAccount(session);}
 }
 main().catch(()=>process.exitCode=1);
+
+// Отдельное сообщество из подписанной карточки. Содержимое и команды идут по
+// тем же адресным каналам, что и у групп. SSH не переносит ленту или голоса.
+async function serverStage(stage){
+  const key="c123456789012347",me=j=>peer(peers[j]),room=()=>hosted(s,key),board=()=>boardFrom(s,key,root());
+  const change=e=>{s=applyEdit(s,owner,key,e);};
+  const configure=changeSet=>change({op:"server",version:room().seq,change:changeSet});
+  const send=async()=>{
+    for(const j of [1,2]){
+      const b=snapshotFor(room(),me(j));
+      assert(!JSON.stringify(b).includes("Причина для владельца")&&!JSON.stringify(b).includes(me(3-j).id));
+      packets[j]=await seal(j,b);s=activate(s,me(j),b);
+    }
+    await persist();return true;
+  };
+  const proposal=(srv,text="",channel=1)=>{s=enqueueText(s,key,root(),channel,text,0,undefined,undefined,srv);};
+  const flush=async()=>{
+    const p=readyPacket(s,streamFor(s,key,root(),false));
+    assert(p.entries.length>0&&await wire("R"+i+await seal(0,p))==="ok");
+    s=activate(s,root(),p);await persist();return true;
+  };
+  if(stage==="start"){
+    change({op:"channel",name:"Закрытая студия",min:"reader"});
+    const channel=room().seq;
+    for(const j of [1,2])change({op:"grant",peer:me(j),role:j===1?"moderator":"writer",chat:true});
+    configure({type:"look",look:{mood:2,tone:3,about:"Премьеры",rules:"Берегите друг друга"}});
+    configure({type:"badge",badge:{id:0,name:"Ведущий",tone:2,allow:["post","files","mute","erase","events"]}});
+    const role=room().seq;
+    configure({type:"assign",epoch:room().members[0].epoch,roles:[role]});
+    configure({type:"category",category:{id:0,name:"Закрытая категория",gate:role}});
+    configure({type:"route",route:{category:room().seq,channel,gate:0,locked:false,slow:0}});
+    change({op:"post",channel,text:"Закрытая запись"});
+    change({op:"post",channel:1,text:"Афиша"});
+    for(const id of [1,channel])configure({type:"event",channel:id,request:{type:"schedule",event:{
+      kind:1,start:Date.now()+3600000,duration:90,title:id===1?"Фестиваль":"Закрытая премьера",detail:"Показ"}}});
+    return send();
+  }
+  if(stage==="votes"){
+    await collect(1);await collect(2);
+    assert.deepEqual(room().server.events.map(x=>x.guests.length),[2,0]);
+    assert.equal(room().server.cases.length,1);assert.equal(room().server.cases[0].reason,"Причина для владельца");
+    assert.equal(room().posts.at(-1).text,"Сообщение зрителя");
+    return send();
+  }
+  if(stage==="limited"){
+    await collect(1);assert(room().server.seats.some(x=>x.epoch===room().members[1].epoch&&x.until>Date.now()));
+    assert(room().server.audit.some(x=>x.action==="mute"));
+    return send();
+  }
+  if(stage==="stale"){
+    await collect(2);
+    assert(room().members[1].declined&&!room().posts.some(p=>p.text==="Устаревший текст"));
+    configure({type:"restrict",epoch:room().members[1].epoch,minutes:0,reason:"Ограничение снято"});
+    configure({type:"assign",epoch:room().members[0].epoch,roles:[]});
+    const e=room().server.events[0];
+    configure({type:"event",channel:1,request:{type:"cancel",id:e.id,version:e.version}});
+    return send();
+  }
+  if(stage==="resume"){
+    await collect(1);
+    assert.equal(room().posts.filter(x=>x.text==="После изменения прав").length,1);
+    assert(!JSON.stringify(room()).includes("Локальный черновик"));
+    return true;
+  }
+  if(stage==="after"&&i===1)proposal(undefined,"Локальный черновик",board().channels[1].id);
+  if(stage==="delayed"){
+    proposal(undefined,"Устаревший текст");
+    return flush();
+  }
+  const b=await open(0,await wire("B"+i));
+  s=await receiveBoard(s,profile,{...peers[i].person,deviceId:me(i).device,primary:true,contacts:[peers[0].person]},root(),b);
+  assert.equal(board().portal.look.mood,2);
+  if(i===2||stage==="after")assert(!JSON.stringify(b).includes("Закрытая"));
+  if(stage==="join"){
+    assert.equal(b.channels.length,i===1?2:1);
+    assert.equal(b.portal.events.length,i===1?2:1);
+    assert.equal(b.portal.categories.length,i===1?1:0);
+    s=activate(s,root(),{kind:"chat",tag:key,seq:Date.now(),epoch:b.epoch,entries:[]});
+    const event=b.portal.events[0];
+    proposal({type:"rsvp",id:event.id,version:event.version,going:true});
+    if(i===2){
+      proposal({type:"report",id:b.posts.at(-1).id,reason:"Причина для владельца"});
+      proposal(undefined,"Сообщение зрителя");
+    }
+    return flush();
+  }
+  if(stage==="moderate"){
+    assert.equal(b.portal.events[0].count,2);
+    const id=b.posts.at(-1).id;
+    assert(b.portal.targets.includes(id));
+    proposal({type:"mute",id,minutes:10,reason:"Временное ограничение"});return flush();
+  }
+  assert.equal(stage,"after");
+  assert(b.portal.events[0].cancelled&&b.portal.events[0].count===2&&!b.portal.until);
+  assert.equal(b.channels.length,1);
+  assert.equal(b.portal.badges.length,0);
+  if(i===1){
+    const stream=streamFor(s,key,root(),false);
+    assert.equal(stream.unsent[0].text,"Локальный черновик");
+    assert.equal(stream.pending.length,0);
+    proposal(undefined,"После изменения прав");
+    return flush();
+  }
+  await persist();return true;
+}

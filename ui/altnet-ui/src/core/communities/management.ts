@@ -70,7 +70,7 @@ export function allows(r:Rights|undefined,k:Ability,now=Date.now()){
   return !!r&&r.until<=now&&r.allow.includes(k);
 }
 export function canConnect(b:Board){
-  return b.role==="moderator"||b.role==="writer"||b.role==="reader"&&!!b.group&&!!b.access;
+  return b.role==="moderator"||b.role==="writer"||b.role==="reader"&&(!!b.portal||!!b.group&&!!b.access);
 }
 export function permitted(r:Rights,e:Pick<Entry,"move"|"policy">,mine=false,now=Date.now()){
   if((e.policy??1)!==r.revision||r.until>now)return false;

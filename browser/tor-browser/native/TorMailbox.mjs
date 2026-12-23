@@ -1,6 +1,7 @@
 // Только родительский процесс. В очередь попадает хеш явно выбранной версии.
 // Новая личная отметка не даёт разрешения на отправку другой версии.
 import {permitsMirror} from "../../../ui/altnet-ui/src/core/communities/keepers.ts";
+import {canRequest,portalWrite} from "../../../ui/altnet-ui/src/core/communities/server.ts";
 import {canConnect} from "../../../ui/altnet-ui/src/core/communities/management.ts";
 import {hasRoom} from "../../../ui/altnet-ui/src/core/communities/rooms.ts";
 import {roomExchange,invitation,isPrimaryAccount,contactMeetingKeys,ownTorMeeting,openContactMailbox,sealContactMailbox,sealReputationData,signReputationV2,updateInvitation,sealAccountData}
@@ -154,7 +155,8 @@ async function roomAllowed(session,p,other,body){
     body.entries.every(e=>invite.channels.some(c=>c.id===e.channel)&&
       // Читатель подключается для жалоб. Текст, администрирование
       // и создание карточек через этот допуск запрещены.
-      (invite.role!=="reader"||e.control?.kind==="report"||e.move?.kind==="vote"||e.move?.kind==="tick"));
+      (invite.portal?e.policy===invite.portal.rev&&(e.srv?canRequest(invite,e.srv,e.channel):!e.move&&!e.control&&portalWrite(invite,e.channel)):
+      invite.role!=="reader"||e.control?.kind==="report"||e.move?.kind==="vote"||e.move?.kind==="tick"));
 }
 export async function planMailAction(session,row,state,d,generate,guard){
   const live=await readBook(session,row),now=seconds();

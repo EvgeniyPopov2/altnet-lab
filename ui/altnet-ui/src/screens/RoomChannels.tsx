@@ -12,6 +12,8 @@ import type {GroupRow} from "../core/communities/groups";
 import type {Move} from "../core/communities/forum";
 import CinemaLobby from "./CinemaLobby";
 import type {WatchRequest} from "../core/communities/cinema";
+import {ChannelNav,ServerStudio,ServerPost} from "./ServerStudio";
+import {portalWrite,type ServerRequest} from "../core/communities/server";
 import RoomFiles from "./RoomFiles";
 import {useLayoutEffect,useRef,useState} from "react";
 import {Hash,LockKeyhole,Mic,Send,ShieldCheck,UsersRound} from "lucide-react";
@@ -42,13 +44,14 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   const [thread,focus]=useState(0),[filter,search]=useState("");
   const [newName,updateName]=useState("");
   const privateGroup="group" in row;
-  const now=useGroupClock(privateGroup);
+  const now=useGroupClock(true);
   const [selected,select]=useState(1),[peerKey,choose]=useState("");
   const [choice,chooseMesh]=useState<boolean>();
   const [liveChoice,changeLive]=useState<boolean>();
   const [chosen,setRole]=useState<Role>(),[min,limit]=useState<Channel["min"]>("reader");
   const [name,rename]=useState(""),[draft,setDraft]=useState({key:"",value:""});
   const [pending,stage]=useState<RoomDispatch>(),[busy,wait]=useState(false);
+  const [studioNotice,showNotice]=useState(false);
   const [message,tell]=useState(""),[failure,fail]=useState(""),[sent,confirm]=useState(false);
   if(!state)return error?<p role="alert">Не удалось открыть сохранённые каналы.</p>:null;
   const room=hosted(state,tag),admin=row.mine&&owner.primary;
@@ -85,36 +88,39 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   const allowedTo=(k:Ability)=>admin||(board?.access?allows(board.access,k,now):
     board?.role==="moderator"||board?.role==="writer"&&!(["topics","erase","manage"] as string[]).includes(k));
   const hold=board&&letter?offlineUntil(state,board,letter,board.epoch,now):0;
-  const canWrite=hold<=now&&allowedTo("post"),connectable=board&&canConnect(board);
-  const paused=Math.max(board?.access?.until??0,hold)>now;
+  const layout=admin?room.server:board?.portal;
+  const route=board?.portal?.routes.find(x=>x.channel===channel?.id);
+  const canWrite=hold<=now&&allowedTo("post")&&(!board?.portal||portalWrite(board,channel?.id,false,now)),connectable=board&&canConnect(board);
+  const paused=Math.max(board?.access?.until??0,board?.portal?.until??0,hold)>now;
   const waiting=stream?.pending.filter(e=>e.channel===channel?.id)??[];
   const links=peer&&board&&stream?(board.links??[]).flatMap(l=>{
     const contact=peers.find(x=>samePeer(x,l));
     return contact?[{contact,link:l,k:keeperFor(state,tag,peer,l)}]:[];
   }):[];
-  const direct=links.flatMap(({contact,k})=>k?.saved.filter(e=>!e.move&&!e.control&&e.channel===channel?.id)
+  const direct=links.flatMap(({contact,k})=>k?.saved.filter(e=>!e.srv&&!e.move&&!e.control&&e.channel===channel?.id)
     .map(e=>({...e,key:contact.key+e.id,author:owner.contacts.find(c=>c.id===contact.id)!.callsign}))??[]);
-  const recent=[...direct,...waiting.filter(e=>!e.move&&!e.control).map(e=>({...e,key:"w"+e.id,author:owner.callsign}))].filter(matches).sort((a,b)=>a.id-b.id);
+  const recent=[...direct,...waiting.filter(e=>!e.srv&&!e.move&&!e.control).map(e=>({...e,key:"w"+e.id,author:owner.callsign}))].filter(matches).sort((a,b)=>a.id-b.id);
   const active=links.filter(x=>x.k?.seen&&x.link.channels.includes(channel?.id)).length;
   const remote=status?.peers.find(p=>p.issuer===peer?.id&&p.device===peer.device&&p.cards&&p.state==="paired");
   const job=remote?.roomJobs?.find(j=>j.tag===tag);
   const requests=state.inbox.filter(l=>l.packet.kind==="proposal"&&allowed(room,l,l.packet)&&peers.some(p=>samePeer(p,l)));
   function reset(){
-    stage(undefined);fail("");tell("");confirm(false);
+    stage(undefined);fail("");tell("");confirm(false);showNotice(false);
   }
   async function perform(task:()=>Promise<void>){
     wait(true);fail("");
     try{await task();}catch(e){fail(e instanceof Error&&e.message?e.message:"Не удалось сохранить изменение.");}
     finally{wait(false);}
   }
-  function edit(edit:Edit){
-    reset();
+  function edit(edit:Edit,done?:()=>void){
+    reset();showNotice(edit.op==="server");
     void perform(async()=>{
       const result=await accountService.rooms(profile,owner.id,{op:"edit",tag,edit});
       const pending=hosted(result.state,tag).council?.pending;
       if(pending&&pending.motion.id!==room.council?.pending?.motion.id){
         tell("Предложение вынесено на голосование. Откройте «Совет группы» и передайте его администраторам.");return;
       }
+      if(edit.op==="server")done?.();
       if(edit.op==="channel"){rename("");switchChannel(hosted(result.state,tag).seq);}
       if(edit.op==="rename")updateName("");
       if(edit.op==="post")write("");
@@ -123,6 +129,8 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
       }else if(edit.op==="grant"){
         setRole(undefined);changeLive(undefined);chooseMesh(undefined);
         tell(!peers.some(x=>samePeer(x,edit.peer))?"Доступ отозван локально. Устройство недоступно для уведомления.":"Роль сохранена. Подготовьте и отправьте "+(edit.role==="removed"?"отзыв.":"приглашение."));
+      }else if(edit.op==="server"){
+        tell(automatic?"Сохранено. Участники с автодоставкой получат обновление при подключении.":room.members.some(m=>m.role!=="removed")?"Сохранено. Передайте участникам обновлённые каналы.":"Сохранено на вашем устройстве.");
       }else if(!automatic)tell("Сохранено у вас. Чтобы обновить каналы у участника, передайте ему новую версию.");
     });
   }
@@ -146,6 +154,15 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
     finally{wait(false);}
   }
   const actions=stream?.pending.flatMap(e=>e.control?[e.control.id]:[])??[];
+  function sendServer(dest:number,srv:ServerRequest,done?:()=>void){
+    if(!peer||!board?.portal||!stream||busy||admin||paused)return;
+    reset();showNotice(true);
+    void perform(async()=>{
+      await accountService.rooms(profile,owner.id,{op:"say",tag,peer,channel:dest,text:"",srv});
+      done?.();
+      tell("Действие в очереди. Ждём подтверждения владельца.");
+    });
+  }
   function submitControl(control:Control){
     if(!peer||!channel||!board||!stream||busy||admin)return;
     const dest=control.kind==="admit"||control.kind==="review"?1:channel.id;
@@ -207,6 +224,11 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
   const access=admin?"owner":board?.role;
   return <section className="cr-panel" data-room-access={access} aria-label={privateGroup?"Каналы группы":"Каналы сервера"}>
     <header><Hash size={20}/><h2>Каналы</h2><span>{admin?room.authority&&authorityGrant(room.authority).mode==="shift"?"Управляющий":"Владелец":board&&roles[board.role]}</span></header>
+    {!privateGroup&&<ServerStudio room={room} board={board} owner={owner} selected={channel?.id??1}
+      admin={admin} connected={!!stream&&!paused} now={now} busy={busy} visit={switchChannel}
+      save={(change,done)=>edit({op:"server",version:room.seq,change},done)} send={sendServer}/>}
+    {studioNotice&&failure&&<p role="alert">{failure}</p>}
+    {studioNotice&&message&&<p role="status">{message}</p>}
     {chat&&<div className="cr-live" data-room-live={admin?automatic:stream?"active":"invited"}>
       <span/>Групповой чат · {profile==="fast"?"Yggdrasil":"Tor"}
       <small>{admin?"Автодоставка · "+automatic:active?"Хранителей · "+active:stream?"Через владельца":connectable&&!paused?"Можно подключиться":"Только чтение"}</small>
@@ -220,18 +242,24 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
       <summary>Мои жалобы · {board.receipts.length}</summary>
       {board.receipts.slice().reverse().map(r=><p key={r.post}>№ {r.post} · {outcomes[r.state]}</p>)}
     </details></div>}
-    {paused&&<p role="status">Только чтение до {new Date(Math.max(board?.access?.until??0,hold)).toLocaleString("ru-RU")}</p>}
+    {!admin&&peer&&!!stream?.unsent?.length&&<details>
+      <summary>Права изменились · не отправлено {stream.unsent.length}</summary>
+      <p>Проверьте канал и его аудиторию. Если сообщение всё ещё актуально, скопируйте его в поле ввода и отправьте заново.</p>
+      {stream.unsent.map(e=><div key={e.id}>
+        <strong>{board?.channels.find(c=>c.id===e.channel)?.name??"Закрытый канал"}</strong>
+        <p>{e.srv?.type==="schedule"?e.srv.event.title:e.srv&&"reason" in e.srv?e.srv.reason:e.srv?"Действие на сервере":e.text}</p>
+        <button className="an-text-action" disabled={busy} onClick={()=>void perform(async()=>{
+          await accountService.rooms(profile,owner.id,{op:"forgetUnsent",tag,peer,id:e.id});
+        })}>Убрать из неотправленных</button>
+      </div>)}
+    </details>}
+    {paused&&<p role="status">Только чтение до {new Date(Math.max(board?.access?.until??0,board?.portal?.until??0,hold)).toLocaleString("ru-RU")}</p>}
     {board?.group&&!!board.links?.length&&(!board.expires||now>=board.expires)&&<p role="status">Автономный обмен приостановлен. Ждём обновления прав от владельца.</p>}
     {channel&&watch&&!privateGroup&&<CinemaLobby key={channel.id} hub={hub} row={row} channel={channel} watch={watch}/>}
-    <div className="cr-grid" data-single={feed.channels.length===1}>
-      <nav aria-label="Выбор канала">
-        {feed.channels.map(c=><button type="button" className="cm-btn" key={c.id} data-room-channel={c.id}
-          aria-pressed={c===channel} title={roles[c.min]} onClick={()=>switchChannel(c.id)}>
-          {c.min==="reader"?<Hash size={16}/>:<LockKeyhole size={15}/>}<bdi>{c.name}</bdi>
-        </button>)}
-      </nav>
+    <div className="cr-grid" data-single={feed.channels.length===1&&!layout?.categories.length}>
+      <ChannelNav channels={feed.channels} channel={channel} config={layout} visit={switchChannel}/>
       <div className="cr-log">
-        {channel&&<div className="gc-channel"><strong>#{channel.name}</strong> <small>· {roles[channel.min]} и выше</small></div>}
+        {channel&&<div className="gc-channel"><strong>#{channel.name}</strong> <small>· {layout?"Доступ по ролям":roles[channel.min]+" и выше"}</small></div>}
         {channel&&<>
           <WatchButton key={"watch"+channel.id} hub={hub} target={{id:row.person.id,tag,channel:channel.id}} feed={feed}/>
           <ForumBar key={draftKey} channel={channel.id} feed={feed} topic={tid} choose={id=>{focus(id);search("");write("");reset();}}
@@ -248,7 +276,7 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
             </section>;
           })}
           {board?.declined&&<p role="alert">Часть действий отклонена. Проверьте права, ограничения антиспама и актуальность записи.</p>}
-          {waiting.some(e=>e.move)&&<small>Ожидают подтверждения · {waiting.filter(e=>e.move).length}</small>}
+          {waiting.some(e=>e.move||e.srv)&&<small>Ожидают подтверждения · {waiting.filter(e=>e.move||e.srv).length}</small>}
           <input type="search" className="gc-search" aria-label="Поиск в теме" placeholder="Поиск в теме" value={filter} onChange={e=>search(e.target.value)}/>
         </>}
         {!posts.length&&!recent.length&&<p>{filter?"Совпадений нет":channel?"В канале пока нет сообщений.":"Вам пока не открыли ни одного канала."}</p>}
@@ -258,7 +286,9 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
           {board&&stream&&"reportable" in post&&post.reportable&&!paused&&!admin&&
             <PostActions now={now} board={board} post={post} busy={busy} pending={actions.includes(post.id)} send={submitControl}/>}
 
-          {(admin||allowedTo("erase")&&(!chat||!!stream))&&<button className="an-text-action" disabled={busy}
+          {!admin&&board?.portal&&stream&&!paused&&!("self" in post&&post.self)&&
+            <ServerPost board={board} id={post.id} busy={busy} send={r=>sendServer(post.channel,r)}/>}
+          {(admin||!board?.portal&&allowedTo("erase")&&(!chat||!!stream))&&<button className="an-text-action" disabled={busy}
             onClick={()=>admin?edit({op:"erase",id:post.id}):chat?void move({kind:"erase",id:post.id}):prepare(post.id)}>{admin||chat?"Удалить":"Запросить удаление"}</button>}
         </article>)}
         {recent.map(e=>{
@@ -274,6 +304,8 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
           channel={channel.id} root={admin?{id:owner.id,device:owner.deviceId}:{id:letter!.id,device:letter!.device}}/>}
         {admin&&channel&&channel.id!==1&&!feed.posts.some(p=>p.channel===channel.id)&&!tid&&<button className="an-text-action" disabled={busy} onClick={()=>edit({op:"drop",channel:channel.id})}>Удалить пустой канал</button>}
         {!admin&&chat&&connectable&&!stream&&!pending&&<button className="cm-btn cm-primary" data-room-connect disabled={busy} onClick={()=>prepare(0,true)}>Подключиться к чату</button>}
+        {route&&!paused&&(!route.post?<p>Для вашей роли канал доступен только для чтения.</p>:route.slow>0&&<p>
+          {route.next>now?"Следующая запись через "+Math.ceil((route.next-now)/1000)+" с":"Интервал между записями · "+route.slow+" с"}</p>)}
         {channel&&canWrite&&!topic?.closed&&(!tid||admin||stream)&&(admin||!chat||stream)&&<form onSubmit={e=>{e.preventDefault();post();}}>
           <input data-room-text placeholder={topic?"Сообщение в "+topic.name:chat?"Сообщение в #"+channel.name:admin?"Написать в канал":"Предложить сообщение"} aria-label="Сообщение" maxLength={800}
             value={text} onChange={e=>{reset();write(e.target.value);}}/>
@@ -373,9 +405,9 @@ export default function RoomChannels({hub,row,owner,watch}:{watch?:(r:WatchReque
       {peer&&profile==="fast"&&window.altNetVoice?.air&&(!admin||grant&&grant.role!=="removed")&&
         <button className="cm-btn" onClick={()=>inviteToAir(peer.id)}><Mic size={16}/>Личный вызов в «Эфир»</button>}
     </div>
-    {message&&<p role="status" data-room-sent={sent||undefined}>{message}</p>}
+    {!studioNotice&&message&&<p role="status" data-room-sent={sent||undefined}>{message}</p>}
     {job&&!chat&&<p>{job.saved?"Устройство подтвердило получение последней отправки.":job.outdated?"Предыдущая отправка устарела.":"Ожидаем подтверждения последней отправки."}</p>}
     {pending&&profile==="anon"&&!remote&&<p>Для отправки включите обмен карточками с этим устройством через Tor.</p>}
-    {failure&&<p role="alert">{failure}</p>}
+    {!studioNotice&&failure&&<p role="alert">{failure}</p>}
   </section>;
 }

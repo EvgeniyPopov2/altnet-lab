@@ -9,12 +9,19 @@ import {ProfileMark,type OpenSite} from "../components/identity/ProfileCard";
 import ReputationControl from "../components/identity/ReputationControl";
 import {signPalettes} from "../design/callSigns";
 import {DeviceChannels} from "../components/identity/DeviceCopies";
+import {Art} from "./ServerStudio";
+import {receivedBoard} from "../core/communities/useChannels";
+import {hosted} from "../core/communities/rooms";
 import RoomChannels from "./RoomChannels";
 import {roles,type Packet} from "../core/communities/rooms";
 import "./community.css";
 
 // Никаких внешних обложек. Палитра и рисунок берутся из карточки создателя.
-function Horizon({row}:{row:Community}){
+function Horizon({row,hub}:{row:Community;hub:Communities}){
+  const state=hub.channels.state;
+  const packet=state&&receivedBoard(state,row)?.packet;
+  const look=row.mine?state&&hosted(state,row.tag).server?.look:packet?.kind==="board"?packet.portal?.look:undefined;
+  if(look)return <div className="cm-horizon" aria-hidden="true"><Art look={look}/><ProfileMark person={row.person}/></div>;
   const tone=signPalettes[(row.person.showcase??defaultSign(row.person.id)).palette];
   const variant=Object.keys(topics).indexOf(row.topic)%3;
   return <div className="cm-horizon" style={{background:tone.ink,color:tone.paper}} aria-hidden="true">
@@ -56,7 +63,7 @@ export function CommunityCard({row,hub,open,invitation}:Access&{row:Community;in
     finally{wait(false);}
   }
   return <article className="cm-tile" data-community={row.cid}>
-    <Horizon row={row}/>
+    <Horizon row={row} hub={hub}/>
     <div className="cm-copy">
       <small>{topics[row.topic]} · {row.movie?"Видео":"Сайт"}</small>
       <h2 dir="auto">{row.name}</h2>
@@ -162,7 +169,7 @@ export function CommunityRoom({row,hub,explore,video,contact,site,watch}:{
   return <section className="an-explore cm-room" data-community-room={row.cid}>
     <button className="an-text-action" onClick={explore}><Compass size={17}/> Путешествия</button>
     <article className="cm-tile">
-      <Horizon row={row}/>
+      <Horizon row={row} hub={hub}/>
       <div className="cm-copy">
         <small>{topics[row.topic]} · {row.mine?"Владелец":"В моих серверах"}</small>
         <h1 dir="auto">{row.name}</h1>

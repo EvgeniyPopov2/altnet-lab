@@ -1,7 +1,8 @@
 import {useEffect,useState} from "react";
 import {Clapperboard,UsersRound,Play} from "lucide-react";
 import {parseSiteRoot} from "../core/sites/siteCid";
-import {canRead,hosted,streamFor,active,type Channel} from "../core/communities/rooms";
+import {visible} from "../core/communities/server";
+import {hosted,streamFor,active,type Channel} from "../core/communities/rooms";
 import {receivedBoard} from "../core/communities/useChannels";
 import type {Communities} from "../core/communities/useCommunities";
 import type {Community} from "../core/communities/directory";
@@ -42,7 +43,7 @@ export default function CinemaLobby({hub,row,channel,watch}:{hub:Communities;row
   },[expanded,profile,ownerId,admin]);
   if(!state||!owner||!row.joined)return null;
   const target={scope,server:row.id,tag:row.tag,channel:channel.id};
-  const recipients=room?.members.filter(g=>g.chat!==undefined&&canRead(g.role,channel)&&
+  const recipients=room?.members.filter(g=>g.chat!==undefined&&visible(room,g,channel)&&
     active(owner.contacts.find(p=>p.id===g.id),g)&&streamFor(state,row.tag,g,true)?.epoch===g.epoch)??[];
   const studio=profile==="fast"&&window.altNetVoice?.air&&
     <LiveStudio key={scope+row.tag+(liveFilm?.session??"setup")} owner={owner} tag={row.tag} channel={channel}

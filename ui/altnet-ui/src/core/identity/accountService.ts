@@ -1,7 +1,8 @@
 import {QuickLock,type Method} from "./quickLock";
 import {active,applyEdit,checkedStore,emptyRooms,hasRoom,hosted,mergeLetter,samePeer,snapshotFor,
-  activate,boardFrom,enqueueText,readyPacket,receiveBatch,streamFor,type Board,type Batch,
+  activate,boardFrom,enqueueText,forgetUnsent,readyPacket,receiveBatch,streamFor,type Board,type Batch,
   type Edit,type Packet,type Peer,type Store,type Mirror} from "../communities/rooms";
+import {portalWrite,type ServerRequest} from "../communities/server";
 import {changeKeeper,hello,keeperFor,makeMirror,mirrorReady,receiveMirror,sentMirror} from "../communities/keepers";
 import {captureChannels,linkedFile} from "./deviceContent";
 import {linkedReader,type Descriptor} from "./attachmentCrypto";
@@ -51,7 +52,8 @@ type RoomCommand=
   | {op:"incoming";id:string;device:string;token:string}
   | {op:"enable";peer:Peer;packet:Board|Batch|Mirror}
   | {op:"restore";tag:string;peer:Peer;root:Peer}
-  | {op:"say";tag:string;peer:Peer;channel:number;text:string;topic?:number;move?:Move;control?:Control}
+  | {op:"forgetUnsent";tag:string;peer:Peer;id:number}
+  | {op:"say";tag:string;peer:Peer;channel:number;text:string;topic?:number;move?:Move;control?:Control;srv?:ServerRequest}
   | {op:"sync";tag:string;peer:Peer;host:boolean;root?:Peer}
   | {op:"prepare";tag:string;peer:Peer;quit?:true;root?:Peer;end?:boolean;connect?:boolean;reply?:{channel:number;text:string;remove:number}};
 export type RoomDispatch={peer:Peer;quit?:boolean;keeper?:boolean;end?:boolean;hash:string;send:()=>Promise<void>};
@@ -1030,10 +1032,12 @@ export class AccountService {
       }else if(command?.op==="audience"){
         if(!available(command.peer,command.tag))throw new RoomRejected();
         state=audiencePulse(old,command.tag,command.peer,command.session,command.presence);
+      }else if(command?.op==="forgetUnsent"){
+        state=forgetUnsent(old,command.tag,command.peer,command.id);
       }else if(command?.op==="say"){
         const {tag,peer,channel,text}=command;
         if(!available(peer,tag))throw Error("Сервер недоступен.");
-        state=enqueueText(old,tag,peer,channel,text,command.topic,command.move,command.control);
+        state=enqueueText(old,tag,peer,channel,text,command.topic,command.move,command.control,command.srv);
       }else if(command?.op==="sync"){
         const {tag,peer,host}=command,other=contact(peer);
         const s=streamFor(old,tag,peer,host);
@@ -1091,7 +1095,8 @@ export class AccountService {
             !board.channels.some(c=>c.id===reply.channel)||reply.remove&&
             (board.role!=="moderator"||!board.posts.some(p=>p.id===reply.remove&&p.channel===reply.channel)))throw Error("Нет доступа к каналу.");
           state={...old,sent:Math.max(old.sent+1,Date.now())};
-          packet={kind:"proposal",tag,seq:state.sent,epoch:board.epoch,channel:reply.channel,text:reply.text.trim(),remove:reply.remove};
+          if(board.portal&&(reply.remove||!portalWrite(board,reply.channel)))throw new RoomRejected();
+          packet={kind:"proposal",tag,...(board.portal?{rev:board.portal.rev}:{}),seq:state.sent,epoch:board.epoch,channel:reply.channel,text:reply.text.trim(),remove:reply.remove};
         }
         const token=await cryptoAccount.roomExchange(session,profile,other,peer.device,true,packet);
         if(typeof token!=="string")throw Error();
