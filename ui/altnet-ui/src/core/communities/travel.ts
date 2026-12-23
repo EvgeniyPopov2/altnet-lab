@@ -6,7 +6,7 @@ import {topics,readAnnouncement,type Community,type Topic} from "./directory";
 import {live} from "./cinema";
 import type {Board,Store} from "./rooms";
 
-export type QueueClip=Clip & {sourceId?:string;tag?:string;network?:boolean;reel?:boolean};
+export type QueueClip=Clip & {sourceId?:string;tag?:string;network?:boolean;reel?:boolean;radio?:boolean};
 export function playable(item:QueueClip,owner:ProfileView,marks:ReputationEntry[],shelf?:Shelf,sources:PublicSource[]=[]){
   if(!item.sourceId)return !marks.some(m=>m.id===item.cid&&m.mark==="blocked");
   const source=[owner,...owner.contacts].find(c=>c.id===item.sourceId);

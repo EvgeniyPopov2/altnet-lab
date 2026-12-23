@@ -27,6 +27,7 @@ try {
       return route.abort();
     });
     await page.addInitScript(()=>{
+      if(window.top!==window)return;
       localStorage.setItem("altnet.security.dismissed.v1",'["intro/anon","intro/fast"]');
       localStorage.setItem("altnet.appearance.v1","pulse");
     });
@@ -101,16 +102,29 @@ try {
     await p.waitForTimeout(210);
     assert.ok(await explore.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1),"Подборка "+w);
     if(shots)await p.screenshot({path:join(shots,"travel-"+w+".png"),animations:"disabled"});
-    for(const key of ["network","servers","short","music","film","live","mix"]){
+    for(const key of ["news","network","servers","short","music","film","live","mix"]){
       await section(key);
       assert.ok(await explore.evaluate(el=>el.scrollWidth<=el.clientWidth+1),key+" "+w);
-      if(shots&&(key==="network"||key==="short"))await p.screenshot({path:join(shots,key+"-"+w+".png"),animations:"disabled"});
+      if(shots&&(key==="network"||key==="short"||key==="news"))await p.screenshot({path:join(shots,key+"-"+w+".png"),animations:"disabled"});
       if(shots&&key==="music"&&(w===320||w===390||w===1380))await p.screenshot({path:join(shots,"travel-music-"+w+".png"),animations:"disabled"});
     }
   }
   await p.setViewportSize({width:1380,height:940});
   await section("network");
+  await section("news");
+  assert.equal(await p.locator(".so-arrivals article").count(),3);
+  await p.getByRole("button",{name:"Отметить просмотренными"}).click();
+  await p.locator(".so-arrivals article").first().getByText(/Просмотрено/).waitFor();
+  await p.getByRole("button",{name:"Непросмотренные"}).click();
+  assert.equal(await p.locator(".so-arrivals article").count(),0);
+  await section("network");
   const results=p.locator("[data-ds-result]");
+  const authorButton=results.first().locator(".so-author");
+  await authorButton.click();
+  await p.locator('.so-author[aria-pressed=true]').first().waitFor();
+  assert.equal(await authorButton.getAttribute("aria-pressed"),"true");
+  await authorButton.click();
+  await p.locator('.so-author[aria-pressed=false]').first().waitFor();
   assert.equal(await results.count(),6);
   await p.getByRole("button",{name:"По рейтингу"}).click();
   await p.getByText("Для этих публикаций пока нет подтверждённых оценок.").waitFor();
@@ -137,12 +151,76 @@ try {
   await b.page.getByRole("button",{name:"Обмен каталогом"}).click();
   await b.page.getByLabel("Имя в открытом каталоге").fill("Лунная станция");
   await b.page.locator("[data-network-settings] input[type=checkbox]").first().check();
+  await b.page.getByLabel("Продлевать на этом устройстве",{exact:false}).check();
   await b.page.getByRole("button",{name:"Опубликовать выбранное"}).click();
+  await b.page.getByText("Продление включено до",{exact:false}).waitFor();
+  await b.page.getByLabel("Разрешить обмен комментариями").click();
+  await b.page.locator(".so-consent small").waitFor();
+  const thread=b.page.locator(".so-thread").first();
+  await thread.locator(".so-control").click();
+  await thread.getByLabel("Подпись комментария").fill("Северное море");
+  await thread.getByLabel("Открытый комментарий").fill("Звук воды");
+  await thread.getByRole("button",{name:"Опубликовать комментарий"}).click();
+  await thread.getByText("Звук воды",{exact:true}).waitFor();
+  await thread.getByRole("button",{name:"Изменить"}).click();
+  await thread.getByLabel("Открытый комментарий").fill("Шум волн");
+  await thread.getByRole("button",{name:"Сохранить правку"}).click();
+  await thread.getByText("Шум волн",{exact:true}).waitFor();
+  await thread.getByRole("button",{name:"Ответить"}).click();
+  await thread.getByLabel("Открытый комментарий").fill("Дальний прибой");
+  await thread.getByRole("button",{name:"Опубликовать комментарий"}).click();
+  await thread.locator("blockquote").waitFor();
+  if(shots)await thread.screenshot({path:join(shots,"thread.png"),animations:"disabled"});
+  assert(await b.page.evaluate(()=>Object.values(localStorage).every(v=>!/Шум волн|Дальний прибой|Северное море/.test(v))));
+  await thread.getByRole("button",{name:"Отозвать"}).first().click();
+  await thread.getByRole("button",{name:"Подтвердить отзыв"}).click();
+  await thread.getByText("Ответ на недоступный комментарий").waitFor();
   await b.page.getByRole("button",{name:"Снять с публикации"}).waitFor();
   assert(await b.page.evaluate(()=>Object.keys(localStorage).some(k=>k.startsWith("altnet.discovery."))&&
     Object.values(localStorage).every(v=>!v.includes("Лунная станция"))));
   await b.page.getByRole("button",{name:"Снять с публикации"}).click();
   await b.page.getByText("Снятие подготовлено.",{exact:false}).waitFor();
+  const testRoot=await b.page.evaluate(async()=>{
+    const {accountService:a}=await import("/src/core/identity/accountService.ts");
+    const {createSitePackage}=await import("/src/core/sites/ipfsSitePackage.ts");
+    const {cacheVerifiedSite,readCachedSite}=await import("/src/core/sites/ipfsSiteCache.ts");
+    const {root,car}=await createSitePackage("Антарктика",[{path:"index.html",title:"Станция на льду",html:"<h1>Полевой дневник</h1><p>Здесь начинается экспедиция.</p><script>document.title=\u0027Автор\u0027</script>"}]);
+    await cacheVerifiedSite(car,root,"anon");
+    if(await readCachedSite(root,"fast","index.html"))throw Error("Чужая копия");
+    await a.rename("anon",{name:"Север",callsign:"Сигнал-1",showcase:{glyph:"wave",palette:"frost",bio:"",items:[{cid:root,title:"Станция на льду"}]}});
+    return root;
+  });
+  const localSearch=b.page.getByLabel("Поиск сообществ и медиа");
+  await localSearch.fill("льду");
+  const readSite=b.page.getByRole("button",{name:"Открыть в AltNet"});
+  await readSite.click();
+  const frame=b.page.frameLocator(".browser-page-frame");
+  await frame.getByText("Полевой дневник").waitFor();
+  const sandbox=await b.page.locator(".browser-page-frame").getAttribute("sandbox");
+  assert(sandbox!==null&&sandbox.split(/\s+/).every(t=>!t||t==="allow-scripts"));
+  const csp=await frame.locator('meta[http-equiv="Content-Security-Policy" i]').getAttribute("content");
+  assert(csp.includes("default-src 'none'")&&csp.includes("connect-src 'none'")&&csp.includes("script-src-attr 'none'"));
+  assert.match(csp,/script-src( 'sha256-[a-zA-Z0-9+/=]+')+;/);
+  // В документе остаётся только штатная навигация AltNet, сверяем всё содержимое.
+  const navigation=await b.page.evaluate(async()=>{
+    const {LOCAL_NAV_RUNTIME,LOCAL_NAV_HASH}=await import("/src/core/sites/localPreview.ts");
+    return {src:"data:text/javascript;base64,"+btoa(LOCAL_NAV_RUNTIME),integrity:"sha256-"+LOCAL_NAV_HASH,text:""};
+  });
+  assert.deepEqual(await frame.locator("script").evaluateAll(nodes=>nodes.map(n=>({src:n.src,integrity:n.integrity,text:n.textContent}))),[navigation]);
+  assert.notEqual(await frame.locator("html").evaluate(el=>el.ownerDocument.title),"Автор");
+  assert(await frame.locator("html").evaluate(()=>{
+    try{void window.localStorage;return false;}catch(e){return e.name==="SecurityError";}
+  }));
+  if(shots)await b.page.screenshot({path:join(shots,"travel-browser.png"),animations:"disabled"});
+  await b.page.locator(".browser-return").click();
+  assert.equal(await localSearch.inputValue(),"льду");
+  await readSite.click();
+  await frame.getByText("Полевой дневник").waitFor();
+  await b.page.getByRole("button",{name:"Меню браузера",exact:true}).click();
+  await b.page.getByRole("button",{name:"Найти публикацию в «Путешествиях»"}).click();
+  await b.page.waitForFunction(cid=>document.querySelector(".tr-page input[type=search]")?.value===cid,testRoot);
+  assert.equal(await b.page.locator("[data-ds-result]").count(),1);
+  console.log("Новинки, подписки, публичные комментарии, продление и переход из браузера проверены");
   await section("mix");
   await hero.getByLabel("Вперёд в подборке").click();
   await hero.getByLabel("Назад в подборке").click();

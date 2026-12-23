@@ -10,11 +10,13 @@ import type {Change,Shelf} from "../core/sites/movieShelf";
 import {parseBrowserRoot} from "../core/sites/siteCid";
 import {topics} from "../core/communities/directory";
 import "./discovery.css";
+import {AuthorButton,Permissions,Discussion} from "./Social";
 
 type Common={mode:Profile;owner:ProfileView;marks:ReputationEntry[]};
 export function NetworkSettings({mode,owner,marks,view,warning}:Common&{view:NetworkView;warning?:string}){
   const [alias,name]=useState(view.own?.alias??""),[selected,select]=useState(view.own?.items.map(i=>i.cid)??[]);
   const [peer,pick]=useState(""),[busy,wait]=useState(false),[note,tell]=useState("");
+  const [renew,extend]=useState(!!view.renewUntil);
   const [confirm,review]=useState<{peer:string;end:boolean;send:()=>Promise<void>}>();
   const peers=owner.contacts.filter(c=>!marks.some(m=>m.id===c.id&&m.mark!=="trusted")).flatMap(c=>
     c.devices.filter(d=>!d.revoked).map(d=>({key:c.id+":"+d.id,label:c.callsign+" · "+d.label+" · "+d.id.slice(0,8)})));
@@ -38,7 +40,7 @@ export function NetworkSettings({mode,owner,marks,view,warning}:Common&{view:Net
         const {view:next}=await accountService.discovery(mode,owner.id,{op:"sync"});
         tell(next.pending?"Есть обновления в очереди. Повторим автоматически.":"Каталог проверен. Новые записи появятся после обмена.");
       }else if(op==="publish"||op==="remove"){
-        await accountService.discovery(mode,owner.id,{op:"publish",alias,cids:op==="remove"?[]:selected});
+        await accountService.discovery(mode,owner.id,{op:"publish",alias,cids:op==="remove"?[]:selected,renew});
         if(op==="remove")select([]);
         tell(op==="remove"?"Снятие подготовлено. Уже полученные копии могут остаться.":"Подборка подписана. Для передачи нужен разрешённый обмен.");
       }
@@ -71,10 +73,14 @@ export function NetworkSettings({mode,owner,marks,view,warning}:Common&{view:Net
       {view.own&&<small>До {new Date(view.own.issued+259200000).toLocaleString("ru-RU")} · {view.own.alias} · Ключ {view.own.id.slice(0,12)}</small>}
       {owner.primary&&items.length?<><input aria-label="Имя в открытом каталоге" autoComplete="off" maxLength={32} placeholder="Псевдоним в каталоге" value={alias} onChange={e=>name(e.target.value)}/>
         {items.map(i=><label key={i.cid}><input type="checkbox" checked={selected.includes(i.cid)} onChange={()=>select(list=>list.includes(i.cid)?list.filter(x=>x!==i.cid):[...list,i.cid])}/><bdi>{i.title}</bdi></label>)}
+        <label><input type="checkbox" checked={renew} onChange={e=>extend(e.target.checked)}/>Продлевать на этом устройстве в течение 30 дней</label>
+        <small>Пока профиль открыт, через двое суток обновим подпись активных записей. Снятые и истёкшие записи не возвращаются. Измените выбор и обновите публикацию, чтобы отключить продление.</small>
+        {view.renewUntil&&<small>Продление включено до {new Date(view.renewUntil).toLocaleDateString("ru-RU")}</small>}
         <div className="tr-choices"><button disabled={busy||!selected.length||!alias.trim()} onClick={()=>void act("publish")}>{view.own?"Обновить публикацию":"Опубликовать выбранное"}</button>
         {view.own&&<button disabled={busy} onClick={()=>void act("remove")}>Снять с публикации</button>}</div></>:
         <small>Добавьте материалы в витрину профиля на основном устройстве.</small>}
     </div>
+    <Permissions/>
     {note&&<p role="status">{note}</p>}
   </section>;
 }
@@ -135,6 +141,7 @@ export function SearchResults({hits,mode,marks,open,play,scores}:{scores?:Map<st
     <small>{h.row?"Сообщество · "+topics[h.row.topic]:"Публикация"} · {h.network?"Из сети":"Из карточки"}</small>
     <h3 dir="auto">{h.label}</h3>
     <span><bdi>{h.author}</bdi> · {h.source.slice(0,12)}</span>
+    <AuthorButton id={h.source} name={h.author}/>
     <details><summary>Источник и CID</summary>
       {h.network&&<p>Псевдоним издателя не подтверждает личность. Для входа в каналы нужно приглашение.</p>}
       <code>{h.source}</code><code>{h.cid}</code>
@@ -142,7 +149,7 @@ export function SearchResults({hits,mode,marks,open,play,scores}:{scores?:Map<st
     {h.clip?<button className="an-text-action" onClick={()=>play(h.clip!)}><Play size={16}/> {h.clip.kind==="music"?"Слушать":"Смотреть"}</button>:
       open&&address(h.cid)?<button className="an-text-action" onClick={e=>open(address(h.cid),e.currentTarget)}><Globe2 size={16}/> Открыть в AltNet <ArrowRight size={14}/></button>:null}
     {scores&&<small>Доверяют · {scores.get(h.cid)?.counts.trusted??0} из {scores.get(h.cid)?.votes.length??0}</small>}
-    <Rating cid={h.cid} mode={mode} title={h.label} marks={marks}/>
+    <Rating cid={h.cid} mode={mode} title={h.label} marks={marks}/><Discussion cid={h.cid}/>
   </article>)}</div>;
 }
 

@@ -20,8 +20,11 @@ function interests(raw:Interests):Interests{
     !hidden.every(id=>typeof id==="string"&&id.length<=150&&(/^[a-f0-9]{64}:c[a-f0-9]{15}$/.test(id)||parseSiteRoot(id).toString()===id)))throw Error();
   return {personal,topics:[...choices],hidden:[...hidden]};
 }
-export type Shelf = {interests?:Interests;following:string[]; saved:Clip[]; history:Viewed[]; playlists?:Playlist[]; links?:Link[]};
+export type Arrival={author:string;cid:string;at:number;read:boolean};
+export type Shelf = {news?:Arrival[];interests?:Interests;following:string[]; saved:Clip[]; history:Viewed[]; playlists?:Playlist[]; links?:Link[]};
 export type Change =
+  | {op:"arrival";items:{author:string;cid:string}[]}
+  | {op:"readNews";items:{author:string;cid:string}[]}
   | {op:"mix";name:string;items:Clip[]}
   | {op:"personal";value:boolean}
   | {op:"topic";topic:Topic}
@@ -67,8 +70,15 @@ export function readShelf(value:unknown):Shelf {
   const bookmarks=links.map(({url,title})=>({url:mediaLink(url),title:movieTitle(title)}));
   if(new Set(lists.map(t=>t.name.toLowerCase())).size!==lists.length||
     new Set(bookmarks.map(t=>t.url)).size!==bookmarks.length)throw Error();
+  const news=(value as Shelf).news??[];
+  if(!Array.isArray(news)||news.length>768||new Set(news.map(n=>n.author+":"+n.cid)).size!==news.length)throw Error();
+  const active=new Set(following);
+  const receipts=news.map(({author,cid,at,read})=>{
+    if(!active.has(author)||!Number.isSafeInteger(at)||at<0||typeof read!=="boolean"||parseSiteRoot(cid).toString()!==cid)throw Error();
+    return {author,cid,at,read};
+  });
   const prefs=(value as Shelf).interests;
-  return {...(prefs===undefined?{}:{interests:interests(prefs)}),following:[...following],saved:saved.map(clean),history:history.map(viewed),
+  return {...(receipts.length?{news:receipts}:{}),...(prefs===undefined?{}:{interests:interests(prefs)}),following:[...following],saved:saved.map(clean),history:history.map(viewed),
     ...(lists.length?{playlists:lists}:{}),...(links.length?{links:bookmarks}:{})};
 }
 export function editShelf(previous:Shelf, change:Change):Shelf {
@@ -115,7 +125,26 @@ export function editShelf(previous:Shelf, change:Change):Shelf {
       next.playlists=previous.playlists!.map(l=>l===list?{...l,items}:l);
       break;
     }
+    case "arrival":{
+      const old=previous.news??[],seen=new Set(old.map(n=>n.author+":"+n.cid)),active=new Set(previous.following);
+      const now=Date.now();
+      const fresh:Arrival[]=[];
+      for(const {author,cid} of change.items){
+        if(!active.has(author)||seen.has(author+":"+cid))continue;
+        seen.add(author+":"+cid);
+        fresh.push({author,cid,at:now,read:false});
+      }
+      const current=new Set(change.items.map(n=>n.author+":"+n.cid));
+      next.news=[...fresh,...old.filter(n=>current.has(n.author+":"+n.cid)),...old.filter(n=>!current.has(n.author+":"+n.cid))].slice(0,768);
+      break;
+    }
+    case "readNews":{
+      const ids=new Set(change.items.map(n=>n.author+":"+n.cid));
+      next.news=(previous.news??[]).map(n=>ids.has(n.author+":"+n.cid)?{...n,read:true}:n);
+      break;
+    }
     case "follow":
+      if(!change.value)next.news=previous.news?.filter(n=>n.author!==change.id);
       next.following=previous.following.filter(id=>id!==change.id);
       if(change.value)next.following.push(change.id);
       break;

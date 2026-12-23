@@ -187,6 +187,7 @@ export default function App() {
   const returnFocus = useRef<HTMLElement | null>(null);
   const readerFrame = useRef<HTMLElement | null>(null);
   const sectionFrame = useRef<HTMLElement | null>(null);
+  const [travelLookup,setTravelLookup]=useState<{scope:string;cid:string}>();
   const [browserNav, setBrowserNav] = useState<{ url: string; token: number; profile: "anon" | "fast" } | null>(null);
   // Сеансы вкладок раздельны по профилю и живут только в памяти приложения.
   const [anonTabs, setAnonTabs] = useState(() => [createBrowserTab()]);
@@ -794,8 +795,8 @@ export default function App() {
           {!panic&&communities.owner&&<Suspense fallback={section==="explore"?<p role="status">Открываем подборку…</p>:section==="video"?<p role="status">Открываем видео…</p>:null}>
             <VideoHub key={communities.scope} profile={profile} initialTag={videoTag} initialTab={mediaTab}
               visible={section==="video"&&!siteSurface} hub={communities} request={screening}
-              travel={section==="explore"&&!siteSurface?controls=><ExploreDiscover key={communities.scope} hub={communities}
-                media={controls} onSite={openSharedSite} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>:undefined}
+              travel={section==="explore"?controls=><ExploreDiscover key={communities.scope} hub={communities}
+                media={{...controls,lookup:travelLookup?.scope===communities.scope?{cid:travelLookup.cid,done:()=>setTravelLookup(undefined)}:undefined}} onSite={openSharedSite} onMedia={tab=>openVideo("",tab)} onOpenServer={showServer} demo={examples} openProfile={openProfile}/>:undefined}
               consume={()=>watch(undefined)} servers={[...serverList,...examples]} back={showServer} openProfile={openProfile}/>
           </Suspense>}
           {communities.owner&&<GroupAlerts key={communities.scope} hub={communities} open={(id,g)=>g?openGroup(id):showServer(id)}/>}
@@ -918,7 +919,8 @@ export default function App() {
                 setSiteSurface("browser");
               }} />
             ) : (
-              <BrowserAlt key={profile} privacyProfile={profile} onOpenBuilder={() => setSiteSurface("builder")}
+              <BrowserAlt key={profile} privacyProfile={profile}
+                onDiscover={communities.owner&&!panic?cid=>{setTravelLookup({scope:communities.scope,cid});openExplore();}:undefined} onOpenBuilder={() => setSiteSurface("builder")}
                 onOpenContact={card=>{setInvitation(prev=>({value:card,sequence:prev.sequence+1}));openProfile();}}
                 returnTo={{
                   label: section === "messages" ? group?.name??trustedDm?.displayName ?? selectedDm.title : section === "servers" ? selectedServer?.title??headerTitle : headerTitle,

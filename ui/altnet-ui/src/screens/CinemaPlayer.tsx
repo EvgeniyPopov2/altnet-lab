@@ -16,7 +16,7 @@ import "./cinema.css";
 export type Playing=Awaited<ReturnType<typeof watchMovie>>&{start:number;kind:"film"|"music"|"short";room?:Watching};
 type Sample={at:number;rate:number;paused:boolean;muted:boolean;volume:number;waiting:boolean;reason:string};
 type Props={
-  reel?:boolean;
+  reel?:boolean;radio?:boolean;
   nextShow:(r:WatchRequest)=>void;film:Playing;hub?:Communities;visible:boolean;children:ReactNode;stop:(reason?:string)=>void;
   progress:(s:number)=>void;ended:()=>void;mini:boolean;fold:(v:boolean)=>void;
   next?:()=>void;prev?:()=>void;repeat:boolean;toggle:()=>void;count?:string;upNext?:string;
@@ -27,7 +27,7 @@ function time(t:number){
     .map((v,i)=>String(v).padStart(i?2:1,"0")).join(":");
 }
 
-export default function CinemaPlayer({film,reel,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
+export default function CinemaPlayer({film,reel,radio,nextShow,hub,visible,children,stop,progress,ended,mini,fold,next,prev,repeat,toggle,count,upNext}:Props){
   const frame=useRef<HTMLIFrameElement>(null),box=useRef<HTMLElement>(null);
   const swipe=useRef<{x:number;y:number}>(null);
   const lastStep=useRef(0);
@@ -149,7 +149,7 @@ export default function CinemaPlayer({film,reel,nextShow,hub,visible,children,st
           place({left:Math.max(4,Math.min(innerWidth-rect.width-4,e.clientX-drag.current.x)),
             top:Math.max(4,Math.min(innerHeight-rect.height-4,e.clientY-drag.current.y))});
         }} onLostPointerCapture={()=>drag.current=null}>{mini?<GripHorizontal/>:audio?<Music2/>:<Clapperboard/>}</span>
-        <div><small>{room?(guest?"Вместе · ":"Ведущий · ")+label:audio?"ALT / SOUND":vertical?"ALT / КЛИПЫ":"ALT / КИНО"}</small>
+        <div><small>{room?(guest?"Вместе · ":"Ведущий · ")+label:radio?"ALT / РАДИО":audio?"ALT / SOUND":vertical?"ALT / КЛИПЫ":"ALT / КИНО"}</small>
           <strong dir="auto" title={film.title}>{film.title}</strong></div>
         <button aria-label={mini?"Развернуть плеер":"Свернуть плеер"} onClick={()=>mini?fold(false):minimize()}>{mini?<Maximize2/>:<ChevronDown/>}</button>
         <button data-video-close aria-label={room&&!guest?"Завершить показ":"Закрыть плеер"} onClick={()=>stop()}><X/></button>
@@ -181,7 +181,7 @@ export default function CinemaPlayer({film,reel,nextShow,hub,visible,children,st
         <button className="deck-main" aria-label={sample.paused?"Воспроизвести":"Пауза"} onClick={togglePlay}>
           {sample.paused?<Play fill="currentColor"/>:<Pause fill="currentColor"/>}</button>
         {count&&<button aria-label="Дальше" disabled={!next} onClick={next}><ChevronRight/></button>}
-        {count&&<button aria-label="Повтор списка" aria-pressed={repeat} onClick={toggle}><Repeat/></button>}
+        {count&&!radio&&<button aria-label="Повтор списка" aria-pressed={repeat} onClick={toggle}><Repeat/></button>}
         <button aria-label={sample.muted?"Включить звук":"Выключить звук"} onClick={()=>send("mute")}>{sample.muted?<VolumeX/>:<Volume2/>}</button>
         {!mini&&<input className="deck-volume" type="range" min={0} max={1} step={.02} aria-label="Громкость"
           value={sample.muted?0:sample.volume} onChange={e=>send("volume",{volume:Number(e.target.value)})}/>}

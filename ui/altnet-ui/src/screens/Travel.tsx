@@ -14,12 +14,15 @@ import {findServer,fits,showtimes,terms,travelIndex,type QueueClip,type Picked,t
 import type {Communities} from "../core/communities/useCommunities";
 import type {ReputationEntry} from "../core/identity/reputation";
 import {initialInterests,type Change,type Shelf} from "../core/sites/movieShelf";
+import {Arrivals,Discussion,RadioCard,SocialScope} from "./Social";
+import {news,station} from "../core/communities/subscriptions";
+import {Bell} from "lucide-react";
 import "./travel.css";
 
-export type TravelControls={directoryState:{view:NetworkView;warning?:string};data:Shelf;marks:ReputationEntry[];error:string;change:(a:Change)=>void;play:(items:QueueClip[],index:number)=>void};
+export type TravelControls={lookup?:{cid:string;done:()=>void};directoryState:{view:NetworkView;warning?:string};data:Shelf;marks:ReputationEntry[];error:string;change:(a:Change)=>void;play:(items:QueueClip[],index:number)=>void};
 type Props={onSite?:OpenSite;hub:Communities;media:TravelControls;open:(id:string,channel?:number,agenda?:boolean)=>void;video:(tab?:MediaTab)=>void;profile:()=>void};
 const sections=[
-  ["mix","Для вас",Sparkles],["servers","Сообщества",UsersRound],["network","Публикации",Search],["music","Музыка",Headphones],
+  ["mix","Для вас",Sparkles],["news","Новинки",Bell],["servers","Сообщества",UsersRound],["network","Публикации",Search],["music","Музыка",Headphones],
   ["film","Фильмы",Clapperboard],["short","Клипы",Video],["live","Трансляции",Radio]
 ] as const;
 type Tab=typeof sections[number][0];
@@ -73,6 +76,13 @@ export default function Travel({hub,media,open,video,profile,onSite}:Props){
   const {rows,profile:mode}=hub,owner=hub.owner!,state=hub.ready&&!hub.channels.error?hub.channels.state:undefined;
   const {marks,change,play,data,directoryState:{view,warning}}=media;
   const [settingsOpen,showSettings]=useState(false);
+  const lookup=media.lookup;
+  useEffect(()=>{
+    if(!lookup)return;
+    go("network");search(lookup.cid);more(12);showSettings(false);settings(false);
+    lookup.done();
+    document.querySelector("[data-communities]")?.scrollTo({top:0});
+  },[lookup]);
   const index=useMemo(()=>travelIndex(owner,rows,data,marks,view.sources),[owner,rows,data,marks,view.sources]);
   const shows=useMemo(()=>showtimes(owner,mode,rows,state,marks,Math.max(clock,Date.now()),data.interests?.hidden),[owner,mode,rows,state,marks,clock,data.interests]);
   const live=shows.some(e=>e.kind!=="event");
@@ -87,6 +97,8 @@ export default function Travel({hub,media,open,video,profile,onSite}:Props){
   const servers=index.servers.filter(({row:r})=>(!mine||r.joined)&&(!category||category===r.topic)&&findServer(r,q)&&
     (!mix||!r.caution||hasQuery));
   const items=index.media.filter(m=>(mix||m.kind===tab)&&fits(q,m.clip.title,m.author,m.tag&&"#"+m.tag,m.topic&&topics[m.topic],m.clip.cid,names[m.kind]));
+  const arrivals=news(owner,view.sources,marks,data,q);
+  const unread=arrivals.filter(h=>!h.read).length;
   const hits=publications(owner,view.sources,marks,data,q);
   const external=hits.filter(h=>h.network&&h.row&&!mine&&(!category||h.row.topic===category));
   const results=tab==="network"?hits:mix&&hasQuery?hits.filter(h=>!h.clip&&!h.row):[];
@@ -124,7 +136,7 @@ export default function Travel({hub,media,open,video,profile,onSite}:Props){
     </div>;
   }
   const visible=items.filter(m=>m!==spotlight).slice(0,mix&&!hasQuery?4:limit);
-  return <div className="tr-page">
+  return <SocialScope owner={owner} view={view} data={data} change={change} mode={mode} open={onSite} play={m=>launch(m)}><div className="tr-page">
     <div className="tr-tools">
       <label className="an-explore-search"><Search size={18}/><input aria-label="Поиск сообществ и медиа" type="search" autoComplete="off" spellCheck={false}
         maxLength={160} value={query} onChange={e=>{search(e.target.value);more(12);focus(0);}} placeholder="Серверы и публикации"/>
@@ -135,9 +147,10 @@ export default function Travel({hub,media,open,video,profile,onSite}:Props){
     {media.error&&<p role="alert">{media.error}</p>}
     <nav className="tr-nav ms-doors" aria-label="Подборки">
       {sections.map(([key,title,Icon])=><button type="button" data-tr-tab={key} key={key} aria-pressed={tab===key} onClick={()=>reset(key)}>
-        <Icon size={17}/>{title}{key==="live"&&live&&<i aria-label="Есть активный показ"/>}</button>)}
+        <Icon size={17}/>{title}{key==="news"&&unread>0&&<b className="so-badge">{unread}</b>}{key==="live"&&live&&<i aria-label="Есть активный показ"/>}</button>)}
       <button type="button" onClick={()=>video("Плейлисты")}><ListMusic size={17}/>Плейлисты</button>
     </nav>
+    {tab==="news"&&<Arrivals items={arrivals}/>}
     {tab==="network"&&<div className="ds-count">
       <span>{view.links.length?"Издатели в сети · "+view.sources.length:"Только карточки профиля и контактов"}</span>
       <button className="cm-btn" aria-expanded={settingsOpen} onClick={()=>showSettings(!settingsOpen)}>Обмен каталогом</button>
@@ -166,6 +179,7 @@ export default function Travel({hub,media,open,video,profile,onSite}:Props){
       <p>{mode==="fast"?"Камеры и экран доступны в установленном клиенте через Yggdrasil.":"В анонимном профиле доступны кинозалы и афиша. Для прямого эфира нужен быстрый профиль."} Для входа откройте нужный канал и подтвердите подключение.</p>
       {hub.channels.error&&<button className="cm-btn" onClick={hub.channels.refresh}>Повторить загрузку каналов</button>}
     </div>}
+    {!!playlists.length&&<RadioCard start={()=>{video("Музыка");play(station(owner,view.sources,marks,data),0);}}/>}
     {!!playlists.length&&<MixCards lists={playlists} data={data} change={change} play={begin}/>}
     {tab==="short"&&!!items.length&&<p className="ds-tip">Листайте вверх и вниз. Откройте клип для непрерывного просмотра.</p>}
     {!!visible.length&&<section><div className="tr-title"><h2>{mix?hasQuery?"Медиа · "+items.length:"Ещё для вас":sections.find(s=>s[0]===tab)?.[1]+" · "+items.length}</h2>
@@ -177,11 +191,11 @@ export default function Travel({hub,media,open,video,profile,onSite}:Props){
             <Artwork item={m}/><span className="tr-badge">{names[m.kind]}</span>
             <span className="tr-start"><Play fill="currentColor" size={15}/></span>
             <strong dir="auto">{m.clip.title}</strong><small><bdi>{m.author}</bdi> · {m.reason}</small>
-          </button>{actions(m)}<Rating cid={m.clip.cid} title={m.clip.title} mode={mode} marks={marks}/>
+          </button>{actions(m)}<Rating cid={m.clip.cid} title={m.clip.title} mode={mode} marks={marks}/><Discussion cid={m.clip.cid}/>
         </article>)}
       </div>
     </section>}
-    {!mix&&tab!=="live"&&tab!=="network"&&!browsing&&!items.length&&<section className="tr-info">
+    {!mix&&tab!=="news"&&tab!=="live"&&tab!=="network"&&!browsing&&!items.length&&<section className="tr-info">
       <h2>{hasQuery?"Совпадений нет":"Пока нет публикаций"}</h2><p>Здесь появятся записи из вашей карточки и карточек контактов. В медиатеке можно добавить свою запись или открыть материал по CID.</p>
       <button className="cm-btn" onClick={()=>video(tab==="music"?"Музыка":tab==="short"?"Клипы":undefined)}>Открыть медиатеку</button>
     </section>}
@@ -208,5 +222,5 @@ export default function Travel({hub,media,open,video,profile,onSite}:Props){
     </section>}
     {Math.max(results.length,browsing?Math.max(servers.length,external.length):0,tab==="live"?events.length:0,!mix||hasQuery?items.length:0)>limit&&
       <button type="button" className="cm-btn" onClick={()=>more(limit+12)}>Показать ещё</button>}
-  </div>;
+  </div></SocialScope>;
 }

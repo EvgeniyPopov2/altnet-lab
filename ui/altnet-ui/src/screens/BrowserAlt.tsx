@@ -95,6 +95,7 @@ function SaveReadingCopy({profile,root,onSaved}:{profile:PrivacyProfile;root:str
 export default function BrowserAlt({
   onOpenBuilder,
   onOpenContact,
+  onDiscover,
   privacyProfile,
   navRequest,
   onNavConsumed,
@@ -107,6 +108,7 @@ export default function BrowserAlt({
 }: {
   onOpenBuilder: () => void;
   onOpenContact?: (card:string)=>void;
+  onDiscover?: (cid:string)=>void;
   privacyProfile: PrivacyProfile;
   navRequest?: NavRequest | null;
   onNavConsumed: (token: number) => void;
@@ -945,6 +947,8 @@ export default function BrowserAlt({
         <header><h2>Меню браузера</h2><button type="button" className="browser-icon-button" autoFocus aria-label="Закрыть меню браузера" onClick={() => menuRef.current?.close()}><X size={19} /></button></header>
         <p>Профиль AltNet · {privacyProfile === "anon" ? "Анонимный" : "Приватный быстрый"}</p>
         {securityActions && <button type="button" className="browser-menu-action" onClick={() => { menuRef.current?.close(); securityActions.openProfile(); }}>Настройки профиля</button>}
+        {onDiscover&&activeAddress?.kind==="ipfs"&&<button type="button" className="browser-menu-action"
+          onClick={()=>{menuRef.current?.close();onDiscover(activeAddress.root);}}>Найти публикацию в «Путешествиях»</button>}
         {currentPage && (currentIpfs || currentSite) && <section>
           <h3>{currentPage.title}</h3>
           <code>{activeTab.url}</code>

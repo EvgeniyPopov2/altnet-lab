@@ -147,6 +147,19 @@ for(const engine of [chromium,firefox]){
   await page.setViewportSize({width:1200,height:800});
   await page.evaluate(()=>window.surface(false,true));
   if(bodies.length===5){
+    await page.locator("[data-tr-tab=music]").click();
+    await page.getByRole("button",{name:"Включить радио"}).click();
+    await ready();
+    await page.getByText("ALT / РАДИО",{exact:true}).last().waitFor();
+    const first=await page.locator("[data-video-player]").getAttribute("data-video-player");
+    assert([ids[0],ids[1]].includes(first));
+    const second=ids[0]===first?ids[1]:ids[0];
+    await page.locator('.deck-buttons [aria-label="Дальше"]').click();
+    await page.locator('[data-video-player="'+second+'"]').waitFor();await ready();
+    await video.evaluate(v=>{v.currentTime=v.duration-.4;});
+    await page.locator('[data-video-player="'+first+'"]').waitFor();await ready();
+    await page.locator("[data-video-close]").click();
+    await page.evaluate(()=>window.surface(false,true));
     await page.locator("[data-tr-tab=film]").click();
     await page.locator("[data-tr-play]").click();
     await ready();
@@ -195,7 +208,7 @@ for(const engine of [chromium,firefox]){
   if(engine===chromium)await page.screenshot({path:join(out,"mini-video.png")});
   await page.evaluate(()=>window.lock());
   await page.locator("iframe").waitFor({state:"detached"});
-  report.push({engine:engine.name(),travel:true,reels:bodies.length===5,filmSeek:bodies.length===5,noPreload:true,lock:true,background:true,mini:true,verified:ids.length,requests:reads.length,queue:true,height:2160});
+  report.push({engine:engine.name(),travel:true,radio:bodies.length===5,reels:bodies.length===5,filmSeek:bodies.length===5,noPreload:true,lock:true,background:true,mini:true,verified:ids.length,requests:reads.length,queue:true,height:2160});
   console.log(report.at(-1));
  }catch(e){
   console.log(await page.evaluate(()=>[window.reads,document.querySelector('[role="alert"]')?.textContent]));

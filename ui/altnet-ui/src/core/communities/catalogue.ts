@@ -2,6 +2,7 @@ import {boundedText,fields,fingerprint,keypair,readUnverified,requireValue,sign,
 import type {Profile} from "../identity/accountRoster";
 import {showcase,type Selection} from "../identity/profileShowcase";
 import type {ReputationEntry} from "../identity/reputation";
+import {discussionView,publicNotes,receivedNotes,visibleRoots,type Discussion,type NoteRow,type TalkLink,type TalkState} from "./discussion";
 import {readAnnouncement} from "./directory";
 
 // Только выбранные открытые записи. Не передаём карточку контакта, ключи
@@ -10,18 +11,22 @@ const type="altnet-discovery-listing-v1+jws";
 const day=86400000, ttl=3*day, skew=120000;
 export type Listing={profile:Profile;publisher:string;issued:number;alias:string;items:Selection[]};
 type RecordRow={token:string;ad:Listing;via:string};
-type Link={peer:string;last:number;paused?:boolean;hash?:string;sent:{key:string;issued:number;at:number}[]};
-export type Index={key?:SecretKey;mine?:RecordRow;rows:RecordRow[];links:Link[];water:{peer:string;seq:number}[]};
-export type CatalogueBatch={kind:"discovery";tag:string;seq:number;epoch:1;hello:boolean;end:boolean;ads:string[]};
+type Link=TalkLink&{peer:string;last:number;paused?:boolean;hash?:string;sent:{key:string;issued:number;at:number}[]};
+export type Index=Discussion&{renewUntil?:number;key?:SecretKey;mine?:RecordRow;rows:RecordRow[];links:Link[];water:{peer:string;seq:number}[]};
+export type CatalogueBatch={kind:"discovery";tag:string;seq:number;epoch:1;hello:boolean;end:boolean;ads:string[];talk?:boolean;posts?:string[]};
 export type PublicSource=Listing&{id:string};
-export type NetworkView={sources:PublicSource[];own?:PublicSource;links:string[];pending:number};
+export type NetworkView=TalkState&{renewUntil?:number;sources:PublicSource[];own?:PublicSource;links:string[];pending:number};
 export const emptyIndex=():Index=>({rows:[],links:[],water:[]});
 export function parseBatch(raw:unknown):CatalogueBatch{
-  fields(raw,["kind","tag","seq","epoch","hello","end","ads"]);
+  const social=!!raw&&typeof raw==="object"&&Object.hasOwn(raw,"talk");
+  fields(raw,["kind","tag","seq","epoch","hello","end","ads",...(social?["talk","posts"]:[])]);
   requireValue(raw.kind==="discovery"&&typeof raw.tag==="string"&&/^c[a-f0-9]{15}$/.test(raw.tag)&&raw.epoch===1&&
     typeof raw.seq==="number"&&Number.isSafeInteger(raw.seq)&&raw.seq>0&&typeof raw.hello==="boolean"&&typeof raw.end==="boolean"&&
     !(raw.hello&&raw.end)&&Array.isArray(raw.ads)&&raw.ads.length<=8&&(!raw.end||!raw.ads.length)&&
     raw.ads.every(t=>typeof t==="string"&&t.length<=3200)&&new Set(raw.ads).size===raw.ads.length&&raw.ads.join("").length<=18000);
+  if(social)requireValue(typeof raw.talk==="boolean"&&!raw.end&&Array.isArray(raw.posts)&&raw.posts.length<=4&&
+    (raw.talk&&!raw.hello||!raw.posts.length)&&raw.posts.every(t=>typeof t==="string"&&t.length<=3200)&&
+    raw.posts.join("").length+raw.ads.join("").length<=18000);
   return raw as CatalogueBatch;
 }
 function checkedItems(items:Selection[]){
@@ -52,12 +57,15 @@ export async function announce(index:Index,profile:Profile,alias:string,items:Se
 }
 export function purge(index:Index,now=Date.now()){
   index.rows=index.rows.filter(r=>r.ad.issued>now-ttl&&r.ad.issued<=now+skew);
+  if(index.notes)index.notes=index.notes.filter(n=>n.body.issued>now-ttl&&n.body.issued<=now+skew);
+  if(index.renewUntil&&index.renewUntil<=now)delete index.renewUntil;
   index.water=index.water.filter(w=>w.seq>now-ttl);
   for(const l of index.links)l.sent=l.sent.filter(s=>s.issued>now-ttl);
 }
 export function connectIndex(index:Index,peer:string,end:boolean){
   requireValue(/^[0-9a-f]{64}:[0-9a-f]{64}$/.test(peer));
   if(end){
+    if(index.notes)index.notes=index.notes.filter(n=>n.via!==peer||!n.body.text);
     index.links=index.links.filter(l=>l.peer!==peer);
     index.rows=index.rows.filter(r=>r.via!==peer||!r.ad.items.length);
   }else if(!index.links.some(l=>l.peer===peer)){
@@ -85,7 +93,18 @@ export async function receiveIndex(index:Index,profile:Profile,peer:string,packe
       next[i]=row;
     }else if(next.length<128&&next.filter(r=>r.via===peer).length<32)next.push(row);
   }
-  if(p.hello||p.end){link.sent=[];link.paused=p.end;}
+  if(index.talk&&p.posts?.length){
+    const roots=visibleRoots({...index,rows:next},[],now);
+    index.notes=await receivedNotes(index,profile,peer,p.posts,roots,now);
+  }
+  if(p.hello||p.end){
+    link.sent=[];link.paused=p.end;link.notify=p.hello&&!!index.talk;
+  }
+  if(p.end&&index.notes)index.notes=index.notes.filter(n=>n.via!==peer||!n.body.text);
+  if(p.talk!==undefined||p.end||p.hello){
+    if(link.remote!==!!p.talk&&p.talk)link.sent=[];
+    link.remote=!!p.talk;
+  }
   index.rows=p.end?next.filter(r=>r.via!==peer||!r.ad.items.length):next;
   index.water=[{peer,seq:p.seq},...index.water.filter(w=>w.peer!==peer)].slice(0,32);
   return true;
@@ -99,24 +118,61 @@ function candidates(index:Index,link:Link,marks:ReputationEntry[],now:number){
     r.ad.issued<=now+skew&&allowed(r,marks)&&!link.sent.some(s=>s.key===r.ad.publisher&&s.issued===r.ad.issued&&s.at>now-day/2))
     .sort((a,b)=>a.ad.items.length===0&&b.ad.items.length? -1:b.ad.items.length===0&&a.ad.items.length?1:b.ad.issued-a.ad.issued);
 }
+function batchRows(index:Index,link:Link,marks:ReputationEntry[],now:number){
+  const ads=candidates(index,link,marks,now);
+  const notes=link.last&&link.remote&&!link.paused?publicNotes(index,marks,now).filter(n=>n.via!==link.peer&&
+    !link.sent.some(s=>s.key===n.key&&s.issued===n.body.issued&&s.at>now-day/2))
+    .sort((a,b)=>Number(!!a.body.text)-Number(!!b.body.text)||a.body.issued-b.body.issued):[];
+  return {ads,notes};
+}
+export function ready(index:Index,peer:string,marks:ReputationEntry[],now=Date.now()){
+  const link=index.links.find(l=>l.peer===peer);
+  if(!link||link.paused)return false;
+  if(link.notify)return true;
+  const {ads,notes}=batchRows(index,link,marks,now);
+  return !!(ads.length||notes.length);
+}
 export function prepareBatch(index:Index,peer:string,tag:string,marks:ReputationEntry[],end=false,now=Date.now(),handshake=false){
   const link=index.links.find(l=>l.peer===peer);
   requireValue(link);
-  const rows:RecordRow[]=[];
-  if(!end&&!handshake)for(const r of candidates(index,link,marks,now)){
-    if(rows.length===8||rows.reduce((s,v)=>s+v.token.length,0)+r.token.length>18000)break;
-    rows.push(r);
+  const rows:RecordRow[]=[],posts:NoteRow[]=[];
+  if(!end&&!handshake){
+    const {ads,notes}=batchRows(index,link,marks,now);
+    let room=18000;
+    for(const r of ads){
+      if(rows.length===(notes.length?5:8)||r.token.length>room)break;
+      rows.push(r);room-=r.token.length;
+    }
+    for(const n of notes){
+      if(posts.length===4||n.token.length>room)break;
+      posts.push(n);room-=n.token.length;
+    }
   }
-  const packet=parseBatch({kind:"discovery",tag,seq:Math.max(now,link.last+1),epoch:1,hello:!link.last&&!end,end,ads:rows.map(r=>r.token)});
+  const talk=!end&&(index.talk||link.advertised)?{talk:!!index.talk,posts:posts.map(n=>n.token)}:{};
+  const packet=parseBatch({kind:"discovery",tag,seq:Math.max(now,link.last+1),epoch:1,hello:!link.last&&!end,end,ads:rows.map(r=>r.token),...talk});
   return {packet,accept:()=>{
-    link.last=packet.seq;
-    link.sent=[...rows.map(r=>({key:r.ad.publisher,issued:r.ad.issued,at:now})),...link.sent.filter(s=>!rows.some(r=>r.ad.publisher===s.key))].slice(0,129);
+    link.last=packet.seq;link.notify=false;link.advertised=!!packet.talk;
+    const sent=[...rows.map(r=>({key:r.ad.publisher,issued:r.ad.issued,at:now})),
+      ...posts.map(n=>({key:n.key,issued:n.body.issued,at:now}))];
+    link.sent=[...sent,...link.sent.filter(s=>!sent.some(r=>r.key===s.key))].slice(0,225);
   }};
+}
+
+export function maintain(index:Index,profile:Profile,primary:boolean,items:Selection[],marks:ReputationEntry[],now=Date.now()){
+  const ad=index.mine?.ad;
+  if(!ad?.items.length)return;
+  if(!primary||ad.items.some(a=>!items.some(b=>a.cid===b.cid&&a.title===b.title)||marks.some(m=>m.id===a.cid&&m.mark!=="trusted"))){
+    delete index.renewUntil;
+    return announce(index,profile,"",[],now);
+  }
+  // Разрешение на продление не воскрешает уже истёкшее объявление.
+  if(index.renewUntil&&index.renewUntil>now&&ad.issued>now-ttl&&ad.issued<=now-2*day)
+    return announce(index,profile,ad.alias,ad.items,now);
 }
 export async function networkView(index:Index,marks:ReputationEntry[],now=Date.now()):Promise<NetworkView>{
   const expose=async(r:RecordRow)=>({...r.ad,id:await fingerprint(r.ad.publisher)});
   const sources=await Promise.all(index.rows.filter(r=>r.ad.items.length&&allowed(r,marks)&&r.ad.issued>now-ttl).map(expose));
   const own=index.mine&&index.mine.ad.issued>now-ttl&&index.mine.ad.items.length?await expose(index.mine):undefined;
-  const pending=index.links.filter(l=>candidates(index,l,marks,now).length).length;
-  return {sources,own,links:index.links.map(l=>l.peer),pending};
+  const pending=index.links.filter(l=>ready(index,l.peer,marks,now)).length;
+  return {...discussionView(index,marks,now),renewUntil:own?index.renewUntil:undefined,sources,own,links:index.links.map(l=>l.peer),pending};
 }

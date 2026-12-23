@@ -1,0 +1,111 @@
+import {describe,it,expect} from "vitest";
+import {announce,connectIndex,emptyIndex,maintain,networkView,parseBatch,prepareBatch,purge,ready,receiveIndex} from "./catalogue";
+import {moderate,setDiscussion,writeNote} from "./discussion";
+import {fixture,tag} from "./groupFixture";
+import {news,station} from "./subscriptions";
+import {editShelf,emptyShelf,readShelf,videoSelection} from "../sites/movieShelf";
+
+const a="bafyreie2ql3col22ytkrher7kxbxmhnj2isxadcvdff2cb4suqh7o2pmlq";
+const b="bafyreidgayitfnn2mz3nyq3euzukpnwffojsol5imbpkjguiprx5ah3eqe";
+const track=videoSelection({cid:a,title:"Полдень",kind:"music"});
+const site={cid:b,title:"Афиша"};
+const peer=(digit:string)=>digit.repeat(64)+":"+"a".repeat(64);
+const day=86400000;
+async function pair(){
+  const sender=emptyIndex(),dest=emptyIndex(),x=peer("1"),y=peer("2");
+  await announce(sender,"fast","Склон",[track]);
+  connectIndex(sender,y,false);connectIndex(dest,x,false);
+  setDiscussion(sender,true);
+  const send=async()=>{
+    const r=prepareBatch(sender,y,tag,[]);
+    expect(await receiveIndex(dest,"fast",x,r.packet)).toBe(true);
+    r.accept();return r.packet;
+  };
+  const initial=await send();
+  expect(initial.posts).toHaveLength(0);
+  const enable=async()=>{
+    setDiscussion(dest,true);
+    const r=prepareBatch(dest,x,tag,[]);
+    await receiveIndex(sender,"fast",y,r.packet);
+    r.accept();
+  };
+  return {sender,dest,send,x,y,enable};
+}
+const post={op:"comment" as const,alias:"Бродяга",text:"Хорошая песня",cid:a};
+describe("Обсуждения и подписки",()=>{
+  it("требует отдельного разрешения, проверяет подпись до записи и принимает отзыв вместо повтора",async()=>{
+    const {sender,dest,enable,send,x,y}=await pair();
+    await writeNote(sender,"fast",post,[]);
+    expect(ready(sender,y,[])).toBe(false);
+    await enable();
+    const comment=(await networkView(sender,[])).comments![0];
+    const pending=prepareBatch(sender,y,tag,[]);
+    const broken={...pending.packet,posts:[pending.packet.posts![0].slice(0,-12)+"zzzzzzzzzzzz"]};
+    await expect(receiveIndex(dest,"fast",x,broken)).rejects.toThrow();
+    await expect(receiveIndex(dest,"anon",x,pending.packet)).rejects.toThrow();
+    expect((await networkView(dest,[])).comments).toEqual([]);
+    const first=await send();
+    expect((await networkView(dest,[])).comments?.[0]).toMatchObject({key:comment.key,text:post.text,mine:false});
+    await expect(writeNote(dest,"fast",{...post,edit:comment.key},[])).rejects.toThrow();
+    await writeNote(sender,"fast",{...post,edit:comment.key,text:"Новая версия"},[]);
+    await send();
+    expect((await networkView(dest,[])).comments?.[0].text).toBe("Новая версия");
+    await writeNote(sender,"fast",{...post,edit:comment.key,text:""},[]);
+    const last=await send();
+    await receiveIndex(dest,"fast",x,{...first,seq:last.seq+1});
+    expect((await networkView(dest,[])).comments).toEqual([]);
+  });
+  it("защищает закрытые CID, привязывает ответ к материалу, скрывает автора и соблюдает квоты",async()=>{
+    const {sender,dest,send,enable,x}=await pair();
+    await expect(writeNote(dest,"fast",post,[])).rejects.toThrow();
+    await enable();
+    await expect(writeNote(dest,"fast",{...post,cid:b},[])).rejects.toThrow();
+    await expect(writeNote(dest,"fast",{...post,text:"x".repeat(481)},[])).rejects.toThrow();
+    await expect(writeNote(sender,"fast",{...post,reply:"f".repeat(64)},[])).rejects.toThrow();
+    for(let i=0;i<4;i++)await writeNote(sender,"fast",post,[]);
+    await expect(writeNote(sender,"fast",post,[])).rejects.toThrow();
+    const batch=await send();
+    expect(()=>parseBatch({...batch,posts:Array(5).fill("a")})).toThrow();
+    const first=(await networkView(dest,[])).comments![0];
+    await writeNote(dest,"fast",{...post,reply:first.key},[]);
+    moderate(dest,first.author,true);
+    expect((await networkView(dest,[])).comments).toHaveLength(1);
+    expect(prepareBatch(dest,x,tag,[]).packet.posts).toHaveLength(1);
+    setDiscussion(dest,false);
+    expect((await networkView(dest,[])).comments).toEqual([]);
+    expect(prepareBatch(dest,x,tag,[]).packet.posts).toEqual([]);
+    purge(dest,Date.now()+day*4);
+    expect(dest.notes).toHaveLength(0);
+  });
+  it("продлевает только неизменное объявление в срок и отзывает убранные материалы",async()=>{
+    const t=Date.now(),s=emptyIndex();
+    await announce(s,"anon","Лёд",[site],t);
+    await maintain(s,"anon",true,[site],[],t+2*day);
+    expect(s.mine?.ad.issued).toBe(t);
+    s.renewUntil=t+30*day;
+    await maintain(s,"anon",true,[site],[],t+2*day);
+    expect(s.mine?.ad.issued).toBe(t+2*day);
+    await maintain(s,"anon",true,[site],[],t+6*day);
+    expect((await networkView(s,[],t+6*day)).own).toBeUndefined();
+    await maintain(s,"anon",true,[],[],t+6*day);
+    expect(s.mine?.ad.items).toEqual([]);
+    expect(s.renewUntil).toBeUndefined();
+  });
+  it("запоминает новинки отдельно для каждого автора, исключает скрытые и не повторяет трек на границе",async()=>{
+    const {view}=await fixture(),me=view(0),host=me.contacts[0];
+    host.showcase={bio:"",glyph:"wave",palette:"frost",items:[track,videoSelection({cid:b,title:"Лес",kind:"music"})]};
+    const sub=editShelf(emptyShelf(),{op:"follow",id:host.id,value:true});
+    const items=news(me,[],[],sub).map(h=>({cid:h.cid,author:h.source}));
+    expect(items).toHaveLength(2);
+    const fresh=editShelf(sub,{op:"arrival",items});
+    const checked=editShelf(fresh,{op:"readNews",items:items.slice(0,1)});
+    const next=editShelf(checked,{op:"arrival",items});
+    expect(news(me,[],[],next).filter(h=>h.read)).toHaveLength(1);
+    expect(station(me,[],[],next,[a,b])[0].cid).toBe(a);
+    const hidden=editShelf(next,{op:"hide",id:a});
+    expect(station(me,[],[],hidden).map(t=>t.cid)).toEqual([b]);
+    expect(news(me,[],[],hidden)).toHaveLength(1);
+    expect(editShelf(next,{op:"follow",id:host.id,value:false}).news).toBeUndefined();
+    expect(()=>readShelf({...next,news:[...next.news!,next.news![0]]})).toThrow();
+  });
+});

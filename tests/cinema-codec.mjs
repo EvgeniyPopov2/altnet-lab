@@ -18,14 +18,18 @@ import {travelIndex,findServer,terms,showtimes} from "../ui/altnet-ui/src/core/c
 import {announcement,directory} from "../ui/altnet-ui/src/core/communities/directory";
 import {emptyShelf,editShelf,videoSelection} from "../ui/altnet-ui/src/core/sites/movieShelf";
 import {emptyIndex,connectIndex,prepareBatch,receiveIndex,announce,networkView} from "../ui/altnet-ui/src/core/communities/catalogue";
+import {writeNote,setDiscussion} from "../ui/altnet-ui/src/core/communities/discussion";
+import {news,station} from "../ui/altnet-ui/src/core/communities/subscriptions";
 import {mixes,publications} from "../ui/altnet-ui/src/core/communities/exploration";
 
 const index=emptyIndex(),slot=i=>group[i].person.id+":"+group[i].device;
 async function mesh(q){
   for(const i of idx?[0]:[1,2])connectIndex(index,slot(i),false);
+  if(!index.talk)setDiscussion(index,true);
   async function ship(i){
     const p=group[i],{packet,accept}=prepareBatch(index,slot(i),tag,[]);
-    assert.equal(packet.ads.length,1);
+    assert.equal(packet.ads.length,q.post?0:1);
+    assert.equal(packet.posts.length,q.post&&q.post!=="hello"?1:0);
     const token=await roomExchange(session,profile,p.person,p.device,true,packet,true);
     assert(typeof token==="string"&&!token.includes("Сияние")&&!token.includes(tag));
     accept();
@@ -38,6 +42,28 @@ async function mesh(q){
     assert.equal(data.kind,"discovery");
     assert(await receiveIndex(index,profile,slot(i),data));
     assert(!await receiveIndex(index,profile,slot(i),data));
+  }
+  if(q.post){
+    if(idx===2){
+      if(q.post!=="hello"){
+        const {sources,comments}=await networkView(index,[]);
+        await writeNote(index,profile,{op:"comment",cid:sources[0].items[0].cid,alias:"Путник",
+          text:q.post==="withdraw"?"":q.post==="edit"?"Новый текст":"Привет",edit:comments[0]?.key},[]);
+      }
+      assert(await request("R",await ship(0)));
+    }else if(!idx){
+      await take(2,responses[2]);
+      packets[1]=await ship(1);
+    }else{
+      await take(0,await request("B"));
+      const {comments}=await networkView(index,[]);
+      assert.equal(comments.length,["hello","withdraw"].includes(q.post)?0:1);
+      if(comments.length){
+        assert.equal(comments[0].text,q.post==="edit"?"Новый текст":"Привет");
+        assert(!comments[0].mine);
+      }
+    }
+    return true;
   }
   if(idx===1){
     assert(!group[2]);
@@ -59,6 +85,13 @@ async function mesh(q){
     assert.equal(hits.length,q.remove?0:1);
     if(!q.remove){
       assert(hits[0].network&&hits[0].row.name==="Тайга");
+      const followed=editShelf(shelf,{op:"follow",id:hits[0].source,value:true});
+      const fresh=news(me,sources,[],followed);
+      assert.equal(fresh.length,3);
+      const items=fresh.map(h=>({author:h.source,cid:h.cid}));
+      const read=editShelf(editShelf(followed,{op:"arrival",items}),{op:"readNews",items});
+      assert(news(me,sources,[],read).every(h=>h.read));
+      assert.equal(station(me,sources,[],read)[0].title,"Звук тайги");
       const media=travelIndex(me,[],shelf,[],sources).media.filter(v=>v.network);
       assert.equal(media.length,2);
       assert.equal(mixes(media,shelf)[0].tracks[0].clip.title,"Звук тайги");

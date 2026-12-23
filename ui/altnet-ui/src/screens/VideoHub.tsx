@@ -6,7 +6,7 @@ import type {WatchRequest,Watching} from "../core/communities/cinema";
 import {live,position} from "../core/communities/cinema";
 import {hosted} from "../core/communities/rooms";
 import {parseSiteRoot} from "../core/sites/siteCid";
-import {useEffect,useLayoutEffect,useRef,useState,useSyncExternalStore} from "react";
+import {useEffect,useLayoutEffect,useMemo,useRef,useState,useSyncExternalStore} from "react";
 import {ArrowLeft,Bookmark,Check,ChevronRight,Clapperboard,Copy,History,Link2,Play,Plus,Search,ShieldCheck,Trash2,X} from "lucide-react";
 import {accountService,type ContactPreview,type Profile,type ProfileView} from "../core/identity/accountService";
 import {readAnnouncement} from "../core/communities/directory";
@@ -22,6 +22,7 @@ import type {ServerItem} from "./Servers";
 import "./videoHub.css";
 
 import {playable,type QueueClip} from "../core/communities/travel";
+import {news,station} from "../core/communities/subscriptions";
 import {useDiscovery} from "../core/communities/useDiscovery";
 import type {TravelControls} from "./Travel";
 type Props={travel?:(controls:TravelControls)=>React.ReactNode;visible?:boolean;hub?:Communities;request?:WatchRequest;consume?:()=>void;profile:Profile; servers:ServerItem[]; initialTag:string;initialTab?:MediaTab; back:(id:string)=>void; openProfile:()=>void};
@@ -132,7 +133,7 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
   const pending=useRef<AbortController|null>(null);
   const top=useRef<HTMLDivElement>(null);
   const account=useSyncExternalStore(accountService.subscribe,accountService.getSnapshot);
-  const marks=account.reputation?.[profile]??[];
+  const marks=useMemo(()=>account.reputation?.[profile]??[],[account.reputation,profile]);
   const network=profile==="anon"?"Tor":"Yggdrasil";
   const server=servers.find(s=>s.id===tag);
   const movieTag=server?.community?.tag??tag;
@@ -151,6 +152,12 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
     void accountService.movieShelf(profile,owner.id,action).then(setShelf,
       ()=>fail("Изменения списка не сохранены. Проверьте профиль и свободное место."));
   }
+  const record=useMediaEvent((items:{author:string;cid:string}[])=>change({op:"arrival",items}));
+  useEffect(()=>{
+    if(!shelf?.following.length||directoryState.warning)return;
+    const entries=news(owner,sources,marks,shelf);
+    if(entries.some(h=>h.at===Number.MAX_SAFE_INTEGER))record(entries.map(h=>({author:h.source,cid:h.cid})));
+  },[shelf,owner,sources,marks,record,directoryState.warning]);
   const enter=useMediaEvent(()=>{
     if(!visible)return;
     setTab(initialTab??"Для вас");select("");filter(initialTag);search("");more(24);setPanel(undefined);
@@ -214,6 +221,9 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
       const at=resumeAt(shelf?.history.find(c=>c.cid===film.cid));
       const kind=film.levels[0]===0?"music":film.duration<=90?"short":"film";
       let room:Watching|undefined;
+      if(next?.items[next.index]?.radio&&kind!=="music"){
+        fail("Радио остановлено. Вместо аудиозаписи получено видео.");return;
+      }
       if(r){
         if(kind==="music"){fail("Выберите видеозапись для совместного просмотра.");return;}
         if(join){
@@ -241,6 +251,19 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
     {error&&<button className="vh-action" onClick={()=>{fail("");refreshShelf(n=>n+1);}}>Попробовать снова</button>}</div>;
 
   const data=shelf;
+  const radio=!!queue?.items[queue.index]?.radio;
+  function advance(){
+    if(!queue)return;
+    const {index,items}=queue;
+    if(radio){
+      const remaining=items.slice(index+1).findIndex(c=>playable(c,owner,marks,data,sources));
+      if(remaining>=0){playList(items,index+1+remaining,true);return;}
+      const pool=station(owner,sources,marks,data,items.map(c=>c.cid));
+      if(!pool.length){stop("В радио больше нет доступных композиций.");return;}
+      playList(pool,0,true);
+    }else if(index+1<items.length)playList(items,index+1,true);
+    else if(repeat)playList(items,0,true);
+  }
   const follow=(c:ContactPreview)=>{
     const on=data.following.includes(c.id);
     return c.id!==owner.id && <button className="vh-action" data-video-follow={c.id} aria-pressed={on}
@@ -331,15 +354,13 @@ function Catalog({profile,owner,servers,initialTag,initialTab,back,hub,visible=t
   </div>}
     {playing&&<CinemaPlayer reel={!!queue?.items[queue.index]?.reel&&playing.kind==="short"} key={playing.cid+":"+playing.room?.session} film={playing} visible={visible} hub={hub}
       nextShow={r=>void open(r.cid,undefined,r)}
-      stop={stop} mini={mini} fold={fold} repeat={repeat} toggle={()=>loop(!repeat)}
+      stop={stop} mini={mini} fold={fold} radio={radio} repeat={repeat} toggle={()=>loop(!repeat)}
       count={queue&&((queue.index+1)+" / "+queue.items.length)} upNext={queue?.items[queue.index+1]?.title}
-      next={queue&&queue.index+1<queue.items.length?()=>playList(queue.items,queue.index+1,true):undefined}
+      next={queue&&(radio||queue.index+1<queue.items.length)?advance:undefined}
       prev={queue&&queue.index>0?()=>playList(queue.items,queue.index-1,true):undefined}
       ended={()=>{
         if(playing.room){if(!currentCinema(hub,playing.room)?.audience?.choices.length)stop("Показ завершён.");return;}
-        if(!queue)return;
-        if(queue.index+1<queue.items.length)playList(queue.items,queue.index+1,true);
-        else if(repeat)playList(queue.items,0,true);
+        advance();
       }}
       progress={at=>change({op:"watch",clip:{cid:playing.cid,title:playing.title,kind:playing.kind,at,duration:playing.duration}})}>
         <div className="vh-row">{save(playing)}<AddTrack data={data} change={change} clip={playing}/>

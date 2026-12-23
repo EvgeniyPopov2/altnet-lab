@@ -42,7 +42,7 @@ import type {Move} from "../communities/forum";
 import {collectBallot} from "../communities/council";
 import {receiveBoard,type GroupAction} from "../communities/succession";
 import type {CatalogueBatch,Index,NetworkView} from "../communities/catalogue";
-export type DiscoveryAction={op:"unlink";peer:string}|{op:"publish";alias:string;cids:string[]}|{op:"prepare";peer:string;end:boolean}|{op:"sync"};
+export type DiscoveryAction=import("../communities/discussion").CommentAction|{op:"talk";value:boolean}|{op:"mute";author:string;hide:boolean}|{op:"unlink";peer:string}|{op:"publish";alias:string;cids:string[];renew?:boolean}|{op:"prepare";peer:string;end:boolean}|{op:"sync"};
 export type DiscoveryResult={view:NetworkView;send?:()=>Promise<void>};
 type RoomCommand=
   | GroupAction
@@ -275,6 +275,7 @@ export class AccountService {
     this.closeAccount();
   };
   private closeAccount() {
+    this.anonymousNews=[];
     this.anonymousViews=[];
     this.generation.abort();
     this.preparedReputation=undefined;
@@ -950,13 +951,17 @@ export class AccountService {
       api.purge(state);
       for(const l of [...state.links])if(!lookup(l.peer))api.connectIndex(state,l.peer,true);
       const items=me.showcase?.items??[];
-      if(state.mine?.ad.items.length&&state.mine.ad.items.some(a=>!items.some(b=>a.cid===b.cid&&a.title===b.title))){
-        await api.announce(state,profile,"",[]);
+      await api.maintain(state,profile,!!this.snapshot.profiles?.[profile]?.primary,items,marks);
+      if(command?.op==="talk"||command?.op==="comment"||command?.op==="mute"){
+        const discussion=await import("../communities/discussion");
+        if(command.op==="talk")discussion.setDiscussion(state,command.value);
+        if(command.op==="mute")discussion.moderate(state,command.author,command.hide);
+        if(command.op==="comment")await discussion.writeNote(state,profile,command,marks);
       }
       const tagFor=async(peer:string)=>"c"+(await digest("AltNet directory v1|"+profile+"|"+[keyOf(owner,device),peer].sort().join("|"))).slice(0,15);
       const save=async()=>{
         const value=JSON.stringify(state);
-        if(value===archive.data||!archive.data&&!state.links.length&&!state.mine)return;
+        if(value===archive.data||!archive.data&&!state.links.length&&!state.mine&&!state.talk)return;
         await archive.save(value);
         window.dispatchEvent(new Event("altnet:directory"));
       };
@@ -966,6 +971,8 @@ export class AccountService {
         if(!this.snapshot.profiles?.[profile]?.primary||share.length!==command.cids.length||
           share.some(a=>marks.some(m=>m.id===a.cid&&m.mark!=="trusted")))throw Error("Проверьте выбранные публикации.");
         await api.announce(state,profile,command.alias,share);
+        if(command.renew===true&&share.length)state.renewUntil=Date.now()+30*86400000;
+        else delete state.renewUntil;
       }
       if(command?.op==="receive"){
         if(!lookup(command.peer)||command.packet.tag!==await tagFor(command.peer))throw new RoomRejected();
@@ -977,7 +984,7 @@ export class AccountService {
       check();
       const manual=command?.op==="prepare";
       if(!manual&&command?.op!=="sync")return {view};
-      const due=manual?[]:state.links.filter(l=>l.last<Date.now()-30000&&api.prepareBatch(state,l.peer,"c000000000000000",marks).packet.ads.length);
+      const due=manual?[]:state.links.filter(l=>l.last<Date.now()-30000&&api.ready(state,l.peer,marks));
       const peer=manual?command.peer:due.length?due[this.directoryTurn++%due.length].peer:undefined;
       if(!peer)return {view};
       const dest=lookup(peer);
@@ -1299,6 +1306,7 @@ export class AccountService {
     this.membershipWrites=work.then(()=>{},()=>{});
     return work;
   }
+  private anonymousNews:Shelf["news"]=[];
   private anonymousViews:Shelf["history"]=[];
   async sharedArtwork(profile:Profile,by:string,id:string){
     const signal=this.begin();
@@ -1369,17 +1377,25 @@ export class AccountService {
       const shelf=raw===null?emptyShelf():readShelf(JSON.parse(await cryptoAccount.movieShelfData(session,profile,"read",raw)));
       current();
       const anon=profile==="anon";
-      if(anon)shelf.history=this.anonymousViews.map(c=>({...c}));
+      if(anon){
+        shelf.history=this.anonymousViews.map(c=>({...c}));
+        const news=this.anonymousNews?.filter(n=>shelf.following.includes(n.author));
+        if(news?.length)shelf.news=news.map(n=>({...n}));
+      }
       if(!change)return shelf;
       const next=editShelf(shelf,change);
+      if(anon && (change.op==="arrival"||change.op==="readNews")){
+        this.anonymousNews=next.news;return next;
+      }
       if(anon && (change.op==="watch" || change.op==="forget")){
         this.anonymousViews=next.history.map(c=>({...c}));
         return next;
       }
-      const data=await cryptoAccount.movieShelfData(current(),profile,"write",JSON.stringify(anon?{...next,history:[]}:next));
+      const data=await cryptoAccount.movieShelfData(current(),profile,"write",JSON.stringify(anon?{...next,history:[],news:undefined}:next));
       current();
       if(window.localStorage.getItem(key)!==raw)throw Error("Список уже изменён.");
       window.localStorage.setItem(key,data);
+      if(anon)this.anonymousNews=next.news;
       return next;
     };
     const work=this.shelfWrites.then(update);

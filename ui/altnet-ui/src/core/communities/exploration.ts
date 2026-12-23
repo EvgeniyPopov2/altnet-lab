@@ -5,7 +5,7 @@ import type {ReputationEntry} from "../identity/reputation";
 import {initialInterests,mediaItems,type Shelf} from "../sites/movieShelf";
 import {fits,type Picked} from "./travel";
 
-export function publications(owner:ProfileView,sources:PublicSource[],marks:ReputationEntry[],shelf:Shelf,q:string[]){
+export function publications(owner:ProfileView,sources:PublicSource[],marks:ReputationEntry[],shelf:Shelf,q:string[],byAuthor=false){
   const hidden=new Set(shelf.interests?.hidden);
   const denied=new Set(marks.filter(m=>m.mark!=="trusted").map(m=>m.id));
   const channels=[owner,...owner.contacts].filter(p=>p.devices.some(d=>!d.revoked))
@@ -17,7 +17,7 @@ export function publications(owner:ProfileView,sources:PublicSource[],marks:Repu
     const label=row?.name??media?.title??item.title;
     if(hidden.has(item.cid)||hidden.has(p.id+":"+tag)||denied.has(item.cid)||
       !fits(q,label,p.name,p.alias,p.id,item.cid,tag&&"#"+tag,row&&topics[row.topic]))return [];
-    const key=row?p.id+":"+row.tag:item.cid;
+    const key=byAuthor?p.id+":"+item.cid:row?p.id+":"+row.tag:item.cid;
     if(found.has(key))return [];
     found.add(key);
     const clip:Picked|undefined=media?{network:p.network,clip:{cid:media.cid,title:media.title,kind:media.kind??"film"},

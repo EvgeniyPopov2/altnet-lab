@@ -109,6 +109,11 @@ def main(out, anon=False, travel=False):
                 assert guests[0].call("mesh", remove=remove, ids=[a["cid"] for a in albums])
                 assert host.call("mesh", remove=remove)
                 assert guests[1].call("mesh", remove=remove)
+                if not remove:
+                    for command in ("hello", "write", "edit", "withdraw"):
+                        for agent in (guests[1], host, guests[0]):
+                            assert agent.call("mesh", post=command)
+                    print("Subscription feed, radio selection, signed comment, edit and withdrawal verified", flush=True)
             print("Two hops, search, music, short video and signed withdrawal verified", flush=True)
             catalogue = host.call("catalogue")
             assert both("catalogue") == [catalogue, catalogue]
@@ -159,7 +164,7 @@ def main(out, anon=False, travel=False):
                   video=decoded, samples=samples, rejectedTamper=True, rejectedReplay=True,
                   rejectedWrongProfile=True, stopped=True)
     if travel:
-        result.update(mesh=True, removed=True, verifiedRating=True, catalogue=catalogue, search=True, signed=True, profileIsolation=True,
+        result.update(news=True, radio=True, comments=True, mesh=True, removed=True, verifiedRating=True, catalogue=catalogue, search=True, signed=True, profileIsolation=True,
                       recommendations=True, blockedFiltered=True, program=True, broadcastListing=not anon)
     report.write_text(json.dumps(result, indent=2))
     print("Cinema ok", decoded["height"], decoded["frames"], decoded["audioFrames"], flush=True)
