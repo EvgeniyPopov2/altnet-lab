@@ -68,7 +68,7 @@ function safeSavePos(x: number, y: number) {
   }
 }
 
-export function SecurityCoachHost() {
+export function SecurityCoachHost({reading=false}:{reading?:boolean}) {
   const [events, setEvents] = useState<UiEvent[]>([]);
   const [mobileExpanded, setMobileExpanded] = useState(false);
 
@@ -123,7 +123,8 @@ export function SecurityCoachHost() {
     return () => timers.forEach((t) => window.clearTimeout(t));
   }, [events]);
 
-  const hasAny = events.length > 0;
+  // Выбор профиля уже виден в браузере. Предупреждения и критичные события остаются.
+  const hasAny = events.some(ev=>!reading||ev.code!=="UI_INTRO"||ev.severity!=="info");
   const containerClass = useMemo(
     () =>
       // Важно: делаем как “toast stack”, но с одной «шапкой» (перетаскивание)

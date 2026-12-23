@@ -1,3 +1,4 @@
+import MessageSiteText from "../components/MessageSiteText";
 import {grant as authorityGrant} from "../core/communities/succession";
 import {currentEntry,offlineUntil} from "../core/communities/rooms";
 import {useGroupClock} from "../core/communities/useGroupClock";
@@ -295,7 +296,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
         {!posts.length&&!recent.length&&<p>{filter?"Совпадений нет":channel?"В канале пока нет сообщений.":"Вам пока не открыли ни одного канала."}</p>}
         <Conversation key={channel?.id+":"+tid}>
         {posts.slice(-64).map(post=><article key={post.id} data-room-post>
-          <strong dir="auto">{post.author}</strong><p dir="auto">{post.text}</p>
+          <strong dir="auto">{post.author}</strong><p dir="auto"><MessageSiteText text={post.text}/></p>
           {board&&stream&&"reportable" in post&&post.reportable&&!paused&&!admin&&
             <PostActions now={now} board={board} post={post} busy={busy} pending={actions.includes(post.id)} send={submitControl}/>}
 
@@ -310,7 +311,7 @@ export default function RoomChannels({hub,row,owner,watch,visit}:{visit?:{channe
           const copies=links.filter(x=>x.k&&x.link.channels.includes(e.channel)&&x.k.ack>=e.id).length;
           return <article key={e.key} data-room-waiting={e.key.startsWith("w")||undefined}
             data-room-direct={!e.key.startsWith("w")||undefined}>
-            <strong dir="auto">{e.author}</strong><p dir="auto">{e.text}</p>
+            <strong dir="auto">{e.author}</strong><p dir="auto"><MessageSiteText text={e.text}/></p>
             {board?.portal?.duty&&!paused&&"subject" in e&&typeof e.subject==="number"&&
               <DutyActions board={board} channel={e.channel} id={0} subject={e.subject} now={now} busy={busy} send={r=>sendServer(e.channel,r)}/>}
             <small>{!e.key.startsWith("w")?"Получено от участника":copies?"Копий у участников · "+copies:"Ждёт подтверждения владельца"}</small>

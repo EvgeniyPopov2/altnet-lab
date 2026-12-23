@@ -42,7 +42,8 @@ export async function workspaceRecordBatch(window, bucket, changes) {
     if(bucket===CAR_BUCKET && changes.length===1 && ["preview","sweep"].includes(item?.op))continue;
     if (!item || !["read", "add", "put", "delete", "metadata"].includes(item.op)) throw new Error("Некорректная запись");
     keyFor(bucket, item.key);
-    if (item.op === "metadata" && (bucket !== "altnet-published-sites" || item.key !== "meta:")) throw new Error("Недоступно");
+    if (item.op === "metadata" && (bucket !== "altnet-published-sites" || item.key !== "meta:") &&
+        !(bucket===CAR_BUCKET && changes.length===1 && /^profile:(fast|anon):$/.test(item.key))) throw new Error("Недоступно");
   }
   const db = await database(window);
   return new Promise((resolve, reject) => {
@@ -71,6 +72,10 @@ export async function workspaceRecordBatch(window, bucket, changes) {
               if(cached.result && Date.now()-cached.result.key[3]<previewTools().PREVIEW_AGE)results[index]=cached.result.value;
             };
           };
+        } else if(item.op==="metadata" && bucket===CAR_BUCKET){
+          const range=window.IDBKeyRange.bound(key,[bucket,item.key+"\uffff"]);
+          const request=store.getAllKeys(range,500);
+          request.onsuccess=()=>{results[index]=request.result.map(row=>row[1]);};
         } else if (item.op === "metadata") {
           const range = window.IDBKeyRange.bound([bucket,"meta:"],[bucket,"meta:\uffff"]);
           const req = store.openCursor(range);
@@ -2525,6 +2530,11 @@ const listenRecords = async msg => {
     } else {
     if (!role || !BUCKETS.has(bucket) || bucket === "localStorage" || !Array.isArray(changes)) throw new Error();
     if (role === "viewer" && (bucket === "altnet-sitebuilder-drafts" || changes.some(item => item?.op !== "read"))) throw new Error();
+    if(bucket===CAR_BUCKET && changes.some(i=>i?.op==="metadata")){
+      const profile=confirmedViewerProfile();
+      if(role!=="panel"||!profile||!securityOwner(msg.target,inner)||changes.length!==1||
+          changes[0].key!=="profile:"+profile+":")throw Error();
+    }
     const value = await workspaceRecordBatch(msg.target.ownerDocument.defaultView,bucket,changes);
     reply = {inner,id,ok:true,value};
     }

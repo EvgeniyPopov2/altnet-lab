@@ -1,3 +1,4 @@
+import MessageSiteText from "../components/MessageSiteText";
 import {useEffect,useRef,useState} from "react";
 import {Bold,CalendarClock,Eye,Italic,Paperclip,PenLine,Quote,Save,Send,Trash2,X} from "lucide-react";
 import {helperDevices} from "../core/identity/fileTransfer";
@@ -14,8 +15,8 @@ export function MailText({text,c}:{text:string;c:Settings}){
   return <div className="im-copy" data-font={c.font} style={{fontSize:c.size}}>
     {c.markup?text.split("\n").map((s,i)=><div key={i} className={s.startsWith("> ")?"im-quote":""}>
       {s.replace(/^> /,"").split(/(\*\*[^*\n]{1,2048}\*\*|_[^_\n]{1,2048}_)/g).map((w,j)=>j%2?
-        (w.startsWith("_")?<em key={j}>{w.slice(1,-1)}</em>:<strong key={j}>{w.slice(2,-2)}</strong>):w)}{!s&&<br/>}
-    </div>):text}
+        (w.startsWith("_")?<em key={j}><MessageSiteText text={w.slice(1,-1)}/></em>:<strong key={j}><MessageSiteText text={w.slice(2,-2)}/></strong>):<MessageSiteText key={j} text={w}/>)}{!s&&<br/>}
+    </div>):<MessageSiteText text={text}/>}
   </div>;
 }
 type Props={profile:Profile;alias:(id:string)=>string|undefined;initial:Editing;session:MailSession;live:boolean;c:Settings;close:(msg?:string,id?:string)=>void};

@@ -29,7 +29,7 @@ function eta(bytes:number,rate:number){
   return s<60?s+" с":s<3600?Math.ceil(s/60)+" мин":Math.ceil(s/3600)+" ч";
 }
 
-export function TransferList({compact=false}:{compact?:boolean}){
+export function TransferList({compact=false,onOpen}:{compact?:boolean;onOpen?:(url:string)=>void}){
   const {queue,state:s}=useDownloads();
   const [copied,setCopied]=useState("");
   const [draft,setDraft]=useState<number>();
@@ -87,13 +87,14 @@ export function TransferList({compact=false}:{compact?:boolean}){
       {finished.map(r=><article key={r.root} data-queue-complete={r.root} data-queue-reused={r.skipped} data-queue-bytes={r.received}>
         <div className="an-transfer-title"><Check size={16}/><strong>{r.title}</strong>
         <button type="button" title="Скопировать адрес" onClick={()=>void navigator.clipboard.writeText("ipfs://"+r.root).then(()=>setCopied(r.root),()=>setCopied(""))}>{copied===r.root?<Check size={14}/>:<Copy size={14}/>}</button></div>
+        {onOpen&&<button type="button" onClick={()=>onOpen("ipfs://"+r.root)}>Открыть в браузере</button>}
         <small>{r.stage?"Доступен офлайн":"Закреплено"} · {fmt(r.total)}{r.skipped?" · Уже было "+r.skipped+" из "+r.count:""}</small>
       </article>)}
     </details>}
   </section>;
 }
 
-function AddTransfer(){
+export function AddTransfer(){
   const {queue,state}=useDownloads();
   const [address,setAddress]=useState(""),[plan,setPlan]=useState<MoviePlan>(),[busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");

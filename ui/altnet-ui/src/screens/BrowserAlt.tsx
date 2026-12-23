@@ -13,8 +13,11 @@ import { isContactLink } from "../components/identity/contactAddress";
 import ReputationControl from "../components/identity/ReputationControl";
 import { reputationId } from "../core/identity/reputation";
 import "./reputation.css";
-import { MotifArtwork, RoomMark } from "../design/MotifArt";
-import { BOOKMARKS_KEY, bookmarksKey, copyLegacyBookmarks, readBookmarks, toggleBookmark, type BrowserBookmark } from "../core/sites/browserBookmarks";
+import {StartPage,BookmarkList,OfflineSites,type Destinations} from "./BrowserDesk";
+import type {TranslationState,Language} from "../core/sites/localTranslation";
+import {Download,Languages,Pin,PinOff,Copy,Undo2} from "lucide-react";
+import { RoomMark } from "../design/MotifArt";
+import { BOOKMARKS_KEY, bookmarksKey, editBookmark, copyLegacyBookmarks, readBookmarks, toggleBookmark, type BrowserBookmark } from "../core/sites/browserBookmarks";
 import type { PrivacyProfile } from "../core/policy/types";
 import { browserTabTitle, createBrowserTab, parseBrowserAddress, type BrowserTab } from "../core/sites/browserNavigation";
 import type { ReadingSite } from "../components/ProfileSiteImport";
@@ -93,7 +96,7 @@ function SaveReadingCopy({profile,root,onSaved}:{profile:PrivacyProfile;root:str
 }
 
 export default function BrowserAlt({
-  onOpenBuilder,
+  onOpenBuilder, sections, closedTabs,
   onOpenContact,
   onDiscover,
   privacyProfile,
@@ -107,6 +110,8 @@ export default function BrowserAlt({
   securityActions,
 }: {
   onOpenBuilder: () => void;
+  sections:Destinations;
+  closedTabs:React.RefObject<Record<PrivacyProfile,BrowserTab[]>>;
   onOpenContact?: (card:string)=>void;
   onDiscover?: (cid:string)=>void;
   privacyProfile: PrivacyProfile;
@@ -119,6 +124,20 @@ export default function BrowserAlt({
   returnTo?: { label: string; callsign?: string; action: () => void };
   securityActions?: { panic: boolean; togglePanic: () => void; openProfile: () => void };
 }) {
+  const [downloads,showDownloads]=useState(false);
+  const [tools,showTools]=useState(false);
+  const importRef=useRef<HTMLDetailsElement>(null);
+  const dragged=useRef("");
+  const prefKey="altnet.browser.translate.v1."+privacyProfile;
+  const [preference,setPreference]=useState(()=>{
+    try{
+      const data=localStorage.getItem(prefKey);
+      if(data==="ru"||data==="en")return {auto:true,target:data as Language};
+      if(data==="manual-en")return {auto:false,target:"en" as Language};
+    }catch{ /* Без доступа к хранилищу автоматический режим выключен. */ }
+    return {auto:false,target:"ru" as Language};
+  });
+  const [status,report]=useState<TranslationState>("busy");
   const addressRef = useRef<HTMLInputElement>(null);
   const selectedTabRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDialogElement>(null);
@@ -237,6 +256,18 @@ export default function BrowserAlt({
   }, [activeTab?.url, activeTab?.reloadToken, privacyProfile]);
 
   const activeUrl = activeTab?.url;
+  const language=activeTab.language??(preference.auto?preference.target:"original");
+  const translation=useMemo(()=>language==="original"?undefined:{target:language,report},[language]);
+  const chooseLanguage=(value:BrowserTab["language"])=>{
+    setTabs(prev=>prev.map(tab=>tab.id===activeId?{...tab,language:value}:tab));
+  };
+  function configure(target:Language,auto:boolean){
+    setPreference({target,auto});
+    try{localStorage.setItem(prefKey,auto?target:"manual-"+target);}
+    catch{setCopyStatus("Не удалось сохранить настройку. Она действует до закрытия браузера.");}
+    setTabs(prev=>prev.map(tab=>({...tab,language:undefined})));
+  }
+
   useEffect(() => {
     selectedTabRef.current?.closest(".browser-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTab?.id]);
@@ -289,8 +320,8 @@ export default function BrowserAlt({
           ...t,
           url: nextUrl,
           title: browserTabTitle(nextUrl),
-          history: nextHistory,
-          cursor: nextHistory.length - 1,
+          history: nextHistory.slice(-100),language:undefined,
+          cursor: Math.min(nextHistory.length,100) - 1,
         };
       })
     );
@@ -340,7 +371,7 @@ export default function BrowserAlt({
         if (t.cursor <= 0) return t;
         const nextCursor = t.cursor - 1;
         const url = t.history[nextCursor] ?? t.url;
-        return { ...t, cursor: nextCursor, url, title: browserTabTitle(url) };
+        return { ...t, cursor: nextCursor, url, language:undefined, title: browserTabTitle(url) };
       })
     );
   };
@@ -353,7 +384,7 @@ export default function BrowserAlt({
         if (t.cursor >= t.history.length - 1) return t;
         const nextCursor = t.cursor + 1;
         const url = t.history[nextCursor] ?? t.url;
-        return { ...t, cursor: nextCursor, url, title: browserTabTitle(url) };
+        return { ...t, cursor: nextCursor, url, language:undefined, title: browserTabTitle(url) };
       })
     );
   };
@@ -377,15 +408,37 @@ export default function BrowserAlt({
     if (tabs.length <= 1) return;
     const index = tabs.findIndex(tab => tab.id === id);
     if (index < 0) return;
+    if(tabs[index].pinned)return;
+    closedTabs.current[privacyProfile]=[tabs[index],...closedTabs.current[privacyProfile]].slice(0,12);
     const remaining = tabs.filter(tab => tab.id !== id);
     if (id === activeId) setActiveId((remaining[index] ?? remaining[index - 1] ?? remaining[0]).id);
     setTabs(current => current.length > 1 ? current.filter(tab => tab.id !== id) : current);
   };
 
+  function restore(){
+    const tab=closedTabs.current[privacyProfile].shift();
+    if(!tab){setCopyStatus("Нет закрытых вкладок для восстановления.");return;}
+    setTabs(current=>[...current,tab]);setActiveId(tab.id);setNavigationError("");
+  }
+  function pin(){
+    setTabs(current=>{
+      const other=current.filter(t=>t.id!==activeId),item={...activeTab,pinned:!activeTab.pinned};
+      return [...other.filter(t=>t.pinned),item,...other.filter(t=>!t.pinned)];
+    });
+  }
+  function move(id:string,place:number){
+    setTabs(current=>{
+      const index=current.findIndex(item=>item.id===id);
+      if(index===place||!current[place]||index<0||!!current[place].pinned!==!!current[index].pinned)return current;
+      const next=current.slice();
+      next.splice(place,0,...next.splice(index,1));
+      return next;
+    });
+  }
   // Хоткеи: Ctrl+T (новая), Ctrl+W (закрыть), Ctrl+L (фокус адреса), Ctrl+R (обновить), Alt+←/→ (история)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (menuRef.current?.open) return;
+      if (document.querySelector("dialog[open]") || e.defaultPrevented) return;
       const ctrlOrMeta = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
 
@@ -401,7 +454,10 @@ export default function BrowserAlt({
       }
 
       if (!ctrlOrMeta) return;
-      if (k === "t") {
+      if (k==="t" && e.shiftKey) {e.preventDefault();restore();}
+      else if(k==="j"){e.preventDefault();showDownloads(true);}
+      else if(k==="d"&&canBookmark&&currentPage){e.preventDefault();changeBookmark(activeTab.url,currentPage.title);}
+      else if (k === "t") {
         e.preventDefault();
         newTab();
       } else if (k === "w") {
@@ -419,7 +475,7 @@ export default function BrowserAlt({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeId, tabs, activeTab]);
+  }, [activeId, tabs, activeTab, currentPage, bookmarksState]);
 
   // Навигация извне (например: конструктор “Опубликовать” -> открыть alt://site/...)
   useEffect(() => {
@@ -433,11 +489,18 @@ export default function BrowserAlt({
   // Отправка адреса
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const candidate = addressValue.trim();
+    submit(addressValue.trim());
+  };
+  function submit(candidate:string){
     if (onOpenContact && isContactLink(candidate)) {
       setAddressValue(""); onOpenContact(candidate); return;
     }
-    setActiveUrl(addressValue);
+    const mark=bookmarks.find(m=>m.title.toLowerCase()===candidate.toLowerCase());
+    if(mark&&!candidate.includes(":")&&!candidate.includes("/")&&!/^[a-z0-9-]+$/.test(candidate)){setActiveUrl(mark.url);return;}
+    if(onDiscover&&candidate.length<=96&&/[^a-z0-9-]/.test(candidate)&&!/[:@/?#.\\]/.test(candidate)&&/^[\p{L}\p{N} -]+$/u.test(candidate)){
+      onDiscover(candidate);return;
+    }
+    setActiveUrl(candidate);
   };
 
   const copyText = async (text: string) => {
@@ -553,7 +616,7 @@ export default function BrowserAlt({
         // A completed download must not redirect a tab that the user has since navigated.
         if (tab !== originalTab || tab.url !== address.url) return tab;
         const history = tab.history.slice(0, tab.cursor + 1).concat(nextUrl);
-        return { ...tab, url: nextUrl, title: browserTabTitle(nextUrl), history, cursor: history.length - 1 };
+        return { ...tab, url: nextUrl, title: browserTabTitle(nextUrl), history:history.slice(-100),language:undefined, cursor: Math.min(history.length,100) - 1 };
       }));
     } catch (error) {
       setCarError(error instanceof Error ? error.message : "Не удалось проверить пакет сайта.");
@@ -567,20 +630,11 @@ export default function BrowserAlt({
   const renderHome = () => {
     return (
       <div className="browser-home">
-        <header className="browser-home-intro">
-          <div className="browser-home-copy">
-            <div className="browser-home-brand"><img src="/altnet-logo.png" alt="" width="28" height="28" /> AltNet</div>
-            <h1>Новая вкладка</h1>
-            <p><code>alt://site/имя</code> для локального сайта или <code>ipfs://CID</code> для проверенной копии.</p>
-            <button type="button" className="browser-home-create" onClick={onOpenBuilder}><Pencil size={15} aria-hidden="true" /> Создать / опубликовать сайт</button>
-          </div>
-          <button type="button" className="browser-fold-launch" onClick={() => { addressRef.current?.focus(); addressRef.current?.select(); }}>
-            <MotifArtwork motif="fold" roomId="air" />
-            <span>Ввести адрес <ArrowRight size={16} aria-hidden="true" /></span>
-          </button>
-        </header>
+        <StartPage profile={privacyProfile} marks={bookmarks} submit={submit} links={sections} open={setActiveUrl}
+          downloads={()=>showDownloads(true)} bookmarks={()=>setBookmarksOpen(true)} discover={onDiscover}/>
+        <div className="bd-heading"><strong>Медиасервисы</strong><small>Переход по подтверждению</small></div>
         <Launchpad open={url=>newTab(url)}/>
-        <details className="rounded-2xl border border-white/10 bg-white/5 p-4 text-white/80">
+        <details ref={importRef} className="rounded-2xl border border-white/10 bg-white/5 p-4 text-white/80">
           <summary className="cursor-pointer font-semibold">Открыть IPFS-пакет CAR с устройства</summary>
           <p className="mt-2 text-sm text-white/70">Импорт пакета AltNet с файла или через Tor добавит сайт в общий список локальных публикаций. Чтобы оставить копию только в выбранном профиле, введите ipfs://CID в адресную строку и откройте файл там. Сверьте CID с автором отдельно.</p>
           <label className="mt-3 block text-sm">CID сайта
@@ -663,8 +717,8 @@ export default function BrowserAlt({
           {standaloneAvailable && privacyProfile !== "anon" && <p>Запуск из быстрого профиля отключён: отдельный браузер пока не использует его маршрут.</p>}
         </section>
         <details className="browser-profile-notice">
-          <summary>Профиль AltNet: {privacyProfile === "anon" ? "анонимный" : "приватный быстрый"} · подключение браузера ещё не настроено</summary>
-          <p>Выбор профиля пока не управляет маршрутом этого браузера. Вкладки, закладки и локальные копии IPFS разделены по выбранному профилю, но некоторые другие данные пока общие; полноценная изоляция ещё не подключена. Получение сайта с указанного onion-адреса использует управляемый Tor; при недоступности Tor прямое подключение не выполняется.</p>
+          <summary>Профиль AltNet: {privacyProfile === "anon" ? "анонимный" : "приватный быстрый"} · правила доступа</summary>
+          <p>Вкладки, закладки, перевод и сохранённые копии IPFS разделены по профилям. Локальные публикации конструктора общие для устройства. Получение сайта с указанного onion-адреса использует управляемый Tor; при недоступности Tor прямое подключение не выполняется.</p>
         </details>
       </div>
     );
@@ -713,7 +767,7 @@ export default function BrowserAlt({
     return (
       <div className="browser-reader">
         {site.storageWarning && <p role="alert" className="browser-reader-warning">{site.storageWarning}</p>}
-        <LocalSiteFrame key={`${activeTab.id}:${activeTab.url}:${activeTab.reloadToken}:${publishedToken}`}
+        <LocalSiteFrame translation={translation} key={`${activeTab.id}:${activeTab.url}:${activeTab.reloadToken}:${publishedToken}`}
           frameRef={siteFrameRef} title={page.title} html={page.html} className="browser-page-frame"
           paths={site.pages?.map(item => item.path) ?? ["index.html"]} fragment={url.split("#")[1] || ""}
         />
@@ -758,7 +812,7 @@ export default function BrowserAlt({
     if (!page) return <div role="alert" className="p-6 text-amber-100">Страница отсутствует в проверенном пакете. <button type="button" className="underline" onClick={() => setActiveUrl(`ipfs://${address.root}`)}>На главную сайта</button></div>;
     return <div className="browser-reader">
       {state.site.film ? <p role="note">Видео загружается по частям. Для хранения ролика откройте «Медиатеку» и укажите ссылку на сам ролик.</p> : state.site.partial ? <SaveReadingCopy key={`${privacyProfile}:${address.url}`} profile={privacyProfile} root={address.root} onSaved={()=>setIpfsState(old=>old?.site===state.site?{...old,site:{...state.site!,partial:false}}:old)}/> : privacyProfile==="anon" && <TorCopies key={address.root} cid={address.root}/>}
-      <LocalSiteFrame key={`${activeTab.id}:${address.url}:${activeTab.reloadToken}`} frameRef={siteFrameRef} title={page.title} html={page.html} paths={state.site.pages.map(item => item.path)} fragment={address.fragment} assetCount={state.site.assetCount} loadMedia={state.site.loadMedia} resources={state.site.resources} pagePath={page.path} className="browser-page-frame" />
+      <LocalSiteFrame translation={translation} key={`${activeTab.id}:${address.url}:${activeTab.reloadToken}`} frameRef={siteFrameRef} title={page.title} html={page.html} paths={state.site.pages.map(item => item.path)} fragment={address.fragment} assetCount={state.site.assetCount} loadMedia={state.site.loadMedia} resources={state.site.resources} pagePath={page.path} className="browser-page-frame" />
     </div>;
   };
 
@@ -815,10 +869,13 @@ export default function BrowserAlt({
           const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
           buttons[next]?.focus();
         }}>
-          {tabs.map((t) => (
-            <div key={t.id} className={`browser-tab ${t.id === activeId ? "browser-tab--active" : ""}`}>
-              <button ref={t.id === activeId ? selectedTabRef : undefined} type="button" role="tab" aria-selected={t.id === activeId} tabIndex={t.id === activeId ? 0 : -1} onClick={() => { setActiveId(t.id); setNavigationError(""); }} className="browser-tab-label" title={t.url}><Globe2 size={15} aria-hidden="true" /><span>{t.title}</span></button>
-              <button type="button" disabled={tabs.length === 1} onClick={() => closeTab(t.id)} className="browser-tab-close" aria-label={`Закрыть вкладку ${t.title}`} title="Закрыть вкладку"><X size={14} /></button>
+          {tabs.map((t,index) => (
+            <div key={t.id} draggable onDragStart={e=>{dragged.current=t.id;e.dataTransfer.setData("application/x-altnet-tab",t.id);}}
+              onDragOver={e=>{if(dragged.current)e.preventDefault();}} onDragEnd={()=>{dragged.current="";}}
+              onDrop={e=>{e.preventDefault();if(dragged.current)move(dragged.current,index);dragged.current="";}}
+              onAuxClick={e=>{if(e.button===1)closeTab(t.id);}} className={`browser-tab ${t.id === activeId ? "browser-tab--active" : ""}`}>
+              <button ref={t.id === activeId ? selectedTabRef : undefined} type="button" role="tab" aria-selected={t.id === activeId} tabIndex={t.id === activeId ? 0 : -1} onClick={() => { setActiveId(t.id); setNavigationError(""); }} className="browser-tab-label" title={t.url}>{t.pinned?<Pin size={14}/>:<Globe2 size={15} aria-hidden="true" />}<span>{t.title}</span></button>
+              {!t.pinned&&<button type="button" disabled={tabs.length === 1} onClick={() => closeTab(t.id)} className="browser-tab-close" aria-label={`Закрыть вкладку ${t.title}`} title="Закрыть вкладку"><X size={14} /></button>}
             </div>
           ))}
         </div>
@@ -832,6 +889,7 @@ export default function BrowserAlt({
             <Plus size={16} />
           </button>
         <div className="browser-tab-tools">
+          <button type="button" className="browser-icon-button" aria-label="Загрузки браузера" onClick={()=>showDownloads(true)} title="Загрузки (Ctrl+J)"><Download size={17}/></button>
           <DownloadButton key={privacyProfile} browser/>
           {canBookmark && <a href={siteTabHash(activeTab.url, privacyProfile)} target="_blank" rel="noopener noreferrer" className="browser-icon-button" aria-label="Открыть во вкладке браузера" title="Открыть во вкладке браузера"><ExternalLink size={16} /></a>}
           {securityActions && <button type="button" className="browser-panic" aria-label="Паника" aria-pressed={securityActions.panic} onClick={securityActions.togglePanic} title={securityActions.panic ? "Выключить режим паники" : "Включить режим паники"}>
@@ -891,6 +949,7 @@ export default function BrowserAlt({
             spellCheck={false}
             className="browser-address-input"
           />
+          <button type="button" className="browser-icon-button bd-language" title="Перевод сайтов" aria-label="Перевод сайтов" aria-expanded={tools} onClick={()=>showTools(v=>!v)}><Languages size={17}/></button>
           <button
             type="submit"
             className="browser-address-submit"
@@ -922,6 +981,20 @@ export default function BrowserAlt({
       </div>
 
       <div className="browser-notices">
+      {(tools||translation&&canBookmark)&&<div className="bd-translation">
+        {tools&&<>
+          <select aria-label="Язык перевода" value={preference.target} onChange={e=>configure(e.target.value as Language,preference.auto)}>
+            <option value="ru">Английский → Русский</option><option value="en">Русский → Английский</option>
+          </select>
+          <label><input type="checkbox" checked={preference.auto} onChange={e=>configure(preference.target,e.target.checked)}/> Автоперевод сайтов Alt и IPFS</label>
+          {!translation&&canBookmark&&<button type="button" onClick={()=>chooseLanguage(preference.target)}>Перевести</button>}
+          <small>Локально, без отправки текста</small>
+        </>}
+        {translation&&canBookmark&&<><span role="status">{status==="busy"?"Переводим на устройстве…":status==="failed"?"Показан оригинал. Модель недоступна или страница слишком велика.":status==="done"?"Переведено · "+(language==="ru"?"Русский":"Английский"):"Нет текста для перевода"}</span>
+          <button type="button" onClick={()=>chooseLanguage("original")}>{status==="busy"?"Отменить перевод":"Показать оригинал"}</button></>}
+        {tools&&<button type="button" aria-label="Закрыть настройки перевода" onClick={()=>showTools(false)}><X size={14}/></button>}
+      </div>}
+
       {publishedError && <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-950/70 p-3 text-sm text-amber-100">{publishedError} <button type="button" className="underline" onClick={() => setPublishedToken(value => value + 1)}>Повторить</button></div>}
       {bookmarksError && <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-950/70 p-3 text-sm text-amber-100">{bookmarksError}</div>}
       {ipfsDeleteError && <div role="alert" className="rounded-lg border border-amber-500/50 bg-amber-950/70 p-3 text-sm text-amber-100">{ipfsDeleteError}</div>}
@@ -934,18 +1007,35 @@ export default function BrowserAlt({
           try { setBookmarksState({ ...bookmarksState, items: copyLegacyBookmarks(localStorage, privacyProfile), error: "" }); }
           catch (error) { setBookmarksState({ ...bookmarksState, error: error instanceof Error ? error.message : "Не удалось скопировать закладки." }); }
         }}>Скопировать старые закладки</button></div>}
-        {bookmarks.length === 0 ? <p className="mt-3 text-sm text-white/60">Закладок пока нет.</p> : <ul className="mt-3 divide-y divide-white/10">{bookmarks.map(item => <li key={item.url} className="flex items-center gap-2 py-2">
-          <button type="button" onClick={() => { setActiveUrl(item.url); setBookmarksOpen(false); }} className="min-w-0 flex-1 text-left"><span className="block truncate text-sm text-white">{item.title}</span><span className="block truncate text-xs text-white/60">{item.url}</span></button>
-          <button type="button" onClick={() => changeBookmark(item.url, item.title)} className="rounded border border-white/20 px-2 py-1 text-xs text-white/80" aria-label={`Удалить закладку ${item.title}`}>Удалить</button>
-        </li>)}</ul>}
+        <BookmarkList items={bookmarks} open={(url,tab)=>{if(tab)newTab(url);else setActiveUrl(url);setBookmarksOpen(false);}}
+          remove={m=>changeBookmark(m.url,m.title)} close={()=>setBookmarksOpen(false)}
+          change={(item,title,folder)=>{
+            if(!bookmarksReady)return false;
+            try{setBookmarksState({...bookmarksState,items:editBookmark(localStorage,privacyProfile,item,title,folder),error:""});return true;}
+            catch{setCopyStatus("Не удалось изменить закладку. Проверьте название и откройте её заново.");return false;}
+          }}/>
       </section>}
 
       </div>
       <div className="browser-viewport">{renderPage()}</div>
 
+      {downloads&&<OfflineSites profile={privacyProfile} marks={bookmarks} close={()=>showDownloads(false)}
+        open={url=>{newTab(url);showDownloads(false);}}
+        importFile={()=>{showDownloads(false);setActiveUrl("alt://home");requestAnimationFrame(()=>{
+          const panel=importRef.current;if(panel){panel.open=true;panel.scrollIntoView({block:"start"});}
+        });}}/>}
       <dialog ref={menuRef} className="browser-menu" aria-label="Меню браузера">
         <header><h2>Меню браузера</h2><button type="button" className="browser-icon-button" autoFocus aria-label="Закрыть меню браузера" onClick={() => menuRef.current?.close()}><X size={19} /></button></header>
         <p>Профиль AltNet · {privacyProfile === "anon" ? "Анонимный" : "Приватный быстрый"}</p>
+        <div className="browser-menu-actions bd-tab-menu">
+          <button className="browser-menu-action" onClick={()=>{menuRef.current?.close();pin();}}>{activeTab.pinned?<><PinOff size={16}/>Открепить вкладку</>:<><Pin size={16}/>Закрепить вкладку</>}</button>
+          <button className="browser-menu-action" onClick={()=>{menuRef.current?.close();newTab(activeTab.url);}}><Copy size={16}/>Дублировать</button>
+          <button className="browser-menu-action" onClick={()=>{menuRef.current?.close();restore();}}><Undo2 size={16}/>Вернуть закрытую вкладку</button>
+          {([-1,1] as const).map(d=>{
+            const next=tabs.findIndex(t=>t.id===activeId)+d;
+            return <button key={d} className="browser-menu-action" disabled={!tabs[next]||!!tabs[next].pinned!==!!activeTab.pinned} onClick={()=>move(activeId,next)}>{d===-1?"Сдвинуть влево":"Сдвинуть вправо"}</button>;
+          })}
+        </div>
         {securityActions && <button type="button" className="browser-menu-action" onClick={() => { menuRef.current?.close(); securityActions.openProfile(); }}>Настройки профиля</button>}
         {onDiscover&&activeAddress?.kind==="ipfs"&&<button type="button" className="browser-menu-action"
           onClick={()=>{menuRef.current?.close();onDiscover(activeAddress.root);}}>Найти публикацию в «Путешествиях»</button>}

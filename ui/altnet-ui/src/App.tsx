@@ -32,6 +32,7 @@ import { RoomMark } from "./design/MotifArt";
 import ContactAirWindow from "./components/rtc/ContactAirWindow";
 import {CustodyAgent} from "./components/AttachmentStorage";
 import { usePrivacyProfile } from "./core/settings/profile";
+import {SiteLinkContext} from "./components/siteLinkContext";
 import { createBrowserTab } from "./core/sites/browserNavigation";
 import { SecurityCoach } from "./core/security/coach";
 import { pushSecurityEvent } from "./core/security/bus";
@@ -171,6 +172,7 @@ export default function App() {
   useEffect(()=>{void accountService.initialize();},[]);
   useEffect(()=>{
     if(lastAccountState.current==="unlocked" && account.status!=="unlocked") {
+      resetBrowser();
       setBackup(null); setTrustedDmId(null); setInvitation({value:"",sequence:0});
     }
     lastAccountState.current=account.status;
@@ -198,6 +200,13 @@ export default function App() {
   const setBrowserTabs = profile === "anon" ? setAnonTabs : setFastTabs;
   const browserActiveId = profile === "anon" ? anonActiveId : fastActiveId;
   const setBrowserActiveId = profile === "anon" ? setAnonActiveId : setFastActiveId;
+  const closedTabs=useRef<{anon:typeof anonTabs;fast:typeof fastTabs}>({anon:[],fast:[]});
+  function resetBrowser(){
+    const a=createBrowserTab(),f=createBrowserTab();
+    closedTabs.current={anon:[],fast:[]};
+    setAnonTabs([a]);setFastTabs([f]);setAnonActiveId(a.id);setFastActiveId(f.id);
+    setBrowserNav(null);setTravelLookup(undefined);setSiteSurface(null);
+  }
   const [qsOpen, setQsOpen] = useState(false);
   const [voiceVideoOpen, setVoiceVideoOpen] = useState(() => window.location.hash === "#section/av-settings");
   const [channelLink, setChannelLink] = useState(readChannelLink);
@@ -508,6 +517,7 @@ export default function App() {
     prevPanicRef.current = panic;
 
     if (!prev && panic) {
+      resetBrowser();
       const dedupeKey = "panic/security-center";
       if (isDismissed(dedupeKey)) return;
 
@@ -610,7 +620,7 @@ export default function App() {
   );
 
   return (
-    <MotionConfig reducedMotion="user"><DownloadScope profile={profile} owner={!panic&&account.status==="unlocked"?account.profiles?.[profile].id:undefined}><div className="altnet-shell h-screen flex overflow-hidden" data-section={section} data-appearance={appearance}>
+    <MotionConfig reducedMotion="user"><SiteLinkContext.Provider value={!panic&&account.status==="unlocked"?openSharedSite:undefined}><DownloadScope profile={profile} owner={!panic&&account.status==="unlocked"?account.profiles?.[profile].id:undefined}><div className="altnet-shell h-screen flex overflow-hidden" data-section={section} data-appearance={appearance}>
       <div className="altnet-client-layout" data-appearance={appearance} hidden={siteSurface !== null}>
       {mobilePanelOpen && (
         <button type="button" className="altnet-mobile-backdrop" aria-label="Закрыть меню" onClick={() => setMobilePanelOpen(false)} />
@@ -750,7 +760,7 @@ export default function App() {
           </div>
 
           <div className="altnet-header-actions flex items-center gap-2">
-            {(section === "messages" || section === "servers") && (
+            {(
               <button type="button" className="altnet-reader-launch" aria-label="Открыть браузер"
                 title="Открыть браузер" onClick={event => openBrowser(event.currentTarget)}>
                 <Globe2 size={17} aria-hidden="true" /> <span>Браузер</span>
@@ -919,7 +929,16 @@ export default function App() {
                 setSiteSurface("browser");
               }} />
             ) : (
+              account.status==="loading"?<p role="status">Открываем профиль…</p>:
+              account.status==="locked"||account.status==="error"||panic?
+                <div className="p-6"><p>{panic?"Браузер остановлен в режиме паники.":"Для доступа к браузеру откройте профиль."}</p>
+                  <button type="button" className="an-text-action" onClick={openProfile}>Перейти в профиль</button></div>:
               <BrowserAlt key={profile} privacyProfile={profile}
+                closedTabs={closedTabs}
+                sections={{feed:openFeed,messages:openMessages,servers:openServers,video:()=>openVideo(),
+                  music:()=>openVideo("","Музыка"),clips:()=>openVideo("","Клипы"),playlists:()=>openVideo("","Плейлисты"),
+                  profile:openProfile,security:openSecurityCenter,reputation:openReputation,explore:openExplore,
+                  mail:openMail,builder:()=>setSiteSurface("builder")}}
                 onDiscover={communities.owner&&!panic?cid=>{setTravelLookup({scope:communities.scope,cid});openExplore();}:undefined} onOpenBuilder={() => setSiteSurface("builder")}
                 onOpenContact={card=>{setInvitation(prev=>({value:card,sequence:prev.sequence+1}));openProfile();}}
                 returnTo={{
@@ -940,7 +959,7 @@ export default function App() {
       <QuickSwitcher open={qsOpen} onClose={() => setQsOpen(false)} items={qsItems} />
 
       {/* Security Coach popover */}
-      <SecurityCoachHost />
+      <SecurityCoachHost reading={siteSurface==="browser"} />
 
       {/* Call Window */}
       <CallWindow call={call} onEnd={() => setCall(null)} />
@@ -950,6 +969,6 @@ export default function App() {
       {!panic&&account.status==="unlocked"&&account.profiles&&<SessionNotice key={profile+account.profiles[profile].deviceId}
         profile={profile} persona={account.profiles[profile]} open={()=>{openProfile();window.setTimeout(()=>document.querySelector("[data-private-replica]")?.scrollIntoView({block:"center"}),400);}}/>}
       <AppearanceDialog dialog={themeDialog} value={appearance} select={selectAppearance} accent={accent} selectAccent={selectAccent}/>
-    </div></DownloadScope></MotionConfig>
+    </div></DownloadScope></SiteLinkContext.Provider></MotionConfig>
   );
 }

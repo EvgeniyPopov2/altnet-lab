@@ -1,0 +1,26 @@
+{
+  "vocab.enru.spm": [
+    937157,
+    "feca2d44f01b946c85faba3b15b5eb53344bec84cd14a1a4d4a82ddd774c5edd"
+  ],
+  "lex.50.50.enru.s2t.bin": [
+    3049096,
+    "7bd3e2c0a72286fe1f3da65c56c49a7cd77efa5f1d1a444e2a9e769480b96ff3"
+  ],
+  "model.enru.intgemm.alphas.bin": [
+    17140836,
+    "4a45186a93b8a2dd9301c66a3b3dad580b1bcfa74aadda583ca383f9fe0dea93"
+  ],
+  "vocab.ruen.spm": [
+    936576,
+    "aaf9a325c0a988c507d0312cb6ba1a02bac7a370bcd879aedee626a40bfbda78"
+  ],
+  "lex.50.50.ruen.s2t.bin": [
+    5090836,
+    "e6667e22f5f86be4872e3768b7184727f5dd8c9f2ccfb0639baabcb1176f5d11"
+  ],
+  "model.ruen.intgemm.alphas.bin": [
+    17140836,
+    "3b6a0305e3d232fadd54f5a765365b7b96ad6d8f2e818cba594b02fbd8fadb3d"
+  ]
+}

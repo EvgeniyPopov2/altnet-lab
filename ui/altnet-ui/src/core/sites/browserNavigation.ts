@@ -9,7 +9,7 @@ export type BrowserAddress =
   | { kind: "onion-share"; url: string; onion: string; root: string }
   | { kind: "external"; url: string };
 
-export type BrowserTab = { id: string; title: string; url: string; history: string[]; cursor: number; reloadToken: number };
+export type BrowserTab = { id: string; title: string; url: string; history: string[]; cursor: number; reloadToken: number; pinned?:boolean; language?:"en"|"ru"|"original" };
 
 export function browserTabTitle(url: string): string {
   try {
@@ -32,6 +32,8 @@ export function parseBrowserAddress(raw: string): BrowserAddress {
   if (input.length > 2048 || [...input].some(character => { const code = character.charCodeAt(0); return code < 32 || code === 127; })) throw new Error("Адрес слишком длинный или содержит недопустимые символы.");
   if (!input || input === "alt://home" || input === "alt://home/") return { kind: "home", url: "alt://home" };
   let value = input;
+  if (/^ipld:\/\//.test(value)) value="ipfs://"+value.slice(7);
+  if (/^(?:b[a-z2-7]{58}|Qm[1-9A-HJ-NP-Za-km-z]{44})$/.test(value)) value="ipfs://"+value;
   if (/^[a-z0-9][a-z0-9-]{0,95}$/.test(value)) value = "alt://site/" + value;
   else if (/^site\//.test(value)) value = "alt://" + value;
   const match = /^alt:\/\/site\/([a-z0-9][a-z0-9-]{0,95})(?:\/([a-z0-9][a-z0-9-]{0,63}\.html))?(?:#([a-zA-Z0-9_-]{1,128}))?$/.exec(value);

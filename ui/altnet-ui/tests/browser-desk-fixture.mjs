@@ -1,0 +1,12 @@
+import {CarWriter} from "@ipld/car";
+import {CID} from "multiformats/cid";
+import {sha256} from "multiformats/hashes/sha2";
+import {buffer} from "node:stream/consumers";
+import {writeFile} from "node:fs/promises";
+if(!process.env.FIXTURE)throw Error("Укажите в FIXTURE отдельную временную папку для теста");
+const bytes=new TextEncoder().encode('<!doctype html><title>Polar station</title><h1>Welcome to our website</h1><p>The weather is beautiful today.</p><code>Hello world</code><script>window.badTest=true</script><img src="https://invalid.example/pixel">');
+const root=CID.createV1(0x55,await sha256.digest(bytes));
+const {writer,out}=CarWriter.create([root]);
+const data=buffer(out);
+await writer.put({cid:root,bytes});await writer.close();
+await writeFile(process.env.FIXTURE+"/fixture.json",JSON.stringify({cid:root.toString(),base64:(await data).toString("base64")}),{flag:"wx"});

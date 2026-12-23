@@ -1145,10 +1145,10 @@ index 0000000..8184a09
 +}
 diff --git a/browser/components/abouttor/WorkspaceRecords.sys.mjs b/browser/components/abouttor/WorkspaceRecords.sys.mjs
 new file mode 100644
-index 0000000..15e7915
+index 0000000..a3de7a6
 --- /dev/null
 +++ b/browser/components/abouttor/WorkspaceRecords.sys.mjs
-@@ -0,0 +1,2575 @@
+@@ -0,0 +1,2585 @@
 +/* Хранилище приложения принадлежит нативному окну. Обычные вкладки к нему не подключаются. */
 +import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 +import { createVoiceSession } from "moz-src:///browser/components/abouttor/VoiceSession.sys.mjs";
@@ -1193,7 +1193,8 @@ index 0000000..15e7915
 +    if(bucket===CAR_BUCKET && changes.length===1 && ["preview","sweep"].includes(item?.op))continue;
 +    if (!item || !["read", "add", "put", "delete", "metadata"].includes(item.op)) throw new Error("Некорректная запись");
 +    keyFor(bucket, item.key);
-+    if (item.op === "metadata" && (bucket !== "altnet-published-sites" || item.key !== "meta:")) throw new Error("Недоступно");
++    if (item.op === "metadata" && (bucket !== "altnet-published-sites" || item.key !== "meta:") &&
++        !(bucket===CAR_BUCKET && changes.length===1 && /^profile:(fast|anon):$/.test(item.key))) throw new Error("Недоступно");
 +  }
 +  const db = await database(window);
 +  return new Promise((resolve, reject) => {
@@ -1222,6 +1223,10 @@ index 0000000..15e7915
 +              if(cached.result && Date.now()-cached.result.key[3]<previewTools().PREVIEW_AGE)results[index]=cached.result.value;
 +            };
 +          };
++        } else if(item.op==="metadata" && bucket===CAR_BUCKET){
++          const range=window.IDBKeyRange.bound(key,[bucket,item.key+"\uffff"]);
++          const request=store.getAllKeys(range,500);
++          request.onsuccess=()=>{results[index]=request.result.map(row=>row[1]);};
 +        } else if (item.op === "metadata") {
 +          const range = window.IDBKeyRange.bound([bucket,"meta:"],[bucket,"meta:\uffff"]);
 +          const req = store.openCursor(range);
@@ -2485,7 +2490,7 @@ index 0000000..15e7915
 +  if(Services.appinfo.OS!=="Linux" || checkingDocument || !Array.isArray(changes) || changes.length!==1)throw Error();
 +  const {op,key,value}=changes[0];
 +  // Типы диалогов не расширяют список разрешённых вложений внешней почты.
-+  const media=!large&&["voice","circle","gif","animated","transcribe"].includes(key);
++  const media=!large&&["voice","circle","gif","animated","transcribe","music-source","music-cut"].includes(key);
 +  if((!large && op!=="sanitize") || (!documentTypes.has(key)&&!media) || !(value instanceof ArrayBuffer) ||
 +     !value.byteLength || value.byteLength>limit)throw Error();
 +  const panel=msg.target,inner=msg.data.inner,profile=selectedProfile(),epoch=securityEpoch;
@@ -3676,6 +3681,11 @@ index 0000000..15e7915
 +    } else {
 +    if (!role || !BUCKETS.has(bucket) || bucket === "localStorage" || !Array.isArray(changes)) throw new Error();
 +    if (role === "viewer" && (bucket === "altnet-sitebuilder-drafts" || changes.some(item => item?.op !== "read"))) throw new Error();
++    if(bucket===CAR_BUCKET && changes.some(i=>i?.op==="metadata")){
++      const profile=confirmedViewerProfile();
++      if(role!=="panel"||!profile||!securityOwner(msg.target,inner)||changes.length!==1||
++          changes[0].key!=="profile:"+profile+":")throw Error();
++    }
 +    const value = await workspaceRecordBatch(msg.target.ownerDocument.defaultView,bucket,changes);
 +    reply = {inner,id,ok:true,value};
 +    }

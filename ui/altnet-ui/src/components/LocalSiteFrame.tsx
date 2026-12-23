@@ -16,11 +16,12 @@ type Props = {
   resources?: { path: string; mime: string; data: string }[];
   pagePath?: string;
   className?: string;
+  translation?:import("../core/sites/localTranslation").Translation;
   autoplay?:boolean;
   onEnded?:()=>void;
   movie?: {start:number;duration:number;ready?:()=>void;progress:(at:number)=>void};
 };
-export default function LocalSiteFrame({ html, paths, fragment, title, frameRef, resources, pagePath, className, assetCount, loadMedia, movie, autoplay, onEnded }: Props) {
+export default function LocalSiteFrame({ html, paths, fragment, title, frameRef, resources, pagePath, className, assetCount, loadMedia, movie, autoplay, onEnded, translation }: Props) {
   const [src, setSrc] = useState("");
   const [error, setError] = useState(false);
   const pathKey = JSON.stringify(paths);
@@ -147,9 +148,10 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
   }, [assetCount, frameRef, loadMedia]);
   useEffect(() => {
     let active = true;
+    const request=new AbortController();
     setSrc("");
     setError(false);
-    prepareLocalSite(html, JSON.parse(pathKey) as string[], fragment, resources, pagePath, assetCount)
+    prepareLocalSite(html, JSON.parse(pathKey) as string[], fragment, resources, pagePath, assetCount, translation, request.signal)
       .then((result) => {
         if (active) setSrc(result);
       })
@@ -158,8 +160,9 @@ export default function LocalSiteFrame({ html, paths, fragment, title, frameRef,
       });
     return () => {
       active = false;
+      request.abort();
     };
-  }, [html, pathKey, fragment, resources, pagePath, assetCount]);
+  }, [html, pathKey, fragment, resources, pagePath, assetCount, translation]);
   if (error) return <p role="alert">Не удалось открыть локальную страницу.</p>;
   return src ? (
     <iframe ref={frameRef} title={title} onLoad={loadMedia?.privateVideo?e=>{

@@ -29,6 +29,8 @@
     "test:voice:native-room": "node tests/native-voice-room.mjs",
     "test:identity:profile": "node tests/identity-profile.mjs",
     "test:voice:activity": "node tests/rtc-activity.mjs",
+    "prepare:translation": "node scripts/prepare-translation.mjs",
+    "prebuild": "npm run prepare:translation",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "build:design": "tsc -b && vite build --config vite.design.config.ts",
@@ -38,6 +40,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@browsermt/bergamot-translator": "0.4.9",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",

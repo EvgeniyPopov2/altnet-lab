@@ -57,7 +57,7 @@ try {
     const profileNotice = page.locator(".browser-profile-notice");
     await profileNotice.getByText("Профиль AltNet: анонимный", { exact: false }).waitFor();
     await profileNotice.locator("summary").click();
-    await profileNotice.getByText("Выбор профиля пока не управляет маршрутом этого браузера.", { exact: false }).waitFor();
+    await profileNotice.getByText("Вкладки, закладки, перевод и сохранённые копии IPFS разделены по профилям.", { exact: false }).waitFor();
     await page.evaluate(() => {
       localStorage.setItem("altnet.profile.v1", "fast");
       window.dispatchEvent(new CustomEvent("altnet:profile", { detail: { profile: "fast" } }));
@@ -82,7 +82,7 @@ try {
     await siteTab.close();
     assert.equal(await address.inputValue(), "alt://site/alpha");
     await page.getByRole("button", { name: "Домашняя страница", exact: true }).click();
-    await page.getByText("Домашняя .alt").waitFor();
+    await page.getByRole("heading",{name:"Новая вкладка"}).waitFor();
     await page.getByRole("button", { name: "Назад", exact: true }).click();
     await alpha.getByText("Альфа содержимое").waitFor();
     await page.getByRole("button", { name: "Добавить страницу в закладки" }).click();
@@ -102,19 +102,19 @@ try {
     await address.press("Enter");
     await page.frameLocator('iframe[title="Сайт Бета"]').getByText("Бета содержимое").waitFor();
     if (width >= 768) {
-      await page.getByRole("button", { name: "Лента", exact: true }).click();
+      await page.locator(".browser-return").click();
       await page.getByRole("button", { name: "Браузер .alt", exact: true }).click();
       await page.frameLocator('iframe[title="Сайт Бета"]').getByText("Бета содержимое").waitFor();
       assert.equal(await page.getByRole("tab").count(), 2);
     }
     if (width === 1440) {
-      await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
+      await page.locator(".browser-create-button").click();
       await page.getByTitle("Закрыть конструктор").click();
       await page.frameLocator('iframe[title="Сайт Бета"]').getByText("Бета содержимое").waitFor();
       assert.equal(await page.getByRole("tab").count(), 2);
     }
     await page.getByRole("button", { name: "Назад", exact: true }).click();
-    await page.getByText("Домашняя .alt").waitFor();
+    await page.getByRole("heading",{name:"Новая вкладка"}).waitFor();
     await page.getByRole("button", { name: "Вперёд", exact: true }).click();
     await page.frameLocator('iframe[title="Сайт Бета"]').getByText("Бета содержимое").waitFor();
     await page.getByRole("tab", { name: "beta", exact: true }).focus();
@@ -181,19 +181,19 @@ try {
   await profilePage.getByRole("button", { name: "Браузер .alt", exact: true }).click();
   await profilePage.getByRole("button", { name: /^Закладки / }).click();
   await profilePage.getByRole("button", { name: "Скопировать старые закладки" }).click();
-  await profilePage.getByRole("button", { name: /^Старая закладка/ }).waitFor();
+  await profilePage.locator("#browser-bookmarks").getByRole("button", { name: /^Старая закладка/ }).waitFor();
   await profilePage.getByRole("textbox", { name: "Адрес сайта" }).fill("profile-test");
   await profilePage.getByRole("textbox", { name: "Адрес сайта" }).press("Enter");
   await profilePage.frameLocator('iframe[title="Сайт профиля"]').getByText("Проверка профиля").waitFor();
   await profilePage.evaluate(() => window.dispatchEvent(new CustomEvent("altnet:profile", { detail: { profile: "fast" } })));
   await profilePage.getByText("Профиль AltNet: приватный быстрый", { exact: false }).waitFor();
-  await profilePage.getByText("Домашняя .alt").waitFor();
+  await profilePage.getByRole("heading",{name:"Новая вкладка"}).waitFor();
   await profilePage.getByRole("button", { name: /^Закладки / }).click();
-  assert.equal(await profilePage.getByRole("button", { name: /^Старая закладка/ }).count(), 0);
+  assert.equal(await profilePage.locator("#browser-bookmarks").getByRole("button", { name: /^Старая закладка/ }).count(), 0);
   await profilePage.evaluate(() => window.dispatchEvent(new CustomEvent("altnet:profile", { detail: { profile: "anon" } })));
   await profilePage.frameLocator('iframe[title="Сайт профиля"]').getByText("Проверка профиля").waitFor();
   await profilePage.getByRole("button", { name: /^Закладки / }).click();
-  await profilePage.getByRole("button", { name: /^Старая закладка/ }).waitFor();
+  await profilePage.locator("#browser-bookmarks").getByRole("button", { name: /^Старая закладка/ }).waitFor();
   assert.equal(await profilePage.evaluate(() => localStorage.getItem("altnet.browser.bookmarks.v1")), legacy);
   await separate.close();
   console.log(values.engine, "PASS: local navigation, tabs, bookmarks, corruption handling, isolated Alt/IPFS viewing, responsive layout and conversation return");

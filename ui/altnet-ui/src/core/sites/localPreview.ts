@@ -14,16 +14,23 @@ const policy = `default-src 'none'; script-src 'sha256-${SITE_RUNTIME_HASH}' 'sh
 const escapeText = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** Изолирует локально опубликованную страницу до появления профильного транспорта. */
-export async function prepareLocalSite(html: string, pagePaths: readonly string[] = [], fragment = "", resources: readonly { path: string; mime: string; data: string }[] = [], pagePath = "index.html", assetCount = 0) {
+import {translatePage,type Translation} from "./localTranslation";
+export async function prepareLocalSite(html: string, pagePaths: readonly string[] = [], fragment = "", resources: readonly { path: string; mime: string; data: string }[] = [], pagePath = "index.html", assetCount = 0, translation?:Translation, signal?:AbortSignal) {
   const engine = html.includes("data-alt-animation") ? await loadLottieRenderer() : "";
-  return prepareLocalPreviewHtml(html, pagePaths, fragment, engine, resources, pagePath, assetCount);
+  const doc = prepareDocument(html,pagePaths,fragment,engine,resources,pagePath,assetCount);
+  if(translation && signal && doc.root)await translatePage(doc.root,translation,signal);
+  return doc.serialize();
 }
 
 export function prepareLocalPreviewHtml(html: string, pagePaths: readonly string[] = [], fragment = "", animationEngine = "", resources: readonly { path: string; mime: string; data: string }[] = [], pagePath = "index.html", assetCount = 0): string {
+  return prepareDocument(html,pagePaths,fragment,animationEngine,resources,pagePath,assetCount).serialize();
+}
+
+function prepareDocument(html: string, pagePaths: readonly string[] = [], fragment = "", animationEngine = "", resources: readonly { path: string; mime: string; data: string }[] = [], pagePath = "index.html", assetCount = 0) {
   const guard = `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
   const localPages = new Set(pagePaths.filter(path => validSitePath(path) && /\.html?$/i.test(path)));
   if (html.length > 64_000_000) throw new Error("Страница превышает допустимый размер.");
-  if (typeof document === "undefined") return `<!doctype html>${guard}<pre>${escapeText(html)}</pre>`;
+  if (typeof document === "undefined") return {root:null,serialize:()=>`<!doctype html>${guard}<pre>${escapeText(html)}</pre>`};
   const template = document.createElement("template");
   template.innerHTML = html;
   // Только проверенные блоки из того же CAR; произвольные URL не запрашиваются.
@@ -228,5 +235,5 @@ img[data-alt-src]:not([height]){min-height:clamp(90px,26vw,260px);background:#80
 ` : ""));
     template.content.prepend(stylesheet);
   }
-  return `<!doctype html>${guard}${template.innerHTML}`;
+  return {root:template.content,serialize:()=>`<!doctype html>${guard}${template.innerHTML}`};
 }

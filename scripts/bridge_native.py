@@ -15,7 +15,7 @@ import re
 PROTOCOL = "altnet-native-v1"
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 _AUTHORITY = re.compile(r"127\.0\.0\.1:([1-9][0-9]{0,4})\Z")
-_ASSET = re.compile(r"(?:index\.html|altnet-logo\.png|vite\.svg|assets/[A-Za-z0-9_.-]{1,200}\.(?:js|css|jpg|jpeg|png|webp|svg|woff2?|ico)|icons/aura/[A-Za-z0-9_-]{1,200}\.svg|licenses/(?:mediabunny|shamir-secret-sharing)\.txt|fonts/manrope/(?:Manrope-Regular\.ttf|OFL\.txt))\Z")
+_ASSET = re.compile(r"(?:translation/(?:translator-worker\.js|bergamot-translator-worker\.(?:js|wasm)|(?:enru|ruen)-(?:model-[012]|vocab|lex)\.bin)|index\.html|altnet-logo\.png|vite\.svg|assets/[A-Za-z0-9_.-]{1,200}\.(?:js|css|jpg|jpeg|png|webp|svg|woff2?|ico)|icons/aura/[A-Za-z0-9_-]{1,200}\.svg|licenses/(?:mediabunny|shamir-secret-sharing)\.txt|fonts/manrope/(?:Manrope-Regular\.ttf|OFL\.txt))\Z")
 ASSET_CHUNK = 8192
 ASSET_LIMIT = 10 * 1024 * 1024
 SITE_CHUNK = 49152

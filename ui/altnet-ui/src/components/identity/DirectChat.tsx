@@ -1,3 +1,4 @@
+import MessageSiteText from "../MessageSiteText";
 import {storyEnd} from "../../core/identity/dialog";
 import {lazy,Suspense,useEffect,useRef,useState} from "react";
 import {CircleDashed,ArrowUp,CheckCheck,Clock3,Forward,Pin,Reply,Search,Settings2,Smile,Sticker,X} from "lucide-react";
@@ -111,7 +112,7 @@ export default function DirectChat({profile,to,name}:{profile:Profile;to:Pair;na
         return <article key={key} data-mine={sent}>
           {quote&&<blockquote>{quote.sent?"Вы":name} · {text(quote).slice(0,120)}</blockquote>}
           {e.kind==="forward"&&<small>Переслано</small>}
-          {isArt?<Art id={r.body}/>:<p dir="auto" className={prefs.large&&/^(?:\p{Extended_Pictographic}\uFE0F?){1,3}$/u.test(r.body)?"dm-large":""}>{r.body}</p>}
+          {isArt?<Art id={r.body}/>:<p dir="auto" className={prefs.large&&/^(?:\p{Extended_Pictographic}\uFE0F?){1,3}$/u.test(r.body)?"dm-large":""}><MessageSiteText text={r.body}/></p>}
           <footer>
             {pinned&&<Pin size={12}/>}{r.edited&&"изменено · "}{!local&&"другое устройство · "}
             <time title={new Date(e.time).toLocaleString()}>{new Date(e.time).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"})}</time>

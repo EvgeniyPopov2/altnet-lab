@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import {SiteLinkContext} from "./siteLinkContext";
 import MessageSiteText from "./MessageSiteText";
 
 const root = "bafyreigtyjaoj5k2suhsp5ntybwqu6m7ljsn2dawfsvnctymnj4p3muv3i";
@@ -32,6 +33,15 @@ describe("Внутренние ссылки в сообщениях", () => {
       "alt://site/atlas/more.html/invalid", "alt://site/a#fragment%20bad",
     ].join("\n");
     expect(render(text)).toBe(renderToStaticMarkup(<>{text}</>));
+  });
+
+  it("подключает почту и чаты только к проверяемым адресам без автоперехода",()=>{
+    const html=renderToStaticMarkup(<SiteLinkContext.Provider value={()=>{throw Error();}}>
+      <MessageSiteText text={"ipld://"+root+" alt://site/test http://example.invalid javascript:bad"}/>
+    </SiteLinkContext.Provider>);
+    expect(html.match(/<button/g)).toHaveLength(2);
+    expect(html).toContain("ipfs://"+root);
+    expect(html).not.toContain("href=");
   });
 
   it("сохраняет обычный текст в экранах без обработчика открытия", () => {

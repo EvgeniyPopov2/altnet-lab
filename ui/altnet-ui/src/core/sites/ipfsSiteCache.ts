@@ -207,3 +207,19 @@ export async function copyLegacyCachedSite(root: string, profile: PrivacyProfile
   }
   return site;
 }
+
+// Только ключи постоянных копий. Не извлекаем весь CAR, временные просмотры и общие записи.
+export async function savedRoots(profile:PrivacyProfile){
+  if(profile!=="anon"&&profile!=="fast")throw Error();
+  const native=workspaceRecords(),prefix="profile:"+profile+":";
+  const keys=native?(await native.batch(DATABASE,[{op:"metadata",key:prefix}]))[0]:
+    await transact<IDBValidKey[]>("readonly",(store,done)=>{
+      const req=store.getAllKeys(IDBKeyRange.bound(prefix,prefix+"\uffff"),500);
+      req.onsuccess=()=>done(req.result);
+    });
+  if(!Array.isArray(keys)||keys.length>500)throw Error();
+  return keys.flatMap((k:unknown)=>{
+    if(typeof k!=="string"||!k.startsWith(prefix))return [];
+    try{const id=k.slice(prefix.length);return parseBrowserRoot(id).toString()===id?[id]:[];}catch{return [];}
+  });
+}
